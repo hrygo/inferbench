@@ -156,13 +156,31 @@ class HttpNodeClient:
             hbm_total_gib=d.get("hbm_total_gib"),
             hbm_peak_pct=d.get("hbm_peak_pct"),
             card_util_avg_pct=d.get("card_util_avg_pct"),
+            card_util_min_pct=d.get("card_util_min_pct"),
+            card_util_max_pct=d.get("card_util_max_pct"),
+            card_util_imbalance_pct=d.get("card_util_imbalance_pct"),
+            card_temp_max_c=d.get("card_temp_max_c"),
+            card_power_total_w=d.get("card_power_total_w"),
+            card_clock_avg_mhz=d.get("card_clock_avg_mhz"),
+            hw_health_ok=d.get("hw_health_ok"),
             host_ram_used_gib=d.get("host_ram_used_gib"),
             host_ram_total_gib=d.get("host_ram_total_gib"),
             host_ram_pct=d.get("host_ram_pct"),
             cpu_util_pct=d.get("cpu_util_pct"),
+            net_err_total=d.get("net_err_total"),
+            net_drop_total=d.get("net_drop_total"),
             engine_retracted_total=d.get("engine_retracted_total"),
             engine_cache_hit_rate=d.get("engine_cache_hit_rate"),
             engine_queue_depth=d.get("engine_queue_depth"),
+            engine_running_requests=d.get("engine_running_requests"),
+            engine_kv_cache_usage_pct=d.get("engine_kv_cache_usage_pct"),
+            engine_prompt_tokens_total=d.get("engine_prompt_tokens_total"),
+            engine_cached_tokens_total=d.get("engine_cached_tokens_total"),
+            engine_hicache_host_used_tokens=d.get("engine_hicache_host_used_tokens"),
+            engine_hicache_load_back_tokens_total=d.get("engine_hicache_load_back_tokens_total"),
+            engine_queue_time_avg_ms=d.get("engine_queue_time_avg_ms"),
+            engine_prefill_time_avg_ms=d.get("engine_prefill_time_avg_ms"),
+            engine_decode_time_avg_ms=d.get("engine_decode_time_avg_ms"),
             collector_status=str(d.get("collector_status", "ok")),
             collector_error=str(d.get("collector_error", "")),
         )
@@ -173,6 +191,43 @@ class HttpNodeClient:
     def probe_models(self, node: Node, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
         suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
         return self._request_json(node, "GET", f"/v1/models/probe{suffix}")
+
+    def probe_processes(self, node: Node, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
+        suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
+        return self._request_json(node, "GET", f"/v1/processes/probe{suffix}")
+
+    def telemetry_history(
+        self,
+        node: Node,
+        *,
+        since_ts_ns: int = 0,
+        until_ts_ns: int | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        params = [f"since_ts_ns={int(since_ts_ns)}", f"limit={int(limit)}"]
+        if until_ts_ns is not None:
+            params.append(f"until_ts_ns={int(until_ts_ns)}")
+        return self._request_json(node, "GET", f"/v1/telemetry/history?{'&'.join(params)}")
+
+    def telemetry_status(self, node: Node) -> dict[str, Any]:
+        return self._request_json(node, "GET", "/v1/telemetry/status")
+
+    def start_telemetry_sampler(
+        self,
+        node: Node,
+        *,
+        interval_sec: float | None = None,
+        metrics_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {}
+        if interval_sec is not None:
+            payload["interval_sec"] = float(interval_sec)
+        if metrics_urls is not None:
+            payload["metrics_urls"] = list(metrics_urls)
+        return self._request_json(node, "POST", "/v1/telemetry/sampler/start", payload)
+
+    def stop_telemetry_sampler(self, node: Node) -> dict[str, Any]:
+        return self._request_json(node, "POST", "/v1/telemetry/sampler/stop")
 
     def start_local_bench(
         self,

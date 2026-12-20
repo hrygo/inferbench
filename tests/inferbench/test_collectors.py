@@ -1,4 +1,4 @@
-"""WS-1B unit tests: SubprocessCommandRunner, Hygon/Ascend collectors, Prometheus parser & preflight."""
+"""WS-1B unit tests: SubprocessCommandRunner, Hygon/Ascend collectors, Prometheus parser, process fingerprints & preflight."""
 
 from __future__ import annotations
 
@@ -11,7 +11,9 @@ from typing import Mapping, Sequence
 from inferbench.adapters.collectors import (
     AscendCollector,
     HygonCollector,
+    extract_inference_flags,
     parse_prometheus_text,
+    redact_cmdline,
 )
 from inferbench.adapters.runner import SubprocessCommandRunner
 from inferbench.domain import Vendor
@@ -48,7 +50,7 @@ class TestCollectors(unittest.TestCase):
         self.assertFalse(res_to.ok)
         self.assertTrue(res_to.timed_out)
 
-    def test_hygon_collector_parses_vram_and_handles_timeout(self) -> None:
+    def test_hygon_collector_parses_vram_sensors_and_handles_timeout(self) -> None:
         sample_out = (
             "DCU[0] : VRAM Total Memory (B): 154618822656\n"
             "DCU[0] : VRAM Total Used Memory (B): 123695058124\n"
@@ -57,10 +59,21 @@ class TestCollectors(unittest.TestCase):
             "DCU[1] : VRAM Total Used Memory (B): 139156940390\n"
             "DCU[1] : DCU use (%): 82\n"
         )
+        sensor_out = (
+            "DCU[0] : Temperature (Sensor edge) (C): 64.0\n"
+            "DCU[0] : Average Graphics Package Power (W): 285.5\n"
+            "DCU[0] : sclk clock level: 1 (1500MHz)\n"
+            "DCU[1] : Temperature (Sensor edge) (C): 71.5\n"
+            "DCU[1] : Average Graphics Package Power (W): 310.0\n"
+            "DCU[1] : sclk clock level: 1 (1450MHz)\n"
+        )
         runner = FakeCommandRunner(
             {
                 ("hy-smi", "--showmeminfo", "vram", "--showuse"): CommandResult(
                     argv=("hy-smi",), returncode=0, stdout=sample_out, stderr=""
+                ),
+                ("hy-smi", "--showtemp", "--showpower", "--showclocks"): CommandResult(
+                    argv=("hy-smi",), returncode=0, stdout=sensor_out, stderr=""
                 ),
                 ("hy-smi", "--version"): CommandResult(argv=("hy-smi",), returncode=0, stdout="1.0", stderr=""),
             }
@@ -72,6 +85,13 @@ class TestCollectors(unittest.TestCase):
         self.assertEqual(sample.collector_status, "ok")
         self.assertAlmostEqual(sample.hbm_peak_pct or 0.0, 90.0, places=1)
         self.assertAlmostEqual(sample.card_util_avg_pct or 0.0, 80.0, places=1)
+        self.assertAlmostEqual(sample.card_util_min_pct or 0.0, 78.0, places=1)
+        self.assertAlmostEqual(sample.card_util_max_pct or 0.0, 82.0, places=1)
+        self.assertAlmostEqual(sample.card_util_imbalance_pct or 0.0, 4.0, places=1)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 71.5, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 595.5, places=1)
+        self.assertAlmostEqual(sample.card_clock_avg_mhz or 0.0, 1475.0, places=1)
+        self.assertTrue(sample.hw_health_ok)
 
         # Timeout must report collector_status="timeout" rather than silent 0
         to_runner = FakeCommandRunner(
@@ -85,7 +105,7 @@ class TestCollectors(unittest.TestCase):
         self.assertEqual(sample_to.collector_status, "timeout")
         self.assertIsNone(sample_to.hbm_peak_pct)
 
-    def test_ascend_collector_parses_npu_smi(self) -> None:
+    def test_ascend_collector_parses_npu_smi_and_health_sensors(self) -> None:
         npu_out = (
             "| 0  910B3  | OK | 45  110.2 | 0000:C1:00.0 | 85  1200 / 15000  52428 / 65536 |\n"
             "| 1  910B3  | OK | 44  108.0 | 0000:C2:00.0 | 75  1100 / 15000  45875 / 65536 |\n"
@@ -93,7 +113,9 @@ class TestCollectors(unittest.TestCase):
         runner = FakeCommandRunner(
             {
                 ("npu-smi", "info"): CommandResult(argv=("npu-smi", "info"), returncode=0, stdout=npu_out, stderr=""),
-                ("npu-smi", "info", "-l"): CommandResult(argv=("npu-smi", "info", "-l"), returncode=0, stdout="Total: 2", stderr=""),
+                ("npu-smi", "info", "-l"): CommandResult(
+                    argv=("npu-smi", "info", "-l"), returncode=0, stdout="Total: 2", stderr=""
+                ),
             }
         )
         col = AscendCollector(runner)
@@ -106,34 +128,157 @@ class TestCollectors(unittest.TestCase):
         self.assertEqual(sample.collector_status, "ok")
         self.assertAlmostEqual(sample.hbm_peak_pct or 0.0, 80.0, places=1)
         self.assertAlmostEqual(sample.card_util_avg_pct or 0.0, 80.0, places=1)
+        self.assertAlmostEqual(sample.card_util_min_pct or 0.0, 75.0, places=1)
+        self.assertAlmostEqual(sample.card_util_max_pct or 0.0, 85.0, places=1)
+        self.assertAlmostEqual(sample.card_util_imbalance_pct or 0.0, 10.0, places=1)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 45.0, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 218.2, places=1)
+        self.assertTrue(sample.hw_health_ok)
 
-    def test_prometheus_parser_and_preflight_redaction(self) -> None:
-        prom_text = (
-            "# HELP sglang:num_retracted_reqs retracted\n"
-            'sglang:num_retracted_reqs{tp="0"} 2\n'
-            'sglang:num_retracted_reqs{tp="1"} 1\n'
-            "sglang:cache_hit_rate 0.875\n"
-            "sglang:num_queue_reqs 4\n"
+        # Standard `Power(W) Temp(C)` order + Warning health detection
+        warn_out = (
+            "| 0  910B3  | OK      | 92.4 44 | 0000:C1:00.0 | 60  1000 / 15000  32768 / 65536 |\n"
+            "| 1  910B3  | Warning | 105.6 78 | 0000:C2:00.0 | 40  1000 / 15000  32768 / 65536 |\n"
         )
-        snap = parse_prometheus_text(prom_text)
+        warn_sample = AscendCollector(
+            FakeCommandRunner({("npu-smi", "info"): CommandResult(argv=("npu-smi", "info"), returncode=0, stdout=warn_out, stderr="")})
+        ).collect(node_id="node-6")
+        self.assertFalse(warn_sample.hw_health_ok)
+        self.assertAlmostEqual(warn_sample.card_temp_max_c or 0.0, 78.0, places=1)
+        self.assertAlmostEqual(warn_sample.card_power_total_w or 0.0, 198.0, places=1)
+
+    def test_prometheus_parser_sglang_vllm_kv_counters_and_latency(self) -> None:
+        sglang_prom = (
+            "# HELP sglang:num_retracted_reqs retracted\n"
+            'sglang:num_retracted_reqs{tp_rank="0"} 2\n'
+            'sglang:num_retracted_reqs{tp_rank="1"} 1\n'
+            'sglang:cache_hit_rate{tp_rank="0"} 0.80\n'
+            'sglang:cache_hit_rate{tp_rank="1"} 0.95\n'
+            'sglang:token_usage{tp_rank="0"} 0.62\n'
+            'sglang:token_usage{tp_rank="1"} 0.74\n'
+            "sglang:num_queue_reqs 4\n"
+            "sglang:num_running_reqs 12\n"
+            'sglang:prefill_effective_tokens_total{mode="input"} 10000\n'
+            'sglang:prefill_effective_tokens_total{mode="device_hit"} 18000\n'
+            'sglang:prefill_effective_tokens_total{mode="host_hit"} 2000\n'
+            "sglang:hicache_host_used_tokens 65536\n"
+            "sglang:load_back_tokens_total 4096\n"
+            "sglang:queue_time_seconds_sum 1.5\n"
+            "sglang:queue_time_seconds_count 10\n"
+        )
+        snap = parse_prometheus_text(sglang_prom)
         self.assertEqual(snap.retracted_total, 3)
         self.assertAlmostEqual(snap.cache_hit_rate or 0.0, 0.875)
         self.assertEqual(snap.queue_depth, 4)
+        self.assertEqual(snap.running_requests, 12)
+        self.assertAlmostEqual(snap.kv_cache_usage_pct or 0.0, 68.0, places=1)
+        self.assertEqual(snap.prompt_tokens_total, 30000)
+        self.assertEqual(snap.cached_tokens_total, 20000)
+        self.assertEqual(snap.hicache_host_used_tokens, 65536)
+        self.assertEqual(snap.hicache_load_back_tokens_total, 4096)
+        self.assertAlmostEqual(snap.queue_time_avg_ms or 0.0, 150.0, places=1)
 
+        vllm_prom = (
+            "vllm:num_preemptions_total 5\n"
+            "vllm:kv_cache_usage_perc 0.725\n"
+            "vllm:prompt_tokens_total 50000\n"
+            "vllm:prompt_tokens_cached_total 35000\n"
+            "vllm:request_queue_time_seconds_sum 0.4\n"
+            "vllm:request_queue_time_seconds_count 20\n"
+            "vllm:request_prefill_time_seconds_sum 1.2\n"
+            "vllm:request_prefill_time_seconds_count 20\n"
+            "vllm:request_decode_time_seconds_sum 24.0\n"
+            "vllm:request_decode_time_seconds_count 20\n"
+        )
+        vsnap = parse_prometheus_text(vllm_prom)
+        self.assertEqual(vsnap.retracted_total, 5)
+        self.assertAlmostEqual(vsnap.kv_cache_usage_pct or 0.0, 72.5, places=1)
+        self.assertEqual(vsnap.prompt_tokens_total, 50000)
+        self.assertEqual(vsnap.cached_tokens_total, 35000)
+        self.assertAlmostEqual(vsnap.queue_time_avg_ms or 0.0, 20.0, places=1)
+        self.assertAlmostEqual(vsnap.prefill_time_avg_ms or 0.0, 60.0, places=1)
+        self.assertAlmostEqual(vsnap.decode_time_avg_ms or 0.0, 1200.0, places=1)
+
+    def test_cmdline_redaction_and_inference_flag_extraction(self) -> None:
+        raw_cmd = [
+            "python3",
+            "-m",
+            "sglang.launch_server",
+            "--model-path",
+            "/models/DeepSeek-V4-Flash",
+            "--tp-size",
+            "8",
+            "--mem-fraction-static=0.88",
+            "--enable-metrics",
+            "--enable-hierarchical-cache",
+            "--api-key",
+            "sk-super-secret-value",
+            "--hf-token=hf_abcdef123456",
+        ]
+        redacted = redact_cmdline(raw_cmd)
+        joined = " ".join(redacted)
+        self.assertNotIn("sk-super-secret-value", joined)
+        self.assertNotIn("hf_abcdef123456", joined)
+        self.assertIn("***REDACTED***", joined)
+
+        engine_hint, flags = extract_inference_flags(redacted)
+        self.assertEqual(engine_hint, "sglang")
+        self.assertEqual(flags["--model-path"], "/models/DeepSeek-V4-Flash")
+        self.assertEqual(flags["--tp-size"], "8")
+        self.assertEqual(flags["--mem-fraction-static"], "0.88")
+        self.assertEqual(flags["--enable-metrics"], "true")
+        self.assertEqual(flags["--enable-hierarchical-cache"], "true")
+        self.assertNotIn("--api-key", flags)
+
+    def test_preflight_redaction_and_p1_sections(self) -> None:
         runner = FakeCommandRunner(
             {
                 ("uname", "-a"): CommandResult(
                     argv=("uname", "-a"), returncode=0, stdout="Linux node-4 Bearer secret_token_1234567890", stderr=""
-                )
+                ),
+                ("dmesg", "--level=err,crit,alert,emerg"): CommandResult(
+                    argv=("dmesg",),
+                    returncode=0,
+                    stdout=(
+                        "benign unrelated driver info\n"
+                        "NVRM: Xid (PCI:0000:c1:00.0): 48, An uncorrectable double bit error\n"
+                        "Out of memory: Killed process 4242 (python3)\n"
+                    ),
+                    stderr="",
+                ),
+                ("chronyc", "tracking"): CommandResult(
+                    argv=("chronyc", "tracking"), returncode=0, stdout="System time : 0.000123 seconds fast", stderr=""
+                ),
+                ("hccn_tool", "-i", "0", "-link", "-g"): CommandResult(
+                    argv=("hccn_tool",), returncode=0, stdout="link status: UP", stderr=""
+                ),
             }
         )
         with tempfile.TemporaryDirectory() as td:
             tar_path = HygonCollector(runner).preflight(node_id="node-4", output_dir=Path(td))
             self.assertTrue(tar_path.is_file())
             with tarfile.open(tar_path, "r:gz") as tar:
+                names = set(tar.getnames())
+                self.assertIn("node-4_raw/chronyc.txt", names)
+                self.assertIn("node-4_raw/timedatectl.txt", names)
+                self.assertIn("node-4_raw/kernel_hw_errors.txt", names)
+                self.assertIn("node-4_raw/net_stats.txt", names)
+                self.assertIn("node-4_raw/rdma_link.txt", names)
                 uname_body = tar.extractfile("node-4_raw/uname.txt").read().decode("utf-8")  # type: ignore[union-attr]
                 self.assertNotIn("secret_token_1234567890", uname_body)
                 self.assertIn("***REDACTED***", uname_body)
+                kerr_body = tar.extractfile("node-4_raw/kernel_hw_errors.txt").read().decode("utf-8")  # type: ignore[union-attr]
+                self.assertNotIn("benign unrelated", kerr_body)
+                self.assertIn("Xid", kerr_body)
+                self.assertIn("Out of memory", kerr_body)
+
+            ascend_tar = AscendCollector(runner).preflight(node_id="node-6", output_dir=Path(td))
+            with tarfile.open(ascend_tar, "r:gz") as tar:
+                names = set(tar.getnames())
+                self.assertIn("node-6_raw/ascend_hccn.txt", names)
+                self.assertIn("node-6_raw/ascend_board.txt", names)
+                hccn_body = tar.extractfile("node-6_raw/ascend_hccn.txt").read().decode("utf-8")  # type: ignore[union-attr]
+                self.assertIn("link status: UP", hccn_body)
 
 
 if __name__ == "__main__":

@@ -28,6 +28,8 @@ import os
 import re
 import shutil
 import sys
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping
@@ -211,11 +213,14 @@ class ExternalToolchain:
         root: Path | None = None,
         python_executable: str | None = None,
         probe_timeout_sec: float = 30.0,
+        cache_ttl_sec: float = 300.0,
     ) -> None:
         self.root = Path(root).resolve() if root is not None else self._default_root()
         self.python_executable = python_executable or self._default_tool_python()
         self.probe_timeout_sec = float(probe_timeout_sec)
-        self._availability_cache: dict[LoadGenEngine, ToolAvailability] = {}
+        self.cache_ttl_sec = max(0.0, float(cache_ttl_sec))
+        self._cache_lock = threading.RLock()
+        self._availability_cache: dict[LoadGenEngine, tuple[float, ToolAvailability]] = {}
 
     @classmethod
     def default(cls) -> "ExternalToolchain":
@@ -297,18 +302,29 @@ class ExternalToolchain:
             source="system",
         )
 
+    def _get_cached_or_probe(
+        self,
+        engine: LoadGenEngine,
+        runner: CommandRunnerPort,
+        *,
+        refresh: bool = False,
+    ) -> ToolAvailability:
+        now = time.monotonic()
+        if not refresh:
+            with self._cache_lock:
+                entry = self._availability_cache.get(engine)
+                if entry is not None and (self.cache_ttl_sec == 0.0 or (now - entry[0]) < self.cache_ttl_sec):
+                    return entry[1]
+        probed = self._probe(engine, runner)
+        with self._cache_lock:
+            self._availability_cache[engine] = (time.monotonic(), probed)
+        return probed
+
     def detect(self, runner: CommandRunnerPort, *, refresh: bool = False) -> dict[LoadGenEngine, ToolAvailability]:
-        result: dict[LoadGenEngine, ToolAvailability] = {}
-        for engine in TOOL_ENGINE_ORDER:
-            if refresh or engine not in self._availability_cache:
-                self._availability_cache[engine] = self._probe(engine, runner)
-            result[engine] = self._availability_cache[engine]
-        return result
+        return {engine: self._get_cached_or_probe(engine, runner, refresh=refresh) for engine in TOOL_ENGINE_ORDER}
 
     def availability(self, engine: LoadGenEngine, runner: CommandRunnerPort) -> ToolAvailability:
-        if engine not in self._availability_cache:
-            self._availability_cache[engine] = self._probe(engine, runner)
-        return self._availability_cache[engine]
+        return self._get_cached_or_probe(engine, runner, refresh=False)
 
     def runner_versions(self, runner: CommandRunnerPort) -> dict[str, str]:
         return {

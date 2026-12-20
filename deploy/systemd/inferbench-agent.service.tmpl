@@ -2,23 +2,32 @@
 Description=inferbench Target Node Agent (__NODE_ID__)
 After=network-online.target
 Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=5
 
 [Service]
 Type=simple
 WorkingDirectory=__INSTALL_ROOT__/current
+StateDirectory=inferbench-agent
 Environment=INFERBENCH_NODE_ID=__NODE_ID__
 Environment=INFERBENCH_VENDOR=__VENDOR__
 Environment=INFERBENCH_CONTROL_URL=__CONTROL_URL__
 Environment=INFERBENCH_AGENT_PORT=__AGENT_PORT__
 Environment=PYTHONPATH=__INSTALL_ROOT__/current:__INSTALL_ROOT__/current/pydeps
+Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=-/etc/inferbench/agent.env
-ExecStart=__INSTALL_ROOT__/current/runtime/bin/python3 -m inferbench.interfaces.cli.main agent --node-id __NODE_ID__ --vendor __VENDOR__ --host 0.0.0.0 --port __AGENT_PORT__
+ExecStart=__INSTALL_ROOT__/current/runtime/bin/python3 -m inferbench.interfaces.cli.main agent --node-id __NODE_ID__ --vendor __VENDOR__ --host 0.0.0.0 --port __AGENT_PORT__ --work-dir __WORK_DIR__
 Restart=always
 RestartSec=3
+TimeoutStopSec=30
 LimitNOFILE=65535
+TasksMax=4096
 MemoryMax=2G
 OOMScoreAdjust=500
 KillMode=control-group
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target

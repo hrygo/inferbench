@@ -9,7 +9,7 @@ description: 执行 InferBench 离线分析、S0 硬件与启动参数审计、S
 
 以共享 `inferbench.domain` 为唯一口径，统一消费 `inferbench.export.v1` 只读快照包与 `handback_*.tar.gz` 归档。
 
-最小分析依赖：`python -m pip install -e "./inferbench[analysis]"`（需要完整 CLI/测试工具时用 `[dev]`）。该安装不依赖任何外部台账应用代码或数据库驱动。
+最小分析依赖：`python -m pip install -e ".[analysis]"`（需要完整 CLI/测试工具时用 `[dev]`）。该安装不依赖任何外部台账应用代码或数据库驱动。
 
 ## 核心 CLI 入口
 

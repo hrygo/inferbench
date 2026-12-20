@@ -20,8 +20,9 @@ InferBench 面向需要反复、可复现地压测大模型推理服务的团队
 
 - **两阶段确认**：`plan` 生成不可变计划，必须由人显式确认（`If-Match` + `Idempotency-Key`）后才开始发压；确认后自动执行。
 - **双模 × 四引擎**：`remote`（控制机直连）与 `local_agent`（算力节点本地发压）两种发压模式，`httpx` 内置异步 SSE 引擎与 `evalscope` / `sglang_bench` / `vllm_bench` 外部适配器。
-- **实验目录**：17 个内置 profile、13 个原子实验、5 套场景配方与 5 个 `init-spec` 预设开箱即用。
+- **实验目录**：18 个内置 profile（含 OTel GenAI trace 的 `conversation_replay`）、13 个原子实验、5 套场景配方与 5 个 `init-spec` 预设开箱即用。
 - **节点舰队治理**：节点注册、心跳、时钟漂移检测、能力上报、协议版本协商与独占租约看门狗。
+- **实时遥测**：传感器与 NIC 计数器、引擎 KV/token 指标、脱敏进程指纹，以及带时间窗口查询的有界 ring buffer 与后台采样器。
 - **安全门禁**：错误率、HBM 峰值、retracted 增量、TTFT / TPOT 分位指标门禁；红线触发自动终止。
 - **脱敏导出**：按实验 / 时间 / 节点范围导出 `inferbench.export.v1` 归档，manifest 记录 SHA-256，写入前执行密钥扫描与脱敏。
 - **离线分析**：S0 硬件与启动参数审计、S1 六项门禁 A/B 对比、五维智力判分、TP4 质量退化 H1–H6 分诊，产出 Markdown / JSON / HTML 报告与 `tuning-run-ingest/v1` 台账契约。
@@ -57,7 +58,7 @@ flowchart LR
 
 ## 安装
 
-要求 Python ≥ 3.12。仓库只有一个发行包目录 `inferbench/`：
+要求 Python ≥ 3.12。仓库根目录即发行包根，源码保持标准 `inferbench/` 包布局：
 
 ```bash
 git clone https://github.com/hrygo/inferbench.git
@@ -65,10 +66,10 @@ cd inferbench
 
 # 按需选择一个能力组（可叠加）
 python -m venv .venv && source .venv/bin/activate
-python -m pip install -e "./inferbench[control]"    # 控制面（FastAPI / uvicorn / pydantic / httpx）
-python -m pip install -e "./inferbench[agent]"      # 算力节点代理（+ psutil）
-python -m pip install -e "./inferbench[analysis]"   # 离线分析（pydantic / jinja2）
-python -m pip install -e "./inferbench[dev]"        # 开发：全部能力 + pytest / ruff / build
+python -m pip install -e ".[control]"    # 控制面（FastAPI / uvicorn / pydantic / httpx）
+python -m pip install -e ".[agent]"      # 算力节点代理（+ psutil）
+python -m pip install -e ".[analysis]"   # 离线分析（pydantic / jinja2）
+python -m pip install -e ".[dev]"        # 开发：全部能力 + pytest / ruff / build
 ```
 
 `control` / `agent` / `analysis` 三个能力组只声明各自需要的依赖；`inferbench` 顶层包导入不产生任何 I/O。
@@ -201,7 +202,7 @@ tests/inferbench/  离线单测与边界 / 回归门禁（不需要 GPU / NPU，
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-python -m pip install -e "./inferbench[dev]"
+python -m pip install -e ".[dev]"
 ruff check .
 pytest -q
 bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh

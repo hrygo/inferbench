@@ -95,17 +95,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node0
+  name: inferbench-agent-hg230
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node0
+      app: inferbench-agent-hg230
   template:
     metadata:
       labels:
-        app: inferbench-agent-node0
+        app: inferbench-agent-hg230
     spec:
       containers:
         - name: agent
@@ -148,15 +148,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node0
+  name: inferbench-agent-hg230
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node0
+    app: inferbench-agent-hg230
   ports:
     - name: http
       port: 8810
@@ -165,17 +184,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node1
+  name: inferbench-agent-hg231
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node1
+      app: inferbench-agent-hg231
   template:
     metadata:
       labels:
-        app: inferbench-agent-node1
+        app: inferbench-agent-hg231
     spec:
       containers:
         - name: agent
@@ -218,15 +237,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node1
+  name: inferbench-agent-hg231
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node1
+    app: inferbench-agent-hg231
   ports:
     - name: http
       port: 8810
@@ -235,17 +273,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node2
+  name: inferbench-agent-hg232
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node2
+      app: inferbench-agent-hg232
   template:
     metadata:
       labels:
-        app: inferbench-agent-node2
+        app: inferbench-agent-hg232
     spec:
       containers:
         - name: agent
@@ -288,15 +326,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node2
+  name: inferbench-agent-hg232
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node2
+    app: inferbench-agent-hg232
   ports:
     - name: http
       port: 8810
@@ -305,17 +362,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node3
+  name: inferbench-agent-hg233
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node3
+      app: inferbench-agent-hg233
   template:
     metadata:
       labels:
-        app: inferbench-agent-node3
+        app: inferbench-agent-hg233
     spec:
       containers:
         - name: agent
@@ -358,15 +415,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node3
+  name: inferbench-agent-hg233
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node3
+    app: inferbench-agent-hg233
   ports:
     - name: http
       port: 8810
@@ -375,17 +451,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node4
+  name: inferbench-agent-hg234
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node4
+      app: inferbench-agent-hg234
   template:
     metadata:
       labels:
-        app: inferbench-agent-node4
+        app: inferbench-agent-hg234
     spec:
       containers:
         - name: agent
@@ -428,15 +504,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node4
+  name: inferbench-agent-hg234
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node4
+    app: inferbench-agent-hg234
   ports:
     - name: http
       port: 8810
@@ -445,17 +540,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node5
+  name: inferbench-agent-hg235
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node5
+      app: inferbench-agent-hg235
   template:
     metadata:
       labels:
-        app: inferbench-agent-node5
+        app: inferbench-agent-hg235
     spec:
       containers:
         - name: agent
@@ -498,15 +593,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node5
+  name: inferbench-agent-hg235
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node5
+    app: inferbench-agent-hg235
   ports:
     - name: http
       port: 8810
@@ -515,17 +629,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node6
+  name: inferbench-agent-as070
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node6
+      app: inferbench-agent-as070
   template:
     metadata:
       labels:
-        app: inferbench-agent-node6
+        app: inferbench-agent-as070
     spec:
       containers:
         - name: agent
@@ -568,15 +682,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node6
+  name: inferbench-agent-as070
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node6
+    app: inferbench-agent-as070
   ports:
     - name: http
       port: 8810
@@ -585,17 +718,17 @@ spec:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: inferbench-agent-node7
+  name: inferbench-agent-as040
   namespace: inferbench-lab
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app: inferbench-agent-node7
+      app: inferbench-agent-as040
   template:
     metadata:
       labels:
-        app: inferbench-agent-node7
+        app: inferbench-agent-as040
     spec:
       containers:
         - name: agent
@@ -638,15 +771,34 @@ spec:
                   value: "1.0"
             initialDelaySeconds: 2
             periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 10
+            periodSeconds: 15
+            failureThreshold: 3
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "1000m"
+              memory: "2Gi"
 ---
 apiVersion: v1
 kind: Service
 metadata:
-  name: inferbench-agent-node7
+  name: inferbench-agent-as040
   namespace: inferbench-lab
 spec:
   selector:
-    app: inferbench-agent-node7
+    app: inferbench-agent-as040
   ports:
     - name: http
       port: 8810

@@ -13,7 +13,7 @@ description: 执行 InferBench 离线发行包构建校验、回归门禁、分�
 
 ```bash
 # 0) 开发依赖（全部能力组 + pytest / ruff / build）
-python -m pip install -e "./inferbench[dev]"
+python -m pip install -e ".[dev]"
 
 # 1) 静态规范检查
 ruff check .
@@ -26,10 +26,10 @@ bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 ```
 
-涉及 `inferbench/pyproject.toml` 改动时：
+涉及 `pyproject.toml` 改动时：
 
 ```bash
-python -m build --sdist --wheel --outdir dist ./inferbench
+python -m build --sdist --wheel --outdir dist .
 ```
 
 验证 sdist / wheel 的顶层内容只含 `inferbench/**` 与分发元数据、依赖声明符合对应能力组（无第三方依赖泄漏）；在仓库目录外的干净虚拟环境分别按 `control` / `agent` / `analysis` / `dev` 安装，确认 `inferbench.__file__` 指向虚拟环境且 `inferbench --version` 正常（不要用 `--no-deps` 绕过依赖解析）。仓库 CI 复用同样的构建与隔离安装冒烟。

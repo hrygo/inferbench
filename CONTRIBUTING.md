@@ -9,7 +9,7 @@ git clone https://github.com/hrygo/inferbench.git
 cd inferbench
 python -m venv .venv
 source .venv/bin/activate
-python -m pip install -e "./inferbench[dev]"
+python -m pip install -e ".[dev]"
 ruff check .
 pytest -q
 ```
@@ -22,7 +22,7 @@ pytest -q
 - **Keep the layers clean.** `domain` does not import frameworks or I/O; `application` depends on `domain` and `ports`; `adapters` implement ports; `interfaces` wire outward. See [docs/architecture.md](docs/architecture.md) and the boundary test.
 - **Respect the confirmation gate.** Planning must never start a load test. `confirm` requires `If-Match` and `Idempotency-Key`.
 - **No raw prompt/response bodies.** Use the existing trace allowlist; do not add body capture.
-- **Preserve the single distribution boundary.** `inferbench/pyproject.toml` is the only package manifest. Declare capability dependencies in the correct extra (`control`, `agent`, `analysis`, `dev`).
+- **Preserve the single distribution boundary.** Root `pyproject.toml` is the only package manifest. Declare capability dependencies in the correct extra (`control`, `agent`, `analysis`, `dev`).
 - **Behaviour changes need tests and docs.** Update `inferbench/EGM.md` when you change a package-level invariant.
 - Keep existing user changes intact; do not use destructive git commands.
 
@@ -33,7 +33,7 @@ ruff check .
 pytest -q
 bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
-python -m build --sdist --wheel --outdir dist ./inferbench
+python -m build --sdist --wheel --outdir dist .
 git diff --check
 ```
 

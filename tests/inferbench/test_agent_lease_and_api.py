@@ -49,11 +49,41 @@ class TestAgentLeaseAndApi(unittest.TestCase):
                 "/v1/health",
                 "/v1/capabilities",
                 "/v1/collect/metrics",
+                "/v1/telemetry/history",
+                "/v1/telemetry/status",
+                "/v1/telemetry/sampler/start",
+                "/v1/telemetry/sampler/stop",
+                "/v1/models/probe",
+                "/v1/processes/probe",
                 "/v1/lease/acquire",
                 "/v1/bench/start",
             }
             <= paths
         )
+
+    def test_probe_processes_returns_redacted_fingerprints(self) -> None:
+        from inferbench.adapters.collectors import ProcessFingerprint
+
+        runner = _StubRunner()
+        svc = NodeAgentService(
+            node_id="node-4",
+            cluster_token="tok_secret_123",
+            collector=HygonCollector(runner),
+            loadgen_router=build_default_loadgen_router(runner),
+        )
+        fake_fp = ProcessFingerprint(
+            port=30000,
+            pid=12345,
+            process_name="python3",
+            engine_hint="sglang",
+            cmdline_redacted=("python3", "-m", "sglang.launch_server", "--tp-size", "8"),
+            key_flags={"--tp-size": "8"},
+        )
+        res = svc.probe_processes(ports=(30000,), collector_fn=lambda ports: [fake_fp])
+        self.assertEqual(res["node_id"], "node-4")
+        self.assertEqual(len(res["processes"]), 1)
+        self.assertEqual(res["processes"][0]["engine_hint"], "sglang")
+        self.assertEqual(res["processes"][0]["key_flags"]["--tp-size"], "8")
 
     def test_auth_and_protocol_version_check(self) -> None:
         runner = _StubRunner()

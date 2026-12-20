@@ -133,7 +133,7 @@ class FleetService:
         q_tar = shlex.quote(kit_tar)
         parts = [
             f"tar -xzf {q_tar} deploy/bootstrap-agent.sh &&",
-            f"bash deploy/bootstrap-agent.sh --control-url {shlex.quote(control_url)}",
+            f"sudo bash deploy/bootstrap-agent.sh --control-url {shlex.quote(control_url)}",
             f"--token {shlex.quote(cluster_token)}",
             f"--kit-tar {q_tar}",
         ]

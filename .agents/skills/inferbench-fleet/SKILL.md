@@ -7,7 +7,7 @@ description: 管理 InferBench 算力节点纳管、自举接入、健康心跳�
 
 负责控制面与常驻 `inferbench-agent` 之间的注册、心跳、能力上报、协议协商与互斥租约生命周期，是 `inferbench-operator` 在规划实验前的**前置健康门禁**。
 
-节点代理使用独立发行包的 `agent` extra：`python -m pip install -e "./inferbench[agent]"`；生产节点通过离线 kit 的 `bootstrap-agent.sh` 部署。
+节点代理使用独立发行包的 `agent` extra：`python -m pip install -e ".[agent]"`；生产节点通过离线 kit 的 `bootstrap-agent.sh` 部署。
 
 ## 核心接口与 CLI
 

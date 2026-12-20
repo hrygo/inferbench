@@ -1,13 +1,19 @@
 """Node Agent service core and FastAPI app factory (whitelist-only endpoints, zero generic shell)."""
 
-from __future__ import annotations
-
+import gzip
 import hmac
+import ipaddress
+import json
+import logging
 import re
 import shutil
+import socket
 import tempfile
 import threading
 import time
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,17 +23,46 @@ except ImportError:  # pragma: no cover
     Response = Any
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.collectors.host_psutil import collect_listening_process_fingerprints
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadGenEngine, LoadMode, StageSpec
 from inferbench.domain.protocol import is_protocol_compatible
 from inferbench.interfaces.agent_api.lease_watchdog import AgentLeaseWatchdog
+from inferbench.interfaces.agent_api.ring_buffer import BackgroundTelemetrySampler, TelemetryRingBuffer
 from inferbench.ports.collector import CollectorPort
 
+logger = logging.getLogger(__name__)
+
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 
 class AgentAuthError(PermissionError):
     """Raised on missing/invalid X-Cluster-Token or incompatible X-Protocol-Version."""
+
+
+def _is_allowed_metrics_url(url: str, *, allow_remote: bool = False) -> bool:
+    parsed = urllib.parse.urlsplit(url.strip())
+    if parsed.scheme not in ("http", "https"):
+        return False
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return False
+    if allow_remote:
+        return True
+    if host in _LOOPBACK_HOSTS:
+        return True
+    try:
+        addr = ipaddress.ip_address(host)
+        if addr.is_loopback:
+            return True
+    except ValueError:
+        pass
+    try:
+        local_ips = {socket.gethostbyname(socket.gethostname())}
+    except OSError:
+        local_ips = set()
+    return host in local_ips
 
 
 class NodeAgentService:
@@ -42,6 +77,12 @@ class NodeAgentService:
         loadgen_router: LoadGenRouter,
         work_root: Path | None = None,
         max_retained_jobs: int = 32,
+        max_concurrent_jobs: int = 1,
+        capabilities_cache_ttl_sec: float = 5.0,
+        allow_remote_metrics_urls: bool = False,
+        telemetry_buffer_capacity: int = 3600,
+        telemetry_sample_interval_sec: float = 1.0,
+        auto_start_sampler: bool = False,
     ) -> None:
         self._node_id = node_id
         self._cluster_token = cluster_token
@@ -51,10 +92,50 @@ class NodeAgentService:
         self._work_root = work_root or Path(tempfile.gettempdir()) / "inferbench-agent"
         self._work_root.mkdir(parents=True, exist_ok=True)
         self._max_retained_jobs = max(1, int(max_retained_jobs))
+        self._max_concurrent_jobs = max(1, int(max_concurrent_jobs))
+        self._capabilities_cache_ttl_sec = max(0.0, float(capabilities_cache_ttl_sec))
+        self._allow_remote_metrics_urls = bool(allow_remote_metrics_urls)
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_stops: dict[str, Callable[[], bool]] = {}
         self._job_dirs: dict[str, Path] = {}
         self._jobs_lock = threading.RLock()
+        self._caps_lock = threading.Lock()
+        self._caps_cache: tuple[float, dict[str, Any]] | None = None
+        self._telemetry_buffer = TelemetryRingBuffer(capacity=telemetry_buffer_capacity)
+        self._telemetry_sampler = BackgroundTelemetrySampler(
+            buffer=self._telemetry_buffer,
+            collect_fn=lambda urls: self._collector.collect(node_id=self._node_id, metrics_urls=urls).to_dict(),
+            interval_sec=telemetry_sample_interval_sec,
+        )
+        self._cleanup_orphan_job_dirs_on_startup()
+        if auto_start_sampler:
+            self._telemetry_sampler.start()
+
+    def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
+        validated: list[str] = []
+        for raw_url in metrics_urls:
+            url = str(raw_url).strip()
+            if not url:
+                continue
+            if not _is_allowed_metrics_url(url, allow_remote=self._allow_remote_metrics_urls):
+                raise ValueError(f"Disallowed metrics_url (must be local http/https endpoint): {url!r}")
+            validated.append(url)
+        return tuple(validated)
+
+    def _cleanup_orphan_job_dirs_on_startup(self) -> None:
+        jobs_root = self._work_root / "jobs"
+        if not jobs_root.is_dir():
+            return
+        try:
+            dirs = sorted(
+                (p for p in jobs_root.iterdir() if p.is_dir()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for stale in dirs[self._max_retained_jobs :]:
+                shutil.rmtree(stale, ignore_errors=True)
+        except OSError:
+            pass
 
     def _safe_job_dir(self, job_id: str) -> Path:
         if not _SAFE_JOB_ID_RE.match(job_id) or job_id in (".", "..") or ".." in job_id:
@@ -82,6 +163,30 @@ class NodeAgentService:
         for d in dirs:
             shutil.rmtree(d, ignore_errors=True)
 
+    @staticmethod
+    def _write_traces_file(job_dir: Path, traces: list[dict[str, Any]]) -> Path:
+        job_dir.mkdir(parents=True, exist_ok=True)
+        traces_path = job_dir / "traces.jsonl.gz"
+        with gzip.open(traces_path, "wt", encoding="utf-8") as fh:
+            for item in traces:
+                fh.write(json.dumps(item, ensure_ascii=False) + "\n")
+        return traces_path
+
+    @staticmethod
+    def _read_traces_file(traces_path: Path | None) -> list[dict[str, Any]]:
+        if traces_path is None or not traces_path.is_file():
+            return []
+        records: list[dict[str, Any]] = []
+        try:
+            with gzip.open(traces_path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    s = line.strip()
+                    if s:
+                        records.append(json.loads(s))
+        except Exception as exc:
+            logger.warning("Failed to load persisted traces from %s: %s", traces_path, exc)
+        return records
+
     def verify_headers(self, *, token: str, protocol_version: str) -> None:
         if not self._cluster_token or not hmac.compare_digest(token or "", self._cluster_token):
             raise AgentAuthError("Invalid or missing X-Cluster-Token")
@@ -103,13 +208,62 @@ class NodeAgentService:
             "monotonic_ns": time.monotonic_ns(),
             "active_lease": lease.to_dict() if lease else None,
             "running_jobs": running,
+            "telemetry_sampler": self._telemetry_sampler.status(),
         }
 
-    def capabilities(self) -> dict[str, Any]:
-        return self._collector.capabilities().to_dict()
+    def capabilities(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        now = time.monotonic()
+        if not force_refresh and self._capabilities_cache_ttl_sec > 0:
+            with self._caps_lock:
+                if self._caps_cache is not None and (now - self._caps_cache[0]) < self._capabilities_cache_ttl_sec:
+                    return dict(self._caps_cache[1])
+        caps = self._collector.capabilities().to_dict()
+        if self._capabilities_cache_ttl_sec > 0:
+            with self._caps_lock:
+                self._caps_cache = (time.monotonic(), dict(caps))
+        return caps
 
     def collect_metrics(self, *, metrics_urls: tuple[str, ...] = ()) -> dict[str, Any]:
-        return self._collector.collect(node_id=self._node_id, metrics_urls=metrics_urls).to_dict()
+        validated = self._validate_metrics_urls(metrics_urls)
+        sample = self._collector.collect(node_id=self._node_id, metrics_urls=validated).to_dict()
+        self._telemetry_buffer.append(sample)
+        return sample
+
+    def get_telemetry_history(
+        self,
+        *,
+        since_ts_ns: int = 0,
+        until_ts_ns: int | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        result = self._telemetry_buffer.query(
+            since_ts_ns=since_ts_ns,
+            until_ts_ns=until_ts_ns,
+            limit=limit,
+        )
+        result["node_id"] = self._node_id
+        return result
+
+    def get_telemetry_sampler_status(self) -> dict[str, Any]:
+        status = self._telemetry_sampler.status()
+        status["node_id"] = self._node_id
+        return status
+
+    def start_telemetry_sampler(
+        self,
+        *,
+        interval_sec: float | None = None,
+        metrics_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        validated = self._validate_metrics_urls(metrics_urls) if metrics_urls is not None else None
+        status = self._telemetry_sampler.start(interval_sec=interval_sec, metrics_urls=validated)
+        status["node_id"] = self._node_id
+        return status
+
+    def stop_telemetry_sampler(self) -> dict[str, Any]:
+        status = self._telemetry_sampler.stop()
+        status["node_id"] = self._node_id
+        return status
 
     def collect_preflight(self) -> bytes:
         with tempfile.TemporaryDirectory(dir=self._work_root) as td:
@@ -124,33 +278,58 @@ class NodeAgentService:
         fetch_json: Any | None = None,
     ) -> dict[str, Any]:
         """Read-only probe of local OpenAI-compatible /v1/models endpoints on listening ports."""
-        import json as _json
         import urllib.request as _urlreq
 
         target_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
         if not target_ports:
-            caps = self._collector.capabilities()
-            target_ports = tuple(int(p) for p in getattr(caps, "listening_ports", ()) if 1 <= int(p) <= 65535)
+            caps = self.capabilities()
+            target_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
 
         def _default_fetch(url: str, timeout: float) -> dict[str, Any]:
             req = _urlreq.Request(url, headers={"Accept": "application/json"}, method="GET")
             with _urlreq.urlopen(req, timeout=timeout) as resp:  # noqa: S310
-                return _json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8"))
 
         getter = fetch_json or _default_fetch
         loopback = "127.0.0.1"
-        endpoints: list[dict[str, Any]] = []
-        for port in target_ports:
+
+        def _probe_one(port: int) -> dict[str, Any]:
             url = f"http://{loopback}:{port}/v1/models"
             try:
                 payload = getter(url, float(timeout_sec))
                 models = [
-                    str(item.get("id")) for item in (payload.get("data") or ()) if isinstance(item, dict) and item.get("id")
+                    str(item.get("id"))
+                    for item in (payload.get("data") or ())
+                    if isinstance(item, dict) and item.get("id")
                 ]
-                endpoints.append({"port": port, "ok": True, "models": models})
+                return {"port": port, "ok": True, "models": models}
             except Exception as exc:
-                endpoints.append({"port": port, "ok": False, "models": [], "error": str(exc)})
+                return {"port": port, "ok": False, "models": [], "error": str(exc)}
+
+        if len(target_ports) <= 1:
+            endpoints = [_probe_one(p) for p in target_ports]
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(target_ports))) as pool:
+                endpoints = list(pool.map(_probe_one, target_ports))
         return {"node_id": self._node_id, "endpoints": endpoints}
+
+    def probe_processes(
+        self,
+        *,
+        ports: tuple[int, ...] = (),
+        collector_fn: Any | None = None,
+    ) -> dict[str, Any]:
+        """Read-only redacted runtime fingerprint of inference processes bound to listening ports."""
+        target_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
+        if not target_ports:
+            caps = self.capabilities()
+            target_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
+        fn = collector_fn or collect_listening_process_fingerprints
+        fingerprints = fn(ports=target_ports) if target_ports else []
+        return {
+            "node_id": self._node_id,
+            "processes": [fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in fingerprints],
+        }
 
     def acquire_lease(self, *, run_id: str, idempotency_key: str, holder: str, ttl_sec: int) -> dict[str, Any]:
         return self._watchdog.acquire(
@@ -166,6 +345,12 @@ class NodeAgentService:
     def start_local_bench(self, *, job_id: str, run_id: str, spec_dict: dict[str, Any]) -> dict[str, Any]:
         job_dir = self._safe_job_dir(job_id)
         self._watchdog.require_active(run_id=run_id)
+        concurrency = int(spec_dict.get("concurrency", 10))
+        num_requests = int(spec_dict.get("num_requests", 10))
+        if not 1 <= concurrency <= 2048:
+            raise ValueError(f"concurrency must be within 1..2048, got {concurrency}")
+        if not 1 <= num_requests <= 100_000:
+            raise ValueError(f"num_requests must be within 1..100000, got {num_requests}")
         spec = StageSpec(
             seq_no=int(spec_dict.get("seq_no", 1)),
             stage_name=str(spec_dict.get("stage_name", "local_bench")),
@@ -175,8 +360,8 @@ class NodeAgentService:
             engine=LoadGenEngine(spec_dict.get("engine", "httpx")),
             target_urls=tuple(spec_dict.get("target_urls", ())),
             model=str(spec_dict.get("model", "DeepSeek-V4-Flash")),
-            concurrency=int(spec_dict.get("concurrency", 10)),
-            num_requests=int(spec_dict.get("num_requests", 10)),
+            concurrency=concurrency,
+            num_requests=num_requests,
             prompt_tokens=int(spec_dict.get("prompt_tokens", 1024)),
             max_tokens=int(spec_dict.get("max_tokens", 128)),
             extra_params=dict(spec_dict.get("extra_params", {})),
@@ -200,7 +385,22 @@ class NodeAgentService:
             return self._router.stop(spec.engine, job_id)
 
         with self._jobs_lock:
-            self._jobs[job_id] = {"job_id": job_id, "run_id": run_id, "status": "running", "result": None, "error": None}
+            existing = self._jobs.get(job_id)
+            if existing is not None and existing.get("status") == "running":
+                raise RuntimeError(f"Local bench job {job_id!r} is already running")
+            running_count = sum(1 for rec in self._jobs.values() if rec.get("status") == "running")
+            if running_count >= self._max_concurrent_jobs:
+                raise RuntimeError(
+                    f"Node {self._node_id} reached max concurrent local bench jobs ({self._max_concurrent_jobs})"
+                )
+            self._jobs[job_id] = {
+                "job_id": job_id,
+                "run_id": run_id,
+                "status": "running",
+                "result": None,
+                "error": None,
+                "_traces_path": None,
+            }
             self._job_stops[job_id] = _stop_job
             self._job_dirs[job_id] = job_dir
             dirs_to_remove = self._prune_terminal_jobs_locked()
@@ -210,12 +410,15 @@ class NodeAgentService:
             cleanup_dirs: list[Path] = []
             try:
                 res = self._router.run(spec, work_dir=job_dir, job_id=job_id)
+                trace_dicts = [t.to_dict() for t in res.traces]
+                traces_path = self._write_traces_file(job_dir, trace_dicts) if trace_dicts else None
                 with self._jobs_lock:
                     job = self._jobs.get(job_id)
                     if job is not None and job["status"] != "aborted":
                         job["status"] = "completed"
                         job["result"] = res.normalized.to_dict()
-                        job["traces"] = [t.to_dict() for t in res.traces]
+                        job["_traces_path"] = traces_path
+                        job["trace_count"] = len(trace_dicts)
                     cleanup_dirs = self._prune_terminal_jobs_locked()
             except Exception as exc:
                 err = ErrorEnvelope(
@@ -239,7 +442,7 @@ class NodeAgentService:
             run_id=run_id,
             stop_fn=_stop_job,
         )
-        t = threading.Thread(target=_worker, daemon=True)
+        t = threading.Thread(target=_worker, name=f"inferbench-job-{job_id}", daemon=True)
         t.start()
         return {"ok": True, "job_id": job_id, "status": "running"}
 
@@ -247,7 +450,11 @@ class NodeAgentService:
         with self._jobs_lock:
             if job_id not in self._jobs:
                 raise KeyError(f"Unknown local bench job: {job_id}")
-            return dict(self._jobs[job_id])
+            rec = dict(self._jobs[job_id])
+        traces_path = rec.pop("_traces_path", None)
+        if rec.get("status") == "completed":
+            rec["traces"] = self._read_traces_file(traces_path)
+        return rec
 
     def stop_local_bench(self, job_id: str) -> dict[str, Any]:
         with self._jobs_lock:
@@ -266,12 +473,65 @@ class NodeAgentService:
             self._cleanup_dirs(dirs_to_remove)
         return {"ok": True, "stopped": True}
 
+    def shutdown(self) -> None:
+        """Gracefully stop background telemetry sampler, local bench jobs, and lease timers on process exit."""
+        self._telemetry_sampler.stop()
+        self._watchdog.shutdown()
+        with self._jobs_lock:
+            stops = [
+                self._job_stops[jid]
+                for jid, rec in self._jobs.items()
+                if rec.get("status") == "running" and jid in self._job_stops
+            ]
+        for stop_fn in stops:
+            try:
+                stop_fn()
+            except Exception as exc:  # pragma: no cover - defensive shutdown
+                logger.warning("Error stopping job during shutdown: %s", exc)
 
-def create_agent_fastapi_app(service: NodeAgentService) -> Any:
+
+def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None = None) -> Any:
     """Create FastAPI ASGI app exposing the strict whitelist Node Agent API."""
     from fastapi import Depends, FastAPI, Header, HTTPException  # type: ignore[import-not-found]
+    from pydantic import BaseModel, Field  # type: ignore[import-not-found]
 
-    app = FastAPI(title="inferbench-agent", version=__version__)
+    class _CollectMetricsBody(BaseModel):
+        metrics_urls: list[str] = Field(default_factory=list)
+
+    class _TelemetrySamplerStartBody(BaseModel):
+        interval_sec: float | None = Field(default=None, ge=0.2, le=60.0)
+        metrics_urls: list[str] | None = Field(default=None)
+
+    class _LeaseAcquireBody(BaseModel):
+        run_id: str = Field(min_length=1, max_length=128)
+        idempotency_key: str | None = Field(default=None, max_length=128)
+        holder: str = Field(default="control_plane", max_length=128)
+        ttl_sec: int = Field(default=300, ge=5, le=86400)
+
+    class _LeaseRenewBody(BaseModel):
+        run_id: str = Field(min_length=1, max_length=128)
+        ttl_sec: int = Field(default=300, ge=5, le=86400)
+
+    class _LeaseReleaseBody(BaseModel):
+        run_id: str = Field(min_length=1, max_length=128)
+
+    class _BenchStartBody(BaseModel):
+        job_id: str = Field(min_length=1, max_length=128)
+        run_id: str | None = Field(default=None, max_length=128)
+        spec: dict[str, Any]
+
+    @asynccontextmanager
+    async def _lifespan(_app: Any) -> Any:
+        if registrar is not None:
+            registrar.start()
+        try:
+            yield
+        finally:
+            if registrar is not None:
+                registrar.stop()
+            service.shutdown()
+
+    app = FastAPI(title="inferbench-agent", version=__version__, lifespan=_lifespan)
 
     def _auth(
         x_cluster_token: str = Header(default=""),
@@ -291,9 +551,39 @@ def create_agent_fastapi_app(service: NodeAgentService) -> Any:
         return service.capabilities()
 
     @app.post("/v1/collect/metrics", dependencies=[Depends(_auth)])
-    def post_collect_metrics(body: dict[str, Any]) -> dict[str, Any]:
-        urls = tuple(str(u) for u in body.get("metrics_urls", ()))
-        return service.collect_metrics(metrics_urls=urls)
+    def post_collect_metrics(body: _CollectMetricsBody) -> dict[str, Any]:
+        try:
+            return service.collect_metrics(metrics_urls=tuple(body.metrics_urls))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/telemetry/history", dependencies=[Depends(_auth)])
+    def get_telemetry_history(
+        since_ts_ns: int = 0,
+        until_ts_ns: int | None = None,
+        limit: int = 500,
+    ) -> dict[str, Any]:
+        return service.get_telemetry_history(
+            since_ts_ns=since_ts_ns,
+            until_ts_ns=until_ts_ns,
+            limit=limit,
+        )
+
+    @app.get("/v1/telemetry/status", dependencies=[Depends(_auth)])
+    def get_telemetry_status() -> dict[str, Any]:
+        return service.get_telemetry_sampler_status()
+
+    @app.post("/v1/telemetry/sampler/start", dependencies=[Depends(_auth)])
+    def post_telemetry_sampler_start(body: _TelemetrySamplerStartBody) -> dict[str, Any]:
+        try:
+            urls = tuple(body.metrics_urls) if body.metrics_urls is not None else None
+            return service.start_telemetry_sampler(interval_sec=body.interval_sec, metrics_urls=urls)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.post("/v1/telemetry/sampler/stop", dependencies=[Depends(_auth)])
+    def post_telemetry_sampler_stop() -> dict[str, Any]:
+        return service.stop_telemetry_sampler()
 
     @app.post("/v1/collect/preflight", dependencies=[Depends(_auth)])
     def post_collect_preflight() -> Response:
@@ -304,38 +594,43 @@ def create_agent_fastapi_app(service: NodeAgentService) -> Any:
         parsed = tuple(int(p.strip()) for p in ports.split(",") if p.strip().isdigit()) if ports else ()
         return service.probe_models(ports=parsed)
 
+    @app.get("/v1/processes/probe", dependencies=[Depends(_auth)])
+    def get_processes_probe(ports: str = "") -> dict[str, Any]:
+        parsed = tuple(int(p.strip()) for p in ports.split(",") if p.strip().isdigit()) if ports else ()
+        return service.probe_processes(ports=parsed)
+
     @app.post("/v1/lease/acquire", dependencies=[Depends(_auth)])
-    def post_lease_acquire(body: dict[str, Any]) -> dict[str, Any]:
+    def post_lease_acquire(body: _LeaseAcquireBody) -> dict[str, Any]:
         try:
             return service.acquire_lease(
-                run_id=str(body["run_id"]),
-                idempotency_key=str(body.get("idempotency_key", body["run_id"])),
-                holder=str(body.get("holder", "control_plane")),
-                ttl_sec=int(body.get("ttl_sec", 300)),
+                run_id=body.run_id,
+                idempotency_key=body.idempotency_key or body.run_id,
+                holder=body.holder,
+                ttl_sec=body.ttl_sec,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @app.post("/v1/lease/renew", dependencies=[Depends(_auth)])
-    def post_lease_renew(body: dict[str, Any]) -> dict[str, Any]:
+    def post_lease_renew(body: _LeaseRenewBody) -> dict[str, Any]:
         try:
-            return service.renew_lease(run_id=str(body["run_id"]), ttl_sec=int(body.get("ttl_sec", 300)))
+            return service.renew_lease(run_id=body.run_id, ttl_sec=body.ttl_sec)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @app.post("/v1/lease/release", dependencies=[Depends(_auth)])
-    def post_lease_release(body: dict[str, Any]) -> dict[str, Any]:
-        return service.release_lease(run_id=str(body["run_id"]))
+    def post_lease_release(body: _LeaseReleaseBody) -> dict[str, Any]:
+        return service.release_lease(run_id=body.run_id)
 
     @app.post("/v1/bench/start", dependencies=[Depends(_auth)])
-    def post_bench_start(body: dict[str, Any]) -> dict[str, Any]:
+    def post_bench_start(body: _BenchStartBody) -> dict[str, Any]:
         try:
             return service.start_local_bench(
-                job_id=str(body["job_id"]),
-                run_id=str(body.get("run_id", body["job_id"])),
-                spec_dict=dict(body["spec"]),
+                job_id=body.job_id,
+                run_id=body.run_id or body.job_id,
+                spec_dict=dict(body.spec),
             )
-        except ValueError as exc:
+        except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

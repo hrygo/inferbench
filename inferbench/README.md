@@ -23,7 +23,7 @@ inferbench doctor
 源码开发：
 
 ```bash
-python -m pip install -e "./inferbench[dev]"
+python -m pip install -e ".[dev]"
 pytest -q
 ```
 

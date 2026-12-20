@@ -14,7 +14,7 @@ inferbench doctor
 inferbench api nodes
 ```
 
-源码环境按需安装独立发行包：`python -m pip install -e "./inferbench[control]"`（控制面）、`"./inferbench[analysis]"`（离线分析）或 `"./inferbench[dev]"`（完整工具链）。
+源码环境按需安装独立发行包：`python -m pip install -e ".[control]"`（控制面）、`".[analysis]"`（离线分析）或 `".[dev]"`（完整工具链）。
 
 ## 1. 两阶段执行契约（人工确认 → 无人值守闭环）
 

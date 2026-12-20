@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from inferbench.adapters.collectors.engine_prom import fetch_engine_metrics
+from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
 from inferbench.adapters.collectors.host_psutil import collect_host_metrics
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
@@ -18,6 +18,16 @@ _HY_MEM_RE = re.compile(r"VRAM\s+Total\s+Memory\s*\(B\)\s*:\s*(\d+)", re.IGNOREC
 _HY_USED_RE = re.compile(r"VRAM\s+Total\s+Used\s+Memory\s*\(B\)\s*:\s*(\d+)", re.IGNORECASE)
 _HY_MIB_ROW_RE = re.compile(r"(\d+(?:\.\d+)?)\s*MiB\s*/\s*(\d+(?:\.\d+)?)\s*MiB", re.IGNORECASE)
 _HY_UTIL_RE = re.compile(r"DCU\s+use\s*\(%\)\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+_HY_TEMP_RE = re.compile(r"Temperature\s*(?:\([^)]*\))?\s*(?:\(C\))?\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+_HY_POWER_RE = re.compile(
+    r"(?:Average\s+Graphics\s+Package\s+Power|Current\s+Socket\s+Graphics\s+Package\s+Power|Power)\s*\(W\)\s*:\s*(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_HY_CLOCK_RE = re.compile(r"(?:sclk|DCU\s+clock)[^\n]*?\(?(\d+(?:\.\d+)?)\s*MHz\)?", re.IGNORECASE)
+_HY_HEALTH_FAULT_RE = re.compile(
+    r"\b(?:uncorrectable|hardware\s+fault|ras\s+error|ecc\s+error\s*:\s*[1-9]\d*)\b",
+    re.IGNORECASE,
+)
 
 
 class HygonCollector:
@@ -73,6 +83,12 @@ class HygonCollector:
         hbm_total_gib: float | None = None
         hbm_peak_pct: float | None = None
         util_avg: float | None = None
+        util_min: float | None = None
+        util_max: float | None = None
+        temp_max_c: float | None = None
+        power_total_w: float | None = None
+        clock_avg_mhz: float | None = None
+        hw_health_ok: bool | None = None
 
         if res.timed_out:
             status = "timeout"
@@ -106,21 +122,33 @@ class HygonCollector:
             utils = [float(x) for x in _HY_UTIL_RE.findall(res.stdout)]
             if utils:
                 util_avg = round(sum(utils) / len(utils), 2)
+                util_min = round(min(utils), 2)
+                util_max = round(max(utils), 2)
 
-        retracted_total: int | None = None
-        cache_hit: float | None = None
-        queue_depth: int | None = None
-        for murl in metrics_urls:
-            try:
-                em = fetch_engine_metrics(murl)
-                if em.retracted_total is not None:
-                    retracted_total = (retracted_total or 0) + em.retracted_total
-                if em.cache_hit_rate is not None:
-                    cache_hit = em.cache_hit_rate
-                if em.queue_depth is not None:
-                    queue_depth = (queue_depth or 0) + em.queue_depth
-            except Exception:
-                continue
+            sensor_text = res.stdout
+            if not _HY_TEMP_RE.search(sensor_text) and not _HY_POWER_RE.search(sensor_text):
+                sensor_res = self._runner.run(
+                    ("hy-smi", "--showtemp", "--showpower", "--showclocks"),
+                    timeout_sec=self._timeout,
+                )
+                if sensor_res.ok and sensor_res.stdout:
+                    sensor_text = sensor_text + "\n" + sensor_res.stdout
+
+            temps = [float(x) for x in _HY_TEMP_RE.findall(sensor_text)]
+            if temps:
+                temp_max_c = round(max(temps), 1)
+            powers = [float(x) for x in _HY_POWER_RE.findall(sensor_text)]
+            if powers:
+                power_total_w = round(sum(powers), 1)
+            clocks = [float(x) for x in _HY_CLOCK_RE.findall(sensor_text)]
+            if clocks:
+                clock_avg_mhz = round(sum(clocks) / len(clocks), 1)
+            hw_health_ok = not bool(_HY_HEALTH_FAULT_RE.search(sensor_text))
+
+        util_imbalance = (
+            round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
+        )
+        em = aggregate_engine_metrics(metrics_urls)
 
         return TelemetrySample(
             ts_ns=ts_ns,
@@ -130,13 +158,31 @@ class HygonCollector:
             hbm_total_gib=hbm_total_gib,
             hbm_peak_pct=hbm_peak_pct,
             card_util_avg_pct=util_avg,
+            card_util_min_pct=util_min,
+            card_util_max_pct=util_max,
+            card_util_imbalance_pct=util_imbalance,
+            card_temp_max_c=temp_max_c,
+            card_power_total_w=power_total_w,
+            card_clock_avg_mhz=clock_avg_mhz,
+            hw_health_ok=hw_health_ok,
             host_ram_used_gib=host.ram_used_gib,
             host_ram_total_gib=host.ram_total_gib,
             host_ram_pct=host.ram_pct,
             cpu_util_pct=host.cpu_util_pct,
-            engine_retracted_total=retracted_total,
-            engine_cache_hit_rate=cache_hit,
-            engine_queue_depth=queue_depth,
+            net_err_total=host.net_err_total,
+            net_drop_total=host.net_drop_total,
+            engine_retracted_total=em.retracted_total,
+            engine_cache_hit_rate=em.cache_hit_rate,
+            engine_queue_depth=em.queue_depth,
+            engine_running_requests=em.running_requests,
+            engine_kv_cache_usage_pct=em.kv_cache_usage_pct,
+            engine_prompt_tokens_total=em.prompt_tokens_total,
+            engine_cached_tokens_total=em.cached_tokens_total,
+            engine_hicache_host_used_tokens=em.hicache_host_used_tokens,
+            engine_hicache_load_back_tokens_total=em.hicache_load_back_tokens_total,
+            engine_queue_time_avg_ms=em.queue_time_avg_ms,
+            engine_prefill_time_avg_ms=em.prefill_time_avg_ms,
+            engine_decode_time_avg_ms=em.decode_time_avg_ms,
             collector_status=status,
             collector_error=err_msg,
         )

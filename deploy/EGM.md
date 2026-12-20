@@ -16,7 +16,7 @@ InferBench 部署边界：两个根级 Bash 安装器把离线工具包解包到
 ### 安装器与回滚
 
 - 两个安装器均使用 `set -euo pipefail`；缺少可执行 `runtime/bin/python3` 时在切换 `current` 前失败。
-- 离线包按独立 `inferbench` 发行树交付，必须包含 `inferbench/pyproject.toml`；两个安装器在导入依赖前校验 `inferbench.__file__` 位于当前 release 目录，避免误用宿主源码。
+- 离线包按独立 `inferbench` 发行树交付，必须包含仓库根 `pyproject.toml`；两个安装器在导入依赖前校验 `inferbench.__file__` 位于当前 release 目录，避免误用宿主源码。
 - 固定顺序：解包 → runtime/import/manifest 校验 → 原子切换 `current` → 写环境文件 → 安装/重启 unit → 60 秒健康 watchdog → 失败回滚。切换/回滚统一使用 `ln -sfn <release> current.next && mv -Tf current.next current`，且仅当上一版本目录仍存在时回滚。
 - Agent watchdog 必须同时发送 `X-Cluster-Token` 与 `X-Protocol-Version: 1.0`；Control watchdog 请求无认证头的 `/v1/health`。
 - `kit_manifest.json` 可选；存在时其中每个 `bundled_external_tools` 都必须通过 `inferbench ... toolchain status --require <tool>`，否则安装中止。
@@ -36,7 +36,7 @@ InferBench 部署边界：两个根级 Bash 安装器把离线工具包解包到
 - `verify-k8s.sh` 在执行 `kubectl apply` 前把清单中的字面占位镜像 `inferbench-local:dev` 替换为本次镜像 tag；harness、`Secret/inferbench-secret` 与 Agent readiness probe 必须使用同一个 cluster token。
 - Control Plane 固定 `replicas: 1` 且 `strategy.type: Recreate`，避免同一 SQLite PVC 被两个 Pod 同时挂载；Agent 拓扑固定为 `NODE-0..NODE-5`（Hygon）与 `NODE-6`/`NODE-7`（Ascend）。
 - K8s 镜像故意不携带外部工具链，规划 `evalscope` 阶段必须 fail-closed 返回 HTTP 400 且 detail 含 `unavailable`。
-- K8s Dockerfile 在独立构建阶段从 `inferbench/pyproject.toml` 构建 wheelhouse，并以 `inferbench[control,agent]` 安装到运行阶段；镜像不携带仓库中的其他应用代码。
+- K8s Dockerfile 在独立构建阶段从仓库根 `pyproject.toml` 构建 wheelhouse，并以 `inferbench[control,agent]` 安装到运行阶段；镜像不携带仓库中的其他应用代码。
 - Mock LLM 的 `cache_hit_rate` 固定为 `0.91`；`mock-error` 注入 503，`mock-retract` 增加 `sglang:num_retracted_reqs`；运行请求计数与 retraction 只在 `_STATE_LOCK` 下修改，活动请求在 `finally` 中递减以免断连泄漏。
 - Agent `/v1/health` 需要 Token 与兼容的 `X-Protocol-Version`；harness 的所有 Agent 调用都发送这两个头。
 - `verify-k8s.sh` 通过 `EXIT` trap 在 `node1` 缩容后恢复 `replicas=1`；验证覆盖租约冲突 `leased by run`、TTL 续租至少产生两个不同 `expires_at`、过期租约中止本地压测、Control 重启把孤儿 job/export 标失败、节点故障 fail-closed 与恢复后重跑成功。

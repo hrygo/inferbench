@@ -50,7 +50,7 @@ class TestOfflineKitBuilder(unittest.TestCase):
             package = root / "inferbench"
             package.mkdir(parents=True)
             (package / "__init__.py").write_text("", encoding="utf-8")
-            (package / "pyproject.toml").write_text("[project]\nname = \"inferbench\"\n", encoding="utf-8")
+            (root / "pyproject.toml").write_text("[project]\nname = \"inferbench\"\n", encoding="utf-8")
             egg_info = package / "inferbench.egg-info"
             egg_info.mkdir()
             (egg_info / "PKG-INFO").write_text("build residue", encoding="utf-8")
@@ -62,7 +62,7 @@ class TestOfflineKitBuilder(unittest.TestCase):
 
             with tarfile.open(kit.archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
-            self.assertIn("inferbench/pyproject.toml", names)
+            self.assertIn("pyproject.toml", names)
             self.assertFalse(any(".egg-info" in name or "__pycache__" in name for name in names))
 
     def test_build_dual_arch_kits_and_verify_manifest(self) -> None:
@@ -77,8 +77,8 @@ class TestOfflineKitBuilder(unittest.TestCase):
                 with tarfile.open(k.archive_path, "r:gz") as tar:
                     names = set(tar.getnames())
                     self.assertIn("kit_manifest.json", names)
-                    self.assertIn("inferbench/pyproject.toml", names)
-                    self.assertNotIn("pyproject.toml", names)
+                    self.assertIn("pyproject.toml", names)
+                    self.assertNotIn("inferbench/pyproject.toml", names)
                     self.assertIn("deploy/bootstrap-agent.sh", names)
                     self.assertIn("deploy/install-control.sh", names)
                     manifest = json.loads(tar.extractfile("kit_manifest.json").read().decode("utf-8"))  # type: ignore[union-attr]

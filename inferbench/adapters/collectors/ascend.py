@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from inferbench.adapters.collectors.engine_prom import fetch_engine_metrics
+from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
 from inferbench.adapters.collectors.host_psutil import collect_host_metrics
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
@@ -15,9 +15,12 @@ from inferbench.domain.models import Arch, NodeCapabilities, TelemetrySample, Ve
 from inferbench.ports.runner import CommandRunnerPort
 
 # Matches typical `npu-smi info` HBM column like `45120 / 65536` (MB/MiB) and AICore util
-_NPU_HBM_RE = re.compile(r"(\d+)\s*/\s*(\d+)\s*\|?\s*$")
 _NPU_HBM_INLINE_RE = re.compile(r"\b(\d{3,6})\s*/\s*(\d{4,6})\b")
 _NPU_AICORE_RE = re.compile(r"\|\s*(\d{1,3})\s+\d+\s*/\s*\d+\s+(\d{1,6})\s*/\s*(\d{4,6})")
+_NPU_HEALTH_POWER_TEMP_RE = re.compile(
+    r"\|\s*(OK|Warning|Alarm|Critical|Error)\s*\|\s*(\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
 
 
 class AscendCollector:
@@ -72,6 +75,11 @@ class AscendCollector:
         hbm_total_gib: float | None = None
         hbm_peak_pct: float | None = None
         util_avg: float | None = None
+        util_min: float | None = None
+        util_max: float | None = None
+        temp_max_c: float | None = None
+        power_total_w: float | None = None
+        hw_health_ok: bool | None = None
 
         if res.timed_out:
             status = "timeout"
@@ -91,21 +99,21 @@ class AscendCollector:
             utils = [float(m.group(1)) for m in _NPU_AICORE_RE.finditer(res.stdout)]
             if utils:
                 util_avg = round(sum(utils) / len(utils), 2)
+                util_min = round(min(utils), 2)
+                util_max = round(max(utils), 2)
 
-        retracted_total: int | None = None
-        cache_hit: float | None = None
-        queue_depth: int | None = None
-        for murl in metrics_urls:
-            try:
-                em = fetch_engine_metrics(murl)
-                if em.retracted_total is not None:
-                    retracted_total = (retracted_total or 0) + em.retracted_total
-                if em.cache_hit_rate is not None:
-                    cache_hit = em.cache_hit_rate
-                if em.queue_depth is not None:
-                    queue_depth = (queue_depth or 0) + em.queue_depth
-            except Exception:
-                continue
+            health_ok, temps, powers = _extract_npu_health_sensors(res.stdout)
+            if health_ok is not None:
+                hw_health_ok = health_ok
+            if temps:
+                temp_max_c = round(max(temps), 1)
+            if powers:
+                power_total_w = round(sum(powers), 1)
+
+        util_imbalance = (
+            round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
+        )
+        em = aggregate_engine_metrics(metrics_urls)
 
         return TelemetrySample(
             ts_ns=ts_ns,
@@ -115,13 +123,30 @@ class AscendCollector:
             hbm_total_gib=hbm_total_gib,
             hbm_peak_pct=hbm_peak_pct,
             card_util_avg_pct=util_avg,
+            card_util_min_pct=util_min,
+            card_util_max_pct=util_max,
+            card_util_imbalance_pct=util_imbalance,
+            card_temp_max_c=temp_max_c,
+            card_power_total_w=power_total_w,
+            hw_health_ok=hw_health_ok,
             host_ram_used_gib=host.ram_used_gib,
             host_ram_total_gib=host.ram_total_gib,
             host_ram_pct=host.ram_pct,
             cpu_util_pct=host.cpu_util_pct,
-            engine_retracted_total=retracted_total,
-            engine_cache_hit_rate=cache_hit,
-            engine_queue_depth=queue_depth,
+            net_err_total=host.net_err_total,
+            net_drop_total=host.net_drop_total,
+            engine_retracted_total=em.retracted_total,
+            engine_cache_hit_rate=em.cache_hit_rate,
+            engine_queue_depth=em.queue_depth,
+            engine_running_requests=em.running_requests,
+            engine_kv_cache_usage_pct=em.kv_cache_usage_pct,
+            engine_prompt_tokens_total=em.prompt_tokens_total,
+            engine_cached_tokens_total=em.cached_tokens_total,
+            engine_hicache_host_used_tokens=em.hicache_host_used_tokens,
+            engine_hicache_load_back_tokens_total=em.hicache_load_back_tokens_total,
+            engine_queue_time_avg_ms=em.queue_time_avg_ms,
+            engine_prefill_time_avg_ms=em.prefill_time_avg_ms,
+            engine_decode_time_avg_ms=em.decode_time_avg_ms,
             collector_status=status,
             collector_error=err_msg,
         )
@@ -151,3 +176,23 @@ def _extract_npu_hbm_pairs(stdout: str) -> list[tuple[float, float]]:
                 if float(t) >= 16384:
                     pairs.append((float(u), float(t)))
     return pairs
+
+
+def _extract_npu_health_sensors(stdout: str) -> tuple[bool | None, list[float], list[float]]:
+    """Extract (all_ok, temps_c, powers_w) from `npu-smi info` card rows."""
+    statuses: list[str] = []
+    temps: list[float] = []
+    powers: list[float] = []
+    for m in _NPU_HEALTH_POWER_TEMP_RE.finditer(stdout):
+        statuses.append(m.group(1).upper())
+        raw_a, raw_b = m.group(2), m.group(3)
+        val_a, val_b = float(raw_a), float(raw_b)
+        if "." in raw_b and "." not in raw_a and val_a <= 125.0:
+            temps.append(val_a)
+            powers.append(val_b)
+        else:
+            powers.append(val_a)
+            temps.append(val_b)
+    if not statuses:
+        return None, [], []
+    return all(s == "OK" for s in statuses), temps, powers

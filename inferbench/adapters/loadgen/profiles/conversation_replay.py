@@ -1,0 +1,207 @@
+"""Deterministic multi-turn conversation and OTel GenAI trace replay loadgen profile."""
+
+from __future__ import annotations
+
+import json
+import random
+from pathlib import Path
+from typing import Any
+
+from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, crc32_session_route
+from inferbench.domain.models import StageSpec
+
+_MAX_TRACE_RECORDS = 100_000
+
+
+def _coerce_int(value: Any, default: int, *, minimum: int = 0) -> int:
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(minimum, parsed)
+
+
+def _load_trace_records(extra_params: dict[str, Any]) -> list[dict[str, Any]] | None:
+    raw_records = extra_params.get("trace_records")
+    if isinstance(raw_records, list) and raw_records:
+        valid = [item for item in raw_records if isinstance(item, dict)]
+        if not valid:
+            raise ValueError("conversation_replay trace_records contains no dict records")
+        return valid[:_MAX_TRACE_RECORDS]
+
+    trace_path_val = extra_params.get("trace_path")
+    if isinstance(trace_path_val, str) and trace_path_val.strip():
+        path = Path(trace_path_val.strip())
+        if not path.is_file():
+            raise FileNotFoundError(f"conversation_replay trace_path not found: {path}")
+        records: list[dict[str, Any]] = []
+        with path.open("r", encoding="utf-8") as fh:
+            for line_no, line in enumerate(fh, start=1):
+                s = line.strip()
+                if not s or s.startswith("#"):
+                    continue
+                try:
+                    item = json.loads(s)
+                except json.JSONDecodeError as exc:
+                    raise ValueError(
+                        f"conversation_replay invalid JSON at {path}:{line_no}: {exc.msg}"
+                    ) from exc
+                if isinstance(item, dict):
+                    records.append(item)
+                    if len(records) >= _MAX_TRACE_RECORDS:
+                        break
+        if not records:
+            raise ValueError(f"conversation_replay trace_path contains no valid JSON object records: {path}")
+        return records
+    return None
+
+
+def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[PlannedRequest]:
+    if not records:
+        raise ValueError("conversation_replay trace source contains no valid records")
+    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    repeat = bool(spec.extra_params.get("repeat", False))
+    system_prompt = str(
+        spec.extra_params.get("system_prompt")
+        or "Shared enterprise assistant system prefix for deterministic trace replay."
+    )
+    target_count = max(1, int(spec.num_requests)) if spec.num_requests > 0 else len(records)
+
+    source: list[dict[str, Any]] = []
+    if repeat and len(records) < target_count:
+        for i in range(target_count):
+            source.append(records[i % len(records)])
+    else:
+        source = records[:target_count]
+
+    session_turns: dict[str, int] = {}
+    session_history: dict[str, list[dict[str, str]]] = {}
+    requests: list[PlannedRequest] = []
+
+    for i, rec in enumerate(source):
+        session_id = str(
+            rec.get("session_id")
+            or rec.get("conversation_id")
+            or rec.get("user_id")
+            or f"trace_s{i:03d}"
+        )
+        turn_idx = session_turns.get(session_id, 0)
+        session_turns[session_id] = turn_idx + 1
+
+        prompt_tokens_est = _coerce_int(
+            rec.get("prompt_tokens", rec.get("gen_ai.usage.input_tokens")),
+            spec.prompt_tokens,
+            minimum=1,
+        )
+        max_tokens = _coerce_int(
+            rec.get("max_tokens", rec.get("completion_tokens", rec.get("gen_ai.usage.output_tokens"))),
+            spec.max_tokens,
+            minimum=1,
+        )
+        template_id = str(rec.get("template_id") or "conversation_replay_trace")
+        prefix_key = str(rec.get("prefix_key") or rec.get("shared_prefix") or "default")
+
+        history = session_history.setdefault(
+            session_id,
+            [{"role": "system", "content": f"[{prefix_key}] {system_prompt}"}],
+        )
+        turn_prompt = str(
+            rec.get("prompt_tag")
+            or f"[{session_id} turn {turn_idx} est_tokens={prompt_tokens_est}] Continue analysis."
+        )
+        messages = [*history, {"role": "user", "content": turn_prompt}]
+        history.append({"role": "user", "content": turn_prompt})
+        history.append({"role": "assistant", "content": f"[{session_id} turn {turn_idx} ack]"})
+
+        payload = {
+            "model": spec.model,
+            "stream": True,
+            "max_tokens": max_tokens,
+            "temperature": 0.0,
+            "messages": messages,
+        }
+        requests.append(
+            PlannedRequest(
+                req_id=f"replay_{i:04d}",
+                template_id=template_id,
+                worker_url=crc32_session_route(session_id, urls),
+                payload=payload,
+                prompt_tokens_est=prompt_tokens_est,
+                user_id=session_id,
+                turn_idx=turn_idx,
+                is_cold=(turn_idx == 0),
+            )
+        )
+    return requests
+
+
+def _build_synthetic_seeded(spec: StageSpec) -> list[PlannedRequest]:
+    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    seed = _coerce_int(spec.extra_params.get("seed"), 42, minimum=0)
+    sessions = _coerce_int(spec.extra_params.get("sessions"), 8, minimum=1)
+    turns_per_session = _coerce_int(spec.extra_params.get("turns_per_session"), 4, minimum=1)
+    system_prompt = str(
+        spec.extra_params.get("system_prompt")
+        or "Shared enterprise coding assistant prefix for deterministic replay."
+    )
+    rng = random.Random(seed)
+    target_count = max(1, int(spec.num_requests)) if spec.num_requests > 0 else sessions * turns_per_session
+
+    # Build a causal turn schedule across sessions while shuffling interleaving deterministically.
+    session_next_turn: dict[str, int] = {f"replay_s{idx:03d}": 0 for idx in range(sessions)}
+    session_history: dict[str, list[dict[str, str]]] = {
+        sid: [{"role": "system", "content": system_prompt}] for sid in session_next_turn
+    }
+    session_ids = list(session_next_turn.keys())
+
+    requests: list[PlannedRequest] = []
+    for i in range(target_count):
+        eligible = [sid for sid in session_ids if session_next_turn[sid] < turns_per_session]
+        if not eligible:
+            # Wrap cleanly if num_requests exceeds sessions * turns_per_session
+            for sid in session_ids:
+                session_next_turn[sid] = 0
+                session_history[sid] = [{"role": "system", "content": system_prompt}]
+            eligible = list(session_ids)
+        sid = rng.choice(eligible)
+        turn_idx = session_next_turn[sid]
+        session_next_turn[sid] = turn_idx + 1
+
+        # Deterministic per-turn prompt size jitter within [0.5x, 1.0x] of spec.prompt_tokens
+        jitter_ratio = 0.5 + 0.5 * rng.random()
+        prompt_tokens_est = max(1, int(round(spec.prompt_tokens * jitter_ratio)))
+
+        history = session_history[sid]
+        user_msg = f"[{sid} turn {turn_idx} seed={seed} est_tokens={prompt_tokens_est}] Follow-up step."
+        messages = [*history, {"role": "user", "content": user_msg}]
+        history.append({"role": "user", "content": user_msg})
+        history.append({"role": "assistant", "content": f"[{sid} turn {turn_idx} reply]"})
+
+        payload = {
+            "model": spec.model,
+            "stream": True,
+            "max_tokens": spec.max_tokens,
+            "temperature": 0.0,
+            "messages": messages,
+        }
+        requests.append(
+            PlannedRequest(
+                req_id=f"replay_{i:04d}",
+                template_id="conversation_replay",
+                worker_url=crc32_session_route(sid, urls),
+                payload=payload,
+                prompt_tokens_est=prompt_tokens_est,
+                user_id=sid,
+                turn_idx=turn_idx,
+                is_cold=(turn_idx == 0),
+            )
+        )
+    return requests
+
+
+def build_conversation_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
+    """Build deterministic multi-turn conversation replay requests (trace JSONL or seeded synthetic)."""
+    trace_records = _load_trace_records(dict(spec.extra_params))
+    if trace_records is not None:
+        return _build_from_traces(spec, trace_records)
+    return _build_synthetic_seeded(spec)

@@ -84,6 +84,9 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
     if not str(args.node_id or "").strip():
         print("--node-id or INFERBENCH_NODE_ID is required for `inferbench agent`", file=sys.stderr)
         return 2
+    if not str(args.cluster_token or "").strip():
+        print("--cluster-token or INFERBENCH_CLUSTER_TOKEN is required for `inferbench agent`", file=sys.stderr)
+        return 2
     try:
         import uvicorn
     except ImportError:  # pragma: no cover
@@ -117,13 +120,13 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
             host_ip=str(args.host_ip or ""),
             interval_sec=float(args.heartbeat_interval),
         )
-        registrar.start()
-    app = create_agent_fastapi_app(svc)
+    app = create_agent_fastapi_app(svc, registrar=registrar)
     try:
         uvicorn.run(app, host=args.host, port=args.port)
     finally:
         if registrar is not None:
             registrar.stop()
+        svc.shutdown()
     return 0
 
 
@@ -493,7 +496,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--version", action="version", version=f"inferbench {__version__} (proto {PROTOCOL_VERSION})")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_ctrl = sub.add_parser("serve-control", aliases=["control"], help="Start the control plane HTTP + Web UI server")
+    p_ctrl = sub.add_parser("serve-control", aliases=["control"], help="Start NODE-0 control plane HTTP + Web UI server")
     p_ctrl.add_argument("--host", default="0.0.0.0")
     p_ctrl.add_argument("--port", type=int, default=_env_listen_port("INFERBENCH_CONTROL_PORT", 8800))
     p_ctrl.add_argument("--state-dir", default=default_state_dir())

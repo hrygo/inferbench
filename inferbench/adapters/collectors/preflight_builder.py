@@ -4,12 +4,44 @@ from __future__ import annotations
 
 import io
 import json
+import re
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
 from inferbench.domain.policies import redact_text
 from inferbench.ports.runner import CommandRunnerPort
+
+_ENV_COMM_PREFIXES = (
+    "RCCL_",
+    "NCCL_",
+    "HCCL_",
+    "HSA_",
+    "HIP_",
+    "ASCEND_",
+    "SGLANG_",
+    "VLLM_",
+    "CUDA_",
+)
+_KERNEL_HW_ERROR_RE = re.compile(
+    r"\b(?:ecc|mce|ras|xid|sxid|hccs|roce|npu|dcu|oom|out of memory|killed process|"
+    r"aer|pcie bus error|thermal|throttl|hardware error|corrected error|uncorrectable)\b",
+    re.IGNORECASE,
+)
+_MAX_KERNEL_ERROR_LINES = 200
+
+
+def _filter_comm_env(stdout: str) -> str:
+    """Keep only collective / inference runtime variables to minimize leakage surface."""
+    return "\n".join(line for line in stdout.splitlines() if line.startswith(_ENV_COMM_PREFIXES))
+
+
+def _filter_kernel_hw_errors(stdout: str) -> str:
+    """Keep only hardware/memory/interconnect/thermal error lines, capped to the latest entries."""
+    matched = [line for line in stdout.splitlines() if _KERNEL_HW_ERROR_RE.search(line)]
+    if len(matched) > _MAX_KERNEL_ERROR_LINES:
+        matched = matched[-_MAX_KERNEL_ERROR_LINES:]
+    return "\n".join(matched)
 
 
 def build_readonly_preflight_tar(
@@ -20,7 +52,7 @@ def build_readonly_preflight_tar(
     output_dir: Path,
     timeout_sec: float = 5.0,
 ) -> Path:
-    """Collect read-only host/driver/PCIe/IOMMU/NUMA/cgroup diagnostics and pack a redacted *_raw.tar.gz."""
+    """Collect read-only host/driver/PCIe/IOMMU/NUMA/cgroup/clock/network diagnostics into *_raw.tar.gz."""
     output_dir.mkdir(parents=True, exist_ok=True)
     archive_path = output_dir / f"{node_id}_raw.tar.gz"
 
@@ -33,34 +65,41 @@ def build_readonly_preflight_tar(
         "cgroup.txt": ("cat", "/proc/self/cgroup"),
         "lspci_acs.txt": ("lspci", "-vvv"),
         "env_comm.txt": ("env",),
+        "chronyc.txt": ("chronyc", "tracking"),
+        "timedatectl.txt": ("timedatectl", "status"),
+        "kernel_hw_errors.txt": ("dmesg", "--level=err,crit,alert,emerg"),
+        "net_stats.txt": ("ip", "-s", "link"),
+        "rdma_link.txt": ("rdma", "link"),
     }
     if vendor == "hygon":
         commands["hy_smi.txt"] = ("hy-smi",)
         commands["hy_smi_mem.txt"] = ("hy-smi", "--showmeminfo", "vram")
     elif vendor == "ascend":
         commands["npu_smi.txt"] = ("npu-smi", "info")
+        commands["ascend_hccn.txt"] = ("hccn_tool", "-i", "0", "-link", "-g")
+        commands["ascend_board.txt"] = ("npu-smi", "info", "-t", "board", "-i", "0")
 
-    meta = {
+    meta: dict[str, object] = {
         "node_id": node_id,
         "vendor": vendor,
         "collected_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "sections": {},
     }
+    sections = meta["sections"]
+    assert isinstance(sections, dict)
 
     with tarfile.open(archive_path, "w:gz") as tar:
         for fname, argv in commands.items():
             res = runner.run(argv, timeout_sec=timeout_sec)
             raw_out = res.stdout or ""
             if fname == "env_comm.txt":
-                # Keep only collective / inference runtime variables to minimize leakage surface.
-                keep_prefixes = ("RCCL_", "NCCL_", "HCCL_", "HSA_", "HIP_", "ASCEND_", "SGLANG_", "VLLM_", "CUDA_")
-                raw_out = "\n".join(
-                    line for line in raw_out.splitlines() if line.startswith(keep_prefixes)
-                )
+                raw_out = _filter_comm_env(raw_out)
+            elif fname == "kernel_hw_errors.txt":
+                raw_out = _filter_kernel_hw_errors(raw_out)
             body = redact_text(raw_out)
             if res.stderr:
                 body += "\n--- STDERR ---\n" + redact_text(res.stderr)
-            meta["sections"][fname] = {
+            sections[fname] = {
                 "ok": res.ok,
                 "returncode": res.returncode,
                 "timed_out": res.timed_out,

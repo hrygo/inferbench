@@ -37,7 +37,7 @@ jobs:
       - name: Install InferBench with dev extras
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -e "./inferbench[dev]"
+          python -m pip install -e ".[dev]"
       - name: Ruff
         run: ruff check .
       - name: Pytest
@@ -78,7 +78,7 @@ jobs:
           DIST_DIR="$RUNNER_TEMP/inferbench-dist"
           SDIST_SOURCE_DIR="$RUNNER_TEMP/inferbench-sdist-source"
           REBUILT_DIR="$RUNNER_TEMP/inferbench-rebuilt"
-          python -m build --sdist --wheel --outdir "$DIST_DIR" inferbench
+          python -m build --sdist --wheel --outdir "$DIST_DIR" .
           python - "$DIST_DIR" <<'PY'
           import email
           import sys
@@ -106,13 +106,13 @@ jobs:
           for asset in (
               "pyproject.toml",
               "README.md",
-              "__init__.py",
-              "adapters/analysis/templates/closed_loop.md.j2",
-              "adapters/storage/migrations/001_init.sql",
-              "interfaces/dsh_skills/tool_contract.json",
-              "interfaces/web_ui/index.html",
-              "interfaces/web_ui/app.js",
-              "interfaces/web_ui/styles.css",
+              "inferbench/__init__.py",
+              "inferbench/adapters/analysis/templates/closed_loop.md.j2",
+              "inferbench/adapters/storage/migrations/001_init.sql",
+              "inferbench/interfaces/dsh_skills/tool_contract.json",
+              "inferbench/interfaces/web_ui/index.html",
+              "inferbench/interfaces/web_ui/app.js",
+              "inferbench/interfaces/web_ui/styles.css",
           ):
               assert asset in sdist_names, asset
           assert not any(name == "app" or name.startswith("app/") for name in sdist_names)

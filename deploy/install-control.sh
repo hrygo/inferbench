@@ -44,7 +44,7 @@ if [[ ! -x "$RUNTIME_PYTHON" ]]; then
   exit 1
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
-if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "inferbench" / "pyproject.toml").is_file()' "$REL_DIR"; then
+if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "pyproject.toml").is_file()' "$REL_DIR"; then
   echo "ERROR: kit is missing the standalone inferbench package metadata" >&2
   exit 1
 fi

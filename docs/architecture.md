@@ -49,10 +49,16 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 
 - `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。
 - `httpx` 引擎支持异步 SSE 流式解析、连接池、并发与多进程 worker；结果统一归一化为 `NormalizedBenchResult`（TTFT / TPOT 分位、吞吐、错误计数、retracted 增量、HBM/RAM 峰值等）。
-- 17 个内置 profile 位于 `adapters/loadgen/profiles/`；13 个原子实验与 5 套场景配方位于 `application/atom_catalog.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
+- 18 个内置 profile 位于 `adapters/loadgen/profiles/`；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放；13 个原子实验与 5 套场景配方位于 `application/atom_catalog.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
 - 外部适配器在 `adapters/loadgen/external/`，默认离线（强制 HF 离线环境变量）；缺失的可执行文件 / 版本不匹配在 `plan` 阶段 fail-closed。
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
+
+## 节点遥测
+
+- Node Agent 的 `TelemetrySample` 覆盖卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标。
+- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 周期采样（默认 1s、可配置 0.2–60s），通过 `/v1/telemetry/{history,status}` 与 `/v1/telemetry/sampler/{start,stop}` 暴露。
+- `/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
 
 ## 安全门禁
 

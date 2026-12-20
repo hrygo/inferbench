@@ -8,10 +8,10 @@ InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP /
 git clone https://github.com/hrygo/inferbench.git
 cd inferbench
 python -m venv .venv && source .venv/bin/activate
-python -m pip install -e "./inferbench[dev]"
+python -m pip install -e ".[dev]"
 ```
 
-`dev` extra 包含全部能力组（`control` / `agent` / `analysis`）与 pytest、ruff、build。只部署控制机时安装 `"./inferbench[control]"`；只部署节点时安装 `"./inferbench[agent]"`；只做离线分析时安装 `"./inferbench[analysis]"`。
+`dev` extra 包含全部能力组（`control` / `agent` / `analysis`）与 pytest、ruff、build。只部署控制机时安装 `".[control]"`；只部署节点时安装 `".[agent]"`；只做离线分析时安装 `".[analysis]"`。
 
 ## 配置只放本地环境
 

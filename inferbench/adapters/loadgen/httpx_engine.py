@@ -127,7 +127,9 @@ class HttpxAsyncLoadGen:
     def __init__(self, profile_registry: dict[str, ProfileBuilder], *, worker_processes: int = 1) -> None:
         self._registry = dict(profile_registry)
         self._worker_processes = max(1, int(worker_processes))
+        self._stop_lock = threading.RLock()
         self._stop_flags: dict[str, threading.Event] = {}
+        self._active_pools: dict[str, ProcessPoolExecutor] = {}
 
     @property
     def engine_name(self) -> LoadGenEngine:
@@ -137,11 +139,27 @@ class HttpxAsyncLoadGen:
         return profile in self._registry
 
     def stop(self, job_id: str) -> bool:
-        ev = self._stop_flags.get(job_id)
+        with self._stop_lock:
+            ev = self._stop_flags.get(job_id)
+            pool = self._active_pools.get(job_id)
+        stopped = False
         if ev is not None:
             ev.set()
-            return True
-        return False
+            stopped = True
+        if pool is not None:
+            self._terminate_pool_processes(pool)
+            stopped = True
+        return stopped
+
+    @staticmethod
+    def _terminate_pool_processes(pool: ProcessPoolExecutor) -> None:
+        procs = getattr(pool, "_processes", None) or {}
+        for proc in list(procs.values()):
+            try:
+                if proc.is_alive():
+                    proc.terminate()
+            except Exception:
+                pass
 
     def run(
         self,
@@ -155,7 +173,8 @@ class HttpxAsyncLoadGen:
         work_dir.mkdir(parents=True, exist_ok=True)
         stop_ev = threading.Event()
         if job_id:
-            self._stop_flags[job_id] = stop_ev
+            with self._stop_lock:
+                self._stop_flags[job_id] = stop_ev
         try:
             planned = self._registry[spec.profile](spec)
             capture_eval = (
@@ -165,7 +184,7 @@ class HttpxAsyncLoadGen:
             captured_responses: dict[str, str] | None = {} if capture_eval else None
             t0 = time.monotonic()
             traces, meta = self._execute_requests(
-                planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses
+                planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, job_id=job_id
             )
             wall_sec = max(0.001, time.monotonic() - t0)
             normalized = self._aggregate(
@@ -195,7 +214,9 @@ class HttpxAsyncLoadGen:
             )
         finally:
             if job_id:
-                self._stop_flags.pop(job_id, None)
+                with self._stop_lock:
+                    self._stop_flags.pop(job_id, None)
+                    self._active_pools.pop(job_id, None)
 
     def _execute_single_process(
         self,
@@ -220,6 +241,7 @@ class HttpxAsyncLoadGen:
         spec: StageSpec,
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
+        job_id: str = "",
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
         if workers > 1 and len(planned) > 1 and not stop_ev.is_set() and captured_responses is None:
@@ -230,6 +252,18 @@ class HttpxAsyncLoadGen:
             tasks = [(chunk, per_worker_conc, timeout_sec, api_key) for chunk in chunks]
             try:
                 with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
+                    if job_id:
+                        with self._stop_lock:
+                            self._active_pools[job_id] = pool
+                    if stop_ev.is_set():
+                        self._terminate_pool_processes(pool)
+                        if hasattr(pool, "shutdown"):
+                            pool.shutdown(wait=False, cancel_futures=True)
+                        return [self._aborted_trace(r) for r in planned], {
+                            "transport": "httpx_multiprocess" if httpx is not None else "urllib_multiprocess",
+                            "worker_processes": len(chunks),
+                            "aborted": True,
+                        }
                     results = list(pool.map(_execute_shard_worker, tasks))
                 traces: list[RequestTraceRecord] = []
                 for shard_traces, _ in results:
@@ -244,6 +278,18 @@ class HttpxAsyncLoadGen:
                 meta["worker_processes"] = 1
                 meta["multiprocess_fallback"] = type(exc).__name__
                 return traces, meta
+            except Exception:
+                if stop_ev.is_set():
+                    return [self._aborted_trace(r) for r in planned], {
+                        "transport": "httpx_multiprocess" if httpx is not None else "urllib_multiprocess",
+                        "worker_processes": len(chunks),
+                        "aborted": True,
+                    }
+                raise
+            finally:
+                if job_id:
+                    with self._stop_lock:
+                        self._active_pools.pop(job_id, None)
         traces, meta = self._execute_single_process(
             planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses
         )
@@ -259,14 +305,19 @@ class HttpxAsyncLoadGen:
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        sem = asyncio.Semaphore(max(1, spec.concurrency))
+        conc = max(1, spec.concurrency)
+        sem = asyncio.Semaphore(conc)
         timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0))
         headers = {"Content-Type": "application/json"}
         api_key = str(spec.extra_params.get("api_key") or "").strip()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        async with httpx.AsyncClient(timeout=timeout_sec) as client:
+        limits = httpx.Limits(
+            max_connections=max(256, conc * 2),
+            max_keepalive_connections=max(64, conc),
+        )
+        async with httpx.AsyncClient(timeout=timeout_sec, limits=limits) as client:
             async def _one(req: PlannedRequest) -> RequestTraceRecord:
                 async with sem:
                     if stop_ev.is_set():

@@ -53,7 +53,7 @@ inferbench-operator（主控编排）
 | `get_export` | `GET /v1/exports/{export_id}` | `inferbench api get-export --export-id <id>` | `inferbench-operator` / `inferbench-analysis` |
 | `download_export` | `GET /v1/exports/{export_id}/download` | `inferbench api download-export --export-id <id> --output var/handback/<file>.tar.gz` | `inferbench-operator` |
 
-> **开箱约定**：`OfflineKitBuilder` 把独立 `inferbench` 发行树（含 `inferbench/pyproject.toml`）、控制面所需的 `inferbench-{operator,fleet,loadgen,qa}`、本总览文档与顶层 `QUICKSTART.md` 打入离线发行包（不打入离线分析用的 `inferbench-analysis`）。`deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 校验 release 内独立包元数据，安装 `/opt/inferbench/bin/inferbench` 并软链到 `/usr/local/bin/inferbench`，生成 `chmod 600` 的 `control.env` / `agent.env` 与 `chmod 640` 的 `/etc/inferbench/dsh-client.env`（CLI 自动加载），内置 60s 健康检查与失败自动回滚。Node Agent 启动时读取 `INFERBENCH_CONTROL_URL` 自动注册并周期上报心跳；控制面在心跳超时 `>90s` 时将其收敛为 `offline` 并在规划阶段拦截。常用入口：`inferbench doctor`、`inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context>`、`inferbench api run-e2e`。
+> **开箱约定**：`OfflineKitBuilder` 把独立 `inferbench` 发行树（含仓库根 `pyproject.toml`）、控制面所需的 `inferbench-{operator,fleet,loadgen,qa}`、本总览文档与顶层 `QUICKSTART.md` 打入离线发行包（不打入离线分析用的 `inferbench-analysis`）。`deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 校验 release 内独立包元数据，安装 `/opt/inferbench/bin/inferbench` 并软链到 `/usr/local/bin/inferbench`，生成 `chmod 600` 的 `control.env` / `agent.env` 与 `chmod 640` 的 `/etc/inferbench/dsh-client.env`（CLI 自动加载），内置 60s 健康检查与失败自动回滚。Node Agent 启动时读取 `INFERBENCH_CONTROL_URL` 自动注册并周期上报心跳；控制面在心跳超时 `>90s` 时将其收敛为 `offline` 并在规划阶段拦截。常用入口：`inferbench doctor`、`inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context>`、`inferbench api run-e2e`。
 
 ## 4. 体系级共享红线
 

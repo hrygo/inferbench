@@ -8,8 +8,11 @@ from dataclasses import dataclass
 from typing import Any
 
 _PROM_LINE_RE = re.compile(
-    r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[Nn][Aa][Nn]|[+-]?[Ii][Nn][Ff])\s*$"
+    r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+"
+    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[Nn][Aa][Nn]|[+-]?[Ii][Nn][Ff])\s*$"
 )
+_LABEL_PAIR_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"')
+_MAX_PROM_RESPONSE_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -18,6 +21,14 @@ class EngineMetricsSnapshot:
     cache_hit_rate: float | None = None
     queue_depth: int | None = None
     running_requests: int | None = None
+    kv_cache_usage_pct: float | None = None
+    prompt_tokens_total: int | None = None
+    cached_tokens_total: int | None = None
+    hicache_host_used_tokens: int | None = None
+    hicache_load_back_tokens_total: int | None = None
+    queue_time_avg_ms: float | None = None
+    prefill_time_avg_ms: float | None = None
+    decode_time_avg_ms: float | None = None
     raw_metrics: dict[str, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -26,12 +37,25 @@ class EngineMetricsSnapshot:
             "cache_hit_rate": self.cache_hit_rate,
             "queue_depth": self.queue_depth,
             "running_requests": self.running_requests,
+            "kv_cache_usage_pct": self.kv_cache_usage_pct,
+            "prompt_tokens_total": self.prompt_tokens_total,
+            "cached_tokens_total": self.cached_tokens_total,
+            "hicache_host_used_tokens": self.hicache_host_used_tokens,
+            "hicache_load_back_tokens_total": self.hicache_load_back_tokens_total,
+            "queue_time_avg_ms": self.queue_time_avg_ms,
+            "prefill_time_avg_ms": self.prefill_time_avg_ms,
+            "decode_time_avg_ms": self.decode_time_avg_ms,
         }
 
 
 def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
     """Parse Prometheus exposition format accurately into key SGLang/vLLM gauges & counters."""
     agg: dict[str, float] = {}
+    counts: dict[str, int] = {}
+    prefill_eff_input = 0.0
+    prefill_eff_hit = 0.0
+    has_prefill_eff = False
+
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line or line.startswith("#"):
@@ -39,15 +63,26 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
         m = _PROM_LINE_RE.match(line)
         if not m:
             continue
-        metric_name, raw_val = m.group(1), m.group(2)
+        metric_name, raw_labels, raw_val = m.group(1), m.group(2) or "", m.group(3)
         try:
             val = float(raw_val)
         except ValueError:
             continue
-        if val != val:  # NaN
+        if val != val or val in (float("inf"), float("-inf")):  # NaN / Inf
             continue
-        # Sum across series labels for counters/gauges, average handled below for rates
+
         agg[metric_name] = agg.get(metric_name, 0.0) + val
+        counts[metric_name] = counts.get(metric_name, 0) + 1
+
+        if metric_name == "sglang:prefill_effective_tokens_total" and raw_labels:
+            labels = dict(_LABEL_PAIR_RE.findall(raw_labels))
+            mode = labels.get("mode", "")
+            if mode == "input":
+                prefill_eff_input += val
+                has_prefill_eff = True
+            elif mode.endswith("_hit"):
+                prefill_eff_hit += val
+                has_prefill_eff = True
 
     retracted = _pick_int(
         agg,
@@ -57,8 +92,9 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             "vllm:num_preemptions_total",
         ),
     )
-    cache_hit = _pick_float(
+    cache_hit = _pick_avg_float(
         agg,
+        counts,
         (
             "sglang:cache_hit_rate",
             "vllm:gpu_prefix_cache_hit_rate",
@@ -79,20 +115,159 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             "vllm:num_requests_running",
         ),
     )
+    kv_usage_raw = _pick_avg_float(
+        agg,
+        counts,
+        (
+            "sglang:kv_cache_usage_perc",
+            "sglang:gpu_cache_usage_perc",
+            "sglang:token_usage",
+            "vllm:kv_cache_usage_perc",
+            "vllm:gpu_cache_usage_perc",
+        ),
+    )
+    kv_usage_pct = _normalize_pct(kv_usage_raw)
+
+    if has_prefill_eff:
+        prompt_tokens_total: int | None = int(round(prefill_eff_input + prefill_eff_hit))
+        cached_tokens_total: int | None = int(round(prefill_eff_hit))
+    else:
+        prompt_tokens_total = _pick_int(
+            agg,
+            (
+                "sglang:prompt_tokens_total",
+                "vllm:prompt_tokens_total",
+            ),
+        )
+        cached_tokens_total = _pick_int(
+            agg,
+            (
+                "sglang:cached_tokens_total",
+                "vllm:prompt_tokens_cached_total",
+                "vllm:prefix_cache_hits_total",
+            ),
+        )
+
+    hicache_host_used = _pick_int(agg, ("sglang:hicache_host_used_tokens",))
+    hicache_load_back = _pick_int(agg, ("sglang:load_back_tokens_total",))
+
+    queue_time_avg_ms = _pick_avg_duration_ms(
+        agg,
+        (
+            "vllm:request_queue_time_seconds",
+            "sglang:queue_time_seconds",
+        ),
+    )
+    prefill_time_avg_ms = _pick_avg_duration_ms(
+        agg,
+        (
+            "vllm:request_prefill_time_seconds",
+            "sglang:prefill_time_seconds",
+        ),
+    )
+    decode_time_avg_ms = _pick_avg_duration_ms(
+        agg,
+        (
+            "vllm:request_decode_time_seconds",
+            "sglang:decode_time_seconds",
+        ),
+    )
+
     return EngineMetricsSnapshot(
         retracted_total=retracted,
         cache_hit_rate=round(cache_hit, 4) if cache_hit is not None else None,
         queue_depth=queue_depth,
         running_requests=running,
+        kv_cache_usage_pct=kv_usage_pct,
+        prompt_tokens_total=prompt_tokens_total,
+        cached_tokens_total=cached_tokens_total,
+        hicache_host_used_tokens=hicache_host_used,
+        hicache_load_back_tokens_total=hicache_load_back,
+        queue_time_avg_ms=queue_time_avg_ms,
+        prefill_time_avg_ms=prefill_time_avg_ms,
+        decode_time_avg_ms=decode_time_avg_ms,
         raw_metrics=agg,
     )
 
 
-def fetch_engine_metrics(metrics_url: str, *, timeout_sec: float = 3.0) -> EngineMetricsSnapshot:
+def fetch_engine_metrics(
+    metrics_url: str,
+    *,
+    timeout_sec: float = 3.0,
+    max_bytes: int = _MAX_PROM_RESPONSE_BYTES,
+) -> EngineMetricsSnapshot:
     req = urllib.request.Request(metrics_url, method="GET")
     with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
-        body = resp.read().decode("utf-8", errors="replace")
+        body = resp.read(max(1, int(max_bytes))).decode("utf-8", errors="replace")
     return parse_prometheus_text(body)
+
+
+def aggregate_engine_metrics(
+    metrics_urls: tuple[str, ...],
+    *,
+    timeout_sec: float = 3.0,
+) -> EngineMetricsSnapshot:
+    """Scrape one or more local /metrics endpoints and combine counters/gauges cleanly."""
+    if not metrics_urls:
+        return EngineMetricsSnapshot()
+
+    retracted_total: int | None = None
+    queue_depth: int | None = None
+    running_requests: int | None = None
+    prompt_tokens_total: int | None = None
+    cached_tokens_total: int | None = None
+    hicache_host_used: int | None = None
+    hicache_load_back: int | None = None
+    cache_hits: list[float] = []
+    kv_usages: list[float] = []
+    queue_times: list[float] = []
+    prefill_times: list[float] = []
+    decode_times: list[float] = []
+
+    for murl in metrics_urls:
+        try:
+            em = fetch_engine_metrics(murl, timeout_sec=timeout_sec)
+        except Exception:
+            continue
+        if em.retracted_total is not None:
+            retracted_total = (retracted_total or 0) + em.retracted_total
+        if em.queue_depth is not None:
+            queue_depth = (queue_depth or 0) + em.queue_depth
+        if em.running_requests is not None:
+            running_requests = (running_requests or 0) + em.running_requests
+        if em.prompt_tokens_total is not None:
+            prompt_tokens_total = (prompt_tokens_total or 0) + em.prompt_tokens_total
+        if em.cached_tokens_total is not None:
+            cached_tokens_total = (cached_tokens_total or 0) + em.cached_tokens_total
+        if em.hicache_host_used_tokens is not None:
+            hicache_host_used = (hicache_host_used or 0) + em.hicache_host_used_tokens
+        if em.hicache_load_back_tokens_total is not None:
+            hicache_load_back = (hicache_load_back or 0) + em.hicache_load_back_tokens_total
+        if em.cache_hit_rate is not None:
+            cache_hits.append(em.cache_hit_rate)
+        if em.kv_cache_usage_pct is not None:
+            kv_usages.append(em.kv_cache_usage_pct)
+        if em.queue_time_avg_ms is not None:
+            queue_times.append(em.queue_time_avg_ms)
+        if em.prefill_time_avg_ms is not None:
+            prefill_times.append(em.prefill_time_avg_ms)
+        if em.decode_time_avg_ms is not None:
+            decode_times.append(em.decode_time_avg_ms)
+
+    return EngineMetricsSnapshot(
+        retracted_total=retracted_total,
+        cache_hit_rate=round(sum(cache_hits) / len(cache_hits), 4) if cache_hits else None,
+        queue_depth=queue_depth,
+        running_requests=running_requests,
+        kv_cache_usage_pct=round(max(kv_usages), 2) if kv_usages else None,
+        prompt_tokens_total=prompt_tokens_total,
+        cached_tokens_total=cached_tokens_total,
+        hicache_host_used_tokens=hicache_host_used,
+        hicache_load_back_tokens_total=hicache_load_back,
+        queue_time_avg_ms=round(sum(queue_times) / len(queue_times), 2) if queue_times else None,
+        prefill_time_avg_ms=round(sum(prefill_times) / len(prefill_times), 2) if prefill_times else None,
+        decode_time_avg_ms=round(sum(decode_times) / len(decode_times), 2) if decode_times else None,
+    )
 
 
 def _pick_float(agg: dict[str, float], keys: tuple[str, ...]) -> float | None:
@@ -102,6 +277,33 @@ def _pick_float(agg: dict[str, float], keys: tuple[str, ...]) -> float | None:
     return None
 
 
+def _pick_avg_float(
+    agg: dict[str, float],
+    counts: dict[str, int],
+    keys: tuple[str, ...],
+) -> float | None:
+    for k in keys:
+        if k in agg and counts.get(k, 0) > 0:
+            return agg[k] / counts[k]
+    return None
+
+
 def _pick_int(agg: dict[str, float], keys: tuple[str, ...]) -> int | None:
     v = _pick_float(agg, keys)
     return int(round(v)) if v is not None else None
+
+
+def _normalize_pct(val: float | None) -> float | None:
+    if val is None:
+        return None
+    pct = val * 100.0 if val <= 1.0 else val
+    return round(max(0.0, min(100.0, pct)), 2)
+
+
+def _pick_avg_duration_ms(agg: dict[str, float], base_keys: tuple[str, ...]) -> float | None:
+    for base in base_keys:
+        s_key = f"{base}_sum"
+        c_key = f"{base}_count"
+        if s_key in agg and c_key in agg and agg[c_key] > 0:
+            return round((agg[s_key] / agg[c_key]) * 1000.0, 2)
+    return None

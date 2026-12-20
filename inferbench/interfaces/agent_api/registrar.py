@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import platform
+import random
 import socket
 import threading
 import time
@@ -14,6 +16,8 @@ import urllib.request
 from typing import Any, Callable
 
 from inferbench import PROTOCOL_VERSION, __version__
+
+logger = logging.getLogger(__name__)
 
 RequestFn = Callable[[str, str, dict[str, Any] | None, dict[str, str], float], tuple[int, str]]
 
@@ -81,6 +85,7 @@ class ControlPlaneRegistrar:
         hostname: str = "",
         interval_sec: float = 15.0,
         timeout_sec: float = 10.0,
+        capabilities_refresh_every: int = 20,
         request_fn: RequestFn | None = None,
     ) -> None:
         self.control_url = control_url.strip().rstrip("/")
@@ -89,22 +94,37 @@ class ControlPlaneRegistrar:
         self.agent_port = int(agent_port)
         self.vendor = vendor
         self._capabilities_fn = capabilities_fn
-        self.host_ip = detect_host_ip(self.control_url, host_ip)
+        self._explicit_host_ip = host_ip.strip()
+        self.host_ip = detect_host_ip(self.control_url, self._explicit_host_ip)
         self.hostname = hostname or socket.gethostname() or node_id
         self.interval_sec = max(1.0, float(interval_sec))
         self.timeout_sec = max(1.0, float(timeout_sec))
+        self._capabilities_refresh_every = max(0, int(capabilities_refresh_every))
         self._request_fn = request_fn or _default_request
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
         self._registered = False
+        self._consecutive_failures = 0
+        self._heartbeats_since_register = 0
 
     def _headers(self) -> dict[str, str]:
-        headers = {"Accept": "application/json"}
+        headers = {
+            "Accept": "application/json",
+            "X-Protocol-Version": PROTOCOL_VERSION,
+        }
         if self.cluster_token:
             headers["X-Cluster-Token"] = self.cluster_token
         return headers
 
+    def _refresh_host_ip_if_dynamic(self) -> None:
+        if self._explicit_host_ip:
+            return
+        detected = detect_host_ip(self.control_url, "")
+        if detected and detected != "localhost":
+            self.host_ip = detected
+
     def build_register_payload(self) -> dict[str, Any]:
+        self._refresh_host_ip_if_dynamic()
         caps = dict(self._capabilities_fn() or {})
         arch = str(caps.get("arch") or ("aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "x86_64"))
         card_count = int(caps.get("card_count") or 8)
@@ -121,23 +141,55 @@ class ControlPlaneRegistrar:
             "agent_version": __version__,
         }
 
+    def _note_success(self, action: str) -> None:
+        if self._consecutive_failures > 0:
+            logger.info(
+                "Control plane %s recovered for node %s after %d consecutive failure(s)",
+                action,
+                self.node_id,
+                self._consecutive_failures,
+            )
+        self._consecutive_failures = 0
+
+    def _note_failure(self, action: str, detail: str) -> None:
+        self._consecutive_failures += 1
+        if self._consecutive_failures in (1, 3, 10) or self._consecutive_failures % 20 == 0:
+            logger.warning(
+                "Control plane %s failed for node %s (failures=%d): %s",
+                action,
+                self.node_id,
+                self._consecutive_failures,
+                detail,
+            )
+
+    def _next_wait_sec(self) -> float:
+        if self._consecutive_failures <= 0:
+            jitter = random.uniform(0.9, 1.1)
+            return max(0.5, self.interval_sec * jitter)
+        backoff = min(self.interval_sec, 2.0 * (2 ** min(self._consecutive_failures - 1, 4)))
+        return max(0.5, backoff * random.uniform(0.85, 1.15))
+
     def register_once(self) -> bool:
         if not self.control_url:
             return False
-        payload = self.build_register_payload()
         try:
-            status, _ = self._request_fn(
+            payload = self.build_register_payload()
+            status, body = self._request_fn(
                 "POST",
                 f"{self.control_url}/v1/nodes/register",
                 payload,
                 self._headers(),
                 self.timeout_sec,
             )
-        except Exception:
+        except Exception as exc:
+            self._note_failure("register", str(exc))
             return False
         if 200 <= status < 300:
             self._registered = True
+            self._heartbeats_since_register = 0
+            self._note_success("register")
             return True
+        self._note_failure("register", f"HTTP {status}: {body[:200]}")
         return False
 
     def heartbeat_once(self) -> bool:
@@ -145,28 +197,39 @@ class ControlPlaneRegistrar:
             return False
         if not self._registered:
             return self.register_once()
+        if (
+            self._capabilities_refresh_every > 0
+            and self._heartbeats_since_register >= self._capabilities_refresh_every
+        ):
+            return self.register_once()
         payload = {
             "peer_wall_clock_ns": time.time_ns(),
             "agent_version": __version__,
         }
         try:
-            status, _ = self._request_fn(
+            status, body = self._request_fn(
                 "POST",
                 f"{self.control_url}/v1/nodes/{urllib.parse.quote(self.node_id)}/heartbeat",
                 payload,
                 self._headers(),
                 self.timeout_sec,
             )
-        except Exception:
+        except Exception as exc:
+            self._note_failure("heartbeat", str(exc))
             return False
         if status == 404:
             self._registered = False
             return self.register_once()
-        return 200 <= status < 300
+        if 200 <= status < 300:
+            self._heartbeats_since_register += 1
+            self._note_success("heartbeat")
+            return True
+        self._note_failure("heartbeat", f"HTTP {status}: {body[:200]}")
+        return False
 
     def _run_loop(self) -> None:
         self.register_once()
-        while not self._stop_event.wait(self.interval_sec):
+        while not self._stop_event.wait(self._next_wait_sec()):
             self.heartbeat_once()
 
     def start(self) -> None:

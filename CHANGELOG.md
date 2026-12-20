@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Packaging: move `pyproject.toml` to the repository root while keeping the standard `inferbench/` package layout; CI, offline-kit builder, deploy scripts, docs and skills now use root-level install/build paths.
+- Telemetry P0/P1/P2: add hardware sensors, NIC error/drop counters, engine KV/token metrics, redacted process fingerprints, bounded telemetry ring buffer with periodic sampler and history/status control APIs, and the deterministic `conversation_replay` profile.
+- Transport and agent hardening: `HttpNodeClient` preserves all telemetry fields and exposes the P0/P2 routes; sync one-click bootstrap hardening, watchdog/registrar/subprocess reliability, and their regression tests.
+- Public compatibility: make `BackgroundTelemetrySampler.stop()` idempotent before start and keep FastAPI local body models resolvable on Python 3.12 without postponed annotations.
+
 ## 0.1.0 — 2026-12-21
 
 Initial standalone public release.

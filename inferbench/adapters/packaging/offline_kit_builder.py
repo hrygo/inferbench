@@ -299,6 +299,7 @@ class OfflineKitBuilder:
         requested_tools: tuple[str, ...],
     ) -> tuple[int, list[str]]:
         include_paths = [
+            self._root / "pyproject.toml",
             self._root / "inferbench",
             self._root / "deploy",
             self._root / ".agents" / "skills" / "inferbench-operator",

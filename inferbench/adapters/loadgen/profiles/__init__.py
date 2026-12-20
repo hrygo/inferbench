@@ -12,6 +12,7 @@ from inferbench.adapters.loadgen.profiles.atomic_profiles import (
     build_tool_call_gate_requests,
 )
 from inferbench.adapters.loadgen.profiles.coding_long_horizon import build_coding_long_horizon_requests
+from inferbench.adapters.loadgen.profiles.conversation_replay import build_conversation_replay_requests
 from inferbench.adapters.loadgen.profiles.intel import build_intel_requests
 from inferbench.adapters.loadgen.profiles.parity import build_parity_requests
 from inferbench.adapters.loadgen.profiles.standard import build_standard_requests
@@ -20,6 +21,7 @@ from inferbench.adapters.loadgen.profiles.zipf_multiturn import build_zipf_multi
 BUILTIN_PROFILES: dict[str, ProfileBuilder] = {
     "ab": build_ab_requests,
     "coding_long_horizon": build_coding_long_horizon_requests,
+    "conversation_replay": build_conversation_replay_requests,
     "prefix_cache_zipf": build_zipf_multiturn_requests,
     "parity": build_parity_requests,
     "intel": build_intel_requests,
