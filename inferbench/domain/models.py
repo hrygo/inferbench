@@ -5,9 +5,21 @@ Zero I/O and zero external framework dependencies; compatible with Pydantic v2 /
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Mapping
+from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from typing import Any
+
+
+def _known_dataclass_values(
+    cls: type[Any],
+    data: Mapping[str, Any],
+    defaults: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Select known init fields from data/defaults; unknown fields are ignored."""
+
+    raw = {**(defaults or {}), **data}
+    return {f.name: raw[f.name] for f in fields(cls) if f.init and f.name in raw}
 
 
 class Arch(StrEnum):
@@ -122,6 +134,44 @@ class NodeCapabilities:
         d["listening_ports"] = list(self.listening_ports)
         return d
 
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> NodeCapabilities:
+        """Hydrate from a node payload, coercing wire values and ignoring unknown keys.
+
+        Omitted optional fields keep the dataclass defaults. Callers can supply
+        context-specific fallbacks for required fields through ``defaults``.
+        """
+        values = _known_dataclass_values(cls, data, defaults)
+        values["arch"] = Arch(str(values.get("arch", Arch.X86_64.value)))
+        values["vendor"] = Vendor(str(values.get("vendor", Vendor.HYGON.value)))
+        if "card_model" in values:
+            values["card_model"] = str(values["card_model"])
+        if "card_count" in values:
+            values["card_count"] = int(values["card_count"])
+        if "hbm_per_card_gib" in values:
+            values["hbm_per_card_gib"] = float(values["hbm_per_card_gib"])
+        if "host_ram_gib" in values:
+            values["host_ram_gib"] = float(values["host_ram_gib"])
+        if "cpu_cores" in values:
+            values["cpu_cores"] = int(values["cpu_cores"])
+        if "driver_cli" in values:
+            values["driver_cli"] = str(values["driver_cli"])
+        if "external_runners" in values:
+            values["external_runners"] = tuple(str(item) for item in (values["external_runners"] or ()))
+        if "external_runner_versions" in values:
+            values["external_runner_versions"] = {
+                str(key): str(value)
+                for key, value in dict(values["external_runner_versions"] or {}).items()
+            }
+        if "listening_ports" in values:
+            values["listening_ports"] = tuple(int(port) for port in (values["listening_ports"] or ()))
+        return cls(**values)
+
 
 @dataclass(frozen=True)
 class Node:
@@ -172,6 +222,29 @@ class Lease:
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> Lease:
+        """Hydrate a lease row/payload; missing timestamps use the empty wire default."""
+        values = _known_dataclass_values(cls, data, defaults)
+        for name in (
+            "node_id",
+            "run_id",
+            "idempotency_key",
+            "holder",
+            "acquired_at",
+            "expires_at",
+        ):
+            if name in values:
+                values[name] = str(values[name])
+        values.setdefault("acquired_at", "")
+        values.setdefault("expires_at", "")
+        return cls(**values)
 
 
 @dataclass(frozen=True)
@@ -451,6 +524,25 @@ class TelemetrySample:
         d = asdict(self)
         d["vendor"] = self.vendor.value
         return d
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> TelemetrySample:
+        """Hydrate any telemetry wire payload from one shared field mapping."""
+        values = _known_dataclass_values(cls, data, defaults)
+        values["ts_ns"] = int(values.get("ts_ns", 0))
+        if "node_id" in values:
+            values["node_id"] = str(values["node_id"])
+        if "vendor" in values:
+            values["vendor"] = Vendor(str(values["vendor"]))
+        for name in ("collector_status", "collector_error"):
+            if name in values:
+                values[name] = str(values[name])
+        return cls(**values)
 
 
 @dataclass(frozen=True)

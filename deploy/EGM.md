@@ -52,5 +52,6 @@ InferBench 部署边界：两个根级 Bash 安装器把离线工具包解包到
 ## Verification
 
 - Run: `pytest -q tests/inferbench/test_wave10_arch_closed_loop.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_wave6_hardening.py tests/inferbench/test_bounded_simulation.py`
+- Run: `pytest -q tests/inferbench/test_wave10_*.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_wave6_hardening.py tests/inferbench/test_bounded_simulation.py`
 - Shell syntax: `bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh`
 - 本地 K8s 端到端（会修改 `inferbench-lab` 资源）：`bash deploy/k8s/verify-k8s.sh`

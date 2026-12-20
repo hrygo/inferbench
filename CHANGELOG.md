@@ -6,6 +6,7 @@
 - Telemetry P0/P1/P2: add hardware sensors, NIC error/drop counters, engine KV/token metrics, redacted process fingerprints, bounded telemetry ring buffer with periodic sampler and history/status control APIs, and the deterministic `conversation_replay` profile.
 - Transport and agent hardening: `HttpNodeClient` preserves all telemetry fields and exposes the P0/P2 routes; sync one-click bootstrap hardening, watchdog/registrar/subprocess reliability, and their regression tests.
 - Public compatibility: make `BackgroundTelemetrySampler.stop()` idempotent before start and keep FastAPI local body models resolvable on Python 3.12 without postponed annotations.
+- P1 domain hydration: add shared `from_dict()` contracts for `TelemetrySample`, `NodeCapabilities`, and `Lease`, replacing three hand-written field mappings; split the wave10 closed-loop tests into focused modules with shared fakes.
 
 ## 0.1.0 — 2026-12-21
 

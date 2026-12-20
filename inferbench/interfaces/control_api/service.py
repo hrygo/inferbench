@@ -123,20 +123,13 @@ class ControlPlaneService:
         caps_raw = payload.get("capabilities")
         caps: NodeCapabilities | None = None
         if isinstance(caps_raw, dict):
-            caps = NodeCapabilities(
-                arch=Arch(str(caps_raw.get("arch", payload.get("arch", "x86_64")))),
-                vendor=Vendor(str(caps_raw.get("vendor", payload.get("vendor", "hygon")))),
-                card_model=str(caps_raw.get("card_model", "")),
-                card_count=int(caps_raw.get("card_count", payload.get("card_count", 8))),
-                hbm_per_card_gib=float(caps_raw.get("hbm_per_card_gib", 0.0)),
-                host_ram_gib=float(caps_raw.get("host_ram_gib", 0.0)),
-                cpu_cores=int(caps_raw.get("cpu_cores", 0)),
-                driver_cli=str(caps_raw.get("driver_cli", "")),
-                external_runners=tuple(caps_raw.get("external_runners", ())),
-                external_runner_versions={
-                    str(k): str(v) for k, v in dict(caps_raw.get("external_runner_versions") or {}).items()
+            caps = NodeCapabilities.from_dict(
+                caps_raw,
+                defaults={
+                    "arch": payload.get("arch", Arch.X86_64.value),
+                    "vendor": payload.get("vendor", Vendor.HYGON.value),
+                    "card_count": payload.get("card_count", 8),
                 },
-                listening_ports=tuple(int(p) for p in caps_raw.get("listening_ports", ())),
             )
         node = self.fleet.register_node(
             node_id=str(payload["node_id"]),

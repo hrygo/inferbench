@@ -6,7 +6,7 @@ import unittest
 from typing import Any
 
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
-from inferbench.domain.models import Node, TelemetrySample, Vendor
+from inferbench.domain.models import Lease, Node, NodeCapabilities, TelemetrySample, Vendor
 
 
 class TestHttpNodeClient(unittest.TestCase):
@@ -82,6 +82,45 @@ class TestHttpNodeClient(unittest.TestCase):
                 ("POST", "/v1/telemetry/sampler/stop", None),
             ],
         )
+
+    def test_capabilities_uses_node_fallback_for_missing_fields(self) -> None:
+        client = HttpNodeClient(cluster_token="tok")
+        node = self._node()
+        client._request_json = lambda node, method, path, payload=None: {  # type: ignore[method-assign]
+            "card_model": "BW1100",
+            "card_count": "4",
+            "unknown_future": 1,
+        }
+        self.assertEqual(
+            client.capabilities(node),
+            NodeCapabilities(
+                arch=node.arch,
+                vendor=node.vendor,
+                card_model="BW1100",
+                card_count=4,
+            ),
+        )
+
+    def test_collect_metrics_uses_node_fallback_for_missing_identity_fields(self) -> None:
+        client = HttpNodeClient(cluster_token="tok")
+        node = self._node()
+        client._request_json = lambda node, method, path, payload=None: {  # type: ignore[method-assign]
+            "hbm_peak_pct": 88.0,
+            "unknown_future": 1,
+        }
+        self.assertEqual(
+            client.collect_metrics(node),
+            TelemetrySample(ts_ns=0, node_id=node.node_id, vendor=node.vendor, hbm_peak_pct=88.0),
+        )
+
+    def test_lease_requests_fall_back_to_request_identity(self) -> None:
+        client = HttpNodeClient(cluster_token="tok")
+        node = self._node()
+        client._request_json = lambda node, method, path, payload=None: {}  # type: ignore[method-assign]
+        acquired = client.acquire_lease(node, run_id="run-1", idempotency_key="idem-1", ttl_sec=30)
+        self.assertEqual(acquired, Lease(node.node_id, "run-1", "idem-1", "control_plane", "", ""))
+        renewed = client.renew_lease(node, run_id="run-2", ttl_sec=30)
+        self.assertEqual(renewed, Lease(node.node_id, "run-2", "run-2", "control_plane", "", ""))
 
 
 if __name__ == "__main__":

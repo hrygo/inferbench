@@ -103,5 +103,5 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 - `tests/inferbench/`：领域 / 用例 / 适配器 / API / 状态机 / 边界 / 离线包回归，含本机临时 HTTP 与 loopback 仿真，不需要 GPU/NPU。
 - `tests/inferbench/test_clean_architecture_boundaries.py` 锁定分层依赖方向。
-- `tests/inferbench/test_wave10_arch_closed_loop.py` 覆盖端到端闭环、离线包与 Agent 技能一致性。
+- `tests/inferbench/test_wave10_*.py` 按端到端闭环、运维就绪、零摩擦旅程与安全审计拆分，覆盖离线包与 Agent 技能一致性等回归；共享替身位于 `tests/inferbench/wave10_support.py`。
 - `deploy/k8s/verify-k8s.sh` 是独立的 Docker Desktop K8s 多容器端到端脚本（会改动本机 `inferbench-lab` namespace，不属于单元测试）。

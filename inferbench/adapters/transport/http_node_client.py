@@ -10,7 +10,6 @@ from urllib.parse import urlunparse
 
 from inferbench import PROTOCOL_VERSION
 from inferbench.domain.models import (
-    Arch,
     ErrorEnvelope,
     ErrorLayer,
     Lease,
@@ -18,7 +17,6 @@ from inferbench.domain.models import (
     NodeCapabilities,
     StageSpec,
     TelemetrySample,
-    Vendor,
 )
 from inferbench.ports.transport import NodeTransportError
 
@@ -101,18 +99,13 @@ class HttpNodeClient:
 
     def capabilities(self, node: Node) -> NodeCapabilities:
         d = self._request_json(node, "GET", "/v1/capabilities")
-        return NodeCapabilities(
-            arch=Arch(d.get("arch", node.arch.value)),
-            vendor=Vendor(d.get("vendor", node.vendor.value)),
-            card_model=str(d.get("card_model", "")),
-            card_count=int(d.get("card_count", node.card_count)),
-            hbm_per_card_gib=float(d.get("hbm_per_card_gib", 0.0)),
-            host_ram_gib=float(d.get("host_ram_gib", 0.0)),
-            cpu_cores=int(d.get("cpu_cores", 0)),
-            driver_cli=str(d.get("driver_cli", "")),
-            external_runners=tuple(str(x) for x in d.get("external_runners", ())),
-            external_runner_versions={str(k): str(v) for k, v in dict(d.get("external_runner_versions") or {}).items()},
-            listening_ports=tuple(int(x) for x in d.get("listening_ports", ())),
+        return NodeCapabilities.from_dict(
+            d,
+            defaults={
+                "arch": node.arch.value,
+                "vendor": node.vendor.value,
+                "card_count": node.card_count,
+            },
         )
 
     def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int) -> Lease:
@@ -122,24 +115,26 @@ class HttpNodeClient:
             "/v1/lease/acquire",
             {"run_id": run_id, "idempotency_key": idempotency_key, "holder": "control_plane", "ttl_sec": ttl_sec},
         )
-        return Lease(
-            node_id=str(d.get("node_id", node.node_id)),
-            run_id=str(d.get("run_id", run_id)),
-            idempotency_key=str(d.get("idempotency_key", idempotency_key)),
-            holder=str(d.get("holder", "control_plane")),
-            acquired_at=str(d.get("acquired_at", "")),
-            expires_at=str(d.get("expires_at", "")),
+        return Lease.from_dict(
+            d,
+            defaults={
+                "node_id": node.node_id,
+                "run_id": run_id,
+                "idempotency_key": idempotency_key,
+                "holder": "control_plane",
+            },
         )
 
     def renew_lease(self, node: Node, *, run_id: str, ttl_sec: int) -> Lease:
         d = self._request_json(node, "POST", "/v1/lease/renew", {"run_id": run_id, "ttl_sec": ttl_sec})
-        return Lease(
-            node_id=str(d.get("node_id", node.node_id)),
-            run_id=str(d.get("run_id", run_id)),
-            idempotency_key=str(d.get("idempotency_key", run_id)),
-            holder=str(d.get("holder", "control_plane")),
-            acquired_at=str(d.get("acquired_at", "")),
-            expires_at=str(d.get("expires_at", "")),
+        return Lease.from_dict(
+            d,
+            defaults={
+                "node_id": node.node_id,
+                "run_id": run_id,
+                "idempotency_key": run_id,
+                "holder": "control_plane",
+            },
         )
 
     def release_lease(self, node: Node, *, run_id: str) -> bool:
@@ -148,41 +143,9 @@ class HttpNodeClient:
 
     def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
         d = self._request_json(node, "POST", "/v1/collect/metrics", {"metrics_urls": list(metrics_urls)})
-        return TelemetrySample(
-            ts_ns=int(d.get("ts_ns", 0)),
-            node_id=str(d.get("node_id", node.node_id)),
-            vendor=Vendor(d.get("vendor", node.vendor.value)),
-            hbm_used_gib=d.get("hbm_used_gib"),
-            hbm_total_gib=d.get("hbm_total_gib"),
-            hbm_peak_pct=d.get("hbm_peak_pct"),
-            card_util_avg_pct=d.get("card_util_avg_pct"),
-            card_util_min_pct=d.get("card_util_min_pct"),
-            card_util_max_pct=d.get("card_util_max_pct"),
-            card_util_imbalance_pct=d.get("card_util_imbalance_pct"),
-            card_temp_max_c=d.get("card_temp_max_c"),
-            card_power_total_w=d.get("card_power_total_w"),
-            card_clock_avg_mhz=d.get("card_clock_avg_mhz"),
-            hw_health_ok=d.get("hw_health_ok"),
-            host_ram_used_gib=d.get("host_ram_used_gib"),
-            host_ram_total_gib=d.get("host_ram_total_gib"),
-            host_ram_pct=d.get("host_ram_pct"),
-            cpu_util_pct=d.get("cpu_util_pct"),
-            net_err_total=d.get("net_err_total"),
-            net_drop_total=d.get("net_drop_total"),
-            engine_retracted_total=d.get("engine_retracted_total"),
-            engine_cache_hit_rate=d.get("engine_cache_hit_rate"),
-            engine_queue_depth=d.get("engine_queue_depth"),
-            engine_running_requests=d.get("engine_running_requests"),
-            engine_kv_cache_usage_pct=d.get("engine_kv_cache_usage_pct"),
-            engine_prompt_tokens_total=d.get("engine_prompt_tokens_total"),
-            engine_cached_tokens_total=d.get("engine_cached_tokens_total"),
-            engine_hicache_host_used_tokens=d.get("engine_hicache_host_used_tokens"),
-            engine_hicache_load_back_tokens_total=d.get("engine_hicache_load_back_tokens_total"),
-            engine_queue_time_avg_ms=d.get("engine_queue_time_avg_ms"),
-            engine_prefill_time_avg_ms=d.get("engine_prefill_time_avg_ms"),
-            engine_decode_time_avg_ms=d.get("engine_decode_time_avg_ms"),
-            collector_status=str(d.get("collector_status", "ok")),
-            collector_error=str(d.get("collector_error", "")),
+        return TelemetrySample.from_dict(
+            d,
+            defaults={"node_id": node.node_id, "vendor": node.vendor.value},
         )
 
     def collect_preflight(self, node: Node) -> bytes:

@@ -129,20 +129,13 @@ class SqliteExperimentRepo:
         caps_raw = json.loads(row["capabilities_json"] or "{}")
         caps = None
         if caps_raw:
-            caps = NodeCapabilities(
-                arch=Arch(caps_raw.get("arch", row["arch"])),
-                vendor=Vendor(caps_raw.get("vendor", row["vendor"])),
-                card_model=str(caps_raw.get("card_model", "")),
-                card_count=int(caps_raw.get("card_count", row["card_count"])),
-                hbm_per_card_gib=float(caps_raw.get("hbm_per_card_gib", 0.0)),
-                host_ram_gib=float(caps_raw.get("host_ram_gib", 0.0)),
-                cpu_cores=int(caps_raw.get("cpu_cores", 0)),
-                driver_cli=str(caps_raw.get("driver_cli", "")),
-                external_runners=tuple(str(x) for x in caps_raw.get("external_runners", ())),
-                external_runner_versions={
-                    str(k): str(v) for k, v in dict(caps_raw.get("external_runner_versions") or {}).items()
+            caps = NodeCapabilities.from_dict(
+                caps_raw,
+                defaults={
+                    "arch": row["arch"],
+                    "vendor": row["vendor"],
+                    "card_count": row["card_count"],
                 },
-                listening_ports=tuple(int(x) for x in caps_raw.get("listening_ports", ())),
             )
         return Node(
             node_id=row["node_id"],
@@ -540,14 +533,7 @@ class SqliteExperimentRepo:
             row = conn.execute("SELECT * FROM leases WHERE node_id = ?", (node_id,)).fetchone()
         if not row:
             return None
-        return Lease(
-            node_id=row["node_id"],
-            run_id=row["run_id"],
-            idempotency_key=row["idempotency_key"],
-            holder=row["holder"],
-            acquired_at=row["acquired_at"],
-            expires_at=row["expires_at"],
-        )
+        return Lease.from_dict(dict(row))
 
     def release_lease(self, node_id: str, *, run_id: str) -> bool:
         with self._write_lock, self._connect() as conn:
