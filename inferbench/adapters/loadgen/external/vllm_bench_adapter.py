@@ -1,0 +1,115 @@
+"""vLLM `vllm bench serve` adapter normalizing JSON output to NormalizedBenchResult."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from inferbench.adapters.loadgen.external.base import (
+    BaseExternalRunnerAdapter,
+    load_first_json,
+    offline_model_env,
+    pick_float,
+    pick_int,
+    resolve_tokenizer_path,
+)
+from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, StageSpec
+
+
+class VLLMBenchAdapter(BaseExternalRunnerAdapter):
+    @property
+    def engine_name(self) -> LoadGenEngine:
+        return LoadGenEngine.VLLM_BENCH
+
+    def build_command(self, spec: StageSpec, *, out_dir: Path) -> list[str]:
+        target = (spec.target_urls or ("",))[0]
+        extra = spec.extra_params
+        tokenizer_path = resolve_tokenizer_path(spec)
+        dataset_name = str(extra.get("dataset_name") or "random").strip()
+        dataset_path = str(extra.get("dataset_path") or "").strip()
+        cmd = [
+            "bench",
+            "serve",
+            "--base-url",
+            target,
+            "--model",
+            spec.model,
+            "--dataset-name",
+            dataset_name,
+            "--num-prompts",
+            str(spec.num_requests),
+            "--max-concurrency",
+            str(spec.concurrency),
+            "--random-input-len",
+            str(spec.prompt_tokens),
+            "--random-output-len",
+            str(spec.max_tokens),
+            "--save-result",
+            "--result-dir",
+            str(out_dir),
+            "--result-filename",
+            "vllm_bench_result.json",
+        ]
+        if tokenizer_path:
+            cmd.extend(["--tokenizer", tokenizer_path])
+        if dataset_path:
+            cmd.extend(["--dataset-path", str(Path(dataset_path).expanduser().resolve())])
+        request_rate = extra.get("request_rate")
+        if request_rate is not None:
+            rate_val = float(request_rate)
+            if rate_val > 0:
+                cmd.extend(["--request-rate", str(rate_val)])
+        goodput = extra.get("goodput")
+        if goodput:
+            parts = (
+                [str(p).strip() for p in goodput if str(p).strip()]
+                if isinstance(goodput, (list, tuple))
+                else [p for p in str(goodput).split() if p]
+            )
+            if parts:
+                cmd.extend(["--goodput", *parts])
+        return cmd
+
+    def extra_env(self, spec: StageSpec) -> dict[str, str]:
+        return offline_model_env(spec, allow_dataset=True)
+
+    def parse_output(
+        self,
+        spec: StageSpec,
+        *,
+        stdout: str,
+        out_dir: Path,
+        wall_sec: float,
+    ) -> NormalizedBenchResult:
+        raw = load_first_json(
+            out_dir,
+            stdout,
+            preferred_names=("vllm_bench_result.json",),
+        )
+        ok_value = pick_int(raw, "completed", "ok_count")
+        ok_cnt = ok_value if ok_value is not None else spec.num_requests
+        total_value = pick_int(raw, "num_prompts", "total_requests")
+        total = total_value if total_value is not None else spec.num_requests
+        total = max(total, ok_cnt)
+        failed_value = pick_int(raw, "failed", "failed_requests", "error_count")
+        err_cnt = max(0, failed_value) if failed_value is not None else max(0, total - ok_cnt)
+        duration = pick_float(raw, "duration", "wall_sec")
+        return NormalizedBenchResult(
+            engine=LoadGenEngine.VLLM_BENCH,
+            profile=spec.profile,
+            load_mode=spec.load_mode,
+            model=spec.model,
+            concurrency=spec.concurrency,
+            total_requests=total,
+            ok_count=ok_cnt,
+            error_count=err_cnt,
+            wall_sec=round(duration if duration is not None else wall_sec, 3),
+            ttft_p50_ms=pick_float(raw, "median_ttft_ms", "p50_ttft_ms"),
+            ttft_p95_ms=pick_float(raw, "p95_ttft_ms"),
+            ttft_p99_ms=pick_float(raw, "p99_ttft_ms"),
+            tpot_p50_ms=pick_float(raw, "median_tpot_ms"),
+            tpot_p95_ms=pick_float(raw, "p95_tpot_ms"),
+            tpot_p99_ms=pick_float(raw, "p99_tpot_ms"),
+            itl_p95_ms=pick_float(raw, "p95_itl_ms"),
+            e2e_p95_ms=pick_float(raw, "p95_e2el_ms", "p95_e2e_latency_ms", "e2e_p95_ms"),
+            agg_output_tps=pick_float(raw, "output_throughput", "total_token_throughput"),
+        )

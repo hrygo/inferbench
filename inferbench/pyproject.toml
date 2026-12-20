@@ -1,0 +1,81 @@
+[project]
+name = "inferbench"
+version = "0.1.0"
+description = "Distributed inference benchmarking, experiment orchestration, offline analysis and ledger contract export"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = []
+
+[project.optional-dependencies]
+control = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.10.0",
+    "httpx>=0.28.0",
+]
+agent = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.10.0",
+    "httpx>=0.28.0",
+    "psutil>=6.1.0",
+]
+analysis = [
+    "pydantic>=2.10.0",
+    "jinja2>=3.1.4",
+]
+dev = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+    "pydantic>=2.10.0",
+    "httpx>=0.28.0",
+    "psutil>=6.1.0",
+    "jinja2>=3.1.4",
+    "build>=1.2.2",
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[project.scripts]
+inferbench = "inferbench.interfaces.cli.main:main"
+
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+include-package-data = false
+package-dir = { "" = ".", inferbench = "." }
+packages = [
+    "inferbench",
+    "inferbench.adapters",
+    "inferbench.adapters.analysis",
+    "inferbench.adapters.collectors",
+    "inferbench.adapters.export",
+    "inferbench.adapters.ledger",
+    "inferbench.adapters.loadgen",
+    "inferbench.adapters.loadgen.external",
+    "inferbench.adapters.loadgen.profiles",
+    "inferbench.adapters.packaging",
+    "inferbench.adapters.runner",
+    "inferbench.adapters.storage",
+    "inferbench.adapters.transport",
+    "inferbench.application",
+    "inferbench.domain",
+    "inferbench.interfaces",
+    "inferbench.interfaces.agent_api",
+    "inferbench.interfaces.cli",
+    "inferbench.interfaces.control_api",
+    "inferbench.ports",
+]
+
+[tool.setuptools.package-data]
+inferbench = ["EGM.md"]
+"inferbench.adapters.analysis" = ["templates/*.j2"]
+"inferbench.adapters.storage" = ["migrations/*.sql"]
+"inferbench.interfaces" = [
+    "dsh_skills/*.json",
+    "web_ui/*.html",
+    "web_ui/*.js",
+    "web_ui/*.css",
+]

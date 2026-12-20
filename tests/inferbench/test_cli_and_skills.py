@@ -1,0 +1,210 @@
+"""WS-3C unit tests: unified `inferbench` CLI subcommands & DSH tool contract schema validation."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import shlex
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+from inferbench.interfaces.cli.main import build_parser
+from inferbench.interfaces.cli.main import main as cli_main
+
+
+class TestCliAndSkills(unittest.TestCase):
+    def test_dsh_tool_contract_and_skill_exist_and_valid(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        contract_path = repo_root / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
+        skill_path = repo_root / ".agents" / "skills" / "inferbench-operator" / "SKILL.md"
+        self.assertTrue(contract_path.is_file())
+        self.assertTrue(skill_path.is_file())
+
+        contract = json.loads(contract_path.read_text(encoding="utf-8"))
+        tool_names = {t["name"] for t in contract["tools"]}
+        self.assertEqual(
+            tool_names,
+            {
+                "health",
+                "list_nodes",
+                "probe_node_models",
+                "collect_preflight",
+                "get_bootstrap_command",
+                "list_atoms",
+                "compose_experiment",
+                "list_experiments",
+                "plan_experiment",
+                "get_experiment",
+                "confirm_experiment",
+                "abort_experiment",
+                "get_run",
+                "get_job",
+                "wait_job",
+                "create_export",
+                "get_export",
+                "download_export",
+            },
+        )
+        self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")
+
+    def test_cli_nodes_plan_export_analyze_and_build_kit(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            state_dir = root / "state"
+
+            node_json = root / "node.json"
+            node_json.write_text(
+                json.dumps({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon"}),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["nodes", "--state-dir", str(state_dir), "--register-json", str(node_json)])
+            self.assertEqual(rc, 0)
+            self.assertEqual(json.loads(buf.getvalue())["node_id"], "node-4")
+
+            spec_json = root / "plan.json"
+            spec_json.write_text(
+                json.dumps(
+                    {
+                        "name": "CLI Plan Test",
+                        "stages": [{"stage_name": "s1_ab", "node_id": "node-4", "profile": "ab"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["plan", "--state-dir", str(state_dir), "--spec-json", str(spec_json)])
+            self.assertEqual(rc, 0)
+            plan_out = json.loads(buf.getvalue())
+            exp_id = plan_out["experiment"]["experiment_id"]
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(["export", "--state-dir", str(state_dir), "--experiment-id", exp_id])
+            self.assertEqual(rc, 0)
+            export_out = json.loads(buf.getvalue())
+            archive_path = Path(export_out["archive_path"])
+            self.assertTrue(archive_path.is_file())
+
+            out_dir = root / "analysis_out"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "analyze",
+                        "--archive",
+                        str(archive_path),
+                        "--output-dir",
+                        str(out_dir),
+                        "--ingest-ledger",
+                        "--ledger-dir",
+                        str(root / "ledger"),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            self.assertTrue((out_dir / "closed_loop_report.md").is_file())
+
+            kit_out_dir = root / "dist"
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "build-kit",
+                        "--repo-root",
+                        str(repo_root),
+                        "--output-dir",
+                        str(kit_out_dir),
+                        "--arch",
+                        "x86_64",
+                        "--source-only",
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            kit_info = json.loads(buf.getvalue())
+            self.assertTrue(Path(kit_info["artifacts"][0]["archive"]).is_file())
+
+    def test_systemd_service_templates_parse_with_cli_and_env_fallbacks(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        control_tmpl = (repo_root / "deploy" / "systemd" / "inferbench-control.service.tmpl").read_text(encoding="utf-8")
+        agent_tmpl = (repo_root / "deploy" / "systemd" / "inferbench-agent.service.tmpl").read_text(encoding="utf-8")
+
+        control_rendered = (
+            control_tmpl.replace("__INSTALL_ROOT__", "/opt/inferbench")
+            .replace("__STATE_DIR__", "/data/inferbench")
+            .replace("__CONTROL_PORT__", "8801")
+            .replace("__CLUSTER_TOKEN__", "tok")
+        )
+        control_exec = next(line.split("=", 1)[1] for line in control_rendered.splitlines() if line.startswith("ExecStart="))
+        control_argv = shlex.split(control_exec)
+        control_args = build_parser().parse_args(control_argv[control_argv.index("inferbench.interfaces.cli.main") + 1 :])
+        self.assertEqual(control_args.state_dir, "/data/inferbench")
+        self.assertEqual(control_args.port, 8801)
+
+        agent_rendered = (
+            agent_tmpl.replace("__INSTALL_ROOT__", "/opt/inferbench")
+            .replace("__NODE_ID__", "NODE-6")
+            .replace("__VENDOR__", "ascend")
+            .replace("__AGENT_PORT__", "8811")
+            .replace("__CONTROL_URL__", "http://localhost:8800")
+            .replace("__CLUSTER_TOKEN__", "tok")
+        )
+        agent_exec = next(line.split("=", 1)[1] for line in agent_rendered.splitlines() if line.startswith("ExecStart="))
+        agent_argv = shlex.split(agent_exec)
+        agent_args = build_parser().parse_args(agent_argv[agent_argv.index("inferbench.interfaces.cli.main") + 1 :])
+        self.assertEqual(agent_args.node_id, "NODE-6")
+        self.assertEqual(agent_args.vendor, "ascend")
+        self.assertEqual(agent_args.port, 8811)
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFERBENCH_STATE_DIR": "/srv/state",
+                "INFERBENCH_CONTROL_PORT": "9800",
+                "INFERBENCH_NODE_ID": "NODE-4",
+                "INFERBENCH_VENDOR": "ascend",
+                "INFERBENCH_AGENT_PORT": "9810",
+            },
+        ):
+            env_ctrl = build_parser().parse_args(["control"])
+            self.assertEqual(env_ctrl.state_dir, "/srv/state")
+            self.assertEqual(env_ctrl.port, 9800)
+            env_agent = build_parser().parse_args(["agent"])
+            self.assertEqual(env_agent.node_id, "NODE-4")
+            self.assertEqual(env_agent.vendor, "ascend")
+            self.assertEqual(env_agent.port, 9810)
+
+        with mock.patch.dict(
+            os.environ,
+            {"INFERBENCH_STATE_DIR": "", "PROJECT_VAR_DIR": "/tmp/inferbench-runtime"},
+        ):
+            project_ctrl = build_parser().parse_args(["control"])
+            self.assertEqual(project_ctrl.state_dir, "/tmp/inferbench-runtime/inferbench")
+            project_kit = build_parser().parse_args(["build-kit", "--source-only"])
+            self.assertEqual(project_kit.output_dir, "/tmp/inferbench-runtime/dist")
+            project_e2e = build_parser().parse_args(
+                ["api", "run-e2e", "--experiment-id", "exp-001"]
+            )
+            self.assertEqual(project_e2e.output_dir, "/tmp/inferbench-runtime/handback")
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "INFERBENCH_CONTROL_PORT": "tcp://203.0.113.159:8800",
+                "INFERBENCH_AGENT_PORT": "tcp://203.0.113.160:8810",
+            },
+        ):
+            k8s_ctrl = build_parser().parse_args(["control"])
+            self.assertEqual(k8s_ctrl.port, 8800)
+            k8s_agent = build_parser().parse_args(["agent"])
+            self.assertEqual(k8s_agent.port, 8810)
+
+
+if __name__ == "__main__":
+    unittest.main()

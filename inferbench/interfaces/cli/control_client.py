@@ -1,0 +1,345 @@
+"""Stdlib HTTP client for talking to a live InferBench Control Plane (`inferbench api ...`)."""
+
+from __future__ import annotations
+
+import json
+import os
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any
+
+
+class ControlApiError(RuntimeError):
+    """Raised when the Control Plane returns a non-2xx HTTP response or network error."""
+
+    def __init__(self, status_code: int, detail: str) -> None:
+        super().__init__(f"HTTP {status_code}: {detail}")
+        self.status_code = status_code
+        self.detail = detail
+
+
+DEFAULT_CLIENT_ENV_PATH = Path("/etc/inferbench/dsh-client.env")
+
+
+def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
+    """Parse KEY=VALUE pairs from ``dsh-client.env`` if readable (never raises on missing file)."""
+
+    raw_path = env_file or os.environ.get("INFERBENCH_ENV_FILE") or DEFAULT_CLIENT_ENV_PATH
+    path = Path(raw_path)
+    parsed: dict[str, str] = {}
+    try:
+        if not path.is_file():
+            return parsed
+        for raw_line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            key, _, val = line.partition("=")
+            key = key.strip()
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+                val = val[1:-1]
+            if key:
+                parsed[key] = val
+    except OSError:
+        return parsed
+    return parsed
+
+
+class ControlPlaneHttpClient:
+    """Zero-dependency HTTP client tailored for DSH Web Agent & operators."""
+
+    def __init__(
+        self,
+        *,
+        base_url: str | None = None,
+        cluster_token: str | None = None,
+        actor: str = "dsh_agent",
+        timeout_sec: float = 100.0,
+        env_file: Path | str | None = None,
+    ) -> None:
+        file_env = load_client_env(env_file)
+        url = (
+            base_url
+            or os.environ.get("INFERBENCH_CONTROL_URL")
+            or file_env.get("INFERBENCH_CONTROL_URL")
+            or ""
+        ).strip().rstrip("/")
+        if not url:
+            raise ValueError(
+                "INFERBENCH_CONTROL_URL or --control-url is required "
+                "(or install control plane to populate /etc/inferbench/dsh-client.env)"
+            )
+        self.base_url = url
+        if cluster_token is not None:
+            self.cluster_token = cluster_token
+        else:
+            self.cluster_token = os.environ.get("INFERBENCH_CLUSTER_TOKEN") or file_env.get(
+                "INFERBENCH_CLUSTER_TOKEN", ""
+            )
+        self.actor = actor
+        self.timeout_sec = timeout_sec
+
+    def _headers(self, extra: dict[str, str] | None = None) -> dict[str, str]:
+        headers = {"Accept": "application/json", "X-Actor": self.actor}
+        if self.cluster_token:
+            headers["X-Cluster-Token"] = self.cluster_token
+        if extra:
+            headers.update(extra)
+        return headers
+
+    def request_json(
+        self,
+        method: str,
+        path: str,
+        *,
+        body: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+        timeout_sec: float | None = None,
+    ) -> Any:
+        headers = self._headers(extra_headers)
+        data: bytes | None = None
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+            data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=data,
+            headers=headers,
+            method=method.upper(),
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec or self.timeout_sec) as resp:  # noqa: S310
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise ControlApiError(exc.code, detail or exc.reason) from exc
+        except urllib.error.URLError as exc:
+            raise ControlApiError(0, str(exc.reason)) from exc
+
+    def download_file(self, path: str, output_path: Path, *, timeout_sec: float = 300.0) -> Path:
+        req = urllib.request.Request(f"{self.base_url}{path}", headers=self._headers(), method="GET")
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+                output_path.write_bytes(resp.read())
+            return output_path
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise ControlApiError(exc.code, detail or exc.reason) from exc
+        except urllib.error.URLError as exc:
+            raise ControlApiError(0, str(exc.reason)) from exc
+
+    def health(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/health")
+
+    def list_nodes(self) -> list[dict[str, Any]]:
+        return self.request_json("GET", "/v1/nodes")
+
+    def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/register", body=payload)
+
+    def probe_node_models(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
+        suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
+        return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/models{suffix}")
+
+    def collect_preflight(self, node_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/nodes/{urllib.parse.quote(node_id)}/preflight")
+
+    def bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/bootstrap-command", body=payload)
+
+    def list_experiments(self) -> list[dict[str, Any]]:
+        return self.request_json("GET", "/v1/experiments")
+
+    def list_atoms(self, *, category: str | None = None) -> dict[str, Any]:
+        suffix = f"?category={urllib.parse.quote(category)}" if category else ""
+        return self.request_json("GET", f"/v1/catalog/atoms{suffix}")
+
+    def compose_experiment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/experiments/compose", body=payload)
+
+    def plan_experiment(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/experiments/plan", body=payload)
+
+    def get_experiment(self, experiment_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/experiments/{urllib.parse.quote(experiment_id)}")
+
+    def confirm_experiment(
+        self,
+        experiment_id: str,
+        *,
+        expected_version: int,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/v1/experiments/{urllib.parse.quote(experiment_id)}/confirm",
+            extra_headers={
+                "If-Match": str(expected_version),
+                "Idempotency-Key": idempotency_key,
+            },
+        )
+
+    def abort_experiment(self, experiment_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/experiments/{urllib.parse.quote(experiment_id)}/abort")
+
+    def get_run(self, run_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/runs/{urllib.parse.quote(run_id)}")
+
+    def get_job(self, job_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/jobs/{urllib.parse.quote(job_id)}")
+
+    def wait_job(self, job_id: str, *, max_wait: float = 90.0) -> dict[str, Any]:
+        clamped = min(95.0, max(0.1, float(max_wait)))
+        return self.request_json(
+            "GET",
+            f"/v1/jobs/{urllib.parse.quote(job_id)}/wait?max_wait={clamped}",
+            timeout_sec=clamped + 10.0,
+        )
+
+    def create_export(self, payload: dict[str, Any], *, async_mode: bool = False) -> dict[str, Any]:
+        suffix = "?async=true" if async_mode else ""
+        return self.request_json("POST", f"/v1/exports{suffix}", body=payload)
+
+    def get_export(self, export_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/exports/{urllib.parse.quote(export_id)}")
+
+    def download_export(self, export_id: str, output_path: Path) -> Path:
+        return self.download_file(f"/v1/exports/{urllib.parse.quote(export_id)}/download", output_path)
+
+    def run_e2e_unattended(
+        self,
+        *,
+        experiment_id: str,
+        expected_version: int = 1,
+        idempotency_key: str = "",
+        resume_job_id: str | None = None,
+        preflight_nodes: tuple[str, ...] = (),
+        output_dir: Path | None = None,
+        auto_export: bool = True,
+        chunk_wait_sec: float = 90.0,
+        total_timeout_sec: float = 3600.0,
+        export_poll_interval_sec: float = 2.0,
+        max_transient_errors: int = 3,
+    ) -> dict[str, Any]:
+        """Execute post-confirmation unattended loop: optional preflight -> confirm/resume -> chunked wait -> export -> download."""
+
+        import time
+
+        preflight_results: list[dict[str, Any]] = []
+        if not resume_job_id:
+            for nid in preflight_nodes:
+                try:
+                    preflight_results.append({"node_id": nid, "ok": True, "result": self.collect_preflight(nid)})
+                except Exception as exc:
+                    preflight_results.append({"node_id": nid, "ok": False, "error": str(exc)})
+
+        if resume_job_id:
+            job_id = str(resume_job_id)
+            job_state: dict[str, Any] = self.get_job(job_id)
+        else:
+            confirmed = self.confirm_experiment(
+                experiment_id,
+                expected_version=expected_version,
+                idempotency_key=idempotency_key,
+            )
+            job_id = str(confirmed.get("job_id") or "")
+            if not job_id:
+                return {"experiment_id": experiment_id, "status": "failed", "error": "missing job_id from confirm", "confirmed": confirmed}
+            job_state = dict(confirmed)
+
+        deadline = time.monotonic() + max(0.5, float(total_timeout_sec))
+        transient_errors = 0
+        poll_rounds = 0
+        terminal_states = {"completed", "failed", "aborted", "cancelled"}
+        timed_out = False
+
+        while True:
+            cur_status = str(job_state.get("status") or "").lower()
+            if cur_status in terminal_states:
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                timed_out = True
+                job_state = {**job_state, "status": "in_progress", "note": f"reached total_timeout_sec={total_timeout_sec}; resume with --resume-job-id {job_id}"}
+                break
+            wait_sec = min(float(chunk_wait_sec), 95.0, max(1.0, remaining))
+            poll_rounds += 1
+            try:
+                job_state = self.wait_job(job_id, max_wait=wait_sec)
+                transient_errors = 0
+            except ControlApiError as exc:
+                if exc.status_code in (0, 502, 503, 504) and transient_errors < max_transient_errors:
+                    transient_errors += 1
+                    time.sleep(min(2.0 * transient_errors, 5.0))
+                    continue
+                raise
+
+        nested_run = job_state.get("run") if isinstance(job_state.get("run"), dict) else None
+        run_id = str(job_state.get("run_id") or (nested_run.get("run_id") if nested_run else "") or "")
+        run_detail: dict[str, Any] | None = {"run": nested_run} if nested_run else None
+        if run_id and run_detail is None:
+            try:
+                run_detail = self.get_run(run_id)
+            except Exception:
+                run_detail = None
+
+        export_state: dict[str, Any] | None = None
+        bundle_path: str | None = None
+        if auto_export and str(job_state.get("status") or "").lower() in {"completed", "failed", "aborted"}:
+            export_state = self.create_export(
+                {"experiment_ids": [experiment_id], "include_handback_compat": True},
+                async_mode=True,
+            )
+            export_id = str(export_state.get("export_id") or "")
+            exp_deadline = time.monotonic() + 300.0
+            while export_id and str(export_state.get("status") or "").lower() not in {"completed", "failed"}:
+                if time.monotonic() >= exp_deadline:
+                    export_state = {**export_state, "status": "timeout"}
+                    break
+                time.sleep(max(0.05, float(export_poll_interval_sec)))
+                export_state = self.get_export(export_id)
+
+            if (
+                export_id
+                and output_dir is not None
+                and str(export_state.get("status") or "").lower() == "completed"
+            ):
+                filename = str(export_state.get("filename") or f"inferbench_export_{export_id}.tar.gz")
+                saved = self.download_export(export_id, Path(output_dir) / filename)
+                bundle_path = str(saved)
+
+        overall_verdict = None
+        if isinstance(run_detail, dict):
+            run_obj = run_detail.get("run") if isinstance(run_detail.get("run"), dict) else run_detail
+            summary = run_obj.get("summary") if isinstance(run_obj, dict) else None
+            if isinstance(summary, dict):
+                overall_verdict = summary.get("overall_verdict")
+
+        result: dict[str, Any] = {
+            "experiment_id": experiment_id,
+            "job_id": job_id,
+            "run_id": run_id or None,
+            "status": job_state.get("status"),
+            "overall_verdict": overall_verdict,
+            "poll_rounds": poll_rounds,
+            "preflight_results": preflight_results,
+            "job": job_state,
+            "export": export_state,
+            "bundle_path": bundle_path,
+        }
+        if timed_out:
+            out_arg = f" --output-dir {output_dir}" if output_dir else ""
+            result["resume_cmd"] = (
+                f"inferbench api run-e2e --experiment-id {experiment_id} "
+                f"--resume-job-id {job_id}{out_arg} --total-timeout {int(total_timeout_sec)}"
+            )
+        if bundle_path:
+            result["zone_b_analyze_cmd"] = f"python3 -m inferbench.interfaces.cli.main analyze --archive {bundle_path} --output-dir out/report --ingest-ledger"
+        return result

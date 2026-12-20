@@ -1,0 +1,695 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: inferbench-lab
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: inferbench-secret
+  namespace: inferbench-lab
+type: Opaque
+stringData:
+  cluster-token: "inferbench-local-k8s-token"
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: inferbench-control-state
+  namespace: inferbench-lab
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-control
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: inferbench-control
+  template:
+    metadata:
+      labels:
+        app: inferbench-control
+    spec:
+      containers:
+        - name: control
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - control
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8800"
+            - --state-dir
+            - /var/lib/inferbench
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8800
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8800
+            initialDelaySeconds: 2
+            periodSeconds: 3
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/inferbench
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: inferbench-control-state
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-control
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-control
+  ports:
+    - name: http
+      port: 8800
+      targetPort: 8800
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node0
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node0
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node0
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-0
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node0
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node0
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node1
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node1
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node1
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-1
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node1
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node1
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node2
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node2
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node2
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-2
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node2
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node2
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node3
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node3
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node3
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-3
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node3
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node3
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node4
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node4
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node4
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-4
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node4
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node4
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node5
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node5
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node5
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-5
+            - --vendor
+            - hygon
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node5
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node5
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node6
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node6
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node6
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-6
+            - --vendor
+            - ascend
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node6
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node6
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: inferbench-agent-node7
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: inferbench-agent-node7
+  template:
+    metadata:
+      labels:
+        app: inferbench-agent-node7
+    spec:
+      containers:
+        - name: agent
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command:
+            - python3
+            - -B
+            - -m
+            - inferbench.interfaces.cli.main
+            - agent
+            - --node-id
+            - NODE-7
+            - --vendor
+            - ascend
+            - --host
+            - "0.0.0.0"
+            - --port
+            - "8810"
+            - --work-dir
+            - /var/lib/inferbench-agent
+            - --control-url
+            - http://inferbench-control:8800
+          env:
+            - name: INFERBENCH_CLUSTER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: inferbench-secret
+                  key: cluster-token
+          ports:
+            - containerPort: 8810
+          readinessProbe:
+            httpGet:
+              path: /v1/health
+              port: 8810
+              httpHeaders:
+                - name: X-Cluster-Token
+                  value: inferbench-local-k8s-token
+                - name: X-Protocol-Version
+                  value: "1.0"
+            initialDelaySeconds: 2
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: inferbench-agent-node7
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: inferbench-agent-node7
+  ports:
+    - name: http
+      port: 8810
+      targetPort: 8810
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-llm
+  namespace: inferbench-lab
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-llm
+  template:
+    metadata:
+      labels:
+        app: mock-llm
+    spec:
+      containers:
+        - name: mock-llm
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mock-llm
+  namespace: inferbench-lab
+spec:
+  selector:
+    app: mock-llm
+  ports:
+    - name: http
+      port: 30000
+      targetPort: 30000

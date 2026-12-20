@@ -1,0 +1,3 @@
+interface:
+  display_name: "InferBench 离线分析"
+  short_description: "Zone B 解包、S0 审计、A/B 对比、质量分诊与回流契约导出"

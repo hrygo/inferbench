@@ -1,0 +1,201 @@
+"""Cross-node performance comparator, S1 6-gate verdict & prefix-cache ablation checker."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from inferbench.domain.calculators import compute_prefix_cache_speedup, percentile
+from inferbench.domain.models import LoadGenEngine, LoadMode, NormalizedBenchResult, RequestTraceRecord
+from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
+
+
+class PerfComparator:
+    """Compares normalized benchmark results and evaluates S1/safety gates."""
+
+    def evaluate_run_summary(self, run_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+        norm = self._dict_to_normalized(summary)
+        ev = evaluate_safety_gates(norm)
+        src = summary.get("summary") if isinstance(summary.get("summary"), dict) else summary
+        atomic_insights = src.get("atomic_insights") if isinstance(src.get("atomic_insights"), dict) else {}
+        res: dict[str, Any] = {
+            "run_id": run_id,
+            "verdict": ev.verdict.value,
+            "recommendation": ev.recommendation,
+            "ttft_p95_ms": norm.ttft_p95_ms,
+            "tpot_p95_ms": norm.tpot_p95_ms,
+            "agg_output_tps": norm.agg_output_tps,
+            "hbm_peak_pct": norm.hbm_peak_pct,
+            "retracted_delta": norm.retracted_delta,
+            "checks": [c.to_dict() for c in ev.checks],
+        }
+        if atomic_insights:
+            res["atomic_insights"] = dict(atomic_insights)
+        return res
+
+    def compare_s1_ab(
+        self,
+        baseline_summary: dict[str, Any],
+        candidate_summary: dict[str, Any],
+    ) -> dict[str, Any]:
+        base_n = self._dict_to_normalized(baseline_summary)
+        cand_n = self._dict_to_normalized(candidate_summary)
+        ev = evaluate_s1_topology_ab(base_n, cand_n)
+        return ev.to_dict()
+
+    def check_prefix_cache_ablation(
+        self,
+        *,
+        nocache_ttft_p95_ms: float | None,
+        cached_ttft_p95_ms: float | None,
+    ) -> dict[str, Any]:
+        speedup = compute_prefix_cache_speedup(
+            nocache_ttft_p95_ms=nocache_ttft_p95_ms,
+            cached_ttft_p95_ms=cached_ttft_p95_ms,
+        )
+        return {
+            "nocache_ttft_p95_ms": nocache_ttft_p95_ms,
+            "cached_ttft_p95_ms": cached_ttft_p95_ms,
+            "cold_vs_warm_speedup": speedup,
+            "speedup_ratio": speedup,
+            "cache_effective": bool(speedup is not None and speedup >= 1.2),
+        }
+
+    def compute_goodput_metrics(
+        self,
+        traces: list[RequestTraceRecord | dict[str, Any]],
+        *,
+        wall_sec: float,
+        slo_ttft_ms: float = 2000.0,
+        slo_tpot_ms: float = 50.0,
+    ) -> dict[str, Any]:
+        """Compute SLO attainment rate and Goodput RPS over request traces."""
+
+        total = len(traces)
+        if total == 0:
+            return {
+                "total_requests": 0,
+                "slo_compliant_count": 0,
+                "slo_attainment_rate": 0.0,
+                "goodput_rps": 0.0,
+                "slo_ttft_ms": slo_ttft_ms,
+                "slo_tpot_ms": slo_tpot_ms,
+            }
+        compliant = 0
+        for item in traces:
+            d = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+            if d.get("error_code") or int(d.get("http_status", 200)) >= 400:
+                continue
+            ttft = d.get("ttft_ms")
+            tpot = d.get("tpot_ms")
+            ttft_ok = ttft is not None and float(ttft) <= slo_ttft_ms
+            tpot_ok = tpot is None or float(tpot) <= slo_tpot_ms
+            if ttft_ok and tpot_ok:
+                compliant += 1
+        eff_wall = max(0.001, float(wall_sec))
+        return {
+            "total_requests": total,
+            "slo_compliant_count": compliant,
+            "slo_attainment_rate": round(compliant / total, 4),
+            "goodput_rps": round(compliant / eff_wall, 3),
+            "slo_ttft_ms": slo_ttft_ms,
+            "slo_tpot_ms": slo_tpot_ms,
+        }
+
+    def aggregate_traces_by_template(
+        self,
+        traces: list[RequestTraceRecord | dict[str, Any]],
+    ) -> dict[str, dict[str, Any]]:
+        """Group request traces by template_id (e.g. bg_decode vs burst_prefill, prefix_cold vs prefix_warm)."""
+
+        buckets: dict[str, list[dict[str, Any]]] = {}
+        for item in traces:
+            d = item.to_dict() if hasattr(item, "to_dict") else dict(item)
+            tid = str(d.get("template_id") or "default")
+            buckets.setdefault(tid, []).append(d)
+
+        result: dict[str, dict[str, Any]] = {}
+        for tid, rows in sorted(buckets.items()):
+            ok_rows = [r for r in rows if not r.get("error_code") and 200 <= int(r.get("http_status", 200)) < 300]
+            ttfts = [float(r["ttft_ms"]) for r in ok_rows if r.get("ttft_ms") is not None]
+            tpots = [float(r["tpot_ms"]) for r in ok_rows if r.get("tpot_ms") is not None]
+            itls = [float(r["itl_ms"]) for r in ok_rows if r.get("itl_ms") is not None]
+            result[tid] = {
+                "count": len(rows),
+                "ok_count": len(ok_rows),
+                "ttft_p50_ms": round(percentile(ttfts, 50.0), 2) if ttfts else None,
+                "ttft_p95_ms": round(percentile(ttfts, 95.0), 2) if ttfts else None,
+                "tpot_p95_ms": round(percentile(tpots, 95.0), 2) if tpots else None,
+                "itl_p95_ms": round(percentile(itls, 95.0), 2) if itls else None,
+            }
+        if "prefix_cold" in result and "prefix_warm" in result:
+            speedup = compute_prefix_cache_speedup(
+                nocache_ttft_p95_ms=result["prefix_cold"].get("ttft_p95_ms"),
+                cached_ttft_p95_ms=result["prefix_warm"].get("ttft_p95_ms"),
+            )
+            result["prefix_warm"]["cold_vs_warm_speedup"] = speedup
+        return result
+
+    @staticmethod
+    def _dict_to_normalized(d: dict[str, Any]) -> NormalizedBenchResult:
+        src = d.get("summary") if isinstance(d.get("summary"), dict) else d
+        if (
+            src.get("ok_count") is None
+            and src.get("ttft_p95_ms") is None
+            and isinstance(src.get("stages"), list)
+            and src["stages"]
+        ):
+            stage_metrics = [
+                s.get("metrics")
+                for s in src["stages"]
+                if isinstance(s, dict) and isinstance(s.get("metrics"), dict) and s.get("metrics")
+            ]
+            if stage_metrics:
+                first = stage_metrics[0]
+                ttft_p50s = [float(m["ttft_p50_ms"]) for m in stage_metrics if m.get("ttft_p50_ms") is not None]
+                ttft_p95s = [float(m["ttft_p95_ms"]) for m in stage_metrics if m.get("ttft_p95_ms") is not None]
+                tpot_p95s = [float(m["tpot_p95_ms"]) for m in stage_metrics if m.get("tpot_p95_ms") is not None]
+                tps_vals = [
+                    float(m.get("agg_output_tps", m.get("output_tps")))
+                    for m in stage_metrics
+                    if m.get("agg_output_tps", m.get("output_tps")) is not None
+                ]
+                hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
+                ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+                src = {
+                    "engine": first.get("engine", "httpx"),
+                    "profile": first.get("profile", "ab"),
+                    "load_mode": first.get("load_mode", "remote"),
+                    "model": first.get("model", "DeepSeek-V4-Flash"),
+                    "concurrency": max(int(m.get("concurrency", 1)) for m in stage_metrics),
+                    "total_requests": sum(int(m.get("total_requests", m.get("ok_count", 0))) for m in stage_metrics),
+                    "ok_count": sum(int(m.get("ok_count", 0)) for m in stage_metrics),
+                    "error_count": sum(int(m.get("error_count", 0)) for m in stage_metrics),
+                    "wall_sec": sum(float(m.get("wall_sec", 0.0)) for m in stage_metrics),
+                    "ttft_p50_ms": max(ttft_p50s) if ttft_p50s else None,
+                    "ttft_p95_ms": max(ttft_p95s) if ttft_p95s else None,
+                    "tpot_p95_ms": max(tpot_p95s) if tpot_p95s else None,
+                    "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
+                    "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
+                    "ram_peak_pct": max(ram_vals) if ram_vals else None,
+                    "retracted_delta": sum(int(m.get("retracted_delta", 0)) for m in stage_metrics),
+                    "ttft_gt_120s_count": sum(int(m.get("ttft_gt_120s_count", 0)) for m in stage_metrics),
+                }
+        return NormalizedBenchResult(
+            engine=LoadGenEngine(str(src.get("engine", "httpx"))),
+            profile=str(src.get("profile", "ab")),
+            load_mode=LoadMode(str(src.get("load_mode", "remote"))),
+            model=str(src.get("model", "DeepSeek-V4-Flash")),
+            concurrency=int(src.get("concurrency", 1)),
+            total_requests=int(src.get("total_requests", src.get("ok_count", 0))),
+            ok_count=int(src.get("ok_count", 0)),
+            error_count=int(src.get("error_count", 0)),
+            wall_sec=float(src.get("wall_sec", 0.0)),
+            ttft_p50_ms=src.get("ttft_p50_ms"),
+            ttft_p95_ms=src.get("ttft_p95_ms"),
+            tpot_p95_ms=src.get("tpot_p95_ms"),
+            agg_output_tps=src.get("agg_output_tps", src.get("output_tps")),
+            hbm_peak_pct=src.get("hbm_peak_pct"),
+            ram_peak_pct=src.get("ram_peak_pct"),
+            retracted_delta=int(src.get("retracted_delta", 0)),
+            ttft_gt_120s_count=int(src.get("ttft_gt_120s_count", 0)),
+        )

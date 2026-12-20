@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>{{ report.title }}</title>
+  <style>
+    body { font-family: system-ui, -apple-system, sans-serif; max-width: 960px; margin: 2rem auto; padding: 0 1rem; color: #1f2937; }
+    h1, h2 { border-bottom: 1px solid #e5e7eb; padding-bottom: 0.4rem; }
+    .badge { display: inline-block; padding: 0.2rem 0.6rem; border-radius: 4px; font-weight: 600; background: #e0f2fe; color: #0369a1; }
+    table { width: 100%; border-collapse: collapse; margin: 1rem 0; }
+    th, td { border: 1px solid #e5e7eb; padding: 0.5rem; text-align: left; }
+    th { background: #f9fafb; }
+  </style>
+</head>
+<body>
+  <h1>{{ report.title }}</h1>
+  <p>Generated: <code>{{ report.generated_at }}</code> | Format: <code>{{ report.bundle_format }}</code> | Verdict: <span class="badge">{{ report.overall_verdict }}</span></p>
+  <h2>Performance Verdicts</h2>
+  <table>
+    <thead><tr><th>Run ID</th><th>Verdict</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>TPS</th><th>Atomic Insights</th></tr></thead>
+    <tbody>
+    {% for p in report.perf_comparisons %}
+      <tr>
+        <td>{{ p.run_id }}</td>
+        <td>{{ p.verdict }}</td>
+        <td>{{ p.ttft_p95_ms }}</td>
+        <td>{{ p.tpot_p95_ms }}</td>
+        <td>{{ p.agg_output_tps }}</td>
+        <td>{% if p.atomic_insights %}<strong>Atomic Insights</strong>{% if p.atomic_insights.cold_vs_warm_speedup %}: Cold/Warm={{ p.atomic_insights.cold_vs_warm_speedup }}x{% endif %}{% if p.atomic_insights.best_goodput_rps %}, Goodput={{ p.atomic_insights.best_goodput_rps }} rps{% endif %}{% if p.atomic_insights.bg_decode_itl_p95_ms %}, BG ITL P95={{ p.atomic_insights.bg_decode_itl_p95_ms }}ms{% endif %}{% if p.atomic_insights.burst_prefill_ttft_p95_ms %}, Burst Prefill TTFT P95={{ p.atomic_insights.burst_prefill_ttft_p95_ms }}ms{% endif %}{% if p.atomic_insights.tool_call_valid_rate is defined %}, ToolCallValid={{ (p.atomic_insights.tool_call_valid_rate * 100) | round(1) }}%{% endif %}{% else %}-{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</body>
+</html>

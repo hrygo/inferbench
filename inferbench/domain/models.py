@@ -1,0 +1,566 @@
+"""Pure immutable domain models shared across Zone A (control/agent) and Zone B (offline analysis).
+
+Zero I/O and zero external framework dependencies; compatible with Pydantic v2 / FastAPI serialization.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from enum import StrEnum
+from typing import Any
+
+
+class Arch(StrEnum):
+    X86_64 = "x86_64"
+    AARCH64 = "aarch64"
+
+
+class Vendor(StrEnum):
+    HYGON = "hygon"
+    ASCEND = "ascend"
+
+
+class NodeStatus(StrEnum):
+    ONLINE = "online"
+    OFFLINE = "offline"
+    DEGRADED = "degraded"
+
+
+class ExperimentStatus(StrEnum):
+    DRAFT = "DRAFT"
+    CONFIRMED = "CONFIRMED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    ABORTED = "ABORTED"
+
+
+class StageStatus(StrEnum):
+    PENDING = "PENDING"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    SKIPPED = "SKIPPED"
+    ABORTED = "ABORTED"
+
+
+class GateVerdict(StrEnum):
+    PASS = "PASS"
+    WARN = "WARN"
+    FAIL = "FAIL"
+    PENDING = "PENDING"
+
+
+class LoadMode(StrEnum):
+    REMOTE = "remote"
+    LOCAL_AGENT = "local_agent"
+
+
+class LoadGenEngine(StrEnum):
+    HTTPX = "httpx"
+    EVALSCOPE = "evalscope"
+    SGLANG_BENCH = "sglang_bench"
+    VLLM_BENCH = "vllm_bench"
+
+
+class ActorKind(StrEnum):
+    HUMAN = "human"
+    DSH_AGENT = "dsh_agent"
+    SCHEDULER = "scheduler"
+
+
+class ErrorLayer(StrEnum):
+    CONTROL_PLANE = "control_plane"
+    NODE_AGENT = "node_agent"
+    TARGET_LLM = "target_llm"
+
+
+@dataclass(frozen=True)
+class ErrorEnvelope:
+    """Structured layered error contract for DSH Agent & Web UI triage."""
+
+    layer: ErrorLayer
+    code: str
+    message: str
+    retryable: bool = False
+    hint: str = ""
+    trace_id: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "layer": self.layer.value,
+            "code": self.code,
+            "message": self.message,
+            "retryable": self.retryable,
+            "hint": self.hint,
+            "trace_id": self.trace_id,
+        }
+
+
+@dataclass(frozen=True)
+class NodeCapabilities:
+    """Hardware and tool capabilities reported by a Node Agent."""
+
+    arch: Arch
+    vendor: Vendor
+    card_model: str = ""
+    card_count: int = 0
+    hbm_per_card_gib: float = 0.0
+    host_ram_gib: float = 0.0
+    cpu_cores: int = 0
+    driver_cli: str = ""
+    external_runners: tuple[str, ...] = ()
+    external_runner_versions: dict[str, str] = field(default_factory=dict)
+    listening_ports: tuple[int, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["arch"] = self.arch.value
+        d["vendor"] = self.vendor.value
+        d["external_runners"] = list(self.external_runners)
+        d["external_runner_versions"] = dict(self.external_runner_versions)
+        d["listening_ports"] = list(self.listening_ports)
+        return d
+
+
+@dataclass(frozen=True)
+class Node:
+    """Registered target compute server in the fleet."""
+
+    node_id: str
+    hostname: str
+    host_ip: str
+    agent_port: int = 8810
+    arch: Arch = Arch.X86_64
+    vendor: Vendor = Vendor.HYGON
+    card_count: int = 8
+    capabilities: NodeCapabilities | None = None
+    protocol_version: str = "1.0"
+    agent_version: str = "0.1.0"
+    clock_skew_ms: float = 0.0
+    last_seen_at: str = ""
+    status: NodeStatus = NodeStatus.ONLINE
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "hostname": self.hostname,
+            "host_ip": self.host_ip,
+            "agent_port": self.agent_port,
+            "arch": self.arch.value,
+            "vendor": self.vendor.value,
+            "card_count": self.card_count,
+            "capabilities": self.capabilities.to_dict() if self.capabilities else {},
+            "protocol_version": self.protocol_version,
+            "agent_version": self.agent_version,
+            "clock_skew_ms": self.clock_skew_ms,
+            "last_seen_at": self.last_seen_at,
+            "status": self.status.value,
+        }
+
+
+@dataclass(frozen=True)
+class Lease:
+    """Exclusive TTL lease on a target node to prevent concurrent benchmark interference."""
+
+    node_id: str
+    run_id: str
+    idempotency_key: str
+    holder: str
+    acquired_at: str
+    expires_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class StageSpec:
+    """Single stage specification inside an ExperimentPlan."""
+
+    seq_no: int
+    stage_name: str
+    node_id: str
+    profile: str
+    load_mode: LoadMode = LoadMode.REMOTE
+    engine: LoadGenEngine = LoadGenEngine.HTTPX
+    target_urls: tuple[str, ...] = ()
+    model: str = "DeepSeek-V4-Flash"
+    concurrency: int = 10
+    num_requests: int = 30
+    prompt_tokens: int = 4096
+    max_tokens: int = 256
+    extra_params: dict[str, Any] = field(default_factory=dict)
+    estimated_duration_sec: int = 120
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "seq_no": self.seq_no,
+            "stage_name": self.stage_name,
+            "node_id": self.node_id,
+            "profile": self.profile,
+            "load_mode": self.load_mode.value,
+            "engine": self.engine.value,
+            "target_urls": list(self.target_urls),
+            "model": self.model,
+            "concurrency": self.concurrency,
+            "num_requests": self.num_requests,
+            "prompt_tokens": self.prompt_tokens,
+            "max_tokens": self.max_tokens,
+            "extra_params": dict(self.extra_params),
+            "estimated_duration_sec": self.estimated_duration_sec,
+        }
+
+
+@dataclass(frozen=True)
+class ExperimentPlan:
+    """Immutable pre-confirmation plan snapshot."""
+
+    plan_id: str
+    experiment_id: str
+    plan_version: int
+    stages: tuple[StageSpec, ...]
+    estimated_duration_sec: int
+    checksum_sha256: str
+    created_at: str
+    notes: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "plan_id": self.plan_id,
+            "experiment_id": self.experiment_id,
+            "plan_version": self.plan_version,
+            "stages": [s.to_dict() for s in self.stages],
+            "estimated_duration_sec": self.estimated_duration_sec,
+            "checksum_sha256": self.checksum_sha256,
+            "created_at": self.created_at,
+            "notes": self.notes,
+        }
+
+
+@dataclass(frozen=True)
+class AtomStageTemplate:
+    """Reusable stage template belonging to an Atomic Experiment definition."""
+
+    stage_suffix: str
+    profile: str
+    concurrency: int = 4
+    num_requests: int = 8
+    prompt_tokens: int = 4096
+    max_tokens: int = 256
+    estimated_duration_sec: int = 60
+    extra_params: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage_suffix": self.stage_suffix,
+            "profile": self.profile,
+            "concurrency": self.concurrency,
+            "num_requests": self.num_requests,
+            "prompt_tokens": self.prompt_tokens,
+            "max_tokens": self.max_tokens,
+            "estimated_duration_sec": self.estimated_duration_sec,
+            "extra_params": dict(self.extra_params),
+        }
+
+
+@dataclass(frozen=True)
+class AtomSpec:
+    """Declarative specification of a reusable atomic experiment (pure stdlib)."""
+
+    atom_id: str
+    category: str
+    title: str
+    purpose: str
+    preferred_engines: tuple[str, ...]
+    fallback_engine: str = "httpx"
+    reuse_components: tuple[str, ...] = ()
+    primary_metrics: tuple[str, ...] = ()
+    tuning_knobs: tuple[str, ...] = ()
+    stage_templates: tuple[AtomStageTemplate, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "atom_id": self.atom_id,
+            "category": self.category,
+            "title": self.title,
+            "purpose": self.purpose,
+            "preferred_engines": list(self.preferred_engines),
+            "fallback_engine": self.fallback_engine,
+            "reuse_components": list(self.reuse_components),
+            "primary_metrics": list(self.primary_metrics),
+            "tuning_knobs": list(self.tuning_knobs),
+            "stage_templates": [t.to_dict() for t in self.stage_templates],
+        }
+
+
+@dataclass(frozen=True)
+class ScenarioRecipe:
+    """Composable multi-atom experiment scenario recipe."""
+
+    recipe_id: str
+    title: str
+    description: str
+    atom_ids: tuple[str, ...]
+    target_use_case: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "recipe_id": self.recipe_id,
+            "title": self.title,
+            "description": self.description,
+            "atom_ids": list(self.atom_ids),
+            "target_use_case": self.target_use_case,
+        }
+
+
+@dataclass(frozen=True)
+class Experiment:
+    """Top-level experiment record (SSOT on control plane)."""
+
+    experiment_id: str
+    name: str
+    description: str = ""
+    created_by: ActorKind = ActorKind.HUMAN
+    status: ExperimentStatus = ExperimentStatus.DRAFT
+    resource_version: int = 1
+    created_at: str = ""
+    confirmed_at: str | None = None
+    finished_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "experiment_id": self.experiment_id,
+            "name": self.name,
+            "description": self.description,
+            "created_by": self.created_by.value,
+            "status": self.status.value,
+            "resource_version": self.resource_version,
+            "created_at": self.created_at,
+            "confirmed_at": self.confirmed_at,
+            "finished_at": self.finished_at,
+        }
+
+
+@dataclass(frozen=True)
+class RunStage:
+    """Execution state of a single stage within an autonomous Run."""
+
+    stage_id: str
+    run_id: str
+    seq_no: int
+    stage_name: str
+    node_id: str
+    status: StageStatus = StageStatus.PENDING
+    retry_count: int = 0
+    gate_verdict: GateVerdict = GateVerdict.PENDING
+    metrics: dict[str, Any] = field(default_factory=dict)
+    error: ErrorEnvelope | None = None
+    started_at: str | None = None
+    ended_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "stage_id": self.stage_id,
+            "run_id": self.run_id,
+            "seq_no": self.seq_no,
+            "stage_name": self.stage_name,
+            "node_id": self.node_id,
+            "status": self.status.value,
+            "retry_count": self.retry_count,
+            "gate_verdict": self.gate_verdict.value,
+            "metrics": dict(self.metrics),
+            "error": self.error.to_dict() if self.error else None,
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+        }
+
+
+@dataclass(frozen=True)
+class Run:
+    """Immutable run execution fact (append-only once finished)."""
+
+    run_id: str
+    experiment_id: str
+    plan_id: str
+    idempotency_key: str
+    load_mode: LoadMode
+    engine: LoadGenEngine
+    status: ExperimentStatus = ExperimentStatus.RUNNING
+    artifact_dir: str = ""
+    summary: dict[str, Any] = field(default_factory=dict)
+    started_at: str = ""
+    ended_at: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run_id": self.run_id,
+            "experiment_id": self.experiment_id,
+            "plan_id": self.plan_id,
+            "idempotency_key": self.idempotency_key,
+            "load_mode": self.load_mode.value,
+            "engine": self.engine.value,
+            "status": self.status.value,
+            "artifact_dir": self.artifact_dir,
+            "summary": dict(self.summary),
+            "started_at": self.started_at,
+            "ended_at": self.ended_at,
+        }
+
+
+@dataclass(frozen=True)
+class TelemetrySample:
+    """Single point-in-time hardware + inference engine telemetry sample."""
+
+    ts_ns: int
+    node_id: str
+    vendor: Vendor
+    hbm_used_gib: float | None = None
+    hbm_total_gib: float | None = None
+    hbm_peak_pct: float | None = None
+    card_util_avg_pct: float | None = None
+    host_ram_used_gib: float | None = None
+    host_ram_total_gib: float | None = None
+    host_ram_pct: float | None = None
+    cpu_util_pct: float | None = None
+    engine_retracted_total: int | None = None
+    engine_cache_hit_rate: float | None = None
+    engine_queue_depth: int | None = None
+    collector_status: str = "ok"
+    collector_error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["vendor"] = self.vendor.value
+        return d
+
+
+@dataclass(frozen=True)
+class RequestTraceRecord:
+    """Per-request metric record stored in requests.jsonl.gz (NEVER stores raw 256K prompt bodies)."""
+
+    req_id: str
+    ts_start_ns: int
+    ts_end_ns: int
+    template_id: str
+    prompt_sha256: str
+    prompt_tokens: int
+    completion_tokens: int
+    ttft_ms: float | None = None
+    tpot_ms: float | None = None
+    itl_ms: float | None = None
+    e2e_ms: float | None = None
+    finish_reason: str = ""
+    http_status: int = 200
+    error_code: str = ""
+    worker_url: str = ""
+    user_id: str = ""
+    turn_idx: int = 0
+    content_empty: bool = False
+    tag_leak_flag: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class NormalizedBenchResult:
+    """Unified benchmark output schema produced by both built-in httpx and external runner adapters."""
+
+    engine: LoadGenEngine
+    profile: str
+    load_mode: LoadMode
+    model: str
+    concurrency: int
+    total_requests: int
+    ok_count: int
+    error_count: int
+    wall_sec: float
+    ttft_p50_ms: float | None = None
+    ttft_p95_ms: float | None = None
+    ttft_p99_ms: float | None = None
+    ttft_max_ms: float | None = None
+    ttft_cold_p95_ms: float | None = None
+    ttft_warm_p95_ms: float | None = None
+    tpot_p50_ms: float | None = None
+    tpot_p95_ms: float | None = None
+    tpot_p99_ms: float | None = None
+    itl_p95_ms: float | None = None
+    e2e_p95_ms: float | None = None
+    agg_output_tps: float | None = None
+    single_stream_tps: float | None = None
+    cache_hit_rate: float | None = None
+    hbm_peak_pct: float | None = None
+    ram_peak_pct: float | None = None
+    retracted_delta: int = 0
+    ttft_gt_120s_count: int = 0
+    finish_length_count: int = 0
+    empty_content_count: int = 0
+    tag_leak_count: int = 0
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["engine"] = self.engine.value
+        d["load_mode"] = self.load_mode.value
+        return d
+
+
+@dataclass(frozen=True)
+class ExportFileEntry:
+    path: str
+    size: int
+    sha256: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass(frozen=True)
+class ExportManifest:
+    """Manifest embedded in inferbench.export.v1 read-only snapshot archives."""
+
+    schema_version: str
+    compat_mode: str
+    export_id: str
+    generated_at: str
+    scope: dict[str, Any]
+    files: tuple[ExportFileEntry, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "schema_version": self.schema_version,
+            "compat_mode": self.compat_mode,
+            "export_id": self.export_id,
+            "generated_at": self.generated_at,
+            "scope": dict(self.scope),
+            "files": [f.to_dict() for f in self.files],
+        }
+
+
+@dataclass(frozen=True)
+class AuditEvent:
+    """Sanitized operation audit log entry."""
+
+    event_id: str
+    ts: str
+    actor: ActorKind
+    action: str
+    target_type: str
+    target_id: str
+    idempotency_key: str = ""
+    outcome: str = "ok"
+    detail: dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "ts": self.ts,
+            "actor": self.actor.value,
+            "action": self.action,
+            "target_type": self.target_type,
+            "target_id": self.target_id,
+            "idempotency_key": self.idempotency_key,
+            "outcome": self.outcome,
+            "detail": dict(self.detail),
+        }

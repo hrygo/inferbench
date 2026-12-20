@@ -1,0 +1,101 @@
+# InferBench 架构与领域不变量
+
+InferBench 是单仓库、单发行包的分布式推理压测与实验编排系统。本文描述代码的真实分层、关键对象、状态机与安全边界；包级接口约定见 [`inferbench/EGM.md`](../inferbench/EGM.md)。
+
+## 分层
+
+```text
+inferbench/
+  domain/         纯领域：模型、策略、协议、计算器（不依赖框架与 I/O）
+  ports/          结构性 Protocol：storage / transport / collector / loadgen / runner / analysis / export
+  application/    用例：FleetService、PlanExperimentUseCase、AutonomousRunUseCase、AnalyzeBundleUseCase、SyncToLedgerUseCase、原子实验目录
+  adapters/       实现：SQLite、HTTP transport、Hygon/Ascend 采集器、httpx 与外部引擎、handback 导出、分析、离线包、台账契约桥
+  interfaces/     CLI、Control API（HTTP/SSE）、Node Agent API、Web UI、Agent 工具契约
+```
+
+依赖方向严格向内：`interfaces → application → domain`，`adapters` 只实现 `ports`。`tests/inferbench/test_clean_architecture_boundaries.py` 对导入边界做了静态回归。
+
+## 核心流程
+
+1. **注册**：Node Agent 通过 `POST /v1/nodes/register` 或自动注册登记 `node_id`、`host_ip`、架构、加速卡厂商与数量、能力（外部压测器、监听端口）、时钟信息；随后周期心跳。心跳超过 90s 的节点由 Control Plane 收敛为 `offline`。
+2. **规划**：`POST /v1/experiments/plan` 校验 `ExperimentSpec`（stage、profile、engine、load_mode、target_urls、concurrency 等），冻结为不可变 `ExperimentPlan`（带 SHA-256 checksum），创建 `DRAFT` 实验与 `resource_version`。
+3. **人工确认**：`POST /v1/experiments/{id}/confirm` 必须携带 `If-Match`（对应 `resource_version`）与 `Idempotency-Key`，并带 `X-Actor` 作者。确认动作将实验推进为 `CONFIRMED`/`RUNNING`，提交后台 job；同一幂等键重放不会重复执行。
+4. **无人值守执行**：`AutonomousRunUseCase` 按阶段推进：获取独占租约 → 预检 → 发压 → 采样遥测 → 归一化 → 门禁判定 → 重试/熔断/终止。租约到期由看门狗回收并释放遗留进程组。
+5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
+6. **离线分析**：`inferbench analyze --archive <tar.gz> --output-dir <dir>` 在无网络环境解包、校验、审计与对比，写出 JSON / Markdown / HTML；`sync-ledger` 另外产出 `tuning-run-ingest/v1` 契约 JSON。
+
+## 实验状态机
+
+```text
+DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
+  │                    │             ├──► FAILED
+  └──abort─────────────┴─────────────┴──► ABORTED
+```
+
+- 终态（`COMPLETED` / `FAILED` / `ABORTED`）没有出边；`FAILED` 的阶段可重试回到 `RUNNING`。
+- 状态迁移集中在 `inferbench/domain/protocol.py` 的 `EXPERIMENT_TRANSITIONS` 与 `STAGE_TRANSITIONS`；非法迁移直接抛错。
+- 每个实验有单调 `resource_version`；所有写入在 SQLite 事务中校验预期版本，冲突返回 409（`OptimisticLockError`）。
+- 协议版本为 `1.0`：要求主版本一致、次版本向后兼容（`is_protocol_compatible`）。
+
+## 舰队与租约
+
+- `Node`：`node_id`、`hostname`、`host_ip`、`arch`、`vendor`、`accelerator_count`、`status`、`capabilities`、`last_heartbeat_at`、`clock_skew_ms`、`resource_version`。
+- 心跳默认每 10s（可配）；`last_heartbeat_at` 超过 `NODE_HEARTBEAT_TIMEOUT_SEC (90s)` 即 `offline`。
+- 时钟漂移 > `CLOCK_SKEW_WARN_MS (100ms)` 在规划/预检阶段给出警告或拦截。
+- 租约 `Lease` 以 `node_id` 为唯一：同一时刻只能有一个实验的 stage 持有节点租约；冲突返回 409 `LeaseConflictError`。续租、过期回收与 `wait` 语义详见 `application/fleet.py` 与 `interfaces/control_api/service.py`。
+- 所有 Node Agent 路由除健康检查外都需要 `X-Cluster-Token`（恒定时间比较）与 `X-Protocol-Version`。
+
+## 发压层
+
+- `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。
+- `httpx` 引擎支持异步 SSE 流式解析、连接池、并发与多进程 worker；结果统一归一化为 `NormalizedBenchResult`（TTFT / TPOT 分位、吞吐、错误计数、retracted 增量、HBM/RAM 峰值等）。
+- 17 个内置 profile 位于 `adapters/loadgen/profiles/`；13 个原子实验与 5 套场景配方位于 `application/atom_catalog.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
+- 外部适配器在 `adapters/loadgen/external/`，默认离线（强制 HF 离线环境变量）；缺失的可执行文件 / 版本不匹配在 `plan` 阶段 fail-closed。
+- `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
+- 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
+
+## 安全门禁
+
+单次结果 `evaluate_safety_gates`（全部通过才 `PASS`）：
+
+| 门禁 | 阈值 |
+|---|---|
+| `error_count` | `== 0` |
+| `retracted_delta` | `== 0` |
+| `ttft_gt_120s_count` | `== 0`（`TTFT_HARD_TIMEOUT_MS = 120000`） |
+| `hbm_peak_pct` | `<= 92%`（实时红线 `HBM_LIVE_ABORT_PCT = 95%` 触发中止） |
+| `ram_peak_pct` | `<= 85%` |
+| `tpot_p95_ms` | `<= 45 ms` |
+
+S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_count` / `retracted_delta` / `ttft_gt_120s_count` / `hbm_peak_pct` 后，还要求：
+
+- `ttft_p95_ms <= 0.85 × baseline`
+- `tpot_p95_ms <= 1.15 × baseline` 且 `<= 45 ms`
+
+失败时建议 `KEEP_BASELINE`，通过时建议 `ADOPT_CANDIDATE`。无人值守重试默认最多 2 次（退避 5s / 15s / 30s），连续失败熔断后终止实验并释放租约。
+
+## 存储与产物
+
+- `SqliteExperimentRepo` 使用 WAL；schema 在 `adapters/storage/migrations/`，随包发布。
+- 实验、计划、run、stage、租约、节点、job、导出元数据持久化；原始产物由 `LocalArtifactStore` 落盘并哈希索引。
+- 完成后的 run 与其产物不可变；导出只读取已存在产物并生成新 manifest，不回写源数据。
+- 导出前做密钥模式扫描（OpenAI key、HF token、Bearer、`X-Cluster-Token`、密码 / DSN 等）。`auto_redact=false` 且发现敏感内容时拒绝导出。
+
+## 离线分析与契约
+
+- `BundleIngestor` 解包 `handback_v2`，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
+- `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`：五维智力判分；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
+- `TuningLedgerBridge` 将分析结果扁平化为 `tuning-run-ingest/v1` 不可变契约（每 run 一条文档、`source_run_id` 去重键）。离线模式原子写文件；配置了 `INFERBENCH_LEDGER_PORTAL_URL` 时 POST 到外部端点，由外部系统负责校验、dry-run 与幂等入库。InferBench 不导入外部应用代码、不直接写任何外部台账存储。
+
+## 打包与部署边界
+
+- `OfflineKitBuilder` 生成按架构区分的 `inferbench-kit-<arch>-<date>.tar.gz`：`inferbench/` 发行树、`deploy/`、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`，并记录 `kit_manifest.json`。
+- `deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 原子切换 `current` 符号链接、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
+- 详见 [部署文档](deployment.md)。
+
+## 测试门禁
+
+- `tests/inferbench/`：领域 / 用例 / 适配器 / API / 状态机 / 边界 / 离线包回归，含本机临时 HTTP 与 loopback 仿真，不需要 GPU/NPU。
+- `tests/inferbench/test_clean_architecture_boundaries.py` 锁定分层依赖方向。
+- `tests/inferbench/test_wave10_arch_closed_loop.py` 覆盖端到端闭环、离线包与 Agent 技能一致性。
+- `deploy/k8s/verify-k8s.sh` 是独立的 Docker Desktop K8s 多容器端到端脚本（会改动本机 `inferbench-lab` namespace，不属于单元测试）。

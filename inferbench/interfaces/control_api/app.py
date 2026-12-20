@@ -1,0 +1,59 @@
+"""FastAPI HTTP & SSE entrypoint for the Control Plane (optional dependency)."""
+
+from __future__ import annotations
+
+import hmac
+from pathlib import Path
+from typing import Any
+
+try:
+    from fastapi import Request  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any
+
+from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
+from inferbench.interfaces.control_api.routes_exports import build_exports_router
+from inferbench.interfaces.control_api.routes_nodes import build_nodes_router
+from inferbench.interfaces.control_api.service import ControlPlaneService
+
+
+def create_control_fastapi_app(
+    service: ControlPlaneService,
+    *,
+    web_ui_dir: Path | None = None,
+) -> Any:
+    try:
+        from fastapi import Depends, FastAPI, Header, HTTPException
+        from fastapi.staticfiles import StaticFiles
+    except ImportError as exc:  # pragma: no cover
+        raise RuntimeError("FastAPI is required to run the HTTP control plane server") from exc
+
+    app = FastAPI(title="InferBench Control Plane", version="0.1.0")
+    ui_dir = web_ui_dir or (Path(__file__).resolve().parents[1] / "web_ui")
+
+    def _verify_token(
+        request: Request,
+        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
+    ) -> None:
+        if not service.cluster_token:
+            return
+        candidate = x_cluster_token or ""
+        if not candidate and request.url.path == "/v1/events":
+            candidate = request.query_params.get("token") or ""
+        if not hmac.compare_digest(candidate, service.cluster_token):
+            raise HTTPException(status_code=401, detail="Invalid or missing X-Cluster-Token")
+
+    auth_deps = [Depends(_verify_token)]
+
+    @app.get("/v1/health")
+    def health() -> dict[str, Any]:
+        return service.health()
+
+    app.include_router(build_nodes_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
+
+    if ui_dir.is_dir():
+        app.mount("/", StaticFiles(directory=str(ui_dir), html=True), name="web_ui")
+
+    return app

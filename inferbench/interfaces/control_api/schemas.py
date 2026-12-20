@@ -1,0 +1,110 @@
+"""Optional Pydantic v2 request schemas for Control Plane FastAPI OpenAPI contracts."""
+
+from __future__ import annotations
+
+from typing import Any
+
+try:
+    from pydantic import BaseModel, Field  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    BaseModel = None  # type: ignore[assignment]
+    Field = None  # type: ignore[assignment]
+
+
+def has_pydantic() -> bool:
+    return BaseModel is not None
+
+
+if BaseModel is not None:
+
+    class NodeRegisterRequest(BaseModel):
+        node_id: str
+        host_ip: str
+        hostname: str | None = None
+        agent_port: int = 8810
+        arch: str = "x86_64"
+        vendor: str = "hygon"
+        card_count: int = 8
+        capabilities: dict[str, Any] | None = None
+        protocol_version: str = "1.0"
+        agent_version: str = "0.1.0"
+
+    class NodeHeartbeatRequest(BaseModel):
+        peer_wall_clock_ns: int | None = None
+        agent_version: str | None = None
+
+    class BootstrapCommandRequest(BaseModel):
+        control_url: str = ""
+        kit_tar: str = "inferbench-offline-kit-x86_64.tar.gz"
+        cluster_token: str | None = None
+        node_id: str | None = None
+        host_ip: str | None = None
+        vendor: str | None = None
+        port: int | None = None
+
+    class StagePlanItem(BaseModel):
+        seq_no: int | None = None
+        stage_name: str
+        node_id: str
+        profile: str = "ab"
+        load_mode: str = "remote"
+        engine: str = "httpx"
+        target_urls: list[str] | None = None
+        target_base_url: str | None = None
+        model: str = "DeepSeek-V4-Flash"
+        concurrency: int = 4
+        num_requests: int = 8
+        prompt_tokens: int = 4096
+        max_tokens: int = 256
+        extra_params: dict[str, Any] = Field(default_factory=dict)
+        estimated_duration_sec: int = 60
+
+    class ExperimentPlanRequest(BaseModel):
+        name: str
+        description: str = ""
+        notes: str = ""
+        stages: list[StagePlanItem] = Field(default_factory=list)
+
+    class ExperimentComposeRequest(BaseModel):
+        node_id: str
+        recipe_id: str | None = None
+        atom_ids: list[str] = Field(default_factory=list)
+        model: str = "DeepSeek-V4-Flash"
+        load_mode: str = "remote"
+        engine: str = "auto"
+        target_port: int = 8000
+        target_urls: list[str] = Field(default_factory=list)
+        name: str | None = None
+        description: str = ""
+        overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+        create_draft: bool = True
+
+    class WaitJobRequest(BaseModel):
+        max_wait_sec: float = 90.0
+
+    class ExportCreateRequest(BaseModel):
+        experiment_ids: list[str] = Field(default_factory=list)
+        node_ids: list[str] = Field(default_factory=list)
+        since: str | None = None
+        until: str | None = None
+        include_handback_compat: bool = True
+
+else:
+    NodeRegisterRequest = dict  # type: ignore[misc,assignment]
+    NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
+    BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
+    StagePlanItem = dict  # type: ignore[misc,assignment]
+    ExperimentPlanRequest = dict  # type: ignore[misc,assignment]
+    ExperimentComposeRequest = dict  # type: ignore[misc,assignment]
+    WaitJobRequest = dict  # type: ignore[misc,assignment]
+    ExportCreateRequest = dict  # type: ignore[misc,assignment]
+
+
+def model_to_dict(payload: Any) -> dict[str, Any]:
+    if payload is None:
+        return {}
+    if hasattr(payload, "model_dump"):
+        return dict(payload.model_dump(exclude_none=False))
+    if isinstance(payload, dict):
+        return dict(payload)
+    return dict(vars(payload))

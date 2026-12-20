@@ -1,0 +1,3 @@
+interface:
+  display_name: "InferBench 主控编排"
+  short_description: "规划、人工确认、无人值守执行、作业等待与异步导出"

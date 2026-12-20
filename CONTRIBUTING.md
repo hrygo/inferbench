@@ -1,0 +1,49 @@
+# Contributing to InferBench
+
+Thanks for helping improve InferBench. Please open an issue (or a draft PR) early for substantial changes so the design can be discussed first.
+
+## Development setup
+
+```bash
+git clone https://github.com/hrygo/inferbench.git
+cd inferbench
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -e "./inferbench[dev]"
+ruff check .
+pytest -q
+```
+
+`tests/inferbench/` runs fully offline: no GPU/NPU, no fixed port bindings, and no external network. Keep new tests in that tree (they may use `tmp_path`, loopback ephemeral ports, and fakes).
+
+## Ground rules
+
+- **Never commit server configuration.** No real hostnames, IP addresses, accounts, passwords, tokens, or environment values. Use placeholder-only fixtures (documentation ranges such as `203.0.113.0/24`, `example.invalid`, or `127.0.0.1`).
+- **Keep the layers clean.** `domain` does not import frameworks or I/O; `application` depends on `domain` and `ports`; `adapters` implement ports; `interfaces` wire outward. See [docs/architecture.md](docs/architecture.md) and the boundary test.
+- **Respect the confirmation gate.** Planning must never start a load test. `confirm` requires `If-Match` and `Idempotency-Key`.
+- **No raw prompt/response bodies.** Use the existing trace allowlist; do not add body capture.
+- **Preserve the single distribution boundary.** `inferbench/pyproject.toml` is the only package manifest. Declare capability dependencies in the correct extra (`control`, `agent`, `analysis`, `dev`).
+- **Behaviour changes need tests and docs.** Update `inferbench/EGM.md` when you change a package-level invariant.
+- Keep existing user changes intact; do not use destructive git commands.
+
+## Checks before submitting
+
+```bash
+ruff check .
+pytest -q
+bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh
+for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
+python -m build --sdist --wheel --outdir dist ./inferbench
+git diff --check
+```
+
+CI runs Python 3.12 and 3.13, then builds the sdist and wheel and smoke-installs each capability extra in a clean environment outside the checkout. Testing the real Kubernetes simulation (`deploy/k8s/verify-k8s.sh`) is optional and writes to a local cluster — only run it on a cluster you own.
+
+## Pull requests
+
+- use a short-lived branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`);
+- state the problem, the change, the tests you actually ran, and any untested risks;
+- link the related issue when there is one;
+- keep commits focused and use clear messages such as `fix: reject an expired node lease during planning`.
+
+Squash merges are preferred to keep `main` readable.

@@ -1,0 +1,160 @@
+"""Hygon BW1100 CollectorPort adapter powered by hy-smi + psutil + Prometheus."""
+
+from __future__ import annotations
+
+import re
+import time
+from pathlib import Path
+
+from inferbench.adapters.collectors.engine_prom import fetch_engine_metrics
+from inferbench.adapters.collectors.host_psutil import collect_host_metrics
+from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
+from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
+from inferbench.domain.calculators import compute_hbm_utilization_pct, mib_to_gib
+from inferbench.domain.models import Arch, NodeCapabilities, TelemetrySample, Vendor
+from inferbench.ports.runner import CommandRunnerPort
+
+_HY_MEM_RE = re.compile(r"VRAM\s+Total\s+Memory\s*\(B\)\s*:\s*(\d+)", re.IGNORECASE)
+_HY_USED_RE = re.compile(r"VRAM\s+Total\s+Used\s+Memory\s*\(B\)\s*:\s*(\d+)", re.IGNORECASE)
+_HY_MIB_ROW_RE = re.compile(r"(\d+(?:\.\d+)?)\s*MiB\s*/\s*(\d+(?:\.\d+)?)\s*MiB", re.IGNORECASE)
+_HY_UTIL_RE = re.compile(r"DCU\s+use\s*\(%\)\s*:\s*(\d+(?:\.\d+)?)", re.IGNORECASE)
+
+
+class HygonCollector:
+    """CollectorPort implementation for Hygon BW1100 (x86_64) hosts."""
+
+    def __init__(
+        self,
+        runner: CommandRunnerPort,
+        *,
+        timeout_sec: float = 5.0,
+        toolchain: ExternalToolchain | None = None,
+    ) -> None:
+        self._runner = runner
+        self._timeout = timeout_sec
+        self._toolchain = toolchain or ExternalToolchain.default()
+
+    def probe(self) -> bool:
+        res = self._runner.run(("hy-smi", "--version"), timeout_sec=self._timeout)
+        return res.ok
+
+    def capabilities(self) -> NodeCapabilities:
+        host = collect_host_metrics()
+        res = self._runner.run(("hy-smi", "--showmeminfo", "vram"), timeout_sec=self._timeout)
+        totals_b = [int(m) for m in _HY_MEM_RE.findall(res.stdout)] if res.ok else []
+        card_count = len(totals_b) if totals_b else len(_HY_MIB_ROW_RE.findall(res.stdout)) if res.ok else 0
+        hbm_per_card = round(totals_b[0] / (1024**3), 2) if totals_b else 144.0 if card_count else 0.0
+        detected = self._toolchain.detect(self._runner)
+        ext_runners = tuple(engine.value for engine, item in detected.items() if item.available)
+        return NodeCapabilities(
+            arch=Arch.X86_64,
+            vendor=Vendor.HYGON,
+            card_model="Hygon BW1100",
+            card_count=card_count,
+            hbm_per_card_gib=hbm_per_card,
+            host_ram_gib=host.ram_total_gib or 0.0,
+            cpu_cores=host.cpu_cores,
+            driver_cli="hy-smi",
+            external_runners=ext_runners,
+            external_runner_versions={
+                engine.value: item.version for engine, item in detected.items() if item.available
+            },
+            listening_ports=host.listening_ports,
+        )
+
+    def collect(self, *, node_id: str, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+        ts_ns = time.time_ns()
+        host = collect_host_metrics()
+        res = self._runner.run(("hy-smi", "--showmeminfo", "vram", "--showuse"), timeout_sec=self._timeout)
+
+        status = "ok"
+        err_msg = ""
+        hbm_used_gib: float | None = None
+        hbm_total_gib: float | None = None
+        hbm_peak_pct: float | None = None
+        util_avg: float | None = None
+
+        if res.timed_out:
+            status = "timeout"
+            err_msg = res.error or "hy-smi timed out"
+        elif not res.ok:
+            status = "error"
+            err_msg = res.error or res.stderr.strip() or f"hy-smi exit {res.returncode}"
+        else:
+            totals_b = [int(m) for m in _HY_MEM_RE.findall(res.stdout)]
+            useds_b = [int(m) for m in _HY_USED_RE.findall(res.stdout)]
+            if totals_b and len(totals_b) == len(useds_b):
+                hbm_total_gib = round(sum(totals_b) / (1024**3), 2)
+                hbm_used_gib = round(sum(useds_b) / (1024**3), 2)
+                card_pcts = [
+                    compute_hbm_utilization_pct(u / (1024**3), t / (1024**3)) or 0.0
+                    for u, t in zip(useds_b, totals_b, strict=True)
+                ]
+                hbm_peak_pct = max(card_pcts) if card_pcts else None
+            else:
+                rows = _HY_MIB_ROW_RE.findall(res.stdout)
+                if rows:
+                    used_list = [mib_to_gib(float(u)) for u, _ in rows]
+                    tot_list = [mib_to_gib(float(t)) for _, t in rows]
+                    hbm_used_gib = round(sum(used_list), 2)
+                    hbm_total_gib = round(sum(tot_list), 2)
+                    card_pcts = [
+                        compute_hbm_utilization_pct(u, t) or 0.0 for u, t in zip(used_list, tot_list, strict=True)
+                    ]
+                    hbm_peak_pct = max(card_pcts) if card_pcts else None
+
+            utils = [float(x) for x in _HY_UTIL_RE.findall(res.stdout)]
+            if utils:
+                util_avg = round(sum(utils) / len(utils), 2)
+
+        retracted_total: int | None = None
+        cache_hit: float | None = None
+        queue_depth: int | None = None
+        for murl in metrics_urls:
+            try:
+                em = fetch_engine_metrics(murl)
+                if em.retracted_total is not None:
+                    retracted_total = (retracted_total or 0) + em.retracted_total
+                if em.cache_hit_rate is not None:
+                    cache_hit = em.cache_hit_rate
+                if em.queue_depth is not None:
+                    queue_depth = (queue_depth or 0) + em.queue_depth
+            except Exception:
+                continue
+
+        return TelemetrySample(
+            ts_ns=ts_ns,
+            node_id=node_id,
+            vendor=Vendor.HYGON,
+            hbm_used_gib=hbm_used_gib,
+            hbm_total_gib=hbm_total_gib,
+            hbm_peak_pct=hbm_peak_pct,
+            card_util_avg_pct=util_avg,
+            host_ram_used_gib=host.ram_used_gib,
+            host_ram_total_gib=host.ram_total_gib,
+            host_ram_pct=host.ram_pct,
+            cpu_util_pct=host.cpu_util_pct,
+            engine_retracted_total=retracted_total,
+            engine_cache_hit_rate=cache_hit,
+            engine_queue_depth=queue_depth,
+            collector_status=status,
+            collector_error=err_msg,
+        )
+
+    def preflight(self, *, node_id: str, output_dir: Path) -> Path:
+        return build_readonly_preflight_tar(
+            node_id=node_id,
+            vendor=Vendor.HYGON.value,
+            runner=self._runner,
+            output_dir=output_dir,
+            timeout_sec=self._timeout,
+        )
+
+    def _detect_external_runners(self) -> tuple[str, ...]:
+        """Backward-compatible capability-name helper used by older callers."""
+
+        return tuple(
+            engine.value
+            for engine, item in self._toolchain.detect(self._runner).items()
+            if item.available
+        )

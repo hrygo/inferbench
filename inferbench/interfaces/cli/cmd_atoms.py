@@ -1,0 +1,81 @@
+"""Atomic experiment catalog & composition CLI subcommands (`inferbench atoms`, `inferbench compose`)."""
+
+from __future__ import annotations
+
+import argparse
+import json
+from pathlib import Path
+
+
+def _print_json(data: object) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def cmd_atoms(args: argparse.Namespace) -> int:
+    from inferbench.application.atom_catalog import ATOM_CATEGORIES, get_atom, list_atoms, list_recipes
+
+    if args.atoms_command == "show":
+        _print_json(get_atom(args.atom_id).to_dict())
+        return 0
+    _print_json(
+        {
+            "categories": dict(ATOM_CATEGORIES),
+            "atoms": list_atoms(category=args.category or None),
+            "recipes": list_recipes(),
+        }
+    )
+    return 0
+
+
+def cmd_compose(args: argparse.Namespace) -> int:
+    from inferbench.application.atom_catalog import compose_experiment_spec
+
+    spec = compose_experiment_spec(
+        node_id=args.node_id,
+        atom_ids=tuple(args.atom or ()),
+        recipe_id=args.recipe or None,
+        model=args.model,
+        load_mode=args.load_mode,
+        engine=args.engine,
+        target_port=int(args.target_port),
+        target_urls=tuple(args.target_url or ()),
+        name=args.name or None,
+    )
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(spec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        _print_json(
+            {
+                "output": str(out_path),
+                "stage_count": len(spec["stages"]),
+                "metadata": spec.get("metadata", {}),
+            }
+        )
+    else:
+        _print_json(spec)
+    return 0
+
+
+def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_atoms = sub.add_parser("atoms", help="Inspect built-in atomic experiments and composable scenario recipes")
+    atoms_sub = p_atoms.add_subparsers(dest="atoms_command", required=True)
+    p_atoms_list = atoms_sub.add_parser("list", help="List atomic experiments and scenario recipes")
+    p_atoms_list.add_argument("--category", default="")
+    p_atoms_list.set_defaults(func=cmd_atoms)
+    p_atoms_show = atoms_sub.add_parser("show", help="Show detailed spec, metrics, and tuning knobs for one atom")
+    p_atoms_show.add_argument("atom_id")
+    p_atoms_show.set_defaults(func=cmd_atoms)
+
+    p_comp = sub.add_parser("compose", help="Compose an experiment spec from atomic experiments and/or a scenario recipe")
+    p_comp.add_argument("--node-id", required=True)
+    p_comp.add_argument("--recipe", default="", help="Pre-built scenario recipe ID")
+    p_comp.add_argument("--atom", action="append", default=[], help="Atomic experiment ID (repeatable)")
+    p_comp.add_argument("--model", default="DeepSeek-V4-Flash")
+    p_comp.add_argument("--load-mode", choices=["remote", "local_agent"], default="remote")
+    p_comp.add_argument("--engine", choices=["auto", "httpx", "evalscope", "sglang_bench", "vllm_bench"], default="auto")
+    p_comp.add_argument("--target-port", type=int, default=8000)
+    p_comp.add_argument("--target-url", action="append", default=[])
+    p_comp.add_argument("--name", default="")
+    p_comp.add_argument("--output", default="")
+    p_comp.set_defaults(func=cmd_compose)

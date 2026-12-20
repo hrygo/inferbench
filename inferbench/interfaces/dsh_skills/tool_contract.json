@@ -1,0 +1,178 @@
+{
+  "schema_version": "1.0",
+  "service": "inferbench-control-plane",
+  "protocol_version": "1.0",
+  "base_url_env": "INFERBENCH_CONTROL_URL",
+  "client_env_autoload": "/etc/inferbench/dsh-client.env",
+  "auth_header": "X-Cluster-Token: ${INFERBENCH_CLUSTER_TOKEN}",
+  "actor_header": "X-Actor: dsh_agent",
+  "cli_wrapper": "inferbench api <action>",
+  "cli_ootb_helpers": [
+    "inferbench doctor",
+    "inferbench atoms list",
+    "inferbench compose --recipe <coding_agent_full_suite|quick_onboarding_check|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing> --node-id <id> --engine auto",
+    "inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context> --node-id <id>",
+    "inferbench api run-e2e --experiment-id <id> --expected-version <ver> --idempotency-key <key> --output-dir handback"
+  ],
+  "confirmation_gate": {
+    "description": "DSH Agent MUST present the planned experiment summary and obtain explicit human confirmation before calling confirm_experiment. Once confirmed, execution proceeds autonomously until completion or safety-gate trip.",
+    "required_headers": ["If-Match", "Idempotency-Key", "X-Actor"]
+  },
+  "tools": [
+    {
+      "name": "health",
+      "method": "GET",
+      "path": "/v1/health",
+      "description": "Check control plane liveness, version, protocol_version, registered node count, and experiment count."
+    },
+    {
+      "name": "list_nodes",
+      "method": "GET",
+      "path": "/v1/nodes",
+      "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, and external runner capabilities."
+    },
+    {
+      "name": "probe_node_models",
+      "method": "GET",
+      "path": "/v1/nodes/{node_id}/models",
+      "query_params": {"ports": "optional comma-separated port list; defaults to node capabilities.listening_ports"},
+      "description": "Query a compute node's live /v1/models endpoints via its Node Agent (works even for loopback-only local_agent deployments) to verify served model names before planning."
+    },
+    {
+      "name": "collect_preflight",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/preflight",
+      "description": "Trigger read-only S0 preflight collection on a target node via its Node Agent and archive the sanitized *_raw.tar.gz for subsequent export."
+    },
+    {
+      "name": "get_bootstrap_command",
+      "method": "POST",
+      "path": "/v1/nodes/bootstrap-command",
+      "description": "Generate a self-extracting one-line bootstrap-agent.sh command to onboard a new compute node (supports optional node_id, host_ip, vendor, port)."
+    },
+    {
+      "name": "list_atoms",
+      "method": "GET",
+      "path": "/v1/catalog/atoms",
+      "query_params": {"category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay)"},
+      "description": "List all 13 built-in atomic experiments, 5 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+    },
+    {
+      "name": "compose_experiment",
+      "method": "POST",
+      "path": "/v1/experiments/compose",
+      "description": "Compose a multi-stage experiment from atomic experiment IDs and/or a scenario recipe with reuse-first engine='auto' resolution, optionally persisting a DRAFT plan.",
+      "input_schema": {
+        "type": "object",
+        "required": ["node_id"],
+        "properties": {
+          "node_id": {"type": "string"},
+          "recipe_id": {"type": "string", "enum": ["quick_onboarding_check", "coding_agent_full_suite", "speculative_rollout_gate", "long_ctx_chunked_tuning", "production_goodput_sizing"]},
+          "atom_ids": {"type": "array", "items": {"type": "string"}},
+          "model": {"type": "string"},
+          "load_mode": {"type": "string", "enum": ["remote", "local_agent"]},
+          "engine": {"type": "string", "enum": ["auto", "httpx", "evalscope", "sglang_bench", "vllm_bench"]},
+          "target_port": {"type": "integer"},
+          "target_urls": {"type": "array", "items": {"type": "string"}},
+          "name": {"type": "string"},
+          "create_draft": {"type": "boolean"}
+        }
+      }
+    },
+    {
+      "name": "list_experiments",
+      "method": "GET",
+      "path": "/v1/experiments",
+      "description": "List experiments recorded in the control plane ledger."
+    },
+    {
+      "name": "plan_experiment",
+      "method": "POST",
+      "path": "/v1/experiments/plan",
+      "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan.",
+      "input_schema": {
+        "type": "object",
+        "required": ["name", "stages"],
+        "properties": {
+          "name": {"type": "string"},
+          "description": {"type": "string"},
+          "notes": {"type": "string"},
+          "stages": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["stage_name", "node_id"],
+              "properties": {
+                "stage_name": {"type": "string"},
+                "node_id": {"type": "string"},
+                "profile": {"type": "string", "enum": ["env_probe", "smoke", "ab", "coding_long_horizon", "prefix_cache_zipf", "parity", "intel", "tp_quality_probe", "long_context", "prefix_cold_warm", "prefix_ratio_matrix", "coding_branching_tree", "spec_decode_code_edit", "prefill_decode_interference", "tool_call_gate", "heavy_tail_replay"]},
+                "load_mode": {"type": "string", "enum": ["remote", "local_agent"]},
+                "engine": {"type": "string", "enum": ["httpx", "evalscope", "sglang_bench", "vllm_bench"]},
+                "target_urls": {"type": "array", "items": {"type": "string"}},
+                "model": {"type": "string"},
+                "concurrency": {"type": "integer", "minimum": 1},
+                "num_requests": {"type": "integer", "minimum": 1}
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "get_experiment",
+      "method": "GET",
+      "path": "/v1/experiments/{experiment_id}",
+      "description": "Get experiment details, latest immutable plan, and associated run records."
+    },
+    {
+      "name": "confirm_experiment",
+      "method": "POST",
+      "path": "/v1/experiments/{experiment_id}/confirm",
+      "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key) to launch unattended autonomous execution.",
+      "headers": ["If-Match", "Idempotency-Key", "X-Actor"]
+    },
+    {
+      "name": "abort_experiment",
+      "method": "POST",
+      "path": "/v1/experiments/{experiment_id}/abort",
+      "description": "Abort a running or confirmed experiment and trigger cooperative cleanup."
+    },
+    {
+      "name": "get_run",
+      "method": "GET",
+      "path": "/v1/runs/{run_id}",
+      "description": "Get immutable run summary and per-stage execution records."
+    },
+    {
+      "name": "get_job",
+      "method": "GET",
+      "path": "/v1/jobs/{job_id}",
+      "description": "Inspect current status of an asynchronous execution job without blocking."
+    },
+    {
+      "name": "wait_job",
+      "method": "GET",
+      "path": "/v1/jobs/{job_id}/wait",
+      "query_params": {"max_wait": "number (0.1..95.0, default 90)"},
+      "description": "Block up to 95s until an autonomous execution job completes or fails."
+    },
+    {
+      "name": "create_export",
+      "method": "POST",
+      "path": "/v1/exports",
+      "description": "Create a sanitized handback v2 tar.gz bundle for offline transfer to Zone B analysis & Tuning Ledger (supports ?async=true)."
+    },
+    {
+      "name": "get_export",
+      "method": "GET",
+      "path": "/v1/exports/{export_id}",
+      "description": "Poll export job status and archive metadata before downloading."
+    },
+    {
+      "name": "download_export",
+      "method": "GET",
+      "path": "/v1/exports/{export_id}/download",
+      "description": "Stream-download a completed handback v2 tar.gz archive for Zone A2/Zone B handoff."
+    }
+  ]
+}

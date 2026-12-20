@@ -1,0 +1,141 @@
+# 部署与环境配置
+
+InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP / SSE 服务）与 **Node Agent**（每个算力节点一个）。本文覆盖源码安装、离线工具包、systemd 安装、本地 K8s 仿真和本地环境配置。
+
+## 本地开发安装
+
+```bash
+git clone https://github.com/hrygo/inferbench.git
+cd inferbench
+python -m venv .venv && source .venv/bin/activate
+python -m pip install -e "./inferbench[dev]"
+```
+
+`dev` extra 包含全部能力组（`control` / `agent` / `analysis`）与 pytest、ruff、build。只部署控制机时安装 `"./inferbench[control]"`；只部署节点时安装 `"./inferbench[agent]"`；只做离线分析时安装 `"./inferbench[analysis]"`。
+
+## 配置只放本地环境
+
+**所有真实服务器信息都只能存在于本机环境变量或未入库的本地 env 文件，禁止提交到仓库。** 仓库内只有 `.env.example`（占位值）；`.gitignore` 忽略 `.env` 与 `.env.*`。
+
+```bash
+cp .env.example .env
+chmod 600 .env
+# 用编辑器填入真实值后，在需要它的 shell 中加载
+set -a; source .env; set +a
+```
+
+也可以使用 `INFERBENCH_ENV_FILE` 指向任意本地文件；`inferbench doctor` 与 `inferbench api` 默认读取 `/etc/inferbench/dsh-client.env`。shell 导出的进程环境变量优先级高于 env 文件，显式 CLI 参数优先级最高。
+
+### 变量参考
+
+| 变量 | 组件 | 说明 |
+|---|---|---|
+| `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL（`http://<control-host>:8800`） |
+| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 集群共享 Token；控制面、Agent 与客户端必须一致 |
+| `INFERBENCH_ENV_FILE` | CLI | 客户端 env 文件路径，默认 `/etc/inferbench/dsh-client.env` |
+| `INFERBENCH_CONTROL_PORT` | Control Plane | 监听端口，默认 `8800`；亦接受 `tcp://host:port` |
+| `INFERBENCH_AGENT_PORT` | Node Agent | 监听端口，默认 `8810` |
+| `INFERBENCH_NODE_ID` | Node Agent | 节点标识（任意稳定字符串） |
+| `INFERBENCH_VENDOR` | Node Agent | `hygon` 或 `ascend` |
+| `INFERBENCH_HOST_IP` | Node Agent | Control Plane 访问该节点用的地址 |
+| `INFERBENCH_STATE_DIR` | Control Plane | 状态库与产物根目录（默认 `./var/inferbench`） |
+| `INFERBENCH_SKILLS_DIR` | Control Plane | 安装器写入的技能目录路径 |
+| `INFERBENCH_TOOLCHAIN_ROOT` / `INFERBENCH_TOOLCHAIN_PYTHON` | Agent / 控制机 | 外部压测工具链根目录与 Python 解释器 |
+| `INFERBENCH_LEDGER_PORTAL_URL` / `INFERBENCH_LEDGER_TOKEN` | `sync-ledger` | 可选的外部台账入库端点与 Bearer Token |
+| `INFERBENCH_IMAGE_TAG` / `INFERBENCH_SKIP_BUILD` | K8s 验证脚本 | 本地仿真镜像 tag / 跳过镜像构建 |
+| `PROJECT_VAR_DIR` | CLI | 本地运行态根目录（默认 `./var`） |
+
+`INFERBENCH_CONTROL_PORT` / `INFERBENCH_AGENT_PORT` 在 Kubernetes 中可能被注入为 `tcp://<service>:<port>`；启动器接受这种写法并只取端口。
+
+### 控制面 env 文件示例（安装器生成）
+
+```dotenv
+INFERBENCH_CONTROL_PORT=8800
+INFERBENCH_CLUSTER_TOKEN=<generated-on-host>
+INFERBENCH_STATE_DIR=/var/lib/inferbench
+```
+
+### 客户端 env 文件示例（安装器生成）
+
+```dotenv
+INFERBENCH_CONTROL_URL=http://control-host.invalid:8800
+INFERBENCH_CLUSTER_TOKEN=<generated-on-host>
+INFERBENCH_SKILLS_DIR=/opt/inferbench/current/.agents/skills
+```
+
+安装器把 `control.env` / `agent.env` 设置为权限 `600`，把 `/etc/inferbench/dsh-client.env` 设置为 `640`（并归属指定的 `--dsh-group`）。切勿提交这些文件或把 Token 写进命令行历史、日志与工单。
+
+## 本地 loopback 启动
+
+```bash
+export INFERBENCH_CLUSTER_TOKEN="$(python -c 'import secrets; print(secrets.token_hex(24))')"
+inferbench serve-control --state-dir ./var/control --host 127.0.0.1 --port 8800
+
+# 另一个终端（同一 Token）
+inferbench serve-agent --node-id demo-node --vendor hygon \
+  --control-url http://127.0.0.1:8800 --host-ip 127.0.0.1 --port 8810 \
+  --work-dir ./var/agent --host 127.0.0.1
+
+inferbench doctor
+```
+
+`inferbench doctor` 检查 Python 版本、核心依赖、env 文件与 Token 是否可读、外部工具链、控制面健康与协议版本；`--strict` 让 WARN 也返回非零。
+
+## 生产部署（离线工具包）
+
+离线工具有两种形态：`--source-only` 用于开发测试与快速打包；默认的 `--self-contained` 会为每个架构准备便携 Python 运行时、核心依赖与便携外部压测客户端。构建通常需要网络来下载运行时与 wheel，目标机部署与运行不需要外网。
+
+```bash
+inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --external-tools portable
+```
+
+产物为 `inferbench-kit-<arch>-<timestamp>.tar.gz`。控制机安装：
+
+```bash
+tar -xzf inferbench-kit-x86_64-<timestamp>.tar.gz deploy/install-control.sh
+sudo bash deploy/install-control.sh --kit-tar ./inferbench-kit-x86_64-<timestamp>.tar.gz --port 8800
+inferbench doctor
+```
+
+`install-control.sh` 解压到 `/opt/inferbench/releases/<timestamp>`、原子切换 `current`、写入 `control.env` 与 `/etc/inferbench/dsh-client.env`、安装 systemd 单元并做 60s 健康检查（失败回滚到上一个 release）。可用参数：`--port`、`--token`（不传则随机生成或沿用已有 `control.env`）、`--install-root`、`--state-dir`、`--dsh-group`。
+
+算力节点接入（在控制机生成带 Token 的单行引导命令后，到目标节点执行）：
+
+```bash
+inferbench api bootstrap --target-control-url http://<control-host>:8800 \
+  --kit-tar inferbench-kit-x86_64-<timestamp>.tar.gz \
+  --node-id <NODE_ID> --host-ip <NODE_IP>
+```
+
+`bootstrap-agent.sh` 的必需参数为 `--control-url`、`--token`、`--kit-tar`，可选 `--node-id`、`--host-ip`、`--vendor`（`hygon` / `ascend`）、`--port`（默认 8810）、`--install-root`、`--version`。Agent 启动后自动注册并周期心跳。
+
+## 端口与网络
+
+- Control Plane：`8800/tcp`（HTTP + SSE + Web UI + API）。
+- Node Agent：`8810/tcp`（仅控制面与经许可的管理流量访问）。
+- 目标推理端点：通常为各节点 `127.0.0.1:8000`（`local_agent`）或控制机可达的 URL（`remote`）。
+- 共享 Token 通过 `X-Cluster-Token` 传输；建议只在内网 / 跳板 / VPN 中部署。需要跨不可信网络时，请在前面加 TLS 反向代理（InferBench 本身不终止 TLS）。
+
+## 本地 Kubernetes 仿真
+
+`deploy/k8s/` 提供 1 个 Control Plane + 8 个逻辑 Node Agent + Mock LLM 的单机 K8s 清单，用于在 Docker Desktop 上验证多容器通信、租约、重启恢复与端到端导出。
+
+```bash
+bash deploy/k8s/verify-k8s.sh
+kubectl delete namespace inferbench-lab
+```
+
+该脚本会构建本地镜像、对当前 kubectl context 的 `inferbench-lab` namespace 做 apply/scale/exec，并写删 `verify_state.json`；不是单元测试，请在确认集群归属后运行。可用 `INFERBENCH_SKIP_BUILD=1` 复用上一镜像。
+
+## 升级与回滚
+
+- 安装器每次创建新 release 目录并通过 `current` 符号链接切换；新版本健康检查失败时自动切回上一个 release 并重启服务。
+- Control Plane 的 SQLite 状态位于 `--state-dir`，升级不覆盖；启动时会收敛遗留的孤儿 job 与导出任务。
+- Node Agent 重装/升级保留原节点身份（`node_id`）与工作目录；升级后由心跳自动恢复在线。
+- schema 迁移在包内 `inferbench/adapters/storage/migrations/`，随 release 生效。
+
+## 参考
+
+- [架构文档](architecture.md)
+- [deploy/EGM.md](../deploy/EGM.md) — 部署资产接口与不变量
+- [inferbench/EGM.md](../inferbench/EGM.md) — 包级契约

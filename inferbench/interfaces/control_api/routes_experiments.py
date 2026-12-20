@@ -1,0 +1,174 @@
+"""Experiment planning, confirmation, abort, run, wait, and SSE event routes."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from typing import Any
+
+try:
+    from fastapi import Request  # type: ignore[import-not-found]
+    from fastapi.responses import StreamingResponse  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any
+    StreamingResponse = Any
+
+from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError
+from inferbench.domain.models import ActorKind
+from inferbench.interfaces.control_api.schemas import (
+    ExperimentComposeRequest,
+    ExperimentPlanRequest,
+    WaitJobRequest,
+    model_to_dict,
+)
+from inferbench.interfaces.control_api.service import ControlPlaneService
+
+
+def _parse_actor(raw: str | None) -> ActorKind:
+    if not raw:
+        return ActorKind.HUMAN
+    try:
+        return ActorKind(raw.lower())
+    except ValueError:
+        return ActorKind.HUMAN
+
+
+def build_experiments_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
+    from fastapi import APIRouter, Header, HTTPException, Query
+
+    router = APIRouter(dependencies=auth_dependencies)
+
+    @router.get("/v1/catalog/atoms")
+    def list_atom_catalog(category: str | None = Query(default=None)) -> dict[str, Any]:
+        return service.list_atom_catalog(category=category)
+
+    @router.get("/v1/experiments")
+    def list_experiments() -> list[dict[str, Any]]:
+        return service.list_experiments()
+
+    @router.post("/v1/experiments/plan")
+    def plan_experiment(
+        body: ExperimentPlanRequest,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        try:
+            return service.plan_experiment(model_to_dict(body), actor=_parse_actor(x_actor))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/experiments/compose")
+    def compose_experiment(
+        body: ExperimentComposeRequest,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        try:
+            return service.compose_experiment(model_to_dict(body), actor=_parse_actor(x_actor))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/experiments/{experiment_id}")
+    def get_experiment(experiment_id: str) -> dict[str, Any]:
+        try:
+            return service.get_experiment(experiment_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/experiments/{experiment_id}/confirm")
+    def confirm_experiment(
+        experiment_id: str,
+        if_match: str = Header(..., alias="If-Match"),
+        idempotency_key: str = Header(..., alias="Idempotency-Key"),
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+        x_lease_ttl_seconds: str | None = Header(default=None, alias="X-Lease-TTL-Seconds"),
+    ) -> dict[str, Any]:
+        try:
+            expected_ver = int(if_match.strip().strip('"'))
+            lease_ttl_sec = 600
+            if x_lease_ttl_seconds is not None:
+                lease_ttl_sec = int(x_lease_ttl_seconds)
+                if not 5 <= lease_ttl_sec <= 3600:
+                    raise ValueError("X-Lease-TTL-Seconds must be between 5 and 3600")
+            return service.confirm_experiment_async(
+                experiment_id,
+                expected_version=expected_ver,
+                idempotency_key=idempotency_key,
+                actor=_parse_actor(x_actor),
+                lease_ttl_sec=lease_ttl_sec,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (OptimisticLockError, LeaseConflictError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/experiments/{experiment_id}/abort")
+    def abort_experiment(
+        experiment_id: str,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        try:
+            return service.abort_experiment(experiment_id, actor=_parse_actor(x_actor))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (OptimisticLockError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/v1/runs/{run_id}")
+    def get_run(run_id: str) -> dict[str, Any]:
+        try:
+            return service.get_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/jobs/{job_id}")
+    def get_job(job_id: str) -> dict[str, Any]:
+        try:
+            return service.get_job(job_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/jobs/{job_id}/wait")
+    def wait_job_get(job_id: str, max_wait: float = Query(default=90.0, ge=0.1, le=95.0)) -> dict[str, Any]:
+        try:
+            return service.wait_job(job_id, max_wait_sec=min(95.0, max_wait))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/jobs/{job_id}/wait")
+    def wait_job_post(job_id: str, body: WaitJobRequest | None = None) -> dict[str, Any]:
+        data = model_to_dict(body)
+        max_wait = min(95.0, max(0.1, float(data.get("max_wait_sec", 90.0))))
+        try:
+            return service.wait_job(job_id, max_wait_sec=max_wait)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/events")
+    async def stream_events(request: Request) -> StreamingResponse:
+        raw_last = request.headers.get("last-event-id") or request.query_params.get("after_seq") or "0"
+        initial_seq = int(raw_last) if raw_last.isdigit() else 0
+
+        async def _gen():
+            last_seq = initial_seq
+            idle_ticks = 0
+            while True:
+                if await request.is_disconnected():
+                    break
+                events = service.events_since(after_seq=last_seq, limit=200)
+                if events:
+                    idle_ticks = 0
+                    for ev in events:
+                        seq = int(ev.get("seq", last_seq))
+                        last_seq = max(last_seq, seq)
+                        yield f"id: {seq}\ndata: {json.dumps(ev, ensure_ascii=False)}\n\n"
+                else:
+                    idle_ticks += 1
+                    if idle_ticks >= 30:
+                        idle_ticks = 0
+                        yield ": keepalive\n\n"
+                await asyncio.sleep(0.5)
+
+        return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    return router

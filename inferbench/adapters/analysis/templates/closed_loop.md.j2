@@ -1,0 +1,19 @@
+# {{ report.title }}
+
+- Generated: `{{ report.generated_at }}`
+- Bundle Format: `{{ report.bundle_format }}`
+- Overall Verdict: **{{ report.overall_verdict }}**
+
+## S0 Hardware Audits
+{% for a in report.s0_audits %}
+- `{{ a.archive }}`: **{{ a.status }}** (redlines={{ a.redlines | length }}, KV 256K={{ a.kv_256k_theoretical_gib }} GiB)
+{% else %}
+- None
+{% endfor %}
+
+## Performance Gate Verdicts
+{% for p in report.perf_comparisons %}
+- `{{ p.run_id }}`: **{{ p.verdict }}** (TTFT P95={{ p.ttft_p95_ms }}ms, TPOT P95={{ p.tpot_p95_ms }}ms, TPS={{ p.agg_output_tps }}{% if p.atomic_insights %}, Atomic Insights:{% if p.atomic_insights.cold_vs_warm_speedup %} Cold/Warm={{ p.atomic_insights.cold_vs_warm_speedup }}x{% endif %}{% if p.atomic_insights.best_goodput_rps %}, Goodput={{ p.atomic_insights.best_goodput_rps }} rps{% endif %}{% if p.atomic_insights.bg_decode_itl_p95_ms %}, BG ITL P95={{ p.atomic_insights.bg_decode_itl_p95_ms }}ms{% endif %}{% if p.atomic_insights.burst_prefill_ttft_p95_ms %}, Burst Prefill TTFT P95={{ p.atomic_insights.burst_prefill_ttft_p95_ms }}ms{% endif %}{% if p.atomic_insights.tool_call_valid_rate is defined %}, ToolCallValid={{ (p.atomic_insights.tool_call_valid_rate * 100) | round(1) }}%{% endif %}{% endif %})
+{% else %}
+- None
+{% endfor %}

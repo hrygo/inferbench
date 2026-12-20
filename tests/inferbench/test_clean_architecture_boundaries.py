@@ -1,0 +1,100 @@
+"""AST-based Clean Architecture dependency boundary guard tests for inferbench/."""
+
+from __future__ import annotations
+
+import ast
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+INFERBENCH_ROOT = REPO_ROOT / "inferbench"
+
+# Clean Architecture dependency rules (layer -> forbidden target layers)
+FORBIDDEN_IMPORTS: dict[str, frozenset[str]] = {
+    "domain": frozenset({"ports", "application", "adapters", "interfaces"}),
+    "ports": frozenset({"application", "adapters", "interfaces"}),
+    "application": frozenset({"adapters", "interfaces"}),
+    "adapters": frozenset({"application", "interfaces"}),
+}
+
+
+def _imported_inferbench_layers(py_file: Path) -> list[tuple[int, str, str]]:
+    """Return list of (lineno, target_layer, module_name) for inferbench.* imports."""
+    tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+    hits: list[tuple[int, str, str]] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                parts = alias.name.split(".")
+                if len(parts) >= 2 and parts[0] == "inferbench":
+                    hits.append((node.lineno, parts[1], alias.name))
+        elif isinstance(node, ast.ImportFrom):
+            if node.module:
+                parts = node.module.split(".")
+                if len(parts) >= 2 and parts[0] == "inferbench":
+                    hits.append((node.lineno, parts[1], node.module))
+    return hits
+
+
+class TestCleanArchitectureBoundaries(unittest.TestCase):
+    def test_layer_dependency_direction_invariants(self) -> None:
+        violations: list[str] = []
+        for layer, forbidden in FORBIDDEN_IMPORTS.items():
+            layer_dir = INFERBENCH_ROOT / layer
+            self.assertTrue(layer_dir.is_dir(), f"Expected layer directory missing: {layer_dir}")
+            for py_file in sorted(layer_dir.rglob("*.py")):
+                rel = py_file.relative_to(REPO_ROOT).as_posix()
+                for lineno, target_layer, module_name in _imported_inferbench_layers(py_file):
+                    if target_layer in forbidden:
+                        violations.append(
+                            f"{rel}:{lineno} ({layer} -> {target_layer}): imports {module_name}"
+                        )
+        self.assertEqual(
+            violations,
+            [],
+            "Clean Architecture boundary violation(s) detected:\n" + "\n".join(violations),
+        )
+
+    def test_inferbench_forbids_importing_external_application_layer(self) -> None:
+        """Subsystems must communicate via explicit contracts, never `inferbench -> app` imports."""
+        violations: list[str] = []
+        for py_file in sorted(INFERBENCH_ROOT.rglob("*.py")):
+            rel = py_file.relative_to(REPO_ROOT).as_posix()
+            tree = ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        if alias.name == "app" or alias.name.startswith("app."):
+                            violations.append(f"{rel}:{node.lineno} imports {alias.name}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    if node.module == "app" or node.module.startswith("app."):
+                        violations.append(f"{rel}:{node.lineno} imports from {node.module}")
+        self.assertEqual(
+            violations,
+            [],
+            "Forbidden cross-subsystem `inferbench -> app` import(s) detected:\n" + "\n".join(violations),
+        )
+
+    def test_atomic_and_ledger_modules_respect_loc_budget(self) -> None:
+        """New/refactored modules must stay under the 800-LOC ceiling."""
+        checked = (
+            INFERBENCH_ROOT / "application" / "atom_catalog.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "atomic_profiles.py",
+            INFERBENCH_ROOT / "adapters" / "ledger" / "tuning_v2_bridge.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "main.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_atoms.py",
+            INFERBENCH_ROOT / "interfaces" / "web_ui" / "app.js",
+            INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-core.js",
+            INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-workspace.js",
+        )
+        violations: list[str] = []
+        for path in checked:
+            loc = len(path.read_text(encoding="utf-8").splitlines())
+            if loc > 800:
+                violations.append(f"{path.relative_to(REPO_ROOT).as_posix()}: {loc} LOC (> 800)")
+        self.assertEqual(violations, [], "LOC budget exceeded:\n" + "\n".join(violations))
+
+
+if __name__ == "__main__":
+    unittest.main()

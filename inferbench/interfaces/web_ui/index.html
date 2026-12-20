@@ -1,0 +1,293 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="theme-color" content="#103b33" />
+  <title>InferBench · 分布式推理压测控制面</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#main-content">跳到主内容</a>
+
+  <header class="topbar">
+    <a class="brand" href="./" aria-label="InferBench 控制面首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <span class="brand-text">
+        <span class="brand-name">InferBench</span>
+        <span class="brand-sub">分布式推理压测控制面</span>
+      </span>
+    </a>
+    <div class="topbar-actions">
+      <div class="status-pill status-pill--idle" id="health-pill" role="status" aria-live="polite">未连接</div>
+      <button class="btn btn--top" id="btn-refresh" type="button">刷新数据</button>
+      <button class="btn btn--top" id="btn-open-connect" type="button">连接设置</button>
+    </div>
+  </header>
+
+  <section id="connect-screen" class="connect-screen" aria-labelledby="connect-title">
+    <div class="connect-shell">
+      <div class="connect-story">
+        <p class="kicker">本地 K8s 环境 · InferBench 控制面</p>
+        <h1>连接控制面<br />开始评测</h1>
+        <p class="gate-lede">查看节点状态，配置场景并运行评测。阶段指标、门禁与快照导出都在同一个控制面。</p>
+        <ul class="gate-points" aria-label="连接后可用的功能">
+          <li><strong>节点状态</strong><p>在线状态、卡数、时钟漂移与 S0 预检</p></li>
+          <li><strong>实验配置</strong><p>选择场景模板或原子实验，设置模型与推理端点</p></li>
+          <li><strong>确认运行</strong><p>核对节点与预计时长，确认后才会开始执行</p></li>
+          <li><strong>结果导出</strong><p>查看阶段指标与门禁，下载脱敏快照包</p></li>
+        </ul>
+      </div>
+      <div class="connect-panel">
+        <p class="kicker">连接控制面</p>
+        <h2 id="connect-title">输入 Cluster Token</h2>
+        <p class="connect-panel-copy">连接后载入节点、实验记录与原子实验目录。Token 仅保存在当前标签页。</p>
+        <form id="connect-form" novalidate>
+          <label class="field-label" for="token-input">Cluster Token</label>
+          <div class="token-entry">
+            <input id="token-input" name="cluster_token" type="password" placeholder="请输入 X-Cluster-Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint connect-error" />
+            <button class="btn btn--primary" id="btn-save-token" type="submit">连接并载入</button>
+          </div>
+          <p class="field-hint" id="token-hint">本地 K8s 仿真使用部署 manifest 内的测试 Token。</p>
+          <p class="form-error" id="connect-error" role="alert" hidden></p>
+        </form>
+        <div class="connect-foot">
+          <span class="connect-progress" id="connect-progress">等待凭据</span>
+          <button class="btn btn--link" id="btn-connect-back" type="button" hidden>返回控制台</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <main id="main-content" class="app-shell" hidden>
+    <section class="journey-panel" aria-labelledby="journey-title">
+      <div class="journey-intro">
+        <p class="kicker">评测流程</p>
+        <h2 id="journey-title">评测工作台</h2>
+        <p>选节点和场景后生成草稿；确认后才会运行，结果与导出在同一页完成。</p>
+      </div>
+      <ol class="journey-steps" id="journey-steps">
+        <li class="journey-step" data-journey-step="node">
+          <span class="journey-no">01</span>
+          <span class="journey-label">选节点</span>
+          <span class="journey-note" id="journey-node-note">等待在线节点</span>
+        </li>
+        <li class="journey-step" data-journey-step="scenario">
+          <span class="journey-no">02</span>
+          <span class="journey-label">选场景</span>
+          <span class="journey-note" id="journey-scenario-note">场景模板或原子实验</span>
+        </li>
+        <li class="journey-step" data-journey-step="draft">
+          <span class="journey-no">03</span>
+          <span class="journey-label">生成草稿</span>
+          <span class="journey-note">草稿不会自动执行</span>
+        </li>
+        <li class="journey-step" data-journey-step="confirm">
+          <span class="journey-no">04</span>
+          <span class="journey-label">确认运行</span>
+          <span class="journey-note">确认后才会实际运行</span>
+        </li>
+        <li class="journey-step" data-journey-step="result">
+          <span class="journey-no">05</span>
+          <span class="journey-label">查看并导出</span>
+          <span class="journey-note">查看阶段指标，导出快照包</span>
+        </li>
+      </ol>
+    </section>
+
+    <section class="readout" aria-label="环境概览">
+      <div class="readout-cell">
+        <span class="readout-label">在线节点</span>
+        <strong id="metric-nodes">—</strong>
+        <span class="readout-sub" id="metric-nodes-sub">等待连接</span>
+      </div>
+      <div class="readout-cell">
+        <span class="readout-label">实验记录</span>
+        <strong id="metric-experiments">—</strong>
+        <span class="readout-sub" id="metric-experiments-sub">等待连接</span>
+      </div>
+      <div class="readout-cell">
+        <span class="readout-label">待确认草稿</span>
+        <strong id="metric-drafts">—</strong>
+        <span class="readout-sub" id="metric-drafts-sub">等待连接</span>
+      </div>
+      <div class="readout-cell">
+        <span class="readout-label">运行中</span>
+        <strong id="metric-running">—</strong>
+        <span class="readout-sub" id="metric-running-sub">等待连接</span>
+      </div>
+    </section>
+    <p class="readout-updated" id="last-updated" aria-live="off">—</p>
+
+    <div class="workspace-grid">
+      <section class="panel fleet-panel" id="fleet" aria-labelledby="fleet-title">
+        <header class="section-head">
+          <div>
+            <p class="kicker">节点清单</p>
+            <h2 id="fleet-title">算力节点</h2>
+          </div>
+          <p class="section-note" id="fleet-summary">等待载入节点</p>
+        </header>
+        <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
+        <p id="node-action-status" class="inline-feedback" role="status" aria-live="polite"></p>
+      </section>
+
+      <section class="panel composer-panel" id="compose" aria-labelledby="compose-title">
+        <header class="section-head">
+          <div>
+            <p class="kicker">新建实验</p>
+            <h2 id="compose-title">实验配置</h2>
+          </div>
+          <p class="section-note" id="catalog-engines-hint">加载目录中…</p>
+        </header>
+        <form id="compose-form" class="compose-form" novalidate>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="qp-node">目标节点</label>
+              <select id="qp-node" name="node_id" required><option value="">选择在线节点…</option></select>
+            </div>
+            <div class="form-field">
+              <label for="qp-recipe">场景模板</label>
+              <select id="qp-recipe" name="recipe_id">
+                <option value="">自定义勾选原子实验</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="qp-engine">发压引擎</label>
+              <select id="qp-engine" name="engine">
+                <option value="auto">auto（复用优先）</option>
+                <option value="httpx">httpx</option>
+                <option value="evalscope">evalscope</option>
+                <option value="sglang_bench">sglang_bench</option>
+                <option value="vllm_bench">vllm_bench</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="qp-model">模型名</label>
+              <input id="qp-model" name="model" type="text" value="DeepSeek-V4-Flash" placeholder="模型名" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="form-field form-field--wide">
+              <label for="qp-target">推理服务端点 <span class="field-optional">可选</span></label>
+              <input id="qp-target" name="target_urls" type="text" inputmode="url" placeholder="留空则按节点 IP 与 8000 端口推导" autocomplete="off" spellcheck="false" aria-describedby="qp-target-hint" />
+              <p class="field-hint" id="qp-target-hint">多个地址用逗号分隔。本地 K8s 仿真填 <code>http://mock-llm:30000</code>；留空则使用节点默认端点。</p>
+            </div>
+          </div>
+          <details class="atom-tray" id="atom-tray">
+            <summary>
+              <span>按需调整原子实验</span>
+              <span class="atom-summary" id="atom-summary">0 项已选</span>
+            </summary>
+            <p class="field-hint">选择场景模板会自动勾选对应原子实验；也可以展开后自由调整。</p>
+            <div id="atom-cards-grid" class="atom-grid"></div>
+          </details>
+          <div class="compose-action">
+            <p id="compose-status" class="inline-feedback" role="status" aria-live="polite">选择节点与场景后生成一份草稿。草稿不会自动执行。</p>
+            <button id="btn-quick-plan" class="btn btn--accent" type="submit">生成实验草稿</button>
+          </div>
+        </form>
+        <aside class="draft-callout" id="draft-callout" aria-labelledby="draft-callout-title" hidden>
+          <div>
+            <p class="kicker">待确认草稿</p>
+            <h3 id="draft-callout-title">草稿已生成</h3>
+            <p id="draft-callout-detail" class="draft-callout-detail"></p>
+          </div>
+          <div class="draft-callout-actions">
+            <button class="btn btn--ghost" id="btn-draft-review" type="button">在列表中查看</button>
+            <button class="btn btn--primary" id="btn-draft-confirm" type="button">确认启动</button>
+          </div>
+        </aside>
+      </section>
+    </div>
+
+    <section class="panel ledger-panel" id="ledger" aria-labelledby="ledger-title">
+      <header class="ledger-head">
+        <div>
+          <p class="kicker">执行记录</p>
+          <h2 id="ledger-title">实验记录</h2>
+        </div>
+        <div class="ledger-tools">
+          <label class="search-box">
+            <span class="visually-hidden">搜索实验名称或 ID</span>
+            <input id="exp-search" type="search" placeholder="搜索名称或 ID…" autocomplete="off" spellcheck="false" />
+          </label>
+          <button id="btn-export-all" class="btn btn--primary" type="button">导出快照包</button>
+        </div>
+      </header>
+      <div id="exp-filters" class="filter-bar" role="group" aria-label="按状态筛选实验">
+        <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
+        <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
+        <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
+        <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
+        <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
+        <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
+      </div>
+      <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
+      <div class="ledger-table-wrap">
+        <table class="ledger-table">
+          <caption class="visually-hidden">实验执行记录</caption>
+          <thead>
+            <tr><th scope="col">实验</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col"><span class="visually-hidden">操作</span></th></tr>
+          </thead>
+          <tbody id="exps-tbody"></tbody>
+        </table>
+        <div id="exp-empty" class="empty-state" hidden>
+          <strong>没有匹配的实验。</strong>
+          <span>调整搜索或筛选；也可以在上方「实验配置」生成一份新草稿。</span>
+        </div>
+      </div>
+      <div class="ledger-footer">
+        <p id="ledger-count">加载中…</p>
+        <button id="btn-show-more" class="btn btn--ghost" type="button" hidden>再显示 12 条</button>
+      </div>
+    </section>
+
+    <section class="events-panel" aria-labelledby="events-title">
+      <details id="events-details" class="events-details">
+        <summary>
+          <span id="events-title">实时事件流</span>
+          <span class="event-count" id="events-count">0 条</span>
+          <span class="event-hint">SSE</span>
+        </summary>
+        <pre id="events-log" class="log-box" translate="no"></pre>
+      </details>
+    </section>
+    <footer class="page-footer">
+      <span>InferBench 控制面</span>
+      <span>Token 仅保存在当前标签页</span>
+    </footer>
+  </main>
+
+  <dialog id="exp-detail-panel" class="detail-dialog" aria-labelledby="exp-detail-title">
+    <div class="detail-header">
+      <div>
+        <p class="kicker">实验详情</p>
+        <h2 id="exp-detail-title">实验运行详情</h2>
+        <p class="detail-meta" id="exp-detail-meta"></p>
+      </div>
+      <button class="btn btn--ghost" id="btn-close-detail" type="button" aria-label="关闭实验详情">关闭</button>
+    </div>
+    <div id="exp-detail-insights" class="insight-grid"></div>
+    <div id="exp-detail-stages" class="stage-stack"></div>
+  </dialog>
+
+  <dialog id="action-dialog" class="action-dialog" aria-labelledby="action-title">
+    <div class="action-card">
+      <p class="kicker" id="action-kicker">待确认操作</p>
+      <h2 id="action-title">确认启动这个实验？</h2>
+      <p id="action-copy" class="action-copy"></p>
+      <dl id="action-facts" class="action-facts"></dl>
+      <p id="action-error" class="form-error" role="alert" hidden></p>
+      <div class="action-actions">
+        <button class="btn btn--ghost" id="btn-action-cancel" type="button">先不启动</button>
+        <button class="btn btn--primary" id="btn-action-submit" type="button">确认并启动</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
+  <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
+  <script src="./app-core.js"></script>
+  <script src="./app-workspace.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

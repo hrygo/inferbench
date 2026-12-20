@@ -1,0 +1,26 @@
+# S0 只读硬件与参数审计报告 — {{ archive }}
+
+- **状态**: `{{ status }}`
+- **已检文件数**: `{{ files_checked }}`
+- **KV 字节/token/rank（实测/默认）**: `{{ kv_bytes_per_token }}`
+- **256K 理论 KV 占用/路**: `{{ kv_256k_theoretical_gib }} GiB`
+
+## 红线检查（Redlines）
+
+{% if redlines %}
+{% for r in redlines -%}
+- 🔴 {{ r }}
+{% endfor %}
+{% else %}
+- 未检测到硬件或参数红线。
+{% endif %}
+
+## 风险提示（Warnings）
+
+{% if warnings %}
+{% for w in warnings -%}
+- 🟡 {{ w }}
+{% endfor %}
+{% else %}
+- 无额外风险提示。
+{% endif %}

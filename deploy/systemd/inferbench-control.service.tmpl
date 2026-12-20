@@ -1,0 +1,21 @@
+[Unit]
+Description=inferbench Control Plane & Web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__INSTALL_ROOT__/current
+Environment=INFERBENCH_STATE_DIR=__STATE_DIR__
+Environment=INFERBENCH_CONTROL_PORT=__CONTROL_PORT__
+Environment=PYTHONPATH=__INSTALL_ROOT__/current:__INSTALL_ROOT__/current/pydeps
+EnvironmentFile=-/etc/inferbench/control.env
+ExecStart=__INSTALL_ROOT__/current/runtime/bin/python3 -m inferbench.interfaces.cli.main control --state-dir __STATE_DIR__ --host 0.0.0.0 --port __CONTROL_PORT__
+Restart=always
+RestartSec=3
+LimitNOFILE=65535
+MemoryMax=4G
+KillMode=control-group
+
+[Install]
+WantedBy=multi-user.target
