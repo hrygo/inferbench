@@ -423,6 +423,11 @@ def test_publication_blocks_internal_ids_embedded_paths_and_uses_distinct_domain
     assert "INTERNAL_IDENTIFIER_FORBIDDEN" in errors
     assert any(err.startswith("LOCAL_PATH_FORBIDDEN:") for err in errors)
 
+    think = copy.deepcopy(doc)
+    think["risk_flags"][0]["summary"] = "存在 </think> 标记泄漏，需修复后才能进入采纳流程"
+    think["document_sha256"] = publication_document_sha256(think)
+    assert validate_publication_document(think) == []
+
 
 def _intel_tar_bytes(records: list[dict[str, object]]) -> bytes:
     payload = "\n".join(json.dumps(item, ensure_ascii=False) for item in records).encode("utf-8") + b"\n"

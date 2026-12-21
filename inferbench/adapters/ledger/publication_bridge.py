@@ -52,7 +52,7 @@ _QUALITY_KEYS = frozenset({
     "verdict", "threshold_policy_version", "evidence_ref",
 })
 _EMBEDDED_PATH_RE = re.compile(
-    r"(?i)(?:file://|(?<![\w:])(?:~?/|\.\.?/|[A-Za-z]:\\|(?:var|Users|home|tmp|private|mnt|opt)/)[^\s\"']+)"
+    r"(?i)(?:file://|(?<![\w:</])(?:~?/|\.\.?/|[A-Za-z]:\\|(?:var|Users|home|tmp|private|mnt|opt)/)[^\s\"']+)"
 )
 
 
