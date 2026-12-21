@@ -655,9 +655,23 @@
     });
   }
 
+  function wireKeyboardShortcuts() {
+    document.addEventListener("keydown", (ev) => {
+      if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
+        if (!state.connected) return;
+        if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open) return;
+        ev.preventDefault();
+        scrollToElement($("ledger"));
+        ui.expSearch.focus({ preventScroll: true });
+        ui.expSearch.select();
+      }
+    });
+  }
+
   function init() {
     initUi();
     wireEvents();
+    wireKeyboardShortcuts();
     ui.tokenInput.value = getToken();
     ui.qpTarget.value = getLastTargetsText();
     ui.btnRefresh.disabled = true;
