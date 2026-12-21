@@ -83,31 +83,48 @@ inferbench doctor
 
 ## 生产部署（离线工具包）
 
-离线工具有两种形态：`--source-only` 用于开发测试与快速打包；默认的 `--self-contained` 会为每个架构准备便携 Python 运行时、核心依赖与便携外部压测客户端。构建通常需要网络来下载运行时与 wheel，目标机部署与运行不需要外网。
+离线工具有两种形态：`--source-only` 用于开发测试与快速打包；默认的 `--self-contained` 会为每个架构准备便携 Python 运行时、核心依赖与便携外部压测客户端。构建通常需要网络来下载运行时与 wheel；目标机部署与运行不依赖宿主 Python / pip 或外网，默认使用包内的 Python 3.14 运行时与 `pydeps/`。
 
 ```bash
 inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --external-tools portable
 ```
 
-产物为 `inferbench-kit-<arch>-<timestamp>.tar.gz`。控制机安装：
+产物为 `inferbench-offline-kit-<arch>-<date>.tar.gz`。追加 `--emit-run` 会为每个架构额外生成 `inferbench-control-<arch>-<date>.run` 与 `inferbench-agent-<arch>-<date>.run` 一键安装包；其中内嵌带 SHA-256 校验的离线包，仅允许默认的自包含模式生成，搭配 `--source-only` 或缺少自带运行时会直接失败。`bash <name>.run --verify-only` 只校验载荷，不执行安装。
+
+控制机一键安装（无需手动解压）：
 
 ```bash
-tar -xzf inferbench-kit-x86_64-<timestamp>.tar.gz deploy/install-control.sh
-sudo bash deploy/install-control.sh --kit-tar ./inferbench-kit-x86_64-<timestamp>.tar.gz --port 8800
+sudo bash inferbench-control-x86_64-<date>.run --port 8800
+```
+
+或从 tar 包安装：
+
+```bash
+tar -xzf inferbench-offline-kit-x86_64-<date>.tar.gz deploy/install-control.sh
+sudo bash deploy/install-control.sh --kit-tar ./inferbench-offline-kit-x86_64-<date>.tar.gz --port 8800
 inferbench doctor
 ```
 
-`install-control.sh` 解压到 `/opt/inferbench/releases/<timestamp>`、原子切换 `current`、写入 `control.env` 与 `/etc/inferbench/dsh-client.env`、安装 systemd 单元并做 60s 健康检查（失败回滚到上一个 release）。可用参数：`--port`、`--token`（不传则随机生成或沿用已有 `control.env`）、`--install-root`、`--state-dir`、`--dsh-group`。
+`install-control.sh` 解压到 `/opt/inferbench/releases/<timestamp>`、原子切换 `current`、写入 `control.env` 与 `/etc/inferbench/dsh-client.env`、安装 systemd 单元并做 60s 健康检查（失败回滚到上一个 release）。可用参数：`--port`、`--token`（不传则随机生成或沿用已有 `control.env`）、`--install-root`、`--state-dir`、`--dsh-group`、`--python-bin`（显式使用现场的 Python 3.14，须与 `pydeps/` 兼容）。
 
 算力节点接入（在控制机生成带 Token 的单行引导命令后，到目标节点执行）：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
-  --kit-tar inferbench-kit-x86_64-<timestamp>.tar.gz \
+  --kit-tar inferbench-offline-kit-x86_64-<date>.tar.gz \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-`bootstrap-agent.sh` 的必需参数为 `--control-url`、`--token`、`--kit-tar`，可选 `--node-id`、`--host-ip`、`--vendor`（`hygon` / `ascend`）、`--port`（默认 8810）、`--install-root`、`--version`。Agent 启动后自动注册并周期心跳。
+也可直接执行生成好的 `inferbench-agent-<arch>-<date>.run`（同样无需手动解压）：
+
+```bash
+sudo bash inferbench-agent-x86_64-<date>.run \
+  --control-url http://<control-host>:8800 \
+  --token <CLUSTER_TOKEN> \
+  --node-id <NODE_ID>
+```
+
+`bootstrap-agent.sh` 的必需参数为 `--control-url`、`--token`、`--kit-tar`，可选 `--node-id`、`--host-ip`、`--vendor`（`hygon` / `ascend`）、`--port`（默认 8810）、`--install-root`、`--version`、`--python-bin`（显式使用现场的 Python 3.14，须与 `pydeps/` 兼容）。Agent 启动后自动注册并周期心跳。
 
 ## 端口与网络
 

@@ -210,6 +210,10 @@ def _cmd_sync_ledger(args: argparse.Namespace) -> int:
 def _cmd_build_kit(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     builder = OfflineKitBuilder(repo_root)
+    if args.emit_run and not args.self_contained:
+        raise RuntimeError(
+            "--emit-run requires the default self-contained kit mode; remove --source-only"
+        )
     arches = ("x86_64", "aarch64") if args.arch == "multi" else (args.arch,)
     output_dir = Path(args.output_dir).resolve()
     runner = SubprocessCommandRunner()

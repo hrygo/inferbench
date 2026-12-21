@@ -67,6 +67,7 @@ inferbench api nodes
   inferbench build-kit --repo-root . --output-dir var/dist --arch multi
   ```
   默认 `--external-tools portable` 打包免 Torch 的 EvalScope/SGLang 客户端层；`--external-tools none` 生成最小核心包；`--external-tools all` 显式打包原生 vLLM（需匹配编译/运行栈）。
+  - 追加 `--emit-run` 可为自包含包额外产出 `inferbench-control-*.run` 与 `inferbench-agent-*.run`，现场直接 `sudo bash ...` 一键安装；`--source-only` 或缺少自带运行时禁止生成，必要时用 `--python-bin /path/to/python3.14` 覆盖现场解释器。
 - 离线分析 `handback_v2_*.tar.gz` 并导出台账契约：
   ```bash
   inferbench analyze --archive var/inputs/handback_v2_<id>.tar.gz --output-dir var/output/inferbench_analysis --ingest-ledger --ledger-output-dir var/ledger

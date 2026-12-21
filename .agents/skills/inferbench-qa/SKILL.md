@@ -47,7 +47,7 @@ python3 -B -m inferbench.interfaces.cli.main build-kit --repo-root . --output-di
 python3 -B -m inferbench.interfaces.cli.main build-kit --repo-root . --output-dir var/dist --arch multi --external-tools all
 ```
 
-`OfflineKitBuilder` 自动执行文本文件 UTF-8 BOM / CRLF 拦截（强制纯 LF）、写入 `kit_manifest.json` 并在临时目录解压自检。`--source-only` 用于快速开发测试。
+`OfflineKitBuilder` 自动执行文本文件 UTF-8 BOM / CRLF 拦截（强制纯 LF）、写入 `kit_manifest.json` 并在临时目录解压自检。`--source-only` 用于快速开发测试。`--emit-run` 只为自包含 kit 额外生成 control / agent 自解压 `.run`；`--source-only` 搭配时必须 fail-closed，回归 `tests/inferbench/test_self_extracting_installer.py`。
 
 ## 3. 分层错误信封（`ErrorEnvelope`）分诊矩阵
 

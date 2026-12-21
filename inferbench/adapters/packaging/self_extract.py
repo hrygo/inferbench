@@ -74,7 +74,11 @@ if [[ "$VERIFY_ONLY" -eq 1 ]]; then
 fi
 
 tar -xzf "$PAYLOAD_TAR" -C "$STAGING_DIR" "$INSTALLER_REL"
-exec bash "${{STAGING_DIR}}/${{INSTALLER_REL}}" --kit-tar "$PAYLOAD_TAR" "${{PASS_ARGS[@]+"${{PASS_ARGS[@]}}"}}"
+# Run the installer as a child, not via exec, so the EXIT trap removes the
+# staged payload after both success and failure.
+INSTALL_STATUS=0
+bash "${{STAGING_DIR}}/${{INSTALLER_REL}}" --kit-tar "$PAYLOAD_TAR" "${{PASS_ARGS[@]+"${{PASS_ARGS[@]}}"}}" || INSTALL_STATUS=$?
+exit "$INSTALL_STATUS"
 __INFERBENCH_PAYLOAD_BELOW__
 """
 
@@ -97,12 +101,21 @@ def _assert_bundled_runtime(kit_tar: Path) -> None:
             raise ValueError(
                 f"Offline kit {kit_tar.name} is missing bundled runtime/bin/python3"
             )
+        runtime = tar.getmember("runtime/bin/python3")
+        if not (runtime.isfile() or runtime.issym()):
+            raise ValueError(
+                f"Offline kit {kit_tar.name} has an invalid bundled runtime/bin/python3 entry"
+            )
+        if (runtime.mode & 0o111) == 0:
+            raise ValueError(
+                f"Offline kit {kit_tar.name} bundled runtime/bin/python3 is not executable"
+            )
         if "kit_manifest.json" in names:
             member = tar.getmember("kit_manifest.json")
             extracted = tar.extractfile(member)
             if extracted is not None:
                 manifest = json.loads(extracted.read().decode("utf-8"))
-                if not manifest.get("has_bundled_runtime", False):
+                if manifest.get("has_bundled_runtime") is not True:
                     raise ValueError(
                         f"Offline kit {kit_tar.name} manifest reports has_bundled_runtime=false"
                     )
@@ -124,9 +137,12 @@ def build_self_extracting_installer(
         raise FileNotFoundError(f"Offline kit archive not found: {src}")
     if require_bundled_runtime:
         _assert_bundled_runtime(src)
-    sha = expected_sha256 or _sha256_file(src)
-    if len(sha) != 64:
-        raise ValueError(f"Invalid SHA-256 hex digest: {sha!r}")
+    if expected_sha256 is None:
+        sha = _sha256_file(src)
+    else:
+        sha = expected_sha256.strip().lower()
+        if len(sha) != 64 or any(ch not in "0123456789abcdef" for ch in sha):
+            raise ValueError(f"Invalid SHA-256 hex digest: {expected_sha256!r}")
 
     out = Path(output_path)
     out.parent.mkdir(parents=True, exist_ok=True)
