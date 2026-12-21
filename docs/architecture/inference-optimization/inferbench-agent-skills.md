@@ -9,7 +9,7 @@ InferBench 用 **1 个主控编排 Skill + 4 个职责正交的专业 Skill** �
 | **`inferbench-operator`** | `.agents/skills/inferbench-operator/SKILL.md` | **主控编排**：两阶段“人工确认前规划 → 确认后无人值守执行”、作业等待与异步导出 | 节点扩容细则、代码回归门禁 |
 | **`inferbench-fleet`** | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点注册、心跳、时钟漂移（`< 100 ms`）、`bootstrap-agent.sh`、协议版本与互斥租约 | 实验矩阵设计、离线判分 |
 | **`inferbench-loadgen`** | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote` / `local_agent` × `httpx` / `evalscope` / `sglang_bench` / `vllm_bench`、profile 选型、`portable` 与 `native` 离线边界 | 节点部署、离线报告渲染 |
-| **`inferbench-analysis`** | `.agents/skills/inferbench-analysis/SKILL.md` | **离线分析与契约导出**：解包、S0 审计、5 维智力沙箱、TP4 H1–H6 分诊与 `tuning-run-ingest/v1` 契约导出 | 在线发起压测、节点管理 |
+| **`inferbench-analysis`** | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：隔离/净化、逐轮证据入库、S0 审计、5 维智力沙箱、TP4 H1–H6 分诊与 `tuning-evidence-publication/v2` 发布 | 在线发起压测、节点管理、周报台账直写 |
 | **`inferbench-qa`** | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`build-kit`、`ruff` + 回归单测、`ErrorEnvelope` 分层分诊、防黑洞等待（`<= 95s`）、本地 K8s 仿真 | 替代人工确认实验计划 |
 
 ## 2. 端到端协作流
@@ -24,7 +24,7 @@ inferbench-operator（主控编排）
   ├─ 3. [硬门禁] 展示阶段矩阵与 warnings，等待人工显式确认
   ├─ 4. 确认后无人值守执行 ───────► confirm_experiment + wait_job (<=95s) + abort_experiment
   ├─ 5. 按范围异步导出脱敏快照 ───► create_export (?async=true) + get_export
-  ├─ 6. 离线分析 / 契约导出 ──────► inferbench-analysis
+  ├─ 6. 证据入库 / 离线分析 / v2 发布 ─► inferbench-analysis
   └─ 7. 异常分诊 / 构建 / 回归 ───► inferbench-qa（ErrorEnvelope、build-kit、verify-k8s.sh）
 ```
 

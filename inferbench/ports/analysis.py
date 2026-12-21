@@ -1,4 +1,4 @@
-"""Zone B offline analysis, sandbox scoring, and /tuning v2 ledger sink ports."""
+"""Zone B offline analysis and sandbox scoring ports."""
 
 from __future__ import annotations
 
@@ -72,14 +72,3 @@ class ReportRendererPort(Protocol):
     def render_html(self, report: AnalysisReport) -> str: ...
 
     def render_json(self, report: AnalysisReport) -> str: ...
-
-
-class LedgerSinkPort(Protocol):
-    def sync_bundle(
-        self,
-        bundle: IngestedBundle,
-        *,
-        dry_run: bool = False,
-        file_path: Path | None = None,
-        resource_id: str = "node:node-4",
-    ) -> dict[str, Any]: ...

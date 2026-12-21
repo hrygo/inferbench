@@ -341,5 +341,8 @@ class ControlPlaneHttpClient:
                 f"--resume-job-id {job_id}{out_arg} --total-timeout {int(total_timeout_sec)}"
             )
         if bundle_path:
-            result["zone_b_analyze_cmd"] = f"python3 -m inferbench.interfaces.cli.main analyze --archive {bundle_path} --output-dir out/report --ingest-ledger"
+            result["zone_b_analyze_cmd"] = (
+                f"python3 -m inferbench.interfaces.cli.main analyze --archive {bundle_path} "
+                "--output-dir out/report"
+            )
         return result

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Iterable, Protocol
 
@@ -119,3 +120,39 @@ class ArtifactStorePort(Protocol):
     def append_telemetry(self, run_dir: Path, samples: Iterable[TelemetrySample]) -> Path: ...
     def write_raw_bytes(self, run_dir: Path, relative_name: str, data: bytes) -> Path: ...
     def list_run_files(self, run_dir: Path) -> list[Path]: ...
+
+
+class EvidenceBlobPort(Protocol):
+    """Quarantine raw inputs and store sanitized, content-addressed evidence bytes."""
+
+    def quarantine_bytes(self, data: bytes) -> Path: ...
+
+    def put_sanitized(
+        self,
+        data: bytes,
+        *,
+        media_type: str,
+        redaction_policy_version: str,
+    ) -> Mapping[str, Any]: ...
+
+    def read(self, sha256: str) -> bytes: ...
+
+    def verify_manifest(self, path: Path) -> list[str]: ...
+
+
+class EvidenceRepositoryPort(Protocol):
+    """Narrow Zone B persistence boundary for warehouse facts and sealed revisions."""
+
+    def migrate(self) -> None: ...
+
+    def register_batch(self, record: Mapping[str, Any]) -> Mapping[str, Any]: ...
+
+    def ingest_round(self, record: Mapping[str, Any], artifacts: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]: ...
+
+    def record_perf_stage(self, record: Mapping[str, Any]) -> Mapping[str, Any]: ...
+
+    def record_intel_result(self, record: Mapping[str, Any]) -> Mapping[str, Any]: ...
+
+    def seal_revision(self, record: Mapping[str, Any], arms: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]: ...
+
+    def backup_to(self, target: Path) -> Path: ...

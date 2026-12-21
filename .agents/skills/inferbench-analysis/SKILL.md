@@ -1,9 +1,9 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 离线分析、S0 硬件与启动参数审计、S1 6 项门禁 A/B 对比、5 维智力沙箱判分、TP4 质量退化 H1-H6 根因分诊及 tuning-run-ingest/v1 回流契约导出。收到 handback_v2_*.tar.gz 或 handback_*.tar.gz 时使用；不负责在线发起压测、节点管理或外部台账写库。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、离线分析及 tuning-evidence-publication/v2 发布。收到 handback_v2_*.tar.gz、handback_*.tar.gz 或待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写。
 ---
 
-# InferBench 离线分析与回流契约导出
+# InferBench 证据仓、离线分析与 v2 发布
 
 > **执行边界**：离线分析在分析与归档区（Zone B）执行，不在控制面主机上运行；本技能不打入控制面离线发行包。
 
@@ -19,23 +19,40 @@ python3 -B -m inferbench.interfaces.cli.main analyze \
   --archive handback_v2_<id>.tar.gz \
   --output-dir out/report
 
-# 2) 分析并导出 tuning-run-ingest/v1 回流契约（建议先加 --dry-run 预览）
-python3 -B -m inferbench.interfaces.cli.main analyze \
+# 2) 建立/迁入 Zone B 证据仓，隔离原始包并摄入逐轮观测
+python3 -B -m inferbench.interfaces.cli.main warehouse migrate \
+  --db ./var/inferbench_warehouse.db
+python3 -B -m inferbench.interfaces.cli.main warehouse ingest \
+  --db ./var/inferbench_warehouse.db \
   --archive handback_v2_<id>.tar.gz \
-  --output-dir out/report \
-  --ingest-ledger --dry-run --ledger-output-dir out/ledger
+  --work-dir ./var/tmp/extract \
+  --batch-id <BATCH_ID> --campaign-id <CAMPAIGN_ID> \
+  --week-code <YYYY-Www> --resource-id <RESOURCE_ID>
 
 # 3) 独立基线/候选 S1 6 项门禁对比
 python3 -B -m inferbench.interfaces.cli.main compare \
   --baseline base.json --candidate cand.json
 
-# 4) 仅导出回流契约
-python3 -B -m inferbench.interfaces.cli.main sync-ledger \
-  --archive handback_v2_<id>.tar.gz \
-  --ledger-output-dir out/ledger --resource-id "svc:example:model"
+# 4) 对摄入返回的 round_uid 版本化重算；按审核后的 spec 封存修订
+python3 -B -m inferbench.interfaces.cli.main warehouse analyze \
+  --db ./var/inferbench_warehouse.db --round <ROUND_UID> \
+  --processor-version perf-v1 --formula-version formula-v1
+python3 -B -m inferbench.interfaces.cli.main warehouse publish \
+  --db ./var/inferbench_warehouse.db --campaign <CAMPAIGN_ID> \
+  --spec-json sealed-revision.json
+
+# 5) 先导出并核对 v2 摘要，再显式 POST 到周报台账
+python3 -B -m inferbench.interfaces.cli.main publication export \
+  --db ./var/inferbench_warehouse.db --revision <REVISION_ID> \
+  --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> \
+  --stage <STAGE> --week-code <YYYY-Www> --out out/publication-v2.json --dry-run
+python3 -B -m inferbench.interfaces.cli.main publication export \
+  --db ./var/inferbench_warehouse.db --revision <REVISION_ID> \
+  --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> \
+  --stage <STAGE> --week-code <YYYY-Www> --portal-url <PORTAL_BASE_URL>
 ```
 
-`analyze --ingest-ledger` / `sync-ledger` 只生成标准契约 JSON，不写外部台账。将契约交给你的台账系统校验与幂等入库；InferBench 不导入外部应用代码，也不直接写 PostgreSQL 或任何外部存储。配置 `INFERBENCH_LEDGER_PORTAL_URL`（及可选的 `INFERBENCH_LEDGER_TOKEN`）时，契约会 POST 到该外部端点。
+`warehouse ingest` 的原始字节只进入受限 `quarantine/`；白名单解析、秘密扫描和脱敏后的观测与派生结果进入 `vault/` 和 SQLite WAL Warehouse。`publication export` 只发送严格、有界、无本地路径的 `tuning-evidence-publication/v2`；`--portal-url` 时通过 `INFERBENCH_LEDGER_TOKEN` 鉴权。InferBench 不导入周报应用代码、不直接写周报 PostgreSQL，也不再生成或接收 `tuning-run-ingest/v1`。
 
 ## 内置分析模块与判据
 
@@ -55,8 +72,10 @@ python3 -B -m inferbench.interfaces.cli.main sync-ledger \
 - **TP4 质量分诊（`TPQualityTriageEngine`）**：`triage_probe_archive(tar_path)` 解析原始 JSON/JSONL 证据包并归因至 H1–H6 根因假设（如 `H1_LOGPROB_DRIFT`、`H2_TEMPLATE_OR_REASONING_LEAK`、`H4_LONG_CONTEXT_ATTENTION_DEGRADATION`）。
 - **报告渲染（`ReportRenderer`）**：一次性生成 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。
 
-## 回流契约与写者边界
+## 证据仓与 v2 发布边界
 
-- **契约只读导出**：Control Plane 是原始实验事实唯一 SSOT；离线侧只导出带来源、去重键、原始载荷引用和校验和的 `tuning-run-ingest/v1` 文档，不直接写外部数据库。
-- **幂等由接收方负责**：接收方按 `source_run_id` 幂等入库；重复的 run 应 skipped，且不得覆写人工分析或采纳结论。
-- **先预览后提交**：`sync-ledger --dry-run` 只预览契约导出，不落盘。核对 `resource_id`、文档计数与告警后再正式导出。
+- **证据归 InferBench**：逐轮测试证据、原始观测、白名单净化对象、派生计算和不可变修订以 SQLite WAL Warehouse + Vault 为 SSOT；周报 PostgreSQL 只保留计划、业务裁决、负责人、采纳/回滚及 v2 机器投影。
+- **隔离与净化分离**：`quarantine/` 原始对象不得被修订或周报引用；只有经过白名单解析、秘密扫描与脱敏的对象才能进入 `vault/` 和派生计算。
+- **修订不可变**：校准后的计算按版本与输入摘要去重；修订封存后不可覆盖，修改结论必须生成后续修订并携带 `supersedes_summary_sha256`。
+- **先导出后发布**：先用 `--dry-run` 核对 `resource_id`、修订号、技术门禁、比较项和文档摘要；正式导出使用原子替换，在线模式由周报接收方按同摘要幂等、同修订冲突和单调 revision 执行 CAS。
+- **不暴露重明细**：v2 文档上限 16 KiB，只含摘要与 `sha256:` 引用；原始包、路径、逐请求明细和凭据禁止跨系统传输。
