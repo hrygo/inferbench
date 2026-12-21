@@ -154,6 +154,14 @@ def sanitize_config(value: Any) -> dict[str, Any]:
             scalar = _safe_scalar(value[key])
             if scalar is not None:
                 out[key] = scalar
+    if "cuda_graph_max_bs" not in out and value.get("cuda_graph_max_bs_decode") is not None:
+        scalar = _safe_scalar(value["cuda_graph_max_bs_decode"])
+        if scalar is not None:
+            out["cuda_graph_max_bs"] = scalar
+    if "speculative_block_size" not in out and value.get("speculative_dspark_block_size") is not None:
+        scalar = _safe_scalar(value["speculative_dspark_block_size"])
+        if scalar is not None:
+            out["speculative_block_size"] = scalar
     argv = value.get("argv_sanitized_json") or value.get("argv") or value.get("cmdline") or value.get("command_line")
     if argv is not None:
         out["argv_sanitized_json"] = sanitize_command_args(argv)
@@ -531,6 +539,23 @@ def sanitize_evidence_payload(role: str, payload: Any) -> Any:
         return sanitize_stack(payload)
     if normalized in {"hw_observation", "server_info"}:
         return sanitize_observation(payload)
+    if normalized in {"server_info_runtime", "models_info", "host_baseline", "engine_metrics_meta"} and isinstance(payload, Mapping):
+        sanitized: dict[str, Any] = {}
+        if isinstance(payload.get("stack"), Mapping):
+            stack = sanitize_stack(payload["stack"])
+            if stack:
+                sanitized["stack"] = stack
+        if isinstance(payload.get("config"), Mapping):
+            cfg = sanitize_config(payload["config"])
+            if cfg:
+                sanitized["config"] = cfg
+        if isinstance(payload.get("hw_observation"), Mapping):
+            hw = sanitize_observation(payload["hw_observation"])
+            if hw:
+                sanitized["hw_observation"] = hw
+        if isinstance(payload.get("spec_decode_counters_json"), Mapping):
+            sanitized["spec_decode_counters_json"] = _safe_tree(payload["spec_decode_counters_json"])
+        return sanitized
     if normalized == "s0_preflight_summary" and isinstance(payload, Mapping):
         return {
             "member_count": int(payload.get("member_count") or 0),

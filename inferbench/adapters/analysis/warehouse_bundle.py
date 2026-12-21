@@ -19,6 +19,14 @@ from inferbench.adapters.analysis.evidence_sanitizer import (
     secret_scan_view,
 )
 from inferbench.adapters.analysis.intel_scorer import IntelSandboxScorer
+from inferbench.adapters.analysis.metadata_extractors import (
+    extract_host_baseline_text,
+    extract_models_info,
+    extract_prometheus_meta_text,
+    extract_sglang_server_info,
+    is_sglang_server_info,
+    merge_metadata_dict,
+)
 from inferbench.adapters.storage.evidence_vault import (
     DEFAULT_REDACTION_POLICY_VERSION,
     LocalEvidenceVault,
@@ -64,6 +72,7 @@ class WarehouseBundleIngestor:
         resource_id: str = "",
         label: str = "",
         allow_artifact_upgrade: bool = False,
+        allow_metadata_enrichment: bool = False,
     ) -> dict[str, Any]:
         archive_path = Path(archive).resolve()
         archive_bytes = archive_path.read_bytes()
@@ -116,7 +125,9 @@ class WarehouseBundleIngestor:
             is_raw_tar = name_lower.endswith("_raw.tar.gz")
             is_jsonl = path.suffix.lower() == ".jsonl"
             is_json = path.suffix.lower() == ".json"
-            if not (is_json or is_jsonl or is_intel_tar or is_raw_tar):
+            is_host_baseline = name_lower.startswith("host_baseline_") and path.suffix.lower() == ".txt"
+            is_metrics_post = name_lower.startswith("metrics_post_") and path.suffix.lower() == ".txt"
+            if not (is_json or is_jsonl or is_intel_tar or is_raw_tar or is_host_baseline or is_metrics_post):
                 continue
             if path.name in {"manifest.json", "experiment.json", "run.json"}:
                 continue
@@ -126,6 +137,10 @@ class WarehouseBundleIngestor:
                     payload = self._read_intel_tar_payload(path)
                 elif is_raw_tar:
                     payload = self._read_s0_raw_payload(path)
+                elif is_host_baseline:
+                    payload = extract_host_baseline_text(path.read_text(encoding="utf-8", errors="replace"), rel)
+                elif is_metrics_post:
+                    payload = extract_prometheus_meta_text(path.read_text(encoding="utf-8", errors="replace"), rel)
                 elif is_jsonl:
                     payload = self._read_jsonl_payload(path)
                 else:
@@ -133,6 +148,9 @@ class WarehouseBundleIngestor:
             except (OSError, UnicodeDecodeError, ValueError, tarfile.TarError, json.JSONDecodeError) as exc:
                 code = "SECRET_SCAN_REJECTED" if "SECRET_SCAN_REJECTED" in str(exc) else "INVALID_PAYLOAD"
                 blocked.append({"member_path": rel, "code": code, "detail": str(exc) if code == "INVALID_PAYLOAD" else ""})
+                continue
+            if (is_host_baseline or is_metrics_post) and not payload:
+                ignored.append(rel)
                 continue
             explicit_role = str(meta.get("role") or meta.get("artifact_role") or "").strip().lower()
             role = (
@@ -142,11 +160,22 @@ class WarehouseBundleIngestor:
                 if is_intel_tar or is_jsonl
                 else "s0_preflight_summary"
                 if is_raw_tar
+                else "host_baseline"
+                if is_host_baseline
+                else "engine_metrics_meta"
+                if is_metrics_post
                 else self._artifact_role(path, payload, meta)
             )
             if not role:
                 ignored.append(rel)
                 continue
+            if role == "server_info_runtime":
+                payload = extract_sglang_server_info(payload, rel)
+            elif role == "models_info":
+                payload = extract_models_info(payload, rel)
+                if not payload:
+                    ignored.append(rel)
+                    continue
             if contains_sensitive_material(secret_scan_view(payload)):
                 blocked.append({"member_path": rel, "code": "SECRET_SCAN_REJECTED"})
                 continue
@@ -221,6 +250,7 @@ class WarehouseBundleIngestor:
                 batch_id,
                 ((round_record, all_artifacts) for round_record, all_artifacts, _scope in prepared),
                 allow_artifact_upgrade=allow_artifact_upgrade,
+                allow_metadata_enrichment=allow_metadata_enrichment,
             )
         except Exception as exc:
             errors.append(
@@ -289,8 +319,12 @@ class WarehouseBundleIngestor:
             return "perf_source"
         if name.startswith("intel_") or "intel" in name:
             return "intel_source"
-        if name.startswith("server_info") or "hw_observation" in name:
+        if name.startswith("server_info"):
+            return "server_info_runtime" if is_sglang_server_info(payload) else "hw_observation"
+        if "hw_observation" in name:
             return "hw_observation"
+        if name.startswith("models_"):
+            return "models_info"
         if name.startswith("config") or "instance_config" in name:
             return "instance_config"
         if name.startswith("stack") or "stack_version" in name:
@@ -410,7 +444,8 @@ class WarehouseBundleIngestor:
             "arm_code": arm_code,
             "round_code": round_code,
         }
-        for _path, payload, meta in entries:
+        _DEDICATED_META_ROLES = {"server_info_runtime", "models_info", "host_baseline", "engine_metrics_meta", "instance_config", "sw_stack", "hw_observation"}
+        for _path, payload, meta in sorted(entries, key=lambda item: (1 if item[2]["_role"] in _DEDICATED_META_ROLES else 0, item[2]["member_path"])):
             identity_sources.add(str(meta.get("_identity_source") or "path_fallback"))
             stored = self.vault.put_sanitized_json(
                 payload,
@@ -423,36 +458,25 @@ class WarehouseBundleIngestor:
                     "artifact_role": meta["_role"],
                 }
             )
+            prefer = meta["_role"] in _DEDICATED_META_ROLES
             if isinstance(payload, dict):
-                for key in (
-                    "round_scope",
-                    "started_at",
-                    "ended_at",
-                    "declared_variations_json",
-                    "spec_decode_counters_json",
-                    "spec_rank_metrics_json",
-                ):
+                for key in ("round_scope", "started_at", "ended_at", "declared_variations_json", "spec_rank_metrics_json"):
                     if payload.get(key) not in (None, "") and key not in context:
                         context[key] = payload[key]
-                for key in ("config", "instance_config", "stack", "sw_stack", "hw_observation", "server_info"):
-                    if isinstance(payload.get(key), dict):
-                        context[key] = payload[key]
-            for key in (
-                "round_scope",
-                "started_at",
-                "ended_at",
-                "declared_variations_json",
-                "spec_decode_counters_json",
-                "spec_rank_metrics_json",
-            ):
+                if isinstance(payload.get("spec_decode_counters_json"), dict):
+                    context["spec_decode_counters_json"] = merge_metadata_dict(context.get("spec_decode_counters_json") or {}, payload["spec_decode_counters_json"], prefer_overlay=prefer)
+                for src_key, dst_key in (("config", "config"), ("instance_config", "config"), ("stack", "stack"), ("sw_stack", "stack"), ("hw_observation", "hw_observation"), ("server_info", "hw_observation")):
+                    if isinstance(payload.get(src_key), dict) and payload[src_key]:
+                        context[dst_key] = merge_metadata_dict(context.get(dst_key) or {}, payload[src_key], prefer_overlay=prefer)
+            for key in ("round_scope", "started_at", "ended_at", "declared_variations_json", "spec_decode_counters_json", "spec_rank_metrics_json"):
                 if meta.get(key) not in (None, ""):
                     context[key] = meta[key]
             if meta["_role"] == "instance_config" and isinstance(payload, dict):
-                context["config"] = payload
+                context["config"] = merge_metadata_dict(context.get("config") or {}, payload, prefer_overlay=True)
             elif meta["_role"] == "sw_stack" and isinstance(payload, dict):
-                context["stack"] = payload
+                context["stack"] = merge_metadata_dict(context.get("stack") or {}, payload, prefer_overlay=True)
             elif meta["_role"] == "hw_observation" and isinstance(payload, dict):
-                context["hw_observation"] = payload
+                context["hw_observation"] = merge_metadata_dict(context.get("hw_observation") or {}, payload, prefer_overlay=True)
 
         roles = {str(row["artifact_role"]) for row in artifact_rows}
         has_perf = any(role.startswith("perf") or role == "full" for role in roles)

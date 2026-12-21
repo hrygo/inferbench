@@ -437,3 +437,27 @@ def seal_revision_row(
             raise RevisionConstraintError(text, code=code) from exc
     row = conn.execute("SELECT * FROM bench_evidence_revisions WHERE revision_id=?", (revision_id,)).fetchone()
     return dict(row)
+
+
+def enrich_round_metadata_row(
+    conn: sqlite3.Connection,
+    existing: sqlite3.Row,
+    *,
+    observation_sha: str | None,
+    stack_sha: str,
+    config_sha: str,
+    spec_counters: str,
+) -> dict[str, Any]:
+    """Monotonically update normalized metadata FKs and spec counters on an existing round."""
+    next_obs = observation_sha if observation_sha else existing["server_observation_sha256"]
+    next_spec = spec_counters if spec_counters != "{}" else existing["spec_decode_counters_json"]
+    conn.execute(
+        """
+        UPDATE bench_rounds
+        SET server_observation_sha256=?, stack_sha256=?, config_sha256=?, spec_decode_counters_json=?
+        WHERE round_uid=?
+        """,
+        (next_obs, stack_sha, config_sha, next_spec, existing["round_uid"]),
+    )
+    updated = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (existing["round_uid"],)).fetchone()
+    return {**dict(updated), "disposition": "METADATA_ENRICHED"}
