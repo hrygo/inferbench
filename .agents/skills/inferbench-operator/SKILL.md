@@ -14,12 +14,15 @@ inferbench doctor
 inferbench api nodes
 ```
 
+`inferbench doctor --strict` 在任一 WARN 也非零退出；六项检查 `python_runtime`、`core_dependencies`、`client_env`、`skills_and_contract`、`external_toolchains`、`control_plane` 全部 PASS 才算就绪（`external_toolchains` 走实时探测，`control_plane` 识别 `/v1/health` 的 `status: ok`；未配 `INFERBENCH_CONTROL_URL` 时该项为 WARN/跳过）。
+
 源码环境按需安装独立发行包：`python -m pip install -e ".[control]"`（控制面）、`".[analysis]"`（离线分析）或 `".[dev]"`（完整工具链）。
 
 ## 1. 两阶段执行契约（人工确认 → 无人值守闭环）
 
 1. **确认前（前置校验与原子组合规划）**：
    - 运行 `inferbench doctor` 与 `inferbench api nodes`（`GET /v1/nodes`；心跳超 90s 自动标为 `offline`），核验目标节点为 `online`，确认 `clock_skew_ms < 100`、`capabilities.external_runners` 与 `capabilities.listening_ports`。
+   - 尚未纳管的新节点，先走 `$inferbench-fleet` 的 `bootstrap` 或 Web UI SSH 一键部署（上传 Agent 安装包 → `ssh-test` → `deploy-agent` → 轮询至 `agent_verified`），再回到本流程。
    - 运行 `inferbench api models --node-id <node_id>`（`GET /v1/nodes/{node_id}/models`，经 Node Agent 代理，兼容仅监听回环的 `local_agent` 服务）核验实时服务模型名，不依赖静态节点角色假设。
    - 优先从 13 个内置原子实验与 5 套场景配方（`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`）组合规划，使用复用优先的 `--engine auto`（无外部引擎时自动使用 `httpx`）：
      ```bash
@@ -27,6 +30,7 @@ inferbench api nodes
      inferbench atoms show prefix_cold_warm_pair
      inferbench api compose --recipe coding_agent_full_suite --node-id <node_id> --model <model> --engine auto
      ```
+     （`inferbench api compose ... --preview-only` 只预览 DRAFT 规格，不落库。）
    - 或使用预设实验模板（`ab`、`s1_acceptance`、`intel`、`tp_quality_probe`、`long_context`）：
      ```bash
      inferbench init-spec --preset s1_acceptance --node-id <node_id> --model <model> --output plan.json

@@ -12,6 +12,7 @@ from typing import Any, Iterator
 
 from inferbench.adapters.storage.warehouse_revision import (
     RevisionConstraintError,
+    enrich_round_metadata_row,
     seal_revision_row,
 )
 from inferbench.domain.evidence import (
@@ -19,6 +20,7 @@ from inferbench.domain.evidence import (
     canonical_json_bytes,
     config_sha256,
     domain_separated_sha256,
+    observation_physical_equal,
     observation_sha256,
     round_uid,
     stack_sha256,
@@ -367,10 +369,8 @@ class SqliteEvidenceWarehouse:
         return sha
 
     def ingest_round_in_conn(
-        self,
-        conn: sqlite3.Connection,
-        record: Mapping[str, Any],
-        artifacts: Iterable[Mapping[str, Any]],
+        self, conn: sqlite3.Connection, record: Mapping[str, Any], artifacts: Iterable[Mapping[str, Any]],
+        *, allow_artifact_upgrade: bool = False, allow_metadata_enrichment: bool = False,
     ) -> Mapping[str, Any]:
         artifact_rows = [dict(item) for item in artifacts]
         if not artifact_rows:
@@ -403,23 +403,36 @@ class SqliteEvidenceWarehouse:
         )
         existing = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
         if existing:
-            same = (
+            obs_same = existing["server_observation_sha256"] == observation_sha
+            if not obs_same and allow_artifact_upgrade and existing["server_observation_sha256"] and observation_sha:
+                old_obs = conn.execute("SELECT * FROM hw_observations WHERE observation_sha256=?", (existing["server_observation_sha256"],)).fetchone()
+                new_obs = conn.execute("SELECT * FROM hw_observations WHERE observation_sha256=?", (observation_sha,)).fetchone()
+                obs_same = bool(old_obs and new_obs and observation_physical_equal(dict(old_obs), dict(new_obs)))
+            physical_same = (
                 existing["campaign_id"] == campaign_id
                 and existing["arm_code"] == values[2]
                 and existing["round_code"] == values[3]
                 and existing["round_scope"] == values[4]
-                and existing["server_observation_sha256"] == observation_sha
+                and obs_same
                 and existing["stack_sha256"] == stack_sha
                 and existing["config_sha256"] == config_sha
-                and existing["source_artifact_sha256"] == source_sha
                 and existing["source_member_path"] == values[9]
                 and existing["spec_decode_counters_json"] == spec_counters
                 and existing["declared_variations_json"] == declared_vars
                 and existing["spec_rank_metrics_json"] == spec_ranks
             )
-            if not same:
+            if physical_same and existing["source_artifact_sha256"] == source_sha and existing["server_observation_sha256"] == observation_sha:
+                outcome = {**dict(existing), "disposition": "NO_CHANGE"}
+            elif allow_artifact_upgrade and physical_same and existing["importer_version"] != values[11]:
+                outcome = {**dict(existing), "disposition": "ARTIFACT_UPGRADED"}
+            elif (
+                allow_metadata_enrichment
+                and existing["importer_version"] != values[11]
+                and (existing["campaign_id"], existing["arm_code"], existing["round_code"], existing["round_scope"]) == (campaign_id, values[2], values[3], values[4])
+            ):
+                outcome = enrich_round_metadata_row(conn, existing, observation_sha=observation_sha, stack_sha=stack_sha, config_sha=config_sha, spec_counters=spec_counters)
+            else:
                 raise RoundConflict(f"ROUND_CONFLICT for {uid}")
-            outcome = {**dict(existing), "disposition": "NO_CHANGE"}
         else:
             try:
                 conn.execute(
@@ -455,23 +468,21 @@ class SqliteEvidenceWarehouse:
         return outcome
 
     def ingest_round(
-        self,
-        record: Mapping[str, Any],
-        artifacts: Iterable[Mapping[str, Any]],
+        self, record: Mapping[str, Any], artifacts: Iterable[Mapping[str, Any]],
+        *, allow_artifact_upgrade: bool = False, allow_metadata_enrichment: bool = False,
     ) -> Mapping[str, Any]:
         with self.transaction(immediate=True) as conn:
-            return self.ingest_round_in_conn(conn, record, artifacts)
+            return self.ingest_round_in_conn(conn, record, artifacts, allow_artifact_upgrade=allow_artifact_upgrade, allow_metadata_enrichment=allow_metadata_enrichment)
 
     def ingest_batch(
-        self,
-        batch_id: str,
-        rounds: Iterable[tuple[Mapping[str, Any], Iterable[Mapping[str, Any]]]],
+        self, batch_id: str, rounds: Iterable[tuple[Mapping[str, Any], Iterable[Mapping[str, Any]]]],
+        *, allow_artifact_upgrade: bool = False, allow_metadata_enrichment: bool = False,
     ) -> list[Mapping[str, Any]]:
         """Commit every round and the final batch status in one SQLite transaction."""
         outcomes: list[Mapping[str, Any]] = []
         with self.transaction(immediate=True) as conn:
             for record, artifacts in rounds:
-                outcomes.append(self.ingest_round_in_conn(conn, record, artifacts))
+                outcomes.append(self.ingest_round_in_conn(conn, record, artifacts, allow_artifact_upgrade=allow_artifact_upgrade, allow_metadata_enrichment=allow_metadata_enrichment))
             updated = conn.execute(
                 "UPDATE ingestion_batches SET status='COMMITTED', completed_at=? WHERE batch_id=?",
                 (_now(), batch_id),
@@ -710,7 +721,7 @@ class SqliteEvidenceWarehouse:
                        s.python_version,
                        s.version_status, s.stack_sha256,
                        c.served_model_name, c.tp_size, c.dp_size, c.ep_size, c.pp_size,
-                       c.speculative_algorithm, c.speculative_num_draft_tokens,
+                       c.speculative_algorithm, c.speculative_num_draft_tokens, c.speculative_block_size,
                        h.server_code, h.observed_model, h.card_count
                 FROM bench_rounds r
                 JOIN sw_stack_versions s ON s.stack_sha256 = r.stack_sha256

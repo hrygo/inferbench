@@ -45,9 +45,13 @@ RAW_REQUEST_FIELDS = frozenset({
     "token_events", "req_idx", "turn", "is_revisit",
 })
 INTEL_RECORD_FIELDS = frozenset({
-    "suite", "dimension", "expected", "tests", "needles", "answer", "output", "raw_response",
-    "http_status", "truncated", "finish_reason", "max_logprob_diff", "exact_match", "run1", "run2",
-    "case_id", "probe_id",
+    "suite", "dimension", "expected", "tests", "needles", "expected_needles", "answer", "output",
+    "raw_response", "http_status", "ok", "error", "truncated", "finish_reason", "max_logprob_diff",
+    "exact_match", "run1", "run2", "run_idx", "target_tokens", "case_id", "probe_id", "grader_type",
+    "category", "lang", "tool_calls", "reasoning_content", "completion_tokens", "problem",
+})
+_PROBLEM_ALLOW_FIELDS = frozenset({
+    "question_id", "difficulty", "starter_code", "public_test_cases", "metadata",
 })
 _SENSITIVE_CONFIG_KEYS = frozenset({
     "argv", "argv_sanitized_json", "command_line", "cmdline", "env", "env_sanitized_json",
@@ -150,6 +154,14 @@ def sanitize_config(value: Any) -> dict[str, Any]:
             scalar = _safe_scalar(value[key])
             if scalar is not None:
                 out[key] = scalar
+    if "cuda_graph_max_bs" not in out and value.get("cuda_graph_max_bs_decode") is not None:
+        scalar = _safe_scalar(value["cuda_graph_max_bs_decode"])
+        if scalar is not None:
+            out["cuda_graph_max_bs"] = scalar
+    if "speculative_block_size" not in out and value.get("speculative_dspark_block_size") is not None:
+        scalar = _safe_scalar(value["speculative_dspark_block_size"])
+        if scalar is not None:
+            out["speculative_block_size"] = scalar
     argv = value.get("argv_sanitized_json") or value.get("argv") or value.get("cmdline") or value.get("command_line")
     if argv is not None:
         out["argv_sanitized_json"] = sanitize_command_args(argv)
@@ -297,6 +309,52 @@ def sanitize_perf_payload(payload: Any) -> dict[str, Any]:
     return out
 
 
+_INTEL_TREE_FIELDS = frozenset({"expected", "expected_needles", "tests", "needles", "tool_calls"})
+
+
+def _extract_openai_response(raw_response: Any) -> dict[str, Any]:
+    """Extract allowlisted answer/reasoning/tool_calls/usage from an OpenAI chat response dict."""
+    if not isinstance(raw_response, Mapping):
+        return {}
+    extracted: dict[str, Any] = {}
+    choices = raw_response.get("choices")
+    ch0 = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], Mapping) else {}
+    msg = ch0.get("message") if isinstance(ch0.get("message"), Mapping) else {}
+    if "content" in msg and msg.get("content") is not None:
+        extracted["answer"] = redact_text(str(msg.get("content")))
+    elif ch0:
+        extracted["answer"] = ""
+    reasoning = msg.get("reasoning_content")
+    if isinstance(reasoning, str) and reasoning:
+        extracted["reasoning_content"] = redact_text(reasoning)
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list) and tool_calls:
+        extracted["tool_calls"] = _safe_tree(tool_calls)
+    if ch0.get("finish_reason") is not None:
+        fr = _safe_scalar(ch0.get("finish_reason"))
+        if fr is not None:
+            extracted["finish_reason"] = fr
+    usage = raw_response.get("usage")
+    if isinstance(usage, Mapping) and usage.get("completion_tokens") is not None:
+        ct = _safe_scalar(usage.get("completion_tokens"))
+        if ct is not None:
+            extracted["completion_tokens"] = ct
+    return extracted
+
+
+def _sanitize_problem(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    out: dict[str, Any] = {}
+    for key in sorted(_PROBLEM_ALLOW_FIELDS):
+        if key not in value:
+            continue
+        item = _safe_tree(value[key])
+        if item is not None or value[key] is None:
+            out[key] = item
+    return out or None
+
+
 def sanitize_intel_records(payload: Any) -> dict[str, Any]:
     if not isinstance(payload, Mapping):
         return {"suite_name": "unknown", "records": []}
@@ -306,15 +364,29 @@ def sanitize_intel_records(payload: Any) -> dict[str, Any]:
             continue
         record: dict[str, Any] = {}
         for key in sorted(INTEL_RECORD_FIELDS):
-            if key not in raw:
+            if key not in raw or key == "raw_response":
                 continue
-            value = _safe_tree(raw[key]) if key in {"expected", "tests", "needles"} else _safe_scalar(raw[key])
+            if key == "problem":
+                problem = _sanitize_problem(raw[key])
+                if problem is not None:
+                    record[key] = problem
+                continue
+            value = _safe_tree(raw[key]) if key in _INTEL_TREE_FIELDS else _safe_scalar(raw[key])
             if value is not None or raw[key] is None:
                 record[key] = value
-        if "answer" not in record and "raw_response" in record:
-            record["answer"] = record.pop("raw_response")
-        else:
-            record.pop("raw_response", None)
+        raw_resp = raw.get("raw_response")
+        if isinstance(raw_resp, Mapping):
+            for ext_key, ext_val in _extract_openai_response(raw_resp).items():
+                if ext_key == "answer" and "answer" in record:
+                    continue
+                if ext_key == "tool_calls" and record.get("tool_calls"):
+                    continue
+                if ext_key not in record or record[ext_key] is None:
+                    record[ext_key] = ext_val
+        elif raw_resp is not None and "answer" not in record:
+            safe_resp = _safe_scalar(raw_resp)
+            if safe_resp is not None:
+                record["answer"] = safe_resp
         if "case_id" not in record and "probe_id" in record:
             record["case_id"] = record.pop("probe_id")
         else:
@@ -467,8 +539,25 @@ def sanitize_evidence_payload(role: str, payload: Any) -> Any:
         return sanitize_stack(payload)
     if normalized in {"hw_observation", "server_info"}:
         return sanitize_observation(payload)
+    if normalized in {"server_info_runtime", "models_info", "host_baseline", "engine_metrics_meta"} and isinstance(payload, Mapping):
+        sanitized: dict[str, Any] = {}
+        if isinstance(payload.get("stack"), Mapping):
+            stack = sanitize_stack(payload["stack"])
+            if stack:
+                sanitized["stack"] = stack
+        if isinstance(payload.get("config"), Mapping):
+            cfg = sanitize_config(payload["config"])
+            if cfg:
+                sanitized["config"] = cfg
+        if isinstance(payload.get("hw_observation"), Mapping):
+            hw = sanitize_observation(payload["hw_observation"])
+            if hw:
+                sanitized["hw_observation"] = hw
+        if isinstance(payload.get("spec_decode_counters_json"), Mapping):
+            sanitized["spec_decode_counters_json"] = _safe_tree(payload["spec_decode_counters_json"])
+        return sanitized
     if normalized == "s0_preflight_summary" and isinstance(payload, Mapping):
-        return {
+        summary: dict[str, Any] = {
             "member_count": int(payload.get("member_count") or 0),
             "members": [
                 {"path": Path(str(item.get("path") or "")).name, "byte_size": int(item.get("byte_size") or 0), "sha256": str(item.get("sha256") or "")}
@@ -476,4 +565,10 @@ def sanitize_evidence_payload(role: str, payload: Any) -> Any:
                 if isinstance(item, Mapping)
             ][:500],
         }
+        for section, fn in (("hw_observation", sanitize_observation), ("stack", sanitize_stack), ("config", sanitize_config)):
+            if isinstance(payload.get(section), Mapping):
+                cleaned = fn(payload[section])
+                if cleaned:
+                    summary[section] = cleaned
+        return summary
     return {}

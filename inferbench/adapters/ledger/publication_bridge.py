@@ -304,7 +304,9 @@ def _arm_spec(arm: Mapping[str, Any], warehouse: SqliteEvidenceWarehouse) -> dic
     engine = f"{first.get('engine_name') or 'unknown'} {first.get('engine_version') or ''}".strip()
     topology = f"TP{first.get('tp_size') or 1}/DP{first.get('dp_size') or 1}/EP{first.get('ep_size') or 1}/PP{first.get('pp_size') or 1}"
     if first.get("speculative_algorithm"):
-        topology += f" + {first['speculative_algorithm']}"
+        block_size = first.get("speculative_block_size")
+        spec_label = f"{first['speculative_algorithm']}(b={block_size})" if block_size is not None else str(first["speculative_algorithm"])
+        topology += f" + {spec_label}"
     server_code = str(first.get("server_code") or "unknown")
     return {
         "arm_code": str(arm["arm_code"]),

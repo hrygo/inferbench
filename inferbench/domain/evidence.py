@@ -119,6 +119,33 @@ def observation_sha256(value: Mapping[str, Any]) -> str:
     return domain_separated_sha256("observation-v1", {key: value.get(key) for key in allowed})
 
 
+_OBSERVATION_PHYSICAL_FIELDS = (
+    "server_code",
+    "hardware_spec_id",
+    "catalog_version",
+    "observed_vendor",
+    "observed_model",
+    "card_count",
+    "vram_per_card_gb",
+    "total_vram_gb",
+    "cpu_model",
+    "cpu_cores",
+    "ram_gb",
+    "interconnect_type",
+    "os_release",
+    "kernel_version",
+    "driver_version",
+    "firmware_version",
+    "topology_json",
+    "captured_at",
+)
+
+
+def observation_physical_equal(left: Mapping[str, Any], right: Mapping[str, Any]) -> bool:
+    """Compare two hw_observations rows excluding content-address/source metadata."""
+    return all(left.get(field) == right.get(field) for field in _OBSERVATION_PHYSICAL_FIELDS)
+
+
 def batch_id(manifest_sha256: str, importer_version: str) -> str:
     return domain_separated_sha256(
         "batch-v1",

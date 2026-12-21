@@ -26,6 +26,11 @@ bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 ```
 
+```bash
+# 4) 技能与契约同步门禁（改 .agents/skills、总览文档或 tool_contract.json 后必跑）
+pytest -q tests/inferbench/test_agent_skills_sync.py tests/inferbench/test_cli_and_skills.py
+```
+
 涉及 `pyproject.toml` 改动时：
 
 ```bash
@@ -49,6 +54,8 @@ python3 -B -m inferbench.interfaces.cli.main build-kit --repo-root . --output-di
 
 `OfflineKitBuilder` 自动执行文本文件 UTF-8 BOM / CRLF 拦截（强制纯 LF）、写入 `kit_manifest.json` 并在临时目录解压自检。`--source-only` 用于快速开发测试。`--emit-run` 只为自包含 kit 额外生成 control / agent 自解压 `.run`；`--source-only` 搭配时必须 fail-closed，回归 `tests/inferbench/test_self_extracting_installer.py`。
 
+改动 `.agents/skills/`、`docs/architecture/inference-optimization/inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`：Zone A 离线包只打包 operator / fleet / loadgen / qa 四个技能与契约。
+
 ## 3. 分层错误信封（`ErrorEnvelope`）分诊矩阵
 
 所有异常均封装为 `{"layer", "code", "message", "retryable", "hint", "trace_id"}`：
@@ -68,3 +75,16 @@ python3 -B -m inferbench.interfaces.cli.main build-kit --repo-root . --output-di
   kubectl delete namespace inferbench-lab
   ```
   该脚本会操作本机 `inferbench-lab` namespace，运行前确认集群归属。
+
+## 5. 技能契约、doctor 与 SSH 部署回归
+
+- `tests/inferbench/test_agent_skills_sync.py`：校验五个 SKILL.md 的 frontmatter 与关键能力词，以及 tool_contract 的 profile enum / node_deploy_tools 与代码同步。
+- `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 必须把 `/v1/health` 的 `status: ok` 判为 PASS，`external_toolchains` 必须来自实时 `detect()` 而非静态 manifest。
+- `tests/inferbench/test_ssh_node_deployer.py`：Agent 安装包上传、SSH 预检、`deploy-agent` 任务（root 自动安装 / 非 root 仅 push）与节点删除租约保护。
+- 三向 1221 对照：`bash deploy/k8s/run-1221-ab-k8s.sh --quick`（先 `verify-k8s.sh` 拉起 `inferbench-lab`）跑 Baseline-B / 1221A / 1221B → export → analyze → compare，产物在 `var/k8s_1221_run/`；`--help` 可看 `--skip-build` / `--skip-deploy` / `--export-dir`。
+
+## 6. 离线发行包终检
+
+1. 产出后在工作目录重算 `SHA256SUMS.txt`，并逐个 `bash inferbench-*.run --verify-only`。
+2. 解包 tar.gz 校验 `kit_manifest.json.files` 与构建快照逐字节一致、两架构清单相同、`self_contained` 与 `external_tools_ready` 为 true；确认无 Zone B 模块泄漏（warehouse / publication_bridge / cmd_evidence / analysis_uc / domain/evidence.py）。
+3. Ubuntu 24.04 容器内 `control .run` 安装 → 起 `serve-control` → `inferbench doctor --strict`（6/6 PASS）→ `inferbench api nodes`。容器无 systemd，安装器的 systemd 分支只能靠单测覆盖。

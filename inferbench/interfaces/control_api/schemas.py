@@ -42,6 +42,30 @@ if BaseModel is not None:
         vendor: str | None = None
         port: int | None = None
 
+    class NodeDeployAgentRequest(BaseModel):
+        node_id: str
+        host_ip: str
+        hostname: str | None = None
+        agent_port: int = 8810
+        arch: str = "x86_64"
+        vendor: str = "hygon"
+        card_count: int = 8
+        capabilities: dict[str, Any] | None = None
+        ssh_host: str | None = None
+        ssh_port: int = 22
+        ssh_user: str
+        ssh_password: str
+        auto_install: bool = True
+        control_url: str = ""
+        package_path: str | None = None
+        remote_dir: str = "/tmp/inferbench-deploy"
+
+    class NodeSshTestRequest(BaseModel):
+        ssh_host: str
+        ssh_port: int = 22
+        ssh_user: str
+        ssh_password: str
+
     class StagePlanItem(BaseModel):
         seq_no: int | None = None
         stage_name: str
@@ -93,6 +117,8 @@ else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
     NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
     BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
+    NodeDeployAgentRequest = dict  # type: ignore[misc,assignment]
+    NodeSshTestRequest = dict  # type: ignore[misc,assignment]
     StagePlanItem = dict  # type: ignore[misc,assignment]
     ExperimentPlanRequest = dict  # type: ignore[misc,assignment]
     ExperimentComposeRequest = dict  # type: ignore[misc,assignment]

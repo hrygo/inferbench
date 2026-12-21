@@ -126,7 +126,10 @@
             <p class="kicker">节点清单</p>
             <h2 id="fleet-title">算力节点</h2>
           </div>
-          <p class="section-note" id="fleet-summary">等待载入节点</p>
+          <div class="fleet-head-meta">
+            <p class="section-note" id="fleet-summary">等待载入节点</p>
+            <button class="btn btn--primary btn--small" id="btn-open-add-node" type="button">+ 手动添加节点</button>
+          </div>
         </header>
         <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
         <p id="node-action-status" class="inline-feedback" role="status" aria-live="polite"></p>
@@ -143,7 +146,10 @@
         <form id="compose-form" class="compose-form" novalidate>
           <div class="form-grid">
             <div class="form-field">
-              <label for="qp-node">目标节点</label>
+              <div class="field-label-row">
+                <label for="qp-node">目标节点</label>
+                <button class="field-action" id="btn-compose-add-node" type="button">+ 添加节点</button>
+              </div>
               <select id="qp-node" name="node_id" required><option value="">选择在线节点…</option></select>
             </div>
             <div class="form-field">
@@ -163,7 +169,10 @@
               </select>
             </div>
             <div class="form-field">
-              <label for="qp-model">模型名</label>
+              <div class="field-label-row">
+                <label for="qp-model">模型名</label>
+                <button class="field-action" id="btn-probe-models" type="button">探测模型与端点</button>
+              </div>
               <input id="qp-model" name="model" type="text" value="DeepSeek-V4-Flash" placeholder="模型名" autocomplete="off" spellcheck="false" />
             </div>
             <div class="form-field form-field--wide">
@@ -284,10 +293,123 @@
     </div>
   </dialog>
 
+  <dialog id="add-node-dialog" class="action-dialog node-dialog" aria-labelledby="add-node-title">
+    <form id="add-node-form" class="action-card node-form" novalidate>
+      <p class="kicker">手动注册 · 目标节点</p>
+      <h2 id="add-node-title">添加目标节点</h2>
+      <p class="action-copy">手动录入节点信息以注册到控制面；若该节点 ID 已存在，将更新其配置并标记为在线。</p>
+      <div class="form-grid node-form-grid">
+        <div class="form-field">
+          <label for="node-id-input">节点 ID</label>
+          <input id="node-id-input" name="node_id" type="text" required placeholder="如 HG-234 或 NODE-8" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="form-field">
+          <label for="node-ip-input">节点 IP / 主机地址</label>
+          <input id="node-ip-input" name="host_ip" type="text" required placeholder="如 10.10.20.234" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="form-field">
+          <label for="node-port-input">Agent 端口</label>
+          <input id="node-port-input" name="agent_port" type="number" min="1" max="65535" value="8810" required />
+        </div>
+        <div class="form-field">
+          <label for="node-cards-input">卡数</label>
+          <input id="node-cards-input" name="card_count" type="number" min="0" max="256" value="8" required />
+        </div>
+        <div class="form-field">
+          <label for="node-vendor-input">芯片厂商</label>
+          <select id="node-vendor-input" name="vendor">
+            <option value="hygon">海光（Hygon）</option>
+            <option value="ascend">昇腾（Ascend）</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="node-arch-input">CPU 架构</label>
+          <select id="node-arch-input" name="arch">
+            <option value="x86_64">x86_64</option>
+            <option value="aarch64">aarch64</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="node-hostname-input">主机名 <span class="field-optional">可选</span></label>
+          <input id="node-hostname-input" name="hostname" type="text" placeholder="留空默认同节点 ID" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="form-field">
+          <label for="node-listen-ports-input">推理服务端口 <span class="field-optional">可选</span></label>
+          <input id="node-listen-ports-input" name="listening_ports" type="text" placeholder="如 30000 或 8000,8001" autocomplete="off" spellcheck="false" />
+        </div>
+      </div>
+      <div class="deploy-section">
+        <label class="node-checkbox node-checkbox--strong">
+          <input id="node-deploy-toggle" type="checkbox" />
+          <span>同时通过 SSH 推送 Agent 安装包到该节点（root 用户可直接安装）</span>
+        </label>
+        <div id="node-deploy-fields" class="deploy-panel" hidden>
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="node-ssh-user">SSH 用户名</label>
+              <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户名" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="form-field">
+              <label for="node-ssh-password">SSH 密码</label>
+              <input id="node-ssh-password" name="ssh_password" type="password" placeholder="仅用于本次推送，不落盘" autocomplete="new-password" />
+            </div>
+            <div class="form-field">
+              <label for="node-ssh-port">SSH 端口</label>
+              <input id="node-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" />
+            </div>
+            <div class="form-field">
+              <label for="node-remote-dir">远端存放目录</label>
+              <input id="node-remote-dir" name="remote_dir" type="text" value="/tmp/inferbench-deploy" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="form-field form-field--wide">
+              <label for="node-control-url">控制面回调地址</label>
+              <input id="node-control-url" name="control_url" type="text" inputmode="url" placeholder="目标节点可访问的控制面地址（含端口）" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="form-field form-field--wide">
+              <div class="field-label-row">
+                <label for="node-package-select">Agent 安装包 <span class="field-optional">来自控制面</span></label>
+                <button class="field-action" id="btn-upload-agent-pkg" type="button">上传安装包</button>
+                <input id="node-package-file" type="file" accept=".run,.gz,.tar.gz" hidden />
+              </div>
+              <select id="node-package-select" name="package_path">
+                <option value="">自动匹配当前架构安装包（优先 .run）</option>
+              </select>
+              <p class="field-hint" id="node-package-hint">正在扫描控制面可用安装包…</p>
+            </div>
+          </div>
+          <div class="deploy-test-row">
+            <button class="btn btn--ghost btn--small" id="btn-test-ssh" type="button">测试 SSH 连接并探测架构</button>
+            <span class="inline-feedback" id="ssh-test-status" role="status" aria-live="polite"></span>
+          </div>
+          <label class="node-checkbox">
+            <input id="node-auto-install" type="checkbox" disabled />
+            <span>推送完成后直接执行 Agent 安装（仅 root 用户可用）</span>
+          </label>
+          <p class="field-hint" id="node-auto-install-hint">填写 root 用户可推送后直接自动安装；普通用户仅推送安装包并生成 sudo 安装命令。</p>
+        </div>
+      </div>
+      <label class="node-checkbox">
+        <input id="node-auto-select" type="checkbox" checked />
+        <span>添加后自动选中该节点用于实验编排</span>
+      </label>
+      <p id="add-node-progress" class="deploy-progress" role="status" aria-live="polite" hidden></p>
+      <p id="add-node-error" class="form-error" role="alert" hidden></p>
+      <details id="add-node-log-wrap" class="deploy-log" hidden>
+        <summary>查看远端执行输出日志</summary>
+        <pre id="add-node-log" translate="no"></pre>
+      </details>
+      <div class="action-actions">
+        <button class="btn btn--ghost" id="btn-add-node-cancel" type="button">取消</button>
+        <button class="btn btn--primary" id="btn-add-node-submit" type="submit">确认添加</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js"></script>
   <script src="./app-workspace.js"></script>
+  <script src="./app-nodes.js"></script>
   <script src="./app.js"></script>
 </body>
 </html>

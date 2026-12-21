@@ -50,9 +50,16 @@ python3 -B -m inferbench.interfaces.cli.main publication export \
   --db ./var/inferbench_warehouse.db --revision <REVISION_ID> \
   --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> \
   --stage <STAGE> --week-code <YYYY-Www> --portal-url <PORTAL_BASE_URL>
+
+# 6) 仓库盘点、Vault 校验与一致性备份
+python3 -B -m inferbench.interfaces.cli.main warehouse inspect --db ./var/inferbench_warehouse.db [--campaign <CAMPAIGN_ID>]
+python3 -B -m inferbench.interfaces.cli.main evidence verify --evidence-root <EVIDENCE_ROOT> --manifest <MANIFEST>
+python3 -B -m inferbench.interfaces.cli.main warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <EVIDENCE_ROOT> --out backup.db
 ```
 
 `warehouse ingest` 的原始字节只进入受限 `quarantine/`；白名单解析、秘密扫描和脱敏后的观测与派生结果进入 `vault/` 和 SQLite WAL Warehouse。`publication export` 只发送严格、有界、无本地路径的 `tuning-evidence-publication/v2`；`--portal-url` 时通过 `INFERBENCH_LEDGER_TOKEN` 鉴权。InferBench 不导入周报应用代码、不直接写周报 PostgreSQL，也不再生成或接收 `tuning-run-ingest/v1`。
+
+`warehouse ingest --allow-artifact-upgrade` / `--allow-metadata-enrichment` 只做显式追加式补全：不覆盖既有封存修订，重算按版本与输入摘要去重。
 
 ## 内置分析模块与判据
 
@@ -70,6 +77,8 @@ python3 -B -m inferbench.interfaces.cli.main publication export \
   - `parity`（`exact_match` 与 `max_logprob_diff <= 0.05`）
   - `coding`（隔离 `python -I -B -c` 子进程超时沙箱执行单测）
 - **TP4 质量分诊（`TPQualityTriageEngine`）**：`triage_probe_archive(tar_path)` 解析原始 JSON/JSONL 证据包并归因至 H1–H6 根因假设（如 `H1_LOGPROB_DRIFT`、`H2_TEMPLATE_OR_REASONING_LEAK`、`H4_LONG_CONTEXT_ATTENTION_DEGRADATION`）。
+- **元数据抽取（v2.2–v2.3）**：从 host baseline 文本、SGLang `/get_server_info`、`/v1/models`、Prometheus 指标与 S0 硬件 / cmdline bundle 中按白名单提取硬件观测、运行时配置、主机基线与版本信息。`warehouse inspect` 查看清单、round 与修订；`evidence verify` 校验 Vault manifest 引用的字节。
+- **intel 真实套件判分（v2.1）**：对真实 intel 记录的 general / agentic / multineedle / parity / coding 题目做结构化 grader；`warehouse analyze --no-code-exec` 可关闭代码执行类判分。
 - **报告渲染（`ReportRenderer`）**：一次性生成 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。
 
 ## 证据仓与 v2 发布边界

@@ -16,9 +16,15 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.analysis.intel_graders import (
+    grade_agentic_tool_calls,
+    grade_general_item,
+    grade_lcb_item,
+    grade_multineedle_map,
+)
 from inferbench.domain.evidence import calculation_key
 
-SCORER_VERSION = "v2.0"
+SCORER_VERSION = "v2.1"
 THRESHOLD_POLICY_VERSION = "quality-policy-v1"
 THRESHOLD_POLICIES: dict[str, dict[str, float]] = {
     "quality-policy-v1": {
@@ -114,26 +120,57 @@ class IntelSandboxScorer:
         parity_diffs: list[float] = []
         parity_mismatches = 0
         errors: list[dict[str, str]] = []
+        parity_groups: dict[str, list[tuple[int, bool, str, bool, bool]]] = {}
 
         for rec in records:
             dim = str(rec.get("dimension") or rec.get("suite") or "general").lower()
-            if "expected" not in rec and "tests" not in rec and "needles" not in rec and dim != "parity":
+            has_real_target = (
+                "expected" in rec
+                or "expected_needles" in rec
+                or "tests" in rec
+                or "needles" in rec
+                or isinstance(rec.get("problem"), Mapping)
+                or dim == "parity"
+            )
+            if not has_real_target:
                 continue
-            total += 1
-            http_ok = int(rec.get("http_status") or 200) == 200
-            http_ok_count += 1 if http_ok else 0
+
+            http_ok = int(rec.get("http_status") or 200) == 200 and rec.get("ok") is not False
             answer = str(rec.get("answer") or rec.get("output") or "")
-            if not answer.strip():
+            tool_calls = rec.get("tool_calls") if isinstance(rec.get("tool_calls"), list) else []
+            is_empty = (not answer.strip()) and (not tool_calls)
+            is_leak = "</think>" in answer.lower()
+            is_truncated = bool(rec.get("truncated")) or str(rec.get("finish_reason") or "").lower() in {
+                "length",
+                "max_tokens",
+            }
+
+            if dim == "parity" and "run_idx" in rec and "exact_match" not in rec and "run1" not in rec:
+                case_key = str(rec.get("case_id") or rec.get("probe_id") or "")
+                if not case_key:
+                    continue
+                parity_groups.setdefault(case_key, []).append(
+                    (int(rec.get("run_idx") or 0), http_ok, answer, is_leak, is_truncated)
+                )
+                continue
+
+            total += 1
+            http_ok_count += 1 if http_ok else 0
+            if is_empty:
                 empty_content_count += 1
-            if "</think>" in answer.lower():
+            if is_leak:
                 think_tag_leak_count += 1
-            if bool(rec.get("truncated")) or str(rec.get("finish_reason") or "").lower() in {"length", "max_tokens"}:
+            if is_truncated:
                 truncated_count += 1
             bucket = by_dim.setdefault(dim, {"total": 0, "passed": 0})
             bucket["total"] += 1
 
+            ok = False
+            reason = ""
+            is_coded = False
             if not http_ok:
                 ok = False
+                reason = "http_error"
             elif dim == "parity":
                 diff = rec.get("max_logprob_diff")
                 if diff is not None:
@@ -143,20 +180,71 @@ class IntelSandboxScorer:
                     ok = False
                 if not ok:
                     parity_mismatches += 1
+            elif dim == "coding" and isinstance(rec.get("problem"), Mapping):
+                is_coded = True
+                ok, reason = grade_lcb_item(
+                    answer,
+                    rec["problem"],
+                    enable_code_exec=self._enable_code_exec,
+                    code_timeout_sec=self._code_timeout_sec,
+                )
             elif dim == "coding" and rec.get("tests"):
-                coded_count += 1
+                is_coded = True
                 if self._enable_code_exec:
                     ok = self._score_coding_sandbox(answer, str(rec["tests"]))
                 else:
                     ok = False
-                    errors.append({"case": str(rec.get("case_id") or total), "code": "CODE_EXEC_DISABLED"})
-                if ok:
-                    coded_passed += 1
+                    reason = "CODE_EXEC_DISABLED"
+            elif dim == "multineedle" and isinstance(rec.get("expected_needles"), Mapping):
+                ok, reason = grade_multineedle_map(answer, rec["expected_needles"])
+            elif dim == "agentic" and isinstance(rec.get("expected"), Mapping) and "mode" in rec["expected"]:
+                ok, reason = grade_agentic_tool_calls(answer, tool_calls, rec["expected"])
+            elif rec.get("grader_type"):
+                ok, reason, is_coded = grade_general_item(
+                    answer,
+                    str(rec["grader_type"]),
+                    rec.get("expected"),
+                    enable_code_exec=self._enable_code_exec,
+                    code_timeout_sec=self._code_timeout_sec,
+                )
             else:
                 ok = self._score_record(dim, dict(rec))
+
+            if is_coded:
+                coded_count += 1
+                if ok:
+                    coded_passed += 1
+            if not ok and reason == "CODE_EXEC_DISABLED":
+                errors.append({"case": str(rec.get("case_id") or total), "code": "CODE_EXEC_DISABLED"})
             if ok:
                 bucket["passed"] += 1
                 passed += 1
+
+        for case_key in sorted(parity_groups):
+            runs = sorted(parity_groups[case_key], key=lambda item: item[0])
+            total += 1
+            bucket = by_dim.setdefault("parity", {"total": 0, "passed": 0})
+            bucket["total"] += 1
+            runs_http_ok = all(item[1] for item in runs)
+            if runs_http_ok:
+                http_ok_count += 1
+            if any(not item[2].strip() for item in runs):
+                empty_content_count += 1
+            if any(item[3] for item in runs):
+                think_tag_leak_count += 1
+            if any(item[4] for item in runs):
+                truncated_count += 1
+            matched = (
+                len(runs) >= 2
+                and runs_http_ok
+                and bool(runs[0][2].strip())
+                and all(item[2] == runs[0][2] for item in runs[1:])
+            )
+            if matched:
+                bucket["passed"] += 1
+                passed += 1
+            else:
+                parity_mismatches += 1
 
         rate = round(passed / total, 4) if total else None
         coded_rate = round(coded_passed / coded_count, 4) if coded_count else None

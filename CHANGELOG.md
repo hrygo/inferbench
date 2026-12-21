@@ -7,6 +7,7 @@
 - Transport and agent hardening: `HttpNodeClient` preserves all telemetry fields and exposes the P0/P2 routes; sync one-click bootstrap hardening, watchdog/registrar/subprocess reliability, and their regression tests.
 - Public compatibility: make `BackgroundTelemetrySampler.stop()` idempotent before start and keep FastAPI local body models resolvable on Python 3.12 without postponed annotations.
 - P1 domain hydration: add shared `from_dict()` contracts for `TelemetrySample`, `NodeCapabilities`, and `Lease`, replacing three hand-written field mappings; split the wave10 closed-loop tests into focused modules with shared fakes.
+- Agent Skills sync: align the five SKILL.md files and the skills overview with the current surface — SSH one-click node deployment/package upload and node deletion (fleet), 18 profiles including `conversation_replay` (loadgen), v2.1–v2.3 evidence metadata, `warehouse inspect`/`backup` and `evidence verify` (analysis), strict `doctor` checks and 1221 K8s regression gates (operator/qa); `tool_contract.json` gains `node_deploy_tools` and the full 19-entry plan profile enum.
 
 ## 0.1.0 — 2026-12-21
 
