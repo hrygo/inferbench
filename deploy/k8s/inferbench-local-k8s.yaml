@@ -135,6 +135,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -224,6 +226,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -313,6 +317,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -402,6 +408,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -491,6 +499,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -580,6 +590,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -669,6 +681,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -758,6 +772,8 @@ spec:
                 secretKeyRef:
                   name: inferbench-secret
                   key: cluster-token
+            - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
+              value: "1"
           ports:
             - containerPort: 8810
           readinessProbe:

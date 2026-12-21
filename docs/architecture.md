@@ -97,8 +97,8 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 打包与部署边界
 
-- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过显式 Zone A allowlist 只携带控制面/节点代理所需模块、部署资产、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`。SQLite Evidence Warehouse、`002_benchmark_warehouse.sql`、证据解析器、Vault、`publication_bridge.py` 与 Zone B CLI helper 均不会进入内网发行包。`build-kit --emit-run` 仅对自包含 kit 额外生成 `.run` 自解压安装包。
-- `deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 原子切换 `current` 符号链接、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
+- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过显式 Zone A allowlist 只携带控制面/节点代理所需模块、部署资产、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`。SQLite Evidence Warehouse、`002_benchmark_warehouse.sql`、证据解析器、Vault、`publication_bridge.py` 与 Zone B CLI helper 均不会进入内网发行包。`build-kit --emit-run` 仅对自包含 kit 额外生成主 `inferbench-installer-*.run` 与兼容 control/agent `.run` 自解压安装包。
+- `deploy/install-inferbench.sh` 统一编排 `all` / `control` / `agent` 安装并验证控制面与 Agent 注册关联；`deploy/install-control.sh`、`deploy/bootstrap-agent.sh` 与 `deploy/inferbench-service.sh` 支持 systemd/纯进程自动托管、自定义目录与非 root 安装，原子切换 `current`、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
 - 详见 [部署文档](deployment.md)。
 
 ## 测试门禁

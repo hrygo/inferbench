@@ -112,6 +112,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         collector=collector,
         loadgen_router=build_default_loadgen_router(runner),
         work_root=Path(args.work_dir),
+        allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
     )
     registrar: ControlPlaneRegistrar | None = None
     if str(args.control_url or "").strip():
@@ -296,8 +297,12 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                 )
             stem = b.archive_path.name.removesuffix(".tar.gz").replace("inferbench-offline-kit", "")
             created: list[str] = []
-            for mode in ("control", "agent"):
-                out_run = output_dir / f"inferbench-{mode}{stem}.run"
+            for mode, filename_prefix in (
+                ("all", "inferbench-installer"),
+                ("control", "inferbench-control"),
+                ("agent", "inferbench-agent"),
+            ):
+                out_run = output_dir / f"{filename_prefix}{stem}.run"
                 build_self_extracting_installer(
                     b.archive_path,
                     out_run,
@@ -318,7 +323,14 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                     "file_count": b.file_count,
                     "self_contained": b.self_contained,
                     "external_tools": list(b.external_tools),
-                    **({"self_extracting_installers": sfx_outputs[b.arch]} if b.arch in sfx_outputs else {}),
+                    **(
+                        {
+                            "self_extracting_installers": sfx_outputs[b.arch],
+                            "primary_installer": sfx_outputs[b.arch][0],
+                        }
+                        if b.arch in sfx_outputs
+                        else {}
+                    ),
                 }
                 for b in built
             ]
@@ -539,11 +551,24 @@ def build_parser() -> argparse.ArgumentParser:
     p_agent.add_argument("--vendor", choices=["hygon", "ascend"], default=os.environ.get("INFERBENCH_VENDOR", "hygon"))
     p_agent.add_argument("--host", default="0.0.0.0")
     p_agent.add_argument("--port", type=int, default=_env_listen_port("INFERBENCH_AGENT_PORT", 8810))
-    p_agent.add_argument("--work-dir", default="/var/lib/inferbench-agent")
+    p_agent.add_argument(
+        "--work-dir",
+        default=os.environ.get("INFERBENCH_WORK_DIR") or "/var/lib/inferbench-agent",
+    )
     p_agent.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
     p_agent.add_argument("--control-url", default=os.environ.get("INFERBENCH_CONTROL_URL", ""))
     p_agent.add_argument("--host-ip", default=os.environ.get("INFERBENCH_HOST_IP", ""))
     p_agent.add_argument("--heartbeat-interval", type=float, default=15.0)
+    p_agent.add_argument(
+        "--allow-remote-metrics-urls",
+        action="store_true",
+        default=os.environ.get("INFERBENCH_ALLOW_REMOTE_METRICS_URLS", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        help=(
+            "Opt in to collecting Prometheus metrics from non-local endpoints; "
+            "default rejects remote metrics URLs"
+        ),
+    )
     p_agent.set_defaults(func=_cmd_serve_agent)
 
     p_nodes = sub.add_parser("nodes", help="List or register nodes in local control-plane state")
@@ -628,7 +653,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_kit.add_argument(
         "--emit-run",
         action="store_true",
-        help="Also emit SHA-256-verified self-extracting inferbench-control/agent-*.run installers (requires bundled runtime)",
+        help=(
+            "Also emit SHA-256-verified self-extracting installers: primary "
+            "inferbench-installer-*.run plus legacy control/agent wrappers (requires bundled runtime)"
+        ),
     )
     p_kit.set_defaults(func=_cmd_build_kit)
 

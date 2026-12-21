@@ -1,36 +1,69 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Single-line target-node bootstrap & atomic upgrade with 60s health watchdog + full auto-rollback.
+# Single-line target-node bootstrap & atomic upgrade with health watchdog + full auto-rollback.
 # Usage: sudo bash bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ> [--node-id <ID>] [--port 8810]
 
 CONTROL_URL=""
 CLUSTER_TOKEN=""
+TOKEN_FILE=""
 KIT_TAR=""
 NODE_ID="$(hostname -s)"
 HOST_IP=""
 VENDOR=""
 AGENT_PORT="8810"
 INSTALL_ROOT="/opt/inferbench"
-WORK_DIR="/var/lib/inferbench-agent"
+WORK_DIR=""
+ENV_DIR=""
 KEEP_RELEASES="3"
 MIN_FREE_MIB="2048"
 ALLOW_NON_ROOT="0"
 PYTHON_BIN=""
-VERSION="$(date +%Y%m%d_%H%M%S)"
+VERSION="$(date +%Y%m%d_%H%M%S)_$$"
 SCHEME="http"
+SERVICE_MANAGER="auto"
+
+usage() {
+  cat <<'EOF'
+Usage: bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ> [options]
+
+Options:
+  --node-id <ID>                Node identifier (default: short hostname)
+  --host-ip <IP>                Advertised node IP (default: detected route IP)
+  --vendor <hygon|ascend>       Hardware vendor profile (default: auto-detect)
+  --port <PORT>                 Agent listen port (default: 8810)
+  --token-file <PATH>           Read cluster token from a file
+  --install-root <DIR>          Versioned install root (default: /opt/inferbench)
+  --work-dir <DIR>              Agent job workspace
+  --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
+  --service-manager <MODE>      auto | systemd | process | none (default: auto)
+  --keep-releases <N>           Number of releases to retain (default: 3)
+  --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
+  --version <ID>                Release directory identifier
+  --allow-non-root              Permit custom non-root install paths
+EOF
+}
 
 require_arg() {
-  if [[ $# -lt 2 || -z "$2" ]]; then
+  if [[ $# -lt 2 || -z "${2:-}" ]]; then
     echo "ERROR: $1 requires a non-empty value" >&2
     exit 2
   fi
 }
 
+absolute_path() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    -h|--help) usage; exit 0 ;;
     --control-url) require_arg "$1" "${2:-}"; CONTROL_URL="$2"; shift 2 ;;
     --token) require_arg "$1" "${2:-}"; CLUSTER_TOKEN="$2"; shift 2 ;;
+    --token-file) require_arg "$1" "${2:-}"; TOKEN_FILE="$2"; shift 2 ;;
     --kit-tar) require_arg "$1" "${2:-}"; KIT_TAR="$2"; shift 2 ;;
     --node-id) require_arg "$1" "${2:-}"; NODE_ID="$2"; shift 2 ;;
     --host-ip) require_arg "$1" "${2:-}"; HOST_IP="$2"; shift 2 ;;
@@ -38,7 +71,9 @@ while [[ $# -gt 0 ]]; do
     --port) require_arg "$1" "${2:-}"; AGENT_PORT="$2"; shift 2 ;;
     --install-root) require_arg "$1" "${2:-}"; INSTALL_ROOT="$2"; shift 2 ;;
     --work-dir) require_arg "$1" "${2:-}"; WORK_DIR="$2"; shift 2 ;;
+    --env-dir) require_arg "$1" "${2:-}"; ENV_DIR="$2"; shift 2 ;;
     --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
+    --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
@@ -46,28 +81,121 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ -n "$TOKEN_FILE" ]]; then
+  if [[ -n "$CLUSTER_TOKEN" ]]; then
+    echo "ERROR: --token and --token-file are mutually exclusive" >&2
+    exit 2
+  fi
+  if [[ ! -r "$TOKEN_FILE" ]]; then
+    echo "ERROR: token file is not readable: ${TOKEN_FILE}" >&2
+    exit 2
+  fi
+  CLUSTER_TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+fi
+if [[ -z "$CLUSTER_TOKEN" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
+  CLUSTER_TOKEN="$INFERBENCH_INSTALL_TOKEN"
+fi
+if [[ -z "$CLUSTER_TOKEN" && -n "${INFERBENCH_CLUSTER_TOKEN:-}" ]]; then
+  CLUSTER_TOKEN="$INFERBENCH_CLUSTER_TOKEN"
+fi
+if [[ -z "$HOST_IP" && -n "${INFERBENCH_HOST_IP:-}" ]]; then
+  HOST_IP="$INFERBENCH_HOST_IP"
+fi
+
 if [[ -z "$CONTROL_URL" || -z "$CLUSTER_TOKEN" || -z "$KIT_TAR" ]]; then
-  echo "ERROR: --control-url, --token, and --kit-tar are required" >&2
+  echo "ERROR: --control-url, --token (or --token-file), and --kit-tar are required" >&2
   exit 2
 fi
 
-if [[ "$ALLOW_NON_ROOT" != "1" && "${EUID:-$(id -u)}" -ne 0 ]]; then
-  echo "ERROR: bootstrap-agent.sh must run as root (re-run with sudo, or pass --allow-non-root for custom paths)" >&2
-  exit 1
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  if [[ "$ALLOW_NON_ROOT" != "1" ]]; then
+    echo "ERROR: bootstrap-agent.sh must run as root (re-run with sudo, or pass --allow-non-root for custom paths)" >&2
+    exit 1
+  fi
+  [[ -n "$WORK_DIR" ]] || WORK_DIR="${INSTALL_ROOT}/agent-state"
+  [[ -n "$ENV_DIR" ]] || ENV_DIR="${INSTALL_ROOT}/etc/inferbench"
+else
+  [[ -n "$WORK_DIR" ]] || WORK_DIR="/var/lib/inferbench-agent"
+  [[ -n "$ENV_DIR" ]] || ENV_DIR="/etc/inferbench"
 fi
+INSTALL_ROOT="$(absolute_path "$INSTALL_ROOT")"
+WORK_DIR="$(absolute_path "$WORK_DIR")"
+ENV_DIR="$(absolute_path "$ENV_DIR")"
 
 if [[ ! -f "$KIT_TAR" ]]; then
   echo "ERROR: kit archive not found: ${KIT_TAR}" >&2
   exit 2
 fi
-
 if ! [[ "$AGENT_PORT" =~ ^[0-9]+$ ]] || (( AGENT_PORT < 1 || AGENT_PORT > 65535 )); then
   echo "ERROR: --port must be an integer in 1..65535, got: ${AGENT_PORT}" >&2
   exit 2
 fi
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "ERROR: --version may contain only letters, digits, ., _, and -" >&2
+  exit 2
+fi
+if ! [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || (( KEEP_RELEASES < 1 )); then
+  echo "ERROR: --keep-releases must be a positive integer, got: ${KEEP_RELEASES}" >&2
+  exit 2
+fi
+case "$SERVICE_MANAGER" in
+  auto|systemd|process|none) ;;
+  *) echo "ERROR: --service-manager must be auto, systemd, process, or none" >&2; exit 2 ;;
+esac
+if ! [[ "$CLUSTER_TOKEN" =~ ^[A-Za-z0-9._:+/=@~-]+$ ]]; then
+  echo "ERROR: cluster token must contain only URL-safe characters (letters, digits, . _ : + / = @ ~ -)" >&2
+  exit 2
+fi
+case "$CONTROL_URL" in
+  http://*|https://*) ;;
+  *) echo "ERROR: --control-url must start with http:// or https://" >&2; exit 2 ;;
+esac
+case "$CONTROL_URL" in
+  *[[:space:]]*|*'"'*|*"'"*|*'`'*|*'\\'*|*'$'*|*';'*)
+    echo "ERROR: --control-url may not contain whitespace or shell metacharacters" >&2
+    exit 2
+    ;;
+esac
+if ! [[ "$NODE_ID" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: --node-id may contain only letters, digits, ., _, :, and -" >&2
+  exit 2
+fi
+if [[ -n "$HOST_IP" ]] && ! [[ "$HOST_IP" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: --host-ip contains unsupported characters" >&2
+  exit 2
+fi
 
-# Port occupancy precheck (allow in-place upgrade when active inferbench-agent already owns this port)
+for val in "$CONTROL_URL" "$CLUSTER_TOKEN" "$NODE_ID" "$HOST_IP" "$INSTALL_ROOT" "$WORK_DIR" "$ENV_DIR" "$VERSION"; do
+  if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
+    echo "ERROR: newline characters are not permitted in bootstrap arguments" >&2
+    exit 2
+  fi
+done
+for path_value in "$INSTALL_ROOT" "$WORK_DIR" "$ENV_DIR"; do
+  case "$path_value" in
+    *'$'*|*'`'*|*'"'*|"*'*"|*'\\'*)
+      echo "ERROR: install and state paths may not contain quotes, backslashes, dollar signs, or backticks" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# Port occupancy precheck (allow in-place upgrade when the active InferBench service owns this port).
 PORT_IN_USE=0
+EXISTING_AGENT_OWNER=0
+if command -v systemctl >/dev/null 2>&1 \
+  && systemctl is-active --quiet inferbench-agent.service 2>/dev/null \
+  && [[ -f /etc/systemd/system/inferbench-agent.service ]] \
+  && grep -Eq -- "--port[= ]+${AGENT_PORT}([[:space:]]|$)" /etc/systemd/system/inferbench-agent.service; then
+  EXISTING_AGENT_OWNER=1
+fi
+PID_FILE="${INSTALL_ROOT}/run/inferbench-agent.pid"
+if [[ -f "$PID_FILE" ]]; then
+  ACTIVE_PID="$(head -n 1 "$PID_FILE" 2>/dev/null || true)"
+  if [[ "$ACTIVE_PID" =~ ^[0-9]+$ ]] && kill -0 "$ACTIVE_PID" 2>/dev/null; then
+    EXISTING_AGENT_OWNER=1
+  fi
+fi
 if command -v ss >/dev/null 2>&1; then
   if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${AGENT_PORT}$"; then
     PORT_IN_USE=1
@@ -81,33 +209,13 @@ elif command -v lsof >/dev/null 2>&1; then
     PORT_IN_USE=1
   fi
 fi
-if [[ "$PORT_IN_USE" -eq 1 ]]; then
-  UPGRADING_SAME_PORT=0
-  if command -v systemctl >/dev/null 2>&1 \
-    && systemctl is-active --quiet inferbench-agent.service 2>/dev/null \
-    && [[ -f /etc/systemd/system/inferbench-agent.service ]] \
-    && grep -Eq -- "--port[= ]+${AGENT_PORT}([[:space:]]|$)" /etc/systemd/system/inferbench-agent.service; then
-    UPGRADING_SAME_PORT=1
-  fi
-  if [[ "$UPGRADING_SAME_PORT" -ne 1 ]]; then
-    echo "ERROR: port ${AGENT_PORT} is already in use by another process" >&2
-    exit 1
-  fi
+if [[ "$PORT_IN_USE" -eq 1 && "$EXISTING_AGENT_OWNER" -ne 1 ]]; then
+  echo "ERROR: port ${AGENT_PORT} is already in use by another process" >&2
+  exit 1
 fi
-
-if ! [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || (( KEEP_RELEASES < 1 )); then
-  echo "ERROR: --keep-releases must be a positive integer, got: ${KEEP_RELEASES}" >&2
-  exit 2
-fi
-
-for val in "$CONTROL_URL" "$CLUSTER_TOKEN" "$NODE_ID" "$HOST_IP" "$INSTALL_ROOT" "$WORK_DIR"; do
-  if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
-    echo "ERROR: newline characters are not permitted in bootstrap arguments" >&2
-    exit 2
-  fi
-done
 
 ARCH="$(uname -m)"
+if [[ "$ARCH" == "arm64" ]]; then ARCH="aarch64"; fi
 if [[ -z "$VENDOR" ]]; then
   if command -v npu-smi >/dev/null 2>&1 || [[ "$ARCH" == "aarch64" ]]; then
     VENDOR="ascend"
@@ -134,34 +242,45 @@ fi
 
 REL_DIR="${INSTALL_ROOT}/releases/${VERSION}"
 CUR_LINK="${INSTALL_ROOT}/current"
+BIN_DIR="${INSTALL_ROOT}/bin"
+RUN_DIR="${INSTALL_ROOT}/run"
+ENV_FILE="${ENV_DIR}/agent.env"
+UNIT_FILE="/etc/systemd/system/inferbench-agent.service"
 PREV_TARGET=""
 if [[ -L "$CUR_LINK" ]]; then
   PREV_TARGET="$(readlink -f "$CUR_LINK" || true)"
 fi
+PREV_MANAGER=""
+if [[ -f "${RUN_DIR}/inferbench-agent.manager" ]]; then
+  PREV_MANAGER="$(head -n 1 "${RUN_DIR}/inferbench-agent.manager" 2>/dev/null || true)"
+elif [[ -f "${RUN_DIR}/inferbench-agent.pid" ]]; then
+  PREV_PID="$(head -n 1 "${RUN_DIR}/inferbench-agent.pid" 2>/dev/null || true)"
+  if [[ "$PREV_PID" =~ ^[0-9]+$ ]] && kill -0 "$PREV_PID" 2>/dev/null; then PREV_MANAGER="process"; fi
+elif [[ -f "$UNIT_FILE" ]] && command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet inferbench-agent.service 2>/dev/null; then
+  PREV_MANAGER="systemd"
+fi
 
 BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-agent-backup.XXXXXX")"
-ENV_DIR="/etc/inferbench"
-ENV_FILE="${ENV_DIR}/agent.env"
-UNIT_FILE="/etc/systemd/system/inferbench-agent.service"
 HAD_ENV_FILE=0
 HAD_UNIT_FILE=0
-SYSTEMD_ACTIVE=0
+HAD_BIN=0
+HAD_SERVICE_HELPER=0
+HAD_MANAGER_FILE=0
+HAD_ENV_PATH_FILE=0
 
 cleanup_backup() {
   rm -rf "$BACKUP_DIR" 2>/dev/null || true
 }
 trap cleanup_backup EXIT
 
-if [[ -f "$ENV_FILE" ]]; then
-  cp -p "$ENV_FILE" "${BACKUP_DIR}/agent.env"
-  HAD_ENV_FILE=1
-fi
-if [[ -f "$UNIT_FILE" ]]; then
-  cp -p "$UNIT_FILE" "${BACKUP_DIR}/inferbench-agent.service"
-  HAD_UNIT_FILE=1
-fi
+if [[ -f "$ENV_FILE" ]]; then cp -p "$ENV_FILE" "${BACKUP_DIR}/agent.env"; HAD_ENV_FILE=1; fi
+if [[ -f "$UNIT_FILE" ]]; then cp -p "$UNIT_FILE" "${BACKUP_DIR}/inferbench-agent.service"; HAD_UNIT_FILE=1; fi
+if [[ -f "${BIN_DIR}/inferbench" ]]; then cp -p "${BIN_DIR}/inferbench" "${BACKUP_DIR}/inferbench"; HAD_BIN=1; fi
+if [[ -f "${BIN_DIR}/inferbench-service" ]]; then cp -p "${BIN_DIR}/inferbench-service" "${BACKUP_DIR}/inferbench-service"; HAD_SERVICE_HELPER=1; fi
+if [[ -f "${RUN_DIR}/inferbench-agent.manager" ]]; then cp -p "${RUN_DIR}/inferbench-agent.manager" "${BACKUP_DIR}/manager"; HAD_MANAGER_FILE=1; fi
+if [[ -f "${RUN_DIR}/inferbench-agent.env-path" ]]; then cp -p "${RUN_DIR}/inferbench-agent.env-path" "${BACKUP_DIR}/env-path"; HAD_ENV_PATH_FILE=1; fi
 
-mkdir -p "$REL_DIR" "$WORK_DIR"
+mkdir -p "$REL_DIR" "$WORK_DIR" "$BIN_DIR" "$ENV_DIR" "$RUN_DIR" "${INSTALL_ROOT}/logs"
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
 
 if [[ -n "$PYTHON_BIN" ]]; then
@@ -170,6 +289,7 @@ if [[ -n "$PYTHON_BIN" ]]; then
     echo "ERROR: --python-bin is not executable: ${PYTHON_BIN}" >&2
     exit 1
   fi
+  PYTHON_BIN="$(readlink -f "$PYTHON_BIN" 2>/dev/null || printf '%s' "$PYTHON_BIN")"
   if ! "$PYTHON_BIN" -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'; then
     rm -rf "$REL_DIR"
     echo "ERROR: --python-bin must be Python 3.14: ${PYTHON_BIN}" >&2
@@ -198,8 +318,8 @@ if ! "$RUNTIME_PYTHON" -c 'import fastapi, httpx, inferbench, psutil, pydantic, 
   exit 1
 fi
 if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
-  KIT_ARCH="$("$RUNTIME_PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["arch"])' "${REL_DIR}/kit_manifest.json")"
-  if [[ "$KIT_ARCH" != "$ARCH" ]]; then
+  KIT_ARCH="$("$RUNTIME_PYTHON" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("arch", ""))' "${REL_DIR}/kit_manifest.json")"
+  if [[ -n "$KIT_ARCH" && "$KIT_ARCH" != "$ARCH" ]]; then
     rm -rf "$REL_DIR"
     echo "ERROR: kit arch ${KIT_ARCH} does not match host ${ARCH}" >&2
     exit 1
@@ -218,25 +338,68 @@ if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
   fi
 fi
 
+systemd_available() {
+  [[ "${EUID:-$(id -u)}" -eq 0 ]] \
+    && [[ -d /run/systemd/system ]] \
+    && command -v systemctl >/dev/null 2>&1 \
+    && [[ -f "${REL_DIR}/deploy/systemd/inferbench-agent.service.tmpl" ]]
+}
+if [[ "$SERVICE_MANAGER" == "auto" ]]; then
+  if systemd_available; then SERVICE_MANAGER="systemd"; else SERVICE_MANAGER="process"; fi
+elif [[ "$SERVICE_MANAGER" == "systemd" ]] && ! systemd_available; then
+  rm -rf "$REL_DIR"
+  echo "ERROR: systemd was requested but is not available; use --service-manager process" >&2
+  exit 1
+fi
+
+# Authoritative zero-dependency port check after the bundled runtime is ready.
+# External ss/netstat/lsof may be absent in minimal containers.
+if [[ "$SERVICE_MANAGER" != "none" ]] && "$RUNTIME_PYTHON" - "$AGENT_PORT" <<'PY'
+import socket, sys
+try:
+    with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=0.25):
+        pass
+except OSError:
+    sys.exit(1)
+sys.exit(0)
+PY
+then
+  if [[ "$EXISTING_AGENT_OWNER" -ne 1 ]]; then
+    rm -rf "$REL_DIR"
+    echo "ERROR: port ${AGENT_PORT} is already in use by another process" >&2
+    exit 1
+  fi
+fi
+
 ln -sfn "$REL_DIR" "${CUR_LINK}.next"
 mv -Tf "${CUR_LINK}.next" "$CUR_LINK"
 
-BIN_DIR="${INSTALL_ROOT}/bin"
-mkdir -p "$BIN_DIR"
 cat > "${BIN_DIR}/inferbench" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
+export INFERBENCH_ENV_FILE="${ENV_DIR}/dsh-client.env"
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
 chmod 755 "${BIN_DIR}/inferbench"
 if [[ -d /usr/local/bin && -w /usr/local/bin ]]; then
   ln -sfn "${BIN_DIR}/inferbench" /usr/local/bin/inferbench
 fi
+if [[ -f "${REL_DIR}/deploy/inferbench-service.sh" ]]; then
+  install -m 755 "${REL_DIR}/deploy/inferbench-service.sh" "${BIN_DIR}/inferbench-service"
+  if [[ -d /usr/local/bin && -w /usr/local/bin ]]; then
+    ln -sfn "${BIN_DIR}/inferbench-service" /usr/local/bin/inferbench-service
+  fi
+fi
 
 rollback() {
-  echo "WARN: Health watchdog failed; rolling back release, env, and systemd unit..." >&2
+  echo "WARN: Health watchdog failed; rolling back release, env, and service..." >&2
+  if [[ "$SERVICE_MANAGER" == "process" ]]; then
+    "${BIN_DIR}/inferbench-service" agent stop >/dev/null 2>&1 || true
+  elif [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+    systemctl stop inferbench-agent.service 2>/dev/null || true
+  fi
   if [[ "$HAD_ENV_FILE" -eq 1 && -f "${BACKUP_DIR}/agent.env" ]]; then
     install -m 600 "${BACKUP_DIR}/agent.env" "$ENV_FILE"
   elif [[ "$HAD_ENV_FILE" -eq 0 ]]; then
@@ -246,66 +409,102 @@ rollback() {
     cp -p "${BACKUP_DIR}/inferbench-agent.service" "$UNIT_FILE"
   elif [[ "$HAD_UNIT_FILE" -eq 0 ]]; then
     rm -f "$UNIT_FILE"
+    if [[ "$SERVICE_MANAGER" == "systemd" ]]; then systemctl disable inferbench-agent.service 2>/dev/null || true; fi
   fi
+  if [[ "$HAD_BIN" -eq 1 ]]; then cp -p "${BACKUP_DIR}/inferbench" "${BIN_DIR}/inferbench"; else rm -f "${BIN_DIR}/inferbench"; fi
+  if [[ "$HAD_SERVICE_HELPER" -eq 1 ]]; then cp -p "${BACKUP_DIR}/inferbench-service" "${BIN_DIR}/inferbench-service"; else rm -f "${BIN_DIR}/inferbench-service"; fi
+  if [[ "$HAD_MANAGER_FILE" -eq 1 ]]; then cp -p "${BACKUP_DIR}/manager" "${RUN_DIR}/inferbench-agent.manager"; else rm -f "${RUN_DIR}/inferbench-agent.manager"; fi
+  if [[ "$HAD_ENV_PATH_FILE" -eq 1 ]]; then cp -p "${BACKUP_DIR}/env-path" "${RUN_DIR}/inferbench-agent.env-path"; else rm -f "${RUN_DIR}/inferbench-agent.env-path"; fi
   if [[ -n "$PREV_TARGET" && -d "$PREV_TARGET" ]]; then
     ln -sfn "$PREV_TARGET" "${CUR_LINK}.rollback"
     mv -Tf "${CUR_LINK}.rollback" "$CUR_LINK"
-    if [[ "$SYSTEMD_ACTIVE" -eq 1 ]]; then
-      systemctl daemon-reload 2>/dev/null || true
-      systemctl restart inferbench-agent.service 2>/dev/null || true
-    fi
   else
-    if [[ "$SYSTEMD_ACTIVE" -eq 1 ]]; then
-      systemctl stop inferbench-agent.service 2>/dev/null || true
-      systemctl disable inferbench-agent.service 2>/dev/null || true
-      systemctl daemon-reload 2>/dev/null || true
-    fi
     rm -f "$CUR_LINK"
     rm -rf "$REL_DIR"
+  fi
+  RESTORED_MANAGER="$(head -n 1 "${RUN_DIR}/inferbench-agent.manager" 2>/dev/null || true)"
+  if [[ "$SERVICE_MANAGER" == "systemd" || "$RESTORED_MANAGER" == "systemd" ]]; then
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+  if [[ "$HAD_UNIT_FILE" -eq 1 && "$RESTORED_MANAGER" == "systemd" ]]; then
+    systemctl enable inferbench-agent.service 2>/dev/null || true
+    systemctl restart inferbench-agent.service 2>/dev/null || true
+  elif [[ "$HAD_MANAGER_FILE" -eq 1 && "$RESTORED_MANAGER" == "process" ]]; then
+    "${BIN_DIR}/inferbench-service" agent start >/dev/null 2>&1 || true
   fi
   exit 1
 }
 
-mkdir -p "$ENV_DIR"
 (
   umask 077
   ENV_TMP="${ENV_FILE}.tmp.$$"
   {
     printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
+    printf 'INFERBENCH_NODE_ID="%s"\n' "$NODE_ID"
+    printf 'INFERBENCH_VENDOR="%s"\n' "$VENDOR"
+    printf 'INFERBENCH_AGENT_PORT=%s\n' "$AGENT_PORT"
+    printf 'INFERBENCH_CONTROL_URL="%s"\n' "$CONTROL_URL"
+    printf 'INFERBENCH_WORK_DIR="%s"\n' "$WORK_DIR"
     if [[ -n "$HOST_IP" ]]; then
-      printf 'INFERBENCH_HOST_IP=%s\n' "$HOST_IP"
+      printf 'INFERBENCH_HOST_IP="%s"\n' "$HOST_IP"
     fi
+    printf 'INFERBENCH_LISTEN_HOST="0.0.0.0"\n'
   } > "$ENV_TMP"
   chmod 600 "$ENV_TMP"
   mv -f "$ENV_TMP" "$ENV_FILE"
 )
 
-if command -v systemctl >/dev/null 2>&1 && [[ -f "${CUR_LINK}/deploy/systemd/inferbench-agent.service.tmpl" ]]; then
-  "$RUNTIME_PYTHON" - "$CUR_LINK/deploy/systemd/inferbench-agent.service.tmpl" "$UNIT_FILE" \
-    "$INSTALL_ROOT" "$NODE_ID" "$VENDOR" "$AGENT_PORT" "$CONTROL_URL" "$WORK_DIR" "$RUNTIME_PYTHON_EXEC" <<'PY'
+if [[ "$PREV_MANAGER" == "process" && "$SERVICE_MANAGER" != "process" ]]; then
+  if [[ -x "${BIN_DIR}/inferbench-service" ]]; then "${BIN_DIR}/inferbench-service" agent stop >/dev/null 2>&1 || true; fi
+elif [[ "$PREV_MANAGER" == "systemd" && "$SERVICE_MANAGER" != "systemd" ]]; then
+  systemctl stop inferbench-agent.service 2>/dev/null || true
+  if [[ "$SERVICE_MANAGER" == "process" || "$SERVICE_MANAGER" == "none" ]]; then
+    systemctl disable inferbench-agent.service 2>/dev/null || true
+  fi
+fi
+
+if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+  "$RUNTIME_PYTHON" - "${CUR_LINK}/deploy/systemd/inferbench-agent.service.tmpl" "$UNIT_FILE" \
+    "$INSTALL_ROOT" "$NODE_ID" "$VENDOR" "$AGENT_PORT" "$CONTROL_URL" "$WORK_DIR" "$RUNTIME_PYTHON_EXEC" "$ENV_FILE" <<'PY'
 import pathlib, sys
-tmpl_path, out_path, install_root, node_id, vendor, agent_port, control_url, work_dir, python_bin = sys.argv[1:10]
+tmpl_path, out_path, install_root, node_id, vendor, agent_port, control_url, work_dir, python_bin, env_file = sys.argv[1:11]
 text = pathlib.Path(tmpl_path).read_text(encoding="utf-8")
+def systemd_arg(value: str) -> str:
+    return f'"{value}"' if any(ch.isspace() for ch in value) else value
 for k, v in (
     ("__INSTALL_ROOT__", install_root),
     ("__NODE_ID__", node_id),
     ("__VENDOR__", vendor),
     ("__AGENT_PORT__", agent_port),
     ("__CONTROL_URL__", control_url),
-    ("__WORK_DIR__", work_dir),
-    ("__PYTHON_BIN__", python_bin),
+    ("__WORK_DIR__", systemd_arg(work_dir)),
+    ("__PYTHON_BIN__", systemd_arg(python_bin)),
 ):
     text = text.replace(k, v)
+text = text.replace("/etc/inferbench/agent.env", env_file)
 pathlib.Path(out_path).write_text(text, encoding="utf-8")
 PY
-  systemctl daemon-reload
-  systemctl enable inferbench-agent.service
-  systemctl restart inferbench-agent.service
-  SYSTEMD_ACTIVE=1
+  printf '%s\n' "systemd" > "${RUN_DIR}/inferbench-agent.manager"
+  printf '%s\n' "$ENV_FILE" > "${RUN_DIR}/inferbench-agent.env-path"
+  if ! systemctl daemon-reload || ! systemctl enable inferbench-agent.service || ! systemctl restart inferbench-agent.service; then
+    rollback
+  fi
+elif [[ "$SERVICE_MANAGER" == "process" ]]; then
+  if [[ ! -x "${BIN_DIR}/inferbench-service" ]]; then
+    rollback
+  fi
+  printf '%s\n' "process" > "${RUN_DIR}/inferbench-agent.manager"
+  printf '%s\n' "$ENV_FILE" > "${RUN_DIR}/inferbench-agent.env-path"
+  if ! "${BIN_DIR}/inferbench-service" agent restart; then
+    rollback
+  fi
+elif [[ "$SERVICE_MANAGER" == "none" ]]; then
+  printf '%s\n' "none" > "${RUN_DIR}/inferbench-agent.manager"
+  printf '%s\n' "$ENV_FILE" > "${RUN_DIR}/inferbench-agent.env-path"
 fi
 
-if [[ "$SYSTEMD_ACTIVE" -eq 1 ]]; then
-  # 60s health watchdog using bundled Python runtime (zero external curl dependency)
+if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  # 60s health watchdog using bundled Python runtime (zero external curl dependency).
   HEALTH_OK=0
   HEALTH_ENDPOINT="${SCHEME}://127.0.0.1:${AGENT_PORT}/v1/health"
   for _ in $(seq 1 30); do
@@ -327,13 +526,15 @@ PY
     fi
     sleep 2
   done
-
   if [[ "$HEALTH_OK" -ne 1 ]]; then
+    if [[ "$SERVICE_MANAGER" == "process" ]]; then
+      "${BIN_DIR}/inferbench-service" agent logs 40 >&2 2>/dev/null || true
+    fi
     rollback
   fi
 fi
 
-# Prune older releases beyond KEEP_RELEASES while preserving current & newly activated release
+# Prune older releases beyond KEEP_RELEASES while preserving current & newly activated release.
 if [[ -d "${INSTALL_ROOT}/releases" ]]; then
   CUR_REAL="$(readlink -f "$CUR_LINK" || true)"
   mapfile -t ALL_RELEASES < <(ls -1dt "${INSTALL_ROOT}/releases"/* 2>/dev/null || true)
@@ -353,4 +554,7 @@ if [[ -d "${INSTALL_ROOT}/releases" ]]; then
   done
 fi
 
-echo "OK: inferbench-agent (${ARCH}) active on ${NODE_ID}:${AGENT_PORT} -> ${REL_DIR}"
+echo "OK: inferbench-agent (${ARCH}) active on ${NODE_ID}:${AGENT_PORT} -> ${REL_DIR} (manager=${SERVICE_MANAGER}, control=${CONTROL_URL})"
+if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  echo "Service status: ${BIN_DIR}/inferbench-service agent status"
+fi

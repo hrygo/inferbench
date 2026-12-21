@@ -1,0 +1,458 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Unified one-click installer orchestrator for control plane, compute node, or both.
+# Usage: sudo bash install-inferbench.sh --kit-tar <TAR_GZ> [--mode all|control|agent]
+
+KIT_TAR=""
+MODE="all"
+INSTALL_ROOT="/opt/inferbench"
+ENV_DIR=""
+CONTROL_PORT="8800"
+AGENT_PORT="8810"
+CONTROL_URL=""
+ADVERTISE_HOST=""
+CLUSTER_TOKEN=""
+TOKEN_FILE=""
+STATE_DIR=""
+WORK_DIR=""
+NODE_ID=""
+HOST_IP=""
+VENDOR=""
+DSH_GROUP=""
+PYTHON_BIN=""
+SERVICE_MANAGER="auto"
+KEEP_RELEASES="3"
+VERSION="$(date +%Y%m%d_%H%M%S)_$$"
+ALLOW_NON_ROOT="0"
+
+usage() {
+  cat <<'EOF'
+Usage: install-inferbench.sh --kit-tar <TAR_GZ> [options]
+
+Modes:
+  --mode all       Install + start control plane and a local agent, then verify registration (default)
+  --mode control   Install + start the control plane only
+  --mode agent     Install + start an agent and join it to an existing control plane
+
+Shared options:
+  --install-root <DIR>          Versioned install root (default: /opt/inferbench)
+  --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
+  --service-manager <MODE>      auto | systemd | process | none (default: auto)
+  --token <TOKEN>               Cluster token (control generates one when omitted)
+  --token-file <PATH>           Read the cluster token from a file
+  --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
+  --version <ID>                Release identifier prefix
+  --allow-non-root              Permit custom non-root install paths
+
+Control options (all/control):
+  --control-port <PORT>         Control listen port (default: 8800)
+  --state-dir <DIR>             Control state directory
+  --advertise-host <HOST>       Host/IP written into the control URL
+  --dsh-group <GROUP>           Group allowed to read dsh-client.env
+
+Agent options (all/agent):
+  --control-url <URL>           Existing control URL (required for --mode agent)
+  --agent-port <PORT>           Agent listen port (default: 8810)
+  --node-id <ID>                Node identifier (default: short hostname)
+  --host-ip <IP>                Advertised node IP
+  --vendor <hygon|ascend>       Hardware vendor profile
+  --work-dir <DIR>              Agent job workspace
+  --keep-releases <N>           Number of old agent releases to retain (default: 3)
+EOF
+}
+
+require_arg() {
+  if [[ $# -lt 2 || -z "${2:-}" ]]; then
+    echo "ERROR: $1 requires a non-empty value" >&2
+    exit 2
+  fi
+}
+
+absolute_path() {
+  case "$1" in
+    /*) printf '%s' "$1" ;;
+    *) printf '%s/%s' "$PWD" "$1" ;;
+  esac
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage; exit 0 ;;
+    --kit-tar) require_arg "$1" "${2:-}"; KIT_TAR="$2"; shift 2 ;;
+    --mode) require_arg "$1" "${2:-}"; MODE="$2"; shift 2 ;;
+    --install-root) require_arg "$1" "${2:-}"; INSTALL_ROOT="$2"; shift 2 ;;
+    --env-dir) require_arg "$1" "${2:-}"; ENV_DIR="$2"; shift 2 ;;
+    --control-port) require_arg "$1" "${2:-}"; CONTROL_PORT="$2"; shift 2 ;;
+    --agent-port) require_arg "$1" "${2:-}"; AGENT_PORT="$2"; shift 2 ;;
+    --port)
+      require_arg "$1" "${2:-}"
+      if [[ "$MODE" == "agent" ]]; then AGENT_PORT="$2"; else CONTROL_PORT="$2"; fi
+      shift 2
+      ;;
+    --control-url) require_arg "$1" "${2:-}"; CONTROL_URL="$2"; shift 2 ;;
+    --advertise-host) require_arg "$1" "${2:-}"; ADVERTISE_HOST="$2"; shift 2 ;;
+    --token) require_arg "$1" "${2:-}"; CLUSTER_TOKEN="$2"; shift 2 ;;
+    --token-file) require_arg "$1" "${2:-}"; TOKEN_FILE="$2"; shift 2 ;;
+    --state-dir) require_arg "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
+    --work-dir) require_arg "$1" "${2:-}"; WORK_DIR="$2"; shift 2 ;;
+    --node-id) require_arg "$1" "${2:-}"; NODE_ID="$2"; shift 2 ;;
+    --host-ip) require_arg "$1" "${2:-}"; HOST_IP="$2"; shift 2 ;;
+    --vendor) require_arg "$1" "${2:-}"; VENDOR="$2"; shift 2 ;;
+    --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
+    --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
+    --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
+    --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
+    --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
+    --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
+    *) echo "Unknown arg: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$MODE" in
+  all|control|agent) ;;
+  join) MODE="agent" ;;
+  *) echo "ERROR: --mode must be all, control, or agent" >&2; exit 2 ;;
+esac
+case "$SERVICE_MANAGER" in
+  auto|systemd|process|none) ;;
+  *) echo "ERROR: --service-manager must be auto, systemd, process, or none" >&2; exit 2 ;;
+esac
+if [[ -z "$KIT_TAR" ]]; then
+  echo "ERROR: --kit-tar is required" >&2
+  exit 2
+fi
+if [[ ! -f "$KIT_TAR" ]]; then
+  echo "ERROR: kit archive not found: ${KIT_TAR}" >&2
+  exit 2
+fi
+if [[ -n "$TOKEN_FILE" && -n "$CLUSTER_TOKEN" ]]; then
+  echo "ERROR: --token and --token-file are mutually exclusive" >&2
+  exit 2
+fi
+if [[ -z "$CLUSTER_TOKEN" && -n "$TOKEN_FILE" && ! -r "$TOKEN_FILE" ]]; then
+  echo "ERROR: token file is not readable: ${TOKEN_FILE}" >&2
+  exit 2
+fi
+if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
+  CLUSTER_TOKEN="$INFERBENCH_INSTALL_TOKEN"
+fi
+if [[ "$MODE" == "agent" ]]; then
+  if [[ -z "$CONTROL_URL" ]]; then
+    echo "ERROR: --control-url is required for --mode agent" >&2
+    exit 2
+  fi
+  if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" ]]; then
+    echo "ERROR: --token, --token-file, or INFERBENCH_INSTALL_TOKEN is required for --mode agent" >&2
+    exit 2
+  fi
+fi
+if [[ "$MODE" == "all" && "$CONTROL_PORT" == "$AGENT_PORT" ]]; then
+  echo "ERROR: --control-port and --agent-port must differ in --mode all" >&2
+  exit 2
+fi
+if [[ "$MODE" != "agent" ]] && { ! [[ "$CONTROL_PORT" =~ ^[0-9]+$ ]] || (( CONTROL_PORT < 1 || CONTROL_PORT > 65535 )); }; then
+  echo "ERROR: --control-port must be an integer in 1..65535" >&2
+  exit 2
+fi
+if [[ "$MODE" != "control" ]] && { ! [[ "$AGENT_PORT" =~ ^[0-9]+$ ]] || (( AGENT_PORT < 1 || AGENT_PORT > 65535 )); }; then
+  echo "ERROR: --agent-port must be an integer in 1..65535" >&2
+  exit 2
+fi
+if [[ -n "$ADVERTISE_HOST" ]] && ! [[ "$ADVERTISE_HOST" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: --advertise-host contains unsupported characters" >&2
+  exit 2
+fi
+if [[ -n "$DSH_GROUP" ]] && ! [[ "$DSH_GROUP" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: --dsh-group contains unsupported characters" >&2
+  exit 2
+fi
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "ERROR: --version may contain only letters, digits, ., _, and -" >&2
+  exit 2
+fi
+INSTALL_ROOT="$(absolute_path "$INSTALL_ROOT")"
+if [[ -n "$ENV_DIR" ]]; then ENV_DIR="$(absolute_path "$ENV_DIR")"; fi
+if [[ -n "$STATE_DIR" ]]; then STATE_DIR="$(absolute_path "$STATE_DIR")"; fi
+if [[ -n "$WORK_DIR" ]]; then WORK_DIR="$(absolute_path "$WORK_DIR")"; fi
+if [[ -n "$PYTHON_BIN" ]] && [[ -x "$PYTHON_BIN" ]]; then
+  PYTHON_BIN="$(readlink -f "$PYTHON_BIN" 2>/dev/null || printf '%s' "$PYTHON_BIN")"
+fi
+
+# In all-in-one mode, fail before changing the control plane if the agent port
+# belongs to an unrelated process. An existing InferBench process may be
+# upgraded in place.
+if [[ "$MODE" == "all" ]] && (exec 3<>"/dev/tcp/127.0.0.1/${AGENT_PORT}") 2>/dev/null; then
+  AGENT_OWNED=0
+  AGENT_PID_FILE="${INSTALL_ROOT}/run/inferbench-agent.pid"
+  if [[ -f "$AGENT_PID_FILE" ]]; then
+    AGENT_PID="$(head -n 1 "$AGENT_PID_FILE" 2>/dev/null || true)"
+    if [[ "$AGENT_PID" =~ ^[0-9]+$ ]] && kill -0 "$AGENT_PID" 2>/dev/null; then AGENT_OWNED=1; fi
+  fi
+  if [[ "$AGENT_OWNED" -ne 1 && -f /etc/systemd/system/inferbench-agent.service ]] \
+    && command -v systemctl >/dev/null 2>&1 \
+    && systemctl is-active --quiet inferbench-agent.service 2>/dev/null \
+    && grep -Eq -- "--port[= ]+${AGENT_PORT}([[:space:]]|$)" /etc/systemd/system/inferbench-agent.service; then
+    AGENT_OWNED=1
+  fi
+  if [[ "$AGENT_OWNED" -ne 1 ]]; then
+    echo "ERROR: agent port ${AGENT_PORT} is already in use by another process" >&2
+    exit 1
+  fi
+fi
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  ALLOW_NON_ROOT="1"
+  if [[ "$INSTALL_ROOT" == "/opt/inferbench" ]]; then
+    echo "ERROR: non-root installs require --install-root <writable-dir>" >&2
+    exit 1
+  fi
+fi
+if [[ -z "$ENV_DIR" ]]; then
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
+    ENV_DIR="/etc/inferbench"
+  else
+    ENV_DIR="${INSTALL_ROOT}/etc/inferbench"
+  fi
+fi
+if [[ -z "$NODE_ID" ]]; then
+  NODE_ID="$(hostname -s 2>/dev/null || hostname 2>/dev/null || printf 'node')"
+fi
+if [[ -z "$ADVERTISE_HOST" && "$MODE" != "agent" ]]; then
+  ADVERTISE_HOST="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+  [[ -n "$ADVERTISE_HOST" ]] || ADVERTISE_HOST="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
+  [[ -n "$ADVERTISE_HOST" ]] || ADVERTISE_HOST="127.0.0.1"
+fi
+
+SCRATCH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-installer.XXXXXX")"
+chmod 700 "$SCRATCH_DIR"
+cleanup() {
+  rm -rf "$SCRATCH_DIR"
+}
+trap cleanup EXIT
+tar -xzf "$KIT_TAR" -C "$SCRATCH_DIR" \
+  deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
+
+RUNTIME_PYTHON="$PYTHON_BIN"
+if [[ -z "$RUNTIME_PYTHON" ]]; then
+  RUNTIME_PYTHON="${INSTALL_ROOT}/current/runtime/bin/python3"
+fi
+
+CHILD_FLAGS=()
+if [[ "$ALLOW_NON_ROOT" -eq 1 ]]; then CHILD_FLAGS+=(--allow-non-root); fi
+
+TOKEN_SOURCE="$TOKEN_FILE"
+if [[ -n "$CLUSTER_TOKEN" ]]; then
+  TOKEN_SOURCE="${SCRATCH_DIR}/install.token"
+  (
+    umask 077
+    printf '%s' "$CLUSTER_TOKEN" > "$TOKEN_SOURCE"
+  )
+fi
+
+wait_for_node() {
+  local url="$1"
+  local node_id="$2"
+  local token_path="$3"
+  local python_bin="$4"
+  "$python_bin" - "$url" "$node_id" "$token_path" <<'PY'
+import json, pathlib, sys, time, urllib.request
+base, node_id, token_path = sys.argv[1:4]
+token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
+headers = {"Accept": "application/json", "X-Cluster-Token": token}
+last_error = "node not present yet"
+for _ in range(45):
+    try:
+        req = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
+        with urllib.request.urlopen(req, timeout=2.0) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
+        if any(str(item.get("node_id")) == node_id for item in nodes if isinstance(item, dict)):
+            print(node_id)
+            sys.exit(0)
+        last_error = f"node {node_id} not present ({len(nodes)} registered)"
+    except Exception as exc:
+        last_error = str(exc)
+    time.sleep(1)
+print(f"ERROR: agent registration was not observed: {last_error}", file=sys.stderr)
+sys.exit(1)
+PY
+}
+
+show_association() {
+  local url="$1"
+  local node_id="$2"
+  local token_path="$3"
+  local python_bin="$4"
+  "$python_bin" - "$url" "$node_id" "$token_path" <<'PY'
+import json, pathlib, sys, urllib.request
+base, node_id, token_path = sys.argv[1:4]
+token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
+headers = {"Accept": "application/json", "X-Cluster-Token": token}
+request = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
+with urllib.request.urlopen(request, timeout=5.0) as resp:
+    payload = json.loads(resp.read().decode("utf-8"))
+nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
+node = next((item for item in nodes if str(item.get("node_id")) == node_id), None)
+print(json.dumps({"node_id": node_id, "registered": node is not None, "status": node.get("status") if node else None, "registered_nodes": len(nodes)}))
+PY
+}
+
+install_control() {
+  local control_version="$1"
+  local args=(
+    --kit-tar "$KIT_TAR"
+    --port "$CONTROL_PORT"
+    --install-root "$INSTALL_ROOT"
+    --env-dir "$ENV_DIR"
+    --service-manager "$SERVICE_MANAGER"
+    --version "$control_version"
+    ${CHILD_FLAGS[@]+"${CHILD_FLAGS[@]}"}
+  )
+  [[ -n "$STATE_DIR" ]] && args+=(--state-dir "$STATE_DIR")
+  [[ -n "$ADVERTISE_HOST" ]] && args+=(--advertise-host "$ADVERTISE_HOST")
+  [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
+  [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
+  [[ -n "$TOKEN_SOURCE" ]] && args+=(--token-file "$TOKEN_SOURCE")
+  bash "${SCRATCH_DIR}/deploy/install-control.sh" "${args[@]}"
+}
+
+install_agent() {
+  local agent_version="$1"
+  local target_control_url="$2"
+  local token_path="$3"
+  local args=(
+    --kit-tar "$KIT_TAR"
+    --control-url "$target_control_url"
+    --token-file "$token_path"
+    --port "$AGENT_PORT"
+    --install-root "$INSTALL_ROOT"
+    --env-dir "$ENV_DIR"
+    --service-manager "$SERVICE_MANAGER"
+    --keep-releases "$KEEP_RELEASES"
+    --version "$agent_version"
+    ${CHILD_FLAGS[@]+"${CHILD_FLAGS[@]}"}
+  )
+  [[ -n "$WORK_DIR" ]] && args+=(--work-dir "$WORK_DIR")
+  [[ -n "$NODE_ID" ]] && args+=(--node-id "$NODE_ID")
+  [[ -n "$HOST_IP" ]] && args+=(--host-ip "$HOST_IP")
+  [[ -n "$VENDOR" ]] && args+=(--vendor "$VENDOR")
+  [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
+  bash "${SCRATCH_DIR}/deploy/bootstrap-agent.sh" "${args[@]}"
+}
+
+read_control_token() {
+  local target="$1"
+  if [[ -n "$PYTHON_BIN" ]]; then
+    "$PYTHON_BIN" - "$target" <<'PY'
+import shlex, sys
+for raw in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, _, value = line.partition("=")
+    if key.strip() != "INFERBENCH_CLUSTER_TOKEN":
+        continue
+    try:
+        parts = shlex.split(value)
+        print(parts[0] if parts else "", end="")
+    except ValueError:
+        print(value.strip().strip("'\""), end="")
+    break
+PY
+  else
+    "${INSTALL_ROOT}/current/runtime/bin/python3" - "$target" <<'PY'
+import shlex, sys
+for raw in open(sys.argv[1], encoding="utf-8", errors="replace").read().splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    key, _, value = line.partition("=")
+    if key.strip() != "INFERBENCH_CLUSTER_TOKEN":
+        continue
+    try:
+        parts = shlex.split(value)
+        print(parts[0] if parts else "", end="")
+    except ValueError:
+        print(value.strip().strip("'\""), end="")
+    break
+PY
+  fi
+}
+
+CONTROL_LOCAL_URL="http://127.0.0.1:${CONTROL_PORT}"
+URL_HOST="$ADVERTISE_HOST"
+if [[ -n "$URL_HOST" && "$URL_HOST" == *:* && "$URL_HOST" != \[* ]]; then URL_HOST="[${URL_HOST}]"; fi
+BASE_UI_URL="http://${URL_HOST}:${CONTROL_PORT}"
+
+if [[ "$MODE" == "control" ]]; then
+  finish_rc=0
+  install_control "${VERSION}-control" || finish_rc=$?
+  exit "$finish_rc"
+fi
+
+if [[ "$MODE" == "agent" ]]; then
+  if [[ -z "$TOKEN_SOURCE" ]]; then
+    echo "ERROR: cluster token is required" >&2
+    exit 2
+  fi
+  install_agent "${VERSION}-agent" "$CONTROL_URL" "$TOKEN_SOURCE"
+  if [[ "$SERVICE_MANAGER" != "none" ]]; then
+    wait_for_node "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+    show_association "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+  fi
+  echo "OK: agent ${NODE_ID} joined ${CONTROL_URL}"
+  exit 0
+fi
+
+# --mode all: install control, derive the shared token, install + register the local agent.
+install_control "${VERSION}-control"
+CONTROL_ENV_FILE="${ENV_DIR}/control.env"
+if [[ -z "$TOKEN_SOURCE" ]]; then
+  CLUSTER_TOKEN="$(read_control_token "$CONTROL_ENV_FILE")"
+  if [[ -z "$CLUSTER_TOKEN" ]]; then
+    echo "ERROR: control installer succeeded but ${CONTROL_ENV_FILE} has no cluster token" >&2
+    exit 1
+  fi
+  TOKEN_SOURCE="${SCRATCH_DIR}/install.token"
+  (
+    umask 077
+    printf '%s' "$CLUSTER_TOKEN" > "$TOKEN_SOURCE"
+  )
+fi
+
+AGENT_ADVERTISE_IP="$HOST_IP"
+if [[ -z "$AGENT_ADVERTISE_IP" ]]; then AGENT_ADVERTISE_IP="$ADVERTISE_HOST"; fi
+HOST_IP="$AGENT_ADVERTISE_IP"
+install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE"
+
+if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+  ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
+  if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
+    if ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor)"; then
+      printf '%s\n' "$DOCTOR_OUT" >&2
+      echo "ERROR: installed services failed readiness checks" >&2
+      exit 1
+    fi
+    "$RUNTIME_PYTHON" - "$DOCTOR_OUT" <<'PY'
+import json, sys
+report = json.loads(sys.argv[1])
+control = next((c for c in report.get("checks", []) if c.get("check") == "control_plane"), None)
+if not control or control.get("status") != "PASS":
+    raise SystemExit(f"ERROR: installed control plane did not pass doctor: {control}")
+print(f"Readiness: {report.get('overall', 'UNKNOWN')} (control_plane=PASS)")
+PY
+  fi
+  echo "Association: ${ASSOCIATION_JSON}"
+fi
+
+if [[ "$SERVICE_MANAGER" == "none" ]]; then
+  echo "OK: control plane and agent installed under ${INSTALL_ROOT} (services not started: --service-manager none)"
+else
+  echo "OK: InferBench is ready"
+  echo "  Web UI          : ${BASE_UI_URL}/"
+  echo "  Control service : ${INSTALL_ROOT}/bin/inferbench-service control status"
+  echo "  Agent service   : ${INSTALL_ROOT}/bin/inferbench-service agent status"
+  echo "  Readiness       : ${INSTALL_ROOT}/bin/inferbench doctor"
+fi

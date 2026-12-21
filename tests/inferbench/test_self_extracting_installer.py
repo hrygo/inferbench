@@ -37,12 +37,18 @@ def _add_tar_file(tar: tarfile.TarFile, name: str, data: bytes, mode: int = 0o64
     tar.addfile(info, io.BytesIO(data))
 
 
-def _make_bundled_kit(path: Path, script: str, *, runtime_mode: int = 0o755) -> Path:
+def _make_bundled_kit(
+    path: Path,
+    script: str,
+    *,
+    runtime_mode: int = 0o755,
+    script_name: str = "deploy/install-control.sh",
+) -> Path:
     with tarfile.open(path, "w:gz") as tar:
         _add_tar_file(tar, "kit_manifest.json", b'{"has_bundled_runtime": true}\n')
         _add_tar_file(tar, "runtime/bin/python3", b"#!/bin/sh\n", runtime_mode)
         _add_tar_file(tar, "pydeps/.keep", b"")
-        _add_tar_file(tar, "deploy/install-control.sh", script.encode("utf-8"), 0o755)
+        _add_tar_file(tar, script_name, script.encode("utf-8"), 0o755)
     return path
 
 
@@ -112,6 +118,15 @@ class TestSelfExtractingInstaller(unittest.TestCase):
                     kit, root / "bad.run", mode="control", require_bundled_runtime=True
                 )
 
+    def test_require_bundled_runtime_rejects_missing_mode_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = _make_bundled_kit(root / "missing-agent.tar.gz", "#!/bin/sh\n")
+            with self.assertRaisesRegex(ValueError, "missing embedded installer deploy/bootstrap-agent.sh"):
+                build_self_extracting_installer(
+                    kit, root / "bad.run", mode="agent", require_bundled_runtime=True
+                )
+
     def test_rejects_invalid_expected_sha256(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -174,6 +189,31 @@ class TestSelfExtractingInstaller(unittest.TestCase):
             self.assertEqual(result.returncode, 7)
             self.assertEqual(list(staging_root.glob("inferbench-sfx.*")), [])
 
+    def test_all_mode_invokes_unified_installer(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script = "#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > \"$RECORD_FILE\"\n"
+            kit = _make_bundled_kit(
+                root / "kit.tar.gz",
+                script,
+                script_name="deploy/install-inferbench.sh",
+            )
+            run_path = build_self_extracting_installer(
+                kit,
+                root / "inferbench-installer.run",
+                mode="all",
+                require_bundled_runtime=True,
+            )
+            record = root / "args.txt"
+            result = subprocess.run(
+                ["bash", str(run_path), "--mode", "all"],
+                env={**os.environ, "RECORD_FILE": str(record)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(record.read_text(encoding="utf-8").splitlines()[2:], ["--mode", "all"])
+
     def test_tampered_payload_never_runs_installer(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
@@ -203,13 +243,28 @@ class TestSelfExtractingInstaller(unittest.TestCase):
             self.assertEqual(list(staging_root.glob("inferbench-sfx.*")), [])
 
     def test_installer_scripts_syntax_and_python_bin_flag(self) -> None:
-        for script_rel in ("deploy/install-control.sh", "deploy/bootstrap-agent.sh"):
+        for script_rel in (
+            "deploy/install-inferbench.sh",
+            "deploy/install-control.sh",
+            "deploy/bootstrap-agent.sh",
+            "deploy/inferbench-service.sh",
+        ):
             script = _REPO_ROOT / script_rel
             res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
             self.assertEqual(res.returncode, 0, f"{script_rel}: {res.stderr}")
-            text = script.read_text(encoding="utf-8")
+        for script_rel in ("deploy/install-control.sh", "deploy/bootstrap-agent.sh"):
+            text = (_REPO_ROOT / script_rel).read_text(encoding="utf-8")
             self.assertIn("--python-bin", text)
             self.assertIn("sys.version_info[:2] == (3, 14)", text)
+
+        unified_help = subprocess.run(
+            ["bash", str(_REPO_ROOT / "deploy" / "install-inferbench.sh"), "--help"],
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(unified_help.returncode, 0, unified_help.stderr)
+        for token in ("--mode all", "--mode control", "--mode agent", "--service-manager"):
+            self.assertIn(token, unified_help.stdout)
 
 
 class TestEmitRunBuildKit(unittest.TestCase):
@@ -237,7 +292,7 @@ class TestEmitRunBuildKit(unittest.TestCase):
                 )
             self.assertEqual(list(out_dir.glob("*.run")), [])
 
-    def test_emit_run_generates_two_verified_installers(self) -> None:
+    def test_emit_run_generates_primary_and_role_verified_installers(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             out_dir = Path(td) / "dist"
             buf = io.StringIO()
@@ -263,8 +318,13 @@ class TestEmitRunBuildKit(unittest.TestCase):
             installers = [Path(p) for p in artifact["self_extracting_installers"]]
             self.assertEqual(
                 [p.name for p in installers],
-                [f"inferbench-control-{suffix}.run", f"inferbench-agent-{suffix}.run"],
+                [
+                    f"inferbench-installer-{suffix}.run",
+                    f"inferbench-control-{suffix}.run",
+                    f"inferbench-agent-{suffix}.run",
+                ],
             )
+            self.assertEqual(artifact["primary_installer"], str(installers[0]))
             for installer in installers:
                 self.assertTrue(installer.is_file())
                 self.assertTrue(os.stat(installer).st_mode & stat.S_IXUSR)

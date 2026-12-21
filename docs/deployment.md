@@ -89,42 +89,65 @@ inferbench doctor
 inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --external-tools portable
 ```
 
-产物为 `inferbench-offline-kit-<arch>-<date>.tar.gz`。追加 `--emit-run` 会为每个架构额外生成 `inferbench-control-<arch>-<date>.run` 与 `inferbench-agent-<arch>-<date>.run` 一键安装包；其中内嵌带 SHA-256 校验的离线包，仅允许默认的自包含模式生成，搭配 `--source-only` 或缺少自带运行时会直接失败。`bash <name>.run --verify-only` 只校验载荷，不执行安装。
+产物为 `inferbench-offline-kit-<arch>-<date>.tar.gz`。追加 `--emit-run` 会为每个架构额外生成三个内嵌同一离线包的 SHA-256 自校验安装器：
 
-控制机一键安装（无需手动解压）：
+- `inferbench-installer-<arch>-<date>.run`：主入口，内置统一安装器（推荐）。
+- `inferbench-control-<arch>-<date>.run`：兼容的控制面单角色入口。
+- `inferbench-agent-<arch>-<date>.run`：兼容的执行面单角色入口。
+
+`.run` 仅允许默认自包含模式生成，搭配 `--source-only` 或缺少自带运行时会直接失败。`bash <name>.run --verify-only` 只校验载荷，不执行安装。
+
+### 单机开箱即用（控制面 + 执行面）
+
+默认 `--mode all` 会安装控制面和本机 Agent，自动生成或复用 token、启动两个服务、等待 Agent 注册并执行控制面就绪检查；任何一步失败都会返回非零：
 
 ```bash
-sudo bash inferbench-control-x86_64-<date>.run --port 8800
-```
-
-或从 tar 包安装：
-
-```bash
-tar -xzf inferbench-offline-kit-x86_64-<date>.tar.gz deploy/install-control.sh
-sudo bash deploy/install-control.sh --kit-tar ./inferbench-offline-kit-x86_64-<date>.tar.gz --port 8800
+sudo bash inferbench-installer-x86_64-<date>.run
 inferbench doctor
 ```
 
-`install-control.sh` 解压到 `/opt/inferbench/releases/<timestamp>`、原子切换 `current`、写入 `control.env` 与 `/etc/inferbench/dsh-client.env`、安装 systemd 单元并做 60s 健康检查（失败回滚到上一个 release）。可用参数：`--port`、`--token`（不传则随机生成或沿用已有 `control.env`）、`--install-root`、`--state-dir`、`--dsh-group`、`--python-bin`（显式使用现场的 Python 3.14，须与 `pydeps/` 兼容）。
+安装器自动识别托管环境：正常 Linux 主机使用 systemd；容器、受限环境或没有运行中 systemd 的机器自动切换到纯进程托管（pid + 日志），无需额外参数。也可以用 `--service-manager auto|systemd|process|none` 显式选择。`inferbench-service <control|agent> start|stop|restart|status|logs` 在两种模式下提供一致的服务管理接口。
+
+控制面单机部署：
+
+```bash
+sudo bash inferbench-installer-x86_64-<date>.run --mode control --advertise-host <CONTROL_IP>
+```
+
+也可直接从 tar 包安装：
+
+```bash
+tar -xzf inferbench-offline-kit-x86_64-<date>.tar.gz \
+  deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-offline-kit-x86_64-<date>.tar.gz --mode control
+```
+
+安装器解压到 `/opt/inferbench/releases/<timestamp>_<pid>`、原子切换 `current`、写入权限 `600` 的 `control.env` / `agent.env` 与 `640` 的 `/etc/inferbench/dsh-client.env`，启动后做 60s 健康检查；升级失败会回滚旧 release、环境文件、unit/进程配置并重启旧服务。常用参数包括 `--install-root`、`--env-dir`、`--state-dir`、`--port`/`--control-port`、`--token`、`--token-file`、`--dsh-group`、`--python-bin`。
+
+非 root 用户可使用完全自定义目录（状态、环境和日志默认落在安装根目录内）：
+
+```bash
+./inferbench-installer-x86_64-<date>.run --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
+```
 
 算力节点接入（在控制机生成带 Token 的单行引导命令后，到目标节点执行）：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
-  --kit-tar inferbench-offline-kit-x86_64-<date>.tar.gz \
+  --kit-tar inferbench-installer-x86_64-<date>.run \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-也可直接执行生成好的 `inferbench-agent-<arch>-<date>.run`（同样无需手动解压）：
+或直接把主安装器与权限 `600` 的 token 文件复制到目标节点：
 
 ```bash
-sudo bash inferbench-agent-x86_64-<date>.run \
+sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
   --control-url http://<control-host>:8800 \
-  --token <CLUSTER_TOKEN> \
-  --node-id <NODE_ID>
+  --token-file /root/inferbench.token \
+  --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-`bootstrap-agent.sh` 的必需参数为 `--control-url`、`--token`、`--kit-tar`，可选 `--node-id`、`--host-ip`、`--vendor`（`hygon` / `ascend`）、`--port`（默认 8810）、`--install-root`、`--version`、`--python-bin`（显式使用现场的 Python 3.14，须与 `pydeps/` 兼容）。Agent 启动后自动注册并周期心跳。
+`--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`control.env` 中的 token 可直接作为 `--token-file` 来源；token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
 
 ## 端口与网络
 
@@ -143,6 +166,15 @@ kubectl delete namespace inferbench-lab
 ```
 
 该脚本会构建本地镜像、对当前 kubectl context 的 `inferbench-lab` namespace 做 apply/scale/exec，并写删 `verify_state.json`；不是单元测试，请在确认集群归属后运行。可用 `INFERBENCH_SKIP_BUILD=1` 复用上一镜像。
+
+安装包本身也有一键 Kubernetes 验收，覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
+
+```bash
+INFERBENCH_RUN_INSTALLER=$PWD/var/kits/inferbench-installer-aarch64-<date>.run \
+  bash deploy/k8s/verify-installer-k8s.sh
+```
+
+该脚本只创建并清理自己的唯一 namespace、Secret 与 Docker 镜像；Pod 内使用无 systemd 的进程托管模式，验证跨 Pod 注册、服务状态、Web UI、`doctor` 与 all-in-one 开箱即用流程。
 
 ## 升级与回滚
 

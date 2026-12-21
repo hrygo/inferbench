@@ -92,6 +92,16 @@ class TestWave10OperationalReadiness(unittest.TestCase):
             self.assertIn("--node-id node-4", bs["command"])
             self.assertIn("--host-ip 203.0.113.234", bs["command"])
 
+            bs_run = svc.build_bootstrap_command(
+                {
+                    "control_url": f"http://{ctrl_host}:8800",
+                    "kit_tar": "inferbench-installer-x86_64-20261219.run",
+                    "node_id": "node-4",
+                }
+            )
+            self.assertTrue(bs_run["command"].startswith("sudo bash inferbench-installer-x86_64-20261219.run --mode agent"))
+            self.assertNotIn("tar -xzf", bs_run["command"])
+
             # 4. OfflineKitBuilder bundles QUICKSTART.md & records it in kit_manifest.json
             built = OfflineKitBuilder(repo_root).build(arches=("x86_64",), output_dir=root / "kits")
             with tarfile.open(built[0].archive_path, "r:gz") as tar:
@@ -99,7 +109,11 @@ class TestWave10OperationalReadiness(unittest.TestCase):
                 self.assertIn("QUICKSTART.md", names)
                 qs_member = tar.extractfile("QUICKSTART.md")
                 assert qs_member is not None
-                self.assertIn("inferbench doctor", qs_member.read().decode("utf-8"))
+                quickstart = qs_member.read().decode("utf-8")
+                self.assertIn("inferbench doctor", quickstart)
+                self.assertIn("inferbench-installer-x86_64", quickstart)
+                self.assertIn("--mode all", quickstart)
+                self.assertIn("inferbench-service", quickstart)
                 mf_member = tar.extractfile("kit_manifest.json")
                 assert mf_member is not None
                 mf = json.loads(mf_member.read().decode("utf-8"))
