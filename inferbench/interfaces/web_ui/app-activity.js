@@ -14,6 +14,7 @@ const EVENT_TYPE_META = {
   stage_completed: { label: "阶段完成", cat: "experiment" },
   stage_failed: { label: "阶段失败", cat: "experiment" },
   safety_gate_tripped: { label: "红线熔断", cat: "experiment" },
+  observability_alert: { label: "观测告警", cat: "node" },
   lease_renew_warning: { label: "租约告警", cat: "node" },
   lease_renewed: { label: "租约恢复", cat: "node" },
   node_registered: { label: "节点注册", cat: "node" },
@@ -83,6 +84,10 @@ function pushActivityEvent(raw) {
   try { parsed = JSON.parse(String(raw || "")); } catch (err) { parsed = { type: "raw", message: String(raw || "") }; }
   if (parsed && parsed.type === "telemetry_sample") {
     if (typeof ingestTelemetrySampleEvent === "function") ingestTelemetrySampleEvent(parsed);
+    return parsed;
+  }
+  if (parsed && parsed.type === "node_telemetry") {
+    if (typeof ingestNodeTelemetryEvent === "function") ingestNodeTelemetryEvent(parsed);
     return parsed;
   }
   if (parsed && parsed.type === "stage_progress") {

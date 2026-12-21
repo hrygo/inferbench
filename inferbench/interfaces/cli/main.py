@@ -71,7 +71,12 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         return 2
     from inferbench.interfaces.control_api.app import create_control_fastapi_app
 
-    svc = ControlPlaneService(state_dir=Path(args.state_dir), cluster_token=args.cluster_token)
+    svc = ControlPlaneService(
+        state_dir=Path(args.state_dir),
+        cluster_token=args.cluster_token,
+        auto_start_fleet_observer=True,
+        telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
+    )
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
     if reconciled or reconciled_exports:
@@ -113,6 +118,8 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         loadgen_router=build_default_loadgen_router(runner),
         work_root=Path(args.work_dir),
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
+        telemetry_sample_interval_sec=float(args.telemetry_interval),
+        auto_start_sampler=not bool(args.no_auto_sampler),
     )
     registrar: ControlPlaneRegistrar | None = None
     if str(args.control_url or "").strip():
@@ -125,6 +132,8 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
             capabilities_fn=svc.capabilities,
             host_ip=str(args.host_ip or ""),
             interval_sec=float(args.heartbeat_interval),
+            telemetry_snapshot_fn=svc.latest_telemetry,
+            sampler_status_fn=svc.get_telemetry_sampler_status,
         )
     app = create_agent_fastapi_app(svc, registrar=registrar)
     try:
@@ -544,6 +553,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctrl.add_argument("--port", type=int, default=_env_listen_port("INFERBENCH_CONTROL_PORT", 8800))
     p_ctrl.add_argument("--state-dir", default=default_state_dir())
     p_ctrl.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
+    p_ctrl.add_argument(
+        "--telemetry-sync-interval",
+        type=float,
+        default=float(os.environ.get("INFERBENCH_TELEMETRY_SYNC_INTERVAL_SEC", "15.0")),
+    )
     p_ctrl.set_defaults(func=_cmd_serve_control)
 
     p_agent = sub.add_parser("serve-agent", aliases=["agent"], help="Start compute-node inferbench-agent HTTP server")
@@ -569,6 +583,12 @@ def build_parser() -> argparse.ArgumentParser:
             "default rejects remote metrics URLs"
         ),
     )
+    p_agent.add_argument(
+        "--telemetry-interval",
+        type=float,
+        default=float(os.environ.get("INFERBENCH_TELEMETRY_INTERVAL_SEC", "5.0")),
+    )
+    p_agent.add_argument("--no-auto-sampler", action="store_true")
     p_agent.set_defaults(func=_cmd_serve_agent)
 
     p_nodes = sub.add_parser("nodes", help="List or register nodes in local control-plane state")

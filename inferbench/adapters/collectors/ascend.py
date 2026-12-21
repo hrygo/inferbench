@@ -11,7 +11,7 @@ from inferbench.adapters.collectors.host_psutil import collect_host_metrics
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
 from inferbench.domain.calculators import compute_hbm_utilization_pct, mib_to_gib
-from inferbench.domain.models import Arch, NodeCapabilities, TelemetrySample, Vendor
+from inferbench.domain.models import Arch, CardTelemetry, NodeCapabilities, TelemetrySample, Vendor
 from inferbench.ports.runner import CommandRunnerPort
 
 # Matches typical `npu-smi info` HBM column like `45120 / 65536` (MB/MiB) and AICore util
@@ -80,6 +80,7 @@ class AscendCollector:
         temp_max_c: float | None = None
         power_total_w: float | None = None
         hw_health_ok: bool | None = None
+        cards: tuple[CardTelemetry, ...] = ()
 
         if res.timed_out:
             status = "timeout"
@@ -89,6 +90,9 @@ class AscendCollector:
             err_msg = res.error or res.stderr.strip() or f"npu-smi exit {res.returncode}"
         else:
             pairs = _extract_npu_hbm_pairs(res.stdout)
+            used_g: list[float] = []
+            tot_g: list[float] = []
+            pcts: list[float] = []
             if pairs:
                 used_g = [mib_to_gib(u) for u, _ in pairs]
                 tot_g = [mib_to_gib(t) for _, t in pairs]
@@ -102,13 +106,29 @@ class AscendCollector:
                 util_min = round(min(utils), 2)
                 util_max = round(max(utils), 2)
 
-            health_ok, temps, powers = _extract_npu_health_sensors(res.stdout)
+            health_ok, temps, powers, per_card_health = _extract_npu_health_sensors_detail(res.stdout)
             if health_ok is not None:
                 hw_health_ok = health_ok
             if temps:
                 temp_max_c = round(max(temps), 1)
             if powers:
                 power_total_w = round(sum(powers), 1)
+
+            n_cards = max(len(pairs), len(utils), len(temps), len(powers), len(per_card_health))
+            if n_cards > 0:
+                cards = tuple(
+                    CardTelemetry(
+                        card_index=i,
+                        hbm_used_gib=round(used_g[i], 2) if i < len(used_g) else None,
+                        hbm_total_gib=round(tot_g[i], 2) if i < len(tot_g) else None,
+                        hbm_pct=round(pcts[i], 2) if i < len(pcts) else None,
+                        util_pct=round(utils[i], 2) if i < len(utils) else None,
+                        temp_c=round(temps[i], 1) if i < len(temps) else None,
+                        power_w=round(powers[i], 1) if i < len(powers) else None,
+                        health_ok=per_card_health[i] if i < len(per_card_health) else hw_health_ok,
+                    )
+                    for i in range(n_cards)
+                )
 
         util_imbalance = (
             round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
@@ -149,6 +169,7 @@ class AscendCollector:
             engine_decode_time_avg_ms=em.decode_time_avg_ms,
             collector_status=status,
             collector_error=err_msg,
+            cards=cards,
         )
 
     def preflight(self, *, node_id: str, output_dir: Path) -> Path:
@@ -180,6 +201,14 @@ def _extract_npu_hbm_pairs(stdout: str) -> list[tuple[float, float]]:
 
 def _extract_npu_health_sensors(stdout: str) -> tuple[bool | None, list[float], list[float]]:
     """Extract (all_ok, temps_c, powers_w) from `npu-smi info` card rows."""
+    all_ok, temps, powers, _per_card = _extract_npu_health_sensors_detail(stdout)
+    return all_ok, temps, powers
+
+
+def _extract_npu_health_sensors_detail(
+    stdout: str,
+) -> tuple[bool | None, list[float], list[float], list[bool]]:
+    """Extract (all_ok, temps_c, powers_w, per_card_ok) from `npu-smi info` card rows."""
     statuses: list[str] = []
     temps: list[float] = []
     powers: list[float] = []
@@ -194,5 +223,6 @@ def _extract_npu_health_sensors(stdout: str) -> tuple[bool | None, list[float], 
             powers.append(val_a)
             temps.append(val_b)
     if not statuses:
-        return None, [], []
-    return all(s == "OK" for s in statuses), temps, powers
+        return None, [], [], []
+    per_card_ok = [s == "OK" for s in statuses]
+    return all(per_card_ok), temps, powers, per_card_ok

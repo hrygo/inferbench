@@ -98,6 +98,10 @@ class TelemetryRingBuffer:
         with self._lock:
             self._buf.clear()
 
+    def latest(self) -> dict[str, Any] | None:
+        with self._lock:
+            return dict(self._buf[-1]) if self._buf else None
+
 
 class BackgroundTelemetrySampler:
     """Optional daemon thread that periodically samples telemetry into a TelemetryRingBuffer."""
@@ -109,11 +113,13 @@ class BackgroundTelemetrySampler:
         collect_fn: Callable[[tuple[str, ...]], dict[str, Any]],
         interval_sec: float = 1.0,
         metrics_urls: tuple[str, ...] = (),
+        metrics_urls_fn: Callable[[], tuple[str, ...]] | None = None,
     ) -> None:
         self._buffer = buffer
         self._collect_fn = collect_fn
         self._interval_sec = max(_MIN_INTERVAL_SEC, min(float(interval_sec), _MAX_INTERVAL_SEC))
         self._metrics_urls = tuple(metrics_urls)
+        self._metrics_urls_fn = metrics_urls_fn
         self._lock = threading.RLock()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -188,6 +194,14 @@ class BackgroundTelemetrySampler:
             with self._lock:
                 urls = self._metrics_urls
                 interval = self._interval_sec
+                urls_fn = self._metrics_urls_fn
+            if not urls and urls_fn is not None:
+                try:
+                    discovered = urls_fn()
+                    if discovered:
+                        urls = tuple(discovered)
+                except Exception:
+                    pass
             try:
                 sample = self._collect_fn(urls)
                 if isinstance(sample, dict):

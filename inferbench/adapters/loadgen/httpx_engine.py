@@ -12,6 +12,7 @@ import time
 import urllib.error
 import urllib.request
 import zlib
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -197,10 +198,13 @@ class _LiveAccumulator:
         self.cold_ttfts = BoundedReservoir(capacity=5_000)
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
         self.soak = RollingSoakTracker(window_sec=window_sec) if self.duration_sec > 0 else None
+        self.win_sec = 15.0
+        self._win_events: deque[tuple[float, bool, int, float | None, float | None, float | None]] = deque()
         self.last_emit = 0.0
 
     def record(self, tr: RequestTraceRecord, is_cold: bool) -> None:
         snap: dict[str, Any] | None = None
+        now_rec = time.monotonic()
         with self.lock:
             self.count += 1
             ok = not tr.error_code and 200 <= tr.http_status < 300
@@ -225,9 +229,15 @@ class _LiveAccumulator:
                     self.tag_leak += 1
             else:
                 self.error_count += 1
+            self._win_events.append(
+                (now_rec, ok, tr.completion_tokens if ok else 0, tr.ttft_ms if ok else None, tr.tpot_ms if ok else None, tr.itl_ms if ok else None)
+            )
+            cutoff = now_rec - self.win_sec
+            while self._win_events and self._win_events[0][0] < cutoff:
+                self._win_events.popleft()
             if self.soak is not None:
                 self.soak.record(tr)
-            now = time.monotonic()
+            now = now_rec
             if self.progress_cb is not None and (now - self.last_emit >= 1.0 or (self.duration_sec <= 0 and self.count == self.total_est)):
                 self.last_emit = now
                 elapsed = max(0.001, now - self.t0)
@@ -236,6 +246,12 @@ class _LiveAccumulator:
                 else:
                     rate = self.count / elapsed
                     eta = max(0.0, (self.total_est - self.count) / rate) if rate > 0 else 0.0
+                win_span = max(0.5, min(self.win_sec, elapsed))
+                win_n = len(self._win_events)
+                win_toks = sum(item[2] for item in self._win_events)
+                win_errs = sum(1 for item in self._win_events if not item[1])
+                win_ttfts = [item[3] for item in self._win_events if item[3] is not None]
+                win_tpots = [item[4] for item in self._win_events if item[4] is not None]
                 snap = {
                     "completed": self.count,
                     "total": self.total_est if self.duration_sec <= 0 else None,
@@ -247,9 +263,16 @@ class _LiveAccumulator:
                     "eta_sec": round(eta, 1),
                     "current_rps": round(self.count / elapsed, 3),
                     "current_tps": round(self.total_out_tokens / elapsed, 2),
+                    "win_rps": round(win_n / win_span, 3),
+                    "win_tps": round(win_toks / win_span, 2),
+                    "win_error_rate": round(win_errs / win_n, 4) if win_n else 0.0,
+                    "win_ttft_p95_ms": percentile(win_ttfts, 95.0) if win_ttfts else None,
+                    "win_tpot_p95_ms": percentile(win_tpots, 95.0) if win_tpots else None,
                     "ttft_p50_ms": self.ttfts.pct(50.0),
                     "ttft_p95_ms": self.ttfts.pct(95.0),
                     "tpot_p95_ms": self.tpots.pct(95.0),
+                    "itl_p95_ms": self.itls.pct(95.0),
+                    "phase": "running",
                     "soak_windows": self.soak.recent_windows(12) if self.soak else [],
                 }
         if snap is not None and self.progress_cb is not None:

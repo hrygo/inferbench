@@ -105,10 +105,12 @@ function renderNodeCard(node) {
       '<div><dt>时钟漂移</dt><dd class="' + skewCls + '">' + esc(formatSkew(node.clock_skew_ms)) + '</dd></div>' +
       '<div><dt>最后心跳</dt><dd title="' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</dd></div>' +
     '</dl>' +
+    (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node) : "") +
     (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
     '<div class="node-actions">' +
       '<button class="btn btn--primary btn--small" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
       '<div class="node-actions-secondary">' +
+        '<button class="btn btn--secondary btn--small" type="button" data-observe-node="' + esc(nid) + '">' + iconSvg("ic-chart", "ui-icon--xs") + '<span class="btn-label">实时观测</span></button>' +
         '<button class="btn btn--secondary btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
         '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
       '</div>' +
@@ -575,6 +577,8 @@ function wireAddNodeEvents() {
     if (ca) { copyTextWithToast(ca.getAttribute("data-copy-addr"), "节点地址"); return; }
     const u = el.closest("[data-use-node]");
     if (u) { selectNode(u.getAttribute("data-use-node")); return; }
+    const obs = el.closest("[data-observe-node]");
+    if (obs && typeof openNodeObserveDialog === "function") { void openNodeObserveDialog(obs.getAttribute("data-observe-node")); return; }
     const p = el.closest("[data-preflight]");
     if (p) { void runPreflight(p); return; }
     const d = el.closest("[data-deploy-node]");

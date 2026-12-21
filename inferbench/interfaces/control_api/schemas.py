@@ -32,6 +32,12 @@ if BaseModel is not None:
     class NodeHeartbeatRequest(BaseModel):
         peer_wall_clock_ns: int | None = None
         agent_version: str | None = None
+        latest_telemetry: dict[str, Any] | None = None
+        sampler_status: dict[str, Any] | None = None
+
+    class NodeSamplerStartRequest(BaseModel):
+        interval_sec: float | None = Field(default=None, ge=0.2, le=60.0)
+        metrics_urls: list[str] | None = None
 
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
@@ -118,6 +124,7 @@ if BaseModel is not None:
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
     NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
+    NodeSamplerStartRequest = dict  # type: ignore[misc,assignment]
     BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
     NodeDeployAgentRequest = dict  # type: ignore[misc,assignment]
     NodeSshTestRequest = dict  # type: ignore[misc,assignment]

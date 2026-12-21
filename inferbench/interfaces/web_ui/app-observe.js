@@ -1,9 +1,12 @@
 "use strict";
-// Real-time observability renderer: live mission control, pure-SVG sparklines,
-// stage gate check pills, and 24h rolling soak drift diagnostics (zero external deps).
+// Real-time experiment observability renderer: live mission control, dual-track
+// sliding-window loadgen metrics, hardware/engine SVG sparklines, stage bands,
+// alert annotations, baseline/cooldown padding, and soak drift diagnostics.
 
 const LIVE_RUN_CACHE = new Map();
 const LIVE_TELEMETRY_CACHE = new Map();
+const LIVE_PROGRESS_CACHE = new Map();
+let runObsPadSec = 0;
 
 function formatCompactElapsed(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -19,8 +22,43 @@ function ingestLiveProgressEvent(ev) {
   const key = String(ev.experiment_id);
   const prev = LIVE_RUN_CACHE.get(key) || {};
   LIVE_RUN_CACHE.set(key, Object.assign({}, prev, ev, { _ts: Date.now() }));
+  if (ev.run_id) {
+    const rk = String(ev.run_id);
+    const pArr = LIVE_PROGRESS_CACHE.get(rk) || [];
+    pArr.push(Object.assign({ ts_ns: Date.now() * 1e6 }, ev));
+    if (pArr.length > 240) pArr.splice(0, pArr.length - 240);
+    LIVE_PROGRESS_CACHE.set(rk, pArr);
+  }
   if (typeof renderLedger === "function" && state.view === "runs") {
     renderLedger();
+  }
+  if (ui.detailPanel && ui.detailPanel.open && state.activeDetailExpId === key && ui.detailObserve) {
+    const missionEl = ui.detailObserve.querySelector("[data-live-mission-slot]");
+    if (missionEl) {
+      missionEl.innerHTML = renderLiveMissionControl(
+        {
+          active_seq_no: ev.seq_no,
+          active_stage_name: ev.stage_name,
+          elapsed_sec: ev.elapsed_sec,
+          progress: ev,
+          stages: lastDetailData && lastDetailData.live ? lastDetailData.live.stages : (lastDetailData ? lastDetailData.stages : [])
+        },
+        lastDetailData ? lastDetailData.stages : [],
+        lastDetailData && lastDetailData.plan ? lastDetailData.plan.stages : []
+      );
+    }
+    const runId = String(ev.run_id || "");
+    const slot = ui.detailObserve.querySelector("[data-telemetry-slot]");
+    if (runId && slot) {
+      slot.innerHTML = renderTelemetryCharts(
+        LIVE_TELEMETRY_CACHE.get(runId) || [],
+        {
+          progressSeries: LIVE_PROGRESS_CACHE.get(runId) || [],
+          stages: lastDetailData ? lastDetailData.stages : [],
+          padSec: runObsPadSec
+        }
+      );
+    }
   }
 }
 
@@ -28,18 +66,39 @@ function ingestTelemetrySampleEvent(ev) {
   if (!ev || !ev.run_id) return;
   const key = String(ev.run_id);
   const arr = LIVE_TELEMETRY_CACHE.get(key) || [];
-  const baseTs = arr.length ? (arr[0].elapsed_sec || 0) : 0;
-  const nextElapsed = arr.length ? ((arr[arr.length - 1].elapsed_sec || 0) + 3) : baseTs;
+  const nextElapsed = arr.length ? ((arr[arr.length - 1].elapsed_sec || 0) + 2) : 0;
   arr.push({
     elapsed_sec: nextElapsed,
+    ts_ns: ev.ts_ns,
     hbm_peak_pct: ev.hbm_peak_pct,
+    card_util_avg_pct: ev.card_util_avg_pct,
+    card_util_imbalance_pct: ev.card_util_imbalance_pct,
+    card_temp_max_c: ev.card_temp_max_c,
+    card_power_total_w: ev.card_power_total_w,
     host_ram_pct: ev.host_ram_pct,
+    cpu_util_pct: ev.cpu_util_pct,
+    engine_kv_cache_usage_pct: ev.engine_kv_cache_usage_pct,
     engine_cache_hit_rate: ev.engine_cache_hit_rate,
-    current_tps: ev.current_tps,
-    ttft_p95_ms: ev.ttft_p95_ms
+    engine_running_requests: ev.engine_running_requests,
+    engine_queue_depth: ev.engine_queue_depth,
+    engine_retracted_total: ev.engine_retracted_total
   });
-  if (arr.length > 180) LIVE_TELEMETRY_CACHE.set(key, arr.filter((_, i) => i % 2 === 0));
+  if (arr.length > 240) LIVE_TELEMETRY_CACHE.set(key, arr.filter((_, i) => i % 2 === 0));
   else LIVE_TELEMETRY_CACHE.set(key, arr);
+
+  if (ui.detailPanel && ui.detailPanel.open && ev.experiment_id && state.activeDetailExpId === String(ev.experiment_id) && ui.detailObserve) {
+    const slot = ui.detailObserve.querySelector("[data-telemetry-slot]");
+    if (slot) {
+      slot.innerHTML = renderTelemetryCharts(
+        LIVE_TELEMETRY_CACHE.get(key) || [],
+        {
+          progressSeries: LIVE_PROGRESS_CACHE.get(key) || [],
+          stages: lastDetailData ? lastDetailData.stages : [],
+          padSec: runObsPadSec
+        }
+      );
+    }
+  }
 }
 
 function getLiveExperimentSummary(expId) {
@@ -94,7 +153,7 @@ function renderSparklineCard(title, valueText, points, opts) {
     threshSvg = '<line class="sparkline-threshold" x1="0" y1="' + ty + '" x2="' + w + '" y2="' + ty + '" />';
   }
   const fmt = o.unit ? ((x) => formatNumber(x, o.decimals !== undefined ? o.decimals : 1) + o.unit) : ((x) => formatNumber(x, 1));
-  const gid = "sg_" + title.replace(/[^a-zA-Z0-9]/g, "") + "_" + tone;
+  const gid = "sg_" + title.replace(/[^a-zA-Z0-9]/g, "") + "_" + tone + "_" + Math.floor(Math.random() * 1e4);
   return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
     '<div class="sparkline-head"><span>' + esc(title) + '</span><strong>' + esc(valueText) + '</strong></div>' +
     '<svg class="sparkline-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
@@ -141,6 +200,16 @@ function renderLiveMissionControl(live, stages, planStages) {
     '</span>';
   }).join("");
 
+  const winTps = prog.win_tps !== undefined && prog.win_tps !== null ? formatNumber(prog.win_tps, 1) : "—";
+  const cumTps = prog.current_tps !== undefined && prog.current_tps !== null ? formatNumber(prog.current_tps, 1) : "—";
+  const winTtft = prog.win_ttft_p95_ms !== undefined && prog.win_ttft_p95_ms !== null
+    ? formatNumber(prog.win_ttft_p95_ms, 0) + " ms"
+    : (prog.ttft_p95_ms !== undefined && prog.ttft_p95_ms !== null ? formatNumber(prog.ttft_p95_ms, 0) + " ms" : "—");
+  const tpot = prog.win_tpot_p95_ms !== undefined && prog.win_tpot_p95_ms !== null
+    ? formatNumber(prog.win_tpot_p95_ms, 1) + " ms"
+    : (prog.tpot_p95_ms !== undefined && prog.tpot_p95_ms !== null ? formatNumber(prog.tpot_p95_ms, 1) + " ms" : "—");
+  const inFlight = prog.in_flight !== undefined && prog.in_flight !== null ? String(prog.in_flight) : "—";
+
   return '<section class="live-mission-card" aria-label="实时执行态势">' +
     '<div class="mission-top">' +
       '<div class="mission-stage-info">' +
@@ -148,8 +217,10 @@ function renderLiveMissionControl(live, stages, planStages) {
         '<strong class="mission-prog-text">' + esc(progLabel) + '</strong>' +
       '</div>' +
       '<div class="mission-kpis">' +
-        '<span>TPS <strong>' + (prog.current_tps !== undefined && prog.current_tps !== null ? esc(formatNumber(prog.current_tps, 1)) : "—") + '</strong></span>' +
-        '<span>TTFT P95 <strong>' + (prog.ttft_p95_ms !== undefined && prog.ttft_p95_ms !== null ? esc(formatNumber(prog.ttft_p95_ms, 0) + " ms") : "—") + '</strong></span>' +
+        '<span>瞬时/均值 TPS <strong>' + esc(winTps) + ' / ' + esc(cumTps) + '</strong></span>' +
+        '<span>TTFT P95 <strong>' + esc(winTtft) + '</strong></span>' +
+        '<span>TPOT P95 <strong>' + esc(tpot) + '</strong></span>' +
+        '<span>并发中 <strong>' + esc(inFlight) + '</strong></span>' +
         '<span>ETA <strong>' + (prog.eta_sec !== undefined && prog.eta_sec !== null ? esc(formatCompactElapsed(prog.eta_sec)) : "—") + '</strong></span>' +
       '</div>' +
     '</div>' +
@@ -163,48 +234,84 @@ function renderTelemetryCharts(series, fallback) {
   const fb = fallback && typeof fallback === "object" ? fallback : {};
   const soakWins = Array.isArray(fb.soakWindows) ? fb.soakWindows : [];
   const stageList = Array.isArray(fb.stages) ? fb.stages : [];
-  if (!rows.length && soakWins.length < 2 && stageList.length < 2) {
+  const progRows = Array.isArray(fb.progressSeries) ? fb.progressSeries : [];
+  const annotations = Array.isArray(fb.annotations) ? fb.annotations : [];
+  const padSec = Number(fb.padSec || 0);
+
+  if (!rows.length && !progRows.length && soakWins.length < 2 && stageList.length < 2) {
     return '<div class="sparkline-placeholder">' + iconSvg("ic-chart", "ui-icon--sm") + '<span>暂无时序遥测采样点</span></div>';
   }
   const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
-  const countFinite = (arr) => arr.reduce((c, v) => c + (isNum(v) ? 1 : 0), 0);
-  const pickSeries = (primary, fbSoak, fbStages) => {
-    if (countFinite(primary) >= 2) return primary;
-    if (countFinite(fbSoak) >= 2) return fbSoak;
-    if (countFinite(fbStages) >= 2) return fbStages;
-    return primary;
-  };
   const lastFinite = (arr) => {
     for (let i = arr.length - 1; i >= 0; i--) {
       if (isNum(arr[i])) return Number(arr[i]);
     }
     return null;
   };
-  const hbmPts = rows.length ? rows.map((r) => r.hbm_peak_pct) : stageList.map((s) => s && s.telemetry && s.telemetry.hbm_peak_pct);
+  const countFinite = (arr) => arr.reduce((c, v) => c + (isNum(v) ? 1 : 0), 0);
+
+  const hbmPts = rows.map((r) => r.hbm_peak_pct);
+  const utilPts = rows.map((r) => r.card_util_avg_pct);
+  const tempPts = rows.map((r) => r.card_temp_max_c);
   const ramPts = rows.map((r) => r.host_ram_pct);
-  const kvPts = rows.map((r) => (r.engine_cache_hit_rate !== null && r.engine_cache_hit_rate !== undefined ? Number(r.engine_cache_hit_rate) * 100 : null));
-  const hasKv = countFinite(kvPts) >= 2;
-  const tpsPts = pickSeries(
-    rows.map((r) => r.current_tps),
-    soakWins.map((w) => w && w.agg_output_tps),
-    stageList.map((s) => s && s.metrics && s.metrics.agg_output_tps)
-  );
-  const ttftPts = pickSeries(
-    rows.map((r) => r.ttft_p95_ms),
-    soakWins.map((w) => w && w.ttft_p95_ms),
-    stageList.map((s) => s && s.metrics && s.metrics.ttft_p95_ms)
-  );
+  const cpuPts = rows.map((r) => r.cpu_util_pct);
+  const kvUsagePts = rows.map((r) => r.engine_kv_cache_usage_pct);
+  const hitPts = rows.map((r) => (isNum(r.engine_cache_hit_rate) ? Number(r.engine_cache_hit_rate) * 100 : null));
+  const queuePts = rows.map((r) => r.engine_queue_depth);
+
+  const tpsPts = countFinite(progRows.map((p) => p.win_tps)) >= 2
+    ? progRows.map((p) => p.win_tps)
+    : (countFinite(progRows.map((p) => p.cum_tps)) >= 2
+        ? progRows.map((p) => p.cum_tps)
+        : soakWins.map((w) => w && w.agg_output_tps));
+  const ttftPts = countFinite(progRows.map((p) => p.win_ttft_p95_ms)) >= 2
+    ? progRows.map((p) => p.win_ttft_p95_ms)
+    : (countFinite(progRows.map((p) => p.ttft_p95_ms)) >= 2
+        ? progRows.map((p) => p.ttft_p95_ms)
+        : soakWins.map((w) => w && w.ttft_p95_ms));
+  const tpotPts = countFinite(progRows.map((p) => p.win_tpot_p95_ms)) >= 2
+    ? progRows.map((p) => p.win_tpot_p95_ms)
+    : progRows.map((p) => p.tpot_p95_ms);
+  const inflightPts = progRows.map((p) => p.in_flight);
+
   const hbm = lastFinite(hbmPts);
+  const util = lastFinite(utilPts);
+  const temp = lastFinite(tempPts);
   const ram = lastFinite(ramPts);
-  const kv = lastFinite(kvPts);
+  const cpu = lastFinite(cpuPts);
+  const kvUse = lastFinite(kvUsagePts);
+  const hit = lastFinite(hitPts);
+  const queue = lastFinite(queuePts);
   const tps = lastFinite(tpsPts);
   const ttft = lastFinite(ttftPts);
-  return '<div class="sparkline-grid">' +
-    renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbm !== null && hbm >= 90 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1 }) +
-    renderSparklineCard("主机 RAM", ram !== null ? formatNumber(ram, 1) + "%" : "—", ramPts, { tone: "cyan", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1 }) +
-    renderSparklineCard(hasKv ? "KV 缓存命中率" : "吞吐 TPS", hasKv ? (kv !== null ? formatNumber(kv, 1) + "%" : "—") : (tps !== null ? formatNumber(tps, 1) : "—"), hasKv ? kvPts : tpsPts, { tone: "success", min: 0, unit: hasKv ? "%" : "", decimals: 1 }) +
-    renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0 }) +
+  const tpot = lastFinite(tpotPts);
+  const inflight = lastFinite(inflightPts);
+
+  const padToggle = '<div class="obs-toolbar-row">' +
+    '<span class="obs-toolbar-label">硬件/引擎与发压双轨趋势</span>' +
+    '<div class="obs-pad-seg" role="group" aria-label="前后基线扩展">' +
+      '<button type="button" class="btn btn--ghost btn--small" data-run-pad="0" aria-pressed="' + (padSec === 0 ? "true" : "false") + '">仅实验区间</button>' +
+      '<button type="button" class="btn btn--ghost btn--small" data-run-pad="300" aria-pressed="' + (padSec === 300 ? "true" : "false") + '">含前后 5m 基线</button>' +
+    '</div>' +
   '</div>';
+
+  const alertsHtml = annotations.length && typeof renderObsEventsList === "function"
+    ? '<div class="obs-inline-alerts">' + renderObsEventsList(annotations.filter((a) => a.severity !== "info").slice(0, 6), "") + '</div>'
+    : "";
+
+  return padToggle +
+    '<div class="sparkline-grid sparkline-grid--obs">' +
+      renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbm !== null && hbm >= 90 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1 }) +
+      renderSparklineCard("加速卡利用率", util !== null ? formatNumber(util, 1) + "%" : "—", utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1 }) +
+      renderSparklineCard("峰值温度", temp !== null ? formatNumber(temp, 1) + "°C" : "—", tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
+      renderSparklineCard("主机 RAM / CPU", (ram !== null ? formatNumber(ram, 0) + "%" : "—") + " / " + (cpu !== null ? formatNumber(cpu, 0) + "%" : "—"), ramPts, { tone: "accent", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1 }) +
+      renderSparklineCard("KV Cache 占用", kvUse !== null ? formatNumber(kvUse, 1) + "%" : "—", kvUsagePts, { tone: kvUse !== null && kvUse >= 92 ? "danger" : "warn", min: 0, max: 100, threshold: 80, unit: "%", decimals: 1 }) +
+      renderSparklineCard("前缀命中 / 排队", (hit !== null ? formatNumber(hit, 1) + "%" : "—") + " / " + (queue !== null ? formatNumber(queue, 0) : "—"), countFinite(hitPts) >= 2 ? hitPts : queuePts, { tone: "success", min: 0, unit: countFinite(hitPts) >= 2 ? "%" : "", decimals: 1 }) +
+      renderSparklineCard("滑窗 TPS", tps !== null ? formatNumber(tps, 1) : "—", tpsPts, { tone: "success", min: 0, decimals: 1 }) +
+      renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0 }) +
+      renderSparklineCard("TPOT P95", tpot !== null ? formatNumber(tpot, 1) + " ms" : "—", tpotPts, { tone: "cyan", min: 0, threshold: 45, unit: " ms", decimals: 1 }) +
+      renderSparklineCard("在途并发", inflight !== null ? formatNumber(inflight, 0) : "—", inflightPts, { tone: "accent", min: 0, decimals: 0 }) +
+    '</div>' + alertsHtml;
 }
 
 function renderSoakDriftSection(soakWindows, soakDrift) {
@@ -245,11 +352,29 @@ function renderSoakDriftSection(soakWindows, soakDrift) {
 async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
   if (!runId || !containerEl) return;
   try {
-    const res = await fetchJson("/v1/runs/" + encodeURIComponent(runId) + "/telemetry?limit=180");
+    const res = await fetchJson(
+      "/v1/runs/" + encodeURIComponent(runId) +
+      "/telemetry?limit=240&include_progress=true&pad_sec=" + encodeURIComponent(String(runObsPadSec))
+    );
     if (state.activeDetailExpId !== expId) return;
     const samples = Array.isArray(res && res.samples) ? res.samples : [];
+    const progressSeries = Array.isArray(res && res.progress_series) ? res.progress_series : [];
+    const annotations = Array.isArray(res && res.annotations) ? res.annotations : [];
+    LIVE_TELEMETRY_CACHE.set(String(runId), samples.slice());
+    LIVE_PROGRESS_CACHE.set(String(runId), progressSeries.slice());
     const target = containerEl.querySelector("[data-telemetry-slot]");
-    if (target) target.innerHTML = renderTelemetryCharts(samples, fallback);
+    if (target) {
+      target.innerHTML = renderTelemetryCharts(
+        samples,
+        Object.assign({}, fallback || {}, { progressSeries, annotations, padSec: runObsPadSec })
+      );
+      target.querySelectorAll("[data-run-pad]").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          runObsPadSec = Number(btn.getAttribute("data-run-pad") || 0);
+          void fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback);
+        });
+      });
+    }
   } catch (_err) {
     /* keep placeholder silently when run has no telemetry yet */
   }

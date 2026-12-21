@@ -11,7 +11,7 @@ from inferbench.adapters.collectors.host_psutil import collect_host_metrics
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
 from inferbench.domain.calculators import compute_hbm_utilization_pct, mib_to_gib
-from inferbench.domain.models import Arch, NodeCapabilities, TelemetrySample, Vendor
+from inferbench.domain.models import Arch, CardTelemetry, NodeCapabilities, TelemetrySample, Vendor
 from inferbench.ports.runner import CommandRunnerPort
 
 _HY_MEM_RE = re.compile(r"VRAM\s+Total\s+Memory\s*\(B\)\s*:\s*(\d+)", re.IGNORECASE)
@@ -89,6 +89,7 @@ class HygonCollector:
         power_total_w: float | None = None
         clock_avg_mhz: float | None = None
         hw_health_ok: bool | None = None
+        cards: tuple[CardTelemetry, ...] = ()
 
         if res.timed_out:
             status = "timeout"
@@ -99,9 +100,14 @@ class HygonCollector:
         else:
             totals_b = [int(m) for m in _HY_MEM_RE.findall(res.stdout)]
             useds_b = [int(m) for m in _HY_USED_RE.findall(res.stdout)]
+            card_used_gib: list[float] = []
+            card_tot_gib: list[float] = []
+            card_pcts: list[float] = []
             if totals_b and len(totals_b) == len(useds_b):
                 hbm_total_gib = round(sum(totals_b) / (1024**3), 2)
                 hbm_used_gib = round(sum(useds_b) / (1024**3), 2)
+                card_used_gib = [round(u / (1024**3), 2) for u in useds_b]
+                card_tot_gib = [round(t / (1024**3), 2) for t in totals_b]
                 card_pcts = [
                     compute_hbm_utilization_pct(u / (1024**3), t / (1024**3)) or 0.0
                     for u, t in zip(useds_b, totals_b, strict=True)
@@ -112,6 +118,8 @@ class HygonCollector:
                 if rows:
                     used_list = [mib_to_gib(float(u)) for u, _ in rows]
                     tot_list = [mib_to_gib(float(t)) for _, t in rows]
+                    card_used_gib = [round(u, 2) for u in used_list]
+                    card_tot_gib = [round(t, 2) for t in tot_list]
                     hbm_used_gib = round(sum(used_list), 2)
                     hbm_total_gib = round(sum(tot_list), 2)
                     card_pcts = [
@@ -144,6 +152,23 @@ class HygonCollector:
             if clocks:
                 clock_avg_mhz = round(sum(clocks) / len(clocks), 1)
             hw_health_ok = not bool(_HY_HEALTH_FAULT_RE.search(sensor_text))
+
+            n_cards = max(len(card_tot_gib), len(utils), len(temps), len(powers), len(clocks))
+            if n_cards > 0:
+                cards = tuple(
+                    CardTelemetry(
+                        card_index=i,
+                        hbm_used_gib=card_used_gib[i] if i < len(card_used_gib) else None,
+                        hbm_total_gib=card_tot_gib[i] if i < len(card_tot_gib) else None,
+                        hbm_pct=round(card_pcts[i], 2) if i < len(card_pcts) else None,
+                        util_pct=round(utils[i], 2) if i < len(utils) else None,
+                        temp_c=round(temps[i], 1) if i < len(temps) else None,
+                        power_w=round(powers[i], 1) if i < len(powers) else None,
+                        clock_mhz=round(clocks[i], 1) if i < len(clocks) else None,
+                        health_ok=hw_health_ok,
+                    )
+                    for i in range(n_cards)
+                )
 
         util_imbalance = (
             round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
@@ -185,6 +210,7 @@ class HygonCollector:
             engine_decode_time_avg_ms=em.decode_time_avg_ms,
             collector_status=status,
             collector_error=err_msg,
+            cards=cards,
         )
 
     def preflight(self, *, node_id: str, output_dir: Path) -> Path:

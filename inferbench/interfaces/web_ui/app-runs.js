@@ -319,7 +319,7 @@ function renderDetail(data) {
     const insights = summary.atomic_insights && typeof summary.atomic_insights === "object" ? summary.atomic_insights : {};
     const obsParts = [];
     if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
-      obsParts.push(renderLiveMissionControl(liveSnap, stages, planStages));
+      obsParts.push('<div data-live-mission-slot="1">' + renderLiveMissionControl(liveSnap, stages, planStages) + '</div>');
     }
     const chartFallback = { soakWindows: insights.soak_windows, stages };
     if (latestRun && latestRun.run_id) {
