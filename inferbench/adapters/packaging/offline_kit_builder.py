@@ -460,30 +460,86 @@ class OfflineKitBuilder:
 
     @staticmethod
     def _render_quickstart(*, arch: str, kit_filename: str) -> str:
+        installer_filename = (
+            kit_filename.removesuffix(".tar.gz")
+            .replace("inferbench-offline-kit", "inferbench-installer")
+            + ".run"
+        )
         return f"""# InferBench Offline Kit Quickstart ({arch})
 
 Archive: `{kit_filename}`
 
-## 1. Control plane install (control host)
+## 1. One-command installation
+
+When the kit was built with `--emit-run`, `{installer_filename}` is the primary
+self-extracting installer. It verifies its embedded SHA-256 before running.
+
+### All-in-one host (control plane + local agent)
 
 ```bash
-tar -xzf {kit_filename} deploy/install-control.sh
-sudo bash deploy/install-control.sh --kit-tar {kit_filename}
+sudo ./{installer_filename}
 inferbench doctor
 ```
 
-The installer writes `/etc/inferbench/control.env` (600) and `/etc/inferbench/dsh-client.env` (640),
-links `inferbench` to `/usr/local/bin/inferbench`, and performs a 60s health check with automatic rollback.
+The default `--mode all` installs both services, generates a shared token, starts both,
+waits for the agent to register, and fails non-zero if association is not observed.
 
-## 2. Join compute nodes
-
-Generate a single-line bootstrap command on the control host:
+### Control host only
 
 ```bash
-inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar {kit_filename} --node-id <NODE_ID> --host-ip <NODE_IP>
+sudo ./{installer_filename} --mode control --advertise-host <CONTROL_IP>
 ```
 
-Run the printed command on the target node (includes a 60s health check and automatic rollback).
+### Join a compute node
+
+Copy the installer and the cluster token (read it from
+`/etc/inferbench/control.env` on the control host) to the target node, then run:
+
+```bash
+sudo ./{installer_filename} --mode agent --control-url http://<CONTROL_IP>:8800 \\
+  --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>
+```
+
+The installer automatically selects systemd on normal Linux hosts and a detached
+process supervisor in containers or other environments without systemd. It writes
+`/etc/inferbench/{{control,agent}}.env` (600) and `/etc/inferbench/dsh-client.env`
+(640), links `inferbench` to `/usr/local/bin/inferbench`, performs a 60s health
+check, and rolls back failed upgrades. Useful variants:
+
+```bash
+# Container / restricted host
+sudo ./{installer_filename} --mode all --service-manager process
+# Completely custom unprivileged installation
+./{installer_filename} --mode all --install-root "$HOME/inferbench"
+# Static staging without starting services
+sudo ./{installer_filename} --mode control --service-manager none
+```
+
+Service operations work the same for systemd and process mode:
+
+```bash
+inferbench-service control status
+inferbench-service agent logs 100
+inferbench-service control restart
+```
+
+### Install directly from the tar.gz
+
+```bash
+tar -xzf {kit_filename} deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename}
+```
+
+## 2. Control-plane-generated join command
+
+The control host can also generate a role-specific join command:
+
+```bash
+inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar {installer_filename} --node-id <NODE_ID> --host-ip <NODE_IP>
+```
+
+Run the printed command on the target node. The installer verifies both local agent
+health and Control Plane registration before returning success.
 
 ## 3. Operator loop
 

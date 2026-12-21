@@ -30,12 +30,10 @@ from inferbench.application.live_observer import LiveRunTracker
 from inferbench.domain.models import (
     LoadGenEngine,
     LoadMode,
-    NodeCapabilities,
     RequestTraceRecord,
     StageSpec,
     TelemetrySample,
     Vendor,
-    Arch,
 )
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -305,6 +303,7 @@ class TestLoadGenAndObservabilityIntegration(unittest.TestCase):
             self.assertEqual(down[-1]["hbm_peak_pct"], 89.0)
 
             from fastapi.testclient import TestClient
+
             from inferbench.domain.models import ExperimentStatus, Run
 
             svc = ControlPlaneService(state_dir=Path(td) / "cp", cluster_token="tok_t")

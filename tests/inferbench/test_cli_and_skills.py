@@ -184,6 +184,18 @@ class TestCliAndSkills(unittest.TestCase):
 
         with mock.patch.dict(
             os.environ,
+            {"INFERBENCH_WORK_DIR": "/srv/inferbench-agent/work"},
+        ):
+            env_agent_work = build_parser().parse_args(["agent"])
+            self.assertEqual(env_agent_work.work_dir, "/srv/inferbench-agent/work")
+
+        with mock.patch.dict(os.environ, {"INFERBENCH_ALLOW_REMOTE_METRICS_URLS": ""}):
+            self.assertFalse(build_parser().parse_args(["agent"]).allow_remote_metrics_urls)
+        with mock.patch.dict(os.environ, {"INFERBENCH_ALLOW_REMOTE_METRICS_URLS": "1"}):
+            self.assertTrue(build_parser().parse_args(["agent"]).allow_remote_metrics_urls)
+
+        with mock.patch.dict(
+            os.environ,
             {"INFERBENCH_STATE_DIR": "", "PROJECT_VAR_DIR": "/tmp/inferbench-runtime"},
         ):
             project_ctrl = build_parser().parse_args(["control"])
