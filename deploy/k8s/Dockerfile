@@ -2,8 +2,9 @@ FROM python:3.12-slim AS wheel-builder
 
 WORKDIR /build
 
+COPY pyproject.toml README.md /build/
 COPY inferbench/ /build/inferbench/
-RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels "/build/inferbench[control,agent]"
+RUN python -m pip wheel --no-cache-dir --wheel-dir /wheels "/build[control,agent]"
 
 FROM python:3.12-slim
 
