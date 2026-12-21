@@ -95,7 +95,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 打包与部署边界
 
-- `OfflineKitBuilder` 生成按架构区分的 `inferbench-kit-<arch>-<date>.tar.gz`：`inferbench/` 发行树、`deploy/`、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`，并记录 `kit_manifest.json`。
+- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`：`inferbench/` 发行树、`deploy/`、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`，并记录 `kit_manifest.json`。`build-kit --emit-run` 仅对自包含 kit 额外生成 `inferbench-control-<arch>-<date>.run` 与 `inferbench-agent-<arch>-<date>.run` 自解压安装包（内嵌并校验离线包 SHA-256）。
 - `deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 原子切换 `current` 符号链接、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
 - 详见 [部署文档](deployment.md)。
 

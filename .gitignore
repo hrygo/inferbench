@@ -49,6 +49,8 @@ toolchains/
 
 # Air-gap kits, handback archives & raw telemetry
 inferbench_export_*.tar.gz
+inferbench-offline-kit-*.tar.gz
+inferbench-*.run
 inferbench-kit-*.tar.gz
 inferbench-kit-*.zip
 handback_*.tar.gz
