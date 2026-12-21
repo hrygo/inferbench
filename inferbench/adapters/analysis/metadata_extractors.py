@@ -224,3 +224,166 @@ def extract_prometheus_meta_text(text: str, member_name: str = "") -> dict[str, 
     if server_code and out:
         out["hw_observation"] = {"server_code": server_code}
     return out
+
+
+_S0_PRETTY_NAME_RE = re.compile(r'(?m)^PRETTY_NAME="([^"]+)"')
+_S0_TS_RE = re.compile(r"(?m)^ts=([^\s]+)")
+_S0_UNAME_RE = re.compile(r"(?m)^uname=\S+\s+\S+\s+(\S+)")
+_S0_CPU_MODEL_RE = re.compile(r"(?m)^(?:型号名称|Model name)\s*[：:]\s*(.+)")
+_S0_VRAM_TOTAL_RE = re.compile(r"vram Total Memory \(MiB\):\s*(\d+)", re.IGNORECASE)
+_S0_NUMA_MAP_RE = re.compile(r"HCU\[(\d+)\]\s*:\s*\(Topology\)\s*Numa Node\s*(\d+)", re.IGNORECASE)
+_S0_CLI_VALUE_FLAGS = {
+    "--served-model-name": ("config", "served_model_name", str),
+    "--model-path": ("stack", "model_path", str),
+    "--model": ("stack", "model_path", str),
+    "--tp-size": ("config", "tp_size", int),
+    "--tensor-parallel-size": ("config", "tp_size", int),
+    "--dp-size": ("config", "dp_size", int),
+    "--data-parallel-size": ("config", "dp_size", int),
+    "--ep-size": ("config", "ep_size", int),
+    "--pp-size": ("config", "pp_size", int),
+    "--context-length": ("config", "context_length", int),
+    "--max-model-len": ("config", "context_length", int),
+    "--kv-cache-dtype": ("config", "kv_cache_dtype", str),
+    "--mem-fraction-static": ("config", "mem_fraction_static", float),
+    "--gpu-memory-utilization": ("config", "mem_fraction_static", float),
+    "--speculative-algorithm": ("config", "speculative_algorithm", str),
+    "--speculative-num-draft-tokens": ("config", "speculative_num_draft_tokens", int),
+    "--reasoning-parser": ("config", "reasoning_parser", str),
+    "--tool-call-parser": ("config", "tool_call_parser", str),
+}
+_S0_DROP_NEXT_FLAGS = frozenset({"--host", "--api-key", "--hf-token", "--token", "--password"})
+_S0_VER_RES = {
+    "python_version": re.compile(r"(?i)\bpython(?:\s+version)?[\s:=]+([0-9]+\.[0-9]+(?:\.[0-9]+)?)"),
+    "torch_version": re.compile(r"(?i)\btorch[\s:=]+([0-9]+\.[0-9]+(?:\.[0-9]+[^\s]*)?)"),
+    "sglang": re.compile(r"(?i)\bsglang[\s:=]+([0-9]+\.[0-9]+(?:\.[0-9]+[^\s]*)?)"),
+    "vllm": re.compile(r"(?i)\bvllm[\s:=]+([0-9]+\.[0-9]+(?:\.[0-9]+[^\s]*)?)"),
+}
+
+
+def _parse_s0_cmdline(cmdline: str) -> tuple[list[str], dict[str, Any], dict[str, Any]]:
+    import shlex
+
+    try:
+        tokens = shlex.split(cmdline)
+    except ValueError:
+        tokens = cmdline.split()
+    sanitized: list[str] = []
+    cfg: dict[str, Any] = {}
+    stk: dict[str, Any] = {}
+    if "sglang" in cmdline.lower():
+        stk["engine_name"] = "sglang"
+    elif "vllm" in cmdline.lower():
+        stk["engine_name"] = "vllm"
+    i = 0
+    while i < len(tokens) and len(sanitized) < 256:
+        tok = tokens[i]
+        flag, eq_val = (tok.split("=", 1) if "=" in tok and tok.startswith("--") else (tok, None))
+        if flag in _S0_DROP_NEXT_FLAGS:
+            sanitized.append(f"{flag}=[REDACTED]")
+            i += 1 if eq_val is not None else 2
+            continue
+        sanitized.append(tok)
+        spec = _S0_CLI_VALUE_FLAGS.get(flag)
+        if spec:
+            target, key, cast = spec
+            raw_val = eq_val if eq_val is not None else (tokens[i + 1] if i + 1 < len(tokens) else None)
+            if raw_val is not None:
+                try:
+                    val = cast(raw_val)
+                    (cfg if target == "config" else stk)[key] = val
+                    if target == "stack" and key == "model_path" and "served_model_name" not in cfg:
+                        stk.setdefault("model_name", raw_val.rstrip("/").split("/")[-1])
+                except ValueError:
+                    pass
+                if eq_val is None:
+                    sanitized.append(raw_val)
+                    i += 2
+                    continue
+        i += 1
+    return sanitized, cfg, stk
+
+
+def extract_s0_bundle_metadata(text_files: Mapping[str, str], archive_name: str = "") -> dict[str, Any]:
+    """Extract allowlisted hardware/OS/GPU/cmdline/version metadata from S0 raw bundle text files."""
+    hw: dict[str, Any] = {}
+    cfg: dict[str, Any] = {}
+    stk: dict[str, Any] = {}
+    code = extract_server_code(archive_name)
+    if code:
+        hw["server_code"] = code
+
+    host_os = next((v for k, v in text_files.items() if k.endswith("01_host_os.txt")), "")
+    if host_os:
+        if m := _S0_TS_RE.search(host_os):
+            hw["captured_at"] = m.group(1)
+        if m := _S0_PRETTY_NAME_RE.search(host_os):
+            hw["os_release"] = m.group(1)
+        if m := _S0_UNAME_RE.search(host_os):
+            hw["kernel_version"] = m.group(1)
+        if "--- nproc / free ---" in host_os:
+            after = host_os.split("--- nproc / free ---", 1)[1].splitlines()
+            for ln in after:
+                if ln.strip().isdigit():
+                    hw["cpu_cores"] = int(ln.strip())
+                    break
+        if m := _MEM_LINE_RE.search(host_os):
+            raw_mem = int(m.group(1))
+            if raw_mem > 10_000_000_000:
+                hw["ram_gb"] = round(raw_mem / (1024.0 ** 3), 1)
+            elif raw_mem > 0:
+                hw["ram_gb"] = round(raw_mem / 1024.0, 1)
+
+    numa = next((v for k, v in text_files.items() if k.endswith("02_numa_cgroup.txt")), "")
+    if numa:
+        if m := _S0_CPU_MODEL_RE.search(numa):
+            hw["cpu_model"] = m.group(1).strip()
+        if "HygonGenuine" in numa:
+            hw["observed_vendor"] = "hygon"
+
+    hysmi = next((v for k, v in text_files.items() if k.endswith("04_dcu_hysmi.txt")), "")
+    if hysmi:
+        hcu_ids = set(_HCU_INDEX_RE.findall(hysmi))
+        if not hcu_ids:
+            hcu_ids = set(re.findall(r"(?m)^(\d+)\s+\d+(?:\.\d+)?C\s+", hysmi))
+        if hcu_ids:
+            hw["card_count"] = len(hcu_ids)
+            hw.setdefault("observed_vendor", "hygon")
+        if m := _S0_VRAM_TOTAL_RE.search(hysmi):
+            vram_mib = int(m.group(1))
+            hw["vram_per_card_gb"] = round(vram_mib / 1024.0, 1)
+            if hw.get("card_count"):
+                hw["total_vram_gb"] = round((vram_mib * int(hw["card_count"])) / 1024.0, 1)
+        if "HSW" in hysmi:
+            hw["interconnect_type"] = "HSW"
+        numa_nodes = {f"HCU{idx}": int(node) for idx, node in _S0_NUMA_MAP_RE.findall(hysmi)}
+        if numa_nodes:
+            hw["topology_json"] = {"numa_node": numa_nodes}
+
+    for key, text in sorted(text_files.items()):
+        name = key.rsplit("/", 1)[-1]
+        if name.startswith("06_proc_") and "--- cmdline ---" in text:
+            after = text.split("--- cmdline ---", 1)[1].splitlines()
+            cmdline = next((ln.strip() for ln in after if ln.strip() and not ln.strip().startswith("---")), "")
+            if cmdline and not cfg.get("argv_sanitized_json"):
+                argv, parsed_cfg, parsed_stk = _parse_s0_cmdline(cmdline)
+                cfg = merge_metadata_dict(cfg, {**parsed_cfg, "argv_sanitized_json": argv}, prefer_overlay=False)
+                stk = merge_metadata_dict(stk, parsed_stk, prefer_overlay=False)
+        elif name.startswith("07_versions_") and text.strip():
+            if m := _S0_VER_RES["python_version"].search(text):
+                stk.setdefault("python_version", m.group(1))
+            if m := _S0_VER_RES["torch_version"].search(text):
+                stk.setdefault("torch_version", m.group(1))
+            for eng in ("sglang", "vllm"):
+                if m := _S0_VER_RES[eng].search(text):
+                    stk.setdefault("engine_name", eng)
+                    stk.setdefault("engine_version", m.group(1))
+
+    out: dict[str, Any] = {}
+    if hw:
+        out["hw_observation"] = hw
+    if cfg:
+        out["config"] = cfg
+    if stk:
+        out["stack"] = stk
+    return out

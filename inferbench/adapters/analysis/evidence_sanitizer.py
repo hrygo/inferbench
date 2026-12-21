@@ -557,7 +557,7 @@ def sanitize_evidence_payload(role: str, payload: Any) -> Any:
             sanitized["spec_decode_counters_json"] = _safe_tree(payload["spec_decode_counters_json"])
         return sanitized
     if normalized == "s0_preflight_summary" and isinstance(payload, Mapping):
-        return {
+        summary: dict[str, Any] = {
             "member_count": int(payload.get("member_count") or 0),
             "members": [
                 {"path": Path(str(item.get("path") or "")).name, "byte_size": int(item.get("byte_size") or 0), "sha256": str(item.get("sha256") or "")}
@@ -565,4 +565,10 @@ def sanitize_evidence_payload(role: str, payload: Any) -> Any:
                 if isinstance(item, Mapping)
             ][:500],
         }
+        for section, fn in (("hw_observation", sanitize_observation), ("stack", sanitize_stack), ("config", sanitize_config)):
+            if isinstance(payload.get(section), Mapping):
+                cleaned = fn(payload[section])
+                if cleaned:
+                    summary[section] = cleaned
+        return summary
     return {}

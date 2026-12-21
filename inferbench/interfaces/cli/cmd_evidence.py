@@ -29,7 +29,8 @@ def cmd_warehouse(args: argparse.Namespace) -> int:
     evidence_root = Path(args.evidence_root).expanduser().resolve()
     vault = LocalEvidenceVault(evidence_root)
     if subcommand == "ingest":
-        from inferbench.adapters.analysis.warehouse_bundle import WarehouseBundleIngestor
+        from inferbench.adapters.analysis.warehouse_bundle import IMPORTER_VERSION, WarehouseBundleIngestor
+        from inferbench.adapters.storage.evidence_vault import DEFAULT_REDACTION_POLICY_VERSION
 
         scope_overrides = json.loads(args.round_scope_overrides) if args.round_scope_overrides else {}
         if not isinstance(scope_overrides, dict):
@@ -37,6 +38,8 @@ def cmd_warehouse(args: argparse.Namespace) -> int:
         result = WarehouseBundleIngestor(
             warehouse,
             vault,
+            importer_version=args.importer_version or IMPORTER_VERSION,
+            redaction_policy_version=args.redaction_policy_version or DEFAULT_REDACTION_POLICY_VERSION,
             round_scope_overrides=scope_overrides,
         ).ingest_archive(
             Path(args.archive),
@@ -46,18 +49,59 @@ def cmd_warehouse(args: argparse.Namespace) -> int:
             week_code=args.week_code,
             resource_id=args.resource_id,
             label=args.label,
+            allow_artifact_upgrade=bool(args.allow_artifact_upgrade),
+            allow_metadata_enrichment=bool(args.allow_metadata_enrichment),
         )
         _print_json(result)
         return 0 if result.get("ok") else 2
     if subcommand == "analyze":
+        from inferbench.adapters.analysis.intel_scorer import IntelSandboxScorer
         from inferbench.adapters.analysis.warehouse_bundle import WarehouseAnalyzer
 
-        result = WarehouseAnalyzer(warehouse, vault).analyze_round(
+        scorer = IntelSandboxScorer(code_timeout_sec=float(args.code_timeout), enable_code_exec=not args.no_code_exec)
+        analyzer = WarehouseAnalyzer(warehouse, vault, scorer=scorer)
+        if args.campaign:
+            with warehouse.connection() as conn:
+                rows = conn.execute(
+                    "SELECT round_uid, arm_code, round_code FROM bench_rounds WHERE campaign_id=? ORDER BY arm_code, round_code",
+                    (args.campaign,),
+                ).fetchall()
+            analyzed = []
+            for row in rows:
+                res = analyzer.analyze_round(str(row["round_uid"]), processor_version=args.processor_version, formula_version=args.formula_version)
+                analyzed.append({"arm_code": row["arm_code"], "round_code": row["round_code"], "round_uid": row["round_uid"], "perf_stage_count": res["perf_stage_count"], "intel_result_count": res["intel_result_count"], "calculation_key": res["calculation_key"]})
+            _print_json({"ok": True, "campaign_id": args.campaign, "round_count": len(analyzed), "rounds": analyzed})
+            return 0
+        result = analyzer.analyze_round(
             args.round,
             processor_version=args.processor_version,
             formula_version=args.formula_version,
         )
         _print_json(result)
+        return 0
+    if subcommand == "inspect":
+        with warehouse.connection() as conn:
+            campaigns = [dict(r) for r in conn.execute("SELECT campaign_id, week_code, resource_id FROM bench_campaigns ORDER BY campaign_id")]
+            where, params = ("WHERE r.campaign_id=?", (args.campaign,)) if args.campaign else ("", ())
+            round_rows = conn.execute(
+                f"""
+                SELECT r.round_uid, r.campaign_id, r.arm_code, r.round_code, r.round_scope,
+                       s.engine_name, s.engine_version, s.python_version, s.version_status,
+                       c.tp_size, c.dp_size, c.ep_size, c.pp_size, c.speculative_algorithm, c.speculative_block_size,
+                       h.server_code, h.card_count, h.ram_gb, h.vram_per_card_gb, h.os_release,
+                       (SELECT COUNT(*) FROM bench_perf_stages p WHERE p.round_uid=r.round_uid) AS perf_stages,
+                       (SELECT COUNT(*) FROM bench_intel_results i WHERE i.round_uid=r.round_uid) AS intel_results
+                FROM bench_rounds r
+                JOIN sw_stack_versions s ON s.stack_sha256=r.stack_sha256
+                JOIN instance_config_snapshots c ON c.config_sha256=r.config_sha256
+                LEFT JOIN hw_observations h ON h.observation_sha256=r.server_observation_sha256
+                {where}
+                ORDER BY r.campaign_id, r.arm_code, r.round_code
+                """,
+                params,
+            ).fetchall()
+            revisions = [dict(r) for r in conn.execute("SELECT revision_id, campaign_id, revision_no, gate_status, report_artifact_sha256, sealed_at FROM bench_evidence_revisions ORDER BY campaign_id, revision_no")]
+        _print_json({"ok": True, "counts": warehouse.table_counts(), "campaigns": campaigns, "rounds": [dict(r) for r in round_rows], "revisions": revisions})
         return 0
     if subcommand == "publish":
         payload = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
@@ -144,6 +188,10 @@ def register_evidence_subparsers(sub: argparse._SubParsersAction[argparse.Argume
         default="",
         help="JSON object mapping arm:round to full|perf_only|ext_intel_only|partial",
     )
+    p_wh_ingest.add_argument("--importer-version", default="")
+    p_wh_ingest.add_argument("--redaction-policy-version", default="")
+    p_wh_ingest.add_argument("--allow-artifact-upgrade", action="store_true")
+    p_wh_ingest.add_argument("--allow-metadata-enrichment", action="store_true")
     p_wh_ingest.set_defaults(func=cmd_warehouse)
     p_wh_analyze = wh_sub.add_parser(
         "analyze",
@@ -151,10 +199,19 @@ def register_evidence_subparsers(sub: argparse._SubParsersAction[argparse.Argume
     )
     p_wh_analyze.add_argument("--db", dest="warehouse_db", required=True)
     p_wh_analyze.add_argument("--evidence-root", default=str(default_component_dir("evidence")))
-    p_wh_analyze.add_argument("--round", required=True)
+    target = p_wh_analyze.add_mutually_exclusive_group(required=True)
+    target.add_argument("--round")
+    target.add_argument("--campaign")
     p_wh_analyze.add_argument("--processor-version", default="perf-v1")
     p_wh_analyze.add_argument("--formula-version", default="formula-v1")
+    p_wh_analyze.add_argument("--code-timeout", type=float, default=5.0)
+    p_wh_analyze.add_argument("--no-code-exec", action="store_true")
     p_wh_analyze.set_defaults(func=cmd_warehouse)
+    p_wh_inspect = wh_sub.add_parser("inspect", help="Inspect warehouse inventory, rounds and revisions")
+    p_wh_inspect.add_argument("--db", dest="warehouse_db", required=True)
+    p_wh_inspect.add_argument("--evidence-root", default=str(default_component_dir("evidence")))
+    p_wh_inspect.add_argument("--campaign", default="")
+    p_wh_inspect.set_defaults(func=cmd_warehouse)
     p_wh_publish = wh_sub.add_parser("publish", help="Seal an immutable evidence revision")
     p_wh_publish.add_argument("--db", dest="warehouse_db", required=True)
     p_wh_publish.add_argument("--campaign", required=True)

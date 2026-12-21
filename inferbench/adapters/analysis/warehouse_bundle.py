@@ -23,6 +23,7 @@ from inferbench.adapters.analysis.metadata_extractors import (
     extract_host_baseline_text,
     extract_models_info,
     extract_prometheus_meta_text,
+    extract_s0_bundle_metadata,
     extract_sglang_server_info,
     is_sglang_server_info,
     merge_metadata_dict,
@@ -390,6 +391,7 @@ class WarehouseBundleIngestor:
     def _read_s0_raw_payload(archive_path: Path) -> dict[str, Any]:
         """Reduce an untrusted S0 archive to a scanned, metadata-only vault object."""
         members: list[dict[str, Any]] = []
+        s0_texts: dict[str, str] = {}
         with tarfile.open(archive_path, "r:*") as tar:
             for member in tar.getmembers():
                 if not member.isfile():
@@ -402,16 +404,13 @@ class WarehouseBundleIngestor:
                     continue
                 raw = handle.read()
                 if member.size <= 2_000_000 and member_path.suffix.lower() in {".json", ".txt", ".log", ".yaml", ".yml"}:
-                    if scan_text_for_secrets(raw.decode("utf-8", errors="ignore")):
+                    decoded = raw.decode("utf-8", errors="ignore")
+                    if scan_text_for_secrets(decoded):
                         raise ValueError("SECRET_SCAN_REJECTED")
-                members.append(
-                    {
-                        "path": member_path.as_posix(),
-                        "byte_size": len(raw),
-                        "sha256": hashlib.sha256(raw).hexdigest(),
-                    }
-                )
-        return {"member_count": len(members), "members": members}
+                    if member_path.name.startswith(("01_host_os", "02_numa_cgroup", "04_dcu_hysmi", "06_proc_", "07_versions_")):
+                        s0_texts[member_path.as_posix()] = decoded
+                members.append({"path": member_path.as_posix(), "byte_size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()})
+        return {"member_count": len(members), "members": members, **extract_s0_bundle_metadata(s0_texts, archive_path.name)}
 
     @staticmethod
     def _round_and_arm_from_path(base: Path, path: Path) -> tuple[str, str]:
@@ -444,7 +443,7 @@ class WarehouseBundleIngestor:
             "arm_code": arm_code,
             "round_code": round_code,
         }
-        _DEDICATED_META_ROLES = {"server_info_runtime", "models_info", "host_baseline", "engine_metrics_meta", "instance_config", "sw_stack", "hw_observation"}
+        _DEDICATED_META_ROLES = {"server_info_runtime", "models_info", "host_baseline", "engine_metrics_meta", "s0_preflight_summary", "instance_config", "sw_stack", "hw_observation"}
         for _path, payload, meta in sorted(entries, key=lambda item: (1 if item[2]["_role"] in _DEDICATED_META_ROLES else 0, item[2]["member_path"])):
             identity_sources.add(str(meta.get("_identity_source") or "path_fallback"))
             stored = self.vault.put_sanitized_json(
