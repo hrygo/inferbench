@@ -534,7 +534,7 @@
       const strong = ui.expEmpty.querySelector("strong");
       const hint = ui.expEmpty.lastElementChild;
       if (strong) strong.textContent = total ? "没有匹配的实验。" : "还没有实验。";
-      if (hint) hint.textContent = total ? "调整搜索或筛选；也可以在上方「实验配置」生成一份新草稿。" : "在上方选择节点与场景，生成第一份实验草稿。";
+      if (hint) hint.textContent = total ? "调整搜索或筛选；也可以前往「新建实验」生成一份新草稿。" : "前往「新建实验」选择节点与场景，生成第一份实验草稿。";
     }
 
     if (!total) {
@@ -647,9 +647,15 @@
       ui.connectScreen.hidden = true;
       ui.mainContent.hidden = false;
       ui.btnConnectBack.hidden = true;
-      setView(state.view, { skipHistory: true, preserveScroll: true });
       renderHealthFromState();
       await refreshAll();
+      const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, String(window.location.hash || "").replace(/^#/, ""));
+      if (!hasHash && !auto) {
+        const onlineCount = state.nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
+        const hasRunning = state.experiments.some((e) => { const s = String(e.status || "").toUpperCase(); return s === "RUNNING" || s === "CONFIRMED"; });
+        state.view = onlineCount === 0 ? "nodes" : (hasRunning ? "runs" : "overview");
+      }
+      setView(state.view, { skipHistory: hasHash, preserveScroll: true });
       await loadAtomCatalog();
       connectSSE();
       return true;

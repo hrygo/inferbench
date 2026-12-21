@@ -389,6 +389,13 @@
     }
     if (ok) {
       ui.actionDialog.close();
+      if (ctx.kind === "confirm") {
+        state.filter = "running";
+        state.query = "";
+        state.visibleLimit = PAGE_SIZE;
+        ui.expSearch.value = "";
+        setView("runs");
+      }
       await refreshAll();
     }
   }
@@ -600,6 +607,57 @@
       ui.overviewRecent.addEventListener("click", (ev) => {
         const target = ev.target instanceof Element ? ev.target.closest("[data-overview-detail]") : null;
         if (target) void loadExperimentDetail(target.getAttribute("data-overview-detail") || "");
+      });
+    }
+    const handleKpiDrill = (el) => {
+      const targetView = el.getAttribute("data-kpi-target");
+      const filter = el.getAttribute("data-kpi-filter");
+      if (!targetView || !state.connected) return;
+      if (targetView === "runs" && filter) {
+        state.filter = filter;
+        state.query = "";
+        state.visibleLimit = PAGE_SIZE;
+        ui.expSearch.value = "";
+        renderLedger();
+      }
+      setView(targetView);
+    };
+    for (const cell of document.querySelectorAll(".readout-cell[data-kpi-target]")) {
+      cell.addEventListener("click", () => { handleKpiDrill(cell); });
+      cell.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); handleKpiDrill(cell); }
+      });
+    }
+    const handleJourneyJump = (stepKey) => {
+      if (!state.connected) return;
+      if (stepKey === "node") {
+        const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
+        if (!hasOnline) { setView("nodes"); return; }
+        ui.qpNode.focus({ preventScroll: true });
+        return;
+      }
+      if (stepKey === "scenario") { ui.qpRecipe.focus({ preventScroll: true }); return; }
+      if (stepKey === "draft") {
+        if (state.flow.draftCreated && !ui.draftCallout.hidden) { scrollToElement(ui.draftCallout); ui.btnDraftConfirm.focus({ preventScroll: true }); }
+        else { ui.btnQuickPlan.focus({ preventScroll: true }); }
+        return;
+      }
+      if (stepKey === "confirm") {
+        if (state.lastDraftId && !ui.draftCallout.hidden) { ui.btnDraftConfirm.focus({ preventScroll: true }); return; }
+        state.filter = "draft";
+        state.query = "";
+        state.visibleLimit = PAGE_SIZE;
+        ui.expSearch.value = "";
+        renderLedger();
+        setView("runs");
+        return;
+      }
+      if (stepKey === "result") { setView("runs"); }
+    };
+    for (const stepEl of ui.journeyStepEls) {
+      stepEl.addEventListener("click", () => { handleJourneyJump(stepEl.getAttribute("data-journey-step") || ""); });
+      stepEl.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); handleJourneyJump(stepEl.getAttribute("data-journey-step") || ""); }
       });
     }
     window.addEventListener("hashchange", () => {
