@@ -130,8 +130,16 @@ function renderLedger() {
   ui.expEmpty.hidden = !empty;
   ui.ledgerTable.hidden = empty;
   if (empty) {
-    ui.expEmpty.querySelector("strong").textContent = total ? "没有匹配的实验。" : "还没有实验记录。";
-    ui.expEmpty.lastElementChild.textContent = total ? "调整搜索或筛选；也可以前往「新建实验」生成新草稿。" : "前往「新建实验」选择节点与场景，生成第一份草稿。";
+    ui.expEmpty.querySelector("strong").textContent = total ? "没有匹配的实验" : "暂无实验记录";
+    ui.expEmpty.querySelector("span").textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
+    const actBox = $("exp-empty-actions");
+    if (actBox) {
+      actBox.innerHTML = total
+        ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button>';
+      const rb = $("btn-reset-exp-filter");
+      if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
+    }
   }
   if (!total) ui.ledgerCount.textContent = "暂无实验记录";
   else if (empty) ui.ledgerCount.textContent = "0 / " + total + " 条";
@@ -255,7 +263,7 @@ function renderDetail(data) {
   ui.detailTitle.textContent = exp.name || expId || "实验运行详情";
 
   const metaBits = [];
-  if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + esc(expId) + '</button>');
+  if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + (stages.length || planStages.length) + ' 阶段</span>');
   metaBits.push('<span>操作者 ' + esc(actorLabel(exp.created_by)) + '</span>');
@@ -264,17 +272,17 @@ function renderDetail(data) {
   // Contextual Action Bar inside Drawer
   const btns = [];
   if (statusUp === "DRAFT") {
-    btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">确认并启动</button>');
+    btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">确认并启动</span></button>');
   } else if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
-    btns.push('<button class="btn btn--danger btn--small" type="button" data-drawer-abort="' + esc(expId) + '">中止实验</button>');
+    btns.push('<button class="btn btn--danger btn--small" type="button" data-drawer-abort="' + esc(expId) + '">' + iconSvg("ic-stop", "ui-icon--xs") + '<span class="btn-label">中止实验</span></button>');
   }
-  btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">复用配置新建</button>');
+  btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">' + iconSvg("ic-clone", "ui-icon--xs") + '<span class="btn-label">复用配置新建</span></button>');
   if (latestRun) {
-    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">导出本实验快照</button>');
+    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
   }
   ui.detailActions.innerHTML = btns.join("");
 
-  // Run Summary KPI Strip
+  // Run Summary KPI Strip (or compact Plan Overview for DRAFT)
   if (latestRun && summary.total_requests !== undefined) {
     ui.detailKpis.hidden = false;
     const reqText = (summary.ok_count !== undefined ? summary.ok_count : 0) + " / " + summary.total_requests;
@@ -286,11 +294,19 @@ function renderDetail(data) {
       ["成功请求", reqText],
       ["总耗时", formatDuration(summary.wall_sec)]
     ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
+  } else if (!latestRun && planStages.length) {
+    ui.detailKpis.hidden = false;
+    const uniqNodes = Array.from(new Set(planStages.map((s) => s.node_id).filter(Boolean))).join(", ") || "—";
+    ui.detailKpis.innerHTML = [
+      ["计划阶段", planStages.length + " 个"],
+      ["预计耗时", formatDuration(plan.estimated_duration_sec)],
+      ["目标节点", uniqNodes]
+    ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
   } else {
     ui.detailKpis.hidden = true;
   }
 
-  ui.detailInsights.innerHTML = renderInsightsSection(summary.atomic_insights, latestRun, summary.error);
+  ui.detailInsights.innerHTML = latestRun ? renderInsightsSection(summary.atomic_insights, latestRun, summary.error) : "";
 
   const blocks = [];
   if (summary.error) blocks.push(renderErrorCallout("运行失败", summary.error));
@@ -494,7 +510,7 @@ async function handleExport(expIds, targetEl, triggerBtn) {
   } finally {
     if (triggerBtn && triggerBtn.isConnected) {
       triggerBtn.disabled = false;
-      triggerBtn.textContent = (expIds && expIds.length) ? "导出本实验快照" : "导出全部快照";
+      triggerBtn.textContent = (expIds && expIds.length) ? "导出本实验快照" : "导出快照";
     }
   }
 }

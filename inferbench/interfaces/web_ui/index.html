@@ -6,23 +6,245 @@
   <meta name="color-scheme" content="light dark" />
   <meta name="theme-color" content="#F4F8FC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#090E1A" media="(prefers-color-scheme: dark)" />
-  <title>InferBench · 推理评测控制面</title>
+  <title>InferBench</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r4" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./tokens.css?v=20261222r4" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r4" />
 </head>
 <body>
+  <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
+  <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" focusable="false">
+    <defs>
+      <linearGradient id="ib-brand-bg" x1="3" y1="2" x2="29" y2="30" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stop-color="#0A2463" />
+        <stop offset="52%" stop-color="#1D4ED8" />
+        <stop offset="100%" stop-color="#0284C7" />
+      </linearGradient>
+      <radialGradient id="ib-brand-sheen" cx="24%" cy="18%" r="62%" gradientUnits="objectBoundingBox">
+        <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+        <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+      </radialGradient>
+      <linearGradient id="ib-banner-curve-b" x1="0%" y1="0%" x2="100%" y2="0%">
+        <stop offset="0%" stop-color="#38BDF8" stop-opacity="0" />
+        <stop offset="55%" stop-color="#60A5FA" stop-opacity="0.65" />
+        <stop offset="100%" stop-color="#7DD3FC" stop-opacity="0.95" />
+      </linearGradient>
+    </defs>
+
+    <!-- Brand Emblem: Inference Pulse Prism (matches favicon.svg) -->
+    <symbol id="ic-brand" viewBox="0 0 32 32">
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#ib-brand-bg)" />
+      <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#ib-brand-sheen)" />
+      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1" />
+      <rect x="7" y="15.5" width="3.8" height="8.5" rx="1.9" fill="#FFFFFF" fill-opacity="0.58" />
+      <rect x="14.1" y="12" width="3.8" height="12" rx="1.9" fill="#FFFFFF" fill-opacity="0.80" />
+      <rect x="21.2" y="8" width="3.8" height="16" rx="1.9" fill="#FFFFFF" />
+      <path d="M6.8 14.2 C11.5 13.8 14.8 9.8 23.1 7.2" fill="none" stroke="#7DD3FC" stroke-width="1.8" stroke-linecap="round" />
+      <circle cx="23.1" cy="7.2" r="3.6" fill="#7DD3FC" fill-opacity="0.32" />
+      <circle cx="23.1" cy="7.2" r="1.8" fill="#FFFFFF" />
+    </symbol>
+
+    <!-- Navigation (Duotone-capable geometric 24x24) -->
+    <symbol id="ic-nav-overview" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
+      <rect x="13.5" y="3.5" width="7" height="5" rx="2" />
+      <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
+      <rect class="ic-duotone" x="13.5" y="11.5" width="7" height="9" rx="2" />
+      <rect x="13.5" y="11.5" width="7" height="9" rx="2" />
+    </symbol>
+    <symbol id="ic-nav-compose" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.5" y="3.5" width="17" height="17" rx="5" />
+      <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
+      <path d="M12 8.2v7.6M8.2 12h7.6" />
+    </symbol>
+    <symbol id="ic-nav-runs" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="4" y="3.5" width="16" height="17" rx="3" />
+      <rect x="4" y="3.5" width="16" height="17" rx="3" />
+      <path d="M8.2 8.5h7.6M8.2 12.2h7.6M8.2 15.9h4.6" />
+    </symbol>
+    <symbol id="ic-nav-nodes" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.5" y="4" width="17" height="6.5" rx="2" />
+      <rect x="3.5" y="4" width="17" height="6.5" rx="2" />
+      <rect x="3.5" y="13.5" width="17" height="6.5" rx="2" />
+      <circle cx="7.4" cy="7.25" r="0.95" fill="currentColor" stroke="none" />
+      <circle cx="7.4" cy="16.75" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M11 7.25h5.6M11 16.75h5.6" />
+    </symbol>
+    <symbol id="ic-nav-activity" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3" y="4" width="18" height="16" rx="4" />
+      <path d="M3 12.5h3.8l2.2-6 4 11.5 2.3-5.5H21" />
+    </symbol>
+
+    <!-- Topbar & Theme -->
+    <symbol id="ic-refresh" viewBox="0 0 24 24">
+      <path d="M20.2 12a8.2 8.2 0 1 1-2.4-5.8L20.5 9" />
+      <path d="M20.5 4.2V9h-4.8" />
+    </symbol>
+    <symbol id="ic-theme-auto" viewBox="0 0 24 24">
+      <rect x="3.2" y="4.2" width="17.6" height="11.6" rx="2.2" />
+      <path d="M8.5 19.8h7M12 15.8v4" />
+      <path class="ic-duotone" d="M12 6.8a3.2 3.2 0 0 1 0 6.4z" />
+    </symbol>
+    <symbol id="ic-theme-light" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="12" cy="12" r="4" />
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2.8v2M12 19.2v2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M2.8 12h2M19.2 12h2M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4" />
+    </symbol>
+    <symbol id="ic-theme-dark" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M19.8 13.5A8 8 0 1 1 10.5 4.2a6.4 6.4 0 0 0 9.3 9.3Z" />
+      <path d="M19.8 13.5A8 8 0 1 1 10.5 4.2a6.4 6.4 0 0 0 9.3 9.3Z" />
+    </symbol>
+    <symbol id="ic-key" viewBox="0 0 24 24">
+      <circle cx="8.5" cy="12" r="4.2" />
+      <path d="M12.7 12h8.1M17.6 12v3M20.4 12v2.2" />
+    </symbol>
+
+    <!-- Actions -->
+    <symbol id="ic-plus" viewBox="0 0 24 24">
+      <path d="M12 5.2v13.6M5.2 12h13.6" />
+    </symbol>
+    <symbol id="ic-play" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M7.2 5.6 18.4 12 7.2 18.4Z" />
+      <path d="M7.2 5.6 18.4 12 7.2 18.4Z" />
+    </symbol>
+    <symbol id="ic-stop" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="6.5" y="6.5" width="11" height="11" rx="2.4" />
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2.4" />
+    </symbol>
+    <symbol id="ic-pause" viewBox="0 0 24 24">
+      <rect x="6.5" y="5" width="3.8" height="14" rx="1.4" />
+      <rect x="13.7" y="5" width="3.8" height="14" rx="1.4" />
+    </symbol>
+    <symbol id="ic-trash" viewBox="0 0 24 24">
+      <path d="M4.5 7h15M9.2 7V5a1.5 1.5 0 0 1 1.5-1.5h2.6A1.5 1.5 0 0 1 14.8 5v2" />
+      <path d="M6.8 7l.9 12a2 2 0 0 0 2 1.8h4.6a2 2 0 0 0 2-1.8l.9-12" />
+      <path d="M10.4 11.2v5.4M13.6 11.2v5.4" />
+    </symbol>
+    <symbol id="ic-download" viewBox="0 0 24 24">
+      <path d="M12 4.2v10.6M8.2 11.2 12 15l3.8-3.8" />
+      <path d="M4.8 16.4v1.8A2 2 0 0 0 6.8 20h10.4a2 2 0 0 0 2-1.8v-1.8" />
+    </symbol>
+    <symbol id="ic-upload" viewBox="0 0 24 24">
+      <path d="M12 15.2V4.6M8.2 8.2 12 4.4l3.8 3.8" />
+      <path d="M4.8 16.4v1.8A2 2 0 0 0 6.8 20h10.4a2 2 0 0 0 2-1.8v-1.8" />
+    </symbol>
+    <symbol id="ic-copy" viewBox="0 0 24 24">
+      <rect x="8.8" y="8.8" width="11" height="11" rx="2.4" />
+      <path d="M15.2 8.8V6.4A2.2 2.2 0 0 0 13 4.2H6.4A2.2 2.2 0 0 0 4.2 6.4V13a2.2 2.2 0 0 0 2.2 2.2h2.4" />
+    </symbol>
+    <symbol id="ic-check" viewBox="0 0 24 24">
+      <path d="m5.2 12.6 4.4 4.4L18.8 7.8" />
+    </symbol>
+    <symbol id="ic-close" viewBox="0 0 24 24">
+      <path d="M17.5 6.5 6.5 17.5M6.5 6.5l11 11" />
+    </symbol>
+    <symbol id="ic-search" viewBox="0 0 24 24">
+      <circle cx="10.8" cy="10.8" r="6.4" />
+      <path d="m19.6 19.6-4.2-4.2" />
+    </symbol>
+    <symbol id="ic-chevron-right" viewBox="0 0 24 24">
+      <path d="m9.4 6.2 5.8 5.8-5.8 5.8" />
+    </symbol>
+    <symbol id="ic-radar" viewBox="0 0 24 24">
+      <circle cx="12" cy="12" r="8.2" />
+      <circle cx="12" cy="12" r="4.2" />
+      <path d="m12 12 5.4-5.4" />
+      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+    </symbol>
+    <symbol id="ic-clone" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="9" y="9" width="11" height="11" rx="2.4" />
+      <rect x="9" y="9" width="11" height="11" rx="2.4" />
+      <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" />
+    </symbol>
+    <symbol id="ic-verify" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="m8.6 12.3 2.4 2.4 4.8-4.8" />
+    </symbol>
+    <symbol id="ic-spark" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 3.4 14.3 9.7 20.6 12l-6.3 2.3L12 20.6l-2.3-6.3L3.4 12l6.3-2.3Z" />
+      <path d="M12 3.4 14.3 9.7 20.6 12l-6.3 2.3L12 20.6l-2.3-6.3L3.4 12l6.3-2.3Z" />
+    </symbol>
+
+    <!-- Domain & Status -->
+    <symbol id="ic-shield-check" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 3.2 4.5 6.3v5.4c0 4.7 3.1 8.8 7.5 10.1 4.4-1.3 7.5-5.4 7.5-10.1V6.3L12 3.2Z" />
+      <path d="M12 3.2 4.5 6.3v5.4c0 4.7 3.1 8.8 7.5 10.1 4.4-1.3 7.5-5.4 7.5-10.1V6.3L12 3.2Z" />
+      <path d="m9.1 12.2 2 2 4.2-4.2" />
+    </symbol>
+    <symbol id="ic-lock" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="5" y="10.2" width="14" height="9.8" rx="2.6" />
+      <rect x="5" y="10.2" width="14" height="9.8" rx="2.6" />
+      <path d="M8.2 10.2V7.6a3.8 3.8 0 0 1 7.6 0v2.6" />
+      <circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none" />
+    </symbol>
+    <symbol id="ic-eye" viewBox="0 0 24 24">
+      <path d="M2.6 12s3.4-6.4 9.4-6.4 9.4 6.4 9.4 6.4-3.4 6.4-9.4 6.4S2.6 12 2.6 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </symbol>
+    <symbol id="ic-eye-off" viewBox="0 0 24 24">
+      <path d="m3.5 3.5 17 17M10.4 10.4a2.3 2.3 0 0 0 3.2 3.2" />
+      <path d="M9.6 5.9A9.7 9.7 0 0 1 12 5.6c6 0 9.4 6.4 9.4 6.4a14.4 14.4 0 0 1-2.8 3.7M6.8 6.8C4.4 8.5 2.6 12 2.6 12s3.4 6.4 9.4 6.4c1.5 0 2.9-.4 4.1-1" />
+    </symbol>
+    <symbol id="ic-terminal" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.2" y="4.5" width="17.6" height="15" rx="3" />
+      <rect x="3.2" y="4.5" width="17.6" height="15" rx="3" />
+      <path d="m7.6 9.6 3.2 2.8-3.2 2.8M12.4 15.2h4" />
+    </symbol>
+    <symbol id="ic-server" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.8" y="4.5" width="16.4" height="6" rx="2" />
+      <rect x="3.8" y="4.5" width="16.4" height="6" rx="2" />
+      <rect x="3.8" y="13.5" width="16.4" height="6" rx="2" />
+      <path d="M7.6 7.5h.01M7.6 16.5h.01M11.2 7.5h5.2M11.2 16.5h5.2" />
+    </symbol>
+    <symbol id="ic-cpu" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="6.5" y="6.5" width="11" height="11" rx="2.4" />
+      <rect x="6.5" y="6.5" width="11" height="11" rx="2.4" />
+      <rect x="9.6" y="9.6" width="4.8" height="4.8" rx="1" />
+      <path d="M9.6 3.5v3M14.4 3.5v3M9.6 17.5v3M14.4 17.5v3M3.5 9.6h3M3.5 14.4h3M17.5 9.6h3M17.5 14.4h3" />
+    </symbol>
+    <symbol id="ic-layers" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 3.8 3.6 8.2 12 12.6l8.4-4.4L12 3.8Z" />
+      <path d="M12 3.8 3.6 8.2 12 12.6l8.4-4.4L12 3.8Z" />
+      <path d="m3.6 12.4 8.4 4.4 8.4-4.4M3.6 16.6 12 21l8.4-4.4" />
+    </symbol>
+    <symbol id="ic-sliders" viewBox="0 0 24 24">
+      <path d="M4.5 7.2h5.2M14.3 7.2h5.2M4.5 12h9.2M18.3 12h1.2M4.5 16.8h2.2M11.3 16.8h8.2" />
+      <circle cx="12" cy="7.2" r="2.1" />
+      <circle cx="16" cy="12" r="2.1" />
+      <circle cx="9" cy="16.8" r="2.1" />
+    </symbol>
+    <symbol id="ic-bolt" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M13.2 2.8 5.2 13.2h6l-1 8 8-10.4h-6l1-8Z" />
+      <path d="M13.2 2.8 5.2 13.2h6l-1 8 8-10.4h-6l1-8Z" />
+    </symbol>
+    <symbol id="ic-clock" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="12" cy="12" r="8.4" />
+      <circle cx="12" cy="12" r="8.4" />
+      <path d="M12 7.6v4.6l3.1 2" />
+    </symbol>
+    <symbol id="ic-alert" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 4 3.4 19h17.2L12 4Z" />
+      <path d="M12 4 3.4 19h17.2L12 4Z" />
+      <path d="M12 9.8v4.2" />
+      <circle cx="12" cy="16.6" r="0.9" fill="currentColor" stroke="none" />
+    </symbol>
+  </svg>
+
   <a class="skip-link" href="#main-content">跳到主内容</a>
 
+  <!-- Banner 1: Global Topbar Banner -->
   <header class="topbar">
-    <a class="brand" href="#overview" aria-label="InferBench 控制面首页">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      <span class="brand-text">
-        <span class="brand-name">InferBench</span>
-        <span class="brand-sub">推理评测控制面</span>
-      </span>
+    <a class="brand" href="#overview" aria-label="InferBench 首页">
+      <svg class="brand-emblem" viewBox="0 0 32 32" aria-hidden="true"><use href="#ic-brand"></use></svg>
+      <span class="brand-name">InferBench</span>
+      <span class="brand-divider" aria-hidden="true"></span>
+      <span class="brand-context" id="topbar-view-crumb">概览</span>
     </a>
     <div class="topbar-actions">
-      <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="点击查看连接诊断与实时活动">
+      <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="查看连接诊断">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text" id="health-pill-text">未连接</span>
       </button>
@@ -30,59 +252,82 @@
         <span class="theme-icon" id="theme-toggle-icon" aria-hidden="true"></span>
         <span class="theme-label" id="theme-toggle-label">自动</span>
       </button>
-      <button class="btn btn--toolbar" id="btn-refresh" type="button" aria-label="刷新控制面数据" title="刷新节点、实验与评测目录">刷新</button>
-      <button class="btn btn--toolbar" id="btn-open-connect" type="button">连接设置</button>
+      <button class="btn btn--toolbar btn--refresh" id="btn-refresh" type="button" aria-label="刷新数据" title="刷新节点、实验与场景目录">
+        <svg class="ui-icon ui-icon--xs refresh-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+        <span class="refresh-label">刷新</span>
+      </button>
+      <button class="btn btn--toolbar btn--connect" id="btn-open-connect" type="button">
+        <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+        <span class="btn-label">连接</span>
+      </button>
     </div>
   </header>
 
+  <!-- Banner 2: Connect Screen Brand Banner -->
   <section id="connect-screen" class="connect-screen" aria-labelledby="connect-title">
     <div class="connect-window">
       <div class="connect-story">
+        <svg class="banner-art connect-banner-art" viewBox="0 0 560 440" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" focusable="false">
+          <g class="art-grid" stroke="rgba(255,255,255,0.065)" stroke-width="1">
+            <path d="M0 88h560M0 176h560M0 264h560M0 352h560M112 0v440M224 0v440M336 0v440M448 0v440" />
+          </g>
+          <g fill="none" stroke="rgba(125,211,252,0.16)" stroke-width="1">
+            <circle cx="468" cy="112" r="76" />
+            <circle cx="468" cy="112" r="132" stroke-dasharray="3 6" />
+            <circle cx="468" cy="112" r="196" stroke-opacity="0.55" />
+          </g>
+          <path d="M40 368 C156 346 218 238 332 212 S476 164 560 72" fill="none" stroke="url(#ib-banner-curve-b)" stroke-width="2" stroke-linecap="round" />
+          <path d="M120 420 C248 392 292 288 396 254 S510 214 560 148" fill="none" stroke="rgba(96,165,250,0.3)" stroke-width="1.4" stroke-dasharray="5 6" stroke-linecap="round" />
+          <circle cx="468" cy="112" r="5" fill="#7DD3FC" fill-opacity="0.32" />
+          <circle cx="468" cy="112" r="2.2" fill="#FFFFFF" />
+          <circle cx="332" cy="212" r="3" fill="#60A5FA" fill-opacity="0.7" />
+        </svg>
+
         <div class="connect-story-top">
-          <span class="brand-mark brand-mark--large" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-          <span class="connect-product">InferBench Control Plane</span>
+          <svg class="brand-emblem brand-emblem--lg" viewBox="0 0 32 32" aria-hidden="true"><use href="#ic-brand"></use></svg>
+          <span class="connect-product">InferBench</span>
         </div>
         <div class="connect-copy">
-          <h1>从算力接入到结果导出，<br />每一步都清晰可控。</h1>
-          <p>实时感知集群状态，可视化编排原子实验与阶段门禁，并在安全边界内完成复核启动与脱敏快照交付。</p>
+          <h1>推理评测，尽在掌控。</h1>
+          <p>接入算力节点、编排压测阶段、校验门禁并导出脱敏快照。</p>
         </div>
 
         <section class="live-probe-card" id="connect-health-card" aria-label="控制面实时状态" aria-live="polite">
           <div class="live-probe-head">
             <span class="probe-indicator" id="probe-indicator" data-state="probing" aria-hidden="true"></span>
             <strong id="probe-status-title">正在探测控制面…</strong>
-            <button class="btn-icon-subtle" id="btn-reprobe-health" type="button" aria-label="重新探测控制面状态" title="重新探测 /v1/health">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36M21 3v6h-6"/></svg>
+            <button class="btn-icon-subtle" id="btn-reprobe-health" type="button" aria-label="重新探测状态" title="重新探测">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
             </button>
           </div>
           <dl class="live-probe-metrics">
-            <div><dt>控制面版本</dt><dd id="probe-version">—</dd></div>
-            <div><dt>通信协议</dt><dd id="probe-protocol">—</dd></div>
-            <div><dt>已注册节点</dt><dd id="probe-nodes">—</dd></div>
+            <div><dt>版本</dt><dd id="probe-version">—</dd></div>
+            <div><dt>协议</dt><dd id="probe-protocol">—</dd></div>
+            <div><dt>节点</dt><dd id="probe-nodes">—</dd></div>
           </dl>
-          <p class="live-probe-hint" id="probe-hint">正在读取公开健康端点 <code>/v1/health</code>…</p>
+          <p class="live-probe-hint" id="probe-hint">正在检查服务连通性…</p>
         </section>
 
         <p class="connect-privacy">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 5 3.4 9.6 8 11 4.6-1.4 8-6 8-11V6l-8-3Z"/><path d="m9 12 2 2 4-4"/></svg>
-          <span>令牌仅保存在当前标签页会话中，关闭即清除，不写入本地存储。</span>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-shield-check"></use></svg>
+          <span>访问令牌仅保留在当前标签页，关闭即销毁。</span>
         </p>
       </div>
 
       <div class="connect-panel">
         <div class="connect-panel-head">
           <span class="connect-panel-icon" aria-hidden="true">
-            <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z"/></svg>
+            <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-lock"></use></svg>
           </span>
           <div>
             <h2 id="connect-title">连接控制面</h2>
-            <p class="connect-panel-sub">输入访问令牌以载入集群节点、实验记录与评测目录</p>
+            <p class="connect-panel-sub">输入访问令牌载入工作区</p>
           </div>
         </div>
 
         <form id="connect-form" novalidate>
           <div class="field-group">
-            <label class="field-label" for="token-input">Cluster Token</label>
+            <label class="field-label" for="token-input">访问令牌</label>
             <div class="input-with-toggle">
               <input
                 id="token-input"
@@ -93,25 +338,27 @@
                 autocorrect="off"
                 autocapitalize="none"
                 spellcheck="false"
-                aria-describedby="token-hint connect-error"
+                aria-describedby="connect-error"
               />
               <button
                 class="input-toggle-btn"
                 id="btn-toggle-token"
                 type="button"
                 aria-pressed="false"
-                aria-label="显示 Cluster Token"
+                aria-label="显示访问令牌"
                 title="显示 / 隐藏令牌"
                 data-password-toggle="token-input"
               >
-                <svg class="icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                <svg class="icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.3M6.6 6.6C4.1 8.3 2 12 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1"/></svg>
+                <svg class="ui-icon ui-icon--sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye"></use></svg>
+                <svg class="ui-icon ui-icon--sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye-off"></use></svg>
               </button>
             </div>
-            <p class="field-hint" id="token-hint">输入控制面配置的访问令牌，按回车或点击按钮验证载入。</p>
             <p class="form-error" id="connect-error" role="alert" hidden></p>
           </div>
-          <button class="btn btn--primary btn--block btn--lg" id="btn-save-token" type="submit">连接并载入</button>
+          <button class="btn btn--primary btn--block btn--lg" id="btn-save-token" type="submit">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+            <span class="btn-label">连接并载入</span>
+          </button>
         </form>
 
         <div class="connect-foot">
@@ -119,13 +366,13 @@
             <i class="connect-progress-dot" id="connect-progress-dot" aria-hidden="true"></i>
             <span class="connect-progress" id="connect-progress">等待凭据</span>
           </span>
-          <button class="btn btn--link" id="btn-connect-back" type="button" hidden>返回控制台</button>
+          <button class="btn btn--link" id="btn-connect-back" type="button" hidden>返回工作区</button>
         </div>
 
-        <ul class="connect-trust-row" aria-label="连接安全特性">
-          <li>同源接口请求</li>
-          <li>会话级令牌隔离</li>
-          <li>SSE 实时事件流</li>
+        <ul class="connect-trust-row" aria-label="安全特性">
+          <li><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"></use></svg><span>同源直连</span></li>
+          <li><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"></use></svg><span>令牌不落盘</span></li>
+          <li><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-check"></use></svg><span>实时事件流</span></li>
         </ul>
       </div>
     </div>
@@ -134,27 +381,26 @@
   <main id="main-content" class="app-shell" hidden>
     <aside class="sidebar" aria-label="主导航">
       <nav class="sidebar-nav">
-        <p class="nav-section-label">工作区</p>
         <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg>
           <span>概览</span>
         </button>
         <button class="nav-item" type="button" data-view-target="compose">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg>
           <span>新建实验</span>
         </button>
         <button class="nav-item" type="button" data-view-target="runs">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9M18 16v4M16 18h4"/></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
           <span>实验记录</span>
           <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
         </button>
         <button class="nav-item" type="button" data-view-target="nodes">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v6H6zM6 14h12v6H6zM9 7h.01M9 17h.01M15 7h.01M15 17h.01"/></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
           <span>算力节点</span>
           <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
         </button>
         <button class="nav-item" type="button" data-view-target="activity">
-          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7H21"/></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg>
           <span>实时活动</span>
           <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
           <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
@@ -162,7 +408,7 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-health" id="sidebar-health">
+        <div class="sidebar-health" id="sidebar-health" data-state="idle">
           <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
           <div>
             <strong id="sidebar-health-title">等待连接</strong>
@@ -176,62 +422,129 @@
     <div class="content-area">
       <header class="page-header">
         <div class="page-header-copy">
-          <h1 id="page-title">概览</h1>
-          <p id="page-subtitle">实时态势、待办复核与算力容量。</p>
+          <div class="page-title-row">
+            <h1 id="page-title">概览</h1>
+            <span class="sse-pill" id="sse-status-pill" data-state="idle" hidden>未连接</span>
+          </div>
+          <p id="page-subtitle">实时态势与算力容量。</p>
         </div>
-        <div class="page-header-actions">
-          <button class="btn btn--primary" id="btn-header-primary" type="button" data-view-target="compose">新建实验</button>
+        <div class="page-header-actions" id="page-header-actions">
+          <button class="btn btn--secondary btn--small" id="btn-export-all" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+            <span class="btn-label">导出快照</span>
+          </button>
+          <button class="btn btn--secondary btn--small" id="btn-events-pause" type="button" aria-pressed="false" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-pause"></use></svg>
+            <span class="btn-label">暂停</span>
+          </button>
+          <button class="btn btn--ghost btn--small" id="btn-events-clear" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
+            <span class="btn-label">清空</span>
+          </button>
+          <button class="btn btn--primary" id="btn-open-add-node" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+            <span class="btn-label">添加节点</span>
+          </button>
+          <button class="btn btn--primary" id="btn-header-primary" type="button" data-view-target="compose">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+            <span class="btn-label">新建实验</span>
+          </button>
         </div>
       </header>
 
       <!-- View 1: Overview Command Center -->
       <section id="view-overview" class="app-view" data-view-panel="overview">
+        <!-- Banner 3: Overview Command Center Hero Banner -->
         <section class="overview-hero" id="overview-hero" data-mood="idle" aria-labelledby="overview-hero-title">
+          <svg class="banner-art hero-banner-art" viewBox="0 0 760 280" preserveAspectRatio="xMaxYMid slice" aria-hidden="true" focusable="false">
+            <defs>
+              <linearGradient id="ib-hero-wave-grad" x1="0%" y1="100%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="var(--hero-accent)" stop-opacity="0.08" />
+                <stop offset="55%" stop-color="var(--hero-accent)" stop-opacity="0.72" />
+                <stop offset="100%" stop-color="var(--hero-accent-2)" stop-opacity="0.95" />
+              </linearGradient>
+            </defs>
+            <g class="hero-art-grid" fill="none" stroke-width="1">
+              <path d="M0 56h760M0 112h760M0 168h760M0 224h760M120 0v280M240 0v280M360 0v280M480 0v280M600 0v280M720 0v280" />
+            </g>
+            <g class="hero-art-rings" fill="none">
+              <circle cx="660" cy="140" r="88" stroke-width="1" />
+              <circle cx="660" cy="140" r="132" stroke-width="1" stroke-dasharray="3 7" />
+              <circle cx="660" cy="140" r="184" stroke-width="1" stroke-opacity="0.5" />
+            </g>
+            <path class="hero-art-wave hero-art-wave--primary" d="M220 250 C340 236 396 156 502 138 S668 106 760 44" fill="none" stroke="url(#ib-hero-wave-grad)" stroke-width="2.2" stroke-linecap="round" />
+            <path class="hero-art-wave hero-art-wave--secondary" d="M280 272 C400 264 468 198 564 180 S694 152 760 110" fill="none" stroke="var(--hero-accent-2)" stroke-width="1.3" stroke-dasharray="4 6" stroke-linecap="round" />
+          </svg>
+
           <div class="hero-copy">
-            <span class="hero-state-badge" id="overview-hero-badge">正在载入</span>
-            <h2 id="overview-hero-title">正在读取控制面态势…</h2>
-            <p id="overview-hero-sub">连接后将汇总在线算力、运行中任务与待复核草稿。</p>
+            <div class="hero-eyebrow">
+              <span class="hero-state-badge" id="overview-hero-badge">正在载入</span>
+              <span class="hero-cluster-meta" id="overview-hero-meta" hidden></span>
+            </div>
+            <h2 id="overview-hero-title">正在同步集群态势…</h2>
+            <p id="overview-hero-sub">稍候将汇总在线算力、待确认草稿与运行任务。</p>
             <div class="hero-capacity" id="overview-capacity-block">
               <div class="hero-capacity-label">
-                <span>在线算力容量</span>
+                <span class="hero-capacity-title">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-cpu"></use></svg>
+                  <span>在线算力</span>
+                </span>
                 <strong id="overview-capacity-label">— / — 卡</strong>
               </div>
               <div class="capacity-track" aria-hidden="true"><i id="overview-capacity-fill"></i></div>
             </div>
             <div class="hero-actions" id="overview-hero-actions">
-              <button class="btn btn--primary" type="button" data-view-target="compose">配置一次评测</button>
-              <button class="btn btn--secondary" type="button" data-view-target="nodes">管理节点</button>
+              <button class="btn btn--primary" type="button" data-view-target="compose">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+                <span class="btn-label">新建实验</span>
+              </button>
+              <button class="btn btn--secondary" type="button" data-view-target="nodes">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-server"></use></svg>
+                <span class="btn-label">管理节点</span>
+              </button>
             </div>
           </div>
+
           <div class="hero-side" id="overview-hero-side">
             <div class="capacity-ring" id="overview-capacity-ring" aria-hidden="true">
+              <svg class="capacity-gauge-svg" viewBox="0 0 140 140" focusable="false">
+                <defs>
+                  <linearGradient id="ib-gauge-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                    <stop offset="0%" stop-color="var(--hero-accent)" />
+                    <stop offset="100%" stop-color="var(--hero-accent-2)" />
+                  </linearGradient>
+                </defs>
+                <circle class="gauge-face" cx="70" cy="70" r="46" />
+                <circle class="gauge-ticks" cx="70" cy="70" r="62" />
+                <circle class="gauge-track" cx="70" cy="70" r="52" />
+                <circle class="gauge-arc" cx="70" cy="70" r="52" />
+              </svg>
               <div class="capacity-ring-inner">
                 <strong id="overview-hero-percent">0%</strong>
-                <span>节点在线</span>
+                <span>在线率</span>
               </div>
             </div>
+            <p class="hero-ring-caption" id="overview-hero-ring-caption">—</p>
           </div>
         </section>
 
-        <section class="overview-callout" id="overview-attention" hidden aria-live="polite"></section>
-
-        <section class="readout" aria-label="核心运行指标">
-          <button class="readout-cell" type="button" data-kpi-target="nodes" aria-label="查看算力节点">
+        <section class="readout" aria-label="核心指标">
+          <button class="readout-cell" type="button" data-kpi-target="nodes">
             <span class="readout-label">在线节点</span>
             <strong id="metric-nodes">—</strong>
             <span class="readout-sub" id="metric-nodes-sub">等待连接</span>
           </button>
-          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="all" aria-label="查看全部实验记录">
+          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="all">
             <span class="readout-label">实验记录</span>
             <strong id="metric-experiments">—</strong>
             <span class="readout-sub" id="metric-experiments-sub">等待连接</span>
           </button>
-          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="draft" aria-label="筛选待确认草稿">
-            <span class="readout-label">待确认草稿</span>
+          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="draft">
+            <span class="readout-label">待确认</span>
             <strong id="metric-drafts">—</strong>
             <span class="readout-sub" id="metric-drafts-sub">等待连接</span>
           </button>
-          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="running" aria-label="筛选运行中实验">
+          <button class="readout-cell" type="button" data-kpi-target="runs" data-kpi-filter="running">
             <span class="readout-label">运行中</span>
             <strong id="metric-running">—</strong>
             <span class="readout-sub" id="metric-running-sub">等待连接</span>
@@ -239,26 +552,26 @@
         </section>
 
         <section class="panel quick-recipes-panel" id="overview-recipes-panel" aria-labelledby="overview-recipes-title">
-          <header class="section-head">
-            <div>
-              <h2 id="overview-recipes-title">常用场景快捷启动</h2>
-              <p class="section-note">一键带入场景模板与原子实验组合，前往编排台生成草稿。</p>
-            </div>
-            <button class="btn btn--link" type="button" data-view-target="compose">自由编排</button>
+          <header class="section-head section-head--tight">
+            <h2 id="overview-recipes-title">快速开始</h2>
+            <button class="btn btn--link" type="button" data-view-target="compose">
+              <span>自由编排</span>
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+            </button>
           </header>
           <div id="overview-recipes" class="quick-recipe-grid">
-            <p class="empty-note">正在载入场景模板目录…</p>
+            <p class="empty-note">正在载入场景模板…</p>
           </div>
         </section>
 
         <div class="overview-grid">
           <section class="panel recent-panel" aria-labelledby="overview-recent-title">
-            <header class="section-head">
-              <div>
-                <h2 id="overview-recent-title">最近实验</h2>
-                <p class="section-note">按创建时间倒序显示最近 5 条；待确认草稿可原地复核。</p>
-              </div>
-              <button class="btn btn--link" type="button" data-view-target="runs">查看全部</button>
+            <header class="section-head section-head--tight">
+              <h2 id="overview-recent-title">最近实验</h2>
+              <button class="btn btn--link" type="button" data-view-target="runs">
+                <span>全部</span>
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+              </button>
             </header>
             <div id="overview-recent" class="overview-run-list">
               <p class="empty-note">正在载入实验记录…</p>
@@ -266,13 +579,14 @@
           </section>
 
           <section class="panel fleet-snapshot" aria-labelledby="overview-fleet-title">
-            <header class="section-head">
-              <div>
-                <h2 id="overview-fleet-title">算力节点快照</h2>
-                <p class="section-note" id="overview-fleet-note">等待载入节点状态</p>
-              </div>
-              <button class="btn btn--link" type="button" data-view-target="nodes">管理节点</button>
+            <header class="section-head section-head--tight">
+              <h2 id="overview-fleet-title">算力节点</h2>
+              <button class="btn btn--link" type="button" data-view-target="nodes">
+                <span>管理</span>
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+              </button>
             </header>
+            <p class="section-note fleet-snap-note" id="overview-fleet-note"></p>
             <div id="overview-fleet" class="overview-fleet-grid">
               <p class="empty-note">正在探测节点…</p>
             </div>
@@ -282,11 +596,11 @@
 
       <!-- View 2: Visual Experiment Compose Studio -->
       <section id="view-compose" class="app-view" data-view-panel="compose" hidden>
-        <nav class="journey-bar" aria-label="实验编排流程">
+        <nav class="journey-bar" aria-label="编排步骤">
           <ol class="journey-steps" id="journey-steps">
             <li>
               <button class="journey-step" type="button" data-journey-step="node">
-                <span class="journey-no">1</span>
+                <span class="journey-no" data-step-no="1">1</span>
                 <span class="journey-copy">
                   <span class="journey-label">选节点</span>
                   <span class="journey-note" id="journey-node-note">等待在线节点</span>
@@ -295,37 +609,37 @@
             </li>
             <li>
               <button class="journey-step" type="button" data-journey-step="scenario">
-                <span class="journey-no">2</span>
+                <span class="journey-no" data-step-no="2">2</span>
                 <span class="journey-copy">
                   <span class="journey-label">选场景</span>
-                  <span class="journey-note" id="journey-scenario-note">模板或原子组合</span>
+                  <span class="journey-note" id="journey-scenario-note">模板或原子</span>
                 </span>
               </button>
             </li>
             <li>
               <button class="journey-step" type="button" data-journey-step="strategy">
-                <span class="journey-no">3</span>
+                <span class="journey-no" data-step-no="3">3</span>
                 <span class="journey-copy">
-                  <span class="journey-label">调策略</span>
-                  <span class="journey-note" id="journey-strategy-note">自动引擎 · 远端</span>
+                  <span class="journey-label">发压策略</span>
+                  <span class="journey-note" id="journey-strategy-note">自动 · 远端</span>
                 </span>
               </button>
             </li>
             <li>
               <button class="journey-step" type="button" data-journey-step="draft">
-                <span class="journey-no">4</span>
+                <span class="journey-no" data-step-no="4">4</span>
                 <span class="journey-copy">
                   <span class="journey-label">生成草稿</span>
-                  <span class="journey-note">不产生压测流量</span>
+                  <span class="journey-note">零压测流量</span>
                 </span>
               </button>
             </li>
             <li>
               <button class="journey-step" type="button" data-journey-step="confirm">
-                <span class="journey-no">5</span>
+                <span class="journey-no" data-step-no="5">5</span>
                 <span class="journey-copy">
-                  <span class="journey-label">复核启动</span>
-                  <span class="journey-note">确认后开始执行</span>
+                  <span class="journey-label">确认启动</span>
+                  <span class="journey-note">复核后执行</span>
                 </span>
               </button>
             </li>
@@ -337,11 +651,11 @@
             <!-- Section A: Node & Model -->
             <fieldset class="panel compose-section" id="compose-section-node">
               <div class="form-section-head">
-                <div>
-                  <legend id="compose-node-title">目标节点与模型</legend>
-                  <p>点选在线节点并指定待测模型与推理端点；支持自动探测端点上存活的模型。</p>
-                </div>
-                <button class="btn btn--secondary btn--small" id="btn-compose-add-node" type="button">添加节点</button>
+                <legend id="compose-node-title">目标节点与模型</legend>
+                <button class="btn btn--secondary btn--small" id="btn-compose-add-node" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+                  <span class="btn-label">添加节点</span>
+                </button>
               </div>
 
               <div id="compose-node-cards" class="node-picker-grid" role="radiogroup" aria-label="选择目标节点"></div>
@@ -354,48 +668,63 @@
                 <div class="form-field">
                   <div class="field-label-row">
                     <label for="qp-model">模型名 <span class="req-mark" aria-hidden="true">*</span></label>
-                    <button class="field-action" id="btn-probe-models" type="button">探测模型与端点</button>
+                    <button class="field-action" id="btn-probe-models" type="button">
+                      <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-radar"></use></svg>
+                      <span class="btn-label">探测模型与端点</span>
+                    </button>
                   </div>
                   <input id="qp-model" name="model" type="text" value="DeepSeek-V4-Flash" placeholder="如 DeepSeek-V4-Flash" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required />
                 </div>
                 <div class="form-field">
                   <label for="qp-name">实验名称 <span class="field-optional">可选</span></label>
-                  <input id="qp-name" name="name" type="text" placeholder="留空按场景与节点自动命名" autocomplete="off" />
+                  <input id="qp-name" name="name" type="text" placeholder="留空自动命名" autocomplete="off" />
                 </div>
                 <div class="form-field form-field--wide">
-                  <label for="qp-target">推理服务端点 <span class="field-optional">可选</span></label>
-                  <input id="qp-target" name="target_urls" type="text" inputmode="url" placeholder="留空则按节点 IP 与监听端口自动推导（多个用逗号分隔）" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="qp-target-hint" />
-                  <p class="field-hint" id="qp-target-hint">支持同时压测多实例地址（以逗号或空格分隔），留空默认使用节点已上报端口或 8000。</p>
+                  <label for="qp-target">推理端点 <span class="field-optional">可选</span></label>
+                  <input id="qp-target" name="target_urls" type="text" inputmode="url" placeholder="留空按节点已上报端口或 8000 自动推导" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
                 </div>
               </div>
 
               <div id="probe-chips" class="probe-chips-box" hidden aria-live="polite"></div>
             </fieldset>
 
-            <!-- Section B: Recipes & Atoms -->
+            <!-- Section B: Scenario Template / Custom Atoms Mode Toggle -->
             <fieldset class="panel compose-section" id="compose-section-scenario">
               <div class="form-section-head">
-                <div>
-                  <legend>场景模板与原子实验</legend>
-                  <p>直接套用场景模板快速开局，或按调优维度自由组合原子实验。</p>
+                <legend>评测场景</legend>
+                <div class="scenario-head-tools">
+                  <div class="segmented segmented--mini" role="tablist" aria-label="场景模式" id="scenario-mode-tabs">
+                    <button class="seg-tab" type="button" role="tab" data-scenario-mode="recipe" aria-selected="true">
+                      <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
+                      <span>场景模板</span>
+                    </button>
+                    <button class="seg-tab" type="button" role="tab" data-scenario-mode="atoms" aria-selected="false">
+                      <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-sliders"></use></svg>
+                      <span>自定义原子</span>
+                    </button>
+                  </div>
+                  <span class="pill-counter" id="atom-summary">0 项</span>
                 </div>
-                <span class="pill-counter" id="atom-summary">0 项已选</span>
               </div>
 
-              <div id="recipe-cards-grid" class="recipe-picker-grid" role="radiogroup" aria-label="选择场景模板"></div>
+              <div id="scenario-recipe-pane">
+                <div id="recipe-cards-grid" class="recipe-picker-grid" role="radiogroup" aria-label="选择场景模板"></div>
+                <div id="recipe-atoms-preview" class="recipe-atoms-bar" hidden></div>
+              </div>
+
               <div class="sr-sync">
                 <label for="qp-recipe">场景模板</label>
                 <select id="qp-recipe" name="recipe_id">
-                  <option value="">自定义勾选原子实验</option>
+                  <option value="">自定义原子实验</option>
                 </select>
               </div>
 
-              <div class="atom-browser">
+              <div id="scenario-atoms-pane" class="atom-browser" hidden>
                 <div class="atom-toolbar">
-                  <div id="atom-category-tabs" class="category-tabs" role="tablist" aria-label="按调优维度筛选原子实验"></div>
+                  <div id="atom-category-tabs" class="category-tabs" role="tablist" aria-label="按调优维度筛选"></div>
                   <div class="atom-bulk-actions">
                     <button class="btn-text-action" id="btn-atoms-select-cat" type="button">全选本类</button>
-                    <button class="btn-text-action" id="btn-atoms-clear" type="button">清空已选</button>
+                    <button class="btn-text-action" id="btn-atoms-clear" type="button">清空</button>
                   </div>
                 </div>
                 <div id="atom-cards-grid" class="atom-grid"></div>
@@ -405,16 +734,13 @@
             <!-- Section C: Load Generation Strategy -->
             <fieldset class="panel compose-section" id="compose-section-strategy">
               <div class="form-section-head">
-                <div>
-                  <legend>发压策略</legend>
-                  <p>选择发压执行路径与引擎；默认自动优先复用已安装的专业压测引擎。</p>
-                </div>
+                <legend>发压策略</legend>
                 <p class="section-note section-note--engine" id="catalog-engines-hint">加载目录中…</p>
               </div>
 
               <div class="strategy-grid">
                 <div class="strategy-group">
-                  <span class="field-label">发压路径 (load_mode)</span>
+                  <span class="field-label">发压路径</span>
                   <div class="segmented" role="radiogroup" aria-label="发压路径" id="load-mode-group">
                     <label class="seg-option">
                       <input type="radio" name="load_mode" value="remote" checked />
@@ -425,15 +751,15 @@
                       <span>节点本地 Agent</span>
                     </label>
                   </div>
-                  <p class="field-hint" id="load-mode-hint">由控制面向目标端点发起压测，适合跨机对比与零侵入测试。</p>
+                  <p class="field-hint" id="load-mode-hint">由控制面向目标端点发起压测，适合跨机对比。</p>
                 </div>
 
-                <div class="strategy-group strategy-group--wide">
-                  <span class="field-label">发压引擎 (engine)</span>
+                <div class="strategy-group">
+                  <span class="field-label">发压引擎</span>
                   <div class="segmented segmented--wrap" role="radiogroup" aria-label="发压引擎" id="engine-group">
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="auto" checked />
-                      <span>自动优先复用</span>
+                      <span>自动优先</span>
                     </label>
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="httpx" />
@@ -455,7 +781,7 @@
                   <div class="sr-sync">
                     <label for="qp-engine">发压引擎</label>
                     <select id="qp-engine" name="engine">
-                      <option value="auto">自动 · 优先复用</option>
+                      <option value="auto">自动</option>
                       <option value="httpx">httpx</option>
                       <option value="evalscope">evalscope</option>
                       <option value="sglang_bench">sglang_bench</option>
@@ -468,42 +794,51 @@
           </form>
 
           <!-- Sticky Right Execution Blueprint -->
-          <aside class="compose-aside" aria-label="实时执行蓝图与草稿操作">
+          <aside class="compose-aside" aria-label="执行蓝图">
             <div class="draft-callout" id="draft-callout" aria-labelledby="draft-callout-title" hidden>
               <div class="draft-callout-head">
-                <span class="badge badge--draft">待确认草稿</span>
+                <span class="badge badge--completed">草稿已就绪</span>
                 <span class="draft-callout-id" id="draft-callout-id"></span>
               </div>
               <h3 id="draft-callout-title">草稿已生成</h3>
               <p id="draft-callout-detail" class="draft-callout-detail"></p>
               <div class="draft-callout-actions">
-                <button class="btn btn--primary btn--small" id="btn-draft-confirm" type="button">复核并启动</button>
+                <button class="btn btn--primary btn--small" id="btn-draft-confirm" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-play"></use></svg>
+                  <span class="btn-label">确认并启动</span>
+                </button>
                 <button class="btn btn--secondary btn--small" id="btn-draft-detail" type="button">查看详情</button>
-                <button class="btn btn--ghost btn--small" id="btn-draft-review" type="button">在记录中查看</button>
+                <button class="btn btn--link" id="btn-draft-review" type="button">去记录页</button>
               </div>
             </div>
 
             <section class="panel blueprint-panel" aria-labelledby="blueprint-title">
               <header class="blueprint-head">
                 <div>
-                  <h2 id="blueprint-title">执行蓝图预览</h2>
-                  <p class="blueprint-sub" id="blueprint-summary">选择节点与场景后实时生成阶段流水线</p>
+                  <h2 id="blueprint-title">执行蓝图</h2>
+                  <p class="blueprint-sub" id="blueprint-summary">选择节点与场景预览阶段流水线</p>
                 </div>
-                <button class="btn btn--ghost btn--small" id="btn-dry-run-compose" type="button" title="调用后端 compose 接口验证真实解析结果，不创建草稿">服务端校验</button>
+                <button class="btn btn--ghost btn--small" id="btn-dry-run-compose" type="button" title="校验服务端真实解析结果，不创建草稿">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
+                  <span class="btn-label">校验</span>
+                </button>
               </header>
 
               <div id="blueprint-stats" class="blueprint-stats" hidden>
-                <div><span>阶段数</span><strong id="bp-stat-stages">0</strong></div>
+                <div><span>阶段</span><strong id="bp-stat-stages">0</strong></div>
                 <div><span>预计耗时</span><strong id="bp-stat-duration">—</strong></div>
-                <div><span>发压路径</span><strong id="bp-stat-mode">远端</strong></div>
+                <div><span>路径</span><strong id="bp-stat-mode">远端</strong></div>
               </div>
 
               <div id="blueprint-warnings" class="blueprint-warnings" hidden role="status"></div>
               <ol id="blueprint-preview" class="blueprint-list"></ol>
 
               <div class="blueprint-footer">
-                <p id="compose-status" class="inline-feedback" role="status" aria-live="polite">草稿只保存计划，确认前不会向任何推理端点发送压测请求。</p>
-                <button id="btn-quick-plan" class="btn btn--primary btn--block btn--lg" type="submit" form="compose-form">生成实验草稿</button>
+                <p id="compose-status" class="inline-feedback" role="status" aria-live="polite">草稿不会产生压测流量，确认后才会执行。</p>
+                <button id="btn-quick-plan" class="btn btn--primary btn--block btn--lg" type="submit" form="compose-form">
+                  <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-spark"></use></svg>
+                  <span class="btn-label">生成实验草稿</span>
+                </button>
               </div>
             </section>
           </aside>
@@ -512,32 +847,24 @@
 
       <!-- View 3: Experiment Runs Ledger -->
       <section id="view-runs" class="app-view" data-view-panel="runs" hidden>
-        <section class="panel ledger-panel" id="ledger" aria-labelledby="ledger-title">
-          <header class="ledger-head">
-            <div>
-              <h2 id="ledger-title">全部实验</h2>
-              <p class="section-note">点击任意行打开实验详情抽屉；支持排序、筛选与定向快照导出。</p>
+        <section class="panel ledger-panel" id="ledger" aria-label="实验记录列表">
+          <div class="ledger-toolbar">
+            <div id="exp-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按状态筛选实验">
+              <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
+              <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
+              <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
+              <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
+              <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
+              <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
             </div>
-            <div class="ledger-tools">
-              <search>
-                <label class="search-box">
-                  <svg class="search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
-                  <span class="visually-hidden">搜索实验名称或 ID</span>
-                  <input id="exp-search" type="search" placeholder="搜索实验名称或 ID…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-                  <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
-                </label>
-              </search>
-              <button id="btn-export-all" class="btn btn--secondary" type="button">导出全部快照</button>
-            </div>
-          </header>
-
-          <div id="exp-filters" class="filter-bar" role="group" aria-label="按状态筛选实验">
-            <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
-            <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
-            <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
-            <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
-            <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
-            <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
+            <search>
+              <label class="search-box">
+                <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                <span class="visually-hidden">搜索实验名称或 ID</span>
+                <input id="exp-search" type="search" placeholder="搜索名称或 ID…" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
+              </label>
+            </search>
           </div>
 
           <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
@@ -562,8 +889,12 @@
               <tbody id="exps-tbody"></tbody>
             </table>
             <div id="exp-empty" class="empty-state" hidden>
-              <strong>没有匹配的实验。</strong>
-              <span>调整搜索或筛选；也可以前往「新建实验」生成一份新草稿。</span>
+              <span class="empty-state-icon" aria-hidden="true">
+                <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-nav-runs"></use></svg>
+              </span>
+              <strong>暂无匹配的实验</strong>
+              <span>调整筛选条件，或立即生成一份新草稿。</span>
+              <div class="empty-actions" id="exp-empty-actions"></div>
             </div>
           </div>
 
@@ -576,27 +907,25 @@
 
       <!-- View 4: Compute Nodes Fleet -->
       <section id="view-nodes" class="app-view" data-view-panel="nodes" hidden>
-        <section class="panel fleet-panel" id="fleet" aria-labelledby="fleet-title">
-          <header class="section-head fleet-head">
-            <div>
-              <h2 id="fleet-title">节点清单</h2>
-              <p class="section-note" id="fleet-summary">等待载入节点</p>
+        <section class="panel fleet-panel" id="fleet" aria-label="算力节点清单">
+          <div class="fleet-toolbar">
+            <div id="node-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按节点状态筛选">
+              <button type="button" data-node-filter="all" aria-pressed="true">全部 <span data-node-count="all">0</span></button>
+              <button type="button" data-node-filter="online" aria-pressed="false">在线 <span data-node-count="online">0</span></button>
+              <button type="button" data-node-filter="offline" aria-pressed="false">离线 <span data-node-count="offline">0</span></button>
             </div>
-            <div class="fleet-head-meta">
-              <div id="node-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按节点状态筛选">
-                <button type="button" data-node-filter="all" aria-pressed="true">全部 <span data-node-count="all">0</span></button>
-                <button type="button" data-node-filter="online" aria-pressed="false">在线 <span data-node-count="online">0</span></button>
-                <button type="button" data-node-filter="offline" aria-pressed="false">离线 <span data-node-count="offline">0</span></button>
-              </div>
-              <button class="btn btn--primary" id="btn-open-add-node" type="button">添加节点</button>
-            </div>
-          </header>
+            <span class="fleet-inline-summary" id="fleet-summary">等待载入节点</span>
+          </div>
 
           <p id="node-action-status" class="inline-feedback preflight-feedback" role="status" aria-live="polite"></p>
           <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
           <div id="node-empty" class="empty-state" hidden>
-            <strong>没有符合条件的节点。</strong>
-            <span>切换状态筛选，或点击「添加节点」通过 SSH / 手动注册 / 离线自举接入新算力。</span>
+            <span class="empty-state-icon" aria-hidden="true">
+              <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-server"></use></svg>
+            </span>
+            <strong>没有符合条件的节点</strong>
+            <span>切换状态筛选，或接入新的算力节点。</span>
+            <div class="empty-actions" id="node-empty-actions"></div>
           </div>
         </section>
       </section>
@@ -604,21 +933,7 @@
       <!-- View 5: Structured Real-Time Activity Timeline -->
       <section id="view-activity" class="app-view" data-view-panel="activity" hidden>
         <div class="activity-grid">
-          <section class="panel events-panel" aria-labelledby="events-title">
-            <header class="section-head events-head">
-              <div>
-                <div class="events-title-row">
-                  <h2 id="events-title">实时事件时间轴</h2>
-                  <span class="sse-pill" id="sse-status-pill" data-state="idle">未连接</span>
-                </div>
-                <p class="section-note">结构化展示控制面推送状态变更；点击关联实体可直接打开详情或定位节点。</p>
-              </div>
-              <div class="events-toolbar">
-                <button class="btn btn--secondary btn--small" id="btn-events-pause" type="button" aria-pressed="false">暂停滚屏</button>
-                <button class="btn btn--ghost btn--small" id="btn-events-clear" type="button">清空</button>
-              </div>
-            </header>
-
+          <section class="panel events-panel" aria-label="实时事件时间轴">
             <div class="events-filter-row">
               <div id="event-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按事件类别筛选">
                 <button type="button" data-event-filter="all" aria-pressed="true">全部 <span data-ev-count="all">0</span></button>
@@ -630,54 +945,48 @@
             </div>
 
             <div id="events-timeline" class="event-timeline" aria-live="polite" aria-relevant="additions">
-              <p class="empty-note">等待控制面推送事件。新建草稿、运行实验、预检节点或导出快照后将在这里实时呈现。</p>
+              <p class="empty-note">等待控制面推送事件。</p>
             </div>
             <pre id="events-log" class="visually-hidden" translate="no" aria-hidden="true"></pre>
           </section>
 
           <aside class="panel diagnostics-panel" aria-labelledby="diagnostics-title">
-            <header class="section-head">
-              <div>
-                <h2 id="diagnostics-title">连接诊断</h2>
-              </div>
-            </header>
+            <h2 id="diagnostics-title" class="panel-mini-title">连接诊断</h2>
             <dl class="diagnostics-list">
-              <div><dt>控制面状态</dt><dd id="diagnostics-status">等待连接</dd></div>
-              <div><dt>SSE 事件流</dt><dd id="diagnostics-sse">未连接</dd></div>
-              <div><dt>控制面版本</dt><dd id="diagnostics-version">—</dd></div>
-              <div><dt>协议版本</dt><dd id="diagnostics-protocol">—</dd></div>
+              <div><dt>控制面</dt><dd id="diagnostics-status">等待连接</dd></div>
+              <div><dt>事件流</dt><dd id="diagnostics-sse">未连接</dd></div>
+              <div><dt>版本</dt><dd id="diagnostics-version">—</dd></div>
+              <div><dt>协议</dt><dd id="diagnostics-protocol">—</dd></div>
               <div><dt>节点 / 实验</dt><dd id="diagnostics-counts">—</dd></div>
             </dl>
             <div class="diagnostic-note">
               <strong>凭据边界</strong>
-              <p>访问令牌仅保存在当前标签页的临时会话中，关闭标签页即自动清除。</p>
+              <p>令牌仅保存在当前标签页会话中，关闭即自动清除。</p>
             </div>
-            <button class="btn btn--secondary btn--block" id="btn-activity-connect" type="button">更换 Cluster Token</button>
+            <button class="btn btn--secondary btn--block" id="btn-activity-connect" type="button">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+              <span class="btn-label">更换访问令牌</span>
+            </button>
           </aside>
         </div>
       </section>
-
-      <footer class="page-footer">
-        <span>InferBench 控制面</span>
-        <span>所有操作均限定在当前控制面连接内</span>
-      </footer>
     </div>
 
-    <nav class="mobile-tabbar" aria-label="移动端主导航">
+    <nav class="mobile-tabbar" aria-label="移动端导航">
       <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>概览</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>概览</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="compose">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新建</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>新建</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="runs">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg><span>记录</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>记录</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="nodes">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v6H6zM6 14h12v6H6z"/></svg><span>节点</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="activity">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7H21"/></svg><span>活动</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>活动</span>
       </button>
     </nav>
   </main>
@@ -690,12 +999,14 @@
           <div class="detail-eyebrow-row">
             <span id="exp-detail-status-wrap"></span>
             <span id="exp-detail-verdict-wrap"></span>
-            <span class="detail-live-chip" id="exp-detail-live" hidden><i aria-hidden="true"></i>实时同步中</span>
+            <span class="detail-live-chip" id="exp-detail-live" hidden><i aria-hidden="true"></i>实时同步</span>
           </div>
-          <h2 id="exp-detail-title">实验运行详情</h2>
+          <h2 id="exp-detail-title">实验详情</h2>
           <p class="detail-meta" id="exp-detail-meta"></p>
         </div>
-        <button class="btn btn--ghost btn--small" id="btn-close-detail" type="button" aria-label="关闭实验详情">关闭</button>
+        <button class="dialog-close-btn" id="btn-close-detail" type="button" aria-label="关闭实验详情">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
       </div>
 
       <div class="detail-actionbar" id="exp-detail-actions"></div>
@@ -712,13 +1023,13 @@
   <!-- Dialog 2: Confirm / Abort Action Modal -->
   <dialog id="action-dialog" class="action-dialog" closedby="any" aria-labelledby="action-title">
     <div class="action-card">
-      <p class="dialog-kicker" id="action-kicker">待确认操作</p>
-      <h2 id="action-title">确认启动这个实验？</h2>
+      <p class="dialog-kicker" id="action-kicker">确认操作</p>
+      <h2 id="action-title">确认启动实验？</h2>
       <p id="action-copy" class="action-copy"></p>
       <dl id="action-facts" class="action-facts"></dl>
       <p id="action-error" class="form-error" role="alert" hidden></p>
       <div class="action-actions">
-        <button class="btn btn--ghost" id="btn-action-cancel" type="button">先不启动</button>
+        <button class="btn btn--ghost" id="btn-action-cancel" type="button">取消</button>
         <button class="btn btn--primary" id="btn-action-submit" type="button">确认并启动</button>
       </div>
     </div>
@@ -730,44 +1041,54 @@
       <div class="dialog-head">
         <div>
           <h2 id="add-node-title">添加算力节点</h2>
-          <p class="dialog-sub">选择最适合当前网络环境的接入方式。</p>
         </div>
-        <button class="btn btn--ghost btn--small" id="btn-add-node-x" type="button" aria-label="关闭添加节点窗口">关闭</button>
+        <button class="dialog-close-btn" id="btn-add-node-x" type="button" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
       </div>
 
-      <div class="dialog-tabs" id="add-node-mode-tabs" role="tablist" aria-label="节点接入方式">
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-ssh" data-node-mode="ssh" aria-selected="true">SSH 一键部署</button>
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-manual" data-node-mode="manual" aria-selected="false">手动注册</button>
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-bootstrap" data-node-mode="bootstrap" aria-selected="false">离线自举命令</button>
+      <div class="dialog-tabs" id="add-node-mode-tabs" role="tablist" aria-label="接入方式">
+        <button class="dialog-tab" type="button" role="tab" id="tab-node-ssh" data-node-mode="ssh" aria-selected="true">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+          <span>SSH 一键部署</span>
+        </button>
+        <button class="dialog-tab" type="button" role="tab" id="tab-node-manual" data-node-mode="manual" aria-selected="false">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-server"></use></svg>
+          <span>手动注册</span>
+        </button>
+        <button class="dialog-tab" type="button" role="tab" id="tab-node-bootstrap" data-node-mode="bootstrap" aria-selected="false">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+          <span>离线自举命令</span>
+        </button>
       </div>
 
       <form id="add-node-form" class="node-form" novalidate>
         <div class="form-grid node-form-grid">
           <div class="form-field">
             <label for="node-id-input">节点 ID <span class="req-mark" aria-hidden="true">*</span></label>
-            <input id="node-id-input" name="node_id" type="text" required placeholder="如 HG-234 或 NODE-8" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            <input id="node-id-input" name="node_id" type="text" required placeholder="如 HG-234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           </div>
           <div class="form-field">
-            <label for="node-ip-input">节点 IP / 主机地址 <span class="req-mark" aria-hidden="true">*</span></label>
+            <label for="node-ip-input">IP / 主机地址 <span class="req-mark" aria-hidden="true">*</span></label>
             <input id="node-ip-input" name="host_ip" type="text" required placeholder="如 10.10.20.234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           </div>
           <div class="form-field">
             <label for="node-port-input">Agent 端口</label>
             <input id="node-port-input" name="agent_port" type="number" min="1" max="65535" value="8810" required />
           </div>
-          <div class="form-field">
+          <div class="form-field" data-mode-exclude="bootstrap">
             <label for="node-cards-input">卡数</label>
             <input id="node-cards-input" name="card_count" type="number" min="0" max="256" value="8" required />
           </div>
           <div class="form-field">
             <span class="field-label">芯片厂商</span>
             <div class="segmented segmented--compact" role="radiogroup" aria-label="芯片厂商" id="node-vendor-seg">
-              <label class="seg-option"><input type="radio" name="vendor_seg" value="hygon" checked /><span>海光 Hygon</span></label>
-              <label class="seg-option"><input type="radio" name="vendor_seg" value="ascend" /><span>昇腾 Ascend</span></label>
+              <label class="seg-option"><input type="radio" name="vendor_seg" value="hygon" checked /><span>海光</span></label>
+              <label class="seg-option"><input type="radio" name="vendor_seg" value="ascend" /><span>昇腾</span></label>
             </div>
             <select id="node-vendor-input" name="vendor" class="sr-sync" aria-hidden="true" tabindex="-1">
-              <option value="hygon">海光（Hygon）</option>
-              <option value="ascend">昇腾（Ascend）</option>
+              <option value="hygon">海光</option>
+              <option value="ascend">昇腾</option>
             </select>
           </div>
           <div class="form-field">
@@ -783,11 +1104,11 @@
           </div>
           <div class="form-field" data-mode-exclude="bootstrap">
             <label for="node-hostname-input">主机名 <span class="field-optional">可选</span></label>
-            <input id="node-hostname-input" name="hostname" type="text" placeholder="留空默认同节点 ID" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            <input id="node-hostname-input" name="hostname" type="text" placeholder="留空同节点 ID" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           </div>
           <div class="form-field" data-mode-exclude="bootstrap">
-            <label for="node-listen-ports-input">推理服务端口 <span class="field-optional">可选</span></label>
-            <input id="node-listen-ports-input" name="listening_ports" type="text" placeholder="如 30000 或 8000,8001" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            <label for="node-listen-ports-input">推理端口 <span class="field-optional">可选</span></label>
+            <input id="node-listen-ports-input" name="listening_ports" type="text" placeholder="如 30000,8000" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
           </div>
         </div>
 
@@ -795,21 +1116,21 @@
         <div class="deploy-section" id="node-deploy-section">
           <label class="node-checkbox sr-sync">
             <input id="node-deploy-toggle" type="checkbox" checked />
-            <span>通过 SSH 推送 Agent 安装包</span>
+            <span>SSH 推送安装包</span>
           </label>
           <div id="node-deploy-fields" class="deploy-panel">
             <div class="form-grid">
               <div class="form-field">
-                <label for="node-ssh-user">SSH 用户名</label>
-                <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户名" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                <label for="node-ssh-user">SSH 用户</label>
+                <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
               <div class="form-field">
                 <label for="node-ssh-password">SSH 密码</label>
                 <div class="input-with-toggle">
                   <input id="node-ssh-password" name="ssh_password" type="password" placeholder="仅用于本次推送，不落盘" autocomplete="new-password" />
                   <button class="input-toggle-btn" type="button" aria-pressed="false" aria-label="显示 SSH 密码" data-password-toggle="node-ssh-password">
-                    <svg class="icon-eye" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-                    <svg class="icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 3 18 18M10.6 10.6a2 2 0 0 0 2.8 2.8M9.9 5.2A10.7 10.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.3M6.6 6.6C4.1 8.3 2 12 2 12s3.5 7 10 7c1.6 0 3-.4 4.3-1"/></svg>
+                    <svg class="ui-icon ui-icon--sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye"></use></svg>
+                    <svg class="ui-icon ui-icon--sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye-off"></use></svg>
                   </button>
                 </div>
               </div>
@@ -818,34 +1139,40 @@
                 <input id="node-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" />
               </div>
               <div class="form-field">
-                <label for="node-remote-dir">远端存放目录</label>
+                <label for="node-remote-dir">远端目录</label>
                 <input id="node-remote-dir" name="remote_dir" type="text" value="/tmp/inferbench-deploy" autocomplete="off" spellcheck="false" />
               </div>
               <div class="form-field form-field--wide">
                 <label for="node-control-url">控制面回调地址</label>
-                <input id="node-control-url" name="control_url" type="text" inputmode="url" placeholder="目标节点可访问的控制面地址（含端口）" autocomplete="off" spellcheck="false" />
+                <input id="node-control-url" name="control_url" type="text" inputmode="url" placeholder="目标节点可达的控制面地址（含端口）" autocomplete="off" spellcheck="false" />
               </div>
               <div class="form-field form-field--wide">
                 <div class="field-label-row">
-                  <label for="node-package-select">Agent 安装包 <span class="field-optional">来自控制面</span></label>
-                  <button class="field-action" id="btn-upload-agent-pkg" type="button">上传安装包</button>
+                  <label for="node-package-select">Agent 安装包</label>
+                  <button class="field-action" id="btn-upload-agent-pkg" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+                    <span class="btn-label">上传安装包</span>
+                  </button>
                   <input id="node-package-file" type="file" accept=".run,.gz,.tar.gz" hidden />
                 </div>
                 <select id="node-package-select" name="package_path">
-                  <option value="">自动匹配当前架构安装包（优先 .run）</option>
+                  <option value="">自动匹配当前架构（优先 .run）</option>
                 </select>
-                <p class="field-hint" id="node-package-hint">正在扫描控制面可用安装包…</p>
+                <p class="field-hint" id="node-package-hint">扫描可用安装包中…</p>
               </div>
             </div>
             <div class="deploy-test-row">
-              <button class="btn btn--secondary btn--small" id="btn-test-ssh" type="button">测试 SSH 并探测架构</button>
+              <button class="btn btn--secondary btn--small" id="btn-test-ssh" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-radar"></use></svg>
+                <span class="btn-label">测试 SSH 连通性</span>
+              </button>
               <span class="inline-feedback" id="ssh-test-status" role="status" aria-live="polite"></span>
             </div>
             <label class="node-checkbox">
               <input id="node-auto-install" type="checkbox" disabled />
-              <span>推送完成后直接执行 Agent 安装（仅 root 用户可用）</span>
+              <span>推送后自动执行安装（仅 root 可用）</span>
             </label>
-            <p class="field-hint" id="node-auto-install-hint">填写 root 用户可推送后直接自动安装；普通用户仅推送安装包并生成 sudo 安装命令。</p>
+            <p class="field-hint" id="node-auto-install-hint">root 自动安装；普通用户推送后提供 sudo 命令。</p>
           </div>
         </div>
 
@@ -854,7 +1181,7 @@
           <div class="form-grid">
             <div class="form-field form-field--wide">
               <label for="bs-control-url">控制面地址</label>
-              <input id="bs-control-url" type="text" inputmode="url" placeholder="目标节点可访问的控制面地址，如 http://10.10.20.230:8800" autocomplete="off" spellcheck="false" />
+              <input id="bs-control-url" type="text" inputmode="url" placeholder="如 http://10.10.20.230:8800" autocomplete="off" spellcheck="false" />
             </div>
             <div class="form-field form-field--wide">
               <label for="bs-kit-tar">离线包文件名</label>
@@ -863,30 +1190,35 @@
           </div>
           <div class="bootstrap-output-box">
             <div class="bootstrap-output-head">
-              <span>在目标算力节点上传离线包后执行：</span>
-              <button class="btn btn--secondary btn--small" id="btn-copy-bootstrap" type="button">复制命令</button>
+              <span>上传离线包后在目标节点执行</span>
+              <button class="btn btn--secondary btn--small" id="btn-copy-bootstrap" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                <span class="btn-label">复制命令</span>
+              </button>
             </div>
-            <pre id="bootstrap-cmd-preview" translate="no">正在生成自举命令…</pre>
+            <pre id="bootstrap-cmd-preview" translate="no">正在生成命令…</pre>
           </div>
-          <p class="field-hint">命令自动引用当前标签页的控制面地址与节点参数；若包含令牌，请注意通过安全终端粘贴。</p>
         </div>
 
         <label class="node-checkbox" id="node-auto-select-wrap">
           <input id="node-auto-select" type="checkbox" checked />
-          <span>添加后自动选中该节点用于实验编排</span>
+          <span>添加后自动用于实验编排</span>
         </label>
 
         <div id="add-node-steps" class="deploy-steps" hidden aria-live="polite"></div>
         <p id="add-node-progress" class="deploy-progress" role="status" aria-live="polite" hidden></p>
         <p id="add-node-error" class="form-error" role="alert" hidden></p>
         <details id="add-node-log-wrap" class="deploy-log" hidden>
-          <summary>查看远端执行输出日志</summary>
+          <summary>查看远端输出日志</summary>
           <pre id="add-node-log" translate="no"></pre>
         </details>
 
         <div class="action-actions">
           <button class="btn btn--ghost" id="btn-add-node-cancel" type="button">取消</button>
-          <button class="btn btn--primary" id="btn-add-node-submit" type="submit">推送并安装 Agent</button>
+          <button class="btn btn--primary" id="btn-add-node-submit" type="submit">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+            <span class="btn-label">推送并安装 Agent</span>
+          </button>
         </div>
       </form>
     </div>
@@ -897,24 +1229,27 @@
     <div class="action-card">
       <p class="dialog-kicker dialog-kicker--danger">移除节点</p>
       <h2 id="node-delete-title">确认移除该节点？</h2>
-      <p class="action-copy">移除后，该节点将不再出现在可用算力清单中；如需恢复，重新注册或恢复 Agent 心跳即可。存在活跃实验租约的节点受保护，不会被误删。</p>
+      <p class="action-copy">节点将从算力清单中移除；有活跃实验租约的节点受保护不会被误删。</p>
       <dl id="node-delete-facts" class="action-facts"></dl>
       <p id="node-delete-error" class="form-error" role="alert" hidden></p>
       <div class="action-actions">
         <button class="btn btn--ghost" id="btn-node-delete-cancel" type="button">保留节点</button>
-        <button class="btn btn--danger" id="btn-node-delete-submit" type="button">确认移除</button>
+        <button class="btn btn--danger" id="btn-node-delete-submit" type="button">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
+          <span class="btn-label">确认移除</span>
+        </button>
       </div>
     </div>
   </dialog>
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js"></script>
-  <script src="./app-compose.js"></script>
-  <script src="./app-runs.js"></script>
-  <script src="./app-nodes.js"></script>
-  <script src="./app-activity.js"></script>
-  <script src="./app-workspace.js"></script>
-  <script src="./app.js"></script>
+  <script src="./app-core.js?v=20261222r4"></script>
+  <script src="./app-compose.js?v=20261222r4"></script>
+  <script src="./app-runs.js?v=20261222r4"></script>
+  <script src="./app-nodes.js?v=20261222r4"></script>
+  <script src="./app-activity.js?v=20261222r4"></script>
+  <script src="./app-workspace.js?v=20261222r4"></script>
+  <script src="./app.js?v=20261222r4"></script>
 </body>
 </html>

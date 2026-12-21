@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none">
+  <defs>
+    <linearGradient id="fav-bg" x1="3" y1="2" x2="29" y2="30" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0A2463" />
+      <stop offset="52%" stop-color="#1D4ED8" />
+      <stop offset="100%" stop-color="#0284C7" />
+    </linearGradient>
+    <radialGradient id="fav-sheen" cx="24%" cy="18%" r="62%" gradientUnits="objectBoundingBox">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.22" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#fav-bg)" />
+  <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#fav-sheen)" />
+  <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1" />
+  <rect x="7" y="15.5" width="3.8" height="8.5" rx="1.9" fill="#FFFFFF" fill-opacity="0.58" />
+  <rect x="14.1" y="12" width="3.8" height="12" rx="1.9" fill="#FFFFFF" fill-opacity="0.80" />
+  <rect x="21.2" y="8" width="3.8" height="16" rx="1.9" fill="#FFFFFF" />
+  <path d="M6.8 14.2 C11.5 13.8 14.8 9.8 23.1 7.2" stroke="#7DD3FC" stroke-width="1.8" stroke-linecap="round" />
+  <circle cx="23.1" cy="7.2" r="3.6" fill="#7DD3FC" fill-opacity="0.32" />
+  <circle cx="23.1" cy="7.2" r="1.8" fill="#FFFFFF" />
+</svg>

@@ -101,7 +101,7 @@ function renderNodeCard(node) {
     '<div class="node-head"><span class="node-id">' + esc(nid) + '</span>' + nodeBadge(st) + '</div>' +
     '<p class="node-spec">' + esc(spec) + '</p>' +
     '<dl class="node-facts">' +
-      '<div><dt>地址</dt><dd title="' + esc(endPoint) + '">' + esc(endPoint) + '</dd></div>' +
+      '<div><dt>地址</dt><dd><button class="node-copy-addr" type="button" data-copy-addr="' + esc(endPoint) + '" title="点击复制地址"><span>' + esc(endPoint) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") + '</button></dd></div>' +
       '<div><dt>时钟漂移</dt><dd class="' + skewCls + '">' + esc(formatSkew(node.clock_skew_ms)) + '</dd></div>' +
       '<div><dt>最后心跳</dt><dd title="' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</dd></div>' +
     '</dl>' +
@@ -109,10 +109,10 @@ function renderNodeCard(node) {
     '<div class="node-actions">' +
       '<button class="btn btn--primary btn--small" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
       '<div class="node-actions-secondary">' +
-        '<button class="btn btn--secondary btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>S0 预检</button>' +
+        '<button class="btn btn--secondary btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
         '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
       '</div>' +
-      '<button class="btn btn--danger-ghost btn--small node-actions-danger" type="button" data-delete-node="' + esc(nid) + '">移除</button>' +
+      '<button class="btn btn--danger-ghost btn--small node-actions-danger" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>' +
     '</div>' +
   '</article>';
 }
@@ -143,6 +143,17 @@ function renderFleet() {
   });
   ui.nodeEmpty.hidden = filtered.length > 0;
   ui.nodesTbody.hidden = filtered.length === 0;
+  if (!filtered.length) {
+    const acts = $("node-empty-actions");
+    if (acts) {
+      acts.innerHTML = nodes.length
+        ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-node-filter">查看全部节点</button>'
+        : '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>';
+      const rf = $("btn-reset-node-filter"); if (rf) rf.addEventListener("click", () => { state.nodeFilter = "all"; renderFleet(); });
+      const es = $("btn-empty-add-ssh"); if (es) es.addEventListener("click", () => openAddNodeDialog(null, "ssh"));
+      const eb = $("btn-empty-add-bs"); if (eb) eb.addEventListener("click", () => openAddNodeDialog(null, "bootstrap"));
+    }
+  }
   ui.nodesTbody.innerHTML = filtered.map(renderNodeCard).join("");
 }
 
@@ -191,7 +202,7 @@ function setAddNodeMode(mode) {
 
 function syncSshInstallState() {
   if (addNodeMode === "manual") {
-    if (!addNodeBusy) ui.btnAddNodeSubmit.textContent = "确认注册节点";
+    if (!addNodeBusy) setBtnLabel(ui.btnAddNodeSubmit, "确认注册节点");
     return;
   }
   const user = ui.nodeSshUser.value.trim();
@@ -207,7 +218,7 @@ function syncSshInstallState() {
     ? "填写 root 用户可推送后直接自动安装并验证上线；普通用户仅推送安装包并生成 sudo 安装命令。"
     : (isRoot ? "检测到 root 用户：推送完成后将直接执行 Agent 安装并自动探测节点健康状态。" : "当前用户为 " + user + "（非 root）：仅推送安装包，完成后返回 sudo 安装命令。");
   if (!addNodeBusy) {
-    ui.btnAddNodeSubmit.textContent = (isRoot && ui.nodeAutoInstall.checked) ? "推送并安装 Agent" : "添加并推送安装包";
+    setBtnLabel(ui.btnAddNodeSubmit, (isRoot && ui.nodeAutoInstall.checked) ? "推送并安装 Agent" : "添加并推送安装包");
   }
 }
 
@@ -259,7 +270,7 @@ async function handleAgentPackageUpload(file) {
   ui.addNodeError.hidden = true;
   pkgUploadBusy = true;
   ui.btnUploadAgentPkg.disabled = true;
-  ui.btnUploadAgentPkg.textContent = "上传中…";
+  setBtnLabel(ui.btnUploadAgentPkg, "上传中…");
   ui.addNodeProgress.textContent = "正在上传 " + file.name + "（" + formatBytes(file.size) + "）…";
   ui.addNodeProgress.hidden = false;
   try {
@@ -281,7 +292,7 @@ async function handleAgentPackageUpload(file) {
     pkgUploadBusy = false;
     ui.addNodeProgress.hidden = true;
     ui.btnUploadAgentPkg.disabled = false;
-    ui.btnUploadAgentPkg.textContent = "上传安装包";
+    setBtnLabel(ui.btnUploadAgentPkg, "上传安装包");
     ui.nodePackageFile.value = "";
   }
 }
@@ -299,7 +310,7 @@ async function handleTestSshClick() {
   }
   sshTestBusy = true;
   ui.btnTestSsh.disabled = true;
-  ui.btnTestSsh.textContent = "探测中…";
+  setBtnLabel(ui.btnTestSsh, "探测中…");
   setFeedback(ui.sshTestStatus, "正在验证 SSH 凭据并探测远端架构…", null);
   try {
     const res = await fetchJson("/v1/nodes/ssh-test", {
@@ -324,7 +335,7 @@ async function handleTestSshClick() {
   } finally {
     sshTestBusy = false;
     ui.btnTestSsh.disabled = false;
-    ui.btnTestSsh.textContent = "测试 SSH 并探测架构";
+    setBtnLabel(ui.btnTestSsh, "测试 SSH 连通性");
   }
 }
 
@@ -435,7 +446,7 @@ async function handleAddNodeSubmit(ev) {
   addNodeBusy = true;
   ui.btnAddNodeSubmit.disabled = true;
   ui.btnAddNodeCancel.disabled = true;
-  ui.btnAddNodeSubmit.textContent = deployEnabled ? "部署中…" : "注册中…";
+  setBtnLabel(ui.btnAddNodeSubmit, deployEnabled ? "部署中…" : "注册中…");
   try {
     if (!deployEnabled) {
       await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(basePayload) });
@@ -484,8 +495,9 @@ async function handleAddNodeSubmit(ev) {
 async function runPreflight(btn) {
   const nodeId = btn.getAttribute("data-preflight") || "";
   if (!nodeId || btn.disabled) return;
-  const orig = btn.textContent;
-  btn.disabled = true; btn.textContent = "预检中…";
+  const lbl = btn.querySelector(".btn-label");
+  const orig = lbl ? lbl.textContent : btn.textContent;
+  btn.disabled = true; setBtnLabel(btn, "预检中…");
   setFeedback(ui.nodeActionStatus, "正在执行 S0 预检：" + nodeId + "…", null);
   try {
     const res = await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId) + "/preflight", { method: "POST", headers: { "X-Actor": "human" } });
@@ -498,7 +510,7 @@ async function runPreflight(btn) {
     setFeedback(ui.nodeActionStatus, "S0 预检失败：" + nodeId + " · " + friendlyError(err), "error");
     showToast("S0 预检失败：" + friendlyError(err), "error");
   } finally {
-    if (btn.isConnected) { btn.disabled = false; btn.textContent = orig; }
+    if (btn.isConnected) { btn.disabled = false; setBtnLabel(btn, orig); }
   }
 }
 
@@ -522,7 +534,7 @@ async function confirmDeleteNode() {
   const nodeId = pendingDeleteNodeId;
   deleteNodeBusy = true;
   ui.btnNodeDeleteSubmit.disabled = true;
-  ui.btnNodeDeleteSubmit.textContent = "移除中…";
+  setBtnLabel(ui.btnNodeDeleteSubmit, "移除中…");
   try {
     await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId), { method: "DELETE", headers: { "X-Actor": "human" } });
     if (state.selectedNode === nodeId) state.selectedNode = "";
@@ -536,7 +548,7 @@ async function confirmDeleteNode() {
     ui.nodeDeleteError.textContent = friendlyError(err);
     ui.nodeDeleteError.hidden = false;
     ui.btnNodeDeleteSubmit.disabled = false;
-    ui.btnNodeDeleteSubmit.textContent = "确认移除";
+    setBtnLabel(ui.btnNodeDeleteSubmit, "确认移除");
   }
 }
 
@@ -559,6 +571,8 @@ function wireAddNodeEvents() {
   ui.nodesTbody.addEventListener("click", (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;
+    const ca = el.closest("[data-copy-addr]");
+    if (ca) { copyTextWithToast(ca.getAttribute("data-copy-addr"), "节点地址"); return; }
     const u = el.closest("[data-use-node]");
     if (u) { selectNode(u.getAttribute("data-use-node")); return; }
     const p = el.closest("[data-preflight]");

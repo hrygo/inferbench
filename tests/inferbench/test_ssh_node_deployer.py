@@ -21,6 +21,11 @@ from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
+def _web_ui_js() -> str:
+    web_ui = Path(__file__).resolve().parents[2] / "inferbench" / "interfaces" / "web_ui"
+    return "\n".join(path.read_text(encoding="utf-8") for path in sorted(web_ui.glob("app*.js")))
+
+
 def _touch_kit(directory: Path, name: str, content: bytes = b"dummy-kit") -> Path:
     path = directory / name
     path.write_bytes(content)
@@ -441,8 +446,9 @@ def test_ssh_probe_host_and_control_api_ssh_test_endpoint(tmp_path: Path) -> Non
 
     # WebUI exposes ssh-test button and card-level re-deploy trigger
     assert 'id="btn-test-ssh"' in client.get("/").text
-    assert "/v1/nodes/ssh-test" in client.get("/app-nodes.js").text
-    assert "data-deploy-node" in client.get("/app-workspace.js").text
+    web_ui_js = _web_ui_js()
+    assert "/v1/nodes/ssh-test" in web_ui_js
+    assert "data-deploy-node" in web_ui_js
 
     # 1. Root probe detects uid=0, arch=aarch64, hostname
     def fake_ok(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
@@ -503,8 +509,9 @@ def test_delete_node_with_lease_guard_and_webui_model_probe_wiring(tmp_path: Pat
 
     # WebUI wires model probe button and delete-node card button
     assert 'id="btn-probe-models"' in client.get("/").text
-    assert "/models" in client.get("/app-nodes.js").text
-    assert "data-delete-node" in client.get("/app-workspace.js").text
+    web_ui_js = _web_ui_js()
+    assert "/models" in web_ui_js
+    assert "data-delete-node" in web_ui_js
 
     # Register a node
     reg = client.post(

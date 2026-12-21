@@ -54,6 +54,12 @@ def create_control_fastapi_app(
     app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
 
     if ui_dir.is_dir():
-        app.mount("/", StaticFiles(directory=str(ui_dir), html=True), name="web_ui")
+        class _RevalidatingStaticFiles(StaticFiles):
+            async def get_response(self, path: str, scope: Any) -> Any:
+                response = await super().get_response(path, scope)
+                response.headers.setdefault("Cache-Control", "no-cache")
+                return response
+
+        app.mount("/", _RevalidatingStaticFiles(directory=str(ui_dir), html=True), name="web_ui")
 
     return app

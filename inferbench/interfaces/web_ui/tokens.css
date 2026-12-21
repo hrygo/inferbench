@@ -1,0 +1,445 @@
+/* ==========================================================================
+   InferBench Control Plane — 3-Tier Design Token System
+   Tier 1: Primitive scales (--p-*)
+   Tier 2: Semantic theme & mood tokens (Light default / Dark overrides)
+   Tier 3: Component geometry & layout tokens
+   ========================================================================== */
+
+:root {
+  color-scheme: light dark;
+
+  /* ------------------------------------------------------------------------
+     Tier 1 — Primitives (Immutable Palette & Structural Scales)
+     ------------------------------------------------------------------------ */
+  --p-white: #FFFFFF;
+  --p-black: #000000;
+
+  /* Neutral Slate Ramp */
+  --p-slate-25: #F8FAFC;
+  --p-slate-50: #F4F8FC;
+  --p-slate-75: #EEF4FB;
+  --p-slate-100: #E5EDF6;
+  --p-slate-200: #D7E3F0;
+  --p-slate-300: #CBD5E1;
+  --p-slate-400: #94A3B8;
+  --p-slate-500: #64748B;
+  --p-slate-600: #4E607A;
+  --p-slate-700: #334B69;
+  --p-slate-800: #1E293B;
+  --p-slate-900: #111827;
+  --p-slate-925: #0D1424;
+  --p-slate-950: #090E1A;
+  --p-ink-950: #0B1F3A;
+
+  /* Brand Navy / Blue / Cyan / Indigo Ramps */
+  --p-navy-900: #0A152C;
+  --p-navy-800: #0F2144;
+  --p-navy-700: #003584;
+  --p-navy-600: #0A2463;
+  --p-blue-400: #60A5FA;
+  --p-blue-500: #3B82F6;
+  --p-blue-550: #2B6CF6;
+  --p-blue-600: #2563EB;
+  --p-blue-700: #1D4ED8;
+  --p-blue-800: #1E40AF;
+  --p-cyan-300: #7DD3FC;
+  --p-cyan-400: #38BDF8;
+  --p-cyan-500: #0EA5E9;
+  --p-cyan-600: #0284C7;
+  --p-cyan-700: #0369A1;
+  --p-cyan-neon: #00D2FE;
+  --p-indigo-400: #818CF8;
+  --p-indigo-600: #4F46E5;
+
+  /* Status Ramps */
+  --p-emerald-50: #ECFDF5;
+  --p-emerald-400: #34D399;
+  --p-emerald-500: #10B981;
+  --p-emerald-600: #059669;
+  --p-emerald-700: #047857;
+
+  --p-amber-50: #FFFBEB;
+  --p-amber-400: #FBBF24;
+  --p-amber-500: #F59E0B;
+  --p-amber-600: #D97706;
+  --p-amber-750: #9A4209; /* >5.9:1 on #FFFBEB */
+
+  --p-red-50: #FEF2F2;
+  --p-red-400: #F87171;
+  --p-red-600: #DC2626;
+  --p-red-700: #B91C1C;
+
+  /* ------------------------------------------------------------------------
+     Tier 2 — Typography, Spacing, Radius, Motion & Layering Scales
+     ------------------------------------------------------------------------ */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "SF Mono", "SFMono-Regular", ui-monospace, "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+
+  /* 9-Step Type Scale */
+  --text-2xs: 0.6875rem;                   /* 11px */
+  --text-xs: 0.75rem;                      /* 12px */
+  --text-sm: 0.8125rem;                    /* 13px */
+  --text-base: 0.875rem;                   /* 14px */
+  --text-md: 0.96875rem;                   /* 15.5px */
+  --text-lg: 1.25rem;                      /* 20px */
+  --text-xl: 1.5625rem;                    /* 25px */
+  --text-2xl: clamp(1.5rem, 2.8vw, 2rem);  /* 24–32px */
+  --text-3xl: clamp(1.625rem, 3vw, 2.125rem); /* 26–34px */
+
+  /* 4-Step Weight Scale */
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --weight-bold: 700;
+
+  /* Line Heights */
+  --leading-none: 1;
+  --leading-tight: 1.18;
+  --leading-snug: 1.35;
+  --leading-normal: 1.5;
+  --leading-relaxed: 1.6;
+
+  /* Tracking */
+  --tracking-display: -0.025em;
+  --tracking-heading: -0.015em;
+  --tracking-tight: -0.01em;
+  --tracking-normal: 0;
+
+  /* 4px Spacing Rhythm */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+
+  /* Corner Radii */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-2xl: 22px;
+  --radius-pill: 999px;
+
+  /* Glass & Motion */
+  --blur-sm: 12px;
+  --blur-glass: 20px;
+  --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-snappy: cubic-bezier(0.2, 0, 0, 1);
+  --dur-instant: 100ms;
+  --dur-fast: 150ms;
+  --dur-normal: 220ms;
+  --dur-slow: 420ms;
+
+  /* Z-Index Layers */
+  --z-sticky: 10;
+  --z-topbar: 80;
+  --z-mobile-nav: 90;
+  --z-toast: 160;
+  --z-skip: 200;
+
+  /* ------------------------------------------------------------------------
+     Tier 2 — Semantic Color Tokens (Light Mode Default — WCAG AA+/AAA)
+     ------------------------------------------------------------------------ */
+  --surface-canvas: var(--p-slate-50);
+  --surface-canvas-glow:
+    radial-gradient(ellipse 80% 42% at 50% -14%, rgba(0, 53, 132, 0.08), transparent 72%),
+    radial-gradient(circle at 92% 8%, rgba(37, 99, 235, 0.05), transparent 42%);
+  --surface-topbar: rgba(244, 248, 252, 0.84);
+  --surface-sidebar: var(--p-slate-75);
+  --surface-card: var(--p-white);
+  --surface-subtle: var(--p-slate-25);
+  --surface-hover: var(--p-slate-100);
+  --surface-pressed: rgba(148, 163, 184, 0.24);
+  --surface-field: var(--p-white);
+  --surface-backdrop: rgba(12, 35, 68, 0.44);
+  --surface-backdrop-clear: rgba(12, 35, 68, 0);
+  --surface-terminal: #0B1220;
+  --surface-terminal-head: var(--p-slate-900);
+  --surface-toast: rgba(15, 23, 42, 0.94);
+  --surface-banner-dark:
+    radial-gradient(circle at 84% 16%, rgba(59, 130, 246, 0.36), transparent 42%),
+    radial-gradient(circle at 18% 92%, rgba(0, 210, 254, 0.16), transparent 44%),
+    linear-gradient(142deg, var(--p-navy-900) 0%, var(--p-navy-800) 54%, #132C58 100%);
+  --surface-banner-glass: rgba(255, 255, 255, 0.07);
+  --surface-banner-glass-hover: rgba(255, 255, 255, 0.14);
+  --surface-banner-code: rgba(255, 255, 255, 0.12);
+  --surface-count-chip: rgba(148, 163, 184, 0.22);
+  --surface-count-chip-active: rgba(255, 255, 255, 0.24);
+
+  --border-subtle: rgba(215, 227, 240, 0.72);
+  --border-default: var(--p-slate-200);
+  --border-strong: var(--p-slate-300);
+  --border-terminal: rgba(148, 163, 184, 0.18);
+  --border-toast: rgba(148, 163, 184, 0.24);
+  --border-glass-dark: rgba(255, 255, 255, 0.15);
+
+  --ink-primary: var(--p-ink-950);        /* >15:1 on white */
+  --ink-secondary: var(--p-slate-700);    /* >8.8:1 on white */
+  --ink-tertiary: var(--p-slate-600);     /* >6.1:1 on white */
+  --ink-inverse: var(--p-white);
+  --ink-on-dark: var(--p-slate-25);
+  --ink-on-dark-muted: rgba(226, 232, 240, 0.86);
+  --ink-on-dark-subtle: rgba(203, 213, 225, 0.80);
+  --ink-terminal: var(--p-slate-25);
+  --ink-terminal-code: #E2E8F0;
+  --ink-terminal-muted: var(--p-slate-400);
+
+  /* Brand & Accent */
+  --accent: var(--p-blue-600);
+  --accent-hover: var(--p-blue-700);
+  --accent-text: var(--p-blue-700);       /* >6.2:1 on white */
+  --accent-soft: rgba(37, 99, 235, 0.08);
+  --accent-soft-hover: rgba(37, 99, 235, 0.15);
+  --accent-border: rgba(37, 99, 235, 0.26);
+  --accent-ring: rgba(37, 99, 235, 0.24);
+  --accent-gradient: linear-gradient(135deg, var(--p-navy-600) 0%, var(--p-blue-700) 52%, var(--p-cyan-600) 100%);
+  --capacity-gradient: linear-gradient(90deg, var(--p-navy-700) 0%, var(--p-blue-600) 56%, var(--p-cyan-500) 100%);
+  --btn-primary-bg: linear-gradient(180deg, var(--p-blue-550) 0%, var(--p-blue-700) 100%);
+  --btn-primary-hover: linear-gradient(180deg, var(--p-blue-600) 0%, var(--p-blue-800) 100%);
+
+  --cyan: var(--p-cyan-600);
+  --cyan-text: var(--p-cyan-700);
+  --cyan-soft: rgba(2, 132, 199, 0.09);
+  --cyan-border: rgba(2, 132, 199, 0.24);
+
+  --indigo: var(--p-indigo-600);
+  --indigo-soft: rgba(79, 70, 229, 0.10);
+
+  /* Status Semantics */
+  --success: var(--p-emerald-700);        /* >5.2:1 on #ECFDF5 */
+  --success-solid: var(--p-emerald-600);
+  --success-dot: var(--p-emerald-400);
+  --success-soft: var(--p-emerald-50);
+  --success-border: rgba(5, 150, 105, 0.24);
+  --success-glow: rgba(52, 211, 153, 0.72);
+
+  --warn: var(--p-amber-750);             /* >5.9:1 on #FFFBEB */
+  --warn-solid: var(--p-amber-600);
+  --warn-soft: var(--p-amber-50);
+  --warn-border: rgba(217, 119, 6, 0.28);
+
+  --danger: var(--p-red-700);             /* >5.7:1 on #FEF2F2 */
+  --danger-solid: var(--p-red-600);
+  --danger-dot: var(--p-red-400);
+  --danger-soft: var(--p-red-50);
+  --danger-border: rgba(220, 38, 38, 0.26);
+  --danger-glow: rgba(248, 113, 113, 0.70);
+
+  /* Hero Banner Mood Tokens */
+  --hero-accent: var(--p-blue-600);
+  --hero-accent-2: var(--p-cyan-500);
+  --hero-glow: rgba(37, 99, 235, 0.10);
+  --hero-grid-stroke: rgba(15, 33, 68, 0.06);
+  --hero-wave-opacity: 0.24;
+  --hero-ring-track: var(--p-slate-100);
+  --hero-ring-tick: rgba(11, 31, 58, 0.14);
+
+  /* Elevation & Highlights */
+  --shadow-xs: 0 1px 3px rgba(14, 42, 82, 0.06);
+  --shadow-sm: 0 2px 10px rgba(14, 42, 82, 0.05);
+  --shadow-md: 0 12px 32px -12px rgba(14, 42, 82, 0.13), 0 2px 8px rgba(14, 42, 82, 0.05);
+  --shadow-lg: 0 24px 64px -16px rgba(12, 35, 68, 0.24), 0 8px 24px rgba(12, 35, 68, 0.08);
+  --shadow-accent: 0 6px 16px -6px rgba(37, 99, 235, 0.42);
+  --shadow-danger: 0 6px 14px -6px rgba(220, 38, 38, 0.42);
+  --shadow-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+  --shadow-btn-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.24);
+  --scrollbar-thumb: rgba(78, 96, 122, 0.34);
+
+  /* ------------------------------------------------------------------------
+     Tier 3 — Component Geometry Tokens
+     ------------------------------------------------------------------------ */
+  --control-h-xs: 28px;
+  --control-h-sm: 32px;
+  --control-h-md: 36px;
+  --control-h-lg: 42px;
+  --input-h: 38px;
+
+  --topbar-h: 56px;
+  --sidebar-w: 228px;
+  --container-max: 1380px;
+
+  --panel-pad-x: 20px;
+  --panel-pad-y: 18px;
+  --card-pad: 14px;
+  --dialog-pad: 22px;
+
+  --icon-xs: 14px;
+  --icon-sm: 16px;
+  --icon-md: 18px;
+  --icon-lg: 20px;
+  --icon-stroke: 1.75;
+}
+
+:root:has(> head > meta[name="color-scheme"][content="dark"]) {
+  color-scheme: dark;
+}
+:root:has(> head > meta[name="color-scheme"][content="light"]) {
+  color-scheme: light;
+}
+
+/* --------------------------------------------------------------------------
+   Dark Mode Semantic Overrides (Explicit Toggle)
+   -------------------------------------------------------------------------- */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  --surface-canvas: var(--p-slate-950);
+  --surface-canvas-glow:
+    radial-gradient(ellipse 80% 48% at 50% -18%, rgba(37, 99, 235, 0.24), transparent 72%),
+    radial-gradient(circle at 86% 88%, rgba(0, 210, 254, 0.08), transparent 45%);
+  --surface-topbar: rgba(9, 14, 26, 0.84);
+  --surface-sidebar: #0B1221;
+  --surface-card: var(--p-slate-900);
+  --surface-subtle: #0F172A;
+  --surface-hover: rgba(255, 255, 255, 0.06);
+  --surface-pressed: rgba(148, 163, 184, 0.22);
+  --surface-field: rgba(15, 23, 42, 0.78);
+  --surface-backdrop: rgba(2, 6, 23, 0.72);
+  --surface-backdrop-clear: rgba(2, 6, 23, 0);
+
+  --border-subtle: rgba(148, 163, 184, 0.12);
+  --border-default: rgba(148, 163, 184, 0.19);
+  --border-strong: rgba(148, 163, 184, 0.32);
+
+  --ink-primary: #F1F5F9;
+  --ink-secondary: var(--p-slate-300);
+  --ink-tertiary: var(--p-slate-400);
+
+  --accent: var(--p-blue-500);
+  --accent-hover: var(--p-blue-400);
+  --accent-text: var(--p-blue-400);
+  --accent-soft: rgba(59, 130, 246, 0.16);
+  --accent-soft-hover: rgba(59, 130, 246, 0.24);
+  --accent-border: rgba(96, 165, 250, 0.34);
+  --accent-ring: rgba(59, 130, 246, 0.36);
+  --btn-primary-bg: linear-gradient(180deg, var(--p-blue-500) 0%, var(--p-blue-600) 100%);
+  --btn-primary-hover: linear-gradient(180deg, var(--p-blue-400) 0%, var(--p-blue-600) 100%);
+
+  --cyan: var(--p-cyan-neon);
+  --cyan-text: var(--p-cyan-400);
+  --cyan-soft: rgba(0, 210, 254, 0.12);
+  --cyan-border: rgba(56, 189, 248, 0.28);
+
+  --indigo: var(--p-indigo-400);
+  --indigo-soft: rgba(129, 140, 248, 0.18);
+
+  --success: var(--p-emerald-400);
+  --success-solid: var(--p-emerald-500);
+  --success-soft: rgba(16, 185, 129, 0.15);
+  --success-border: rgba(52, 211, 153, 0.28);
+
+  --warn: var(--p-amber-400);
+  --warn-solid: var(--p-amber-500);
+  --warn-soft: rgba(245, 158, 11, 0.15);
+  --warn-border: rgba(251, 191, 36, 0.30);
+
+  --danger: var(--p-red-400);
+  --danger-solid: var(--p-red-600);
+  --danger-soft: rgba(239, 68, 68, 0.15);
+  --danger-border: rgba(248, 113, 113, 0.30);
+
+  --hero-accent: var(--p-blue-400);
+  --hero-accent-2: var(--p-cyan-400);
+  --hero-glow: rgba(59, 130, 246, 0.20);
+  --hero-grid-stroke: rgba(226, 232, 240, 0.08);
+  --hero-wave-opacity: 0.34;
+  --hero-ring-track: rgba(148, 163, 184, 0.16);
+  --hero-ring-tick: rgba(203, 213, 225, 0.20);
+
+  --shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.36);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.34);
+  --shadow-md: 0 20px 48px -14px rgba(0, 0, 0, 0.56);
+  --shadow-lg: 0 28px 80px -16px rgba(0, 0, 0, 0.72), 0 10px 30px rgba(0, 0, 0, 0.42);
+  --shadow-accent: 0 8px 20px -6px rgba(59, 130, 246, 0.45);
+  --shadow-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --scrollbar-thumb: rgba(148, 163, 184, 0.34);
+}
+
+/* --------------------------------------------------------------------------
+   Dark Mode Semantic Overrides (System Preference Fallback)
+   -------------------------------------------------------------------------- */
+@media (prefers-color-scheme: dark) {
+  html:not([data-theme="light"]) {
+    color-scheme: dark;
+
+    --surface-canvas: var(--p-slate-950);
+    --surface-canvas-glow:
+      radial-gradient(ellipse 80% 48% at 50% -18%, rgba(37, 99, 235, 0.24), transparent 72%),
+      radial-gradient(circle at 86% 88%, rgba(0, 210, 254, 0.08), transparent 45%);
+    --surface-topbar: rgba(9, 14, 26, 0.84);
+    --surface-sidebar: #0B1221;
+    --surface-card: var(--p-slate-900);
+    --surface-subtle: #0F172A;
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-pressed: rgba(148, 163, 184, 0.22);
+    --surface-field: rgba(15, 23, 42, 0.78);
+    --surface-backdrop: rgba(2, 6, 23, 0.72);
+    --surface-backdrop-clear: rgba(2, 6, 23, 0);
+
+    --border-subtle: rgba(148, 163, 184, 0.12);
+    --border-default: rgba(148, 163, 184, 0.19);
+    --border-strong: rgba(148, 163, 184, 0.32);
+
+    --ink-primary: #F1F5F9;
+    --ink-secondary: var(--p-slate-300);
+    --ink-tertiary: var(--p-slate-400);
+
+    --accent: var(--p-blue-500);
+    --accent-hover: var(--p-blue-400);
+    --accent-text: var(--p-blue-400);
+    --accent-soft: rgba(59, 130, 246, 0.16);
+    --accent-soft-hover: rgba(59, 130, 246, 0.24);
+    --accent-border: rgba(96, 165, 250, 0.34);
+    --accent-ring: rgba(59, 130, 246, 0.36);
+    --btn-primary-bg: linear-gradient(180deg, var(--p-blue-500) 0%, var(--p-blue-600) 100%);
+    --btn-primary-hover: linear-gradient(180deg, var(--p-blue-400) 0%, var(--p-blue-600) 100%);
+
+    --cyan: var(--p-cyan-neon);
+    --cyan-text: var(--p-cyan-400);
+    --cyan-soft: rgba(0, 210, 254, 0.12);
+    --cyan-border: rgba(56, 189, 248, 0.28);
+
+    --indigo: var(--p-indigo-400);
+    --indigo-soft: rgba(129, 140, 248, 0.18);
+
+    --success: var(--p-emerald-400);
+    --success-solid: var(--p-emerald-500);
+    --success-soft: rgba(16, 185, 129, 0.15);
+    --success-border: rgba(52, 211, 153, 0.28);
+
+    --warn: var(--p-amber-400);
+    --warn-solid: var(--p-amber-500);
+    --warn-soft: rgba(245, 158, 11, 0.15);
+    --warn-border: rgba(251, 191, 36, 0.30);
+
+    --danger: var(--p-red-400);
+    --danger-solid: var(--p-red-600);
+    --danger-soft: rgba(239, 68, 68, 0.15);
+    --danger-border: rgba(248, 113, 113, 0.30);
+
+    --hero-accent: var(--p-blue-400);
+    --hero-accent-2: var(--p-cyan-400);
+    --hero-glow: rgba(59, 130, 246, 0.20);
+    --hero-grid-stroke: rgba(226, 232, 240, 0.08);
+    --hero-wave-opacity: 0.34;
+    --hero-ring-track: rgba(148, 163, 184, 0.16);
+    --hero-ring-tick: rgba(203, 213, 225, 0.20);
+
+    --shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.36);
+    --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.34);
+    --shadow-md: 0 20px 48px -14px rgba(0, 0, 0, 0.56);
+    --shadow-lg: 0 28px 80px -16px rgba(0, 0, 0, 0.72), 0 10px 30px rgba(0, 0, 0, 0.42);
+    --shadow-accent: 0 8px 20px -6px rgba(59, 130, 246, 0.45);
+    --shadow-inset-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --scrollbar-thumb: rgba(148, 163, 184, 0.34);
+  }
+}

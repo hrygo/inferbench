@@ -416,15 +416,19 @@ function setFeedback(node, message, tone) {
   node.textContent = message || "";
 }
 
+function cleanCatalogTitle(title) {
+  return String(title || "").replace(/\s*[（(][A-Za-z0-9\s\-_/+→·.,%&]+[)）]\s*$/, "").trim() || String(title || "");
+}
+
 function showToast(message, tone) {
   if (!ui.toastRegion) return;
-  while (ui.toastRegion.children.length >= 3) ui.toastRegion.firstElementChild.remove();
+  while (ui.toastRegion.children.length >= 2) ui.toastRegion.firstElementChild.remove();
   const toast = document.createElement("div");
   toast.className = "toast" + (tone === "error" ? " toast--error" : (tone === "ok" ? " toast--ok" : ""));
   toast.textContent = message;
   toast.addEventListener("click", () => toast.remove());
   ui.toastRegion.appendChild(toast);
-  window.setTimeout(() => { toast.remove(); }, 3800);
+  window.setTimeout(() => { toast.remove(); }, 3200);
 }
 
 function copyTextWithToast(text, label) {
@@ -535,11 +539,24 @@ function wirePasswordToggles() {
   });
 }
 
+// Shared SVG sprite icon & icon-safe button label helpers
+function iconSvg(id, extraClass) {
+  const cls = "ui-icon" + (extraClass ? " " + extraClass : "");
+  return '<svg class="' + cls + '" viewBox="0 0 24 24" aria-hidden="true"><use href="#' + esc(id) + '"></use></svg>';
+}
+
+function setBtnLabel(btn, text) {
+  if (!btn) return;
+  const lbl = btn.querySelector(".btn-label");
+  if (lbl) lbl.textContent = text;
+  else btn.textContent = text;
+}
+
 // 3-state theme controller synced with <meta name="color-scheme"> and cross-tab storage
 const THEME_ICONS = {
-  system: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
-  light: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
-  dark: '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+  system: () => iconSvg("ic-theme-auto", "ui-icon--xs"),
+  light: () => iconSvg("ic-theme-light", "ui-icon--xs"),
+  dark: () => iconSvg("ic-theme-dark", "ui-icon--xs")
 };
 const THEME_LABELS = { system: "自动", light: "浅色", dark: "深色" };
 
@@ -556,7 +573,7 @@ function applyTheme(mode) {
   const btn = $("btn-theme-toggle");
   const icon = $("theme-toggle-icon");
   const lbl = $("theme-toggle-label");
-  if (icon) icon.innerHTML = THEME_ICONS[m];
+  if (icon) icon.innerHTML = THEME_ICONS[m]();
   if (lbl) lbl.textContent = THEME_LABELS[m];
   if (btn) {
     const tip = "切换主题（当前：" + (m === "system" ? "跟随系统" : THEME_LABELS[m]) + "）";

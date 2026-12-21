@@ -1,5 +1,5 @@
 "use strict";
-// Structured SSE event timeline with category filter, pause/resume buffer and entity deep-links.
+// Structured SSE event timeline with entity resolution and dead-link suppression.
 
 const MAX_ACTIVITY_ITEMS = 200;
 const EVENT_TYPE_META = {
@@ -13,8 +13,8 @@ const EVENT_TYPE_META = {
   node_registered: { label: "节点注册", cat: "node" },
   node_deleted: { label: "节点移除", cat: "node" },
   preflight_collected: { label: "S0 预检", cat: "node" },
-  node_deploy_started: { label: "Agent 部署中", cat: "node" },
-  node_deploy_completed: { label: "Agent 部署完成", cat: "node" },
+  node_deploy_started: { label: "Agent 部署", cat: "node" },
+  node_deploy_completed: { label: "部署完成", cat: "node" },
   export_created: { label: "快照导出", cat: "export" }
 };
 
@@ -61,15 +61,15 @@ function classifyEvent(parsed) {
   return { label: type, cat: "system" };
 }
 
-function summarizeEvent(parsed, meta) {
-  if (!parsed || typeof parsed !== "object") return String(parsed || "收到事件");
-  const bits = [meta.label];
-  if (parsed.experiment_id) bits.push(parsed.experiment_id);
-  if (parsed.stage_name) bits.push("阶段 " + parsed.stage_name);
-  if (parsed.node_id) bits.push("节点 " + parsed.node_id);
-  if (parsed.filename) bits.push(parsed.filename);
-  if (parsed.status) bits.push("状态 " + parsed.status);
-  return bits.join(" · ");
+function resolveEventSummary(item) {
+  if (item.experimentId) {
+    const exp = state.experiments.find((e) => String(e.experiment_id) === item.experimentId);
+    const title = exp && exp.name ? String(exp.name) : item.experimentId;
+    return item.stageName ? (title + " · " + item.stageName) : title;
+  }
+  if (item.nodeId) return item.nodeId;
+  if (item.filename) return item.filename;
+  return item.status ? ("状态 " + item.status) : item.type;
 }
 
 function pushActivityEvent(raw) {
@@ -83,10 +83,12 @@ function pushActivityEvent(raw) {
     type: String((parsed && parsed.type) || "event"),
     label: meta.label,
     cat: meta.cat,
-    summary: summarizeEvent(parsed, meta),
     actor: parsed && parsed.actor ? actorLabel(parsed.actor) : "",
     experimentId: parsed && parsed.experiment_id ? String(parsed.experiment_id) : "",
+    stageName: parsed && parsed.stage_name ? String(parsed.stage_name) : "",
     nodeId: parsed && parsed.node_id ? String(parsed.node_id) : "",
+    filename: parsed && parsed.filename ? String(parsed.filename) : "",
+    status: parsed && parsed.status ? String(parsed.status) : "",
     raw: typeof raw === "string" ? raw : JSON.stringify(parsed, null, 2)
   };
   activityItems.unshift(item);
@@ -127,28 +129,38 @@ function renderActivityTimeline() {
   updateActivityCounts();
   const visible = activityFilter === "all" ? activityItems : activityItems.filter((it) => it.cat === activityFilter);
   if (!visible.length) {
-    ui.eventsTimeline.innerHTML = '<p class="empty-note">' + (activityItems.length ? "当前筛选类别暂无事件。" : "等待控制面推送事件。新建草稿、运行实验、预检节点或导出快照后将在这里实时呈现。") + '</p>';
+    ui.eventsTimeline.innerHTML = '<p class="empty-note">' + (activityItems.length ? "当前筛选类别暂无事件。" : "等待控制面推送事件。") + '</p>';
     return;
   }
+  const liveNodeIds = new Set(state.nodes.map((n) => String(n.node_id)));
+  const liveExpIds = new Set(state.experiments.map((e) => String(e.experiment_id)));
   ui.eventsTimeline.innerHTML = visible.map((it) => {
     let pretty = it.raw;
     try { pretty = JSON.stringify(JSON.parse(it.raw), null, 2); } catch (e) { /* keep raw */ }
     const jumps = [];
-    if (it.experimentId) jumps.push('<button class="ev-jump-btn" type="button" data-ev-exp="' + esc(it.experimentId) + '">查看实验 ' + esc(it.experimentId) + '</button>');
-    if (it.nodeId) jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点 ' + esc(it.nodeId) + '</button>');
+    if (it.experimentId && liveExpIds.has(it.experimentId)) {
+      jumps.push('<button class="ev-jump-btn" type="button" data-ev-exp="' + esc(it.experimentId) + '">查看实验</button>');
+    }
+    if (it.nodeId) {
+      if (it.type === "node_deleted" || !liveNodeIds.has(it.nodeId)) {
+        jumps.push('<span class="ev-removed-tag">已移除</span>');
+      } else {
+        jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点</button>');
+      }
+    }
     return '<article class="ev-card" data-cat="' + esc(it.cat) + '">' +
       '<div class="ev-cat-bar" aria-hidden="true"></div>' +
       '<div class="ev-body">' +
         '<div class="ev-top">' +
-          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(it.label) + '</span><span class="ev-summary">' + esc(it.summary) + '</span></div>' +
+          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(it.label) + '</span><span class="ev-summary">' + esc(resolveEventSummary(it)) + '</span></div>' +
           '<time class="ev-time" title="' + esc(formatFullTime(it.ts)) + '">' + esc(formatClock(it.ts)) + '</time>' +
         '</div>' +
         '<div class="ev-meta">' +
           (it.seq !== undefined ? '<span>#' + esc(it.seq) + '</span>' : "") +
-          (it.actor ? '<span>操作者 ' + esc(it.actor) + '</span>' : "") +
+          (it.actor ? '<span>' + esc(it.actor) + '触发</span>' : "") +
           jumps.join("") +
         '</div>' +
-        '<details class="ev-raw"><summary>原始载荷</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
+        '<details class="ev-raw"><summary>查看 JSON</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
       '</div>' +
     '</article>';
   }).join("");
@@ -165,7 +177,9 @@ function wireActivityEvents() {
   ui.btnEventsPause.addEventListener("click", () => {
     activityPaused = !activityPaused;
     ui.btnEventsPause.setAttribute("aria-pressed", activityPaused ? "true" : "false");
-    ui.btnEventsPause.textContent = activityPaused ? "恢复滚屏" : "暂停滚屏";
+    setBtnLabel(ui.btnEventsPause, activityPaused ? "恢复" : "暂停");
+    const useEl = ui.btnEventsPause.querySelector("use");
+    if (useEl) useEl.setAttribute("href", activityPaused ? "#ic-play" : "#ic-pause");
     if (!activityPaused) renderActivityTimeline();
     else updateActivityCounts();
   });
