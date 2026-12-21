@@ -1,4 +1,4 @@
-"""Wave 6 hardening tests: new ControlPlaneService APIs, S0 auditor enhancements, CLI compare/sync-ledger & ulimit helper."""
+"""Wave 6 hardening tests: ControlPlaneService APIs, S0 auditor, CLI compare & ulimit helper."""
 
 from __future__ import annotations
 

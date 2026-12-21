@@ -12,7 +12,6 @@ from typing import Sequence
 from urllib.parse import urlsplit
 
 from inferbench import PROTOCOL_VERSION, __version__
-from inferbench.adapters.analysis.perf_comparator import PerfComparator
 from inferbench.adapters.loadgen.external.toolchain import (
     CORE_RUNTIME_PYTHON_VERSION,
     PORTABLE_TOOL_ENGINES,
@@ -25,9 +24,8 @@ from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
-from inferbench.interfaces.cli.ledger_sync import sync_ledger_contract
+from inferbench.interfaces.cli.cmd_evidence import register_evidence_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
-from inferbench.interfaces.composition import build_analyze_bundle_use_case
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
@@ -175,36 +173,30 @@ def _cmd_export(args: argparse.Namespace) -> int:
 
 
 def _cmd_analyze(args: argparse.Namespace) -> int:
+    from inferbench.interfaces.composition import build_analyze_bundle_use_case
+
     report, written = build_analyze_bundle_use_case().execute(
         Path(args.archive),
         out_dir=Path(args.output_dir),
     )
-    ledger_res = None
-    if args.ingest_ledger:
-        ledger_res = sync_ledger_contract(args)
     _print_json(
         {
             "overall_verdict": report.overall_verdict,
             "summary": report.summary,
             "files": {k: str(v) for k, v in written.items()},
-            "ledger": ledger_res,
         }
     )
-    return 2 if args.ingest_ledger and ledger_res and not ledger_res.get("ok") else 0
+    return 0
 
 
 def _cmd_compare(args: argparse.Namespace) -> int:
+    from inferbench.adapters.analysis.perf_comparator import PerfComparator
+
     base_data = json.loads(Path(args.baseline).read_text(encoding="utf-8"))
     cand_data = json.loads(Path(args.candidate).read_text(encoding="utf-8"))
     res = PerfComparator().compare_s1_ab(base_data, cand_data)
     _print_json(res)
     return 0 if res.get("verdict") == "PASS" else 1
-
-
-def _cmd_sync_ledger(args: argparse.Namespace) -> int:
-    res = sync_ledger_contract(args)
-    _print_json(res)
-    return 0 if res.get("ok") else 2
 
 
 def _cmd_build_kit(args: argparse.Namespace) -> int:
@@ -576,11 +568,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_an = sub.add_parser("analyze", help="Zone B offline analysis of a handback tar.gz bundle")
     p_an.add_argument("--archive", required=True)
     p_an.add_argument("--output-dir", required=True)
-    p_an.add_argument("--ingest-ledger", action="store_true")
-    p_an.add_argument("--dry-run", action="store_true")
-    p_an.add_argument("--ledger-output-dir", "--ledger-dir", dest="ledger_output_dir", default="")
-    p_an.add_argument("--portal-url", default="")
-    p_an.add_argument("--resource-id", default="node:node-4")
     p_an.set_defaults(func=_cmd_analyze)
 
     p_cmp = sub.add_parser("compare", help="Compare baseline and candidate JSON against S1 6-gate criteria")
@@ -588,13 +575,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cmp.add_argument("--candidate", required=True)
     p_cmp.set_defaults(func=_cmd_compare)
 
-    p_sync = sub.add_parser("sync-ledger", help="Export a handback tar.gz bundle as tuning-run-ingest/v1")
-    p_sync.add_argument("--archive", required=True)
-    p_sync.add_argument("--dry-run", action="store_true")
-    p_sync.add_argument("--ledger-output-dir", "--ledger-dir", dest="ledger_output_dir", default="")
-    p_sync.add_argument("--portal-url", default="")
-    p_sync.add_argument("--resource-id", default="node:node-4")
-    p_sync.set_defaults(func=_cmd_sync_ledger)
+    register_evidence_subparsers(sub)
 
     p_kit = sub.add_parser("build-kit", help="Build offline inferbench-kit tar.gz for air-gapped Zone A")
     p_kit.add_argument("--repo-root", default=".")

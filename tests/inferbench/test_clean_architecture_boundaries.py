@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ast
+import tarfile
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -37,6 +39,30 @@ def _imported_inferbench_layers(py_file: Path) -> list[tuple[int, str, str]]:
 
 
 class TestCleanArchitectureBoundaries(unittest.TestCase):
+    def test_zone_a_kit_excludes_zone_b_warehouse_analysis_and_publication(self) -> None:
+        from inferbench.adapters.packaging import OfflineKitBuilder
+
+        with tempfile.TemporaryDirectory() as td:
+            kit = OfflineKitBuilder(REPO_ROOT).build(
+                arches=("x86_64",),
+                output_dir=Path(td),
+            )[0]
+            with tarfile.open(kit.archive_path, "r:gz") as tar:
+                names = set(tar.getnames())
+
+        forbidden = {
+            "inferbench/adapters/analysis/warehouse_bundle.py",
+            "inferbench/adapters/analysis/bundle_ingestor.py",
+            "inferbench/adapters/ledger/publication_bridge.py",
+            "inferbench/adapters/ledger/tuning_v2_bridge.py",
+            "inferbench/adapters/storage/evidence_vault.py",
+            "inferbench/adapters/storage/warehouse_sqlite.py",
+            "inferbench/adapters/storage/warehouse_revision.py",
+            "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
+            "inferbench/interfaces/cli/ledger_sync.py",
+        }
+        self.assertTrue(forbidden.isdisjoint(names), sorted(forbidden & names))
+
     def test_layer_dependency_direction_invariants(self) -> None:
         violations: list[str] = []
         for layer, forbidden in FORBIDDEN_IMPORTS.items():
@@ -80,7 +106,13 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
         checked = (
             INFERBENCH_ROOT / "application" / "atom_catalog.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "atomic_profiles.py",
-            INFERBENCH_ROOT / "adapters" / "ledger" / "tuning_v2_bridge.py",
+            INFERBENCH_ROOT / "adapters" / "ledger" / "publication_bridge.py",
+            INFERBENCH_ROOT / "adapters" / "analysis" / "warehouse_bundle.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "warehouse_sqlite.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "warehouse_revision.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "evidence_vault.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "ledger_sync.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_evidence.py",
             INFERBENCH_ROOT / "interfaces" / "cli" / "main.py",
             INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api.py",
             INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_atoms.py",

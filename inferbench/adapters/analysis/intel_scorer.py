@@ -1,87 +1,181 @@
-"""5-dimension intelligence evaluation scorer (offline sandbox with coding subprocess runner)."""
+"""Versioned intelligence scorer with deterministic calculation identities.
+
+The sandbox executes model-produced Python only when explicitly enabled. All callers
+receive structured counts; HTTP completion is never conflated with task quality.
+"""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import subprocess
 import sys
 import tarfile
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
+from inferbench.domain.evidence import calculation_key
+
+SCORER_VERSION = "v2.0"
+THRESHOLD_POLICY_VERSION = "quality-policy-v1"
 _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 class IntelSandboxScorer:
-    """Scores 5-dimension intelligence evaluation tarballs offline (general/agentic/multineedle/parity/coding)."""
+    """Scores intelligence records across coding, agentic, parity and QA dimensions."""
 
     def __init__(self, *, code_timeout_sec: float = 3.0, enable_code_exec: bool = True) -> None:
-        self._code_timeout_sec = code_timeout_sec
-        self._enable_code_exec = enable_code_exec
+        self._code_timeout_sec = float(code_timeout_sec)
+        self._enable_code_exec = bool(enable_code_exec)
+        self.scorer_version = SCORER_VERSION
 
     def score_intel_bundle(self, intel_tar: Path) -> dict[str, Any]:
-        total = 0
-        passed = 0
-        by_dim: dict[str, dict[str, int]] = {}
-        parity_diffs: list[float] = []
-        parity_mismatches = 0
-
-        with tarfile.open(intel_tar, "r:*") as tar:
+        archive = Path(intel_tar)
+        source_sha = hashlib.sha256(archive.read_bytes()).hexdigest()
+        records: list[dict[str, Any]] = []
+        parse_errors: list[dict[str, str]] = []
+        with tarfile.open(archive, "r:*") as tar:
             for member in tar.getmembers():
                 if not member.isfile() or not member.name.endswith((".json", ".jsonl")):
                     continue
-                fh = tar.extractfile(member)
-                if fh is None:
+                handle = tar.extractfile(member)
+                if handle is None:
                     continue
-                for line in fh.read().decode("utf-8", errors="replace").splitlines():
-                    line = line.strip()
-                    if not line:
-                        continue
+                try:
+                    text = handle.read().decode("utf-8")
+                except UnicodeDecodeError as exc:
+                    parse_errors.append({"member": member.name, "code": "INVALID_UTF8", "detail": str(exc)})
+                    continue
+                if member.name.endswith(".json"):
                     try:
-                        rec = json.loads(line)
-                    except json.JSONDecodeError:
+                        payload = json.loads(text)
+                    except json.JSONDecodeError as exc:
+                        parse_errors.append({"member": member.name, "code": "INVALID_JSON", "detail": str(exc)})
                         continue
-                    if not isinstance(rec, dict):
-                        continue
-                    dim = str(rec.get("dimension") or rec.get("suite") or "general").lower()
+                    if isinstance(payload, dict):
+                        records.append(payload)
+                    elif isinstance(payload, list):
+                        records.extend(item for item in payload if isinstance(item, dict))
+                else:
+                    for line in text.splitlines():
+                        if not line.strip():
+                            continue
+                        try:
+                            payload = json.loads(line)
+                        except json.JSONDecodeError as exc:
+                            parse_errors.append({"member": member.name, "code": "INVALID_JSONL_LINE", "detail": str(exc)})
+                            continue
+                        if isinstance(payload, dict):
+                            records.append(payload)
+        result = self.score_intel_records(
+            records,
+            source_sha256=source_sha,
+            suffix=archive.name,
+        )
+        result["archive"] = archive.name
+        result["parse_errors"] = parse_errors
+        return result
 
-                    if dim == "parity":
-                        total += 1
-                        bucket = by_dim.setdefault("parity", {"total": 0, "passed": 0})
-                        bucket["total"] += 1
-                        diff = rec.get("max_logprob_diff")
-                        if diff is not None:
-                            parity_diffs.append(float(diff))
-                        ok = bool(rec.get("exact_match", rec.get("run1") == rec.get("run2")))
-                        if diff is not None and float(diff) > 0.05:
-                            ok = False
-                        if ok:
-                            bucket["passed"] += 1
-                            passed += 1
-                        else:
-                            parity_mismatches += 1
-                        continue
+    def score_intel_records(
+        self,
+        records: Iterable[Mapping[str, Any]],
+        *,
+        source_sha256: str,
+        suffix: str = "",
+    ) -> dict[str, Any]:
+        total = 0
+        passed = 0
+        http_ok_count = 0
+        coded_count = 0
+        coded_passed = 0
+        truncated_count = 0
+        empty_content_count = 0
+        think_tag_leak_count = 0
+        by_dim: dict[str, dict[str, int]] = {}
+        parity_diffs: list[float] = []
+        parity_mismatches = 0
+        errors: list[dict[str, str]] = []
 
-                    if "expected" not in rec and "tests" not in rec and "needles" not in rec:
-                        continue
+        for rec in records:
+            dim = str(rec.get("dimension") or rec.get("suite") or "general").lower()
+            if "expected" not in rec and "tests" not in rec and "needles" not in rec and dim != "parity":
+                continue
+            total += 1
+            http_ok = int(rec.get("http_status") or 200) == 200
+            http_ok_count += 1 if http_ok else 0
+            answer = str(rec.get("answer") or rec.get("output") or "")
+            if not answer.strip():
+                empty_content_count += 1
+            if "</think>" in answer.lower():
+                think_tag_leak_count += 1
+            if bool(rec.get("truncated")) or str(rec.get("finish_reason") or "").lower() in {"length", "max_tokens"}:
+                truncated_count += 1
+            bucket = by_dim.setdefault(dim, {"total": 0, "passed": 0})
+            bucket["total"] += 1
 
-                    bucket = by_dim.setdefault(dim, {"total": 0, "passed": 0})
-                    bucket["total"] += 1
-                    total += 1
-                    if self._score_record(dim, rec):
-                        bucket["passed"] += 1
-                        passed += 1
+            if not http_ok:
+                ok = False
+            elif dim == "parity":
+                diff = rec.get("max_logprob_diff")
+                if diff is not None:
+                    parity_diffs.append(float(diff))
+                ok = bool(rec.get("exact_match", rec.get("run1") == rec.get("run2")))
+                if diff is not None and float(diff) > 0.05:
+                    ok = False
+                if not ok:
+                    parity_mismatches += 1
+            elif dim == "coding" and rec.get("tests"):
+                coded_count += 1
+                if self._enable_code_exec:
+                    ok = self._score_coding_sandbox(answer, str(rec["tests"]))
+                else:
+                    ok = False
+                    errors.append({"case": str(rec.get("case_id") or total), "code": "CODE_EXEC_DISABLED"})
+                if ok:
+                    coded_passed += 1
+            else:
+                ok = self._score_record(dim, dict(rec))
+            if ok:
+                bucket["passed"] += 1
+                passed += 1
 
         rate = round(passed / total, 4) if total else None
+        coded_rate = round(coded_passed / coded_count, 4) if coded_count else None
+        if total == 0 or http_ok_count == 0:
+            verdict = "INCONCLUSIVE"
+        elif passed == total and empty_content_count == 0 and think_tag_leak_count == 0 and truncated_count == 0:
+            verdict = "PASS"
+        else:
+            verdict = "FAIL"
         return {
-            "archive": intel_tar.name,
+            "archive": suffix,
+            "scorer_version": SCORER_VERSION,
+            "calculation_key": calculation_key(
+                processor_version=SCORER_VERSION,
+                formula_version=THRESHOLD_POLICY_VERSION,
+                input_shas=[source_sha256],
+                parameters={"code_exec": self._enable_code_exec, "code_timeout_sec": self._code_timeout_sec},
+            ),
             "total": total,
             "passed": passed,
             "pass_rate": rate,
+            "total_count": total,
+            "http_ok_count": http_ok_count,
+            "passed_count": passed,
+            "coded_count": coded_count,
+            "coded_pass_rate": coded_rate,
+            "truncated_count": truncated_count,
+            "empty_content_count": empty_content_count,
+            "think_tag_leak_count": think_tag_leak_count,
             "dimensions": by_dim,
             "parity_mismatches": parity_mismatches,
             "max_logprob_diff": round(max(parity_diffs), 6) if parity_diffs else None,
+            "threshold_policy_version": THRESHOLD_POLICY_VERSION,
+            "verdict": verdict,
+            "errors": errors,
+            "source_sha256": source_sha256,
         }
 
     def _score_record(self, dim: str, rec: dict[str, Any]) -> bool:
@@ -91,8 +185,8 @@ class IntelSandboxScorer:
             return bool(needles) and all(n.lower() in ans.lower() for n in needles)
         if dim == "agentic":
             return self._score_agentic(ans, rec.get("expected"))
-        if dim == "coding" and rec.get("tests") and self._enable_code_exec:
-            return self._score_coding_sandbox(ans, str(rec["tests"]))
+        if dim == "coding" and rec.get("tests"):
+            return self._score_coding_sandbox(ans, str(rec["tests"])) if self._enable_code_exec else False
         exp = str(rec.get("expected") or "").strip()
         return bool(exp) and exp.lower() in ans.lower()
 
@@ -119,8 +213,8 @@ class IntelSandboxScorer:
         return bool(parsed.get("name") or parsed.get("tool"))
 
     def _score_coding_sandbox(self, ans: str, tests_code: str) -> bool:
-        m = _CODE_BLOCK_RE.search(ans)
-        code = m.group(1) if m else ans
+        match = _CODE_BLOCK_RE.search(ans)
+        code = match.group(1) if match else ans
         script = f"{code}\n\n{tests_code}\n"
         try:
             proc = subprocess.run(

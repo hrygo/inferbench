@@ -25,7 +25,7 @@ InferBench 面向需要反复、可复现地压测大模型推理服务的团队
 - **实时遥测**：传感器与 NIC 计数器、引擎 KV/token 指标、脱敏进程指纹，以及带时间窗口查询的有界 ring buffer 与后台采样器。
 - **安全门禁**：错误率、HBM 峰值、retracted 增量、TTFT / TPOT 分位指标门禁；红线触发自动终止。
 - **脱敏导出**：按实验 / 时间 / 节点范围导出 `inferbench.export.v1` 归档，manifest 记录 SHA-256，写入前执行密钥扫描与脱敏。
-- **离线分析**：S0 硬件与启动参数审计、S1 六项门禁 A/B 对比、五维智力判分、TP4 质量退化 H1–H6 分诊，产出 Markdown / JSON / HTML 报告与 `tuning-run-ingest/v1` 台账契约。
+- **证据仓与离线分析**：S0 硬件与启动参数审计、S1 六项门禁 A/B 对比、五维智力判分、TP4 质量退化 H1–H6 分诊；原始包隔离、净化证据入 Vault、逐轮事实与不可变修订入 SQLite WAL Warehouse，向计划台账只发布 `tuning-evidence-publication/v2` 摘要。
 - **气隙交付**：离线工具包构建、`x86_64` / `aarch64` 双架构、systemd 安装器与本地 Kubernetes 仿真。
 - **多入口**：`inferbench` CLI、REST + SSE API、静态 Web UI，以及供 Agent 框架使用的 `tool_contract.json`。
 
@@ -49,12 +49,14 @@ flowchart LR
     AGENT --> LG
     LG --> TARGET["Inference endpoint /v1"]
     DB --> EXPORT["Scoped handback v2 export"]
-    EXPORT --> ANALYZE["Offline analysis (Zone B)"]
+    EXPORT --> QUARANTINE["受限隔离区 quarantine/"]
+    QUARANTINE --> WAREHOUSE["净化 Vault + SQLite WAL Warehouse (Zone B)"]
+    WAREHOUSE --> ANALYZE["离线分析与不可变修订"]
     ANALYZE --> REPORT["Markdown · JSON · HTML"]
-    ANALYZE --> CONTRACT["tuning-run-ingest/v1"]
+    ANALYZE --> PUBLICATION["tuning-evidence-publication/v2"]
 ```
 
-代码按 Clean Architecture 分层：`domain`（纯模型 / 策略 / 状态机）← `application`（用例）← `adapters`（SQLite、采集器、发压引擎、导出、分析、打包、台账桥）← `interfaces`（CLI、Control / Agent API、Web UI）。`domain` 不依赖任何框架与 I/O。详见 [架构文档](docs/architecture.md)。
+代码按 Clean Architecture 分层：`domain`（纯模型 / 策略 / 状态机）← `application`（用例）← `adapters`（SQLite、采集器、发压引擎、导出、证据仓、分析、打包、发布桥）← `interfaces`（CLI、Control / Agent API、Web UI）。`domain` 不依赖任何框架与 I/O。详见 [架构文档](docs/architecture.md)。
 
 ## 安装
 
@@ -111,10 +113,18 @@ inferbench api run-e2e --experiment-id <EXP_ID> --expected-version 1 \
 
 ```bash
 inferbench analyze --archive handback_v2_<id>.tar.gz --output-dir ./var/report
-inferbench sync-ledger --archive handback_v2_<id>.tar.gz --ledger-output-dir ./var/ledger
+inferbench warehouse migrate --db ./var/inferbench_warehouse.db
+inferbench warehouse ingest --db ./var/inferbench_warehouse.db \
+  --archive handback_v2_<id>.tar.gz --work-dir ./var/tmp/extract \
+  --batch-id <BATCH_ID> --campaign-id <CAMPAIGN_ID> --week-code <YYYY-Www> \
+  --resource-id <RESOURCE_ID>
+inferbench publication export --db ./var/inferbench_warehouse.db \
+  --revision <REVISION_ID> --producer-instance-id <INSTANCE_ID> \
+  --resource-id <RESOURCE_ID> --stage <STAGE> --week-code <YYYY-Www> \
+  --out ./publication.json
 ```
 
-`sync-ledger` 输出 `tuning-run-ingest/v1` 不可变契约 JSON；是否、如何入库由外部台账系统决定，InferBench 自身不写任何外部存储。预设与命令细节见 `inferbench --help`。
+`warehouse ingest` 先隔离原始归档，再把白名单解析、脱敏后的对象写入 Vault 与 SQLite WAL；逐轮测试证据、原始观测和派生计算只保存在分析区。修订封存后，`publication export` 生成有大小上限、无路径、不可变的 `tuning-evidence-publication/v2` 摘要；传 `--portal-url` 时 POST 到周报台账 v2 接收器并按其 CAS 幂等规则返回结果。预设与命令细节见 `inferbench --help`。
 
 ## 发压路由
 
@@ -150,7 +160,7 @@ inferbench sync-ledger --archive handback_v2_<id>.tar.gz --ledger-output-dir ./v
 | `INFERBENCH_STATE_DIR` | Control Plane 状态与产物根目录（默认 `./var/inferbench`） |
 | `INFERBENCH_AGENT_WORK_DIR` | Node Agent 工作目录（由 systemd 单元的 `--work-dir` 配置） |
 | `INFERBENCH_TOOLCHAIN_ROOT` / `INFERBENCH_TOOLCHAIN_PYTHON` | 外部压测工具链根目录与 Python 解释器 |
-| `INFERBENCH_LEDGER_PORTAL_URL` / `INFERBENCH_LEDGER_TOKEN` | 可选：将 `tuning-run-ingest/v1` 契约 POST 到外部台账端点及其 Bearer Token |
+| `INFERBENCH_LEDGER_TOKEN` | 可选：`publication export --portal-url` POST `tuning-evidence-publication/v2` 时使用的 Bearer Token |
 | `INFERBENCH_SKILLS_DIR` | 控制面安装时指向其 `skills/` 目录 |
 | `INFERBENCH_IMAGE_TAG` / `INFERBENCH_SKIP_BUILD` | 本地 K8s 仿真镜像 tag / 跳过构建 |
 
@@ -171,7 +181,8 @@ chmod 600 .env
 | `inferbench doctor` | 一次性体检：Python / 依赖 / env / 台账 / 外部工具 / 控制面连通性 |
 | `inferbench init-spec` / `atoms` / `compose` | 预设、原子实验与场景配方 |
 | `inferbench api ...` | 面向在线 Control Plane 的 HTTP 客户端（`nodes`、`plan`、`confirm`、`run-e2e`、`export` 等） |
-| `inferbench analyze` / `compare` / `sync-ledger` | 离线分析、S1 A/B 对比、台账契约导出 |
+| `inferbench analyze` / `compare` | 兼容离线分析、S1 A/B 对比 |
+| `inferbench warehouse ...` / `publication export` / `evidence verify` | SQLite WAL 证据仓、Vault/隔离区、不可变修订与 v2 摘要发布 |
 | `inferbench build-kit` / `toolchain status` | 构建离线工具包 / 检查外部压测器 |
 
 本地 SQLite 直连命令（`nodes` / `plan` / `confirm` / `export`，需 `--state-dir`）用于控制面未启动时的离线操作；在线操作优先用 `inferbench api`。
@@ -180,7 +191,7 @@ chmod 600 .env
 
 ```text
 inferbench/        独立 Python 发行包（Clean Architecture 四层）
-  adapters/        采集器、发压引擎与 profile、SQLite / 产物存储、导出、分析、包装、台账桥
+  adapters/        采集器、发压引擎与 profile、SQLite / 产物存储、证据仓与 Vault、导出、分析、包装、发布桥
   application/     规划 / 编排 / 舰队 / 分析 / 导出用例与原子实验目录
   domain/          纯领域模型、策略、协议与计算器
   interfaces/      CLI、Control API、Agent API、Web UI、Agent 技能契约

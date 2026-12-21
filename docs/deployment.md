@@ -41,7 +41,7 @@ set -a; source .env; set +a
 | `INFERBENCH_STATE_DIR` | Control Plane | 状态库与产物根目录（默认 `./var/inferbench`） |
 | `INFERBENCH_SKILLS_DIR` | Control Plane | 安装器写入的技能目录路径 |
 | `INFERBENCH_TOOLCHAIN_ROOT` / `INFERBENCH_TOOLCHAIN_PYTHON` | Agent / 控制机 | 外部压测工具链根目录与 Python 解释器 |
-| `INFERBENCH_LEDGER_PORTAL_URL` / `INFERBENCH_LEDGER_TOKEN` | `sync-ledger` | 可选的外部台账入库端点与 Bearer Token |
+| `INFERBENCH_LEDGER_TOKEN` | `publication export` | 可选：向 `--portal-url` 指定的周报 v2 接收器发布时的 Bearer Token |
 | `INFERBENCH_IMAGE_TAG` / `INFERBENCH_SKIP_BUILD` | K8s 验证脚本 | 本地仿真镜像 tag / 跳过镜像构建 |
 | `PROJECT_VAR_DIR` | CLI | 本地运行态根目录（默认 `./var`） |
 

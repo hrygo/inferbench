@@ -68,15 +68,17 @@ inferbench api nodes
   ```
   默认 `--external-tools portable` 打包免 Torch 的 EvalScope/SGLang 客户端层；`--external-tools none` 生成最小核心包；`--external-tools all` 显式打包原生 vLLM（需匹配编译/运行栈）。
   - 追加 `--emit-run` 可为自包含包额外产出 `inferbench-control-*.run` 与 `inferbench-agent-*.run`，现场直接 `sudo bash ...` 一键安装；`--source-only` 或缺少自带运行时禁止生成，必要时用 `--python-bin /path/to/python3.14` 覆盖现场解释器。
-- 离线分析 `handback_v2_*.tar.gz` 并导出台账契约：
+- 在 Zone B 摄入 `handback_v2_*.tar.gz`、做兼容离线分析，并从封存修订发布 v2 摘要：
   ```bash
-  inferbench analyze --archive var/inputs/handback_v2_<id>.tar.gz --output-dir var/output/inferbench_analysis --ingest-ledger --ledger-output-dir var/ledger
+  inferbench analyze --archive var/inputs/handback_v2_<id>.tar.gz --output-dir var/output/inferbench_analysis
+  inferbench warehouse ingest --db var/inferbench_warehouse.db --archive var/inputs/handback_v2_<id>.tar.gz --work-dir var/tmp/extract --batch-id <BATCH_ID> --campaign-id <CAMPAIGN_ID> --week-code <YYYY-Www> --resource-id <RESOURCE_ID>
+  inferbench publication export --db var/inferbench_warehouse.db --revision <REVISION_ID> --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> --stage <STAGE> --week-code <YYYY-Www> --out var/output/publication-v2.json --dry-run
   ```
 
 ## 4. InferBench 技能家族分工
 
 - 节点纳管、心跳、时钟漂移、S0 预检与独占租约 → `$inferbench-fleet`
 - `load_mode × engine × profile`、离线 tokenizer/dataset 与 `worker_processes` → `$inferbench-loadgen`
-- 离线分析、S0/AST/5D 判分、TP4 分诊与台账契约导出 → `$inferbench-analysis`
+- 证据入库/Vault 净化、离线分析、S0/AST/5D 判分、TP4 分诊与 v2 发布 → `$inferbench-analysis`
 - 离线包构建、回归门禁、`ErrorEnvelope` 排障与本地 K8s 冒烟 → `$inferbench-qa`
 - 完整架构与 `tool_contract.json` 映射 → `docs/architecture/inference-optimization/inferbench-agent-skills.md`

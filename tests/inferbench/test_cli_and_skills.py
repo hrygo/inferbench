@@ -103,9 +103,6 @@ class TestCliAndSkills(unittest.TestCase):
                         str(archive_path),
                         "--output-dir",
                         str(out_dir),
-                        "--ingest-ledger",
-                        "--ledger-dir",
-                        str(root / "ledger"),
                     ]
                 )
             self.assertEqual(rc, 0)

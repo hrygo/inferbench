@@ -47,10 +47,10 @@ class BundleIngestor:
         for rf in sorted(base.rglob("run.json")):
             runs.append(json.loads(rf.read_text(encoding="utf-8")))
 
-        preflight_tars = self._dedup_by_name(base, "*_raw.tar.gz")
-        perf_jsons = self._dedup_by_name(base, "perf_*.json")
-        intel_tars = self._dedup_by_name(base, "intel_*.tar.gz")
-        probe_tars = self._dedup_by_name(base, "tp_probe_*.tar.gz")
+        preflight_tars = self._compat_paths(base, "*_raw.tar.gz")
+        perf_jsons = self._compat_paths(base, "perf_*.json")
+        intel_tars = self._compat_paths(base, "intel_*.tar.gz")
+        probe_tars = self._compat_paths(base, "tp_probe_*.tar.gz")
 
         return IngestedBundle(
             source_path=archive,
@@ -66,20 +66,19 @@ class BundleIngestor:
         )
 
     @staticmethod
-    def _dedup_by_name(base: Path, pattern: str) -> tuple[Path, ...]:
-        """Prefer primary v1 paths over handback_compat duplicates with the same filename."""
-        candidates = sorted(
-            (p for p in base.rglob(pattern) if p.is_file()),
-            key=lambda p: (1 if "handback_compat" in p.relative_to(base).parts else 0, p.relative_to(base).as_posix()),
-        )
-        seen: set[str] = set()
-        unique: list[Path] = []
-        for path in candidates:
-            if path.name in seen:
-                continue
-            seen.add(path.name)
-            unique.append(path)
-        return tuple(unique)
+    def _compat_paths(base: Path, pattern: str) -> tuple[Path, ...]:
+        """Keep same-named primary round files while suppressing compat mirrors."""
+        candidates = [p for p in base.rglob(pattern) if p.is_file()]
+        primary = [
+            p for p in candidates if "handback_compat" not in p.relative_to(base).parts
+        ]
+        primary_names = {p.name for p in primary}
+        mirrors = [
+            p
+            for p in candidates
+            if "handback_compat" in p.relative_to(base).parts and p.name not in primary_names
+        ]
+        return tuple(sorted([*primary, *mirrors], key=lambda p: p.relative_to(base).as_posix()))
 
     @staticmethod
     def _verify_manifest_checksums(base: Path, manifest: dict[str, Any]) -> None:

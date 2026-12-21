@@ -1,9 +1,19 @@
-"""Zone B tuning-run-ingest contract exporter."""
+"""Zone B immutable evidence-publication exporter."""
 
-from inferbench.adapters.ledger.tuning_v2_bridge import (
+from inferbench.adapters.ledger.publication_bridge import (
     CONTRACT_VERSION,
-    TuningLedgerBridge,
-    build_tuning_run_ingest_documents,
+    PublicationBridge,
+    PublicationIncomplete,
+    PublicationValidationError,
+    build_revision_publication,
+    validate_publication_document,
 )
 
-__all__ = ["CONTRACT_VERSION", "TuningLedgerBridge", "build_tuning_run_ingest_documents"]
+__all__ = [
+    "CONTRACT_VERSION",
+    "PublicationBridge",
+    "PublicationIncomplete",
+    "PublicationValidationError",
+    "build_revision_publication",
+    "validate_publication_document",
+]

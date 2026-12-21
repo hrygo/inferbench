@@ -1,4 +1,4 @@
-"""Zone B application use cases: AnalyzeBundleUseCase & SyncToLedgerUseCase."""
+"""Zone B application use case for offline analysis reports."""
 
 from __future__ import annotations
 
@@ -12,7 +12,6 @@ from inferbench.ports.analysis import (
     AnalysisReport,
     BundleIngestorPort,
     IngestedBundle,
-    LedgerSinkPort,
     PerfComparatorPort,
     ReportRendererPort,
     S0AuditorPort,
@@ -136,23 +135,3 @@ class AnalyzeBundleUseCase:
                 "tp_triages": tp_triages,
             },
         )
-
-
-class SyncToLedgerUseCase:
-    def __init__(self, *, ingestor: BundleIngestorPort, ledger_sink: LedgerSinkPort) -> None:
-        self._ingestor = ingestor
-        self._bridge = ledger_sink
-
-    def execute(
-        self,
-        archive_path: Path,
-        *,
-        dry_run: bool = False,
-        file_path: Path | None = None,
-        resource_id: str = "node:node-4",
-    ) -> dict[str, Any]:
-        with tempfile.TemporaryDirectory() as td:
-            bundle = self._ingestor.ingest(archive_path, work_dir=Path(td))
-            return self._bridge.sync_bundle(
-                bundle, dry_run=dry_run, file_path=file_path, resource_id=resource_id
-            )
