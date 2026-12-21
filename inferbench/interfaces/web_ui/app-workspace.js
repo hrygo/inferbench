@@ -1,6 +1,34 @@
   "use strict";
   // Workspace rendering, ledger and connection management. Loaded before app.js.
 
+  const VIEW_META = {
+    overview: {
+      eyebrow: "控制面",
+      title: "概览",
+      subtitle: "运行状态、近期实验与算力容量。"
+    },
+    compose: {
+      eyebrow: "评测工作台",
+      title: "新建实验",
+      subtitle: "组合节点、场景与推理端点，生成一份不会自动执行的计划草稿。"
+    },
+    runs: {
+      eyebrow: "执行历史",
+      title: "实验记录",
+      subtitle: "复核草稿、跟踪运行并查看分阶段指标与门禁结论。"
+    },
+    nodes: {
+      eyebrow: "算力接入",
+      title: "算力节点",
+      subtitle: "管理 Agent 心跳、节点预检与手动注册。"
+    },
+    activity: {
+      eyebrow: "实时事件",
+      title: "活动",
+      subtitle: "查看控制面事件流与当前连接诊断信息。"
+    }
+  };
+
   function initUi() {
     ui.healthPill = $("health-pill");
     ui.btnRefresh = $("btn-refresh");
@@ -13,6 +41,31 @@
     ui.connectProgress = $("connect-progress");
     ui.btnConnectBack = $("btn-connect-back");
     ui.mainContent = $("main-content");
+    ui.viewPanels = Array.from(document.querySelectorAll("[data-view-panel]"));
+    ui.viewButtons = Array.from(document.querySelectorAll("[data-view-target]"));
+    ui.navItems = Array.from(document.querySelectorAll(".nav-item, .mobile-tab"));
+    ui.pageEyebrow = $("page-eyebrow");
+    ui.pageTitle = $("page-title");
+    ui.pageSubtitle = $("page-subtitle");
+    ui.btnHeaderPrimary = $("btn-header-primary");
+    ui.navRunsBadge = $("nav-runs-badge");
+    ui.navNodesBadge = $("nav-nodes-badge");
+    ui.overviewHeroTitle = $("overview-hero-title");
+    ui.overviewHeroSub = $("overview-hero-sub");
+    ui.overviewCapacityLabel = $("overview-capacity-label");
+    ui.overviewCapacityFill = $("overview-capacity-fill");
+    ui.overviewCapacityRing = $("overview-capacity-ring");
+    ui.overviewHeroPercent = $("overview-hero-percent");
+    ui.overviewRecent = $("overview-recent");
+    ui.overviewFleet = $("overview-fleet");
+    ui.overviewFleetNote = $("overview-fleet-note");
+    ui.sidebarHealthTitle = $("sidebar-health-title");
+    ui.sidebarHealthCopy = $("sidebar-health-copy");
+    ui.diagnosticsStatus = $("diagnostics-status");
+    ui.diagnosticsVersion = $("diagnostics-version");
+    ui.diagnosticsProtocol = $("diagnostics-protocol");
+    ui.diagnosticsCounts = $("diagnostics-counts");
+    ui.btnActivityConnect = $("btn-activity-connect");
     ui.journeyStepEls = Array.from(document.querySelectorAll("[data-journey-step]"));
     ui.journeySteps = $("journey-steps");
     ui.journeyNodeNote = $("journey-node-note");
@@ -266,6 +319,136 @@
     }
   }
 
+  function renderOverview() {
+    if (!ui.overviewHeroTitle) return;
+    const nodes = state.nodes;
+    const experiments = state.experiments;
+    const counts = countExperiments();
+    const onlineNodes = nodes.filter((node) => String(node.status || "").toLowerCase() === "online");
+    const onlineCount = onlineNodes.length;
+    const offlineCount = Math.max(0, nodes.length - onlineCount);
+    const totalCards = nodes.reduce((sum, node) => {
+      const value = Number(node.card_count);
+      return sum + (Number.isFinite(value) ? value : 0);
+    }, 0);
+    const onlineCards = onlineNodes.reduce((sum, node) => {
+      const value = Number(node.card_count);
+      return sum + (Number.isFinite(value) ? value : 0);
+    }, 0);
+    const capacityPercent = totalCards > 0 ? Math.round((onlineCards / totalCards) * 100) : 0;
+    const onlinePercent = nodes.length > 0 ? Math.round((onlineCount / nodes.length) * 100) : 0;
+
+    if (!nodes.length) {
+      ui.overviewHeroTitle.textContent = "等待节点接入";
+      ui.overviewHeroSub.textContent = "添加目标节点或启动节点 Agent 后，这里会呈现可用算力与待处理任务。";
+    } else if (counts.running > 0) {
+      ui.overviewHeroTitle.textContent = counts.running + " 项评测正在运行";
+      ui.overviewHeroSub.textContent = onlineCount + " 个节点在线，当前仍有 " + (counts.draft + counts.running) + " 项任务处于活跃状态。";
+    } else if (onlineCount > 0) {
+      ui.overviewHeroTitle.textContent = onlineCount + " 个节点已就绪";
+      ui.overviewHeroSub.textContent = offlineCount
+        ? "其余 " + offlineCount + " 个节点未在线；现有在线算力可以直接用于下一轮评测。"
+        : "全部节点在线，可以开始配置新一轮推理评测。";
+    } else {
+      ui.overviewHeroTitle.textContent = "节点均未在线";
+      ui.overviewHeroSub.textContent = "等待 Agent 心跳恢复，或打开节点页检查配置与手动注册。";
+    }
+
+    ui.overviewCapacityLabel.textContent = totalCards
+      ? onlineCards + " / " + totalCards + " 卡可用"
+      : "尚未上报算力";
+    ui.overviewCapacityFill.style.width = capacityPercent + "%";
+    ui.overviewCapacityRing.style.setProperty("--ring", onlinePercent + "%");
+    ui.overviewHeroPercent.textContent = onlinePercent + "%";
+
+    if (ui.navRunsBadge) {
+      const activeCount = counts.draft + counts.running;
+      ui.navRunsBadge.hidden = activeCount === 0;
+      ui.navRunsBadge.textContent = String(activeCount);
+    }
+    if (ui.navNodesBadge) {
+      ui.navNodesBadge.hidden = nodes.length === 0;
+      ui.navNodesBadge.textContent = onlineCount + "/" + nodes.length;
+    }
+
+    const sortedExperiments = experiments.slice().sort((a, b) => {
+      const ta = asDate(a.created_at);
+      const tb = asDate(b.created_at);
+      return (tb ? tb.getTime() : 0) - (ta ? ta.getTime() : 0);
+    });
+    if (ui.overviewRecent) {
+      if (!sortedExperiments.length) {
+        ui.overviewRecent.innerHTML = '<p class="empty-note">还没有实验记录。打开「新建实验」生成第一份草稿。</p>';
+      } else {
+        ui.overviewRecent.innerHTML = sortedExperiments.slice(0, 5).map((exp) => {
+          const expId = String(exp.experiment_id || "");
+          const name = String(exp.name || "未命名实验");
+          const status = String(exp.status || "UNKNOWN");
+          return '<button class="overview-run" type="button" data-overview-detail="' + esc(expId) + '" aria-label="查看实验 ' + esc(name) + '">' +
+            '<span class="overview-run-copy"><span class="overview-run-name">' + esc(name) + '</span><span class="overview-run-id">' + esc(expId) + '</span></span>' +
+            expBadge(status) +
+            '<span class="overview-run-time">' + esc(formatDateTime(exp.created_at)) + '</span>' +
+          '</button>';
+        }).join("");
+      }
+    }
+
+    if (ui.overviewFleetNote) {
+      ui.overviewFleetNote.textContent = nodes.length
+        ? onlineCount + " / " + nodes.length + " 在线 · " + onlineCards + " 卡可用"
+        : "尚无节点注册";
+    }
+    if (ui.overviewFleet) {
+      if (!nodes.length) {
+        ui.overviewFleet.innerHTML = '<p class="empty-note">控制面还没有节点。打开节点页手动注册，或等待 Agent 上报心跳。</p>';
+      } else {
+        ui.overviewFleet.innerHTML = nodes.slice(0, 4).map((node) => {
+          const nodeId = String(node.node_id || "未知节点");
+          const status = String(node.status || "unknown").toLowerCase();
+          const cards = Number(node.card_count);
+          const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
+          const model = caps.card_model ? " · " + caps.card_model : "";
+          const meta = vendorLabel(node.vendor) + " · " + (Number.isFinite(cards) ? cards + " 卡" : "卡数未知") + model;
+          return '<button class="overview-node' + (status === "online" ? "" : " is-offline") + '" type="button" data-view-target="nodes" aria-label="打开节点 ' + esc(nodeId) + '">' +
+            '<span class="overview-node-head"><span class="overview-node-id">' + esc(nodeId) + '</span>' + nodeBadge(status) + '</span>' +
+            '<span class="overview-node-meta">' + esc(meta) + '</span>' +
+          '</button>';
+        }).join("");
+      }
+    }
+  }
+
+  function resolveInitialView() {
+    const raw = String(window.location.hash || "").replace(/^#/, "");
+    return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : "overview";
+  }
+
+  function setView(viewName, options) {
+    const opts = options || {};
+    const target = Object.prototype.hasOwnProperty.call(VIEW_META, viewName) ? viewName : "overview";
+    const meta = VIEW_META[target];
+    state.view = target;
+    for (const panel of ui.viewPanels) {
+      panel.hidden = panel.getAttribute("data-view-panel") !== target;
+    }
+    for (const item of ui.navItems) {
+      const active = item.getAttribute("data-view-target") === target;
+      item.classList.toggle("is-active", active);
+      if (active) item.setAttribute("aria-current", "page");
+      else item.removeAttribute("aria-current");
+    }
+    if (ui.pageEyebrow) ui.pageEyebrow.textContent = meta.eyebrow;
+    if (ui.pageTitle) ui.pageTitle.textContent = meta.title;
+    if (ui.pageSubtitle) ui.pageSubtitle.textContent = meta.subtitle;
+    if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = target === "compose";
+    document.title = meta.title + " · InferBench";
+    if (!opts.skipHistory) {
+      const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
+      window.history.replaceState(null, "", nextUrl);
+    }
+    if (!opts.preserveScroll) window.scrollTo({ top: 0, behavior: "auto" });
+  }
+
   function resetFlowForChoiceChange() {
     state.flow = freshFlow();
     state.lastDraftId = null;
@@ -283,6 +466,7 @@
       setFeedback(ui.composeStatus, "已选目标节点 " + node.node_id + "。下一步：选择场景模板，或勾选原子实验。", null);
     }
     ui.qpNode.value = state.selectedNode;
+    setView("compose", { preserveScroll: true });
     scrollToElement($("compose"));
     ui.qpRecipe.focus({ preventScroll: true });
   }
@@ -380,6 +564,7 @@
     renderFleet();
     renderLedger();
     renderLastUpdated();
+    renderOverview();
     syncJourney();
   }
 
@@ -412,6 +597,7 @@
     ui.connectScreen.hidden = true;
     ui.mainContent.hidden = false;
     ui.btnConnectBack.hidden = true;
+    setView(state.view, { skipHistory: true, preserveScroll: true });
     if (state.connected) ui.btnOpenConnect.focus();
   }
 
@@ -434,7 +620,13 @@
     if (!state.connected) setHealthIdle("连接中…");
 
     try {
-      const health = await fetchJson("/v1/health", {}, token);
+      // /v1/health is intentionally public, so validate the token against an
+      // authenticated endpoint before revealing the workspace.
+      const results = await Promise.all([
+        fetchJson("/v1/health", {}, token),
+        fetchJson("/v1/nodes", {}, token)
+      ]);
+      const health = results[0];
       if (priorToken && priorToken !== token) {
         state.selectedNode = "";
         state.flow = freshFlow();
@@ -455,6 +647,7 @@
       ui.connectScreen.hidden = true;
       ui.mainContent.hidden = false;
       ui.btnConnectBack.hidden = true;
+      setView(state.view, { skipHistory: true, preserveScroll: true });
       renderHealthFromState();
       await refreshAll();
       await loadAtomCatalog();

@@ -167,6 +167,7 @@
         state.experiments = [exp].concat(state.experiments);
         renderMetrics();
         renderLedger();
+        renderOverview();
       }
       syncJourney();
       await refreshAll();
@@ -193,6 +194,7 @@
     state.visibleLimit = PAGE_SIZE;
     ui.expSearch.value = "";
     renderLedger();
+    setView("runs", { preserveScroll: true });
     scrollToElement($("ledger"));
     window.setTimeout(() => { ui.expSearch.focus({ preventScroll: true }); }, 120);
   }
@@ -584,8 +586,25 @@
       if (!ui.connectError.hidden) hideConnectError();
     });
     ui.btnOpenConnect.addEventListener("click", openConnectScreen);
+    if (ui.btnActivityConnect) ui.btnActivityConnect.addEventListener("click", openConnectScreen);
     ui.btnConnectBack.addEventListener("click", closeConnectScreen);
     ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
+    for (const button of ui.viewButtons) {
+      button.addEventListener("click", (ev) => {
+        ev.preventDefault();
+        if (!state.connected && button.getAttribute("data-view-target")) return;
+        setView(button.getAttribute("data-view-target") || "overview");
+      });
+    }
+    if (ui.overviewRecent) {
+      ui.overviewRecent.addEventListener("click", (ev) => {
+        const target = ev.target instanceof Element ? ev.target.closest("[data-overview-detail]") : null;
+        if (target) void loadExperimentDetail(target.getAttribute("data-overview-detail") || "");
+      });
+    }
+    window.addEventListener("hashchange", () => {
+      if (state.connected) setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
+    });
     wireAddNodeEvents();
 
     ui.qpNode.addEventListener("change", onNodeSelectChange);
@@ -661,6 +680,7 @@
         if (!state.connected) return;
         if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open) return;
         ev.preventDefault();
+        setView("runs", { preserveScroll: true });
         scrollToElement($("ledger"));
         ui.expSearch.focus({ preventScroll: true });
         ui.expSearch.select();
@@ -672,6 +692,7 @@
     initUi();
     wireEvents();
     wireKeyboardShortcuts();
+    setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
     ui.tokenInput.value = getToken();
     ui.qpTarget.value = getLastTargetsText();
     ui.btnRefresh.disabled = true;

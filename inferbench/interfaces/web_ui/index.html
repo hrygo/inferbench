@@ -2,269 +2,488 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="theme-color" content="#103b33" />
-  <title>InferBench · 分布式推理压测控制面</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#f5f5f7" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)" />
+  <title>InferBench · 分布式推理评测</title>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <a class="skip-link" href="#main-content">跳到主内容</a>
 
   <header class="topbar">
-    <a class="brand" href="./" aria-label="InferBench 控制面首页">
-      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+    <a class="brand" href="#overview" aria-label="InferBench 控制面首页">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       <span class="brand-text">
         <span class="brand-name">InferBench</span>
-        <span class="brand-sub">分布式推理压测控制面</span>
+        <span class="brand-sub">推理评测控制面</span>
       </span>
     </a>
     <div class="topbar-actions">
       <div class="status-pill status-pill--idle" id="health-pill" role="status" aria-live="polite">未连接</div>
-      <button class="btn btn--top" id="btn-refresh" type="button">刷新数据</button>
-      <button class="btn btn--top" id="btn-open-connect" type="button">连接设置</button>
+      <button class="btn btn--toolbar" id="btn-refresh" type="button" aria-label="刷新控制面数据">刷新</button>
+      <button class="btn btn--toolbar" id="btn-open-connect" type="button">连接设置</button>
     </div>
   </header>
 
   <section id="connect-screen" class="connect-screen" aria-labelledby="connect-title">
-    <div class="connect-shell">
+    <div class="connect-window">
       <div class="connect-story">
-        <p class="kicker">本地 K8s 环境 · InferBench 控制面</p>
-        <h1>连接控制面<br />开始评测</h1>
-        <p class="gate-lede">查看节点状态，配置场景并运行评测。阶段指标、门禁与快照导出都在同一个控制面。</p>
-        <ul class="gate-points" aria-label="连接后可用的功能">
-          <li><strong>节点状态</strong><p>在线状态、卡数、时钟漂移与 S0 预检</p></li>
-          <li><strong>实验配置</strong><p>选择场景模板或原子实验，设置模型与推理端点</p></li>
-          <li><strong>确认运行</strong><p>核对节点与预计时长，确认后才会开始执行</p></li>
-          <li><strong>结果导出</strong><p>查看阶段指标与门禁，下载脱敏快照包</p></li>
-        </ul>
+        <div class="connect-story-top">
+          <span class="brand-mark brand-mark--large" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="connect-product">InferBench Control Plane</span>
+        </div>
+        <div class="connect-copy">
+          <p class="kicker">本地与集群推理评测</p>
+          <h1>从算力接入到结果导出，<br />始终清楚每一步。</h1>
+          <p>把节点状态、实验编排、阶段门禁和脱敏快照收进一个专注、安静的控制面。</p>
+        </div>
+        <div class="topology" aria-hidden="true">
+          <span class="topology-link topology-link--a"></span>
+          <span class="topology-link topology-link--b"></span>
+          <span class="topology-link topology-link--c"></span>
+          <span class="topology-link topology-link--d"></span>
+          <span class="topology-node topology-node--a"><i></i>HG-234</span>
+          <span class="topology-node topology-node--b"><i></i>HG-238</span>
+          <span class="topology-node topology-node--c"><i></i>ASC-07</span>
+          <span class="topology-node topology-node--d topology-node--offline"><i></i>HG-229</span>
+          <span class="topology-core"><i></i><b>3</b><small>节点在线</small></span>
+        </div>
+        <p class="connect-privacy"><span aria-hidden="true">⌁</span>Token 仅保存在当前标签页，不写入本地存储。</p>
       </div>
+
       <div class="connect-panel">
-        <p class="kicker">连接控制面</p>
-        <h2 id="connect-title">输入 Cluster Token</h2>
-        <p class="connect-panel-copy">连接后载入节点、实验记录与原子实验目录。Token 仅保存在当前标签页。</p>
+        <div class="connect-panel-head">
+          <span class="connect-panel-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M7 10V8a5 5 0 0 1 10 0v2M6 10h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1Z"/></svg>
+          </span>
+          <div>
+            <p class="kicker">安全连接</p>
+            <h2 id="connect-title">连接控制面</h2>
+          </div>
+        </div>
+        <p class="connect-panel-copy">输入 Cluster Token 后载入节点、实验记录与原子实验目录。连接状态只对当前标签页有效。</p>
         <form id="connect-form" novalidate>
           <label class="field-label" for="token-input">Cluster Token</label>
           <div class="token-entry">
-            <input id="token-input" name="cluster_token" type="password" placeholder="请输入 X-Cluster-Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint connect-error" />
+            <input id="token-input" name="cluster_token" type="password" placeholder="输入 X-Cluster-Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint connect-error" />
             <button class="btn btn--primary" id="btn-save-token" type="submit">连接并载入</button>
           </div>
           <p class="field-hint" id="token-hint">本地 K8s 仿真使用部署 manifest 内的测试 Token。</p>
           <p class="form-error" id="connect-error" role="alert" hidden></p>
         </form>
         <div class="connect-foot">
-          <span class="connect-progress" id="connect-progress">等待凭据</span>
+          <span class="connect-progress-wrap">
+            <i class="connect-progress-dot" aria-hidden="true"></i>
+            <span class="connect-progress" id="connect-progress">等待凭据</span>
+          </span>
           <button class="btn btn--link" id="btn-connect-back" type="button" hidden>返回控制台</button>
+        </div>
+        <div class="connect-trust-row" aria-label="连接特性">
+          <span>同源请求</span>
+          <span>令牌不落盘</span>
+          <span>实时事件流</span>
         </div>
       </div>
     </div>
   </section>
 
   <main id="main-content" class="app-shell" hidden>
-    <section class="journey-panel" aria-labelledby="journey-title">
-      <div class="journey-intro">
-        <p class="kicker">评测流程</p>
-        <h2 id="journey-title">评测工作台</h2>
-        <p>选节点和场景后生成草稿；确认后才会运行，结果与导出在同一页完成。</p>
-      </div>
-      <ol class="journey-steps" id="journey-steps">
-        <li class="journey-step" data-journey-step="node">
-          <span class="journey-no">01</span>
-          <span class="journey-label">选节点</span>
-          <span class="journey-note" id="journey-node-note">等待在线节点</span>
-        </li>
-        <li class="journey-step" data-journey-step="scenario">
-          <span class="journey-no">02</span>
-          <span class="journey-label">选场景</span>
-          <span class="journey-note" id="journey-scenario-note">场景模板或原子实验</span>
-        </li>
-        <li class="journey-step" data-journey-step="draft">
-          <span class="journey-no">03</span>
-          <span class="journey-label">生成草稿</span>
-          <span class="journey-note">草稿不会自动执行</span>
-        </li>
-        <li class="journey-step" data-journey-step="confirm">
-          <span class="journey-no">04</span>
-          <span class="journey-label">确认运行</span>
-          <span class="journey-note">确认后才会实际运行</span>
-        </li>
-        <li class="journey-step" data-journey-step="result">
-          <span class="journey-no">05</span>
-          <span class="journey-label">查看并导出</span>
-          <span class="journey-note">查看阶段指标，导出快照包</span>
-        </li>
-      </ol>
-    </section>
-
-    <section class="readout" aria-label="环境概览">
-      <div class="readout-cell">
-        <span class="readout-label">在线节点</span>
-        <strong id="metric-nodes">—</strong>
-        <span class="readout-sub" id="metric-nodes-sub">等待连接</span>
-      </div>
-      <div class="readout-cell">
-        <span class="readout-label">实验记录</span>
-        <strong id="metric-experiments">—</strong>
-        <span class="readout-sub" id="metric-experiments-sub">等待连接</span>
-      </div>
-      <div class="readout-cell">
-        <span class="readout-label">待确认草稿</span>
-        <strong id="metric-drafts">—</strong>
-        <span class="readout-sub" id="metric-drafts-sub">等待连接</span>
-      </div>
-      <div class="readout-cell">
-        <span class="readout-label">运行中</span>
-        <strong id="metric-running">—</strong>
-        <span class="readout-sub" id="metric-running-sub">等待连接</span>
-      </div>
-    </section>
-    <p class="readout-updated" id="last-updated" aria-live="off">—</p>
-
-    <div class="workspace-grid">
-      <section class="panel fleet-panel" id="fleet" aria-labelledby="fleet-title">
-        <header class="section-head">
+    <aside class="sidebar" aria-label="主导航">
+      <nav class="sidebar-nav">
+        <p class="nav-section-label">工作区</p>
+        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg>
+          <span>概览</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="compose">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          <span>新建实验</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="runs">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9M18 16v4M16 18h4"/></svg>
+          <span>实验记录</span>
+          <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="nodes">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v6H6zM6 14h12v6H6zM9 7h.01M9 17h.01M15 7h.01M15 17h.01"/></svg>
+          <span>算力节点</span>
+          <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="activity">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7H21"/></svg>
+          <span>实时活动</span>
+        </button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="sidebar-health">
+          <i aria-hidden="true"></i>
           <div>
-            <p class="kicker">节点清单</p>
-            <h2 id="fleet-title">算力节点</h2>
+            <strong id="sidebar-health-title">等待连接</strong>
+            <span id="sidebar-health-copy">Cluster Token</span>
           </div>
-          <div class="fleet-head-meta">
-            <p class="section-note" id="fleet-summary">等待载入节点</p>
-            <button class="btn btn--primary btn--small" id="btn-open-add-node" type="button">+ 手动添加节点</button>
-          </div>
-        </header>
-        <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
-        <p id="node-action-status" class="inline-feedback" role="status" aria-live="polite"></p>
-      </section>
-
-      <section class="panel composer-panel" id="compose" aria-labelledby="compose-title">
-        <header class="section-head">
-          <div>
-            <p class="kicker">新建实验</p>
-            <h2 id="compose-title">实验配置</h2>
-          </div>
-          <p class="section-note" id="catalog-engines-hint">加载目录中…</p>
-        </header>
-        <form id="compose-form" class="compose-form" novalidate>
-          <div class="form-grid">
-            <div class="form-field">
-              <div class="field-label-row">
-                <label for="qp-node">目标节点</label>
-                <button class="field-action" id="btn-compose-add-node" type="button">+ 添加节点</button>
-              </div>
-              <select id="qp-node" name="node_id" required><option value="">选择在线节点…</option></select>
-            </div>
-            <div class="form-field">
-              <label for="qp-recipe">场景模板</label>
-              <select id="qp-recipe" name="recipe_id">
-                <option value="">自定义勾选原子实验</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <label for="qp-engine">发压引擎</label>
-              <select id="qp-engine" name="engine">
-                <option value="auto">auto（复用优先）</option>
-                <option value="httpx">httpx</option>
-                <option value="evalscope">evalscope</option>
-                <option value="sglang_bench">sglang_bench</option>
-                <option value="vllm_bench">vllm_bench</option>
-              </select>
-            </div>
-            <div class="form-field">
-              <div class="field-label-row">
-                <label for="qp-model">模型名</label>
-                <button class="field-action" id="btn-probe-models" type="button">探测模型与端点</button>
-              </div>
-              <input id="qp-model" name="model" type="text" value="DeepSeek-V4-Flash" placeholder="模型名" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="form-field form-field--wide">
-              <label for="qp-target">推理服务端点 <span class="field-optional">可选</span></label>
-              <input id="qp-target" name="target_urls" type="text" inputmode="url" placeholder="留空则按节点 IP 与 8000 端口推导" autocomplete="off" spellcheck="false" aria-describedby="qp-target-hint" />
-              <p class="field-hint" id="qp-target-hint">多个地址用逗号分隔。本地 K8s 仿真填 <code>http://mock-llm:30000</code>；留空则使用节点默认端点。</p>
-            </div>
-          </div>
-          <details class="atom-tray" id="atom-tray">
-            <summary>
-              <span>按需调整原子实验</span>
-              <span class="atom-summary" id="atom-summary">0 项已选</span>
-            </summary>
-            <p class="field-hint">选择场景模板会自动勾选对应原子实验；也可以展开后自由调整。</p>
-            <div id="atom-cards-grid" class="atom-grid"></div>
-          </details>
-          <div class="compose-action">
-            <p id="compose-status" class="inline-feedback" role="status" aria-live="polite">选择节点与场景后生成一份草稿。草稿不会自动执行。</p>
-            <button id="btn-quick-plan" class="btn btn--accent" type="submit">生成实验草稿</button>
-          </div>
-        </form>
-        <aside class="draft-callout" id="draft-callout" aria-labelledby="draft-callout-title" hidden>
-          <div>
-            <p class="kicker">待确认草稿</p>
-            <h3 id="draft-callout-title">草稿已生成</h3>
-            <p id="draft-callout-detail" class="draft-callout-detail"></p>
-          </div>
-          <div class="draft-callout-actions">
-            <button class="btn btn--ghost" id="btn-draft-review" type="button">在列表中查看</button>
-            <button class="btn btn--primary" id="btn-draft-confirm" type="button">确认启动</button>
-          </div>
-        </aside>
-      </section>
-    </div>
-
-    <section class="panel ledger-panel" id="ledger" aria-labelledby="ledger-title">
-      <header class="ledger-head">
-        <div>
-          <p class="kicker">执行记录</p>
-          <h2 id="ledger-title">实验记录</h2>
         </div>
-        <div class="ledger-tools">
-          <label class="search-box">
-            <span class="visually-hidden">搜索实验名称或 ID</span>
-            <input id="exp-search" type="search" placeholder="搜索名称或 ID…" autocomplete="off" spellcheck="false" />
-            <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
-          </label>
-          <button id="btn-export-all" class="btn btn--primary" type="button">导出快照包</button>
+        <p class="sidebar-updated" id="last-updated">—</p>
+      </div>
+    </aside>
+
+    <div class="content-area">
+      <header class="page-header">
+        <div>
+          <p class="kicker" id="page-eyebrow">控制面</p>
+          <h1 id="page-title">概览</h1>
+          <p id="page-subtitle">运行状态、近期实验与算力容量。</p>
+        </div>
+        <div class="page-header-actions">
+          <button class="btn btn--primary" id="btn-header-primary" type="button" data-view-target="compose">新建实验</button>
         </div>
       </header>
-      <div id="exp-filters" class="filter-bar" role="group" aria-label="按状态筛选实验">
-        <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
-        <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
-        <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
-        <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
-        <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
-        <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
-      </div>
-      <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
-      <div class="ledger-table-wrap">
-        <table class="ledger-table">
-          <caption class="visually-hidden">实验执行记录</caption>
-          <thead>
-            <tr><th scope="col">实验</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col"><span class="visually-hidden">操作</span></th></tr>
-          </thead>
-          <tbody id="exps-tbody"></tbody>
-        </table>
-        <div id="exp-empty" class="empty-state" hidden>
-          <strong>没有匹配的实验。</strong>
-          <span>调整搜索或筛选；也可以在上方「实验配置」生成一份新草稿。</span>
-        </div>
-      </div>
-      <div class="ledger-footer">
-        <p id="ledger-count">加载中…</p>
-        <button id="btn-show-more" class="btn btn--ghost" type="button" hidden>再显示 12 条</button>
-      </div>
-    </section>
 
-    <section class="events-panel" aria-labelledby="events-title">
-      <details id="events-details" class="events-details">
-        <summary>
-          <span id="events-title">实时事件流</span>
-          <span class="event-count" id="events-count">0 条</span>
-          <span class="event-hint">SSE</span>
-        </summary>
-        <pre id="events-log" class="log-box" translate="no"></pre>
-      </details>
-    </section>
-    <footer class="page-footer">
-      <span>InferBench 控制面</span>
-      <span>Token 仅保存在当前标签页</span>
-    </footer>
+      <section id="view-overview" class="app-view" data-view-panel="overview">
+        <section class="overview-hero" aria-labelledby="overview-hero-title">
+          <div class="hero-copy">
+            <p class="kicker">当前运行状态</p>
+            <h2 id="overview-hero-title">正在载入控制面…</h2>
+            <p id="overview-hero-sub">连接后将在这里汇总可用算力、运行任务与待确认草稿。</p>
+            <div class="hero-capacity">
+              <div class="hero-capacity-label">
+                <span>在线算力容量</span>
+                <strong id="overview-capacity-label">— / — 卡</strong>
+              </div>
+              <div class="capacity-track" aria-hidden="true"><i id="overview-capacity-fill"></i></div>
+            </div>
+            <div class="hero-actions">
+              <button class="btn btn--primary" type="button" data-view-target="compose">配置一次评测</button>
+              <button class="btn btn--secondary" type="button" data-view-target="nodes">管理节点</button>
+            </div>
+          </div>
+          <div class="capacity-ring" id="overview-capacity-ring" aria-hidden="true">
+            <div class="capacity-ring-inner">
+              <strong id="overview-hero-percent">0%</strong>
+              <span>节点在线</span>
+            </div>
+          </div>
+        </section>
+
+        <section class="readout" aria-label="环境概览">
+          <div class="readout-cell">
+            <span class="readout-label">在线节点</span>
+            <strong id="metric-nodes">—</strong>
+            <span class="readout-sub" id="metric-nodes-sub">等待连接</span>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label">实验记录</span>
+            <strong id="metric-experiments">—</strong>
+            <span class="readout-sub" id="metric-experiments-sub">等待连接</span>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label">待确认</span>
+            <strong id="metric-drafts">—</strong>
+            <span class="readout-sub" id="metric-drafts-sub">等待连接</span>
+          </div>
+          <div class="readout-cell">
+            <span class="readout-label">运行中</span>
+            <strong id="metric-running">—</strong>
+            <span class="readout-sub" id="metric-running-sub">等待连接</span>
+          </div>
+        </section>
+
+        <div class="overview-grid">
+          <section class="panel recent-panel" aria-labelledby="overview-recent-title">
+            <header class="section-head">
+              <div>
+                <h2 id="overview-recent-title">最近实验</h2>
+                <p class="section-note">按创建时间显示最近 5 条记录。</p>
+              </div>
+              <button class="btn btn--link" type="button" data-view-target="runs">查看全部</button>
+            </header>
+            <div id="overview-recent" class="overview-run-list">
+              <p class="empty-note">正在载入实验记录…</p>
+            </div>
+          </section>
+
+          <section class="panel fleet-snapshot" aria-labelledby="overview-fleet-title">
+            <header class="section-head">
+              <div>
+                <h2 id="overview-fleet-title">算力节点</h2>
+                <p class="section-note" id="overview-fleet-note">等待载入节点状态</p>
+              </div>
+              <button class="btn btn--link" type="button" data-view-target="nodes">管理</button>
+            </header>
+            <div id="overview-fleet" class="overview-fleet-grid">
+              <p class="empty-note">正在探测节点…</p>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <section id="view-compose" class="app-view" data-view-panel="compose" hidden>
+        <section class="journey-panel" aria-labelledby="journey-title">
+          <div class="journey-intro">
+            <p class="kicker">评测流程</p>
+            <h2 id="journey-title">从空配置到可复核草稿</h2>
+            <p>草稿不会自动执行，确认前不会产生压测流量。</p>
+          </div>
+          <ol class="journey-steps" id="journey-steps">
+            <li class="journey-step" data-journey-step="node">
+              <span class="journey-no">1</span>
+              <span class="journey-label">选节点</span>
+              <span class="journey-note" id="journey-node-note">等待在线节点</span>
+            </li>
+            <li class="journey-step" data-journey-step="scenario">
+              <span class="journey-no">2</span>
+              <span class="journey-label">选场景</span>
+              <span class="journey-note" id="journey-scenario-note">场景模板或原子实验</span>
+            </li>
+            <li class="journey-step" data-journey-step="draft">
+              <span class="journey-no">3</span>
+              <span class="journey-label">生成草稿</span>
+              <span class="journey-note">草稿不会自动执行</span>
+            </li>
+            <li class="journey-step" data-journey-step="confirm">
+              <span class="journey-no">4</span>
+              <span class="journey-label">确认运行</span>
+              <span class="journey-note">确认后才会实际运行</span>
+            </li>
+            <li class="journey-step" data-journey-step="result">
+              <span class="journey-no">5</span>
+              <span class="journey-label">查看并导出</span>
+              <span class="journey-note">查看阶段指标并导出</span>
+            </li>
+          </ol>
+        </section>
+
+        <section class="panel composer-panel" id="compose" aria-labelledby="compose-title">
+          <header class="section-head">
+            <div>
+              <p class="kicker">实验设计</p>
+              <h2 id="compose-title">评测配置</h2>
+              <p class="section-note">选择目标节点、场景与推理服务端点，再生成可复核的计划草稿。</p>
+            </div>
+            <p class="section-note section-note--engine" id="catalog-engines-hint">加载目录中…</p>
+          </header>
+
+          <div class="composer-layout">
+            <form id="compose-form" class="compose-form" novalidate>
+              <section class="form-section" aria-labelledby="compose-basics-title">
+                <div class="form-section-head">
+                  <div>
+                    <h3 id="compose-basics-title">目标与模型</h3>
+                    <p>指定执行节点、场景和待测推理服务。</p>
+                  </div>
+                </div>
+                <div class="form-grid">
+                  <div class="form-field">
+                    <div class="field-label-row">
+                      <label for="qp-node">目标节点</label>
+                      <button class="field-action" id="btn-compose-add-node" type="button">添加节点</button>
+                    </div>
+                    <select id="qp-node" name="node_id" required><option value="">选择在线节点…</option></select>
+                  </div>
+                  <div class="form-field">
+                    <label for="qp-recipe">场景模板</label>
+                    <select id="qp-recipe" name="recipe_id">
+                      <option value="">自定义勾选原子实验</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="qp-engine">发压引擎</label>
+                    <select id="qp-engine" name="engine">
+                      <option value="auto">自动 · 优先复用</option>
+                      <option value="httpx">httpx</option>
+                      <option value="evalscope">evalscope</option>
+                      <option value="sglang_bench">sglang_bench</option>
+                      <option value="vllm_bench">vllm_bench</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <div class="field-label-row">
+                      <label for="qp-model">模型名</label>
+                      <button class="field-action" id="btn-probe-models" type="button">探测模型与端点</button>
+                    </div>
+                    <input id="qp-model" name="model" type="text" value="DeepSeek-V4-Flash" placeholder="模型名" autocomplete="off" spellcheck="false" />
+                  </div>
+                  <div class="form-field form-field--wide">
+                    <label for="qp-target">推理服务端点 <span class="field-optional">可选</span></label>
+                    <input id="qp-target" name="target_urls" type="text" inputmode="url" placeholder="留空则按节点 IP 与 8000 端口推导" autocomplete="off" spellcheck="false" aria-describedby="qp-target-hint" />
+                    <p class="field-hint" id="qp-target-hint">多个地址用逗号分隔。本地 K8s 仿真填 <code>http://mock-llm:30000</code>；留空则使用节点默认端点。</p>
+                  </div>
+                </div>
+              </section>
+
+              <section class="form-section" aria-labelledby="compose-atoms-title">
+                <div class="form-section-head">
+                  <div>
+                    <h3 id="compose-atoms-title">评测能力</h3>
+                    <p>使用场景模板，或展开后精确选择原子实验。</p>
+                  </div>
+                </div>
+                <details class="atom-tray" id="atom-tray">
+                  <summary>
+                    <span>按需调整原子实验</span>
+                    <span class="atom-summary" id="atom-summary">0 项已选</span>
+                  </summary>
+                  <p class="field-hint">选择场景模板会自动勾选对应原子实验；也可以展开后自由调整。</p>
+                  <div id="atom-cards-grid" class="atom-grid"></div>
+                </details>
+              </section>
+
+              <div class="compose-action">
+                <p id="compose-status" class="inline-feedback" role="status" aria-live="polite">选择节点与场景后生成一份草稿。草稿不会自动执行。</p>
+                <button id="btn-quick-plan" class="btn btn--primary" type="submit">生成实验草稿</button>
+              </div>
+            </form>
+
+            <aside class="compose-aside" aria-label="草稿与执行提示">
+              <div class="draft-callout" id="draft-callout" aria-labelledby="draft-callout-title" hidden>
+                <p class="kicker">待确认草稿</p>
+                <h3 id="draft-callout-title">草稿已生成</h3>
+                <p id="draft-callout-detail" class="draft-callout-detail"></p>
+                <div class="draft-callout-actions">
+                  <button class="btn btn--secondary btn--small" id="btn-draft-review" type="button">在记录中查看</button>
+                  <button class="btn btn--primary btn--small" id="btn-draft-confirm" type="button">确认启动</button>
+                </div>
+              </div>
+              <div class="compose-checks">
+                <h3>执行前检查</h3>
+                <ul>
+                  <li><span>01</span><div><strong>草稿只保存计划</strong><p>未确认的草稿不会向任何推理端点发送压测请求。</p></div></li>
+                  <li><span>02</span><div><strong>端点需从节点可达</strong><p>填写目标服务地址，留空时由节点与监听端口自动推导。</p></div></li>
+                  <li><span>03</span><div><strong>结果自动进入记录</strong><p>确认执行后可查看分阶段指标、门禁结论与原子洞察。</p></div></li>
+                </ul>
+              </div>
+            </aside>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-runs" class="app-view" data-view-panel="runs" hidden>
+        <section class="panel ledger-panel" id="ledger" aria-labelledby="ledger-title">
+          <header class="ledger-head">
+            <div>
+              <p class="kicker">执行历史</p>
+              <h2 id="ledger-title">全部记录</h2>
+              <p class="section-note">复核草稿、跟踪运行并打开阶段指标。</p>
+            </div>
+            <div class="ledger-tools">
+              <label class="search-box">
+                <span class="visually-hidden">搜索实验名称或 ID</span>
+                <input id="exp-search" type="search" placeholder="搜索名称或 ID…" autocomplete="off" spellcheck="false" />
+                <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
+              </label>
+              <button id="btn-export-all" class="btn btn--secondary" type="button">导出快照包</button>
+            </div>
+          </header>
+          <div id="exp-filters" class="filter-bar" role="group" aria-label="按状态筛选实验">
+            <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
+            <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
+            <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
+            <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
+            <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
+            <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
+          </div>
+          <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
+          <div class="ledger-table-wrap">
+            <table class="ledger-table">
+              <caption class="visually-hidden">实验执行记录</caption>
+              <thead>
+                <tr><th scope="col">实验</th><th scope="col">状态</th><th scope="col">创建时间</th><th scope="col"><span class="visually-hidden">操作</span></th></tr>
+              </thead>
+              <tbody id="exps-tbody"></tbody>
+            </table>
+            <div id="exp-empty" class="empty-state" hidden>
+              <strong>没有匹配的实验。</strong>
+              <span>调整搜索或筛选；也可以新建一份实验草稿。</span>
+            </div>
+          </div>
+          <div class="ledger-footer">
+            <p id="ledger-count">加载中…</p>
+            <button id="btn-show-more" class="btn btn--secondary btn--small" type="button" hidden>再显示 12 条</button>
+          </div>
+        </section>
+      </section>
+
+      <section id="view-nodes" class="app-view" data-view-panel="nodes" hidden>
+        <section class="panel fleet-panel" id="fleet" aria-labelledby="fleet-title">
+          <header class="section-head">
+            <div>
+              <p class="kicker">目标与 Agent</p>
+              <h2 id="fleet-title">节点清单</h2>
+              <p class="section-note" id="fleet-summary">等待载入节点</p>
+            </div>
+            <div class="fleet-head-meta">
+              <button class="btn btn--primary" id="btn-open-add-node" type="button">添加节点</button>
+            </div>
+          </header>
+          <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
+          <p id="node-action-status" class="inline-feedback" role="status" aria-live="polite"></p>
+        </section>
+      </section>
+
+      <section id="view-activity" class="app-view" data-view-panel="activity" hidden>
+        <div class="activity-grid">
+          <section class="panel events-panel" aria-labelledby="events-title">
+            <header class="section-head">
+              <div>
+                <p class="kicker">事件流</p>
+                <h2 id="events-title">实时活动</h2>
+                <p class="section-note">来自控制面 SSE 的最新事件，自动刷新界面数据。</p>
+              </div>
+            </header>
+            <details id="events-details" class="events-details" open>
+              <summary>
+                <span>事件日志</span>
+                <span class="event-count" id="events-count">0 条</span>
+                <span class="event-hint">SSE</span>
+              </summary>
+              <pre id="events-log" class="log-box" translate="no"></pre>
+            </details>
+          </section>
+          <aside class="panel diagnostics-panel" aria-labelledby="diagnostics-title">
+            <header class="section-head">
+              <div>
+                <p class="kicker">连接信息</p>
+                <h2 id="diagnostics-title">控制面</h2>
+              </div>
+            </header>
+            <dl class="diagnostics-list">
+              <div><dt>连接状态</dt><dd id="diagnostics-status">等待连接</dd></div>
+              <div><dt>控制面版本</dt><dd id="diagnostics-version">—</dd></div>
+              <div><dt>协议版本</dt><dd id="diagnostics-protocol">—</dd></div>
+              <div><dt>节点 / 实验</dt><dd id="diagnostics-counts">—</dd></div>
+            </dl>
+            <div class="diagnostic-note">
+              <strong>凭据边界</strong>
+              <p>Cluster Token 仅保存在当前标签页的 sessionStorage 中，关闭标签页即清除。</p>
+            </div>
+            <button class="btn btn--secondary" id="btn-activity-connect" type="button">更换 Cluster Token</button>
+          </aside>
+        </div>
+      </section>
+
+      <footer class="page-footer">
+        <span>InferBench 控制面</span>
+        <span>所有操作均限定在当前控制面连接内</span>
+      </footer>
+    </div>
+
+    <nav class="mobile-tabbar" aria-label="移动端主导航">
+      <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z"/></svg><span>概览</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="compose">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg><span>新建</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="runs">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 6h14M5 12h14M5 18h9"/></svg><span>记录</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="nodes">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v6H6zM6 14h12v6H6z"/></svg><span>节点</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="activity">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-7 4 14 2.5-7H21"/></svg><span>活动</span>
+      </button>
+    </nav>
   </main>
 
   <dialog id="exp-detail-panel" class="detail-dialog" aria-labelledby="exp-detail-title">
@@ -296,9 +515,14 @@
 
   <dialog id="add-node-dialog" class="action-dialog node-dialog" aria-labelledby="add-node-title">
     <form id="add-node-form" class="action-card node-form" novalidate>
-      <p class="kicker">手动注册 · 目标节点</p>
-      <h2 id="add-node-title">添加目标节点</h2>
-      <p class="action-copy">手动录入节点信息以注册到控制面；若该节点 ID 已存在，将更新其配置并标记为在线。</p>
+      <div class="dialog-head">
+        <div>
+          <p class="kicker">目标节点</p>
+          <h2 id="add-node-title">添加节点</h2>
+        </div>
+        <button class="btn btn--ghost btn--small" id="btn-add-node-x" type="button" aria-label="关闭添加节点窗口">关闭</button>
+      </div>
+      <p class="action-copy">手动录入节点信息以注册到控制面；若节点 ID 已存在，将更新配置并标记为在线。</p>
       <div class="form-grid node-form-grid">
         <div class="form-field">
           <label for="node-id-input">节点 ID</label>

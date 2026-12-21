@@ -35,6 +35,7 @@
     ui.addNodeProgress = $("add-node-progress");
     ui.addNodeLogWrap = $("add-node-log-wrap");
     ui.addNodeLog = $("add-node-log");
+    ui.btnAddNodeX = $("btn-add-node-x");
   }
 
   function showAddNodeError(message) {
@@ -635,6 +636,9 @@
     ui.addNodeForm.addEventListener("submit", (ev) => { void handleAddNodeSubmit(ev); });
     ui.addNodeForm.addEventListener("input", () => { if (!ui.addNodeError.hidden) hideAddNodeError(); });
     ui.btnAddNodeCancel.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) ui.addNodeDialog.close(); });
+    if (ui.btnAddNodeX) {
+      ui.btnAddNodeX.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) ui.addNodeDialog.close(); });
+    }
     ui.addNodeDialog.addEventListener("cancel", (ev) => { if (addNodeBusy || pkgUploadBusy) ev.preventDefault(); });
     ui.addNodeDialog.addEventListener("click", (ev) => {
       if (!addNodeBusy && !pkgUploadBusy && isBackdropClick(ui.addNodeDialog, ev)) ui.addNodeDialog.close();

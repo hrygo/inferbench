@@ -10,6 +10,7 @@
   const ui = {};
   const state = {
     connected: false,
+    view: "overview",
     health: null,
     nodes: [],
     experiments: [],
@@ -510,11 +511,21 @@
     const isOk = String(h.status || "").toLowerCase() === "ok";
     ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
     if (isOk) {
-      ui.healthPill.textContent = "ONLINE · v" + (h.version || "?") + " · proto " + (h.protocol_version || "?") + " · " + (h.node_count === undefined ? state.nodes.length : h.node_count) + " 节点";
+      const nodeCount = h.node_count === undefined ? state.nodes.length : h.node_count;
+      ui.healthPill.textContent = "已连接 · v" + (h.version || "?") + " · " + nodeCount + " 节点";
       ui.healthPill.removeAttribute("title");
+      if (ui.sidebarHealthTitle) ui.sidebarHealthTitle.textContent = "控制面已连接";
+      if (ui.sidebarHealthCopy) ui.sidebarHealthCopy.textContent = "协议 " + (h.protocol_version || "?") + " · " + nodeCount + " 个节点";
+      if (ui.diagnosticsStatus) ui.diagnosticsStatus.textContent = "正常";
+      if (ui.diagnosticsVersion) ui.diagnosticsVersion.textContent = "v" + (h.version || "—");
+      if (ui.diagnosticsProtocol) ui.diagnosticsProtocol.textContent = String(h.protocol_version || "—");
+      if (ui.diagnosticsCounts) ui.diagnosticsCounts.textContent = nodeCount + " 节点 / " + state.experiments.length + " 实验";
     } else {
-      ui.healthPill.textContent = "DEGRADED · " + (h.status || "unknown");
+      ui.healthPill.textContent = "服务降级 · " + (h.status || "unknown");
       ui.healthPill.title = "控制面报告的状态不是 ok";
+      if (ui.sidebarHealthTitle) ui.sidebarHealthTitle.textContent = "控制面已降级";
+      if (ui.sidebarHealthCopy) ui.sidebarHealthCopy.textContent = String(h.status || "unknown");
+      if (ui.diagnosticsStatus) ui.diagnosticsStatus.textContent = "降级";
     }
   }
 
@@ -522,12 +533,18 @@
     ui.healthPill.className = "status-pill status-pill--idle";
     ui.healthPill.textContent = text;
     ui.healthPill.removeAttribute("title");
+    if (ui.sidebarHealthTitle) ui.sidebarHealthTitle.textContent = text === "未连接" ? "等待连接" : text;
+    if (ui.sidebarHealthCopy) ui.sidebarHealthCopy.textContent = "Cluster Token";
+    if (ui.diagnosticsStatus) ui.diagnosticsStatus.textContent = text;
   }
 
   function setHealthFailure(message) {
     ui.healthPill.className = "status-pill status-pill--fail";
     ui.healthPill.textContent = "连接异常 · " + shortError(message);
     ui.healthPill.title = message;
+    if (ui.sidebarHealthTitle) ui.sidebarHealthTitle.textContent = "连接异常";
+    if (ui.sidebarHealthCopy) ui.sidebarHealthCopy.textContent = shortError(message);
+    if (ui.diagnosticsStatus) ui.diagnosticsStatus.textContent = "连接异常";
   }
 
   function setFeedback(node, message, tone) {
