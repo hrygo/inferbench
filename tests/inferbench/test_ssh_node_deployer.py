@@ -1,0 +1,540 @@
+"""Unit and FastAPI E2E tests for SSH agent push & root auto-install deployment."""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from inferbench.adapters.transport.ssh_deployer import (
+    SshAgentDeployer,
+    SshDeployRequest,
+    build_remote_install_command,
+    discover_agent_packages,
+    resolve_agent_package,
+)
+from inferbench.interfaces.control_api.app import create_control_fastapi_app
+from inferbench.interfaces.control_api.service import ControlPlaneService
+
+
+def _touch_kit(directory: Path, name: str, content: bytes = b"dummy-kit") -> Path:
+    path = directory / name
+    path.write_bytes(content)
+    return path
+
+
+def test_discover_and_resolve_agent_packages_prioritizes_run_and_arch(tmp_path: Path) -> None:
+    _touch_kit(tmp_path, "inferbench-agent-x86_64.tar.gz")
+    run_x86 = _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    run_arm = _touch_kit(tmp_path, "inferbench-agent-aarch64.run")
+    _touch_kit(tmp_path, "inferbench-control-x86_64.tar.gz")
+    _touch_kit(tmp_path, "random-file.txt")
+
+    listed = discover_agent_packages([tmp_path], arch="x86_64")
+    names = [item["filename"] for item in listed]
+    assert "inferbench-control-x86_64.tar.gz" not in names
+    assert "random-file.txt" not in names
+    assert names[0] == run_x86.name
+
+    assert resolve_agent_package([tmp_path], arch="x86_64") == run_x86.resolve()
+    assert resolve_agent_package([tmp_path], arch="aarch64") == run_arm.resolve()
+
+    bad = _touch_kit(tmp_path, "inferbench-agent-x86_64.zip")
+    with pytest.raises(ValueError, match="Unsupported agent package extension"):
+        resolve_agent_package([tmp_path], arch="x86_64", explicit_path=str(bad))
+
+    with pytest.raises(FileNotFoundError):
+        resolve_agent_package([tmp_path / "empty"], arch="x86_64")
+
+
+def test_build_remote_install_command_run_and_tar_redacts_token() -> None:
+    exec_run, disp_run = build_remote_install_command(
+        remote_pkg_path="/tmp/inferbench-deploy/inferbench-agent-x86_64.run",
+        remote_dir="/tmp/inferbench-deploy",
+        control_url="http://control.local:8800",
+        cluster_token="super-secret-tok",
+        node_id="NODE-9",
+        host_ip="192.0.2.9",
+        vendor="hygon",
+        agent_port=8810,
+        include_sudo_for_display=True,
+    )
+    assert "super-secret-tok" in exec_run
+    assert "super-secret-tok" not in disp_run
+    assert "<CLUSTER_TOKEN>" in disp_run
+    assert disp_run.startswith("sudo bash ")
+
+    exec_tar, disp_tar = build_remote_install_command(
+        remote_pkg_path="/tmp/inferbench-deploy/inferbench-offline-kit-x86_64.tar.gz",
+        remote_dir="/tmp/inferbench-deploy",
+        control_url="http://control.local:8800",
+        cluster_token="super-secret-tok",
+        node_id="NODE-9",
+        host_ip="192.0.2.9",
+        vendor="ascend",
+        agent_port=8810,
+        include_sudo_for_display=False,
+    )
+    assert "tar -xzf" in exec_tar and "deploy/bootstrap-agent.sh" in exec_tar
+    assert "super-secret-tok" not in disp_tar
+    assert not disp_tar.startswith("sudo ")
+
+
+def test_ssh_deployer_root_pushes_and_installs_with_redaction(tmp_path: Path) -> None:
+    kit = _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    deployer = SshAgentDeployer([tmp_path])
+    calls: list[list[str]] = []
+    phases: list[str] = []
+
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        out = f"ok password={password} token=tok-999"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    req = SshDeployRequest(
+        node_id="NODE-ROOT",
+        host_ip="192.0.2.10",
+        ssh_host="192.0.2.10",
+        ssh_port=22,
+        ssh_user="root",
+        ssh_password="pw-secret-root",
+        arch="x86_64",
+        vendor="hygon",
+        agent_port=8810,
+        control_url="http://control.local:8800",
+        cluster_token="tok-999",
+        auto_install=True,
+    )
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_run),
+    ):
+        res = deployer.deploy(req, on_phase=phases.append)
+
+    assert res.status == "installed"
+    assert res.is_root is True
+    assert res.installed is True
+    assert res.package_name == kit.name
+    assert phases == ["locating_package", "pushing_package", "installing_agent"]
+    assert len(calls) == 3
+    assert calls[0][0] == "ssh" and "mkdir -p" in calls[0][-1]
+    assert calls[1][0] == "scp"
+    assert calls[2][0] == "ssh" and "bash /tmp/inferbench-deploy/inferbench-agent-x86_64.run" in calls[2][-1]
+    assert "pw-secret-root" not in res.output_tail
+    assert "tok-999" not in res.output_tail
+    assert "tok-999" not in res.manual_install_command
+
+
+def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Path) -> None:
+    _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    deployer = SshAgentDeployer([tmp_path])
+    calls: list[list[str]] = []
+
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        calls.append(list(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    req = SshDeployRequest(
+        node_id="NODE-OPS",
+        host_ip="192.0.2.11",
+        ssh_host="192.0.2.11",
+        ssh_port=2222,
+        ssh_user="ops",
+        ssh_password="pw-secret-ops",
+        arch="x86_64",
+        vendor="hygon",
+        agent_port=8810,
+        control_url="http://control.local:8800",
+        cluster_token="tok-888",
+        auto_install=True,
+    )
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_run),
+    ):
+        res = deployer.deploy(req)
+
+    assert res.status == "pushed"
+    assert res.is_root is False
+    assert res.installed is False
+    assert len(calls) == 2
+    assert calls[0][0] == "ssh"
+    assert calls[1][0] == "scp" and "-P" in calls[1] and "2222" in calls[1]
+    assert res.manual_install_command.startswith("sudo bash ")
+    assert "<CLUSTER_TOKEN>" in res.manual_install_command
+    assert "tok-888" not in res.manual_install_command
+
+
+def test_ssh_deployer_rejects_newline_injection(tmp_path: Path) -> None:
+    _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    deployer = SshAgentDeployer([tmp_path])
+    req = SshDeployRequest(
+        node_id="NODE-BAD",
+        host_ip="192.0.2.12",
+        ssh_host="192.0.2.12\nrm -rf /",
+        ssh_port=22,
+        ssh_user="root",
+        ssh_password="pw",
+        arch="x86_64",
+        vendor="hygon",
+        agent_port=8810,
+        control_url="http://control.local:8800",
+        cluster_token="tok",
+    )
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        pytest.raises(ValueError, match="Newline"),
+    ):
+        deployer.deploy(req)
+
+
+def _poll_deploy(
+    client: Any,
+    deploy_id: str,
+    *,
+    headers: dict[str, str],
+    timeout_sec: float = 5.0,
+) -> dict[str, Any]:
+    deadline = time.monotonic() + timeout_sec
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/v1/nodes/deploy-agent/{deploy_id}", headers=headers)
+        assert resp.status_code == 200
+        last = resp.json()
+        if last["status"] != "running":
+            return last
+        time.sleep(0.05)
+    return last
+
+
+class _StubTransport:
+    def __init__(self, *, healthy: bool = True) -> None:
+        self.healthy = healthy
+
+    def health(self, node: Any) -> dict[str, Any]:
+        if not self.healthy:
+            raise ConnectionError("agent port unreachable")
+        return {"status": "ok", "agent_version": "0.1.0-verified"}
+
+    def capabilities(self, node: Any) -> Any:
+        from inferbench.domain.models import NodeCapabilities
+
+        return NodeCapabilities(
+            arch=node.arch,
+            vendor=node.vendor,
+            card_count=8,
+            listening_ports=(30000,),
+        )
+
+
+def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    kits_dir = tmp_path / "kits"
+    kits_dir.mkdir()
+
+    deployer = SshAgentDeployer([kits_dir])
+    service = ControlPlaneService(
+        state_dir=tmp_path / "state",
+        cluster_token="cluster-tok-xyz",
+        transport=_StubTransport(healthy=True),  # type: ignore[arg-type]
+        ssh_deployer=deployer,
+        agent_verify_timeout_sec=0.2,
+        agent_verify_interval_sec=0.05,
+    )
+    app = create_control_fastapi_app(service)
+    client = TestClient(app)
+    auth_headers = {"X-Cluster-Token": "cluster-tok-xyz"}
+
+    # 1. Static WebUI serves deploy modal, upload trigger, log viewer & app-nodes.js
+    html = client.get("/").text
+    assert 'id="node-deploy-toggle"' in html
+    assert 'id="btn-upload-agent-pkg"' in html
+    assert 'id="add-node-log-wrap"' in html
+    assert "./app-nodes.js" in html
+    js = client.get("/app-nodes.js").text
+    assert "/v1/nodes/deploy-agent" in js
+    assert "/v1/nodes/agent-packages/upload" in js
+
+    # 2. Auth is enforced & browser package upload closes the kit-provisioning loop
+    assert client.get("/v1/nodes/agent-packages?arch=x86_64").status_code == 401
+    bad_upload = client.post(
+        "/v1/nodes/agent-packages/upload?filename=bad.zip",
+        headers=auth_headers,
+        content=b"zip-bytes",
+    )
+    assert bad_upload.status_code == 400
+    empty_upload = client.post(
+        "/v1/nodes/agent-packages/upload?filename=inferbench-agent-x86_64.run",
+        headers=auth_headers,
+        content=b"",
+    )
+    assert empty_upload.status_code == 400
+
+    up_resp = client.post(
+        "/v1/nodes/agent-packages/upload?filename=inferbench-agent-x86_64.run",
+        headers=auth_headers,
+        content=b"#!/bin/sh\necho ok\n",
+    )
+    assert up_resp.status_code == 200
+    assert up_resp.json()["filename"] == "inferbench-agent-x86_64.run"
+
+    pkg_resp = client.get("/v1/nodes/agent-packages?arch=x86_64", headers=auth_headers)
+    assert pkg_resp.status_code == 200
+    assert pkg_resp.json()["packages"][0]["filename"] == "inferbench-agent-x86_64.run"
+
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout=f"installed ok {password}", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_run),
+    ):
+        # 3. Root deploy -> push + auto-install + register + live Agent health/capabilities verify
+        root_start = client.post(
+            "/v1/nodes/deploy-agent",
+            headers=auth_headers,
+            json={
+                "node_id": "NODE-AUTO-ROOT",
+                "host_ip": "192.0.2.20",
+                "ssh_user": "root",
+                "ssh_password": "very-secret-password-1",
+                "arch": "x86_64",
+                "vendor": "hygon",
+                "control_url": "http://control.local:8800",
+                "auto_install": True,
+            },
+        )
+        assert root_start.status_code == 200
+        root_done = _poll_deploy(client, root_start.json()["deploy_id"], headers=auth_headers)
+        assert root_done["status"] == "installed"
+        assert root_done["installed"] is True
+        assert root_done["agent_verified"] is True
+        assert "健康检查通过" in root_done["message"]
+        assert "very-secret-password-1" not in str(root_done)
+        assert "cluster-tok-xyz" not in str(root_done)
+
+        # 4. Non-root deploy -> push only + sudo command + register node
+        ops_start = client.post(
+            "/v1/nodes/deploy-agent",
+            headers=auth_headers,
+            json={
+                "node_id": "NODE-PUSH-OPS",
+                "host_ip": "192.0.2.21",
+                "ssh_user": "ops",
+                "ssh_password": "very-secret-password-2",
+                "arch": "x86_64",
+                "vendor": "hygon",
+                "control_url": "http://control.local:8800",
+                "auto_install": True,
+            },
+        )
+        assert ops_start.status_code == 200
+        ops_done = _poll_deploy(client, ops_start.json()["deploy_id"], headers=auth_headers)
+        assert ops_done["status"] == "pushed"
+        assert ops_done["installed"] is False
+        assert ops_done["agent_verified"] is False
+        assert ops_done["manual_install_command"].startswith("sudo bash ")
+        assert "very-secret-password-2" not in str(ops_done)
+
+    # 5. Both nodes registered, verified node has updated capabilities & secrets never leaked
+    nodes = client.get("/v1/nodes", headers=auth_headers).json()
+    by_id = {n["node_id"]: n for n in nodes}
+    assert {"NODE-AUTO-ROOT", "NODE-PUSH-OPS"} <= set(by_id)
+    assert by_id["NODE-AUTO-ROOT"]["agent_version"] == "0.1.0-verified"
+    assert by_id["NODE-AUTO-ROOT"]["capabilities"]["listening_ports"] == [30000]
+    events_blob = str(service.recent_events(limit=50))
+    assert "very-secret-password-1" not in events_blob
+    assert "very-secret-password-2" not in events_blob
+    assert "cluster-tok-xyz" not in events_blob
+
+    # 6. Missing package -> HTTP 400; missing deploy_id -> HTTP 404
+    missing_pkg = client.post(
+        "/v1/nodes/deploy-agent",
+        headers=auth_headers,
+        json={
+            "node_id": "NODE-ARM",
+            "host_ip": "192.0.2.22",
+            "ssh_user": "root",
+            "ssh_password": "pw",
+            "arch": "aarch64",
+            "vendor": "ascend",
+            "control_url": "http://control.local:8800",
+        },
+    )
+    assert missing_pkg.status_code == 400
+    assert client.get("/v1/nodes/deploy-agent/dep-nonexistent", headers=auth_headers).status_code == 404
+
+
+def test_root_deploy_handles_unreachable_agent_verification_gracefully(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    kits_dir = tmp_path / "kits"
+    kits_dir.mkdir()
+    _touch_kit(kits_dir, "inferbench-agent-x86_64.run")
+
+    deployer = SshAgentDeployer([kits_dir])
+    service = ControlPlaneService(
+        state_dir=tmp_path / "state",
+        cluster_token="tok-unreach",
+        transport=_StubTransport(healthy=False),  # type: ignore[arg-type]
+        ssh_deployer=deployer,
+        agent_verify_timeout_sec=0.1,
+        agent_verify_interval_sec=0.05,
+    )
+    client = TestClient(create_control_fastapi_app(service))
+    headers = {"X-Cluster-Token": "tok-unreach"}
+
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_run),
+    ):
+        resp = client.post(
+            "/v1/nodes/deploy-agent",
+            headers=headers,
+            json={
+                "node_id": "NODE-SLOW",
+                "host_ip": "192.0.2.30",
+                "ssh_user": "root",
+                "ssh_password": "pw",
+                "arch": "x86_64",
+                "vendor": "hygon",
+                "control_url": "http://control.local:8800",
+                "auto_install": True,
+            },
+        )
+        assert resp.status_code == 200
+        done = _poll_deploy(client, resp.json()["deploy_id"], headers=headers)
+        assert done["status"] == "installed"
+        assert done["installed"] is True
+        assert done["agent_verified"] is False
+        assert "暂未探测到" in done["message"]
+
+
+def test_k8s_dockerfile_includes_openssh_client_for_ssh_deploy() -> None:
+    dockerfile = Path(__file__).resolve().parents[2] / "deploy" / "k8s" / "Dockerfile"
+    text = dockerfile.read_text(encoding="utf-8")
+    assert "openssh-client" in text
+    assert "INFERBENCH_AGENT_PACKAGES_DIR" in text
+
+
+def test_ssh_probe_host_and_control_api_ssh_test_endpoint(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    deployer = SshAgentDeployer([tmp_path])
+    service = ControlPlaneService(
+        state_dir=tmp_path / "state",
+        cluster_token="tok-probe",
+        ssh_deployer=deployer,
+    )
+    client = TestClient(create_control_fastapi_app(service))
+    headers = {"X-Cluster-Token": "tok-probe"}
+
+    # WebUI exposes ssh-test button and card-level re-deploy trigger
+    assert 'id="btn-test-ssh"' in client.get("/").text
+    assert "/v1/nodes/ssh-test" in client.get("/app-nodes.js").text
+    assert "data-deploy-node" in client.get("/app-workspace.js").text
+
+    # 1. Root probe detects uid=0, arch=aarch64, hostname
+    def fake_ok(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="root|0|aarch64|ascend-070\n", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_ok),
+    ):
+        resp = client.post(
+            "/v1/nodes/ssh-test",
+            headers=headers,
+            json={"ssh_host": "192.0.2.70", "ssh_port": 22, "ssh_user": "root", "ssh_password": "secret-probe-pw"},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["ok"] is True
+        assert body["is_root"] is True
+        assert body["uid"] == 0
+        assert body["arch"] == "aarch64"
+        assert body["hostname"] == "ascend-070"
+        assert "secret-probe-pw" not in str(body)
+
+    # 2. Auth failure returns ok=False and redacts password from error output
+    def fake_fail(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 255, stdout=f"Permission denied for {password}", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_fail),
+    ):
+        resp_fail = client.post(
+            "/v1/nodes/ssh-test",
+            headers=headers,
+            json={"ssh_host": "192.0.2.70", "ssh_port": 22, "ssh_user": "ops", "ssh_password": "secret-probe-pw"},
+        )
+        assert resp_fail.status_code == 200
+        fail_body = resp_fail.json()
+        assert fail_body["ok"] is False
+        assert fail_body["is_root"] is False
+        assert "secret-probe-pw" not in str(fail_body)
+        assert "***" in fail_body["error"]
+
+
+def test_delete_node_with_lease_guard_and_webui_model_probe_wiring(tmp_path: Path) -> None:
+    from datetime import datetime, timedelta, timezone
+
+    from fastapi.testclient import TestClient
+
+    from inferbench.domain.models import Lease
+
+    service = ControlPlaneService(
+        state_dir=tmp_path / "state",
+        cluster_token="tok-del",
+    )
+    client = TestClient(create_control_fastapi_app(service))
+    headers = {"X-Cluster-Token": "tok-del"}
+
+    # WebUI wires model probe button and delete-node card button
+    assert 'id="btn-probe-models"' in client.get("/").text
+    assert "/models" in client.get("/app-nodes.js").text
+    assert "data-delete-node" in client.get("/app-workspace.js").text
+
+    # Register a node
+    reg = client.post(
+        "/v1/nodes/register",
+        headers=headers,
+        json={"node_id": "NODE-TMP", "host_ip": "192.0.2.99", "arch": "x86_64", "vendor": "hygon"},
+    )
+    assert reg.status_code == 200
+
+    # Active lease blocks deletion with HTTP 409
+    now = datetime.now(timezone.utc)
+    service.repo.acquire_lease(
+        Lease(
+            node_id="NODE-TMP",
+            run_id="run-active-1",
+            idempotency_key="idem-1",
+            holder="ctrl",
+            acquired_at=now.isoformat(timespec="seconds"),
+            expires_at=(now + timedelta(minutes=5)).isoformat(timespec="seconds"),
+        )
+    )
+    blocked = client.delete("/v1/nodes/NODE-TMP", headers=headers)
+    assert blocked.status_code == 409
+
+    # After releasing lease, deletion succeeds and removes node from fleet
+    service.repo.release_lease("NODE-TMP", run_id="run-active-1")
+    deleted = client.delete("/v1/nodes/NODE-TMP", headers=headers)
+    assert deleted.status_code == 200
+    assert deleted.json() == {"deleted": True, "node_id": "NODE-TMP"}
+    assert client.get("/v1/nodes", headers=headers).json() == []
+
+    # Deleting missing node returns HTTP 404
+    assert client.delete("/v1/nodes/NODE-TMP", headers=headers).status_code == 404

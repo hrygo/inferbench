@@ -119,6 +119,12 @@ class FleetService:
     def list_nodes(self, *, stale_after_sec: float = NODE_HEARTBEAT_TIMEOUT_SEC) -> list[Node]:
         return self.reconcile_stale_nodes(stale_after_sec=stale_after_sec)
 
+    def delete_node(self, node_id: str) -> bool:
+        existing = self._repo.get_node(node_id)
+        if existing is None:
+            raise KeyError(f"Node not found: {node_id}")
+        return self._repo.delete_node(node_id)
+
     def build_bootstrap_command(
         self,
         *,

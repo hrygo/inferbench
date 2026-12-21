@@ -35,6 +35,8 @@
   let actionBusy = false;
   let actionContext = null;
   let manualRefreshBusy = false;
+  let addNodeBusy = false;
+  let addNodeArchTouched = false;
 
   const STAGE_METRICS = [
     ["ttft_p95_ms", "TTFT P95", "ms"],
@@ -115,6 +117,22 @@
       if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) return url;
     }
     return "";
+  }
+
+  function parseListeningPorts(raw) {
+    const text = String(raw || "").trim();
+    if (!text) return { ports: [], error: "" };
+    const tokens = text.split(/[\s,，]+/).map((item) => item.trim()).filter(Boolean);
+    const ports = [];
+    for (const token of tokens) {
+      if (!/^\d+$/.test(token)) return { ports: [], error: "推理服务端口格式无效：" + token + "（请填写 1–65535 的数字，多个用逗号分隔）。" };
+      const port = Number(token);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        return { ports: [], error: "推理服务端口超出范围：" + token + "（需在 1–65535 之间）。" };
+      }
+      if (!ports.includes(port)) ports.push(port);
+    }
+    return { ports, error: "" };
   }
 
   function authHeaders(extra) {

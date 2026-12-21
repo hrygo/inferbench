@@ -4,10 +4,17 @@ from __future__ import annotations
 
 from typing import Any
 
+try:
+    from fastapi import Request  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any
+
 from inferbench.interfaces.control_api.schemas import (
     BootstrapCommandRequest,
+    NodeDeployAgentRequest,
     NodeHeartbeatRequest,
     NodeRegisterRequest,
+    NodeSshTestRequest,
     model_to_dict,
 )
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -24,12 +31,75 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
 
     @router.post("/v1/nodes/register")
     def register_node(body: NodeRegisterRequest) -> dict[str, Any]:
-        return service.register_node(model_to_dict(body))
+        try:
+            return service.register_node(model_to_dict(body))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/v1/nodes/{node_id}/heartbeat")
     def heartbeat_node(node_id: str, body: NodeHeartbeatRequest) -> dict[str, Any]:
         try:
             return service.heartbeat_node(node_id, model_to_dict(body))
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/nodes/agent-packages")
+    def list_agent_packages(arch: str | None = None) -> dict[str, Any]:
+        return service.list_agent_packages(arch=arch)
+
+    @router.post("/v1/nodes/agent-packages/upload")
+    async def upload_agent_package(
+        request: Request,
+        filename: str = "",
+        x_filename: str | None = Header(default=None, alias="X-Filename"),
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        from inferbench.domain.models import ActorKind
+
+        actor = ActorKind.HUMAN
+        if x_actor:
+            try:
+                actor = ActorKind(x_actor.lower())
+            except ValueError:
+                actor = ActorKind.HUMAN
+        target_name = (filename or x_filename or "").strip()
+        raw = await request.body()
+        try:
+            return service.save_agent_package(target_name, raw, actor=actor)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/nodes/ssh-test")
+    def test_node_ssh(body: NodeSshTestRequest) -> dict[str, Any]:
+        try:
+            return service.test_node_ssh(model_to_dict(body))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+    @router.post("/v1/nodes/deploy-agent")
+    def deploy_node_agent(
+        body: NodeDeployAgentRequest,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        from inferbench.domain.models import ActorKind
+
+        actor = ActorKind.HUMAN
+        if x_actor:
+            try:
+                actor = ActorKind(x_actor.lower())
+            except ValueError:
+                actor = ActorKind.HUMAN
+        try:
+            return service.start_node_agent_deploy(model_to_dict(body), actor=actor)
+        except (FileNotFoundError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.get("/v1/nodes/deploy-agent/{deploy_id}")
+    def get_node_agent_deploy(deploy_id: str) -> dict[str, Any]:
+        try:
+            return service.get_node_agent_deploy(deploy_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
@@ -56,6 +126,26 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+
+    @router.delete("/v1/nodes/{node_id}")
+    def delete_node(
+        node_id: str,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        from inferbench.domain.models import ActorKind
+
+        actor = ActorKind.HUMAN
+        if x_actor:
+            try:
+                actor = ActorKind(x_actor.lower())
+            except ValueError:
+                actor = ActorKind.HUMAN
+        try:
+            return service.delete_node(node_id, actor=actor)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
     @router.get("/v1/nodes/{node_id}/models")
     def probe_node_models(node_id: str, ports: str = "") -> dict[str, Any]:

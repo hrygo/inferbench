@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import threading
 import time
 from datetime import datetime, timezone
@@ -16,6 +17,11 @@ from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
+from inferbench.adapters.transport.ssh_deployer import (
+    SshAgentDeployer,
+    SshDeployRequest,
+    resolve_agent_package,
+)
 from inferbench.application.fleet import FleetService
 from inferbench.application.orchestrator import AutonomousRunUseCase
 from inferbench.application.planning import PlanExperimentUseCase
@@ -50,6 +56,9 @@ class ControlPlaneService:
         cluster_token: str = "",
         transport: NodeTransportPort | None = None,
         loadgen_router: LoadGenRouter | None = None,
+        ssh_deployer: SshAgentDeployer | None = None,
+        agent_verify_timeout_sec: float = 12.0,
+        agent_verify_interval_sec: float = 1.0,
         max_cached_jobs: int = 200,
         max_cached_exports: int = 200,
     ) -> None:
@@ -65,6 +74,9 @@ class ControlPlaneService:
         self.artifacts = LocalArtifactStore(self.artifacts_dir)
         self.transport = transport or HttpNodeClient(cluster_token=cluster_token)
         self.router = loadgen_router or build_default_loadgen_router(SubprocessCommandRunner())
+        self.ssh_deployer = ssh_deployer or SshAgentDeployer(self._default_agent_package_dirs())
+        self._agent_verify_timeout_sec = max(0.0, float(agent_verify_timeout_sec))
+        self._agent_verify_interval_sec = max(0.05, float(agent_verify_interval_sec))
 
         self.fleet = FleetService(self.repo)
         self.planner = PlanExperimentUseCase(
@@ -80,6 +92,7 @@ class ControlPlaneService:
         self._max_cached_exports = max(1, int(max_cached_exports))
         self._jobs: dict[str, dict[str, Any]] = {}
         self._exports: dict[str, dict[str, Any]] = {}
+        self._deploys: dict[str, dict[str, Any]] = {}
 
         self.orchestrator = AutonomousRunUseCase(
             repo=self.repo,
@@ -114,28 +127,47 @@ class ControlPlaneService:
         }
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        node_id = str(payload.get("node_id") or "").strip()
+        host_ip = str(payload.get("host_ip") or "").strip()
+        if not node_id:
+            raise ValueError("node_id is required")
+        if not host_ip:
+            raise ValueError("host_ip is required")
+        agent_port = int(payload.get("agent_port", 8810))
+        if not (1 <= agent_port <= 65535):
+            raise ValueError("agent_port must be between 1 and 65535")
+        card_count = int(payload.get("card_count", 8))
+        if not (0 <= card_count <= 256):
+            raise ValueError("card_count must be between 0 and 256")
+        raw_hostname = payload.get("hostname")
+        hostname = str(raw_hostname).strip() if raw_hostname is not None else ""
+        if not hostname:
+            hostname = node_id
+        arch = Arch(str(payload.get("arch") or Arch.X86_64.value).strip())
+        vendor = Vendor(str(payload.get("vendor") or Vendor.HYGON.value).strip())
+
         caps_raw = payload.get("capabilities")
         caps: NodeCapabilities | None = None
         if isinstance(caps_raw, dict):
             caps = NodeCapabilities.from_dict(
                 caps_raw,
                 defaults={
-                    "arch": payload.get("arch", Arch.X86_64.value),
-                    "vendor": payload.get("vendor", Vendor.HYGON.value),
-                    "card_count": payload.get("card_count", 8),
+                    "arch": arch.value,
+                    "vendor": vendor.value,
+                    "card_count": card_count,
                 },
             )
         node = self.fleet.register_node(
-            node_id=str(payload["node_id"]),
-            hostname=str(payload.get("hostname", payload["node_id"])),
-            host_ip=str(payload["host_ip"]),
-            agent_port=int(payload.get("agent_port", 8810)),
-            arch=Arch(str(payload.get("arch", "x86_64"))),
-            vendor=Vendor(str(payload.get("vendor", "hygon"))),
-            card_count=int(payload.get("card_count", 8)),
+            node_id=node_id,
+            hostname=hostname,
+            host_ip=host_ip,
+            agent_port=agent_port,
+            arch=arch,
+            vendor=vendor,
+            card_count=card_count,
             capabilities=caps,
-            protocol_version=str(payload.get("protocol_version", PROTOCOL_VERSION)),
-            agent_version=str(payload.get("agent_version", __version__)),
+            protocol_version=str(payload.get("protocol_version") or PROTOCOL_VERSION),
+            agent_version=str(payload.get("agent_version") or __version__),
         )
         self._publish_event({"type": "node_registered", "node_id": node.node_id})
         return node.to_dict()
@@ -149,8 +181,301 @@ class ControlPlaneService:
         )
         return node.to_dict()
 
+    def _default_agent_package_dirs(self) -> tuple[Path, ...]:
+        dirs: list[Path] = []
+        env_dir = os.environ.get("INFERBENCH_AGENT_PACKAGES_DIR", "").strip()
+        if env_dir:
+            dirs.append(Path(env_dir))
+        dirs.extend(
+            [
+                self.state_dir / "kits",
+                Path("/opt/inferbench/kits"),
+                Path(__file__).resolve().parents[3] / "dist" / "kits",
+                Path.cwd() / "dist" / "kits",
+            ]
+        )
+        return tuple(dirs)
+
+    def list_agent_packages(self, *, arch: str | None = None) -> dict[str, Any]:
+        return {
+            "packages": self.ssh_deployer.list_packages(arch=arch),
+            "search_dirs": [str(d) for d in self.ssh_deployer.search_dirs],
+        }
+
+    def save_agent_package(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        import re
+
+        raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
+        if not raw_name or raw_name in (".", ".."):
+            raise ValueError("filename is required")
+        low = raw_name.lower()
+        if not (low.endswith(".run") or low.endswith(".tar.gz")):
+            raise ValueError("Only .run or .tar.gz agent installer packages are supported")
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", raw_name):
+            raise ValueError("filename contains unsupported characters")
+        if "inferbench" not in low:
+            raw_name = f"inferbench-agent-{raw_name}"
+        if not data:
+            raise ValueError("Uploaded package is empty")
+        max_bytes = 512 * 1024 * 1024
+        if len(data) > max_bytes:
+            raise ValueError(f"Uploaded package exceeds {max_bytes // (1024 * 1024)} MiB limit")
+
+        target_dir = self.ssh_deployer.search_dirs[0] if self.ssh_deployer.search_dirs else (self.state_dir / "kits")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        dest = (target_dir / raw_name).resolve()
+        tmp = dest.with_suffix(dest.suffix + ".part")
+        tmp.write_bytes(data)
+        os.chmod(tmp, 0o755 if low.endswith(".run") else 0o644)
+        os.replace(tmp, dest)
+        st = dest.stat()
+        pkg_arch = (
+            "aarch64"
+            if ("aarch64" in low or "arm64" in low)
+            else ("x86_64" if ("x86_64" in low or "amd64" in low) else "unknown")
+        )
+        pkg_kind = "run" if low.endswith(".run") else "tar_gz"
+        rec = {
+            "filename": dest.name,
+            "path": str(dest),
+            "arch": pkg_arch,
+            "kind": pkg_kind,
+            "size_bytes": int(st.st_size),
+            "mtime": float(st.st_mtime),
+        }
+        self._publish_event(
+            {
+                "type": "agent_package_uploaded",
+                "filename": dest.name,
+                "size_bytes": int(st.st_size),
+                "actor": actor.value,
+            }
+        )
+        return rec
+
+    def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.ssh_deployer.probe_host(
+            ssh_host=str(payload.get("ssh_host") or "").strip(),
+            ssh_port=int(payload.get("ssh_port", 22)),
+            ssh_user=str(payload.get("ssh_user") or "").strip(),
+            ssh_password=str(payload.get("ssh_password") or ""),
+        )
+
+    def _verify_deployed_agent(self, node_id: str) -> tuple[bool, str]:
+        node = self.repo.get_node(node_id)
+        if node is None:
+            return False, "node not registered"
+        deadline = time.monotonic() + self._agent_verify_timeout_sec
+        last_err = ""
+        while True:
+            try:
+                health_info = self.transport.health(node)
+                agent_ver = str(health_info.get("agent_version") or health_info.get("version") or "") or None
+                try:
+                    caps = self.transport.capabilities(node)
+                    self.fleet.register_node(
+                        node_id=node.node_id,
+                        hostname=node.hostname,
+                        host_ip=node.host_ip,
+                        agent_port=node.agent_port,
+                        arch=node.arch,
+                        vendor=node.vendor,
+                        card_count=caps.card_count if caps.card_count > 0 else node.card_count,
+                        capabilities=caps,
+                        agent_version=agent_ver or node.agent_version,
+                    )
+                except Exception:
+                    pass
+                self.fleet.record_heartbeat(node.node_id, agent_version=agent_ver)
+                return True, agent_ver or "ok"
+            except Exception as exc:
+                last_err = str(exc)
+                if time.monotonic() >= deadline:
+                    return False, last_err
+                time.sleep(min(self._agent_verify_interval_sec, max(0.05, deadline - time.monotonic())))
+
+    def start_node_agent_deploy(
+        self,
+        payload: dict[str, Any],
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        node_id = str(payload.get("node_id") or "").strip()
+        host_ip = str(payload.get("host_ip") or "").strip()
+        ssh_host = str(payload.get("ssh_host") or host_ip).strip()
+        ssh_user = str(payload.get("ssh_user") or "").strip()
+        ssh_password = str(payload.get("ssh_password") or "")
+        if not node_id:
+            raise ValueError("node_id is required")
+        if not host_ip:
+            raise ValueError("host_ip is required")
+        if not ssh_host:
+            raise ValueError("ssh_host is required")
+        if not ssh_user:
+            raise ValueError("ssh_user is required")
+        if not ssh_password:
+            raise ValueError("ssh_password is required")
+        agent_port = int(payload.get("agent_port", 8810))
+        if not (1 <= agent_port <= 65535):
+            raise ValueError("agent_port must be between 1 and 65535")
+        ssh_port = int(payload.get("ssh_port", 22))
+        if not (1 <= ssh_port <= 65535):
+            raise ValueError("ssh_port must be between 1 and 65535")
+        card_count = int(payload.get("card_count", 8))
+        if not (0 <= card_count <= 256):
+            raise ValueError("card_count must be between 0 and 256")
+        arch = Arch(str(payload.get("arch") or Arch.X86_64.value).strip())
+        vendor = Vendor(str(payload.get("vendor") or Vendor.HYGON.value).strip())
+        control_url = str(payload.get("control_url") or "").strip()
+        if not control_url:
+            raise ValueError("control_url is required to deploy agent")
+        package_path = str(payload.get("package_path") or "").strip() or None
+        remote_dir = str(payload.get("remote_dir") or "/tmp/inferbench-deploy").strip() or "/tmp/inferbench-deploy"
+        auto_install = bool(payload.get("auto_install", True))
+        is_root = ssh_user == "root"
+
+        resolved_pkg = resolve_agent_package(
+            self.ssh_deployer.search_dirs,
+            arch=arch.value,
+            explicit_path=package_path,
+        )
+
+        deploy_id = generate_id("dep")
+        mode = "push_and_install" if (is_root and auto_install) else "push_only"
+        rec: dict[str, Any] = {
+            "deploy_id": deploy_id,
+            "node_id": node_id,
+            "host_ip": host_ip,
+            "ssh_host": ssh_host,
+            "ssh_port": ssh_port,
+            "ssh_user": ssh_user,
+            "is_root": is_root,
+            "mode": mode,
+            "status": "running",
+            "phase": "locating_package",
+            "installed": False,
+            "agent_verified": False,
+            "package_name": resolved_pkg.name,
+            "remote_path": f"{remote_dir.rstrip('/')}/{resolved_pkg.name}",
+            "manual_install_command": "",
+            "message": "正在启动节点安装包推送任务…",
+            "output_tail": "",
+            "error": "",
+        }
+        with self._lock:
+            self._deploys[deploy_id] = rec
+            self._prune_cache_locked(self._deploys, 100)
+
+        node_payload = {
+            "node_id": node_id,
+            "hostname": payload.get("hostname"),
+            "host_ip": host_ip,
+            "agent_port": agent_port,
+            "arch": arch.value,
+            "vendor": vendor.value,
+            "card_count": card_count,
+            "capabilities": payload.get("capabilities"),
+        }
+        deploy_req = SshDeployRequest(
+            node_id=node_id,
+            host_ip=host_ip,
+            ssh_host=ssh_host,
+            ssh_port=ssh_port,
+            ssh_user=ssh_user,
+            ssh_password=ssh_password,
+            arch=arch.value,
+            vendor=vendor.value,
+            agent_port=agent_port,
+            control_url=control_url,
+            cluster_token=self.cluster_token,
+            auto_install=auto_install,
+            package_path=str(resolved_pkg),
+            remote_dir=remote_dir,
+        )
+        self._publish_event(
+            {"type": "node_deploy_started", "deploy_id": deploy_id, "node_id": node_id, "mode": mode, "actor": actor.value}
+        )
+
+        def _on_phase(phase: str) -> None:
+            with self._lock:
+                rec["phase"] = phase
+
+        def _worker() -> None:
+            try:
+                result = self.ssh_deployer.deploy(deploy_req, on_phase=_on_phase)
+                agent_verified = False
+                final_message = result.message
+                if result.status in ("pushed", "installed"):
+                    self.register_node(node_payload)
+                if result.status == "installed":
+                    with self._lock:
+                        rec["phase"] = "verifying_agent"
+                        rec["message"] = "安装包已执行完成，正在验证目标节点 Agent 健康状态…"
+                    agent_verified, _detail = self._verify_deployed_agent(node_id)
+                    if agent_verified:
+                        final_message = f"已通过 root 完成 Agent 安装并验证在线（{host_ip}:{agent_port} 健康检查通过）。"
+                    else:
+                        final_message = (
+                            f"已通过 root 执行安装（{result.remote_path}），但暂未探测到 Agent {agent_port} 端口响应"
+                            "（可能仍在启动或受防火墙限制），请稍后刷新节点状态。"
+                        )
+                with self._lock:
+                    rec.update(result.to_dict())
+                    rec["agent_verified"] = agent_verified
+                    rec["message"] = final_message
+                    rec["phase"] = "done" if result.status != "failed" else rec["phase"]
+                ev_type = "node_deploy_completed" if result.status != "failed" else "node_deploy_failed"
+                self._publish_event(
+                    {
+                        "type": ev_type,
+                        "deploy_id": deploy_id,
+                        "node_id": node_id,
+                        "status": result.status,
+                        "agent_verified": agent_verified,
+                    }
+                )
+            except Exception as exc:
+                with self._lock:
+                    rec["status"] = "failed"
+                    rec["message"] = "推送或安装 Agent 失败。"
+                    rec["error"] = str(exc)
+                self._publish_event(
+                    {"type": "node_deploy_failed", "deploy_id": deploy_id, "node_id": node_id, "status": "failed"}
+                )
+
+        threading.Thread(target=_worker, daemon=True, name=f"ctrl-deploy-{deploy_id}").start()
+        return dict(rec)
+
+    def get_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self._deploys.get(deploy_id)
+            if rec is None:
+                raise KeyError(f"Deploy job not found: {deploy_id}")
+            return dict(rec)
+
     def list_nodes(self) -> list[dict[str, Any]]:
         return [n.to_dict() for n in self.fleet.list_nodes()]
+
+    def delete_node(self, node_id: str, *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+        node = self.repo.get_node(node_id)
+        if node is None:
+            raise KeyError(f"Node not found: {node_id}")
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.repo.purge_expired_leases(now_iso)
+        active_lease = self.repo.get_lease(node_id)
+        if active_lease is not None:
+            raise ValueError(
+                f"Node {node_id} currently holds an active lease for run {active_lease.run_id}; abort or wait before removing."
+            )
+        self.fleet.delete_node(node_id)
+        self._publish_event({"type": "node_deleted", "node_id": node_id, "actor": actor.value})
+        return {"deleted": True, "node_id": node_id}
 
     def collect_node_preflight(self, node_id: str, *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
         import hashlib

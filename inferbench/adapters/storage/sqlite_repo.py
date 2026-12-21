@@ -123,6 +123,11 @@ class SqliteExperimentRepo:
             rows = conn.execute("SELECT * FROM nodes ORDER BY node_id ASC").fetchall()
         return [self._row_to_node(r) for r in rows]
 
+    def delete_node(self, node_id: str) -> bool:
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
+            return cur.rowcount > 0
+
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> Node:
         caps_raw = json.loads(row["capabilities_json"] or "{}")

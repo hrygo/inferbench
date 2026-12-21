@@ -586,6 +586,7 @@
     ui.btnOpenConnect.addEventListener("click", openConnectScreen);
     ui.btnConnectBack.addEventListener("click", closeConnectScreen);
     ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
+    wireAddNodeEvents();
 
     ui.qpNode.addEventListener("change", onNodeSelectChange);
     ui.qpRecipe.addEventListener("change", onRecipeChange);

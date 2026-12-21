@@ -302,6 +302,46 @@ class TestWave10OperationalReadiness(unittest.TestCase):
                 self.assertNotIn("--bundle", qs)
                 self.assertNotIn("--experiment-ids", qs)
 
+    def test_web_ui_manual_add_node_and_register_validation(self) -> None:
+        repo_root = Path(__file__).resolve().parents[2]
+        web_dir = repo_root / "inferbench" / "interfaces" / "web_ui"
+        index_html = (web_dir / "index.html").read_text(encoding="utf-8")
+        app_js = "\n".join(p.read_text(encoding="utf-8") for p in sorted(web_dir.glob("app*.js")))
+
+        self.assertIn('id="btn-open-add-node"', index_html)
+        self.assertIn('id="btn-compose-add-node"', index_html)
+        self.assertIn('id="add-node-dialog"', index_html)
+        self.assertIn('id="add-node-form"', index_html)
+        self.assertIn("/v1/nodes/register", app_js)
+        self.assertIn("parseListeningPorts", app_js)
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td))
+            created = svc.register_node(
+                {
+                    "node_id": "HG-238",
+                    "host_ip": "10.10.20.238",
+                    "hostname": None,
+                    "agent_port": 8810,
+                    "vendor": "hygon",
+                    "arch": "x86_64",
+                    "card_count": 8,
+                    "capabilities": {"listening_ports": [30000, 30001]},
+                }
+            )
+            self.assertEqual(created["node_id"], "HG-238")
+            self.assertEqual(created["hostname"], "HG-238")
+            self.assertEqual(created["capabilities"]["listening_ports"], [30000, 30001])
+
+            for bad_payload in (
+                {"node_id": "   ", "host_ip": "10.10.20.238"},
+                {"node_id": "HG-239", "host_ip": ""},
+                {"node_id": "HG-239", "host_ip": "10.10.20.239", "agent_port": 70000},
+                {"node_id": "HG-239", "host_ip": "10.10.20.239", "card_count": -1},
+            ):
+                with self.assertRaises(ValueError):
+                    svc.register_node(bad_payload)
+
 
 if __name__ == "__main__":
     unittest.main()

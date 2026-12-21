@@ -27,6 +27,8 @@
     ui.metricRunningSub = $("metric-running-sub");
     ui.lastUpdated = $("last-updated");
     ui.fleetSummary = $("fleet-summary");
+    ui.btnOpenAddNode = $("btn-open-add-node");
+    ui.btnComposeAddNode = $("btn-compose-add-node");
     ui.nodesTbody = $("nodes-tbody");
     ui.nodeActionStatus = $("node-action-status");
     ui.catalogEnginesHint = $("catalog-engines-hint");
@@ -71,6 +73,20 @@
     ui.actionError = $("action-error");
     ui.btnActionCancel = $("btn-action-cancel");
     ui.btnActionSubmit = $("btn-action-submit");
+    ui.addNodeDialog = $("add-node-dialog");
+    ui.addNodeForm = $("add-node-form");
+    ui.nodeIdInput = $("node-id-input");
+    ui.nodeIpInput = $("node-ip-input");
+    ui.nodePortInput = $("node-port-input");
+    ui.nodeCardsInput = $("node-cards-input");
+    ui.nodeVendorInput = $("node-vendor-input");
+    ui.nodeArchInput = $("node-arch-input");
+    ui.nodeHostnameInput = $("node-hostname-input");
+    ui.nodeListenPortsInput = $("node-listen-ports-input");
+    ui.nodeAutoSelect = $("node-auto-select");
+    ui.addNodeError = $("add-node-error");
+    ui.btnAddNodeCancel = $("btn-add-node-cancel");
+    ui.btnAddNodeSubmit = $("btn-add-node-submit");
     ui.toastRegion = $("toast-region");
   }
 
@@ -99,7 +115,9 @@
       '</dl>' +
       '<div class="node-actions">' +
         '<button class="node-select" type="button" data-use-node="' + esc(nid) + '" aria-pressed="' + (selected ? "true" : "false") + '" aria-label="选择节点 ' + esc(nid) + ' 用于编排"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选节点" : "用于编排") + '</button>' +
+        '<button class="node-preflight" type="button" data-deploy-node="' + esc(nid) + '" aria-label="向节点 ' + esc(nid) + ' 推送或重装 Agent">' + (isOnline ? "重装 Agent" : "推送/安装 Agent") + '</button>' +
         '<button class="node-preflight" type="button" data-preflight="' + esc(nid) + '" aria-label="对节点 ' + esc(nid) + ' 运行 S0 预检"' + (isOnline ? "" : " disabled") + '>S0 预检</button>' +
+        '<button class="node-preflight" type="button" data-delete-node="' + esc(nid) + '" aria-label="从控制面移除节点 ' + esc(nid) + '">移除</button>' +
       '</div>' +
     '</article>';
   }
@@ -134,7 +152,7 @@
       ? onlineCount + " / " + nodes.length + " 在线 · " + totalCards + " 卡"
       : "尚无节点注册";
     if (!nodes.length) {
-      ui.nodesTbody.innerHTML = '<p class="empty-note">控制面还没有注册算力节点。先在节点上启动 Agent，等待心跳出现。</p>';
+      ui.nodesTbody.innerHTML = '<p class="empty-note">控制面还没有注册算力节点。可在节点上启动 Agent 等待自动心跳，或点击右上角「手动添加节点」直接注册。</p>';
       return;
     }
     ui.nodesTbody.innerHTML = nodes.map(renderNodeCard).join("");
