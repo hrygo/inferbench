@@ -17,7 +17,7 @@ Environment=PYTHONPATH=__INSTALL_ROOT__/current:__INSTALL_ROOT__/current/pydeps
 Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=-/etc/inferbench/agent.env
-ExecStart=__INSTALL_ROOT__/current/runtime/bin/python3 -m inferbench.interfaces.cli.main agent --node-id __NODE_ID__ --vendor __VENDOR__ --host 0.0.0.0 --port __AGENT_PORT__ --work-dir __WORK_DIR__
+ExecStart=__PYTHON_BIN__ -m inferbench.interfaces.cli.main agent --node-id __NODE_ID__ --vendor __VENDOR__ --host 0.0.0.0 --port __AGENT_PORT__ --work-dir __WORK_DIR__
 Restart=always
 RestartSec=3
 TimeoutStopSec=30

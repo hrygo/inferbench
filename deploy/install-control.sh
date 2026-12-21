@@ -10,6 +10,7 @@ CLUSTER_TOKEN=""
 INSTALL_ROOT="/opt/inferbench"
 STATE_DIR="/var/lib/inferbench"
 DSH_GROUP=""
+PYTHON_BIN=""
 VERSION="$(date +%Y%m%d_%H%M%S)"
 
 while [[ $# -gt 0 ]]; do
@@ -20,6 +21,14 @@ while [[ $# -gt 0 ]]; do
     --install-root) INSTALL_ROOT="$2"; shift 2 ;;
     --state-dir) STATE_DIR="$2"; shift 2 ;;
     --dsh-group) DSH_GROUP="$2"; shift 2 ;;
+    --python-bin)
+      if [[ $# -lt 2 || -z "${2:-}" ]]; then
+        echo "ERROR: --python-bin requires a non-empty value" >&2
+        exit 2
+      fi
+      PYTHON_BIN="$2"
+      shift 2
+      ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
 done
@@ -38,10 +47,24 @@ fi
 mkdir -p "$REL_DIR" "$STATE_DIR"
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
 
-RUNTIME_PYTHON="${REL_DIR}/runtime/bin/python3"
-if [[ ! -x "$RUNTIME_PYTHON" ]]; then
-  echo "ERROR: self-contained kit is missing runtime/bin/python3" >&2
-  exit 1
+if [[ -n "$PYTHON_BIN" ]]; then
+  if [[ ! -x "$PYTHON_BIN" ]]; then
+    echo "ERROR: --python-bin is not executable: ${PYTHON_BIN}" >&2
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'; then
+    echo "ERROR: --python-bin must be Python 3.14: ${PYTHON_BIN}" >&2
+    exit 1
+  fi
+  RUNTIME_PYTHON="$PYTHON_BIN"
+  RUNTIME_PYTHON_EXEC="$PYTHON_BIN"
+else
+  RUNTIME_PYTHON="${REL_DIR}/runtime/bin/python3"
+  RUNTIME_PYTHON_EXEC="${CUR_LINK}/runtime/bin/python3"
+  if [[ ! -x "$RUNTIME_PYTHON" ]]; then
+    echo "ERROR: self-contained kit is missing runtime/bin/python3 (or pass --python-bin /path/to/python3.14)" >&2
+    exit 1
+  fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
 if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "pyproject.toml").is_file()' "$REL_DIR"; then
@@ -79,7 +102,7 @@ cat > "${BIN_DIR}/inferbench" <<EOF
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
-exec "\${CUR_DIR}/runtime/bin/python3" -m inferbench.interfaces.cli.main "\$@"
+exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
 chmod 755 "${BIN_DIR}/inferbench"
 if [[ -d /usr/local/bin && -w /usr/local/bin ]]; then
@@ -108,6 +131,7 @@ if command -v systemctl >/dev/null 2>&1 && [[ -f "${CUR_LINK}/deploy/systemd/inf
     -e "s|__INSTALL_ROOT__|${INSTALL_ROOT}|g" \
     -e "s|__STATE_DIR__|${STATE_DIR}|g" \
     -e "s|__CONTROL_PORT__|${CONTROL_PORT}|g" \
+    -e "s|__PYTHON_BIN__|${RUNTIME_PYTHON_EXEC}|g" \
     "${CUR_LINK}/deploy/systemd/inferbench-control.service.tmpl" \
     > /etc/systemd/system/inferbench-control.service
   systemctl daemon-reload

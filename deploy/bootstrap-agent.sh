@@ -16,6 +16,7 @@ WORK_DIR="/var/lib/inferbench-agent"
 KEEP_RELEASES="3"
 MIN_FREE_MIB="2048"
 ALLOW_NON_ROOT="0"
+PYTHON_BIN=""
 VERSION="$(date +%Y%m%d_%H%M%S)"
 SCHEME="http"
 
@@ -39,6 +40,7 @@ while [[ $# -gt 0 ]]; do
     --work-dir) require_arg "$1" "${2:-}"; WORK_DIR="$2"; shift 2 ;;
     --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
+    --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -162,11 +164,27 @@ fi
 mkdir -p "$REL_DIR" "$WORK_DIR"
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
 
-RUNTIME_PYTHON="${REL_DIR}/runtime/bin/python3"
-if [[ ! -x "$RUNTIME_PYTHON" ]]; then
-  rm -rf "$REL_DIR"
-  echo "ERROR: self-contained kit is missing runtime/bin/python3" >&2
-  exit 1
+if [[ -n "$PYTHON_BIN" ]]; then
+  if [[ ! -x "$PYTHON_BIN" ]]; then
+    rm -rf "$REL_DIR"
+    echo "ERROR: --python-bin is not executable: ${PYTHON_BIN}" >&2
+    exit 1
+  fi
+  if ! "$PYTHON_BIN" -c 'import sys; assert sys.version_info[:2] == (3, 14), sys.version'; then
+    rm -rf "$REL_DIR"
+    echo "ERROR: --python-bin must be Python 3.14: ${PYTHON_BIN}" >&2
+    exit 1
+  fi
+  RUNTIME_PYTHON="$PYTHON_BIN"
+  RUNTIME_PYTHON_EXEC="$PYTHON_BIN"
+else
+  RUNTIME_PYTHON="${REL_DIR}/runtime/bin/python3"
+  RUNTIME_PYTHON_EXEC="${CUR_LINK}/runtime/bin/python3"
+  if [[ ! -x "$RUNTIME_PYTHON" ]]; then
+    rm -rf "$REL_DIR"
+    echo "ERROR: self-contained kit is missing runtime/bin/python3 (or pass --python-bin /path/to/python3.14)" >&2
+    exit 1
+  fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
 if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "pyproject.toml").is_file()' "$REL_DIR"; then
@@ -210,7 +228,7 @@ cat > "${BIN_DIR}/inferbench" <<EOF
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
-exec "\${CUR_DIR}/runtime/bin/python3" -m inferbench.interfaces.cli.main "\$@"
+exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
 chmod 755 "${BIN_DIR}/inferbench"
 if [[ -d /usr/local/bin && -w /usr/local/bin ]]; then
@@ -264,9 +282,9 @@ mkdir -p "$ENV_DIR"
 
 if command -v systemctl >/dev/null 2>&1 && [[ -f "${CUR_LINK}/deploy/systemd/inferbench-agent.service.tmpl" ]]; then
   "$RUNTIME_PYTHON" - "$CUR_LINK/deploy/systemd/inferbench-agent.service.tmpl" "$UNIT_FILE" \
-    "$INSTALL_ROOT" "$NODE_ID" "$VENDOR" "$AGENT_PORT" "$CONTROL_URL" "$WORK_DIR" <<'PY'
+    "$INSTALL_ROOT" "$NODE_ID" "$VENDOR" "$AGENT_PORT" "$CONTROL_URL" "$WORK_DIR" "$RUNTIME_PYTHON_EXEC" <<'PY'
 import pathlib, sys
-tmpl_path, out_path, install_root, node_id, vendor, agent_port, control_url, work_dir = sys.argv[1:9]
+tmpl_path, out_path, install_root, node_id, vendor, agent_port, control_url, work_dir, python_bin = sys.argv[1:10]
 text = pathlib.Path(tmpl_path).read_text(encoding="utf-8")
 for k, v in (
     ("__INSTALL_ROOT__", install_root),
@@ -275,6 +293,7 @@ for k, v in (
     ("__AGENT_PORT__", agent_port),
     ("__CONTROL_URL__", control_url),
     ("__WORK_DIR__", work_dir),
+    ("__PYTHON_BIN__", python_bin),
 ):
     text = text.replace(k, v)
 pathlib.Path(out_path).write_text(text, encoding="utf-8")

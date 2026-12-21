@@ -281,6 +281,30 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
             wheelhouse_dirs=wh_dirs,
             external_tools=external_tools,
         )
+    sfx_outputs: dict[str, list[str]] = {}
+    if args.emit_run:
+        from inferbench.adapters.packaging.self_extract import build_self_extracting_installer
+
+        for b in built:
+            if not b.self_contained:
+                raise RuntimeError(
+                    f"--emit-run requires a self-contained kit with bundled runtime for {b.arch}; "
+                    "remove --source-only or pass --runtime-dir and --pydeps-dir."
+                )
+            stem = b.archive_path.name.removesuffix(".tar.gz").replace("inferbench-offline-kit", "")
+            created: list[str] = []
+            for mode in ("control", "agent"):
+                out_run = output_dir / f"inferbench-{mode}{stem}.run"
+                build_self_extracting_installer(
+                    b.archive_path,
+                    out_run,
+                    mode=mode,
+                    expected_sha256=b.sha256,
+                    require_bundled_runtime=True,
+                )
+                created.append(str(out_run))
+            sfx_outputs[b.arch] = created
+
     _print_json(
         {
             "artifacts": [
@@ -291,6 +315,7 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                     "file_count": b.file_count,
                     "self_contained": b.self_contained,
                     "external_tools": list(b.external_tools),
+                    **({"self_extracting_installers": sfx_outputs[b.arch]} if b.arch in sfx_outputs else {}),
                 }
                 for b in built
             ]
@@ -603,6 +628,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_kit.add_argument("--python-version", default=CORE_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--tool-python-version", default=TOOL_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--allow-sdist", action="store_true")
+    p_kit.add_argument(
+        "--emit-run",
+        action="store_true",
+        help="Also emit SHA-256-verified self-extracting inferbench-control/agent-*.run installers (requires bundled runtime)",
+    )
     p_kit.set_defaults(func=_cmd_build_kit)
 
     p_tc = sub.add_parser("toolchain", help="Inspect bundled or system external benchmark tools")
