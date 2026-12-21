@@ -24,6 +24,7 @@ except ImportError:  # pragma: no cover
 
 from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.collectors.host_psutil import collect_listening_process_fingerprints
+from inferbench.adapters.collectors.inference_discovery import collect_node_topology
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadGenEngine, LoadMode, StageSpec
 from inferbench.domain.protocol import is_protocol_compatible
@@ -83,11 +84,21 @@ class NodeAgentService:
         telemetry_buffer_capacity: int = 3600,
         telemetry_sample_interval_sec: float = 1.0,
         auto_start_sampler: bool = False,
+        host_ip: str = "",
+        agent_port: int = 8810,
+        topology_cache_ttl_sec: float = 15.0,
+        topology_collector_fn: Callable[..., dict[str, Any]] | None = None,
     ) -> None:
         self._node_id = node_id
         self._cluster_token = cluster_token
         self._collector = collector
         self._router = loadgen_router
+        self._host_ip = host_ip
+        self._agent_port = int(agent_port)
+        self._topology_cache_ttl_sec = max(0.0, float(topology_cache_ttl_sec))
+        self._topology_collector_fn = topology_collector_fn
+        self._topo_lock = threading.Lock()
+        self._topo_cache: tuple[float, dict[str, Any]] | None = None
         self._watchdog = AgentLeaseWatchdog(node_id)
         self._work_root = work_root or Path(tempfile.gettempdir()) / "inferbench-agent"
         self._work_root.mkdir(parents=True, exist_ok=True)
@@ -330,6 +341,36 @@ class NodeAgentService:
             "node_id": self._node_id,
             "processes": [fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in fingerprints],
         }
+
+    def probe_topology(self, *, force_refresh: bool = False) -> dict[str, Any]:
+        """Read-only discovery of hardware fabric, K8s/containers, and inference PD/DP topology."""
+        now = time.monotonic()
+        if not force_refresh and self._topology_cache_ttl_sec > 0:
+            with self._topo_lock:
+                if self._topo_cache is not None and (now - self._topo_cache[0]) < self._topology_cache_ttl_sec:
+                    return dict(self._topo_cache[1])
+        caps = self.capabilities()
+        if self._topology_collector_fn is not None:
+            snap_dict = dict(self._topology_collector_fn(node_id=self._node_id, caps=caps))
+        else:
+            runner = getattr(self._collector, "_runner", None)
+            snap = collect_node_topology(
+                node_id=self._node_id,
+                hostname=socket.gethostname() or self._node_id,
+                host_ip=self._host_ip,
+                vendor=str(caps.get("vendor") or "hygon"),
+                arch=str(caps.get("arch") or "x86_64"),
+                card_model=str(caps.get("card_model") or ""),
+                card_count=int(caps.get("card_count") or 0),
+                hbm_per_card_gib=float(caps.get("hbm_per_card_gib") or 0.0),
+                agent_port=self._agent_port,
+                runner=runner,
+            )
+            snap_dict = snap.to_dict()
+        if self._topology_cache_ttl_sec > 0:
+            with self._topo_lock:
+                self._topo_cache = (time.monotonic(), dict(snap_dict))
+        return snap_dict
 
     def acquire_lease(self, *, run_id: str, idempotency_key: str, holder: str, ttl_sec: int) -> dict[str, Any]:
         return self._watchdog.acquire(
@@ -598,6 +639,10 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
     def get_processes_probe(ports: str = "") -> dict[str, Any]:
         parsed = tuple(int(p.strip()) for p in ports.split(",") if p.strip().isdigit()) if ports else ()
         return service.probe_processes(ports=parsed)
+
+    @app.get("/v1/topology", dependencies=[Depends(_auth)])
+    def get_topology(refresh: bool = False) -> dict[str, Any]:
+        return service.probe_topology(force_refresh=bool(refresh))
 
     @app.post("/v1/lease/acquire", dependencies=[Depends(_auth)])
     def post_lease_acquire(body: _LeaseAcquireBody) -> dict[str, Any]:

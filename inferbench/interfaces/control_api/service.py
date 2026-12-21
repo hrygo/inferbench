@@ -25,6 +25,7 @@ from inferbench.adapters.transport.ssh_deployer import (
 from inferbench.application.fleet import FleetService
 from inferbench.application.orchestrator import AutonomousRunUseCase
 from inferbench.application.planning import PlanExperimentUseCase
+from inferbench.application.topology_service import TopologyService
 from inferbench.domain.models import (
     ActorKind,
     Arch,
@@ -79,6 +80,7 @@ class ControlPlaneService:
         self._agent_verify_interval_sec = max(0.05, float(agent_verify_interval_sec))
 
         self.fleet = FleetService(self.repo)
+        self.topology = TopologyService(self.repo)
         self.planner = PlanExperimentUseCase(
             self.repo,
             control_engine_checker=self._check_control_engine,
@@ -179,7 +181,63 @@ class ControlPlaneService:
             peer_wall_clock_ns=int(peer_ns) if peer_ns is not None else None,
             agent_version=payload.get("agent_version"),
         )
-        return node.to_dict()
+        res = node.to_dict()
+        topo_fp = payload.get("topology_fingerprint")
+        res["topology_sync_needed"] = self.topology.needs_sync(
+            node_id, str(topo_fp) if topo_fp is not None else None
+        )
+        return res
+
+    def ingest_node_topology(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        res = self.topology.ingest_snapshot(node_id, payload)
+        if res.get("changed"):
+            self._publish_event(
+                {
+                    "type": "topology_changed",
+                    "node_id": node_id,
+                    "revision_no": res.get("revision_no"),
+                    "change_count": len(res.get("changes") or ()),
+                }
+            )
+        return res
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any]:
+        return self.topology.get_node_topology(node_id)
+
+    def refresh_node_topology(self, node_id: str) -> dict[str, Any]:
+        node = self.repo.get_node(node_id)
+        if node is None:
+            raise KeyError(f"Node not found: {node_id}")
+        raw = self.transport.probe_topology(node, refresh=True)
+        return self.ingest_node_topology(node_id, raw)
+
+    def get_global_topology(self) -> dict[str, Any]:
+        return self.topology.build_global_topology()
+
+    def list_topology_changes(self, *, node_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        return self.topology.list_changes(node_id=node_id, limit=limit)
+
+    def refresh_all_topologies(self) -> dict[str, Any]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        online = [n for n in self.repo.list_nodes() if str(n.status.value).lower() == "online"]
+        results: list[dict[str, Any]] = []
+
+        def _probe_one(node: Any) -> dict[str, Any]:
+            try:
+                raw = self.transport.probe_topology(node, refresh=True)
+                ing = self.ingest_node_topology(node.node_id, raw)
+                return {"node_id": node.node_id, "ok": True, "changed": ing["changed"], "revision_no": ing["revision_no"]}
+            except Exception as exc:
+                return {"node_id": node.node_id, "ok": False, "error": str(exc)}
+
+        if len(online) <= 1:
+            results = [_probe_one(n) for n in online]
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(online))) as pool:
+                results = list(pool.map(_probe_one, online))
+        graph = self.topology.build_global_topology()
+        return {"refreshed": results, "summary": graph.get("summary", {})}
 
     def _default_agent_package_dirs(self) -> tuple[Path, ...]:
         dirs: list[Path] = []

@@ -6,6 +6,7 @@ const VIEW_META = {
   compose: { title: "新建实验", subtitle: "选定节点、场景与策略，在右侧实时预览阶段。" },
   runs: { title: "实验记录", subtitle: "筛选、复核草稿并导出快照包。" },
   nodes: { title: "算力节点", subtitle: "查看节点能力并执行预检或接入新算力。" },
+  topology: { title: "推理拓扑", subtitle: "跨节点推理引擎架构、PD/DP 分离关系与可用端点。" },
   activity: { title: "实时活动", subtitle: "状态变更事件流与连接诊断。" }
 };
 
@@ -38,6 +39,7 @@ function initWorkspaceUi() {
   ui.btnHeaderPrimary = $("btn-header-primary");
   ui.btnExportAll = $("btn-export-all");
   ui.btnOpenAddNode = $("btn-open-add-node");
+  ui.btnRefreshTopology = $("btn-refresh-topology");
   ui.btnEventsPause = $("btn-events-pause");
   ui.btnEventsClear = $("btn-events-clear");
   ui.sseStatusPill = $("sse-status-pill");
@@ -87,6 +89,7 @@ function syncHeaderControls(target) {
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
   if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes";
+  if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology";
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
   if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
   if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
@@ -117,6 +120,7 @@ function setView(viewName, options) {
   }
   syncHeaderControls(target);
   document.title = meta.title + " · InferBench";
+  if (target === "topology" && typeof loadGlobalTopology === "function") void loadGlobalTopology();
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
   if (!opts.skipHistory) {
     const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
@@ -441,6 +445,7 @@ async function refreshAll() {
       state.experiments = Array.isArray(exps) ? exps : [];
       state.lastUpdated = new Date();
       renderAll();
+      if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
       if (ui.detailPanel && ui.detailPanel.open && state.activeDetailExpId && ["RUNNING", "CONFIRMED"].includes(state.activeDetailStatus)) {
         void loadExperimentDetail(state.activeDetailExpId, { silent: true });
       }

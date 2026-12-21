@@ -39,6 +39,8 @@ class NodeTransportPort(Protocol):
 
     def collect_preflight(self, node: Node) -> bytes: ...
 
+    def probe_topology(self, node: Node, *, refresh: bool = False) -> dict[str, Any]: ...
+
     def start_local_bench(
         self,
         node: Node,
