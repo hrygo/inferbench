@@ -345,6 +345,8 @@ class WarehouseBundleIngestor:
                             records.append(parsed)
         suites = manifest.get("suites")
         suite = "|".join(str(item) for item in suites if str(item).strip()) if isinstance(suites, list) else ""
+        if "omlx" in archive_path.name.lower() and suite == "general":
+            suite = "omlx_464"
         suite = suite or archive_path.name.removeprefix("intel_").removesuffix(".tar.gz")
         return {"suite_name": suite, "records": records}
 
@@ -567,11 +569,20 @@ class WarehouseAnalyzer:
         intel_rows: list[dict[str, Any]] = []
         round_row = self.warehouse.get_round(round_uid) or {}
         round_scope = str(round_row.get("round_scope") or "partial")
-        artifacts = [
-            artifact
-            for artifact in self.warehouse.list_round_artifacts(round_uid)
-            if self._artifact_in_scope(str(artifact.get("artifact_role") or ""), round_scope)
-        ]
+        latest_by_member: dict[tuple[str, str], dict[str, Any]] = {}
+        for artifact in self.warehouse.list_round_artifacts(round_uid):
+            role = str(artifact.get("artifact_role") or "")
+            if not self._artifact_in_scope(role, round_scope):
+                continue
+            key = (str(artifact.get("member_path") or ""), role)
+            prev = latest_by_member.get(key)
+            cand_order = (str(artifact.get("created_at") or ""), str(artifact.get("artifact_sha256") or ""))
+            if prev is None or cand_order > (
+                str(prev.get("created_at") or ""),
+                str(prev.get("artifact_sha256") or ""),
+            ):
+                latest_by_member[key] = artifact
+        artifacts = [latest_by_member[key] for key in sorted(latest_by_member)]
         input_shas = sorted({str(artifact["artifact_sha256"]) for artifact in artifacts})
         round_calc_key = calculation_key(
             processor_version=processor_version,
