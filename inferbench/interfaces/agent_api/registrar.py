@@ -88,6 +88,8 @@ class ControlPlaneRegistrar:
         capabilities_refresh_every: int = 20,
         telemetry_snapshot_fn: Callable[[], dict[str, Any] | None] | None = None,
         sampler_status_fn: Callable[[], dict[str, Any] | None] | None = None,
+        topology_fn: Callable[[], dict[str, Any]] | None = None,
+        topology_push_every: int = 4,
         request_fn: RequestFn | None = None,
     ) -> None:
         self.control_url = control_url.strip().rstrip("/")
@@ -98,6 +100,8 @@ class ControlPlaneRegistrar:
         self._capabilities_fn = capabilities_fn
         self._telemetry_snapshot_fn = telemetry_snapshot_fn
         self._sampler_status_fn = sampler_status_fn
+        self._topology_fn = topology_fn
+        self._topology_push_every = max(0, int(topology_push_every))
         self._explicit_host_ip = host_ip.strip()
         self.host_ip = detect_host_ip(self.control_url, self._explicit_host_ip)
         self.hostname = hostname or socket.gethostname() or node_id
@@ -110,6 +114,8 @@ class ControlPlaneRegistrar:
         self._registered = False
         self._consecutive_failures = 0
         self._heartbeats_since_register = 0
+        self._heartbeats_since_topology = 0
+        self._last_topology_fingerprint = ""
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -192,8 +198,45 @@ class ControlPlaneRegistrar:
             self._registered = True
             self._heartbeats_since_register = 0
             self._note_success("register")
+            if self._topology_fn is not None:
+                self.push_topology_once(force=True)
             return True
         self._note_failure("register", f"HTTP {status}: {body[:200]}")
+        return False
+
+    def push_topology_once(self, *, force: bool = False) -> bool:
+        if not self.control_url or self._topology_fn is None:
+            return False
+        try:
+            snap = dict(self._topology_fn() or {})
+        except Exception as exc:
+            self._note_failure("topology_probe", str(exc))
+            return False
+        if not snap:
+            return False
+        if not snap.get("host_ip") and self.host_ip:
+            snap["host_ip"] = self.host_ip
+        fp = str(snap.get("fingerprint") or "")
+        if not force and fp and fp == self._last_topology_fingerprint:
+            self._heartbeats_since_topology = 0
+            return True
+        try:
+            status, body = self._request_fn(
+                "POST",
+                f"{self.control_url}/v1/nodes/{urllib.parse.quote(self.node_id)}/topology",
+                snap,
+                self._headers(),
+                self.timeout_sec,
+            )
+        except Exception as exc:
+            self._note_failure("topology_push", str(exc))
+            return False
+        if 200 <= status < 300:
+            self._last_topology_fingerprint = fp
+            self._heartbeats_since_topology = 0
+            self._note_success("topology_push")
+            return True
+        self._note_failure("topology_push", f"HTTP {status}: {body[:200]}")
         return False
 
     def heartbeat_once(self) -> bool:
@@ -224,6 +267,8 @@ class ControlPlaneRegistrar:
                     payload["sampler_status"] = st
             except Exception:
                 pass
+        if self._last_topology_fingerprint:
+            payload["topology_fingerprint"] = self._last_topology_fingerprint
         try:
             status, body = self._request_fn(
                 "POST",
@@ -240,7 +285,22 @@ class ControlPlaneRegistrar:
             return self.register_once()
         if 200 <= status < 300:
             self._heartbeats_since_register += 1
+            self._heartbeats_since_topology += 1
             self._note_success("heartbeat")
+            sync_needed = False
+            try:
+                parsed = json.loads(body) if body.strip() else {}
+                sync_needed = bool(isinstance(parsed, dict) and parsed.get("topology_sync_needed"))
+            except json.JSONDecodeError:
+                sync_needed = False
+            if self._topology_fn is not None and (
+                sync_needed
+                or (
+                    self._topology_push_every > 0
+                    and self._heartbeats_since_topology >= self._topology_push_every
+                )
+            ):
+                self.push_topology_once(force=sync_needed)
             return True
         self._note_failure("heartbeat", f"HTTP {status}: {body[:200]}")
         return False

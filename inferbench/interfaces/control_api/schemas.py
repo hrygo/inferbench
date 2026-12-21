@@ -34,10 +34,26 @@ if BaseModel is not None:
         agent_version: str | None = None
         latest_telemetry: dict[str, Any] | None = None
         sampler_status: dict[str, Any] | None = None
+        topology_fingerprint: str | None = None
 
     class NodeSamplerStartRequest(BaseModel):
         interval_sec: float | None = Field(default=None, ge=0.2, le=60.0)
         metrics_urls: list[str] | None = None
+
+    class NodeTopologyReportRequest(BaseModel):
+        schema_version: str = "2.0"
+        node_id: str | None = None
+        hostname: str = ""
+        host_ip: str = ""
+        collected_at: str = ""
+        probe_duration_ms: float = 0.0
+        fingerprint: str = ""
+        hardware: dict[str, Any] = Field(default_factory=dict)
+        k8s: dict[str, Any] = Field(default_factory=dict)
+        containers: list[dict[str, Any]] = Field(default_factory=list)
+        services: list[dict[str, Any]] = Field(default_factory=list)
+        warnings: list[str] = Field(default_factory=list)
+        ext: dict[str, Any] = Field(default_factory=dict)
 
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
@@ -125,6 +141,7 @@ else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
     NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
     NodeSamplerStartRequest = dict  # type: ignore[misc,assignment]
+    NodeTopologyReportRequest = dict  # type: ignore[misc,assignment]
     BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
     NodeDeployAgentRequest = dict  # type: ignore[misc,assignment]
     NodeSshTestRequest = dict  # type: ignore[misc,assignment]

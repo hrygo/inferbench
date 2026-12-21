@@ -101,6 +101,56 @@ class JobExportRepoPort(Protocol):
     def list_exports(self, *, status: str | None = None) -> list[dict[str, Any]]: ...
 
 
+class TopologyRepoPort(Protocol):
+    """Mutable node topology snapshots, bounded revision history, and change events."""
+
+    def upsert_node_topology(
+        self,
+        node_id: str,
+        *,
+        schema_version: str,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        snapshot: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> None: ...
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any] | None: ...
+    def list_node_topologies(self) -> list[dict[str, Any]]: ...
+
+    def append_topology_revision(
+        self,
+        revision_id: str,
+        node_id: str,
+        *,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        diff_summary: dict[str, Any],
+        snapshot: dict[str, Any],
+        keep_latest: int = 30,
+    ) -> None: ...
+
+    def list_topology_revisions(self, node_id: str, *, limit: int = 20) -> list[dict[str, Any]]: ...
+
+    def append_topology_change_events(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        keep_latest: int = 500,
+    ) -> None: ...
+
+    def list_topology_change_events(
+        self,
+        *,
+        node_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]: ...
+
+
 class ExperimentRepoPort(
     NodeRepoPort,
     ExperimentPlanRepoPort,
@@ -108,6 +158,7 @@ class ExperimentRepoPort(
     LeaseRepoPort,
     AuditRepoPort,
     JobExportRepoPort,
+    TopologyRepoPort,
     Protocol,
 ):
     """Composite transactional metadata repository on the control plane."""

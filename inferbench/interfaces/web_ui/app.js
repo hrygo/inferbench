@@ -59,6 +59,7 @@ function init() {
   wireRunsEvents();
   wireAddNodeEvents();
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
+  if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
 

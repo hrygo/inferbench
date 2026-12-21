@@ -28,6 +28,8 @@ class NodeLifecycleTransportPort(Protocol):
 
     def probe_processes(self, node: Node, *, ports: tuple[int, ...] = ()) -> dict[str, Any]: ...
 
+    def probe_topology(self, node: Node, *, refresh: bool = False) -> dict[str, Any]: ...
+
 
 class NodeTelemetryTransportPort(Protocol):
     """Continuous and on-demand telemetry collection and sampler controls on a Node Agent."""
