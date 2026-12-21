@@ -8,11 +8,11 @@ from pathlib import Path
 from inferbench.domain.models import ActorKind, AuditEvent, ExportManifest
 from inferbench.domain.protocol import generate_id
 from inferbench.ports.export import BundleExporterPort, ExportScope
-from inferbench.ports.storage import ExperimentRepoPort
+from inferbench.ports.storage import AuditRepoPort
 
 
 class ExportScopedBundleUseCase:
-    def __init__(self, repo: ExperimentRepoPort, exporter: BundleExporterPort) -> None:
+    def __init__(self, repo: AuditRepoPort, exporter: BundleExporterPort) -> None:
         self._repo = repo
         self._exporter = exporter
 

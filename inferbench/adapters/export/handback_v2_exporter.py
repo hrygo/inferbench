@@ -9,16 +9,20 @@ import json
 import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from inferbench import EXPORT_SCHEMA_VERSION
 from inferbench.domain.models import ExportFileEntry, ExportManifest
 from inferbench.domain.policies import redact_text, scan_text_for_secrets
 from inferbench.domain.protocol import generate_id
 from inferbench.ports.export import ExportScope
-from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort
+from inferbench.ports.storage import ArtifactStorePort, ExperimentPlanRepoPort, RunRepoPort
 
-__all__ = ["ExportScope", "HandbackV2Exporter", "SecretLeakBlockedError"]
+__all__ = ["ExportReadRepoPort", "ExportScope", "HandbackV2Exporter", "SecretLeakBlockedError"]
+
+
+class ExportReadRepoPort(ExperimentPlanRepoPort, RunRepoPort, Protocol):
+    """Minimal read-only repository slice required by HandbackV2Exporter."""
 
 
 class SecretLeakBlockedError(RuntimeError):
@@ -28,7 +32,7 @@ class SecretLeakBlockedError(RuntimeError):
 class HandbackV2Exporter:
     """Streams selected experiments/runs into a verified, redacted inferbench.export.v1 tar.gz."""
 
-    def __init__(self, repo: ExperimentRepoPort, artifacts: ArtifactStorePort) -> None:
+    def __init__(self, repo: ExportReadRepoPort, artifacts: ArtifactStorePort) -> None:
         self._repo = repo
         self._artifacts = artifacts
 

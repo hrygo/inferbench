@@ -1,4 +1,4 @@
-"""Storage ports: ExperimentRepoPort (SQLite WAL) and ArtifactStorePort (immutable .jsonl.gz)."""
+"""Storage ports: cohesive repository sub-protocols (ISP) and ArtifactStorePort."""
 
 from __future__ import annotations
 
@@ -19,12 +19,16 @@ from inferbench.domain.models import (
 )
 
 
-class ExperimentRepoPort(Protocol):
-    """Transactional metadata repository on the control plane."""
+class NodeRepoPort(Protocol):
+    """Node inventory persistence on the control plane."""
 
     def upsert_node(self, node: Node) -> Node: ...
     def get_node(self, node_id: str) -> Node | None: ...
     def list_nodes(self) -> list[Node]: ...
+
+
+class ExperimentPlanRepoPort(Protocol):
+    """Experiment lifecycle and immutable plan persistence."""
 
     def create_experiment(self, exp: Experiment, plan: ExperimentPlan) -> Experiment: ...
     def get_experiment(self, experiment_id: str) -> Experiment | None: ...
@@ -39,6 +43,10 @@ class ExperimentRepoPort(Protocol):
         confirmed_at: str | None = None,
         finished_at: str | None = None,
     ) -> Experiment: ...
+
+
+class RunRepoPort(Protocol):
+    """Run execution and per-stage state persistence."""
 
     def create_run(self, run: Run) -> Run: ...
     def get_run(self, run_id: str) -> Run | None: ...
@@ -62,13 +70,25 @@ class ExperimentRepoPort(Protocol):
     def upsert_run_stage(self, stage: RunStage) -> RunStage: ...
     def list_run_stages(self, run_id: str) -> list[RunStage]: ...
 
+
+class LeaseRepoPort(Protocol):
+    """Exclusive per-node execution lease persistence."""
+
     def acquire_lease(self, lease: Lease) -> Lease: ...
     def get_lease(self, node_id: str) -> Lease | None: ...
     def release_lease(self, node_id: str, *, run_id: str) -> bool: ...
     def purge_expired_leases(self, now_iso: str) -> int: ...
 
+
+class AuditRepoPort(Protocol):
+    """Append-only control-plane audit event persistence."""
+
     def append_audit_event(self, event: AuditEvent) -> None: ...
     def list_audit_events(self, *, target_id: str | None = None, limit: int = 100) -> list[AuditEvent]: ...
+
+
+class JobExportRepoPort(Protocol):
+    """Asynchronous job and export bundle record persistence."""
 
     def upsert_job(self, job_id: str, record: dict[str, Any], *, updated_at: str) -> None: ...
     def get_job(self, job_id: str) -> dict[str, Any] | None: ...
@@ -76,6 +96,18 @@ class ExperimentRepoPort(Protocol):
     def upsert_export(self, export_id: str, record: dict[str, Any], *, updated_at: str) -> None: ...
     def get_export(self, export_id: str) -> dict[str, Any] | None: ...
     def list_exports(self, *, status: str | None = None) -> list[dict[str, Any]]: ...
+
+
+class ExperimentRepoPort(
+    NodeRepoPort,
+    ExperimentPlanRepoPort,
+    RunRepoPort,
+    LeaseRepoPort,
+    AuditRepoPort,
+    JobExportRepoPort,
+    Protocol,
+):
+    """Composite transactional metadata repository on the control plane."""
 
 
 class ArtifactStorePort(Protocol):

@@ -56,6 +56,15 @@ jobs:
       matrix:
         extra: [control, agent, analysis, dev]
 
+    env:
+      INFERBENCH_REQUIRED_ASSETS: >-
+        inferbench/adapters/analysis/templates/closed_loop.md.j2
+        inferbench/adapters/storage/migrations/001_init.sql
+        inferbench/interfaces/dsh_skills/tool_contract.json
+        inferbench/interfaces/web_ui/index.html
+        inferbench/interfaces/web_ui/app.js
+        inferbench/interfaces/web_ui/styles.css
+
     steps:
       - name: Check out repository
         uses: actions/checkout@v7
@@ -81,20 +90,14 @@ jobs:
           python -m build --sdist --wheel --outdir "$DIST_DIR" .
           python - "$DIST_DIR" <<'PY'
           import email
+          import os
           import sys
           import tarfile
           import zipfile
           from pathlib import Path
 
           dist_dir = Path(sys.argv[1])
-          required = (
-              "inferbench/adapters/analysis/templates/closed_loop.md.j2",
-              "inferbench/adapters/storage/migrations/001_init.sql",
-              "inferbench/interfaces/dsh_skills/tool_contract.json",
-              "inferbench/interfaces/web_ui/index.html",
-              "inferbench/interfaces/web_ui/app.js",
-              "inferbench/interfaces/web_ui/styles.css",
-          )
+          required = tuple(os.environ["INFERBENCH_REQUIRED_ASSETS"].split())
           sdists = list(dist_dir.glob("*.tar.gz"))
           assert len(sdists) == 1, f"expected one InferBench sdist, got {sdists}"
           with tarfile.open(sdists[0]) as archive:
@@ -103,17 +106,7 @@ jobs:
                   for member in archive.getmembers()
                   if "/" in member.name
               }
-          for asset in (
-              "pyproject.toml",
-              "README.md",
-              "inferbench/__init__.py",
-              "inferbench/adapters/analysis/templates/closed_loop.md.j2",
-              "inferbench/adapters/storage/migrations/001_init.sql",
-              "inferbench/interfaces/dsh_skills/tool_contract.json",
-              "inferbench/interfaces/web_ui/index.html",
-              "inferbench/interfaces/web_ui/app.js",
-              "inferbench/interfaces/web_ui/styles.css",
-          ):
+          for asset in ("pyproject.toml", "README.md", "inferbench/__init__.py", *required):
               assert asset in sdist_names, asset
           assert not any(name == "app" or name.startswith("app/") for name in sdist_names)
 
@@ -144,23 +137,17 @@ jobs:
           SOURCE_DIR="$(find "$SDIST_SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)"
           python -m build --wheel --outdir "$REBUILT_DIR" "$SOURCE_DIR"
           python - "$REBUILT_DIR" <<'PY'
+          import os
           import sys
           import zipfile
           from pathlib import Path
 
+          required = tuple(os.environ["INFERBENCH_REQUIRED_ASSETS"].split())
           wheels = list(Path(sys.argv[1]).glob("*.whl"))
           assert len(wheels) == 1, f"expected one rebuilt InferBench wheel, got {wheels}"
           with zipfile.ZipFile(wheels[0]) as archive:
               names = set(archive.namelist())
-          for asset in (
-              "inferbench/__init__.py",
-              "inferbench/adapters/analysis/templates/closed_loop.md.j2",
-              "inferbench/adapters/storage/migrations/001_init.sql",
-              "inferbench/interfaces/dsh_skills/tool_contract.json",
-              "inferbench/interfaces/web_ui/index.html",
-              "inferbench/interfaces/web_ui/app.js",
-              "inferbench/interfaces/web_ui/styles.css",
-          ):
+          for asset in ("inferbench/__init__.py", *required):
               assert asset in names, asset
           assert not any(name == "app" or name.startswith("app/") for name in names)
           PY

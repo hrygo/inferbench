@@ -89,7 +89,7 @@ class ErrorLayer(StrEnum):
 
 @dataclass(frozen=True)
 class ErrorEnvelope:
-    """Structured layered error contract for DSH Agent & Web UI triage."""
+    """Structured layered error contract for automated agent & Web UI triage."""
 
     layer: ErrorLayer
     code: str
@@ -107,6 +107,18 @@ class ErrorEnvelope:
             "hint": self.hint,
             "trace_id": self.trace_id,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ErrorEnvelope:
+        """Hydrate an ErrorEnvelope from a serialized dict/JSON object."""
+        values = _known_dataclass_values(cls, data)
+        values["layer"] = ErrorLayer(str(values["layer"]))
+        values["code"] = str(values["code"])
+        values["message"] = str(values["message"])
+        values["retryable"] = bool(values.get("retryable", False))
+        values["hint"] = str(values.get("hint", ""))
+        values["trace_id"] = str(values.get("trace_id", ""))
+        return cls(**values)
 
 
 @dataclass(frozen=True)
@@ -283,6 +295,26 @@ class StageSpec:
             "extra_params": dict(self.extra_params),
             "estimated_duration_sec": self.estimated_duration_sec,
         }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> StageSpec:
+        """Hydrate a StageSpec from a serialized plan/payload dict."""
+        values = _known_dataclass_values(cls, data)
+        values["seq_no"] = int(values["seq_no"])
+        values["stage_name"] = str(values["stage_name"])
+        values["node_id"] = str(values["node_id"])
+        values["profile"] = str(values["profile"])
+        values["load_mode"] = LoadMode(str(values.get("load_mode", LoadMode.REMOTE.value)))
+        values["engine"] = LoadGenEngine(str(values.get("engine", LoadGenEngine.HTTPX.value)))
+        values["target_urls"] = tuple(str(u) for u in (values.get("target_urls") or ()))
+        if "model" in values:
+            values["model"] = str(values["model"])
+        for int_field in ("concurrency", "num_requests", "prompt_tokens", "max_tokens", "estimated_duration_sec"):
+            if int_field in values:
+                values[int_field] = int(values[int_field])
+        if "extra_params" in values:
+            values["extra_params"] = dict(values["extra_params"] or {})
+        return cls(**values)
 
 
 @dataclass(frozen=True)

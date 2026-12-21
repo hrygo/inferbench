@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import threading
 import time
-from collections import deque
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,6 +31,12 @@ from inferbench.domain.models import (
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.interfaces.composition import build_export_scoped_bundle_use_case
+from inferbench.interfaces.control_api.events import EventHub
+from inferbench.interfaces.control_api.reconciler import (
+    find_persisted_job_by_idempotency,
+    prune_non_running_cache,
+    release_agent_leases_async,
+)
 from inferbench.ports.transport import NodeTransportPort
 
 
@@ -70,8 +75,7 @@ class ControlPlaneService:
         self.exporter = build_export_scoped_bundle_use_case(self.repo, self.artifacts)
 
         self._lock = threading.RLock()
-        self._event_seq = 0
-        self._events: deque[dict[str, Any]] = deque(maxlen=500)
+        self._event_hub = EventHub(maxlen=500)
         self._max_cached_jobs = max(1, int(max_cached_jobs))
         self._max_cached_exports = max(1, int(max_cached_exports))
         self._jobs: dict[str, dict[str, Any]] = {}
@@ -86,14 +90,7 @@ class ControlPlaneService:
         )
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
-        with self._lock:
-            self._event_seq += 1
-            ev = {
-                "seq": self._event_seq,
-                "ts": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                **payload,
-            }
-            self._events.append(ev)
+        self._event_hub.publish(payload)
 
     def _check_control_engine(self, engine: LoadGenEngine) -> tuple[bool, str]:
         availability = self.router.availability(engine)
@@ -102,13 +99,10 @@ class ControlPlaneService:
         return bool(availability.available), str(getattr(availability, "detail", ""))
 
     def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
-        with self._lock:
-            return list(self._events)[-limit:]
+        return self._event_hub.recent(limit=limit)
 
     def events_since(self, after_seq: int = 0, limit: int = 200) -> list[dict[str, Any]]:
-        with self._lock:
-            matched = [ev for ev in self._events if int(ev.get("seq", 0)) > after_seq]
-            return matched[-limit:] if limit > 0 else matched
+        return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
         return {
@@ -356,11 +350,7 @@ class ControlPlaneService:
 
     @staticmethod
     def _prune_cache_locked(cache: dict[str, dict[str, Any]], max_size: int) -> None:
-        if len(cache) <= max_size:
-            return
-        removable = [k for k, v in cache.items() if v.get("status") != "running"]
-        while len(cache) > max_size and removable:
-            cache.pop(removable.pop(0), None)
+        prune_non_running_cache(cache, max_size)
 
     def confirm_experiment_async(
         self,
@@ -373,22 +363,24 @@ class ControlPlaneService:
     ) -> dict[str, Any]:
         with self._lock:
             if idempotency_key:
-                for existing in self._jobs.values():
-                    if (
-                        existing.get("experiment_id") == experiment_id
-                        and existing.get("idempotency_key") == idempotency_key
-                    ):
-                        return dict(existing)
-                for persisted in self.repo.list_jobs():
-                    if (
-                        persisted.get("experiment_id") == experiment_id
-                        and persisted.get("idempotency_key") == idempotency_key
-                    ):
-                        jid = str(persisted.get("job_id") or "")
-                        if jid:
-                            self._jobs[jid] = dict(persisted)
-                            self._prune_cache_locked(self._jobs, self._max_cached_jobs)
-                        return dict(persisted)
+                cached = find_persisted_job_by_idempotency(
+                    list(self._jobs.values()),
+                    experiment_id=experiment_id,
+                    idempotency_key=idempotency_key,
+                )
+                if cached is not None:
+                    return dict(cached)
+                persisted = find_persisted_job_by_idempotency(
+                    self.repo.list_jobs(),
+                    experiment_id=experiment_id,
+                    idempotency_key=idempotency_key,
+                )
+                if persisted is not None:
+                    jid = str(persisted.get("job_id") or "")
+                    if jid:
+                        self._jobs[jid] = dict(persisted)
+                        self._prune_cache_locked(self._jobs, self._max_cached_jobs)
+                    return dict(persisted)
 
             exp = self.repo.get_experiment(experiment_id)
             if exp is None:
@@ -523,12 +515,7 @@ class ControlPlaneService:
             reconciled.append(job_id)
 
         if agent_release_targets:
-            threading.Thread(
-                target=self._release_agent_leases,
-                args=(agent_release_targets,),
-                daemon=True,
-                name="inferbench-orphan-release",
-            ).start()
+            self._release_agent_leases(agent_release_targets)
         return reconciled
 
     def reconcile_orphaned_exports(self) -> list[str]:
@@ -551,11 +538,7 @@ class ControlPlaneService:
         return reconciled
 
     def _release_agent_leases(self, targets: list[tuple[Any, str]]) -> None:
-        for node, run_id in targets:
-            try:
-                self.transport.release_lease(node, run_id=run_id)
-            except Exception:
-                pass
+        release_agent_leases_async(targets, self.transport.release_lease)
 
     def get_job(self, job_id: str) -> dict[str, Any]:
         with self._lock:

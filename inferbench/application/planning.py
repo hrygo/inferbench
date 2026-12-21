@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, Sequence
+from typing import Callable, Protocol, Sequence
 
 from inferbench.domain.models import (
     ActorKind,
@@ -18,7 +18,16 @@ from inferbench.domain.models import (
     StageSpec,
 )
 from inferbench.domain.protocol import canonical_json_sha256, generate_id
-from inferbench.ports.storage import ExperimentRepoPort
+from inferbench.ports.storage import (
+    AuditRepoPort,
+    ExperimentPlanRepoPort,
+    LeaseRepoPort,
+    NodeRepoPort,
+)
+
+
+class PlanRepoPort(NodeRepoPort, ExperimentPlanRepoPort, LeaseRepoPort, AuditRepoPort, Protocol):
+    """Minimal repository slice required by PlanExperimentUseCase."""
 
 
 @dataclass(frozen=True)
@@ -33,7 +42,7 @@ class PlanExperimentUseCase:
 
     def __init__(
         self,
-        repo: ExperimentRepoPort,
+        repo: PlanRepoPort,
         *,
         control_engine_checker: Callable[[LoadGenEngine], tuple[bool, str]] | None = None,
         known_profiles: frozenset[str] | None = None,

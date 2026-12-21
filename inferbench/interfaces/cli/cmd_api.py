@@ -131,7 +131,7 @@ def cmd_api(args: argparse.Namespace) -> int:
 
 
 def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_api = sub.add_parser("api", help="HTTP client for a live InferBench Control Plane (DSH Web Agent entrypoint)")
+    p_api = sub.add_parser("api", help="HTTP client for a live InferBench Control Plane (agent & operator entrypoint)")
     p_api.add_argument("--control-url", default="")
     p_api.add_argument("--cluster-token", default=None)
     p_api.add_argument("--actor", choices=["human", "dsh_agent", "scheduler"], default="dsh_agent")

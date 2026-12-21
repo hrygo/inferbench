@@ -14,7 +14,6 @@ from inferbench.domain.models import (
     Arch,
     AuditEvent,
     ErrorEnvelope,
-    ErrorLayer,
     Experiment,
     ExperimentPlan,
     ExperimentStatus,
@@ -227,25 +226,7 @@ class SqliteExperimentRepo:
         if not row:
             return None
         data = json.loads(row["plan_json"])
-        stages = tuple(
-            StageSpec(
-                seq_no=int(s["seq_no"]),
-                stage_name=str(s["stage_name"]),
-                node_id=str(s["node_id"]),
-                profile=str(s["profile"]),
-                load_mode=LoadMode(s.get("load_mode", "remote")),
-                engine=LoadGenEngine(s.get("engine", "httpx")),
-                target_urls=tuple(s.get("target_urls", ())),
-                model=str(s.get("model", "DeepSeek-V4-Flash")),
-                concurrency=int(s.get("concurrency", 10)),
-                num_requests=int(s.get("num_requests", 30)),
-                prompt_tokens=int(s.get("prompt_tokens", 4096)),
-                max_tokens=int(s.get("max_tokens", 256)),
-                extra_params=dict(s.get("extra_params", {})),
-                estimated_duration_sec=int(s.get("estimated_duration_sec", 120)),
-            )
-            for s in data.get("stages", ())
-        )
+        stages = tuple(StageSpec.from_dict(s) for s in data.get("stages", ()))
         return ExperimentPlan(
             plan_id=row["plan_id"],
             experiment_id=row["experiment_id"],
@@ -464,17 +445,7 @@ class SqliteExperimentRepo:
             ).fetchall()
         out: list[RunStage] = []
         for r in rows:
-            err = None
-            if r["error_json"]:
-                ed = json.loads(r["error_json"])
-                err = ErrorEnvelope(
-                    layer=ErrorLayer(ed["layer"]),
-                    code=ed["code"],
-                    message=ed["message"],
-                    retryable=bool(ed.get("retryable", False)),
-                    hint=str(ed.get("hint", "")),
-                    trace_id=str(ed.get("trace_id", "")),
-                )
+            err = ErrorEnvelope.from_dict(json.loads(r["error_json"])) if r["error_json"] else None
             out.append(
                 RunStage(
                     stage_id=r["stage_id"],
@@ -600,6 +571,24 @@ class SqliteExperimentRepo:
 
     # --- Persistent Control Plane Jobs & Exports ---
 
+    def _get_payload_json(self, table: str, id_col: str, record_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                f"SELECT payload_json FROM {table} WHERE {id_col} = ?", (record_id,)
+            ).fetchone()
+        return json.loads(row["payload_json"]) if row else None
+
+    def _list_payload_json(self, table: str, *, status: str | None = None) -> list[dict[str, Any]]:
+        query = f"SELECT payload_json FROM {table}"
+        params: tuple[str, ...] = ()
+        if status is not None:
+            query += " WHERE status = ?"
+            params = (status,)
+        query += " ORDER BY updated_at ASC"
+        with self._connect() as conn:
+            rows = conn.execute(query, params).fetchall()
+        return [json.loads(row["payload_json"]) for row in rows]
+
     def upsert_job(self, job_id: str, record: dict[str, Any], *, updated_at: str) -> None:
         payload_json = json.dumps(record, ensure_ascii=False)
         with self._write_lock, self._connect() as conn:
@@ -623,20 +612,10 @@ class SqliteExperimentRepo:
             )
 
     def get_job(self, job_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
-            row = conn.execute("SELECT payload_json FROM control_jobs WHERE job_id = ?", (job_id,)).fetchone()
-        return json.loads(row["payload_json"]) if row else None
+        return self._get_payload_json("control_jobs", "job_id", job_id)
 
     def list_jobs(self, *, status: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT payload_json FROM control_jobs"
-        params: tuple[str, ...] = ()
-        if status is not None:
-            query += " WHERE status = ?"
-            params = (status,)
-        query += " ORDER BY updated_at ASC"
-        with self._connect() as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [json.loads(row["payload_json"]) for row in rows]
+        return self._list_payload_json("control_jobs", status=status)
 
     def upsert_export(self, export_id: str, record: dict[str, Any], *, updated_at: str) -> None:
         payload_json = json.dumps(record, ensure_ascii=False)
@@ -659,19 +638,7 @@ class SqliteExperimentRepo:
             )
 
     def get_export(self, export_id: str) -> dict[str, Any] | None:
-        with self._connect() as conn:
-            row = conn.execute(
-                "SELECT payload_json FROM control_exports WHERE export_id = ?", (export_id,)
-            ).fetchone()
-        return json.loads(row["payload_json"]) if row else None
+        return self._get_payload_json("control_exports", "export_id", export_id)
 
     def list_exports(self, *, status: str | None = None) -> list[dict[str, Any]]:
-        query = "SELECT payload_json FROM control_exports"
-        params: tuple[str, ...] = ()
-        if status is not None:
-            query += " WHERE status = ?"
-            params = (status,)
-        query += " ORDER BY updated_at ASC"
-        with self._connect() as conn:
-            rows = conn.execute(query, params).fetchall()
-        return [json.loads(row["payload_json"]) for row in rows]
+        return self._list_payload_json("control_exports", status=status)

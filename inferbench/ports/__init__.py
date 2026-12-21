@@ -16,30 +16,45 @@ from inferbench.ports.collector import CollectorPort
 from inferbench.ports.export import BundleExporterPort, ExportScope
 from inferbench.ports.loadgen import LoadGenExecutionResult, LoadGenPort, LoadGenRouterPort
 from inferbench.ports.runner import CancellableCommandRunnerPort, CommandResult, CommandRunnerPort
-from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort
+from inferbench.ports.storage import (
+    ArtifactStorePort,
+    AuditRepoPort,
+    ExperimentPlanRepoPort,
+    ExperimentRepoPort,
+    JobExportRepoPort,
+    LeaseRepoPort,
+    NodeRepoPort,
+    RunRepoPort,
+)
 from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 __all__ = [
     "AnalysisReport",
     "AnalyzerPort",
     "ArtifactStorePort",
+    "AuditRepoPort",
     "BundleExporterPort",
     "BundleIngestorPort",
     "CancellableCommandRunnerPort",
     "CollectorPort",
     "CommandResult",
     "CommandRunnerPort",
+    "ExperimentPlanRepoPort",
     "ExperimentRepoPort",
     "ExportScope",
     "IngestedBundle",
+    "JobExportRepoPort",
+    "LeaseRepoPort",
     "LedgerSinkPort",
     "LoadGenExecutionResult",
     "LoadGenPort",
     "LoadGenRouterPort",
+    "NodeRepoPort",
     "NodeTransportError",
     "NodeTransportPort",
     "PerfComparatorPort",
     "ReportRendererPort",
+    "RunRepoPort",
     "S0AuditorPort",
     "SandboxScorerPort",
     "TPQualityTriagePort",

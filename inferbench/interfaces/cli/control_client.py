@@ -51,7 +51,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
 
 
 class ControlPlaneHttpClient:
-    """Zero-dependency HTTP client tailored for DSH Web Agent & operators."""
+    """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(
         self,

@@ -8,11 +8,11 @@ from datetime import datetime, timezone
 
 from inferbench.domain.models import Arch, Node, NodeCapabilities, NodeStatus, Vendor
 from inferbench.domain.policies import NODE_HEARTBEAT_TIMEOUT_SEC, is_clock_skew_excessive
-from inferbench.ports.storage import ExperimentRepoPort
+from inferbench.ports.storage import NodeRepoPort
 
 
 class FleetService:
-    def __init__(self, repo: ExperimentRepoPort) -> None:
+    def __init__(self, repo: NodeRepoPort) -> None:
         self._repo = repo
 
     def register_node(
