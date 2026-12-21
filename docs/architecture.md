@@ -54,11 +54,13 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
 
-## 节点遥测
+## 节点与实验可观测性
 
-- Node Agent 的 `TelemetrySample` 覆盖卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标。
-- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 周期采样（默认 1s、可配置 0.2–60s），通过 `/v1/telemetry/{history,status}` 与 `/v1/telemetry/sampler/{start,stop}` 暴露。
-- `/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
+- Node Agent 的 `TelemetrySample` 覆盖单卡明细 `cards`（`CardTelemetry`）、卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标，主机 CPU 字段统一为 `cpu_util_pct`。
+- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、支持按 `listening_ports` 自动发现本地 `/metrics` 端点），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
+- Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
+- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
+- 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供 `handback_v2` 导出与 Zone B Warehouse）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
 
 ## 安全门禁
 

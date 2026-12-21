@@ -82,7 +82,7 @@ class _TraceProducingLoadGen:
             self.hold.set()
         return True
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
         if self.hold is not None:
             self.hold.wait(timeout=5.0)
         traces = tuple(

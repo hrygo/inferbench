@@ -101,15 +101,40 @@ class NodeAgentService:
         self._jobs_lock = threading.RLock()
         self._caps_lock = threading.Lock()
         self._caps_cache: tuple[float, dict[str, Any]] | None = None
+        self._metrics_urls_cache: tuple[float, tuple[str, ...]] = (0.0, ())
         self._telemetry_buffer = TelemetryRingBuffer(capacity=telemetry_buffer_capacity)
         self._telemetry_sampler = BackgroundTelemetrySampler(
             buffer=self._telemetry_buffer,
             collect_fn=lambda urls: self._collector.collect(node_id=self._node_id, metrics_urls=urls).to_dict(),
             interval_sec=telemetry_sample_interval_sec,
+            metrics_urls_fn=self._discover_local_metrics_urls,
         )
         self._cleanup_orphan_job_dirs_on_startup()
         if auto_start_sampler:
             self._telemetry_sampler.start()
+
+    def _discover_local_metrics_urls(self) -> tuple[str, ...]:
+        now = time.monotonic()
+        cached_at, cached_urls = self._metrics_urls_cache
+        if cached_urls and (now - cached_at) < 30.0:
+            return cached_urls
+        if cached_at > 0 and (now - cached_at) < 30.0:
+            return ()
+        try:
+            caps = self.capabilities()
+            ports = tuple(
+                int(p)
+                for p in (caps.get("listening_ports") or ())
+                if 1 <= int(p) <= 65535
+            )
+            urls = tuple(f"http://127.0.0.1:{p}/metrics" for p in ports)
+        except Exception:
+            urls = ()
+        self._metrics_urls_cache = (now, urls)
+        return urls
+
+    def latest_telemetry(self) -> dict[str, Any] | None:
+        return self._telemetry_buffer.latest()
 
     def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
         validated: list[str] = []
@@ -397,6 +422,7 @@ class NodeAgentService:
                 "job_id": job_id,
                 "run_id": run_id,
                 "status": "running",
+                "progress": {},
                 "result": None,
                 "error": None,
                 "_traces_path": None,
@@ -406,10 +432,16 @@ class NodeAgentService:
             dirs_to_remove = self._prune_terminal_jobs_locked()
         self._cleanup_dirs(dirs_to_remove)
 
+        def _on_local_progress(prog: dict[str, Any]) -> None:
+            with self._jobs_lock:
+                job = self._jobs.get(job_id)
+                if job is not None and job.get("status") == "running":
+                    job["progress"] = dict(prog)
+
         def _worker() -> None:
             cleanup_dirs: list[Path] = []
             try:
-                res = self._router.run(spec, work_dir=job_dir, job_id=job_id)
+                res = self._router.run(spec, work_dir=job_dir, job_id=job_id, progress_cb=_on_local_progress)
                 trace_dicts = [t.to_dict() for t in res.traces]
                 traces_path = self._write_traces_file(job_dir, trace_dicts) if trace_dicts else None
                 with self._jobs_lock:

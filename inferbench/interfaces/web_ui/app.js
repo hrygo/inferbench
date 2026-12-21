@@ -25,7 +25,11 @@ function connectSSE() {
   };
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
-    pushActivityEvent(ev.data);
+    const parsed = pushActivityEvent(ev.data);
+    const evType = parsed && parsed.type ? String(parsed.type) : "";
+    if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
+      return;
+    }
     scheduleRefresh(250);
   };
   current.onerror = function () {
@@ -54,6 +58,7 @@ function init() {
   wireComposeEvents();
   wireRunsEvents();
   wireAddNodeEvents();
+  if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
 

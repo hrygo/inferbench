@@ -86,6 +86,42 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.abort_experiment(args.experiment_id))
         elif action == "run":
             _print_json(client.get_run(args.run_id))
+        elif action == "run-telemetry":
+            _print_json(
+                client.get_run_telemetry(
+                    args.run_id,
+                    limit=int(args.limit),
+                    include_progress=not bool(args.no_progress),
+                    pad_sec=int(args.pad_sec),
+                    stage_seq=args.stage_seq,
+                )
+            )
+        elif action == "obs-overview":
+            _print_json(client.observability_overview())
+        elif action == "node-obs":
+            _print_json(client.node_observability(args.node_id))
+        elif action == "node-telemetry":
+            _print_json(
+                client.node_telemetry(
+                    args.node_id,
+                    window=args.window,
+                    granularity=args.granularity,
+                    limit=int(args.limit),
+                )
+            )
+        elif action == "node-processes":
+            ports = tuple(int(p.strip()) for p in (args.ports or "").split(",") if p.strip().isdigit())
+            _print_json(client.probe_node_processes(args.node_id, ports=ports))
+        elif action == "obs-events":
+            _print_json(
+                client.observability_events(
+                    node_id=args.node_id or None,
+                    run_id=args.run_id or None,
+                    experiment_id=args.experiment_id or None,
+                    severity=args.severity or None,
+                    limit=int(args.limit),
+                )
+            )
         elif action == "job":
             _print_json(client.get_job(args.job_id))
         elif action == "wait":
@@ -203,6 +239,40 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_run = api_sub.add_parser("run", help="GET /v1/runs/{run_id}")
     p_api_run.add_argument("--run-id", required=True)
     p_api_run.set_defaults(func=cmd_api)
+
+    p_api_rtel = api_sub.add_parser("run-telemetry", help="GET /v1/runs/{run_id}/telemetry")
+    p_api_rtel.add_argument("--run-id", required=True)
+    p_api_rtel.add_argument("--limit", type=int, default=240)
+    p_api_rtel.add_argument("--pad-sec", type=int, default=0)
+    p_api_rtel.add_argument("--stage-seq", type=int, default=None)
+    p_api_rtel.add_argument("--no-progress", action="store_true")
+    p_api_rtel.set_defaults(func=cmd_api)
+
+    api_sub.add_parser("obs-overview", help="GET /v1/observability/overview").set_defaults(func=cmd_api)
+
+    p_api_nobs = api_sub.add_parser("node-obs", help="GET /v1/nodes/{node_id}/observability")
+    p_api_nobs.add_argument("--node-id", required=True)
+    p_api_nobs.set_defaults(func=cmd_api)
+
+    p_api_ntel = api_sub.add_parser("node-telemetry", help="GET /v1/nodes/{node_id}/telemetry")
+    p_api_ntel.add_argument("--node-id", required=True)
+    p_api_ntel.add_argument("--window", default="1h")
+    p_api_ntel.add_argument("--granularity", default="auto")
+    p_api_ntel.add_argument("--limit", type=int, default=240)
+    p_api_ntel.set_defaults(func=cmd_api)
+
+    p_api_nproc = api_sub.add_parser("node-processes", help="GET /v1/nodes/{node_id}/processes")
+    p_api_nproc.add_argument("--node-id", required=True)
+    p_api_nproc.add_argument("--ports", default="")
+    p_api_nproc.set_defaults(func=cmd_api)
+
+    p_api_oev = api_sub.add_parser("obs-events", help="GET /v1/observability/events")
+    p_api_oev.add_argument("--node-id", default="")
+    p_api_oev.add_argument("--run-id", default="")
+    p_api_oev.add_argument("--experiment-id", default="")
+    p_api_oev.add_argument("--severity", default="")
+    p_api_oev.add_argument("--limit", type=int, default=100)
+    p_api_oev.set_defaults(func=cmd_api)
 
     p_api_job = api_sub.add_parser("job", help="GET /v1/jobs/{job_id}")
     p_api_job.add_argument("--job-id", required=True)

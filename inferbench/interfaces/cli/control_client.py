@@ -192,6 +192,61 @@ class ControlPlaneHttpClient:
     def get_run(self, run_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/runs/{urllib.parse.quote(run_id)}")
 
+    def get_run_telemetry(
+        self,
+        run_id: str,
+        *,
+        limit: int = 240,
+        include_progress: bool = True,
+        pad_sec: int = 0,
+        stage_seq: int | None = None,
+    ) -> dict[str, Any]:
+        params = [f"limit={int(limit)}", f"include_progress={'true' if include_progress else 'false'}", f"pad_sec={int(pad_sec)}"]
+        if stage_seq is not None:
+            params.append(f"stage_seq={int(stage_seq)}")
+        return self.request_json("GET", f"/v1/runs/{urllib.parse.quote(run_id)}/telemetry?{'&'.join(params)}")
+
+    def observability_overview(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/observability/overview")
+
+    def node_observability(self, node_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/observability")
+
+    def node_telemetry(
+        self,
+        node_id: str,
+        *,
+        window: str = "1h",
+        granularity: str = "auto",
+        limit: int = 240,
+    ) -> dict[str, Any]:
+        qs = f"window={urllib.parse.quote(window)}&granularity={urllib.parse.quote(granularity)}&limit={int(limit)}"
+        return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/telemetry?{qs}")
+
+    def probe_node_processes(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
+        suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
+        return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/processes{suffix}")
+
+    def observability_events(
+        self,
+        *,
+        node_id: str | None = None,
+        run_id: str | None = None,
+        experiment_id: str | None = None,
+        severity: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        params = [f"limit={int(limit)}"]
+        if node_id:
+            params.append(f"node_id={urllib.parse.quote(node_id)}")
+        if run_id:
+            params.append(f"run_id={urllib.parse.quote(run_id)}")
+        if experiment_id:
+            params.append(f"experiment_id={urllib.parse.quote(experiment_id)}")
+        if severity:
+            params.append(f"severity={urllib.parse.quote(severity)}")
+        return self.request_json("GET", f"/v1/observability/events?{'&'.join(params)}")
+
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/jobs/{urllib.parse.quote(job_id)}")
 

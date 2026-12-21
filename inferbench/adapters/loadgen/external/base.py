@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
@@ -97,7 +98,6 @@ class BaseExternalRunnerAdapter(ABC):
         job_id: str = "",
         progress_cb: Any = None,
     ) -> LoadGenExecutionResult:
-        _ = progress_cb
         availability = self.availability()
         if not availability.available:
             raise ExternalRunnerUnavailableError(
@@ -122,13 +122,42 @@ class BaseExternalRunnerAdapter(ABC):
         if api_key:
             env.setdefault("OPENAI_API_KEY", api_key)
         t0 = time.monotonic()
-        res = self._run_command(
-            argv,
-            job_id=job_id,
-            timeout_sec=timeout,
-            cwd=str(out_dir),
-            env=env,
-        )
+        hb_stop = threading.Event()
+        hb_thread: threading.Thread | None = None
+        if progress_cb is not None:
+            est_total = dur_sec if dur_sec > 0 else float(spec.estimated_duration_sec or 0.0)
+
+            def _heartbeat() -> None:
+                while not hb_stop.wait(timeout=2.0):
+                    elapsed = round(max(0.0, time.monotonic() - t0), 1)
+                    eta = round(max(0.0, est_total - elapsed), 1) if est_total > 0 else None
+                    try:
+                        progress_cb(
+                            {
+                                "phase": "running",
+                                "engine": self.engine_name.value,
+                                "elapsed_sec": elapsed,
+                                "duration_sec": dur_sec if dur_sec > 0 else None,
+                                "eta_sec": eta,
+                            }
+                        )
+                    except Exception:
+                        pass
+
+            hb_thread = threading.Thread(target=_heartbeat, daemon=True, name=f"ext-hb-{job_id[:8]}")
+            hb_thread.start()
+        try:
+            res = self._run_command(
+                argv,
+                job_id=job_id,
+                timeout_sec=timeout,
+                cwd=str(out_dir),
+                env=env,
+            )
+        finally:
+            hb_stop.set()
+            if hb_thread is not None:
+                hb_thread.join(timeout=1.0)
         wall_sec = max(0.001, time.monotonic() - t0)
 
         stdout_file = out_dir / "stdout.log"

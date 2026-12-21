@@ -112,7 +112,7 @@ class _BlockingLoadGen:
         self.stop_event.set()
         return True
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
         self.stop_event.wait(timeout=3.0)
         return LoadGenExecutionResult(
             normalized=NormalizedBenchResult(

@@ -514,6 +514,35 @@ class Run:
 
 
 @dataclass(frozen=True)
+class CardTelemetry:
+    """Single-card hardware telemetry snapshot (Hygon DCU / Ascend NPU)."""
+
+    card_index: int
+    hbm_used_gib: float | None = None
+    hbm_total_gib: float | None = None
+    hbm_pct: float | None = None
+    util_pct: float | None = None
+    temp_c: float | None = None
+    power_w: float | None = None
+    clock_mhz: float | None = None
+    health_ok: bool | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> CardTelemetry:
+        values = _known_dataclass_values(cls, data)
+        values["card_index"] = int(values.get("card_index", 0))
+        for fkey in ("hbm_used_gib", "hbm_total_gib", "hbm_pct", "util_pct", "temp_c", "power_w", "clock_mhz"):
+            if fkey in values and values[fkey] is not None:
+                values[fkey] = float(values[fkey])
+        if "health_ok" in values and values["health_ok"] is not None:
+            values["health_ok"] = bool(values["health_ok"])
+        return cls(**values)
+
+
+@dataclass(frozen=True)
 class TelemetrySample:
     """Single point-in-time hardware + inference engine telemetry sample."""
 
@@ -551,10 +580,12 @@ class TelemetrySample:
     engine_decode_time_avg_ms: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
+    cards: tuple[CardTelemetry, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["vendor"] = self.vendor.value
+        d["cards"] = [c.to_dict() for c in self.cards]
         return d
 
     @classmethod
@@ -571,6 +602,19 @@ class TelemetrySample:
             values["node_id"] = str(values["node_id"])
         if "vendor" in values:
             values["vendor"] = Vendor(str(values["vendor"]))
+        raw_cards = values.get("cards")
+        if raw_cards is not None:
+            parsed_cards: list[CardTelemetry] = []
+            if isinstance(raw_cards, (list, tuple)):
+                for item in raw_cards:
+                    if isinstance(item, CardTelemetry):
+                        parsed_cards.append(item)
+                    elif isinstance(item, Mapping):
+                        try:
+                            parsed_cards.append(CardTelemetry.from_dict(item))
+                        except (TypeError, ValueError):
+                            continue
+            values["cards"] = tuple(parsed_cards)
         for name in ("collector_status", "collector_error"):
             if name in values:
                 values[name] = str(values[name])

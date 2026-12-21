@@ -328,6 +328,7 @@ function renderAll() {
   }
   renderOverview();
   renderOverviewRecipes();
+  if (typeof fetchAndRenderClusterOverviewStrip === "function") void fetchAndRenderClusterOverviewStrip();
   syncJourney();
 }
 

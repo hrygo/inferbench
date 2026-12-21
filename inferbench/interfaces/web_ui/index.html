@@ -568,6 +568,8 @@
           </button>
         </section>
 
+        <section class="cluster-obs-strip" id="overview-telemetry-strip" aria-label="集群实时算力遥测" hidden></section>
+
         <section class="panel quick-recipes-panel" id="overview-recipes-panel" aria-labelledby="overview-recipes-title">
           <header class="section-head section-head--tight">
             <h2 id="overview-recipes-title">快速开始</h2>
@@ -1336,15 +1338,43 @@
     </div>
   </dialog>
 
+  <!-- Dialog 5: Node Real-Time Observability Drawer -->
+  <dialog id="node-observe-dialog" class="detail-dialog node-observe-dialog" closedby="any" aria-labelledby="node-obs-title">
+    <div class="detail-sheet">
+      <header class="detail-head">
+        <div>
+          <h2 id="node-obs-title">节点实时观测</h2>
+          <div id="node-obs-meta" class="detail-meta"></div>
+        </div>
+        <div class="node-obs-head-actions">
+          <div class="obs-pad-seg" id="node-obs-window-bar" role="group" aria-label="观测时间窗口">
+            <button type="button" class="btn btn--ghost btn--small" data-obs-window="15m" aria-pressed="false">15m</button>
+            <button type="button" class="btn btn--ghost btn--small" data-obs-window="1h" aria-pressed="true">1h</button>
+            <button type="button" class="btn btn--ghost btn--small" data-obs-window="6h" aria-pressed="false">6h</button>
+            <button type="button" class="btn btn--ghost btn--small" data-obs-window="24h" aria-pressed="false">24h</button>
+            <button type="button" class="btn btn--ghost btn--small" data-obs-window="7d" aria-pressed="false">7d</button>
+          </div>
+          <button class="btn btn--secondary btn--small" id="btn-node-obs-sampler" type="button"><span class="btn-label">启动采样</span></button>
+          <button class="btn btn--ghost btn--small" id="btn-node-obs-refresh" type="button">刷新</button>
+          <button class="btn btn--ghost btn--small" id="btn-close-node-obs" type="button" aria-label="关闭">关闭</button>
+        </div>
+      </header>
+      <div id="node-obs-body" class="node-obs-body">
+        <p class="empty-note">等待读取节点观测数据…</p>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r6"></script>
-  <script src="./app-compose.js?v=20261222r6"></script>
-  <script src="./app-observe.js?v=20261222r6"></script>
-  <script src="./app-runs.js?v=20261222r6"></script>
-  <script src="./app-nodes.js?v=20261222r6"></script>
-  <script src="./app-activity.js?v=20261222r6"></script>
-  <script src="./app-workspace.js?v=20261222r6"></script>
-  <script src="./app.js?v=20261222r6"></script>
+  <script src="./app-core.js?v=20261222r7"></script>
+  <script src="./app-compose.js?v=20261222r7"></script>
+  <script src="./app-observe.js?v=20261222r7"></script>
+  <script src="./app-node-observe.js?v=20261222r7"></script>
+  <script src="./app-runs.js?v=20261222r7"></script>
+  <script src="./app-nodes.js?v=20261222r7"></script>
+  <script src="./app-activity.js?v=20261222r7"></script>
+  <script src="./app-workspace.js?v=20261222r7"></script>
+  <script src="./app.js?v=20261222r7"></script>
 </body>
 </html>

@@ -20,7 +20,6 @@ from inferbench.adapters.loadgen.resilience import (
     StreamingTraceWriter,
     is_retryable_failure,
 )
-from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.application.atom_catalog import (
     ATOM_CATALOG,
     SCENARIO_RECIPES,
@@ -30,12 +29,10 @@ from inferbench.application.live_observer import LiveRunTracker
 from inferbench.domain.models import (
     LoadGenEngine,
     LoadMode,
-    NodeCapabilities,
     RequestTraceRecord,
     StageSpec,
     TelemetrySample,
     Vendor,
-    Arch,
 )
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -282,29 +279,19 @@ class TestLoadGenAndObservabilityIntegration(unittest.TestCase):
         finally:
             srv.close()
 
-    def test_live_observer_stride_compaction_and_telemetry_api(self) -> None:
-        tracker = LiveRunTracker(max_runs=4, max_points=20)
+    def test_live_observer_snapshot_and_telemetry_api(self) -> None:
+        tracker = LiveRunTracker(max_runs=4)
         tracker.init_run("run_1", "exp_1", [StageSpec(seq_no=1, stage_name="01_s", node_id="n1", profile="smoke", model="m")])
-        for i in range(60):
-            tracker.record_telemetry("run_1", {"ts_ns": i * 1_000_000_000, "hbm_peak_pct": 50.0 + (i % 10)})
-        series = tracker.telemetry_series("run_1")
-        self.assertLessEqual(len(series), 20)
-        self.assertGreater(len(series), 5)
+        tracker.record_telemetry("run_1", {"ts_ns": 1_000_000_000, "hbm_peak_pct": 55.0, "cpu_util_pct": 42.5})
+        snap = tracker.snapshot("run_1")
+        self.assertIsNotNone(snap)
+        self.assertEqual(snap["latest_telemetry"]["hbm_peak_pct"], 55.0)
+        self.assertEqual(snap["latest_telemetry"]["cpu_util_pct"], 42.5)
+        self.assertNotIn("host_cpu_pct", snap["latest_telemetry"])
 
         with tempfile.TemporaryDirectory() as td:
-            store = LocalArtifactStore(Path(td) / "art")
-            run_dir = store.init_run_dir("exp_1", "run_1")
-            samples = [
-                TelemetrySample(ts_ns=i * 1_000_000_000, node_id="n1", vendor=Vendor.HYGON, hbm_peak_pct=40.0 + i, host_ram_pct=30.0)
-                for i in range(50)
-            ]
-            store.append_telemetry(run_dir, samples)
-            down = store.read_telemetry_series(run_dir, limit=15)
-            self.assertEqual(len(down), 15)
-            self.assertEqual(down[0]["hbm_peak_pct"], 40.0)
-            self.assertEqual(down[-1]["hbm_peak_pct"], 89.0)
-
             from fastapi.testclient import TestClient
+
             from inferbench.domain.models import ExperimentStatus, Run
 
             svc = ControlPlaneService(state_dir=Path(td) / "cp", cluster_token="tok_t")
@@ -315,15 +302,38 @@ class TestLoadGenAndObservabilityIntegration(unittest.TestCase):
             run = Run(
                 run_id="run_tel", experiment_id=exp_id, plan_id=plan_id,
                 idempotency_key="idem_tel", load_mode=LoadMode.REMOTE, engine=LoadGenEngine.HTTPX,
-                status=ExperimentStatus.COMPLETED, artifact_dir=str(run_dir),
+                status=ExperimentStatus.COMPLETED, artifact_dir=str(Path(td) / "art"),
             )
             svc.repo.create_run(run)
+            svc.telemetry_store.insert_node_samples(
+                [
+                    (
+                        TelemetrySample(
+                            ts_ns=(100 + i) * 1_000_000_000,
+                            node_id="n1",
+                            vendor=Vendor.HYGON,
+                            hbm_peak_pct=40.0 + i,
+                            host_ram_pct=30.0,
+                            cpu_util_pct=25.0 + i,
+                        ),
+                        {"node_id": "n1", "source_mode": "experiment", "run_id": "run_tel", "seq_no": 1},
+                    )
+                    for i in range(50)
+                ]
+            )
             client = TestClient(create_control_fastapi_app(svc))
             r = client.get("/v1/runs/run_tel/telemetry?limit=12", headers={"X-Cluster-Token": "tok_t"})
             self.assertEqual(r.status_code, 200)
             data = r.json()
-            self.assertEqual(data["source"], "artifact")
+            self.assertEqual(data["granularity"], "raw")
             self.assertEqual(len(data["samples"]), 12)
+            self.assertEqual(data["samples"][0]["hbm_peak_pct"], 40.0)
+            self.assertEqual(data["samples"][-1]["hbm_peak_pct"], 89.0)
+            self.assertEqual(data["samples"][0]["cpu_util_pct"], 25.0)
+            self.assertNotIn("host_cpu_pct", data["samples"][0])
+            self.assertIn("progress_series", data)
+            self.assertIn("stage_bands", data)
+            self.assertIn("annotations", data)
 
 
 if __name__ == "__main__":

@@ -122,9 +122,21 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.get("/v1/runs/{run_id}/telemetry")
-    def get_run_telemetry(run_id: str, limit: int = Query(default=180, ge=10, le=600)) -> dict[str, Any]:
+    def get_run_telemetry(
+        run_id: str,
+        limit: int = Query(default=240, ge=10, le=1000),
+        include_progress: bool = Query(default=True),
+        pad_sec: int = Query(default=0, ge=0, le=3600),
+        stage_seq: int | None = Query(default=None),
+    ) -> dict[str, Any]:
         try:
-            return service.get_run_telemetry(run_id, limit=limit)
+            return service.get_run_telemetry(
+                run_id,
+                limit=limit,
+                include_progress=include_progress,
+                pad_sec=pad_sec,
+                stage_seq=stage_seq,
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

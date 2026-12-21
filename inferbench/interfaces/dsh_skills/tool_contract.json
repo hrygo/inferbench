@@ -144,6 +144,46 @@
       "description": "Get immutable run summary and per-stage execution records."
     },
     {
+      "name": "get_run_telemetry",
+      "method": "GET",
+      "path": "/v1/runs/{run_id}/telemetry",
+      "query_params": {"limit": "10..1000 (default 240)", "include_progress": "bool (default true)", "pad_sec": "0..3600 baseline/cooldown padding", "stage_seq": "optional stage seq_no filter"},
+      "description": "Query persisted hardware/engine telemetry, sliding-window loadgen progress, stage bands, and alert annotations for a run."
+    },
+    {
+      "name": "get_observability_overview",
+      "method": "GET",
+      "path": "/v1/observability/overview",
+      "description": "Get cluster-wide real-time HBM, accelerator utilization, KV cache pressure, active runs, and recent alerts."
+    },
+    {
+      "name": "get_node_observability",
+      "method": "GET",
+      "path": "/v1/nodes/{node_id}/observability",
+      "description": "Get a node's live telemetry snapshot, per-card hardware matrix, redacted inference processes, models, sampler status, and recent events."
+    },
+    {
+      "name": "get_node_telemetry",
+      "method": "GET",
+      "path": "/v1/nodes/{node_id}/telemetry",
+      "query_params": {"window": "15m|1h|6h|24h|7d|30d", "granularity": "auto|raw|1m|15m", "limit": "10..1000"},
+      "description": "Query multi-resolution historical hardware/engine telemetry and correlated event annotations for a node."
+    },
+    {
+      "name": "probe_node_processes",
+      "method": "GET",
+      "path": "/v1/nodes/{node_id}/processes",
+      "query_params": {"ports": "optional comma-separated port list"},
+      "description": "Query redacted runtime fingerprints of inference processes bound to listening ports on a node."
+    },
+    {
+      "name": "list_observability_events",
+      "method": "GET",
+      "path": "/v1/observability/events",
+      "query_params": {"node_id": "optional", "run_id": "optional", "experiment_id": "optional", "severity": "info|warn|critical", "limit": "1..500"},
+      "description": "Query unified observability lifecycle annotations and threshold alerts."
+    },
+    {
       "name": "get_job",
       "method": "GET",
       "path": "/v1/jobs/{job_id}",
