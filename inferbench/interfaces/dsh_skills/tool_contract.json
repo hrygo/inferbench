@@ -105,7 +105,7 @@
               "properties": {
                 "stage_name": {"type": "string"},
                 "node_id": {"type": "string"},
-                "profile": {"type": "string", "enum": ["env_probe", "smoke", "ab", "coding_long_horizon", "prefix_cache_zipf", "parity", "intel", "tp_quality_probe", "long_context", "prefix_cold_warm", "prefix_ratio_matrix", "coding_branching_tree", "spec_decode_code_edit", "prefill_decode_interference", "tool_call_gate", "heavy_tail_replay"]},
+                "profile": {"type": "string", "enum": ["env_probe","smoke","ab","coding_long_horizon","prefix_cache_zipf","parity","intel","tp_quality_probe","long_context","prefix_cold_warm","prefix_ratio_matrix","coding_branching_tree","spec_decode_code_edit","prefill_decode_interference","tool_call_gate","heavy_tail_replay","conversation_replay","embedding_rerank","soak"]},
                 "load_mode": {"type": "string", "enum": ["remote", "local_agent"]},
                 "engine": {"type": "string", "enum": ["httpx", "evalscope", "sglang_bench", "vllm_bench"]},
                 "target_urls": {"type": "array", "items": {"type": "string"}},
@@ -173,6 +173,47 @@
       "method": "GET",
       "path": "/v1/exports/{export_id}/download",
       "description": "Stream-download a completed handback v2 tar.gz archive for Zone A2/Zone B handoff."
+    }
+  ],
+  "node_deploy_tools_note": "Control Plane HTTP endpoints for the Web UI node deployment panel; they have no inferbench api subcommand. SSH passwords are never stored in state, events or HTTP responses.",
+  "node_deploy_tools": [
+    {
+      "name": "list_agent_packages",
+      "method": "GET",
+      "path": "/v1/nodes/agent-packages",
+      "query_params": {"arch": "optional x86_64 | aarch64 filter"},
+      "description": "List locally discovered / uploaded InferBench agent installer packages and the directories searched by the Control Plane."
+    },
+    {
+      "name": "upload_agent_package",
+      "method": "POST",
+      "path": "/v1/nodes/agent-packages/upload",
+      "query_params": {"filename": "required basename: *.run or *.tar.gz (<= 512 MiB raw body)"},
+      "description": "Upload an agent installer saved into the first agent-package search dir for later SSH deployment."
+    },
+    {
+      "name": "test_node_ssh",
+      "method": "POST",
+      "path": "/v1/nodes/ssh-test",
+      "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, ssh_password) and return remote user, root status, arch and hostname."
+    },
+    {
+      "name": "deploy_node_agent",
+      "method": "POST",
+      "path": "/v1/nodes/deploy-agent",
+      "description": "Start an async SSH/SCP deployment: push the matching agent package, optionally auto-install as root, register the node and probe agent health; returns deploy_id."
+    },
+    {
+      "name": "get_node_agent_deploy",
+      "method": "GET",
+      "path": "/v1/nodes/deploy-agent/{deploy_id}",
+      "description": "Poll a deployment job: status (running|pushed|installed|failed), phase, installed, agent_verified, mode, manual_install_command."
+    },
+    {
+      "name": "delete_node",
+      "method": "DELETE",
+      "path": "/v1/nodes/{node_id}",
+      "description": "Delete a node record when it has no active lease (409 otherwise)."
     }
   ]
 }

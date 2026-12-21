@@ -21,7 +21,7 @@ InferBench 面向需要反复、可复现地压测大模型推理服务的团队
 - **两阶段确认**：`plan` 生成不可变计划，必须由人显式确认（`If-Match` + `Idempotency-Key`）后才开始发压；确认后自动执行。
 - **双模 × 四引擎**：`remote`（控制机直连）与 `local_agent`（算力节点本地发压）两种发压模式，`httpx` 内置异步 SSE 引擎与 `evalscope` / `sglang_bench` / `vllm_bench` 外部适配器。
 - **实验目录**：18 个内置 profile（含 OTel GenAI trace 的 `conversation_replay`）、13 个原子实验、5 套场景配方与 5 个 `init-spec` 预设开箱即用。
-- **节点舰队治理**：节点注册、心跳、时钟漂移检测、能力上报、协议版本协商与独占租约看门狗。
+- **节点舰队治理**：节点注册、心跳、时钟漂移检测、能力上报、协议版本协商、独占租约看门狗，以及 Web UI SSH 一键部署（上传 Agent 安装包 → ssh-test → deploy-agent → 健康校验）。
 - **实时遥测**：传感器与 NIC 计数器、引擎 KV/token 指标、脱敏进程指纹，以及带时间窗口查询的有界 ring buffer 与后台采样器。
 - **安全门禁**：错误率、HBM 峰值、retracted 增量、TTFT / TPOT 分位指标门禁；红线触发自动终止。
 - **脱敏导出**：按实验 / 时间 / 节点范围导出 `inferbench.export.v1` 归档，manifest 记录 SHA-256，写入前执行密钥扫描与脱敏。
@@ -142,7 +142,7 @@ inferbench publication export --db ./var/inferbench_warehouse.db \
 
 外部适配器默认使用离线合成负载并设置 Hugging Face 离线环境变量；精确 token 计数通过 `extra_params.tokenizer_path` 指向**目标机本地**目录；只有显式设置 `allow_tokenizer_download` / `allow_dataset_download` 才允许联网。
 
-核心内置 profile：`smoke`、`ab`、`prefix_cold_warm`、`prefix_ratio_matrix`、`coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit`、`long_context`、`prefill_decode_interference`、`heavy_tail_replay`、`tool_call_gate`、`tp_quality_probe`、`parity`、`intel`、`soak`、`embedding_rerank`、`prefix_cache_zipf`。
+核心内置 profile：`smoke`、`ab`、`prefix_cold_warm`、`prefix_ratio_matrix`、`coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit`、`long_context`、`prefill_decode_interference`、`heavy_tail_replay`、`tool_call_gate`、`tp_quality_probe`、`parity`、`intel`、`soak`、`embedding_rerank`、`prefix_cache_zipf`、`conversation_replay`。
 
 ## 配置只放本地
 
@@ -178,7 +178,7 @@ chmod 600 .env
 |---|---|
 | `inferbench serve-control`（别名 `control`） | 启动 Control Plane（HTTP / SSE / Web UI） |
 | `inferbench serve-agent`（别名 `agent`） | 启动节点代理并向 Control Plane 注册 |
-| `inferbench doctor` | 一次性体检：Python / 依赖 / env / 台账 / 外部工具 / 控制面连通性 |
+| `inferbench doctor` | 一次性体检：Python / 依赖 / env / skills 与契约 / 外部工具 / 控制面连通性（`--strict` 时 WARN 也非零退出） |
 | `inferbench init-spec` / `atoms` / `compose` | 预设、原子实验与场景配方 |
 | `inferbench api ...` | 面向在线 Control Plane 的 HTTP 客户端（`nodes`、`plan`、`confirm`、`run-e2e`、`export` 等） |
 | `inferbench analyze` / `compare` | 兼容离线分析、S1 A/B 对比 |

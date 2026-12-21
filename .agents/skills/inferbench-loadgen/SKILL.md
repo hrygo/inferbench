@@ -29,7 +29,7 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 - **13 个原子实验 + 5 套组合场景模板**：通过 `inferbench atoms list` / `GET /v1/catalog/atoms` 查询，通过 `inferbench compose --engine auto` / `POST /v1/experiments/compose` 按可用外部引擎优先自动路由，缺失时回退至 `httpx`。
 - **内置零压测探活阶段**：`env_probe`（校验 Node Agent 存活、`/v1/models` 探活、HBM/RAM 基线遥测与可选 S0 预检）。
-- **核心内置 Profile（17 个）**：
+- **核心内置 Profile（18 个）**：
   - `smoke`：基准冒烟（低并发快速验证首字与非空正文）。
   - `ab`：多 Worker `session-affinity` / `round-robin`，支撑 S1 `2×TP4 vs 1×TP8` 六项门禁判胜。
   - `prefix_cold_warm` / `prefix_ratio_matrix`：冷热前缀缓存对拍与 0%/50%/85% 前缀共享率矩阵。
@@ -38,7 +38,10 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
   - `long_context` / `prefill_decode_interference`：长上下文阶梯与双流 P/D 干扰（`bg_decode` vs `burst_prefill`）。
   - `heavy_tail_replay`：重尾分布回放。
   - `tool_call_gate` / `tp_quality_probe` / `parity` / `intel`：JSON Schema 工具调用门禁、TP 探针、DSpark Parity 与 5 维综合智能评测。
-  - `soak`、`embedding_rerank`、`prefix_cache_zipf` 等。
+  - `conversation_replay`：确定性多轮会话回放。默认按 `extra_params.sessions`（8）、`turns_per_session`（4）、`seed`（42）与 `system_prompt` 合成；`extra_params.trace_path` 指向本地 JSONL（或 `trace_records`）可回放 OTel GenAI trace，`repeat` 决定是否循环；同一 session 保留历史前缀并做 session 路由。
+  - `soak`、`embedding_rerank`、`prefix_cache_zipf`：长稳压测、向量/重排吞吐与 Zipf 前缀访问分布。
+
+`env_probe` 是零压测探活专用阶段，不在上述 18 个 `BUILTIN_PROFILES` 中，但 `plan` 接受 `engine=httpx` 的 `profile=env_probe`。
 
 ## 4. 规划前检查清单
 
