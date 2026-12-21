@@ -298,3 +298,94 @@ def test_analyzer_picks_latest_artifact_per_member_path() -> None:
         assert analyzed["intel_result_count"] == 1
         assert analyzed["intel_results"][0]["passed_count"] == 1
         assert analyzed["intel_results"][0]["empty_content_count"] == 0
+
+
+def test_allow_artifact_upgrade_appends_without_mutating_round() -> None:
+    import pytest
+
+    from inferbench.adapters.storage.warehouse_sqlite import RoundConflict
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        wh = SqliteEvidenceWarehouse(root / "wh.db")
+        wh.migrate()
+        vault = LocalEvidenceVault(root / "evidence")
+        old_obj = vault.put_sanitized_json(
+            {"suite_name": "omlx_464", "records": [{"suite": "general", "grader_type": "exact_int", "expected": 4, "answer": ""}]},
+            redaction_policy_version="redaction-v1",
+        )
+        new_obj = vault.put_sanitized_json(
+            {"suite_name": "omlx_464", "records": [{"suite": "general", "grader_type": "exact_int", "expected": 4, "answer": "4"}]},
+            redaction_policy_version="redaction-v2",
+        )
+        wh.register_batch(
+            {
+                "batch_id": "b1",
+                "source_archive_sha256": "1" * 64,
+                "manifest_sha256": "2" * 64,
+                "importer_version": "warehouse-bundle-v1",
+                "status": "RECEIVED",
+            }
+        )
+        base_record = {
+            "campaign_id": "EXP-UPG",
+            "week_code": "2026-W51",
+            "resource_id": "node-1",
+            "arm_code": "arm_b",
+            "round_code": "r5",
+            "round_scope": "ext_intel_only",
+            "stack": {"engine_name": "sglang", "engine_version": "0.5.9", "source_artifact_sha256": old_obj["sha256"]},
+            "config": {"served_model_name": "m1", "source_artifact_sha256": old_obj["sha256"]},
+            "source_artifact_sha256": old_obj["sha256"],
+            "source_member_path": "__round_context__.json",
+            "batch_id": "b1",
+            "importer_version": "warehouse-bundle-v1",
+        }
+        first = wh.ingest_round(
+            base_record,
+            [{**old_obj, "member_path": "arm_b/intel_omlx_464.tar.gz", "artifact_role": "intel_source"}],
+        )
+        ruid = first["round_uid"]
+        with wh.transaction() as conn:
+            conn.execute("UPDATE evidence_artifacts SET created_at='2026-01-01T00:00:00Z' WHERE sha256=?", (old_obj["sha256"],))
+
+        upgraded_record = {
+            **base_record,
+            "source_artifact_sha256": new_obj["sha256"],
+            "importer_version": "warehouse-bundle-v2.1",
+        }
+        # Default flag still fails closed.
+        with pytest.raises(RoundConflict):
+            wh.ingest_round(
+                upgraded_record,
+                [{**new_obj, "member_path": "arm_b/intel_omlx_464.tar.gz", "artifact_role": "intel_source"}],
+            )
+        # Same importer_version fails closed even with allow_artifact_upgrade=True.
+        with pytest.raises(RoundConflict):
+            wh.ingest_round(
+                {**upgraded_record, "importer_version": "warehouse-bundle-v1"},
+                [{**new_obj, "member_path": "arm_b/intel_omlx_464.tar.gz", "artifact_role": "intel_source"}],
+                allow_artifact_upgrade=True,
+            )
+        # Changed config_sha256 fails closed even with allow_artifact_upgrade=True.
+        with pytest.raises(RoundConflict):
+            wh.ingest_round(
+                {**upgraded_record, "config": {"served_model_name": "m2", "source_artifact_sha256": new_obj["sha256"]}},
+                [{**new_obj, "member_path": "arm_b/intel_omlx_464.tar.gz", "artifact_role": "intel_source"}],
+                allow_artifact_upgrade=True,
+            )
+
+        # Valid upgrade appends artifact without mutating bench_rounds row.
+        out = wh.ingest_round(
+            upgraded_record,
+            [{**new_obj, "member_path": "arm_b/intel_omlx_464.tar.gz", "artifact_role": "intel_source"}],
+            allow_artifact_upgrade=True,
+        )
+        assert out["disposition"] == "ARTIFACT_UPGRADED"
+        assert wh.get_round(ruid)["source_artifact_sha256"] == old_obj["sha256"]
+        assert wh.get_round(ruid)["importer_version"] == "warehouse-bundle-v1"
+        with wh.transaction() as conn:
+            conn.execute("UPDATE evidence_artifacts SET created_at='2026-01-02T00:00:00Z' WHERE sha256=?", (new_obj["sha256"],))
+        analyzed = WarehouseAnalyzer(wh, vault).analyze_round(ruid)
+        assert analyzed["intel_results"][0]["passed_count"] == 1
+        assert analyzed["intel_results"][0]["empty_content_count"] == 0

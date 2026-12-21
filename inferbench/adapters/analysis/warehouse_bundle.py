@@ -63,6 +63,7 @@ class WarehouseBundleIngestor:
         week_code: str = "",
         resource_id: str = "",
         label: str = "",
+        allow_artifact_upgrade: bool = False,
     ) -> dict[str, Any]:
         archive_path = Path(archive).resolve()
         archive_bytes = archive_path.read_bytes()
@@ -219,6 +220,7 @@ class WarehouseBundleIngestor:
             stored_rounds = self.warehouse.ingest_batch(
                 batch_id,
                 ((round_record, all_artifacts) for round_record, all_artifacts, _scope in prepared),
+                allow_artifact_upgrade=allow_artifact_upgrade,
             )
         except Exception as exc:
             errors.append(

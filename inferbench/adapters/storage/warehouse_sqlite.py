@@ -371,6 +371,8 @@ class SqliteEvidenceWarehouse:
         conn: sqlite3.Connection,
         record: Mapping[str, Any],
         artifacts: Iterable[Mapping[str, Any]],
+        *,
+        allow_artifact_upgrade: bool = False,
     ) -> Mapping[str, Any]:
         artifact_rows = [dict(item) for item in artifacts]
         if not artifact_rows:
@@ -403,7 +405,7 @@ class SqliteEvidenceWarehouse:
         )
         existing = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
         if existing:
-            same = (
+            physical_same = (
                 existing["campaign_id"] == campaign_id
                 and existing["arm_code"] == values[2]
                 and existing["round_code"] == values[3]
@@ -411,15 +413,17 @@ class SqliteEvidenceWarehouse:
                 and existing["server_observation_sha256"] == observation_sha
                 and existing["stack_sha256"] == stack_sha
                 and existing["config_sha256"] == config_sha
-                and existing["source_artifact_sha256"] == source_sha
                 and existing["source_member_path"] == values[9]
                 and existing["spec_decode_counters_json"] == spec_counters
                 and existing["declared_variations_json"] == declared_vars
                 and existing["spec_rank_metrics_json"] == spec_ranks
             )
-            if not same:
+            if physical_same and existing["source_artifact_sha256"] == source_sha:
+                outcome = {**dict(existing), "disposition": "NO_CHANGE"}
+            elif allow_artifact_upgrade and physical_same and existing["importer_version"] != values[11]:
+                outcome = {**dict(existing), "disposition": "ARTIFACT_UPGRADED"}
+            else:
                 raise RoundConflict(f"ROUND_CONFLICT for {uid}")
-            outcome = {**dict(existing), "disposition": "NO_CHANGE"}
         else:
             try:
                 conn.execute(
@@ -458,20 +462,30 @@ class SqliteEvidenceWarehouse:
         self,
         record: Mapping[str, Any],
         artifacts: Iterable[Mapping[str, Any]],
+        *,
+        allow_artifact_upgrade: bool = False,
     ) -> Mapping[str, Any]:
         with self.transaction(immediate=True) as conn:
-            return self.ingest_round_in_conn(conn, record, artifacts)
+            return self.ingest_round_in_conn(
+                conn, record, artifacts, allow_artifact_upgrade=allow_artifact_upgrade
+            )
 
     def ingest_batch(
         self,
         batch_id: str,
         rounds: Iterable[tuple[Mapping[str, Any], Iterable[Mapping[str, Any]]]],
+        *,
+        allow_artifact_upgrade: bool = False,
     ) -> list[Mapping[str, Any]]:
         """Commit every round and the final batch status in one SQLite transaction."""
         outcomes: list[Mapping[str, Any]] = []
         with self.transaction(immediate=True) as conn:
             for record, artifacts in rounds:
-                outcomes.append(self.ingest_round_in_conn(conn, record, artifacts))
+                outcomes.append(
+                    self.ingest_round_in_conn(
+                        conn, record, artifacts, allow_artifact_upgrade=allow_artifact_upgrade
+                    )
+                )
             updated = conn.execute(
                 "UPDATE ingestion_batches SET status='COMMITTED', completed_at=? WHERE batch_id=?",
                 (_now(), batch_id),
