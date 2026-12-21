@@ -20,6 +20,13 @@ from inferbench.domain.evidence import calculation_key
 
 SCORER_VERSION = "v2.0"
 THRESHOLD_POLICY_VERSION = "quality-policy-v1"
+THRESHOLD_POLICIES: dict[str, dict[str, float]] = {
+    "quality-policy-v1": {
+        "pass_min_rate": 1.0,
+        "equivalent_min_rate": 0.99,
+        "warn_min_rate": 0.90,
+    }
+}
 _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
@@ -30,6 +37,16 @@ class IntelSandboxScorer:
         self._code_timeout_sec = float(code_timeout_sec)
         self._enable_code_exec = bool(enable_code_exec)
         self.scorer_version = SCORER_VERSION
+        self.threshold_policy_version = THRESHOLD_POLICY_VERSION
+
+    def analysis_parameters(self) -> dict[str, Any]:
+        """Return the versioned scorer parameters that participate in an analysis key."""
+        return {
+            "scorer_version": self.scorer_version,
+            "threshold_policy_version": self.threshold_policy_version,
+            "code_exec": self._enable_code_exec,
+            "code_timeout_sec": self._code_timeout_sec,
+        }
 
     def score_intel_bundle(self, intel_tar: Path) -> dict[str, Any]:
         archive = Path(intel_tar)
@@ -143,10 +160,17 @@ class IntelSandboxScorer:
 
         rate = round(passed / total, 4) if total else None
         coded_rate = round(coded_passed / coded_count, 4) if coded_count else None
+        policy = THRESHOLD_POLICIES[self.threshold_policy_version]
         if total == 0 or http_ok_count == 0:
             verdict = "INCONCLUSIVE"
-        elif passed == total and empty_content_count == 0 and think_tag_leak_count == 0 and truncated_count == 0:
+        elif http_ok_count < total or empty_content_count or think_tag_leak_count or truncated_count:
+            verdict = "FAIL"
+        elif rate is not None and rate >= policy["pass_min_rate"]:
             verdict = "PASS"
+        elif rate is not None and rate >= policy["equivalent_min_rate"]:
+            verdict = "EQUIVALENT"
+        elif rate is not None and rate >= policy["warn_min_rate"]:
+            verdict = "WARN"
         else:
             verdict = "FAIL"
         return {
@@ -172,7 +196,7 @@ class IntelSandboxScorer:
             "dimensions": by_dim,
             "parity_mismatches": parity_mismatches,
             "max_logprob_diff": round(max(parity_diffs), 6) if parity_diffs else None,
-            "threshold_policy_version": THRESHOLD_POLICY_VERSION,
+            "threshold_policy_version": self.threshold_policy_version,
             "verdict": verdict,
             "errors": errors,
             "source_sha256": source_sha256,

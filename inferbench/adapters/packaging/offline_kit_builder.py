@@ -37,9 +37,19 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 ZONE_A_ALLOWLIST: tuple[str, ...] = (
     "pyproject.toml",
     "inferbench/__init__.py",
-    "inferbench/domain",
+    "inferbench/domain/__init__.py",
+    "inferbench/domain/calculators.py",
+    "inferbench/domain/models.py",
+    "inferbench/domain/policies.py",
+    "inferbench/domain/protocol.py",
     "inferbench/ports",
-    "inferbench/application",
+    "inferbench/application/__init__.py",
+    "inferbench/application/atom_catalog.py",
+    "inferbench/application/export_uc.py",
+    "inferbench/application/fleet.py",
+    "inferbench/application/orchestrator.py",
+    "inferbench/application/planning.py",
+    "inferbench/application/presets.py",
     "inferbench/adapters/__init__.py",
     "inferbench/adapters/collectors",
     "inferbench/adapters/export",
@@ -51,7 +61,18 @@ ZONE_A_ALLOWLIST: tuple[str, ...] = (
     "inferbench/adapters/storage/sqlite_repo.py",
     "inferbench/adapters/storage/migrations/001_init.sql",
     "inferbench/adapters/transport",
-    "inferbench/interfaces",
+    "inferbench/interfaces/__init__.py",
+    "inferbench/interfaces/agent_api",
+    "inferbench/interfaces/composition.py",
+    "inferbench/interfaces/control_api",
+    "inferbench/interfaces/dsh_skills/tool_contract.json",
+    "inferbench/interfaces/web_ui",
+    "inferbench/interfaces/cli/__init__.py",
+    "inferbench/interfaces/cli/cmd_api.py",
+    "inferbench/interfaces/cli/cmd_atoms.py",
+    "inferbench/interfaces/cli/control_client.py",
+    "inferbench/interfaces/cli/main.py",
+    "inferbench/interfaces/cli/runtime_paths.py",
     "deploy",
     ".agents/skills/inferbench-operator",
     ".agents/skills/inferbench-fleet",
@@ -59,7 +80,14 @@ ZONE_A_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-qa",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
 )
-ZONE_A_EXCLUDES = frozenset({"inferbench/interfaces/cli/ledger_sync.py"})
+ZONE_A_EXCLUDES = frozenset(
+    {
+        "inferbench/interfaces/cli/ledger_sync.py",
+        "inferbench/interfaces/cli/cmd_evidence.py",
+        "inferbench/domain/evidence.py",
+        "inferbench/application/analysis_uc.py",
+    }
+)
 
 
 @dataclass(frozen=True)

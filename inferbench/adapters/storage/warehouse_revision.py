@@ -130,15 +130,19 @@ def validate_revision_arms(conn: sqlite3.Connection, arms: list[Mapping[str, Any
             )
         perf_round = next(str(item["round_uid"]) for item in segments if item["segment_role"] == "perf_only")
         intel_round = next(str(item["round_uid"]) for item in segments if item["segment_role"] == "ext_intel_only")
-        perf_suites = {
-            str(row["suite_name"])
-            for row in conn.execute("SELECT DISTINCT suite_name FROM bench_perf_stages WHERE round_uid=?", (perf_round,))
-        }
-        intel_suites = {
-            str(row["suite_name"])
-            for row in conn.execute("SELECT DISTINCT suite_name FROM bench_intel_results WHERE round_uid=?", (intel_round,))
-        }
-        if perf_suites & intel_suites:
+
+        def _round_suites(round_id: str) -> set[str]:
+            perf_names = {
+                str(row["suite_name"])
+                for row in conn.execute("SELECT DISTINCT suite_name FROM bench_perf_stages WHERE round_uid=?", (round_id,))
+            }
+            intel_names = {
+                str(row["suite_name"])
+                for row in conn.execute("SELECT DISTINCT suite_name FROM bench_intel_results WHERE round_uid=?", (round_id,))
+            }
+            return perf_names | intel_names
+
+        if _round_suites(perf_round) & _round_suites(intel_round):
             raise RevisionConstraintError(
                 "complementary segment suites overlap",
                 code="REVISION_SEGMENT_SUITE_OVERLAP",
@@ -169,8 +173,6 @@ def _validate_pass_gates(conn: sqlite3.Connection, arms: list[Mapping[str, Any]]
                 f"PASS revision requires verified stack versions: {uid}",
                 code="DQ-1_VERSION",
             )
-        if str(stack["round_scope"]) not in {"full", "perf_only"}:
-            continue
         reliability = {
             str(row["tpot_reliability"])
             for row in conn.execute(
@@ -182,7 +184,13 @@ def _validate_pass_gates(conn: sqlite3.Connection, arms: list[Mapping[str, Any]]
                 (uid, str(arm.get("calculation_key") or "")),
             )
         }
-        if reliability != {"reliable"}:
+        if str(stack["round_scope"]) in {"full", "perf_only"}:
+            if reliability != {"reliable"}:
+                raise RevisionConstraintError(
+                    f"PASS revision requires reliable TPOT evidence: {uid}",
+                    code="DQ-3_TPOT_RELIABILITY",
+                )
+        elif reliability and reliability != {"reliable"}:
             raise RevisionConstraintError(
                 f"PASS revision requires reliable TPOT evidence: {uid}",
                 code="DQ-3_TPOT_RELIABILITY",
@@ -344,6 +352,47 @@ def seal_revision_row(
         if key not in existing:
             findings.append(finding)
             existing.add(key)
+    raw_basis = _json_value(record.get("comparison_basis_json"), default={})
+    comparison_basis = dict(raw_basis) if isinstance(raw_basis, Mapping) else {}
+    if not comparison_basis:
+        raise RevisionConstraintError(
+            "comparison_basis_json is required",
+            code="REVISION_COMPARISON_BASIS_INVALID",
+        )
+    if not isinstance(comparison_basis.get("metric_definitions_version"), str) or not str(
+        comparison_basis.get("metric_definitions_version")
+    ).strip():
+        raise RevisionConstraintError(
+            "metric_definitions_version is required",
+            code="REVISION_COMPARISON_BASIS_INVALID",
+        )
+    workload_signature = comparison_basis.get("workload_signature")
+    workload_signatures = comparison_basis.get("workload_signatures")
+    has_signature = isinstance(workload_signature, str) and bool(workload_signature.strip())
+    has_signatures = isinstance(workload_signatures, list) and bool(workload_signatures) and all(
+        isinstance(item, str) and item.strip() for item in workload_signatures
+    )
+    if not has_signature and not has_signatures:
+        raise RevisionConstraintError(
+            "workload_signature or workload_signatures is required",
+            code="REVISION_COMPARISON_BASIS_INVALID",
+        )
+    round_uids = [str(arm["round_uid"]) for arm in arms]
+    round_rows_for_basis = [
+        conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
+        for uid in round_uids
+    ]
+    declared_list = sorted(_declared_variation_names([r for r in round_rows_for_basis if r is not None]))
+    comparison_basis["baseline_round_uids"] = [
+        str(arm["round_uid"]) for arm in arms if str(arm.get("arm_role")) == "baseline"
+    ]
+    comparison_basis["candidate_round_uids"] = [
+        str(arm["round_uid"]) for arm in arms if str(arm.get("arm_role")) == "recommended_candidate"
+    ]
+    comparison_basis["calculation_keys"] = {
+        str(arm["round_uid"]): str(arm["calculation_key"]) for arm in arms
+    }
+    comparison_basis["declared_variations"] = declared_list
     conn.execute(
         """
         INSERT INTO bench_evidence_revisions(
@@ -359,7 +408,7 @@ def seal_revision_row(
             supersedes or None,
             gate_status,
             str(record.get("gate_policy_version") or ""),
-            _json_text(record.get("comparison_basis_json"), default={}),
+            _json_text(comparison_basis, default={}),
             _json_text(findings, default=[]),
             record.get("report_artifact_sha256"),
             str(record.get("sealed_at") or _now()),

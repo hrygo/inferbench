@@ -188,7 +188,7 @@ CREATE TABLE IF NOT EXISTS bench_intel_results (
     avg_output_tokens         REAL,
     breakdown_json            TEXT NOT NULL DEFAULT '{}' CHECK (json_valid(breakdown_json) AND json_type(breakdown_json) = 'object'),
     threshold_policy_version  TEXT NOT NULL DEFAULT '',
-    verdict                   TEXT NOT NULL CHECK (verdict IN ('PASS', 'CONDITIONAL', 'FAIL', 'INCONCLUSIVE')),
+    verdict                   TEXT NOT NULL CHECK (verdict IN ('PASS', 'EQUIVALENT', 'WARN', 'FAIL', 'INCONCLUSIVE')),
     source_artifact_sha256    TEXT NOT NULL REFERENCES evidence_artifacts(sha256),
     scored_at                 TEXT NOT NULL,
     UNIQUE (round_uid, calculation_key, suite_name, scorer_version)

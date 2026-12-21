@@ -88,6 +88,8 @@ class BundleIngestor:
             if not rel or not expected:
                 continue
             fpath = (base / rel).resolve()
+            if not fpath.is_relative_to(base.resolve()):
+                raise ValueError(f"Blocked path traversal in manifest: {rel}")
             if not fpath.is_file():
                 raise ValueError(f"Manifest file missing from archive: {rel}")
             actual = hashlib.sha256(fpath.read_bytes()).hexdigest()

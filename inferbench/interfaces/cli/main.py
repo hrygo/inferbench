@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import sys
@@ -24,9 +25,15 @@ from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
-from inferbench.interfaces.cli.cmd_evidence import register_evidence_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.service import ControlPlaneService
+
+try:
+    from inferbench.interfaces.cli.cmd_evidence import register_evidence_subparsers
+except ModuleNotFoundError as exc:
+    if exc.name != "inferbench.interfaces.cli.cmd_evidence":
+        raise
+    register_evidence_subparsers = None  # type: ignore[assignment]
 
 
 def _print_json(data: object) -> None:
@@ -565,17 +572,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.add_argument("--actor", choices=["human", "dsh_agent", "scheduler"], default="human")
     p_export.set_defaults(func=_cmd_export)
 
-    p_an = sub.add_parser("analyze", help="Zone B offline analysis of a handback tar.gz bundle")
-    p_an.add_argument("--archive", required=True)
-    p_an.add_argument("--output-dir", required=True)
-    p_an.set_defaults(func=_cmd_analyze)
+    if importlib.util.find_spec("inferbench.adapters.analysis") is not None:
+        p_an = sub.add_parser("analyze", help="Zone B offline analysis of a handback tar.gz bundle")
+        p_an.add_argument("--archive", required=True)
+        p_an.add_argument("--output-dir", required=True)
+        p_an.set_defaults(func=_cmd_analyze)
 
-    p_cmp = sub.add_parser("compare", help="Compare baseline and candidate JSON against S1 6-gate criteria")
-    p_cmp.add_argument("--baseline", required=True)
-    p_cmp.add_argument("--candidate", required=True)
-    p_cmp.set_defaults(func=_cmd_compare)
+        p_cmp = sub.add_parser("compare", help="Compare baseline and candidate JSON against S1 6-gate criteria")
+        p_cmp.add_argument("--baseline", required=True)
+        p_cmp.add_argument("--candidate", required=True)
+        p_cmp.set_defaults(func=_cmd_compare)
 
-    register_evidence_subparsers(sub)
+    if register_evidence_subparsers is not None:
+        register_evidence_subparsers(sub)
 
     p_kit = sub.add_parser("build-kit", help="Build offline inferbench-kit tar.gz for air-gapped Zone A")
     p_kit.add_argument("--repo-root", default=".")

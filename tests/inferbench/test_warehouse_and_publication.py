@@ -33,6 +33,11 @@ from inferbench.domain.evidence import (
     stack_sha256,
 )
 
+_COMPARISON_BASIS = {
+    "workload_signature": "coding_64k:c8:warm",
+    "metric_definitions_version": "metric-definitions-v1",
+}
+
 
 def _archive(path: Path, rounds: list[dict[str, object]]) -> Path:
     files: dict[str, bytes] = {}
@@ -371,7 +376,12 @@ def test_dq2_records_declared_and_unintended_variations(tmp_path: Path) -> None:
     )
     by_arm = {str(item["arm_code"]): item for item in result["rounds"]}
     revision = warehouse.seal_revision(
-        {"campaign_id": "EXP-2026W51-011", "gate_status": "CONDITIONAL", "gate_policy_version": "gate-v1"},
+        {
+            "campaign_id": "EXP-2026W51-011",
+            "gate_status": "CONDITIONAL",
+            "gate_policy_version": "gate-v1",
+            "comparison_basis_json": dict(_COMPARISON_BASIS),
+        },
         [
             {
                 "arm_role": "baseline",
@@ -411,7 +421,12 @@ def test_dq2_flags_spec_decode_counter_contradiction(tmp_path: Path) -> None:
     )
     by_arm = {str(item["arm_code"]): item for item in result["rounds"]}
     revision = warehouse.seal_revision(
-        {"campaign_id": "EXP-2026W51-011", "gate_status": "CONDITIONAL", "gate_policy_version": "gate-v1"},
+        {
+            "campaign_id": "EXP-2026W51-011",
+            "gate_status": "CONDITIONAL",
+            "gate_policy_version": "gate-v1",
+            "comparison_basis_json": dict(_COMPARISON_BASIS),
+        },
         [
             {
                 "arm_role": "baseline",
@@ -479,7 +494,12 @@ def test_revision_constraints_complementary_segments_and_paired_backup_restore(t
         },
     ]
     revision = warehouse.seal_revision(
-        {"campaign_id": "EXP-2026W51-011", "gate_status": "CONDITIONAL", "gate_policy_version": "gate-v1"},
+        {
+            "campaign_id": "EXP-2026W51-011",
+            "gate_status": "CONDITIONAL",
+            "gate_policy_version": "gate-v1",
+            "comparison_basis_json": dict(_COMPARISON_BASIS),
+        },
         arms,
     )
     revision_id = str(revision["revision_id"])
@@ -595,7 +615,7 @@ def test_publication_v2_builds_valid_digest_and_never_contains_paths(tmp_path: P
             "campaign_id": "EXP-2026W51-011",
             "gate_status": "PASS",
             "gate_policy_version": "gate-policy-v1",
-            "comparison_basis_json": {"workload_signature": "coding_64k:c8:warm"},
+            "comparison_basis_json": dict(_COMPARISON_BASIS),
             "technical_findings_json": [],
         },
         [

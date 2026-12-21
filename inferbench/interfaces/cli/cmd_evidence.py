@@ -31,7 +31,14 @@ def cmd_warehouse(args: argparse.Namespace) -> int:
     if subcommand == "ingest":
         from inferbench.adapters.analysis.warehouse_bundle import WarehouseBundleIngestor
 
-        result = WarehouseBundleIngestor(warehouse, vault).ingest_archive(
+        scope_overrides = json.loads(args.round_scope_overrides) if args.round_scope_overrides else {}
+        if not isinstance(scope_overrides, dict):
+            raise ValueError("--round-scope-overrides must be a JSON object")
+        result = WarehouseBundleIngestor(
+            warehouse,
+            vault,
+            round_scope_overrides=scope_overrides,
+        ).ingest_archive(
             Path(args.archive),
             work_dir=Path(args.work_dir),
             batch_id=args.batch_id,
@@ -96,6 +103,7 @@ def cmd_publication(args: argparse.Namespace) -> int:
         resource_id=args.resource_id,
         stage=args.stage,
         week_code=args.week_code,
+        supersedes_summary_sha256=args.supersedes_summary_sha256,
         out=Path(args.out) if args.out else None,
         dry_run=args.dry_run,
     )
@@ -131,6 +139,11 @@ def register_evidence_subparsers(sub: argparse._SubParsersAction[argparse.Argume
     p_wh_ingest.add_argument("--week-code", default="")
     p_wh_ingest.add_argument("--resource-id", default="")
     p_wh_ingest.add_argument("--label", default="")
+    p_wh_ingest.add_argument(
+        "--round-scope-overrides",
+        default="",
+        help="JSON object mapping arm:round to full|perf_only|ext_intel_only|partial",
+    )
     p_wh_ingest.set_defaults(func=cmd_warehouse)
     p_wh_analyze = wh_sub.add_parser(
         "analyze",
@@ -168,6 +181,7 @@ def register_evidence_subparsers(sub: argparse._SubParsersAction[argparse.Argume
     p_pub_export.add_argument("--resource-id", required=True)
     p_pub_export.add_argument("--stage", required=True)
     p_pub_export.add_argument("--week-code", required=True)
+    p_pub_export.add_argument("--supersedes-summary-sha256", default="")
     p_pub_export.add_argument("--portal-url", default="")
     p_pub_export.add_argument("--dry-run", action="store_true")
     p_pub_export.set_defaults(func=cmd_publication)

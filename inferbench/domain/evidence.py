@@ -116,7 +116,17 @@ def observation_sha256(value: Mapping[str, Any]) -> str:
         "source_artifact_sha256",
         "captured_at",
     )
-    return domain_separated_sha256("round-v1", {key: value.get(key) for key in allowed})
+    return domain_separated_sha256("observation-v1", {key: value.get(key) for key in allowed})
+
+
+def batch_id(manifest_sha256: str, importer_version: str) -> str:
+    return domain_separated_sha256(
+        "batch-v1",
+        {
+            "manifest_sha256": str(manifest_sha256).lower(),
+            "importer_version": str(importer_version),
+        },
+    )
 
 
 def calculation_key(

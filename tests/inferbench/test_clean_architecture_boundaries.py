@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import ast
+import os
+import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -47,8 +50,24 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
                 arches=("x86_64",),
                 output_dir=Path(td),
             )[0]
+            extract_dir = Path(td) / "extracted"
+            extract_dir.mkdir()
             with tarfile.open(kit.archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
+                tar.extractall(path=extract_dir, filter="data")  # noqa: S202
+
+            env = {**os.environ, "PYTHONPATH": str(extract_dir)}
+            proc = subprocess.run(
+                [sys.executable, "-m", "inferbench.interfaces.cli.main", "--help"],
+                env=env,
+                cwd=extract_dir,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            self.assertNotIn("warehouse", proc.stdout)
+            self.assertNotIn("publication", proc.stdout)
 
         forbidden = {
             "inferbench/adapters/analysis/warehouse_bundle.py",
@@ -60,6 +79,9 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             "inferbench/adapters/storage/warehouse_revision.py",
             "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
             "inferbench/interfaces/cli/ledger_sync.py",
+            "inferbench/interfaces/cli/cmd_evidence.py",
+            "inferbench/domain/evidence.py",
+            "inferbench/application/analysis_uc.py",
         }
         self.assertTrue(forbidden.isdisjoint(names), sorted(forbidden & names))
 

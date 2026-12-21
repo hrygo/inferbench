@@ -23,6 +23,7 @@ def sync_publication(
     resource_id: str,
     stage: str,
     week_code: str,
+    supersedes_summary_sha256: str = "",
     output_dir: str = "",
     portal_url: str = "",
     portal_token: str = "",
@@ -36,6 +37,7 @@ def sync_publication(
         resource_id=resource_id,
         stage=stage,
         week_code=week_code,
+        supersedes_summary_sha256=supersedes_summary_sha256,
         out=out,
         dry_run=dry_run,
     )

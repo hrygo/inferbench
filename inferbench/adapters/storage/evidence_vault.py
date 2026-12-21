@@ -8,19 +8,27 @@ import os
 import re
 import stat
 import tempfile
+import time
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from inferbench.domain.evidence import canonical_json_bytes
+from inferbench.domain.policies import scan_text_for_secrets
 
 _SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 _SECRET_KEY_RE = re.compile(
-    r"(?i)(api[_-]?key|authorization|bearer|password|passwd|secret|token|credential|private[_-]?key)"
+    r"(?i)(?:^|[^a-z0-9])(?:api[_-]?key|authorization|bearer|password|passwd|secret|"
+    r"credential|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|"
+    r"session[_-]?token|cluster[_-]?token|database[_-]?url)(?:$|[^a-z0-9])"
 )
 _SECRET_VALUE_RE = re.compile(
     r"(?i)(?:bearer\s+[a-z0-9._~+/=-]{8,}|sk-[a-z0-9_-]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)"
+)
+_INTERNAL_IDENTIFIER_RE = re.compile(
+    r"(?i)(?:\bgithub\b|\bpersonal_kb\b|\bpull\s+request\b|\bPR\s*#?\s*\d+\b|"
+    r"\bissue\s*#?\s*\d+\b|\bcommit\s+[0-9a-f]{7,40}\b|\bxiaoyuan-work-compute-finops\b)"
 )
 _BENIGN_TOKEN_KEYS = frozenset({
     "maxtokens",
@@ -59,7 +67,7 @@ def contains_sensitive_material(value: Any) -> bool:
             if (
                 normalized_key not in _BENIGN_TOKEN_KEYS
                 and _SECRET_KEY_RE.search(str(key))
-                and item not in (None, "", [], {})
+                and item not in (None, "", [], {}, "[REDACTED]")
             ):
                 return True
             if contains_sensitive_material(item):
@@ -68,6 +76,43 @@ def contains_sensitive_material(value: Any) -> bool:
     if isinstance(value, (list, tuple)):
         return any(contains_sensitive_material(item) for item in value)
     return bool(isinstance(value, str) and _SECRET_VALUE_RE.search(value))
+
+
+def contains_internal_identifier(value: Any) -> bool:
+    """Return true when internal repository/issue/database identifiers appear."""
+    if isinstance(value, Mapping):
+        return any(
+            contains_internal_identifier(str(key)) or contains_internal_identifier(item)
+            for key, item in value.items()
+        )
+    if isinstance(value, (list, tuple)):
+        return any(contains_internal_identifier(item) for item in value)
+    return bool(isinstance(value, str) and _INTERNAL_IDENTIFIER_RE.search(value))
+
+
+def redact_payload(value: Any) -> Any:
+    """Recursively redact high-confidence secret keys and token-shaped strings."""
+    if isinstance(value, Mapping):
+        sanitized: dict[str, Any] = {}
+        for key, item in value.items():
+            key_str = str(key)
+            normalized_key = re.sub(r"[^a-z0-9]", "", key_str.lower())
+            if (
+                normalized_key not in _BENIGN_TOKEN_KEYS
+                and _SECRET_KEY_RE.search(key_str)
+                and item not in (None, "", [], {})
+            ):
+                sanitized[key_str] = "[REDACTED]"
+            else:
+                sanitized[key_str] = redact_payload(item)
+        return sanitized
+    if isinstance(value, list):
+        return [redact_payload(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_payload(item) for item in value)
+    if isinstance(value, str):
+        return _SECRET_VALUE_RE.sub("[REDACTED]", value)
+    return value
 
 
 class LocalEvidenceVault:
@@ -129,6 +174,9 @@ class LocalEvidenceVault:
         redaction_policy_version: str = DEFAULT_REDACTION_POLICY_VERSION,
     ) -> Mapping[str, Any]:
         raw = bytes(data)
+        decoded = raw.decode("utf-8", errors="ignore")
+        if _SECRET_VALUE_RE.search(decoded) or scan_text_for_secrets(decoded):
+            raise EvidenceIntegrityError("SECRET_SCAN_REJECTED")
         digest = _sha256(raw)
         target = self._object_path(self.vault_root, digest)
         if target.exists() and _sha256(target.read_bytes()) != digest:
@@ -229,6 +277,33 @@ class LocalEvidenceVault:
             if int(row.get("byte_size") or -1) != len(data):
                 errors.append(f"OBJECT_SIZE_MISMATCH:{digest}")
         return errors
+
+    def gc_unreferenced(
+        self,
+        referenced_shas: set[str],
+        *,
+        grace_period_sec: float = 3600.0,
+        now_ts: float | None = None,
+    ) -> list[str]:
+        """Remove vault objects with zero DB references older than the grace period."""
+        keep = {str(sha).lower() for sha in referenced_shas}
+        current = time.time() if now_ts is None else float(now_ts)
+        removed: list[str] = []
+        for candidate in sorted(self.vault_root.rglob("*")):
+            if not candidate.is_file() or candidate.name.startswith("."):
+                continue
+            digest = candidate.name.lower()
+            if not _SHA256_RE.fullmatch(digest) or digest in keep:
+                continue
+            try:
+                age = current - candidate.stat().st_mtime
+                if age <= grace_period_sec:
+                    continue
+                candidate.unlink()
+                removed.append(digest)
+            except OSError:
+                continue
+        return removed
 
 
 def file_mode_is_private(path: Path) -> bool:

@@ -14,7 +14,10 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from inferbench.adapters.storage.evidence_vault import contains_sensitive_material
+from inferbench.adapters.storage.evidence_vault import (
+    contains_internal_identifier,
+    contains_sensitive_material,
+)
 from inferbench.adapters.storage.warehouse_sqlite import SqliteEvidenceWarehouse
 from inferbench.domain.evidence import (
     PUBLICATION_CONTRACT_VERSION,
@@ -31,6 +34,7 @@ _EVIDENCE_REF_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _GATE_STATES = frozenset({"PASS", "CONDITIONAL", "FAIL", "INCONCLUSIVE"})
 _QUALITY_VERDICTS = frozenset({"PASS", "EQUIVALENT", "WARN", "FAIL", "INCONCLUSIVE"})
 _RELIABILITY = frozenset({"reliable", "buffered_distorted", "insufficient"})
+COMPARISON_MIN_SAMPLES = 8
 
 _TOP_KEYS = frozenset({
     "contract_version", "producer", "publication_id", "campaign_id", "summary_revision",
@@ -47,6 +51,9 @@ _QUALITY_KEYS = frozenset({
     "suite_code", "scorer_version", "total_count", "http_ok_count", "passed_count", "pass_rate",
     "verdict", "threshold_policy_version", "evidence_ref",
 })
+_EMBEDDED_PATH_RE = re.compile(
+    r"(?i)(?:file://|(?<![\w:])(?:~?/|\.\.?/|[A-Za-z]:\\|(?:var|Users|home|tmp|private|mnt|opt)/)[^\s\"']+)"
+)
 
 
 class PublicationValidationError(ValueError):
@@ -86,7 +93,9 @@ def _local_path(value: Any, path: str = "$") -> list[str]:
             out.extend(_local_path(item, f"{path}[{index}]"))
         return out
     if isinstance(value, str) and (
-        value.startswith("file://") or value.startswith("/") or value.startswith("var/")
+        value.startswith("/")
+        or value.startswith("var/")
+        or bool(_EMBEDDED_PATH_RE.search(value))
     ):
         return [f"LOCAL_PATH_FORBIDDEN:{path}"]
     return []
@@ -157,6 +166,19 @@ def validate_publication_document(document: Any) -> list[str]:
                     errors.append(f"INVALID_COUNT:{path}.{key}")
             if item.get("reliability") not in _RELIABILITY:
                 errors.append(f"INVALID_RELIABILITY:{path}")
+            elif item.get("reliability") == "reliable":
+                baseline_n = item.get("baseline_n")
+                candidate_n = item.get("candidate_n")
+                if (
+                    isinstance(baseline_n, int)
+                    and not isinstance(baseline_n, bool)
+                    and isinstance(candidate_n, int)
+                    and not isinstance(candidate_n, bool)
+                    and min(baseline_n, candidate_n) < COMPARISON_MIN_SAMPLES
+                ):
+                    errors.append(f"DQ_SAMPLE_SIZE_BELOW_MINIMUM:{path}")
+            if item.get("reliability") != "reliable" and item.get("delta_pct") is not None:
+                errors.append(f"NON_RELIABLE_DELTA_PCT:{path}")
             refs = item.get("evidence_refs")
             if not isinstance(refs, list) or not refs or not all(isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in refs):
                 errors.append(f"INVALID_EVIDENCE_REFS:{path}")
@@ -240,7 +262,7 @@ def validate_publication_document(document: Any) -> list[str]:
     errors.extend(_unknown_fields(refs, frozenset({"report_artifact_sha256", "evidence_refs"}), "references"))
     if isinstance(refs, Mapping):
         report_sha = refs.get("report_artifact_sha256")
-        if not isinstance(report_sha, str) or not _HEX_RE.fullmatch(report_sha):
+        if not isinstance(report_sha, str) or (report_sha and not _HEX_RE.fullmatch(report_sha)):
             errors.append("INVALID_REPORT_ARTIFACT_SHA256")
         evidence_refs = refs.get("evidence_refs")
         if not isinstance(evidence_refs, list) or not all(isinstance(x, str) and _EVIDENCE_REF_RE.fullmatch(x) for x in evidence_refs):
@@ -263,6 +285,8 @@ def validate_publication_document(document: Any) -> list[str]:
         errors.append("DOCUMENT_NOT_CANONICAL_JSON")
     if contains_sensitive_material(document):
         errors.append("SECRET_MATERIAL_REJECTED")
+    if contains_internal_identifier(document):
+        errors.append("INTERNAL_IDENTIFIER_FORBIDDEN")
     errors.extend(_local_path(document))
     return sorted(set(errors))
 
@@ -291,14 +315,6 @@ def _arm_spec(arm: Mapping[str, Any], warehouse: SqliteEvidenceWarehouse) -> dic
     }
 
 
-def _latest_perf_rows(warehouse: SqliteEvidenceWarehouse, round_uid: str) -> list[dict[str, Any]]:
-    rows = warehouse.list_perf_stages(round_uid)
-    by_key: dict[tuple[str, str, int], dict[str, Any]] = {}
-    for row in rows:
-        by_key[(str(row["suite_name"]), str(row["stage_name"]), int(row["concurrency"]))] = row
-    return list(by_key.values())
-
-
 def build_revision_publication(
     warehouse: SqliteEvidenceWarehouse,
     revision_id: str,
@@ -308,6 +324,8 @@ def build_revision_publication(
     stage: str,
     week_code: str,
     generated_at: str = "",
+    supersedes_summary_sha256: str = "",
+    min_sample_n: int = COMPARISON_MIN_SAMPLES,
 ) -> dict[str, Any]:
     revision = warehouse.get_revision(revision_id)
     if not revision:
@@ -328,13 +346,11 @@ def build_revision_publication(
     baseline_perf: dict[tuple[str, str, int], dict[str, Any]] = {}
     candidate_perf: dict[tuple[str, str, int], dict[str, Any]] = {}
     for item in baseline_items[0]:
-        if item["round_scope"] in {"full", "perf_only"}:
-            for row in _latest_perf_rows(warehouse, str(item["round_uid"])):
-                baseline_perf[(str(row["suite_name"]), str(row["stage_name"]), int(row["concurrency"]))] = row
+        for row in warehouse.list_perf_stages(str(item["round_uid"]), calculation_key=str(item["calculation_key"])):
+            baseline_perf[(str(row["suite_name"]), str(row["stage_name"]), int(row["concurrency"]))] = row
     for item in candidate_items[0]:
-        if item["round_scope"] in {"full", "perf_only"}:
-            for row in _latest_perf_rows(warehouse, str(item["round_uid"])):
-                candidate_perf[(str(row["suite_name"]), str(row["stage_name"]), int(row["concurrency"]))] = row
+        for row in warehouse.list_perf_stages(str(item["round_uid"]), calculation_key=str(item["calculation_key"])):
+            candidate_perf[(str(row["suite_name"]), str(row["stage_name"]), int(row["concurrency"]))] = row
 
     if str(revision.get("gate_status") or "") == "PASS":
         for arm in [*baseline_items[0], *candidate_items[0]]:
@@ -350,23 +366,35 @@ def build_revision_publication(
 
     comparisons: list[dict[str, Any]] = []
     metrics = (("output_tps", "wall_tps", "tok/s", "mean"), ("ttft_p95_ms", "ttft_p95_ms", "ms", "p95"), ("tpot_p95_ms", "tpot_p95_ms", "ms", "p95"))
+    min_n = max(COMPARISON_MIN_SAMPLES, int(min_sample_n))
     for scenario in sorted(set(baseline_perf) & set(candidate_perf)):
         base_row = baseline_perf[scenario]
         cand_row = candidate_perf[scenario]
+        base_n = int(base_row.get("ok_count") or 0)
+        cand_n = int(cand_row.get("ok_count") or 0)
+        if base_n <= 0 or cand_n <= 0:
+            continue
+        sample_sufficient = base_n >= min_n and cand_n >= min_n
         for metric_code, column, unit, aggregation in metrics:
             if len(comparisons) >= 12:
                 break
             base_value = base_row.get(column)
             cand_value = cand_row.get(column)
-            if base_value is None or cand_value is None or int(base_row.get("ok_count") or 0) == 0 or int(cand_row.get("ok_count") or 0) == 0:
+            if base_value is None or cand_value is None:
                 continue
-            base_num, cand_num = float(base_value), float(cand_value)
-            delta = round(cand_num - base_num, 6)
-            delta_pct = None if base_num == 0 else round(delta / base_num * 100.0, 4)
             reliability = "reliable"
             if metric_code.startswith("tpot"):
                 values = {str(base_row.get("tpot_reliability")), str(cand_row.get("tpot_reliability"))}
                 reliability = "reliable" if values == {"reliable"} else ("buffered_distorted" if "buffered_distorted" in values else "insufficient")
+            if not sample_sufficient and reliability == "reliable":
+                reliability = "insufficient"
+            base_num, cand_num = float(base_value), float(cand_value)
+            delta = round(cand_num - base_num, 6)
+            delta_pct = (
+                None
+                if reliability != "reliable" or base_num == 0
+                else round(delta / base_num * 100.0, 4)
+            )
             refs = sorted({_ref(str(base_row["source_artifact_sha256"])), _ref(str(cand_row["source_artifact_sha256"]))})
             comparisons.append(
                 {
@@ -378,8 +406,8 @@ def build_revision_publication(
                     "candidate": cand_num,
                     "delta": delta,
                     "delta_pct": delta_pct,
-                    "baseline_n": int(base_row.get("ok_count") or 0),
-                    "candidate_n": int(cand_row.get("ok_count") or 0),
+                    "baseline_n": base_n,
+                    "candidate_n": cand_n,
                     "reliability": reliability,
                     "evidence_refs": refs,
                 }
@@ -390,22 +418,21 @@ def build_revision_publication(
     quality_results: list[dict[str, Any]] = []
     evidence_shas: set[str] = set()
     for item in candidate_items[0]:
-        for row in warehouse.list_intel_results(str(item["round_uid"])):
+        for row in warehouse.list_intel_results(str(item["round_uid"]), calculation_key=str(item["calculation_key"])):
             digest = str(row["source_artifact_sha256"])
             evidence_shas.add(digest)
-            quality_results.append(
-                {
-                    "suite_code": str(row["suite_name"]),
-                    "scorer_version": str(row["scorer_version"]),
-                    "total_count": int(row["total_count"]),
-                    "http_ok_count": int(row["http_ok_count"]),
-                    "passed_count": int(row["passed_count"]),
-                    "pass_rate": row.get("pass_rate"),
-                    "verdict": str(row["verdict"]),
-                    "threshold_policy_version": str(row["threshold_policy_version"]),
-                    "evidence_ref": _ref(digest),
-                }
-            )
+            verdict = "WARN" if str(row["verdict"]) == "CONDITIONAL" else str(row["verdict"])
+            quality_results.append({
+                "suite_code": str(row["suite_name"]),
+                "scorer_version": str(row["scorer_version"]),
+                "total_count": int(row["total_count"]),
+                "http_ok_count": int(row["http_ok_count"]),
+                "passed_count": int(row["passed_count"]),
+                "pass_rate": row.get("pass_rate"),
+                "verdict": verdict,
+                "threshold_policy_version": str(row["threshold_policy_version"]),
+                "evidence_ref": _ref(digest),
+            })
     for item in comparisons:
         for value in item["evidence_refs"]:
             evidence_shas.add(value.removeprefix("sha256:"))
@@ -430,10 +457,20 @@ def build_revision_publication(
             )
     report_sha = str(revision.get("report_artifact_sha256") or "")
     if not _HEX_RE.fullmatch(report_sha):
-        # Reports are optional for a technical publication; use a stable evidence
-        # digest as the downgrade placeholder that the portal can render as unavailable.
-        report_sha = next(iter(sorted(evidence_shas)), "0" * 64)
-    generated = generated_at or _now()
+        report_sha = ""
+    supersedes_sha = str(supersedes_summary_sha256 or "").strip().lower()
+    if int(revision["revision_no"]) > 1 and not supersedes_sha and revision.get("supersedes_revision_id"):
+        previous = build_revision_publication(
+            warehouse,
+            str(revision["supersedes_revision_id"]),
+            producer_instance_id=producer_instance_id,
+            resource_id=resource_id,
+            stage=stage,
+            week_code=week_code,
+            min_sample_n=min_sample_n,
+        )
+        supersedes_sha = str(previous["document_sha256"])
+    generated = generated_at or str(revision.get("sealed_at") or _now())
     document: dict[str, Any] = {
         "contract_version": CONTRACT_VERSION,
         "producer": {
@@ -444,7 +481,7 @@ def build_revision_publication(
         "publication_id": f"{producer_instance_id}:{revision['campaign_id']}:rev{revision['revision_no']}",
         "campaign_id": str(revision["campaign_id"]),
         "summary_revision": int(revision["revision_no"]),
-        "supersedes_summary_sha256": "",
+        "supersedes_summary_sha256": supersedes_sha,
         "dedupe_key": f"inferbench:{producer_instance_id}:{revision['campaign_id']}",
         "week_code": str(week_code),
         "resource_id": str(resource_id),
@@ -572,6 +609,7 @@ class PublicationBridge:
         resource_id: str,
         stage: str,
         week_code: str,
+        supersedes_summary_sha256: str = "",
         out: Path | None = None,
         dry_run: bool = False,
     ) -> dict[str, Any]:
@@ -582,6 +620,7 @@ class PublicationBridge:
             resource_id=resource_id,
             stage=stage,
             week_code=week_code,
+            supersedes_summary_sha256=supersedes_summary_sha256,
         )
         if self.portal_url:
             return self.post(document, dry_run=dry_run)

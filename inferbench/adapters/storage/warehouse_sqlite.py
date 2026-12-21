@@ -287,7 +287,7 @@ class SqliteEvidenceWarehouse:
         if missing_version:
             data["version_status"] = "missing"
         elif status not in {"verified", "inferred"}:
-            data["version_status"] = "verified"
+            data["version_status"] = "inferred"
         else:
             data["version_status"] = status
         sha = str(data.get("stack_sha256") or stack_sha256(data)).lower()
@@ -366,8 +366,9 @@ class SqliteEvidenceWarehouse:
         )
         return sha
 
-    def ingest_round(
+    def ingest_round_in_conn(
         self,
+        conn: sqlite3.Connection,
         record: Mapping[str, Any],
         artifacts: Iterable[Mapping[str, Any]],
     ) -> Mapping[str, Any]:
@@ -380,86 +381,104 @@ class SqliteEvidenceWarehouse:
             str(record.get("round_code") or ""),
         ))
         source_sha = str(record.get("source_artifact_sha256") or artifact_rows[0]["sha256"]).lower()
-        with self.transaction(immediate=True) as conn:
-            campaign_id = self._ensure_campaign(conn, record)
-            for artifact in artifact_rows:
-                self._insert_artifact(conn, artifact)
-            observation_sha: str | None = None
-            if record.get("hw_observation"):
-                observation_sha = self._insert_observation(conn, record["hw_observation"])
-            stack = dict(record.get("stack") or {})
-            config = dict(record.get("config") or {})
-            stack_sha = self._insert_stack(conn, stack)
-            config_sha = self._insert_config(conn, config)
-            values = (
-                uid,
-                campaign_id,
-                str(record.get("arm_code") or ""),
-                str(record.get("round_code") or ""),
-                str(record.get("round_scope") or "partial"),
-                observation_sha,
-                stack_sha,
-                config_sha,
-                source_sha,
-                str(record.get("source_member_path") or ""),
-                str(record.get("batch_id") or ""),
-                str(record.get("importer_version") or ""),
-                _json_text(record.get("spec_decode_counters_json"), default={}),
-                _json_text(record.get("declared_variations_json"), default=[]),
-                _json_text(record.get("spec_rank_metrics_json"), default=[]),
-                record.get("started_at"),
-                record.get("ended_at"),
-                str(record.get("ingested_at") or _now()),
+        campaign_id = self._ensure_campaign(conn, record)
+        for artifact in artifact_rows:
+            self._insert_artifact(conn, artifact)
+        observation_sha = (
+            self._insert_observation(conn, record["hw_observation"])
+            if record.get("hw_observation")
+            else None
+        )
+        stack_sha = self._insert_stack(conn, dict(record.get("stack") or {}))
+        config_sha = self._insert_config(conn, dict(record.get("config") or {}))
+        spec_counters = _json_text(record.get("spec_decode_counters_json"), default={})
+        declared_vars = _json_text(record.get("declared_variations_json"), default=[])
+        spec_ranks = _json_text(record.get("spec_rank_metrics_json"), default=[])
+        values = (
+            uid, campaign_id, str(record.get("arm_code") or ""), str(record.get("round_code") or ""),
+            str(record.get("round_scope") or "partial"), observation_sha, stack_sha, config_sha,
+            source_sha, str(record.get("source_member_path") or ""), str(record.get("batch_id") or ""),
+            str(record.get("importer_version") or ""), spec_counters, declared_vars, spec_ranks,
+            record.get("started_at"), record.get("ended_at"), str(record.get("ingested_at") or _now()),
+        )
+        existing = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
+        if existing:
+            same = (
+                existing["campaign_id"] == campaign_id
+                and existing["arm_code"] == values[2]
+                and existing["round_code"] == values[3]
+                and existing["round_scope"] == values[4]
+                and existing["server_observation_sha256"] == observation_sha
+                and existing["stack_sha256"] == stack_sha
+                and existing["config_sha256"] == config_sha
+                and existing["source_artifact_sha256"] == source_sha
+                and existing["source_member_path"] == values[9]
+                and existing["spec_decode_counters_json"] == spec_counters
+                and existing["declared_variations_json"] == declared_vars
+                and existing["spec_rank_metrics_json"] == spec_ranks
             )
-            existing = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
-            if existing:
-                same = (
-                    existing["campaign_id"] == campaign_id
-                    and existing["arm_code"] == values[2]
-                    and existing["round_code"] == values[3]
-                    and existing["round_scope"] == values[4]
-                    and existing["server_observation_sha256"] == observation_sha
-                    and existing["stack_sha256"] == stack_sha
-                    and existing["config_sha256"] == config_sha
-                    and existing["source_artifact_sha256"] == source_sha
-                    and existing["source_member_path"] == values[9]
-                )
-                if not same:
-                    raise RoundConflict(f"ROUND_CONFLICT for {uid}")
-                outcome = {**dict(existing), "disposition": "NO_CHANGE"}
-            else:
-                try:
-                    conn.execute(
-                        """
-                        INSERT INTO bench_rounds(
-                            round_uid, campaign_id, arm_code, round_code, round_scope,
-                            server_observation_sha256, stack_sha256, config_sha256,
-                            source_artifact_sha256, source_member_path, batch_id, importer_version,
-                            spec_decode_counters_json, declared_variations_json, spec_rank_metrics_json,
-                            started_at, ended_at, ingested_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                        """,
-                        values,
-                    )
-                except sqlite3.IntegrityError as exc:
-                    raise self._sqlite_error(exc, "ROUND_CONFLICT") from exc
-                row = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
-                outcome = {**dict(row), "disposition": "CREATED"}
-            for artifact in artifact_rows:
+            if not same:
+                raise RoundConflict(f"ROUND_CONFLICT for {uid}")
+            outcome = {**dict(existing), "disposition": "NO_CHANGE"}
+        else:
+            try:
                 conn.execute(
                     """
-                    INSERT OR IGNORE INTO bench_round_artifacts(
-                        round_uid, artifact_sha256, member_path, artifact_role
-                    ) VALUES (?, ?, ?, ?)
+                    INSERT INTO bench_rounds(
+                        round_uid, campaign_id, arm_code, round_code, round_scope,
+                        server_observation_sha256, stack_sha256, config_sha256,
+                        source_artifact_sha256, source_member_path, batch_id, importer_version,
+                        spec_decode_counters_json, declared_variations_json, spec_rank_metrics_json,
+                        started_at, ended_at, ingested_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
-                    (
-                        uid,
-                        str(artifact["sha256"]).lower(),
-                        str(artifact.get("member_path") or ""),
-                        str(artifact.get("artifact_role") or "evidence"),
-                    ),
+                    values,
                 )
+            except sqlite3.IntegrityError as exc:
+                raise self._sqlite_error(exc, "ROUND_CONFLICT") from exc
+            row = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
+            outcome = {**dict(row), "disposition": "CREATED"}
+        for artifact in artifact_rows:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO bench_round_artifacts(
+                    round_uid, artifact_sha256, member_path, artifact_role
+                ) VALUES (?, ?, ?, ?)
+                """,
+                (
+                    uid,
+                    str(artifact["sha256"]).lower(),
+                    str(artifact.get("member_path") or ""),
+                    str(artifact.get("artifact_role") or "evidence"),
+                ),
+            )
         return outcome
+
+    def ingest_round(
+        self,
+        record: Mapping[str, Any],
+        artifacts: Iterable[Mapping[str, Any]],
+    ) -> Mapping[str, Any]:
+        with self.transaction(immediate=True) as conn:
+            return self.ingest_round_in_conn(conn, record, artifacts)
+
+    def ingest_batch(
+        self,
+        batch_id: str,
+        rounds: Iterable[tuple[Mapping[str, Any], Iterable[Mapping[str, Any]]]],
+    ) -> list[Mapping[str, Any]]:
+        """Commit every round and the final batch status in one SQLite transaction."""
+        outcomes: list[Mapping[str, Any]] = []
+        with self.transaction(immediate=True) as conn:
+            for record, artifacts in rounds:
+                outcomes.append(self.ingest_round_in_conn(conn, record, artifacts))
+            updated = conn.execute(
+                "UPDATE ingestion_batches SET status='COMMITTED', completed_at=? WHERE batch_id=?",
+                (_now(), batch_id),
+            )
+            if updated.rowcount != 1:
+                raise RoundConflict(f"batch does not exist: {batch_id}", code="BATCH_CONFLICT")
+        return outcomes
 
     @staticmethod
     def _perf_identity(record: Mapping[str, Any]) -> str:
@@ -703,13 +722,42 @@ class SqliteEvidenceWarehouse:
             ).fetchone()
         return dict(row) if row else None
 
-    def list_intel_results(self, round_uid: str) -> list[dict[str, Any]]:
+    def list_intel_results(self, round_uid: str, calculation_key: str | None = None) -> list[dict[str, Any]]:
         with self.connection() as conn:
-            rows = conn.execute(
-                "SELECT * FROM bench_intel_results WHERE round_uid=? ORDER BY calculation_key, suite_name, scorer_version",
-                (round_uid,),
-            ).fetchall()
+            if calculation_key:
+                rows = conn.execute(
+                    "SELECT * FROM bench_intel_results WHERE round_uid=? AND calculation_key=? ORDER BY suite_name, scorer_version",
+                    (round_uid, calculation_key),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT * FROM bench_intel_results WHERE round_uid=? ORDER BY calculation_key, suite_name, scorer_version",
+                    (round_uid,),
+                ).fetchall()
         return [dict(item) for item in rows]
+
+    def list_referenced_artifact_shas(self) -> set[str]:
+        with self.connection() as conn:
+            rows = conn.execute("SELECT sha256 FROM evidence_artifacts").fetchall()
+        return {str(row[0]).lower() for row in rows}
+
+    def gc_unreferenced_objects(
+        self,
+        vault: Any,
+        *,
+        grace_period_sec: float = 86_400.0,
+        now_ts: float | None = None,
+    ) -> list[str]:
+        """Recheck database references under the writer lock before deleting vault objects."""
+        with self.transaction(immediate=True) as conn:
+            references = {str(row[0]).lower() for row in conn.execute("SELECT sha256 FROM evidence_artifacts")}
+            return list(
+                vault.gc_unreferenced(
+                    references,
+                    grace_period_sec=grace_period_sec,
+                    now_ts=now_ts,
+                )
+            )
 
     def list_vault_artifacts(self) -> list[dict[str, Any]]:
         with self.connection() as conn:

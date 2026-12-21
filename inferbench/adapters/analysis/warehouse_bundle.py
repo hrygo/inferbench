@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import tarfile
 from collections import defaultdict
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.analysis.bundle_ingestor import BundleIngestor
+from inferbench.adapters.analysis.evidence_sanitizer import (
+    metrics_from_raw_requests,
+    sanitize_evidence_payload,
+    secret_scan_view,
+)
 from inferbench.adapters.analysis.intel_scorer import IntelSandboxScorer
 from inferbench.adapters.storage.evidence_vault import (
     DEFAULT_REDACTION_POLICY_VERSION,
@@ -18,6 +25,7 @@ from inferbench.adapters.storage.evidence_vault import (
 )
 from inferbench.adapters.storage.warehouse_sqlite import SqliteEvidenceWarehouse
 from inferbench.domain.evidence import calculation_key
+from inferbench.domain.policies import scan_text_for_secrets
 
 IMPORTER_VERSION = "warehouse-bundle-v1"
 
@@ -32,11 +40,17 @@ class WarehouseBundleIngestor:
         *,
         importer_version: str = IMPORTER_VERSION,
         redaction_policy_version: str = DEFAULT_REDACTION_POLICY_VERSION,
+        round_scope_overrides: Mapping[str, str] | None = None,
     ) -> None:
         self.warehouse = warehouse
         self.vault = vault
         self.importer_version = importer_version
         self.redaction_policy_version = redaction_policy_version
+        self.round_scope_overrides = {
+            str(key).strip(): str(value).strip()
+            for key, value in (round_scope_overrides or {}).items()
+            if str(value).strip() in {"full", "perf_only", "ext_intel_only", "partial"}
+        }
 
     def ingest_archive(
         self,
@@ -57,15 +71,16 @@ class WarehouseBundleIngestor:
         manifest = dict(ingested.manifest or {})
         metadata = self._manifest_index(manifest)
         manifest_path = base / "manifest.json"
+        archive_sha = hashlib.sha256(archive_bytes).hexdigest()
         manifest_sha = (
             hashlib.sha256(manifest_path.read_bytes()).hexdigest()
             if manifest_path.is_file()
-            else hashlib.sha256(json.dumps(manifest, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+            else archive_sha
         )
         registered = self.warehouse.register_batch(
             {
                 "batch_id": batch_id,
-                "source_archive_sha256": hashlib.sha256(archive_bytes).hexdigest(),
+                "source_archive_sha256": archive_sha,
                 "manifest_sha256": manifest_sha,
                 "importer_version": self.importer_version,
                 "status": "PARSED",
@@ -87,63 +102,148 @@ class WarehouseBundleIngestor:
         batch_id = str(registered["batch_id"])
         self.warehouse.update_batch_status(batch_id, "PARSED")
 
-        grouped: dict[tuple[str, str, str], list[tuple[Path, dict[str, Any], dict[str, Any]]]] = defaultdict(list)
+        grouped: dict[tuple[str, str, str], list[tuple[Path, Any, dict[str, Any]]]] = defaultdict(list)
         blocked: list[dict[str, Any]] = []
         ignored: list[str] = []
-        for path in sorted(base.rglob("*.json")):
-            if path.name in {"manifest.json", "experiment.json", "run.json"}:
+        for path in sorted(base.rglob("*")):
+            if not path.is_file():
                 continue
             rel = path.relative_to(base).as_posix()
-            try:
-                payload = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                blocked.append({"member_path": rel, "code": "INVALID_JSON", "detail": str(exc)})
+            name_lower = path.name.lower()
+            is_intel_tar = name_lower.startswith("intel_") and name_lower.endswith(".tar.gz")
+            is_raw_tar = name_lower.endswith("_raw.tar.gz")
+            is_jsonl = path.suffix.lower() == ".jsonl"
+            is_json = path.suffix.lower() == ".json"
+            if not (is_json or is_jsonl or is_intel_tar or is_raw_tar):
+                continue
+            if path.name in {"manifest.json", "experiment.json", "run.json"}:
                 continue
             meta = dict(metadata.get(rel) or {})
-            role = self._artifact_role(path, payload, meta)
+            try:
+                if is_intel_tar:
+                    payload = self._read_intel_tar_payload(path)
+                elif is_raw_tar:
+                    payload = self._read_s0_raw_payload(path)
+                elif is_jsonl:
+                    payload = self._read_jsonl_payload(path)
+                else:
+                    payload = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, ValueError, tarfile.TarError, json.JSONDecodeError) as exc:
+                code = "SECRET_SCAN_REJECTED" if "SECRET_SCAN_REJECTED" in str(exc) else "INVALID_PAYLOAD"
+                blocked.append({"member_path": rel, "code": code, "detail": str(exc) if code == "INVALID_PAYLOAD" else ""})
+                continue
+            role = (
+                "intel_source"
+                if is_intel_tar or is_jsonl
+                else "s0_preflight_summary"
+                if is_raw_tar
+                else self._artifact_role(path, payload, meta)
+            )
             if not role:
                 ignored.append(rel)
                 continue
-            if contains_sensitive_material(payload):
+            if contains_sensitive_material(secret_scan_view(payload)):
                 blocked.append({"member_path": rel, "code": "SECRET_SCAN_REJECTED"})
                 continue
+            payload = sanitize_evidence_payload(role, payload)
+            identity_source = "manifest" if (meta.get("arm_code") or meta.get("round_code")) else "path_fallback"
+            path_arm, path_round = self._round_and_arm_from_path(base, path)
             context = self._round_context(rel, payload, meta)
+            context["_identity_source"] = identity_source
             key = (
                 str(context.get("campaign_id") or campaign_id or manifest.get("campaign_id") or "unassigned"),
-                str(context.get("arm_code") or manifest.get("arm_code") or "default"),
-                str(context.get("round_code") or self._round_code_from_path(base, path)),
+                str(context.get("arm_code") or manifest.get("arm_code") or path_arm or "default"),
+                str(context.get("round_code") or path_round),
             )
             grouped[key].append((path, payload, {**context, "_role": role}))
 
-        rounds: list[dict[str, Any]] = []
+        if blocked:
+            self.warehouse.update_batch_status(batch_id, "QUARANTINED")
+            return {
+                "ok": False,
+                "batch_id": batch_id,
+                "disposition": "QUARANTINED",
+                "quarantine_object": quarantine_path.name,
+                "rounds": [],
+                "round_count": 0,
+                "blocked": blocked,
+                "ignored": ignored,
+                "errors": [],
+            }
+
+        prepared: list[tuple[dict[str, Any], list[dict[str, Any]], str]] = []
         errors: list[dict[str, Any]] = []
         for (effective_campaign, arm_code, round_code), entries in sorted(grouped.items()):
             try:
-                report = self._ingest_round_group(
-                    entries,
-                    campaign_id=effective_campaign,
-                    arm_code=arm_code,
-                    round_code=round_code,
-                    week_code=week_code,
-                    resource_id=resource_id,
-                    label=label,
-                    batch_id=batch_id,
-                    blocked_count=len(blocked),
+                prepared.append(
+                    self._prepare_round_group(
+                        entries,
+                        campaign_id=effective_campaign,
+                        arm_code=arm_code,
+                        round_code=round_code,
+                        week_code=week_code,
+                        resource_id=resource_id,
+                        label=label,
+                        batch_id=batch_id,
+                    )
                 )
-                rounds.append(report)
-            except Exception as exc:  # each round is one atomic transaction; keep an audit report
+            except Exception as exc:
                 errors.append(
                     {
                         "campaign_id": effective_campaign,
                         "arm_code": arm_code,
                         "round_code": round_code,
-                        "code": getattr(exc, "code", "ROUND_IMPORT_FAILED"),
+                        "code": getattr(exc, "code", "ROUND_PREPARE_FAILED"),
                         "detail": str(exc),
                     }
                 )
-        self.warehouse.update_batch_status(batch_id, "FAILED" if errors else "COMMITTED")
+        if errors:
+            self.warehouse.update_batch_status(batch_id, "FAILED")
+            return {
+                "ok": False,
+                "batch_id": batch_id,
+                "disposition": "RESUMED" if registered.get("disposition") == "RESUME" else "CREATED",
+                "quarantine_object": quarantine_path.name,
+                "rounds": [],
+                "round_count": 0,
+                "blocked": blocked,
+                "ignored": ignored,
+                "errors": errors,
+            }
+
+        try:
+            stored_rounds = self.warehouse.ingest_batch(
+                batch_id,
+                ((round_record, all_artifacts) for round_record, all_artifacts, _scope in prepared),
+            )
+        except Exception as exc:
+            errors.append(
+                {
+                    "campaign_id": campaign_id,
+                    "arm_code": "",
+                    "round_code": "",
+                    "code": getattr(exc, "code", "ROUND_IMPORT_FAILED"),
+                    "detail": str(exc),
+                }
+            )
+            self.warehouse.update_batch_status(batch_id, "FAILED")
+            return {
+                "ok": False,
+                "batch_id": batch_id,
+                "disposition": "RESUMED" if registered.get("disposition") == "RESUME" else "CREATED",
+                "quarantine_object": quarantine_path.name,
+                "rounds": [],
+                "round_count": 0,
+                "blocked": blocked,
+                "ignored": ignored,
+                "errors": errors,
+            }
+        rounds = [
+            {**dict(stored), "artifact_count": len(all_artifacts), "scope": scope}
+            for stored, (_record, all_artifacts, scope) in zip(stored_rounds, prepared, strict=True)
+        ]
         return {
-            "ok": not errors,
+            "ok": True,
             "batch_id": batch_id,
             "disposition": "RESUMED" if registered.get("disposition") == "RESUME" else "CREATED",
             "quarantine_object": quarantine_path.name,
@@ -151,7 +251,7 @@ class WarehouseBundleIngestor:
             "round_count": len(rounds),
             "blocked": blocked,
             "ignored": ignored,
-            "errors": errors,
+            "errors": [],
         }
 
     @staticmethod
@@ -194,11 +294,112 @@ class WarehouseBundleIngestor:
         return ""
 
     @staticmethod
+    def _read_jsonl_payload(path: Path) -> dict[str, Any]:
+        records: list[dict[str, Any]] = []
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            item = json.loads(line)
+            if not isinstance(item, dict):
+                raise ValueError("JSONL record must be an object")
+            records.append(item)
+        return {"suite_name": path.stem, "records": records}
+
+    @staticmethod
+    def _read_intel_tar_payload(archive_path: Path) -> dict[str, Any]:
+        records: list[dict[str, Any]] = []
+        manifest: dict[str, Any] = {}
+        with tarfile.open(archive_path, "r:*") as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                member_path = Path(member.name)
+                if member_path.is_absolute() or ".." in member_path.parts:
+                    raise ValueError(f"Blocked path traversal in nested archive: {member.name}")
+                if member_path.suffix.lower() not in {".json", ".jsonl"}:
+                    continue
+                handle = tar.extractfile(member)
+                if handle is None:
+                    continue
+                text = handle.read().decode("utf-8")
+                if scan_text_for_secrets(text):
+                    raise ValueError("SECRET_SCAN_REJECTED")
+                if member_path.suffix.lower() == ".json":
+                    parsed = json.loads(text)
+                    if member_path.name.lower() == "manifest.json" and isinstance(parsed, dict):
+                        manifest = parsed
+                    elif isinstance(parsed, dict) and "records" in member_path.parts:
+                        records.append(parsed)
+                    elif isinstance(parsed, list) and "records" in member_path.parts:
+                        records.extend(item for item in parsed if isinstance(item, dict))
+                elif member_path.suffix.lower() == ".jsonl":
+                    for line in text.splitlines():
+                        if not line.strip():
+                            continue
+                        parsed = json.loads(line)
+                        if isinstance(parsed, dict):
+                            records.append(parsed)
+        suites = manifest.get("suites")
+        suite = "|".join(str(item) for item in suites if str(item).strip()) if isinstance(suites, list) else ""
+        suite = suite or archive_path.name.removeprefix("intel_").removesuffix(".tar.gz")
+        return {"suite_name": suite, "records": records}
+
+    @staticmethod
+    def _read_s0_raw_payload(archive_path: Path) -> dict[str, Any]:
+        """Reduce an untrusted S0 archive to a scanned, metadata-only vault object."""
+        members: list[dict[str, Any]] = []
+        with tarfile.open(archive_path, "r:*") as tar:
+            for member in tar.getmembers():
+                if not member.isfile():
+                    continue
+                member_path = Path(member.name)
+                if member_path.is_absolute() or ".." in member_path.parts:
+                    raise ValueError(f"Blocked path traversal in nested archive: {member.name}")
+                handle = tar.extractfile(member)
+                if handle is None:
+                    continue
+                raw = handle.read()
+                if member.size <= 2_000_000 and member_path.suffix.lower() in {".json", ".txt", ".log", ".yaml", ".yml"}:
+                    if scan_text_for_secrets(raw.decode("utf-8", errors="ignore")):
+                        raise ValueError("SECRET_SCAN_REJECTED")
+                members.append(
+                    {
+                        "path": member_path.as_posix(),
+                        "byte_size": len(raw),
+                        "sha256": hashlib.sha256(raw).hexdigest(),
+                    }
+                )
+        return {"member_count": len(members), "members": members}
+
+    @staticmethod
+    def _round_and_arm_from_path(base: Path, path: Path) -> tuple[str, str]:
+        parts = path.relative_to(base).parts
+        lowered = [part.lower() for part in parts]
+        if "rounds" in lowered:
+            index = lowered.index("rounds")
+            after = parts[index + 1 :]
+            if after:
+                if after[0].lower().startswith("arm_") and len(after) >= 2:
+                    arm = after[0]
+                    round_candidate = after[1]
+                else:
+                    round_candidate = after[0]
+                    arm = next((part for part in after[1:-1] if part.lower().startswith("arm_")), "")
+            else:
+                arm, round_candidate = "", path.stem
+        else:
+            arm = next((part for part in reversed(parts[:-1]) if part.lower().startswith("arm_")), "")
+            round_candidate = parts[-2] if len(parts) >= 2 else path.stem
+        if not arm:
+            match = re.search(r"(arm_[a-z0-9]+)", path.name, flags=re.IGNORECASE)
+            arm = match.group(1) if match else ""
+        round_match = re.search(r"(?:^|_)r(\d+)$", round_candidate, flags=re.IGNORECASE)
+        round_code = f"r{round_match.group(1)}" if round_match else round_candidate
+        return arm, round_code
+
+    @staticmethod
     def _round_code_from_path(base: Path, path: Path) -> str:
-        relative = path.relative_to(base)
-        if len(relative.parts) >= 2:
-            return relative.parent.name or path.stem
-        return path.stem
+        return WarehouseBundleIngestor._round_and_arm_from_path(base, path)[1]
 
     @staticmethod
     def _round_context(rel: str, payload: Any, meta: Mapping[str, Any]) -> dict[str, Any]:
@@ -215,7 +416,7 @@ class WarehouseBundleIngestor:
         context["member_path"] = rel
         return context
 
-    def _ingest_round_group(
+    def _prepare_round_group(
         self,
         entries: list[tuple[Path, Any, dict[str, Any]]],
         *,
@@ -226,15 +427,16 @@ class WarehouseBundleIngestor:
         resource_id: str,
         label: str,
         batch_id: str,
-        blocked_count: int,
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], list[dict[str, Any]], str]:
         artifact_rows: list[dict[str, Any]] = []
+        identity_sources: set[str] = set()
         context: dict[str, Any] = {
             "campaign_id": campaign_id,
             "arm_code": arm_code,
             "round_code": round_code,
         }
         for _path, payload, meta in entries:
+            identity_sources.add(str(meta.get("_identity_source") or "path_fallback"))
             stored = self.vault.put_sanitized_json(
                 payload,
                 redaction_policy_version=self.redaction_policy_version,
@@ -278,14 +480,22 @@ class WarehouseBundleIngestor:
                 context["hw_observation"] = payload
 
         roles = {str(row["artifact_role"]) for row in artifact_rows}
-        requested_scope = str(context.get("round_scope") or "")
-        if blocked_count:
-            round_scope = "partial"
-        elif requested_scope in {"full", "perf_only", "ext_intel_only", "partial"}:
+        has_perf = any(role.startswith("perf") or role == "full" for role in roles)
+        has_intel = any(role.startswith("intel") or role in {"ext_intel_only", "full"} for role in roles)
+        requested_scope = str(
+            context.get("round_scope")
+            or self.round_scope_overrides.get(f"{arm_code}:{round_code}")
+            or self.round_scope_overrides.get(f"{arm_code}/{round_code}")
+            or self.round_scope_overrides.get(round_code)
+            or ""
+        )
+        if requested_scope in {"full", "perf_only", "ext_intel_only", "partial"}:
             round_scope = requested_scope
-        elif roles == {"perf_source"}:
+        elif has_perf and has_intel:
+            round_scope = "full"
+        elif has_perf:
             round_scope = "perf_only"
-        elif roles == {"intel_source"}:
+        elif has_intel:
             round_scope = "ext_intel_only"
         else:
             round_scope = "partial"
@@ -295,6 +505,7 @@ class WarehouseBundleIngestor:
             "arm_code": arm_code,
             "round_code": round_code,
             "round_scope": round_scope,
+            "identity_source": "manifest" if identity_sources == {"manifest"} else "path_fallback",
             "week_code": week_code,
             "resource_id": resource_id,
             "label": label,
@@ -357,8 +568,7 @@ class WarehouseBundleIngestor:
             "spec_decode_counters_json": context.get("spec_decode_counters_json") or {},
             "spec_rank_metrics_json": context.get("spec_rank_metrics_json") or [],
         }
-        stored_round = self.warehouse.ingest_round(round_record, all_artifacts)
-        return {**stored_round, "artifact_count": len(all_artifacts), "scope": round_scope}
+        return round_record, all_artifacts, round_scope
 
 
 class WarehouseAnalyzer:
@@ -384,10 +594,22 @@ class WarehouseAnalyzer:
     ) -> dict[str, Any]:
         perf_rows: list[dict[str, Any]] = []
         intel_rows: list[dict[str, Any]] = []
-        for artifact in self.warehouse.list_round_artifacts(round_uid):
+        round_row = self.warehouse.get_round(round_uid) or {}
+        round_scope = str(round_row.get("round_scope") or "partial")
+        artifacts = [
+            artifact
+            for artifact in self.warehouse.list_round_artifacts(round_uid)
+            if self._artifact_in_scope(str(artifact.get("artifact_role") or ""), round_scope)
+        ]
+        input_shas = sorted({str(artifact["artifact_sha256"]) for artifact in artifacts})
+        round_calc_key = calculation_key(
+            processor_version=processor_version,
+            formula_version=formula_version,
+            input_shas=input_shas,
+            parameters=self.scorer.analysis_parameters(),
+        )
+        for artifact in artifacts:
             role = str(artifact.get("artifact_role") or "")
-            if role not in {"perf_source", "perf_only", "full", "intel_source", "ext_intel_only"}:
-                continue
             digest = str(artifact["artifact_sha256"])
             payload = json.loads(self.vault.read(digest).decode("utf-8"))
             if role.startswith("perf") or role == "full":
@@ -395,20 +617,11 @@ class WarehouseAnalyzer:
                     record.update(
                         {
                             "round_uid": round_uid,
+                            "calculation_key": round_calc_key,
                             "processor_version": processor_version,
                             "formula_version": formula_version,
                             "source_artifact_sha256": digest,
                         }
-                    )
-                    record["calculation_key"] = calculation_key(
-                        processor_version=processor_version,
-                        formula_version=formula_version,
-                        input_shas=[digest],
-                        parameters={
-                            "suite_name": record["suite_name"],
-                            "stage_name": record["stage_name"],
-                            "concurrency": record["concurrency"],
-                        },
                     )
                     perf_rows.append(dict(self.warehouse.record_perf_stage(record)))
             if role.startswith("intel") or role in {"ext_intel_only", "full"}:
@@ -416,7 +629,7 @@ class WarehouseAnalyzer:
                 scored = self.scorer.score_intel_records(records, source_sha256=digest)
                 result = {
                     "round_uid": round_uid,
-                    "calculation_key": scored["calculation_key"],
+                    "calculation_key": round_calc_key,
                     "suite_name": str(payload.get("suite_name") if isinstance(payload, dict) else "") or role,
                     "scorer_version": scored["scorer_version"],
                     "total_count": scored["total_count"],
@@ -440,7 +653,26 @@ class WarehouseAnalyzer:
                     "source_artifact_sha256": digest,
                 }
                 intel_rows.append(dict(self.warehouse.record_intel_result(result)))
-        return {"round_uid": round_uid, "perf_stage_count": len(perf_rows), "intel_result_count": len(intel_rows), "perf_stages": perf_rows, "intel_results": intel_rows}
+        return {
+            "round_uid": round_uid,
+            "calculation_key": round_calc_key,
+            "perf_stage_count": len(perf_rows),
+            "intel_result_count": len(intel_rows),
+            "perf_stages": perf_rows,
+            "intel_results": intel_rows,
+        }
+
+    @staticmethod
+    def _artifact_in_scope(role: str, round_scope: str) -> bool:
+        normalized = role.strip().lower()
+        is_perf = normalized.startswith("perf") or normalized == "full"
+        is_intel = normalized.startswith("intel") or normalized in {"ext_intel_only", "full"}
+        if round_scope == "perf_only":
+            return is_perf
+        if round_scope == "ext_intel_only":
+            # Extended rounds may carry additional ablation/soak performance stages.
+            return is_perf or is_intel
+        return is_perf or is_intel
 
     @staticmethod
     def _perf_records(payload: Any, artifact: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -457,7 +689,15 @@ class WarehouseAnalyzer:
         for index, raw_stage in enumerate(stages):
             if not isinstance(raw_stage, dict):
                 continue
-            metrics = raw_stage.get("metrics") if isinstance(raw_stage.get("metrics"), dict) else raw_stage
+            if isinstance(raw_stage.get("metrics"), Mapping):
+                metrics = dict(raw_stage["metrics"])
+            elif isinstance(raw_stage.get("raw_requests"), list):
+                metrics = {
+                    **raw_stage,
+                    **metrics_from_raw_requests(raw_stage["raw_requests"], _num(raw_stage.get("wall_sec"))),
+                }
+            else:
+                metrics = raw_stage
             ok_count = int(metrics.get("ok_count", context.get("ok_count", 0)) or 0)
             error_count = int(metrics.get("error_count", context.get("error_count", 0)) or 0)
             total_count = int(metrics.get("total_count", context.get("total_count", ok_count + error_count)) or ok_count + error_count)
@@ -470,7 +710,7 @@ class WarehouseAnalyzer:
                 reliability = "reliable"
             rows.append(
                 {
-                    "suite_name": str(raw_stage.get("suite_name") or context.get("suite_name") or artifact.get("artifact_role") or "perf"),
+                    "suite_name": WarehouseAnalyzer._suite_name(raw_stage, context, artifact),
                     "stage_name": str(raw_stage.get("stage_name") or raw_stage.get("name") or context.get("stage_name") or f"stage-{index + 1}"),
                     "concurrency": int(raw_stage.get("concurrency") or context.get("concurrency") or 1),
                     "ok_count": ok_count,
@@ -500,6 +740,27 @@ class WarehouseAnalyzer:
                 }
             )
         return rows
+
+    @staticmethod
+    def _suite_name(raw_stage: Mapping[str, Any], context: Mapping[str, Any], artifact: Mapping[str, Any]) -> str:
+        explicit = str(raw_stage.get("suite_name") or context.get("suite_name") or "").strip()
+        if explicit:
+            return explicit
+        member = str(artifact.get("member_path") or "")
+        if member and not member.startswith("__"):
+            stem = Path(member).stem
+            if stem.lower().startswith("perf_"):
+                stem = stem[5:]
+            lowered = stem.lower()
+            for marker in ("coding_", "short_"):
+                if marker in lowered:
+                    return stem[lowered.index(marker) :]
+            for marker in ("ablation", "soak"):
+                if marker in lowered:
+                    return marker
+            if stem:
+                return stem
+        return str(context.get("profile") or artifact.get("artifact_role") or "perf")
 
     @staticmethod
     def _intel_records(payload: Any) -> list[Mapping[str, Any]]:
