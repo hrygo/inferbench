@@ -26,7 +26,7 @@
         <span class="theme-icon" id="theme-toggle-icon" aria-hidden="true"></span>
         <span class="theme-label" id="theme-toggle-label">自动</span>
       </button>
-      <button class="btn btn--toolbar" id="btn-refresh" type="button" aria-label="刷新控制面数据">刷新</button>
+      <button class="btn btn--toolbar" id="btn-refresh" type="button" aria-label="刷新控制面数据" title="刷新节点、实验与评测目录">刷新</button>
       <button class="btn btn--toolbar" id="btn-open-connect" type="button">连接设置</button>
     </div>
   </header>
@@ -67,11 +67,11 @@
             <h2 id="connect-title">连接控制面</h2>
           </div>
         </div>
-        <p class="connect-panel-copy">输入 Cluster Token 后载入节点、实验记录与原子实验目录。连接状态只对当前标签页有效。</p>
+        <p class="connect-panel-copy">输入访问令牌后载入节点、实验记录与评测目录。连接状态仅在当前标签页内有效。</p>
         <form id="connect-form" novalidate>
           <label class="field-label" for="token-input">Cluster Token</label>
           <div class="token-entry">
-            <input id="token-input" name="cluster_token" type="password" placeholder="输入 X-Cluster-Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint connect-error" />
+            <input id="token-input" name="cluster_token" type="password" placeholder="输入 Cluster Token" autocomplete="off" autocapitalize="off" spellcheck="false" aria-describedby="token-hint connect-error" />
             <button class="btn btn--primary" id="btn-save-token" type="submit">连接并载入</button>
           </div>
           <p class="field-hint" id="token-hint">输入控制面配置的访问令牌。</p>
@@ -432,7 +432,7 @@
               <div>
                 <p class="kicker">事件流</p>
                 <h2 id="events-title">实时活动</h2>
-                <p class="section-note">来自控制面 SSE 的最新事件，自动刷新界面数据。</p>
+                <p class="section-note">实时接收控制面推送的状态变更，并自动同步当前视图。</p>
               </div>
             </header>
             <details id="events-details" class="events-details" open>
@@ -459,7 +459,7 @@
             </dl>
             <div class="diagnostic-note">
               <strong>凭据边界</strong>
-              <p>Cluster Token 仅保存在当前标签页的 sessionStorage 中，关闭标签页即清除。</p>
+              <p>访问令牌仅保存在当前标签页的临时会话中，关闭标签页即自动清除。</p>
             </div>
             <button class="btn btn--secondary" id="btn-activity-connect" type="button">更换 Cluster Token</button>
           </aside>
@@ -527,7 +527,7 @@
         </div>
         <button class="btn btn--ghost btn--small" id="btn-add-node-x" type="button" aria-label="关闭添加节点窗口">关闭</button>
       </div>
-      <p class="action-copy">手动录入节点信息以注册到控制面；若节点 ID 已存在，将更新配置并标记为在线。</p>
+      <p class="action-copy">录入节点信息即可注册到控制面；若节点 ID 已存在，将自动更新配置并刷新在线状态。</p>
       <div class="form-grid node-form-grid">
         <div class="form-field">
           <label for="node-id-input">节点 ID</label>
@@ -633,6 +633,20 @@
         <button class="btn btn--primary" id="btn-add-node-submit" type="submit">确认添加</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="node-delete-dialog" class="action-dialog" aria-labelledby="node-delete-title">
+    <div class="action-card">
+      <p class="kicker">移除节点</p>
+      <h2 id="node-delete-title">确认移除该节点？</h2>
+      <p class="action-copy">移除后，该节点将不再出现在可用算力清单中；如需恢复，重新注册或恢复 Agent 心跳即可。存在活跃实验租约的节点受保护，不会被误删。</p>
+      <dl id="node-delete-facts" class="action-facts"></dl>
+      <p id="node-delete-error" class="form-error" role="alert" hidden></p>
+      <div class="action-actions">
+        <button class="btn btn--ghost" id="btn-node-delete-cancel" type="button">保留节点</button>
+        <button class="btn btn--danger" id="btn-node-delete-submit" type="button">确认移除</button>
+      </div>
+    </div>
   </dialog>
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>

@@ -205,7 +205,7 @@
       ? onlineCount + " / " + nodes.length + " 在线 · " + totalCards + " 卡"
       : "尚无节点注册";
     if (!nodes.length) {
-      ui.nodesTbody.innerHTML = '<p class="empty-note">控制面还没有注册算力节点。可在节点上启动 Agent 等待自动心跳，或点击右上角「手动添加节点」直接注册。</p>';
+      ui.nodesTbody.innerHTML = '<p class="empty-note">尚未接入算力节点。可点击右上角「添加节点」录入或推送 Agent，也可以直接启动节点 Agent 等待自动心跳。</p>';
       return;
     }
     ui.nodesTbody.innerHTML = nodes.map(renderNodeCard).join("");
@@ -400,7 +400,7 @@
     }
     if (ui.overviewFleet) {
       if (!nodes.length) {
-        ui.overviewFleet.innerHTML = '<p class="empty-note">控制面还没有节点。打开节点页手动注册，或等待 Agent 上报心跳。</p>';
+        ui.overviewFleet.innerHTML = '<p class="empty-note">尚未接入算力节点。前往「算力节点」添加节点，或启动节点 Agent 等待心跳上线。</p>';
       } else {
         ui.overviewFleet.innerHTML = nodes.slice(0, 4).map((node) => {
           const nodeId = String(node.node_id || "未知节点");
@@ -702,7 +702,7 @@
         const health = results[0];
         const nodes = results[1];
         const experiments = results[2];
-        if (!health || typeof health !== "object") throw new Error("控制面返回了异常的 health 数据。");
+        if (!health || typeof health !== "object") throw new Error("控制面返回了异常的健康状态数据。");
         if (!Array.isArray(nodes) || !Array.isArray(experiments)) throw new Error("控制面返回了异常的节点或实验数据。");
         state.health = health;
         state.nodes = nodes;

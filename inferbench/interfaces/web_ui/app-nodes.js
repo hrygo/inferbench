@@ -14,6 +14,8 @@
   let pkgUploadBusy = false;
   let sshTestBusy = false;
   let modelProbeBusy = false;
+  let deleteNodeBusy = false;
+  let pendingDeleteNodeId = "";
 
   function initAddNodeUi() {
     ui.btnProbeModels = $("btn-probe-models");
@@ -36,6 +38,12 @@
     ui.addNodeLogWrap = $("add-node-log-wrap");
     ui.addNodeLog = $("add-node-log");
     ui.btnAddNodeX = $("btn-add-node-x");
+    ui.nodeDeleteDialog = $("node-delete-dialog");
+    ui.nodeDeleteTitle = $("node-delete-title");
+    ui.nodeDeleteFacts = $("node-delete-facts");
+    ui.nodeDeleteError = $("node-delete-error");
+    ui.btnNodeDeleteCancel = $("btn-node-delete-cancel");
+    ui.btnNodeDeleteSubmit = $("btn-node-delete-submit");
   }
 
   function showAddNodeError(message) {
@@ -573,22 +581,59 @@
     }
   }
 
-  async function handleDeleteNode(nodeId) {
-    if (!nodeId) return;
-    if (!window.confirm("确认从控制面移除节点 " + nodeId + "？移除后需重新注册或心跳上报才会再次出现。")) return;
+  function openDeleteNodeDialog(nodeId) {
+    if (!nodeId || deleteNodeBusy || !ui.nodeDeleteDialog) return;
+    const node = state.nodes.find((item) => String(item.node_id) === String(nodeId)) || { node_id: nodeId };
+    const st = String(node.status || "unknown").toLowerCase();
+    const endpoint = (node.host_ip || "—") + (node.agent_port !== undefined && node.agent_port !== null ? ":" + node.agent_port : "");
+    const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + (node.card_count !== undefined && node.card_count !== null ? " · " + node.card_count + " 卡" : "");
+    pendingDeleteNodeId = String(nodeId);
+    ui.nodeDeleteTitle.textContent = "确认移除节点 " + nodeId + "？";
+    ui.nodeDeleteFacts.innerHTML =
+      '<dt>节点 ID</dt><dd>' + esc(nodeId) + '</dd>' +
+      '<dt>当前状态</dt><dd>' + esc(NODE_LABELS[st] || st) + '</dd>' +
+      '<dt>地址</dt><dd>' + esc(endpoint) + '</dd>' +
+      '<dt>规格</dt><dd>' + esc(spec) + '</dd>';
+    ui.nodeDeleteError.hidden = true;
+    ui.nodeDeleteError.textContent = "";
+    ui.btnNodeDeleteSubmit.disabled = false;
+    ui.btnNodeDeleteSubmit.removeAttribute("aria-busy");
+    ui.btnNodeDeleteSubmit.textContent = "确认移除";
+    ui.btnNodeDeleteCancel.disabled = false;
+    ui.nodeDeleteDialog.showModal();
+    ui.btnNodeDeleteCancel.focus();
+  }
+
+  async function confirmDeleteNode() {
+    if (!pendingDeleteNodeId || deleteNodeBusy) return;
+    const nodeId = pendingDeleteNodeId;
+    deleteNodeBusy = true;
+    ui.btnNodeDeleteSubmit.disabled = true;
+    ui.btnNodeDeleteCancel.disabled = true;
+    ui.btnNodeDeleteSubmit.setAttribute("aria-busy", "true");
+    ui.btnNodeDeleteSubmit.textContent = "正在移除…";
+    ui.nodeDeleteError.hidden = true;
     try {
       await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId), {
         method: "DELETE",
         headers: { "X-Actor": "human" }
       });
       if (state.selectedNode === nodeId) state.selectedNode = "";
-      setFeedback(ui.nodeActionStatus, "已从控制面移除节点 " + nodeId + "。", "ok");
+      ui.nodeDeleteDialog.close();
+      setFeedback(ui.nodeActionStatus, "已移除节点 " + nodeId + "。", "ok");
       showToast("已移除节点：" + nodeId, "ok");
       await refreshAll();
     } catch (err) {
       const msg = "移除节点失败：" + friendlyError(err);
-      setFeedback(ui.nodeActionStatus, msg, "error");
+      ui.nodeDeleteError.textContent = msg;
+      ui.nodeDeleteError.hidden = false;
       showToast(msg, "error");
+    } finally {
+      deleteNodeBusy = false;
+      ui.btnNodeDeleteSubmit.disabled = false;
+      ui.btnNodeDeleteCancel.disabled = false;
+      ui.btnNodeDeleteSubmit.removeAttribute("aria-busy");
+      ui.btnNodeDeleteSubmit.textContent = "确认移除";
     }
   }
 
@@ -607,7 +652,7 @@
       }
       const delBtn = ev.target && ev.target.closest ? ev.target.closest("[data-delete-node]") : null;
       if (delBtn) {
-        void handleDeleteNode(delBtn.getAttribute("data-delete-node"));
+        openDeleteNodeDialog(delBtn.getAttribute("data-delete-node"));
       }
     });
     ui.nodeVendorInput.addEventListener("change", () => {
@@ -643,6 +688,24 @@
     ui.addNodeDialog.addEventListener("click", (ev) => {
       if (!addNodeBusy && !pkgUploadBusy && isBackdropClick(ui.addNodeDialog, ev)) ui.addNodeDialog.close();
     });
+    if (ui.btnNodeDeleteCancel) {
+      ui.btnNodeDeleteCancel.addEventListener("click", () => { if (!deleteNodeBusy) ui.nodeDeleteDialog.close(); });
+    }
+    if (ui.btnNodeDeleteSubmit) {
+      ui.btnNodeDeleteSubmit.addEventListener("click", () => { void confirmDeleteNode(); });
+    }
+    if (ui.nodeDeleteDialog) {
+      ui.nodeDeleteDialog.addEventListener("cancel", (ev) => { if (deleteNodeBusy) ev.preventDefault(); });
+      ui.nodeDeleteDialog.addEventListener("click", (ev) => {
+        if (!deleteNodeBusy && isBackdropClick(ui.nodeDeleteDialog, ev)) ui.nodeDeleteDialog.close();
+      });
+      ui.nodeDeleteDialog.addEventListener("close", () => {
+        if (deleteNodeBusy) return;
+        pendingDeleteNodeId = "";
+        ui.nodeDeleteError.hidden = true;
+        ui.nodeDeleteError.textContent = "";
+      });
+    }
     ui.addNodeDialog.addEventListener("close", () => {
       if (addNodeBusy) return;
       hideAddNodeError();

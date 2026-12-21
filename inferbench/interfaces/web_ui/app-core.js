@@ -165,7 +165,7 @@
     try {
       resp = await fetch(url, merged);
     } catch (cause) {
-      const err = new Error("无法连接控制面。请检查 port-forward 或控制面状态后重试。");
+      const err = new Error("无法连接控制面，请确认服务可达或网络正常后重试。");
       err.network = true;
       err.cause = cause;
       throw err;
@@ -184,7 +184,7 @@
   function friendlyError(err) {
     const raw = String(err && err.message ? err.message : (err || "")).trim();
     if (err && (err.network || /failed to fetch|networkerror|load failed|network request failed/i.test(raw))) {
-      return "无法连接控制面。请检查 port-forward 或控制面状态后重试。";
+      return "无法连接控制面，请确认服务可达或网络正常后重试。";
     }
     if (err && (err.status === 401 || err.status === 403)) {
       return "Token 无效或已失效，请检查 Cluster Token 后重试。";

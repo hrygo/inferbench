@@ -296,9 +296,9 @@ pre {
   background: var(--blue);
 }
 
-:where(a, button, input, select, summary, textarea):focus-visible {
-  outline: 3px solid color-mix(in srgb, var(--blue) 38%, transparent);
-  outline-offset: 2px;
+:where(a, button, input, select, summary, textarea, [role="button"]):focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 3px var(--xy-accent-ring);
 }
 
 ::-webkit-scrollbar {
@@ -1474,6 +1474,14 @@ pre {
   background: var(--surface-muted);
 }
 
+.overview-run:active {
+  transform: scale(0.992);
+}
+
+.overview-node:active {
+  transform: scale(0.985);
+}
+
 .overview-run-copy {
   display: flex;
   flex-direction: column;
@@ -2630,6 +2638,11 @@ select:disabled {
   border-radius: 999px;
   color: var(--terminal-muted);
   font-size: 9px;
+}
+
+.log-box:empty::before {
+  color: var(--terminal-muted);
+  content: "等待控制面实时事件推送…";
 }
 
 .log-box {
