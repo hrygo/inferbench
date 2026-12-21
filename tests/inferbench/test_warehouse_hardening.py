@@ -576,3 +576,121 @@ def test_ext_intel_segment_performance_stages_enter_publication(tmp_path: Path) 
     assert {"coding:c8:warm", "soak:c8:warm"} <= scenarios
     assert [item["suite_code"] for item in document["quality_results"]] == ["omlx"]
     assert document["quality_results"][0]["verdict"] == "PASS"
+
+
+def test_no_rounds_prefix_infers_distinct_round_codes_across_archives(tmp_path: Path) -> None:
+    wh = SqliteEvidenceWarehouse(tmp_path / "wh.db")
+    wh.migrate()
+    vault = LocalEvidenceVault(tmp_path / "evidence")
+    r5_archive = _tar_gz_from_files(
+        tmp_path / "r5.tar.gz",
+        {
+            "exp011_weekend_r5/arm_b/perf_coding.json": canonical_json_bytes(_make_round_payload(suite_name="coding", wall_tps=100.0)),
+            "exp011_weekend_r5/arm_b/extended/perf_soak.json": canonical_json_bytes(_make_round_payload(suite_name="soak", wall_tps=95.0)),
+        },
+    )
+    r6_archive = _tar_gz_from_files(
+        tmp_path / "r6.tar.gz",
+        {
+            "exp011_weekend_r6/arm_b/perf_coding.json": canonical_json_bytes(_make_round_payload(suite_name="coding", wall_tps=140.0)),
+        },
+    )
+    res5 = WarehouseBundleIngestor(wh, vault).ingest_archive(
+        r5_archive, work_dir=tmp_path / "w5", batch_id="b-r5", campaign_id="EXP-2026W51-011"
+    )
+    res6 = WarehouseBundleIngestor(wh, vault).ingest_archive(
+        r6_archive, work_dir=tmp_path / "w6", batch_id="b-r6", campaign_id="EXP-2026W51-011"
+    )
+    assert res5["ok"] is True
+    assert res6["ok"] is True
+    assert {(r["arm_code"], r["round_code"]) for r in res5["rounds"]} == {("arm_b", "r5")}
+    assert {(r["arm_code"], r["round_code"]) for r in res6["rounds"]} == {("arm_b", "r6")}
+
+
+def test_round_metadata_preserved_before_whitelist_sanitization(tmp_path: Path) -> None:
+    wh = SqliteEvidenceWarehouse(tmp_path / "wh.db")
+    wh.migrate()
+    vault = LocalEvidenceVault(tmp_path / "evidence")
+    payload = _make_round_payload(suite_name="coding")
+    payload.update(
+        {
+            "round_scope": "full",
+            "started_at": "2026-12-20T01:00:00Z",
+            "ended_at": "2026-12-20T02:00:00Z",
+            "declared_variations_json": ["tp_size"],
+            "spec_decode_counters_json": {"num_drafts_total": 12},
+        }
+    )
+    archive = _tar_gz_from_files(
+        tmp_path / "meta.tar.gz",
+        {"exp011_weekend_r5/arm_a/perf_coding.json": canonical_json_bytes(payload)},
+    )
+    res = WarehouseBundleIngestor(wh, vault).ingest_archive(
+        archive, work_dir=tmp_path / "w", batch_id="b-meta", campaign_id="EXP-2026W51-011"
+    )
+    assert res["ok"] is True
+    row = wh.get_round(round_uid("EXP-2026W51-011", "arm_a", "r5"))
+    assert row is not None
+    assert row["round_scope"] == "full"
+    assert row["started_at"] == "2026-12-20T01:00:00Z"
+    assert row["ended_at"] == "2026-12-20T02:00:00Z"
+    assert json.loads(row["declared_variations_json"]) == ["tp_size"]
+    assert json.loads(row["spec_decode_counters_json"]) == {"num_drafts_total": 12}
+
+
+def test_pass_publication_rejects_low_sample_comparisons(tmp_path: Path) -> None:
+    from inferbench.adapters.ledger.publication_bridge import PublicationIncomplete
+
+    wh = SqliteEvidenceWarehouse(tmp_path / "wh.db")
+    wh.migrate()
+    vault = LocalEvidenceVault(tmp_path / "evidence")
+    archive = _archive_with_manifest(
+        tmp_path / "low_n.tar.gz",
+        [
+            ("rounds/arm_b/r1/perf.json", "perf_source", canonical_json_bytes(_make_round_payload(ok_count=4, wall_tps=100.0)), {"arm_code": "arm_b", "round_code": "r1", "round_scope": "full"}),
+            ("rounds/arm_e/r1/perf.json", "perf_source", canonical_json_bytes(_make_round_payload(ok_count=4, wall_tps=150.0)), {"arm_code": "arm_e", "round_code": "r1", "round_scope": "full"}),
+        ],
+    )
+    assert WarehouseBundleIngestor(wh, vault).ingest_archive(archive, work_dir=tmp_path / "w", batch_id="b-low")["ok"] is True
+    rb = round_uid("EXP-2026W51-011", "arm_b", "r1")
+    re_ = round_uid("EXP-2026W51-011", "arm_e", "r1")
+    ab = WarehouseAnalyzer(wh, vault).analyze_round(rb)
+    ae = WarehouseAnalyzer(wh, vault).analyze_round(re_)
+    rev_cond = wh.seal_revision(
+        {"campaign_id": "EXP-2026W51-011", "gate_status": "CONDITIONAL", "gate_policy_version": "gate-v1", "comparison_basis_json": dict(_COMPARISON_BASIS)},
+        [
+            {"arm_role": "baseline", "arm_code": "arm_b", "segment_role": "full", "round_uid": rb, "calculation_key": ab["calculation_key"]},
+            {"arm_role": "recommended_candidate", "arm_code": "arm_e", "segment_role": "full", "round_uid": re_, "calculation_key": ae["calculation_key"]},
+        ],
+    )
+    doc = build_revision_publication(
+        wh, str(rev_cond["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+    )
+    assert all(item["reliability"] == "insufficient" and item["delta_pct"] is None for item in doc["comparisons"])
+    rev_pass = wh.seal_revision(
+        {"campaign_id": "EXP-2026W51-011", "gate_status": "PASS", "gate_policy_version": "gate-v1", "comparison_basis_json": dict(_COMPARISON_BASIS)},
+        [
+            {"arm_role": "baseline", "arm_code": "arm_b", "segment_role": "full", "round_uid": rb, "calculation_key": ab["calculation_key"]},
+            {"arm_role": "recommended_candidate", "arm_code": "arm_e", "segment_role": "full", "round_uid": re_, "calculation_key": ae["calculation_key"]},
+        ],
+    )
+    with pytest.raises(PublicationIncomplete, match="DQ_SAMPLE_SIZE_BELOW_MINIMUM"):
+        build_revision_publication(
+            wh, str(rev_pass["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        )
+
+
+def test_explicit_manifest_role_overrides_jsonl_default(tmp_path: Path) -> None:
+    wh = SqliteEvidenceWarehouse(tmp_path / "wh.db")
+    wh.migrate()
+    vault = LocalEvidenceVault(tmp_path / "evidence")
+    line = json.dumps({"suite_name": "coding", "stage_name": "warm", "ok_count": 10}).encode("utf-8") + b"\n"
+    archive = _archive_with_manifest(
+        tmp_path / "jsonl_role.tar.gz",
+        [("rounds/arm_a/r1/custom.jsonl", "perf_source", line, {"arm_code": "arm_a", "round_code": "r1", "round_scope": "perf_only"})],
+    )
+    res = WarehouseBundleIngestor(wh, vault).ingest_archive(archive, work_dir=tmp_path / "w", batch_id="b-jsonl")
+    assert res["ok"] is True
+    uid = round_uid("EXP-2026W51-011", "arm_a", "r1")
+    roles = {row["artifact_role"] for row in wh.list_round_artifacts(uid) if row["member_path"].endswith("custom.jsonl")}
+    assert roles == {"perf_source"}

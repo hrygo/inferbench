@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import tarfile
 from collections import defaultdict
 from collections.abc import Mapping
@@ -13,7 +12,9 @@ from typing import Any
 
 from inferbench.adapters.analysis.bundle_ingestor import BundleIngestor
 from inferbench.adapters.analysis.evidence_sanitizer import (
+    extract_round_context,
     metrics_from_raw_requests,
+    round_and_arm_from_path,
     sanitize_evidence_payload,
     secret_scan_view,
 )
@@ -132,8 +133,11 @@ class WarehouseBundleIngestor:
                 code = "SECRET_SCAN_REJECTED" if "SECRET_SCAN_REJECTED" in str(exc) else "INVALID_PAYLOAD"
                 blocked.append({"member_path": rel, "code": code, "detail": str(exc) if code == "INVALID_PAYLOAD" else ""})
                 continue
+            explicit_role = str(meta.get("role") or meta.get("artifact_role") or "").strip().lower()
             role = (
-                "intel_source"
+                explicit_role
+                if explicit_role
+                else "intel_source"
                 if is_intel_tar or is_jsonl
                 else "s0_preflight_summary"
                 if is_raw_tar
@@ -145,10 +149,10 @@ class WarehouseBundleIngestor:
             if contains_sensitive_material(secret_scan_view(payload)):
                 blocked.append({"member_path": rel, "code": "SECRET_SCAN_REJECTED"})
                 continue
+            context = self._round_context(rel, payload, meta)
             payload = sanitize_evidence_payload(role, payload)
             identity_source = "manifest" if (meta.get("arm_code") or meta.get("round_code")) else "path_fallback"
             path_arm, path_round = self._round_and_arm_from_path(base, path)
-            context = self._round_context(rel, payload, meta)
             context["_identity_source"] = identity_source
             key = (
                 str(context.get("campaign_id") or campaign_id or manifest.get("campaign_id") or "unassigned"),
@@ -373,48 +377,15 @@ class WarehouseBundleIngestor:
 
     @staticmethod
     def _round_and_arm_from_path(base: Path, path: Path) -> tuple[str, str]:
-        parts = path.relative_to(base).parts
-        lowered = [part.lower() for part in parts]
-        if "rounds" in lowered:
-            index = lowered.index("rounds")
-            after = parts[index + 1 :]
-            if after:
-                if after[0].lower().startswith("arm_") and len(after) >= 2:
-                    arm = after[0]
-                    round_candidate = after[1]
-                else:
-                    round_candidate = after[0]
-                    arm = next((part for part in after[1:-1] if part.lower().startswith("arm_")), "")
-            else:
-                arm, round_candidate = "", path.stem
-        else:
-            arm = next((part for part in reversed(parts[:-1]) if part.lower().startswith("arm_")), "")
-            round_candidate = parts[-2] if len(parts) >= 2 else path.stem
-        if not arm:
-            match = re.search(r"(arm_[a-z0-9]+)", path.name, flags=re.IGNORECASE)
-            arm = match.group(1) if match else ""
-        round_match = re.search(r"(?:^|_)r(\d+)$", round_candidate, flags=re.IGNORECASE)
-        round_code = f"r{round_match.group(1)}" if round_match else round_candidate
-        return arm, round_code
+        return round_and_arm_from_path(base, path)
 
     @staticmethod
     def _round_code_from_path(base: Path, path: Path) -> str:
-        return WarehouseBundleIngestor._round_and_arm_from_path(base, path)[1]
+        return round_and_arm_from_path(base, path)[1]
 
     @staticmethod
     def _round_context(rel: str, payload: Any, meta: Mapping[str, Any]) -> dict[str, Any]:
-        context: dict[str, Any] = {}
-        for source in (meta, payload if isinstance(payload, dict) else {}):
-            for key in (
-                "campaign_id", "arm_code", "round_code", "round_scope", "suite_name",
-                "stage_name", "concurrency", "processor_version", "formula_version",
-                "started_at", "ended_at", "declared_variations_json", "spec_decode_counters_json",
-                "spec_rank_metrics_json",
-            ):
-                if source.get(key) not in (None, ""):
-                    context[key] = source[key]
-        context["member_path"] = rel
-        return context
+        return extract_round_context(rel, payload, meta)
 
     def _prepare_round_group(
         self,

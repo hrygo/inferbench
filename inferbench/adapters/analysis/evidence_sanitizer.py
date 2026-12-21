@@ -374,6 +374,87 @@ def metrics_from_raw_requests(requests: list[Any], wall_sec: float | None) -> di
     }
 
 
+_ROUND_CONTEXT_FIELDS = (
+    "campaign_id",
+    "arm_code",
+    "round_code",
+    "round_scope",
+    "suite_name",
+    "stage_name",
+    "concurrency",
+    "processor_version",
+    "formula_version",
+    "started_at",
+    "ended_at",
+    "declared_variations_json",
+    "spec_decode_counters_json",
+    "spec_rank_metrics_json",
+)
+_ROUND_TOKEN_RE = re.compile(r"(?:^|_)(r\d+(?:_[a-z0-9]+)?)$", flags=re.IGNORECASE)
+
+
+def round_and_arm_from_path(base: Path, path: Path) -> tuple[str, str]:
+    """Infer ``(arm_code, round_code)`` from archive-relative paths with or without ``rounds/``."""
+    parts = path.relative_to(base).parts
+    lowered = [part.lower() for part in parts]
+    parent_parts = parts[:-1]
+    if "rounds" in lowered:
+        index = lowered.index("rounds")
+        after = parts[index + 1 :]
+        if after:
+            if after[0].lower().startswith("arm_") and len(after) >= 2:
+                arm = after[0]
+                round_candidate = after[1]
+            else:
+                round_candidate = after[0]
+                arm = next((part for part in after[1:-1] if part.lower().startswith("arm_")), "")
+        else:
+            arm, round_candidate = "", path.stem
+    else:
+        arm_idx: int | None = None
+        arm = ""
+        for idx in range(len(parent_parts) - 1, -1, -1):
+            if parent_parts[idx].lower().startswith("arm_"):
+                arm_idx = idx
+                arm = parent_parts[idx]
+                break
+        round_candidate = next(
+            (part for part in reversed(parent_parts) if _ROUND_TOKEN_RE.search(part)),
+            "",
+        )
+        if not round_candidate:
+            if arm_idx is not None and arm_idx > 0:
+                round_candidate = parent_parts[arm_idx - 1]
+            elif len(parts) >= 2:
+                round_candidate = parts[-2]
+            else:
+                round_candidate = path.stem
+    if not arm:
+        match = re.search(r"(arm_[a-z0-9]+)", path.name, flags=re.IGNORECASE)
+        arm = match.group(1) if match else ""
+    round_match = _ROUND_TOKEN_RE.search(round_candidate)
+    round_code = round_match.group(1).lower() if round_match else round_candidate
+    return arm, round_code
+
+
+def extract_round_context(rel: str, payload: Any, meta: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract allowlisted round metadata before whitelist payload pruning (``meta`` wins)."""
+    context: dict[str, Any] = {}
+    for source in (payload if isinstance(payload, Mapping) else {}, meta):
+        for key in _ROUND_CONTEXT_FIELDS:
+            raw = source.get(key)
+            if raw in (None, ""):
+                continue
+            if isinstance(raw, (Mapping, list)):
+                context[key] = _safe_tree(raw)
+            else:
+                safe = _safe_scalar(raw)
+                if safe is not None:
+                    context[key] = safe
+    context["member_path"] = rel
+    return context
+
+
 def sanitize_evidence_payload(role: str, payload: Any) -> Any:
     normalized = str(role or "").strip().lower()
     if normalized in {"perf_source", "perf_only", "full"}:

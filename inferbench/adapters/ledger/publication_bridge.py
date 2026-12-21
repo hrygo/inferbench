@@ -414,6 +414,12 @@ def build_revision_publication(
             )
     if not comparisons:
         raise PublicationIncomplete("revision has no comparable reliable metric pairs")
+    if str(revision.get("gate_status") or "") == "PASS" and any(
+        item["reliability"] != "reliable" for item in comparisons
+    ):
+        raise PublicationIncomplete(
+            "DQ_SAMPLE_SIZE_BELOW_MINIMUM: PASS publication requires reliable comparisons with sufficient samples"
+        )
 
     quality_results: list[dict[str, Any]] = []
     evidence_shas: set[str] = set()
