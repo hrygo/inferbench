@@ -107,8 +107,17 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
     from inferbench.adapters.loadgen import build_default_loadgen_router
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.agent_api.app import NodeAgentService, create_agent_fastapi_app
-    from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar
+    from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar, detect_host_ip
 
+    control_url = str(args.control_url or "").strip()
+    # Registration and topology discovery must advertise the same routable IP.
+    # Otherwise the control plane normalizes loopback endpoints, recomputes the
+    # fingerprint, and every heartbeat asks the agent to re-push unchanged data.
+    advertised_host_ip = (
+        detect_host_ip(control_url, str(args.host_ip or ""))
+        if control_url
+        else str(args.host_ip or "")
+    )
     runner = SubprocessCommandRunner()
     collector = AscendCollector(runner) if args.vendor == "ascend" else HygonCollector(runner)
     svc = NodeAgentService(
@@ -117,23 +126,23 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         collector=collector,
         loadgen_router=build_default_loadgen_router(runner),
         work_root=Path(args.work_dir),
-        host_ip=str(args.host_ip or ""),
+        host_ip=advertised_host_ip,
         agent_port=int(args.port),
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
         auto_start_sampler=not bool(args.no_auto_sampler),
     )
     registrar: ControlPlaneRegistrar | None = None
-    if str(args.control_url or "").strip():
+    if control_url:
         registrar = ControlPlaneRegistrar(
-            control_url=str(args.control_url),
+            control_url=control_url,
             cluster_token=args.cluster_token,
             node_id=args.node_id,
             agent_port=int(args.port),
             vendor=args.vendor,
             capabilities_fn=svc.capabilities,
             topology_fn=svc.probe_topology,
-            host_ip=str(args.host_ip or ""),
+            host_ip=advertised_host_ip,
             interval_sec=float(args.heartbeat_interval),
             telemetry_snapshot_fn=svc.latest_telemetry,
             sampler_status_fn=svc.get_telemetry_sampler_status,

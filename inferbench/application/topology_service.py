@@ -444,7 +444,7 @@ class TopologyService:
         rec = self._repo.get_node_topology(node_id)
         if rec is None:
             return True
-        if reported_fingerprint and rec.get("fingerprint") != reported_fingerprint:
+        if not reported_fingerprint or rec.get("fingerprint") != reported_fingerprint:
             return True
         return False
 

@@ -62,6 +62,13 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 - `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
 - 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供 `handback_v2` 导出与 Zone B Warehouse）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
 
+## 节点与推理拓扑
+
+- Node Agent 的只读 `GET /v1/topology` 通过 `collect_node_topology` 采集硬件互连/NUMA、K8s 容器与监听进程，按 PID 聚合多端口单进程并解析 SGLang / vLLM / MindIE 的 TP/PP/DP/EP、PD 角色、KV 传输后端、bootstrap 端口与模型端点。
+- `ControlPlaneRegistrar` 注册时强制推送一次拓扑，后续心跳携带最后成功推送的 `topology_fingerprint`；控制面在缺少基线或指纹不一致时返回 `topology_sync_needed=true`，并按 `topology_push_every` 周期补推兜底。
+- 拓扑快照按稳定主键排序后计算 SHA-256，忽略采集时间、探测耗时等易变字段；控制面规范化 loopback 端点与 bootstrap 主机为注册节点地址，避免 Pull 刷新泄漏 `127.0.0.1` 或产生无意义 revision 抖动。
+- `TopologyService` 持久化最新快照、不可变 revision 与有界变更事件，并以 Union-Find 按 PD/DP 目标、共享网络与集群提示拼接全局 `InferenceClusterTopology`；`/v1/topology/{global,changes}`、`/v1/nodes/{node_id}/topology/refresh` 与 `/v1/topology/refresh-all` 暴露查询与重探。
+
 ## 安全门禁
 
 单次结果 `evaluate_safety_gates`（全部通过才 `PASS`）：

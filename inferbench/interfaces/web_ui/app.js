@@ -42,7 +42,8 @@ function wireKeyboardShortcuts() {
   document.addEventListener("keydown", (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       if (!state.connected) return;
-      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open) return;
+      const observeDialog = $("node-observe-dialog");
+      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open || (observeDialog && observeDialog.open)) return;
       ev.preventDefault();
       setView("runs", { preserveScroll: true });
       ui.expSearch.focus({ preventScroll: true });

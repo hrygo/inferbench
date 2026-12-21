@@ -429,7 +429,22 @@ def _probe_instance_endpoints(
     else:
         pub_host = host_ip if host_ip and host_ip not in ("0.0.0.0", "::") else "127.0.0.1"
         pub_serve_port = mapped_host_port or serve_port
-    probe_hosts: tuple[str, ...] = (container.k8s_pod_ip, "127.0.0.1") if is_pod_net else ("127.0.0.1",)  # type: ignore[assignment]
+
+    def _targets_for_port(port: int) -> tuple[tuple[str, int], ...]:
+        if not is_pod_net:
+            return (("127.0.0.1", port),)
+        targets = [(str(container.k8s_pod_ip), port)]  # type: ignore[union-attr]
+        mapped = _pick_host_port(container, port)
+        if mapped:
+            # hostPort remains reachable from the node even when CNI policies
+            # block host -> pod-IP probes.
+            pair = ("127.0.0.1", int(mapped))
+            if pair not in targets:
+                targets.append(pair)
+        pair = ("127.0.0.1", port)
+        if pair not in targets:
+            targets.append(pair)
+        return tuple(targets)
 
     endpoints: list[DiscoveredEndpoint] = []
     models = list(inst.models)
@@ -440,9 +455,9 @@ def _probe_instance_endpoints(
 
     def _call(path: str, port: int) -> tuple[int | None, str, float | None]:
         t0 = time.monotonic()
-        for target_host in probe_hosts:
+        for target_host, target_port in _targets_for_port(port):
             try:
-                code, body = http_get(f"http://{target_host}:{port}{path}", timeout_sec)
+                code, body = http_get(f"http://{target_host}:{target_port}{path}", timeout_sec)
                 return code, body, round((time.monotonic() - t0) * 1000.0, 1)
             except Exception:
                 continue
