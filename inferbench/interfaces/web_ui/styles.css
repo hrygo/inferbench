@@ -1,97 +1,155 @@
 :root {
   color-scheme: light dark;
-  --bg: #f5f5f7;
-  --bg-deep: #ececf0;
-  --sidebar: rgba(242, 242, 247, 0.9);
-  --topbar: rgba(250, 250, 252, 0.82);
-  --surface: #ffffff;
-  --surface-raised: #ffffff;
-  --surface-muted: rgba(118, 118, 128, 0.08);
-  --surface-hover: rgba(118, 118, 128, 0.12);
-  --surface-pressed: rgba(118, 118, 128, 0.18);
-  --field: #ffffff;
-  --text: #1d1d1f;
-  --text-secondary: #6e6e73;
-  --text-tertiary: #86868b;
-  --separator: rgba(60, 60, 67, 0.12);
-  --separator-strong: rgba(60, 60, 67, 0.22);
-  --blue: #007aff;
-  --blue-strong: #0066d6;
-  --blue-soft: rgba(0, 122, 255, 0.12);
-  --green: #248a3d;
-  --green-bright: #34c759;
-  --green-soft: rgba(52, 199, 89, 0.14);
-  --orange: #b25000;
-  --orange-bright: #ff9500;
-  --orange-soft: rgba(255, 149, 0, 0.15);
-  --red: #d70015;
-  --red-bright: #ff3b30;
-  --red-soft: rgba(255, 59, 48, 0.13);
-  --purple: #5856d6;
-  --purple-soft: rgba(88, 86, 214, 0.12);
-  --teal: #007c89;
-  --teal-soft: rgba(48, 176, 199, 0.14);
-  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.05), 0 8px 22px rgba(0, 0, 0, 0.05);
-  --shadow-md: 0 12px 34px rgba(0, 0, 0, 0.11), 0 2px 8px rgba(0, 0, 0, 0.05);
-  --shadow-lg: 0 28px 80px rgba(0, 0, 0, 0.24), 0 8px 24px rgba(0, 0, 0, 0.10);
-  --radius-sm: 7px;
-  --radius-md: 10px;
+
+  /* 小原家族设计 Token（XiaoYuan Work Family Design Tokens · 瓷白藏蓝） */
+  --xy-navy: #003584;
+  --xy-accent: #2563EB;
+  --xy-accent-deep: #1D4ED8;
+  --xy-accent-ink: #1D4ED8;
+  --xy-accent-soft: rgba(37, 99, 235, 0.08);
+  --xy-accent-ring: rgba(37, 99, 235, 0.18);
+  --xy-cyan: #0099CC;
+  --xy-cyan-ink: #0369A1;
+  --xy-cyan-soft: rgba(0, 153, 204, 0.10);
+  --xy-indigo: #4F46E5;
+  --xy-indigo-soft: rgba(79, 70, 229, 0.10);
+  --xy-brand-gradient: linear-gradient(135deg, #1D4ED8 0%, #0369A1 100%);
+  --xy-btn-primary-bg: linear-gradient(180deg, #2B6CF6 0%, #1D4ED8 100%);
+  --xy-btn-primary-hover-bg: linear-gradient(180deg, #2563EB 0%, #1E40AF 100%);
+  --xy-bg: #F4F8FC;
+  --xy-bg-glow:
+    radial-gradient(ellipse 80% 42% at 50% -14%, rgba(0, 53, 132, 0.09), transparent 72%),
+    radial-gradient(circle at 92% 8%, rgba(37, 99, 235, 0.05), transparent 42%);
+  --xy-header-bg: rgba(244, 248, 252, 0.88);
+  --xy-sidebar-bg: #FFFFFF;
+  --xy-surface: #FFFFFF;
+  --xy-surface-subtle: #F8FAFC;
+  --xy-surface-hover: #F1F5F9;
+  --xy-border: #D7E3F0;
+  --xy-border-strong: #CBD5E1;
+  --xy-ink: #0C2344;
+  --xy-ink-muted: #334B69;
+  --xy-ink-subtle: #475569;
+  --xy-success: #047857;
+  --xy-success-bright: #059669;
+  --xy-success-soft: #ECFDF5;
+  --xy-warn: #B45309;
+  --xy-warn-bright: #D97706;
+  --xy-warn-soft: #FFFBEB;
+  --xy-danger: #B91C1C;
+  --xy-danger-soft: #FEF2F2;
+  --xy-shadow-xs: 0 1px 3px rgba(14, 42, 82, 0.06);
+  --xy-shadow-sm: 0 2px 8px rgba(14, 42, 82, 0.04);
+  --xy-shadow-md: 0 12px 32px -12px rgba(14, 42, 82, 0.10), 0 2px 8px rgba(14, 42, 82, 0.04);
+  --xy-shadow-lg: 0 24px 64px -16px rgba(12, 35, 68, 0.24), 0 8px 24px rgba(12, 35, 68, 0.08);
+  --xy-shadow-btn: 0 6px 16px -6px rgba(37, 99, 235, 0.42);
+  --xy-backdrop: rgba(12, 35, 68, 0.44);
+
+  /* InferBench component aliases mapped to XiaoYuan Work tokens */
+  --bg: var(--xy-bg);
+  --bg-deep: #E9EFF6;
+  --sidebar: var(--xy-sidebar-bg);
+  --topbar: var(--xy-header-bg);
+  --surface: var(--xy-surface);
+  --surface-raised: var(--xy-surface);
+  --surface-muted: var(--xy-surface-subtle);
+  --surface-hover: var(--xy-surface-hover);
+  --surface-pressed: rgba(148, 163, 184, 0.22);
+  --field: var(--xy-surface);
+  --text: var(--xy-ink);
+  --text-secondary: var(--xy-ink-muted);
+  --text-tertiary: var(--xy-ink-subtle);
+  --separator: var(--xy-border);
+  --separator-strong: var(--xy-border-strong);
+  --blue: var(--xy-accent);
+  --blue-strong: var(--xy-accent-deep);
+  --blue-soft: var(--xy-accent-soft);
+  --green: var(--xy-success);
+  --green-bright: var(--xy-success-bright);
+  --green-soft: var(--xy-success-soft);
+  --orange: var(--xy-warn);
+  --orange-bright: var(--xy-warn-bright);
+  --orange-soft: var(--xy-warn-soft);
+  --red: var(--xy-danger);
+  --red-bright: var(--xy-danger);
+  --red-soft: var(--xy-danger-soft);
+  --purple: var(--xy-indigo);
+  --purple-soft: var(--xy-indigo-soft);
+  --teal: var(--xy-cyan-ink);
+  --teal-soft: var(--xy-cyan-soft);
+  --shadow-xs: var(--xy-shadow-xs);
+  --shadow-sm: var(--xy-shadow-sm);
+  --shadow-md: var(--xy-shadow-md);
+  --shadow-lg: var(--xy-shadow-lg);
+  --radius-sm: 8px;
+  --radius-md: 12px;
   --radius-lg: 16px;
-  --radius-xl: 22px;
+  --radius-xl: 20px;
   --topbar-height: 54px;
   --sidebar-width: 232px;
-  --font-body: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Microsoft YaHei", sans-serif;
-  --font-display: -apple-system, BlinkMacSystemFont, "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Helvetica Neue", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, "SF Mono", "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --font-body: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-display: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "SFMono-Regular", "Cascadia Code", "Roboto Mono", Consolas, monospace;
   --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
-  --terminal-bg: #111214;
-  --terminal-head: #1b1c20;
-  --terminal-ink: #f2f2f7;
-  --terminal-muted: #98989d;
-  --terminal-line: rgba(255, 255, 255, 0.1);
+  --terminal-bg: #0B1220;
+  --terminal-head: #111827;
+  --terminal-ink: #F8FAFC;
+  --terminal-muted: #94A3B8;
+  --terminal-line: rgba(148, 163, 184, 0.18);
 }
 
 @media (prefers-color-scheme: dark) {
   :root {
-    --bg: #000000;
-    --bg-deep: #0b0b0d;
-    --sidebar: rgba(22, 22, 24, 0.9);
-    --topbar: rgba(24, 24, 26, 0.84);
-    --surface: #1c1c1e;
-    --surface-raised: #242426;
-    --surface-muted: rgba(118, 118, 128, 0.16);
-    --surface-hover: rgba(118, 118, 128, 0.22);
-    --surface-pressed: rgba(118, 118, 128, 0.28);
-    --field: #2c2c2e;
-    --text: #f5f5f7;
-    --text-secondary: #a1a1a6;
-    --text-tertiary: #7c7c82;
-    --separator: rgba(255, 255, 255, 0.1);
-    --separator-strong: rgba(255, 255, 255, 0.2);
-    --blue: #0a84ff;
-    --blue-strong: #409cff;
-    --blue-soft: rgba(10, 132, 255, 0.18);
-    --green: #30d158;
-    --green-bright: #30d158;
-    --green-soft: rgba(48, 209, 88, 0.16);
-    --orange: #ff9f0a;
-    --orange-bright: #ff9f0a;
-    --orange-soft: rgba(255, 159, 10, 0.18);
-    --red: #ff453a;
-    --red-bright: #ff453a;
-    --red-soft: rgba(255, 69, 58, 0.18);
-    --purple: #7d7aff;
-    --purple-soft: rgba(125, 122, 255, 0.18);
-    --teal: #64d2ff;
-    --teal-soft: rgba(100, 210, 255, 0.16);
-    --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.34);
-    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.38), 0 12px 28px rgba(0, 0, 0, 0.3);
-    --shadow-md: 0 18px 50px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.32);
-    --shadow-lg: 0 34px 100px rgba(0, 0, 0, 0.72), 0 10px 30px rgba(0, 0, 0, 0.42);
-    --terminal-bg: #0b0b0d;
-    --terminal-head: #17171a;
+    /* 深渊石板（Dark） */
+    --xy-navy: #93C5FD;
+    --xy-accent: #3B82F6;
+    --xy-accent-deep: #2563EB;
+    --xy-accent-ink: #60A5FA;
+    --xy-accent-soft: rgba(59, 130, 246, 0.14);
+    --xy-accent-ring: rgba(59, 130, 246, 0.28);
+    --xy-cyan: #00D2FE;
+    --xy-cyan-ink: #38BDF8;
+    --xy-cyan-soft: rgba(0, 210, 254, 0.12);
+    --xy-indigo: #818CF8;
+    --xy-indigo-soft: rgba(129, 140, 248, 0.18);
+    --xy-btn-primary-bg: linear-gradient(180deg, #3B82F6 0%, #2563EB 100%);
+    --xy-btn-primary-hover-bg: linear-gradient(180deg, #60A5FA 0%, #2563EB 100%);
+    --xy-bg: #090E1A;
+    --xy-bg-glow:
+      radial-gradient(ellipse 80% 48% at 50% -18%, rgba(37, 99, 235, 0.24), transparent 72%),
+      radial-gradient(circle at 86% 88%, rgba(0, 210, 254, 0.08), transparent 45%);
+    --xy-header-bg: rgba(9, 14, 26, 0.88);
+    --xy-sidebar-bg: #0D1424;
+    --xy-surface: #111827;
+    --xy-surface-subtle: #0F172A;
+    --xy-surface-hover: rgba(255, 255, 255, 0.05);
+    --xy-border: rgba(148, 163, 184, 0.18);
+    --xy-border-strong: rgba(148, 163, 184, 0.30);
+    --xy-ink: #F8FAFC;
+    --xy-ink-muted: #CBD5E1;
+    --xy-ink-subtle: #94A3B8;
+    --xy-success: #34D399;
+    --xy-success-bright: #10B981;
+    --xy-success-soft: rgba(16, 185, 129, 0.14);
+    --xy-warn: #FBBF24;
+    --xy-warn-bright: #F59E0B;
+    --xy-warn-soft: rgba(245, 158, 11, 0.14);
+    --xy-danger: #F87171;
+    --xy-danger-soft: rgba(239, 68, 68, 0.14);
+    --xy-shadow-xs: 0 1px 4px rgba(0, 0, 0, 0.36);
+    --xy-shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.32);
+    --xy-shadow-md: 0 20px 48px -14px rgba(0, 0, 0, 0.55);
+    --xy-shadow-lg: 0 28px 80px -16px rgba(0, 0, 0, 0.72), 0 10px 30px rgba(0, 0, 0, 0.42);
+    --xy-shadow-btn: 0 8px 20px -6px rgba(59, 130, 246, 0.45);
+    --xy-backdrop: rgba(2, 6, 23, 0.68);
+    --bg-deep: #0B1220;
+    --surface-raised: #151E31;
+    --surface-pressed: rgba(148, 163, 184, 0.24);
+    --field: rgba(15, 23, 42, 0.72);
+    --red-bright: #DC2626;
+    --terminal-bg: #0B1220;
+    --terminal-head: #0F172A;
   }
 }
 
@@ -115,7 +173,7 @@ body {
   margin: 0;
   overflow-x: hidden;
   color: var(--text);
-  background: var(--bg);
+  background: var(--xy-bg-glow), var(--bg);
   font-family: var(--font-body);
   font-size: 14px;
   line-height: 1.45;
@@ -265,8 +323,8 @@ pre {
   padding: 6px;
   flex: none;
   border-radius: 8px;
-  background: linear-gradient(145deg, #0a84ff 0%, #0062cc 100%);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), 0 2px 6px rgba(0, 104, 220, 0.24);
+  background: var(--xy-brand-gradient);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28), var(--xy-shadow-btn);
 }
 
 .brand-mark i {
@@ -398,14 +456,14 @@ pre {
 }
 
 .btn--primary {
-  border-color: rgba(0, 96, 210, 0.25);
-  background: var(--blue);
+  border-color: rgba(29, 78, 216, 0.3);
+  background: var(--xy-btn-primary-bg);
   color: #fff;
-  box-shadow: 0 1px 2px rgba(0, 79, 180, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  box-shadow: var(--xy-shadow-btn), inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 .btn--primary:hover {
-  background: var(--blue-strong);
+  background: var(--xy-btn-primary-hover-bg);
   color: #fff;
 }
 
@@ -2576,7 +2634,7 @@ dialog {
 }
 
 dialog::backdrop {
-  background: rgba(0, 0, 0, 0.36);
+  background: var(--xy-backdrop);
   -webkit-backdrop-filter: blur(7px);
   backdrop-filter: blur(7px);
   animation: backdrop-in 0.2s ease both;
