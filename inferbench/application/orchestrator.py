@@ -403,6 +403,7 @@ class AutonomousRunUseCase:
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
 
         last_err: ErrorEnvelope | None = None
+        last_prog_emit: list[float] = [0.0]
         for attempt in range(max_retries + 1):
             start_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             running_rec = RunStage(
@@ -442,7 +443,7 @@ class AutonomousRunUseCase:
                     else:
                         self._router.stop(spec.engine, _job_id)
 
-                last_prog_emit = [0.0]
+                last_prog_emit[0] = 0.0
 
                 def _on_progress(prog: dict[str, Any]) -> None:
                     self._live_observer.update_stage_progress(run_id, spec.seq_no, prog)
