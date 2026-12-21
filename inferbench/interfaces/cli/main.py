@@ -409,7 +409,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     import importlib.util
     import platform
 
-    from inferbench.adapters.loadgen.external.toolchain import external_tool_manifest
+    from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, external_tool_manifest
+    from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.cli.control_client import (  # noqa: PLC0415
         DEFAULT_CLIENT_ENV_PATH,
         ControlPlaneHttpClient,
@@ -480,7 +481,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     )
 
     manifest = external_tool_manifest()
-    available_tools = [k for k, v in manifest.items() if isinstance(v, dict) and v.get("available")]
+    availability = ExternalToolchain.default().detect(SubprocessCommandRunner(), refresh=True)
+    available_tools = sorted(engine.value for engine, item in availability.items() if getattr(item, "available", False))
     add_check(
         "external_toolchains",
         "PASS" if available_tools else "WARN",
@@ -498,9 +500,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
             )
             health = client.health()
             nodes = client.list_nodes()
+            healthy = bool(health.get("ok")) or str(health.get("status") or "").strip().lower() in {"ok", "healthy", "pass"}
             add_check(
                 "control_plane",
-                "PASS" if health.get("ok") else "FAIL",
+                "PASS" if healthy else "FAIL",
                 {"health": health, "node_count": len(nodes) if isinstance(nodes, list) else 0},
             )
         except Exception as exc:
