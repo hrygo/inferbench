@@ -10,6 +10,12 @@ const EVENT_TYPE_META = {
   experiment_failed: { label: "实验失败", cat: "experiment" },
   job_reconciled: { label: "任务对账", cat: "experiment" },
   stage_running: { label: "阶段执行", cat: "experiment" },
+  stage_progress: { label: "阶段进度", cat: "experiment" },
+  stage_completed: { label: "阶段完成", cat: "experiment" },
+  stage_failed: { label: "阶段失败", cat: "experiment" },
+  safety_gate_tripped: { label: "红线熔断", cat: "experiment" },
+  lease_renew_warning: { label: "租约告警", cat: "node" },
+  lease_renewed: { label: "租约恢复", cat: "node" },
   node_registered: { label: "节点注册", cat: "node" },
   node_deleted: { label: "节点移除", cat: "node" },
   preflight_collected: { label: "S0 预检", cat: "node" },
@@ -75,6 +81,14 @@ function resolveEventSummary(item) {
 function pushActivityEvent(raw) {
   let parsed = null;
   try { parsed = JSON.parse(String(raw || "")); } catch (err) { parsed = { type: "raw", message: String(raw || "") }; }
+  if (parsed && parsed.type === "telemetry_sample") {
+    if (typeof ingestTelemetrySampleEvent === "function") ingestTelemetrySampleEvent(parsed);
+    return parsed;
+  }
+  if (parsed && parsed.type === "stage_progress") {
+    if (typeof ingestLiveProgressEvent === "function") ingestLiveProgressEvent(parsed);
+    return parsed;
+  }
   const meta = classifyEvent(parsed);
   const item = {
     id: (parsed && parsed.seq) || (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),

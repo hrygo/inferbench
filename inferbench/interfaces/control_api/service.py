@@ -623,11 +623,25 @@ class ControlPlaneService:
         )
 
         control_engines = sorted(self._detect_available_engines(node_id="", load_mode=LoadMode.REMOTE))
+        engine_details: dict[str, dict[str, Any]] = {
+            LoadGenEngine.HTTPX.value: {"available": True, "version": __version__, "source": "builtin"}
+        }
+        for eng in (LoadGenEngine.EVALSCOPE, LoadGenEngine.SGLANG_BENCH, LoadGenEngine.VLLM_BENCH):
+            av = self.router.availability(eng)
+            if av is None:
+                engine_details[eng.value] = {"available": False, "version": "", "source": "unregistered"}
+            else:
+                engine_details[eng.value] = {
+                    "available": bool(getattr(av, "available", False)),
+                    "version": str(getattr(av, "version", "") or ""),
+                    "source": str(getattr(av, "source", "") or ""),
+                }
         return {
             "categories": dict(ATOM_CATEGORIES),
             "atoms": list_atoms(category=category),
             "recipes": list_recipes(),
             "control_available_engines": control_engines,
+            "control_engine_details": engine_details,
         }
 
     def compose_experiment(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
@@ -652,6 +666,8 @@ class ControlPlaneService:
             description=str(payload.get("description") or ""),
             available_engines=available_engines,
             overrides=payload.get("overrides") or None,
+            intensity=str(payload.get("intensity") or "standard"),
+            execution_policy=payload.get("execution_policy") or None,
         )
         if not bool(payload.get("create_draft", True)):
             return {"composed_spec": spec}
@@ -667,10 +683,30 @@ class ControlPlaneService:
             raise KeyError(f"Experiment not found: {experiment_id}")
         plan = self.repo.get_latest_plan(experiment_id)
         runs = self.repo.list_runs(experiment_ids=(experiment_id,))
+        latest_run = runs[0] if runs else None
+        stages = [s.to_dict() for s in self.repo.list_run_stages(latest_run.run_id)] if latest_run else []
+        live = self.orchestrator.get_live_snapshot(latest_run.run_id) if latest_run else None
         return {
             "experiment": exp.to_dict(),
             "plan": plan.to_dict() if plan else None,
             "runs": [r.to_dict() for r in runs],
+            "stages": stages,
+            "live": live,
+        }
+
+    def get_run_telemetry(self, run_id: str, *, limit: int = 180) -> dict[str, Any]:
+        run = self.repo.get_run(run_id)
+        if run is None:
+            raise KeyError(f"Run not found: {run_id}")
+        cap = max(10, min(600, int(limit)))
+        live_series = self.orchestrator.get_live_telemetry(run_id)
+        if live_series and run.status == ExperimentStatus.RUNNING:
+            return {"run_id": run_id, "source": "live", "samples": live_series[-cap:]}
+        disk_series = self.artifacts.read_telemetry_series(Path(run.artifact_dir), limit=cap) if run.artifact_dir else []
+        return {
+            "run_id": run_id,
+            "source": "artifact" if disk_series else "live",
+            "samples": disk_series if disk_series else live_series[-cap:],
         }
 
     @staticmethod

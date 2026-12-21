@@ -1,7 +1,7 @@
 # InferBench Agent Skills 体系总览
 
 InferBench 用 **1 个主控编排 Skill + 4 个职责正交的专业 Skill** 覆盖 **控制面 → 双模双轨发压 → 异步导出 → 离线分析 → 质量门禁与本地 K8s 仿真** 全链路。技能位于 `.agents/skills/`，可被任何支持 Agent Skills 的客户端加载。
-当前代码面：18 个内置 profile（另加零压测 `env_probe`）、13 个原子实验、5 套场景配方、5 个 `init-spec` 预设；`tool_contract.json` 的 `tools` 为 18 个 `inferbench api` 工具，`node_deploy_tools` 为 6 个节点 SSH 部署 HTTP 工具。
+当前代码面：24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验、7 套场景配方、5 个 `init-spec` 预设；`tool_contract.json` 的 `tools` 为 18 个 `inferbench api` 工具，`node_deploy_tools` 为 6 个节点 SSH 部署 HTTP 工具。
 
 ## 1. 技能矩阵与职责边界
 
@@ -9,7 +9,7 @@ InferBench 用 **1 个主控编排 Skill + 4 个职责正交的专业 Skill** �
 | --- | --- | --- | --- |
 | **`inferbench-operator`** | `.agents/skills/inferbench-operator/SKILL.md` | **主控编排**：两阶段“人工确认前规划 → 确认后无人值守执行”、作业等待与异步导出 | 节点扩容细则、代码回归门禁 |
 | **`inferbench-fleet`** | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点注册、心跳、时钟漂移（`< 100 ms`）、`bootstrap-agent.sh`、Web UI SSH 一键部署（安装包上传 / ssh-test / deploy-agent / agent_verified / 节点删除）、协议版本与互斥租约 | 实验矩阵设计、离线判分 |
-| **`inferbench-loadgen`** | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote` / `local_agent` × `httpx` / `evalscope` / `sglang_bench` / `vllm_bench`、18 个 profile 选型（含 `conversation_replay`）、`portable` 与 `native` 离线边界 | 节点部署、离线报告渲染 |
+| **`inferbench-loadgen`** | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote` / `local_agent` × `httpx` / `evalscope` / `sglang_bench` / `vllm_bench`、24 个 profile 选型（含 `conversation_replay`、`soak_endurance` 等）、`portable` 与 `native` 离线边界 | 节点部署、离线报告渲染 |
 | **`inferbench-analysis`** | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：隔离/净化、逐轮证据入库、S0 审计与硬件/运行时元数据抽取、5 维智力沙箱与真实 intel 套件判分、TP4 H1–H6 分诊、`warehouse inspect` / `backup`、`evidence verify` 与 `tuning-evidence-publication/v2` 发布 | 在线发起压测、节点管理、周报台账直写 |
 | **`inferbench-qa`** | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`build-kit`、`ruff` + 回归单测、`ErrorEnvelope` 分层分诊、防黑洞等待（`<= 95s`）、本地 K8s 仿真 | 替代人工确认实验计划 |
 

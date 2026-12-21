@@ -21,6 +21,7 @@ function initRunsUi() {
   ui.detailMeta = $("exp-detail-meta");
   ui.detailActions = $("exp-detail-actions");
   ui.detailExportStatus = $("exp-detail-export-status");
+  ui.detailObserve = $("exp-detail-observe");
   ui.detailKpis = $("exp-detail-kpis");
   ui.detailInsights = $("exp-detail-insights");
   ui.detailStages = $("exp-detail-stages");
@@ -116,9 +117,11 @@ function renderLedger() {
       actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
     }
     actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
+    const liveEv = (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
+    const liveNote = liveEv && liveEv.stage_name ? ('<span class="exp-live-note">' + esc(liveEv.stage_name) + (liveEv.current_tps ? (' · ' + esc(formatNumber(liveEv.current_tps, 1)) + ' tok/s') : "") + '</span>') : "";
     return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '">' +
       '<td><div class="exp-main"><span class="exp-name">' + esc(name) + '</span>' +
-        '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "") + '</span></div></td>' +
+        '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "") + liveNote + '</span></div></td>' +
       '<td>' + expBadge(status) + '</td>' +
       '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
       '<td><div class="exp-actions">' + actions.join("") + '</div></td>' +
@@ -198,6 +201,7 @@ function renderStageCard(stage, summary, maxVals) {
   const gateHtml = stage.gate_verdict
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
 
+  const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
   return '<article class="stage-card" data-gate="' + esc(gateClass) + '">' +
     '<div class="stage-head">' +
       '<div>' +
@@ -206,6 +210,7 @@ function renderStageCard(stage, summary, maxVals) {
       '</div>' +
       '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
     '</div>' +
+    gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
     '<dl class="stage-metric-grid">' + metricHtml + '</dl>' +
   '</article>';
@@ -249,7 +254,9 @@ function renderDetail(data) {
   const runs = Array.isArray(data.runs) ? data.runs : [];
   const latestRun = runs.length ? runs[runs.length - 1] : null;
   const summary = latestRun && latestRun.summary && typeof latestRun.summary === "object" ? latestRun.summary : {};
-  const stages = Array.isArray(summary.stages) ? summary.stages : [];
+  const liveStages = Array.isArray(data.stages) ? data.stages : [];
+  const stages = Array.isArray(summary.stages) && summary.stages.length ? summary.stages : liveStages;
+  const liveSnap = data.live || null;
   const planStages = Array.isArray(plan.stages) ? plan.stages : [];
   const expId = String(exp.experiment_id || "");
   const statusUp = String(exp.status || "").toUpperCase();
@@ -308,6 +315,27 @@ function renderDetail(data) {
 
   ui.detailInsights.innerHTML = latestRun ? renderInsightsSection(summary.atomic_insights, latestRun, summary.error) : "";
 
+  if (ui.detailObserve && typeof renderLiveMissionControl === "function") {
+    const insights = summary.atomic_insights && typeof summary.atomic_insights === "object" ? summary.atomic_insights : {};
+    const obsParts = [];
+    if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
+      obsParts.push(renderLiveMissionControl(liveSnap, stages, planStages));
+    }
+    const chartFallback = { soakWindows: insights.soak_windows, stages };
+    if (latestRun && latestRun.run_id) {
+      obsParts.push('<div data-telemetry-slot="1">' + renderTelemetryCharts([], chartFallback) + '</div>');
+    }
+    if (typeof renderSoakDriftSection === "function") {
+      const driftHtml = renderSoakDriftSection(insights.soak_windows, insights.soak_drift);
+      if (driftHtml) obsParts.push(driftHtml);
+    }
+    ui.detailObserve.hidden = obsParts.length === 0;
+    ui.detailObserve.innerHTML = obsParts.join("");
+    if (latestRun && latestRun.run_id && typeof fetchAndRenderRunTelemetry === "function") {
+      void fetchAndRenderRunTelemetry(latestRun.run_id, expId, ui.detailObserve, chartFallback);
+    }
+  }
+
   const blocks = [];
   if (summary.error) blocks.push(renderErrorCallout("运行失败", summary.error));
   if (stages.length) {
@@ -341,6 +369,7 @@ async function loadExperimentDetail(expId, options) {
     ui.detailMeta.textContent = String(expId);
     ui.detailActions.innerHTML = "";
     ui.detailKpis.hidden = true;
+    if (ui.detailObserve) { ui.detailObserve.hidden = true; ui.detailObserve.innerHTML = ""; }
     ui.detailInsights.innerHTML = "";
     ui.detailStages.innerHTML = '<p class="empty-note">正在读取计划与运行结果…</p>';
   }

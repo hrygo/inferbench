@@ -11,6 +11,11 @@ from __future__ import annotations
 
 from typing import Any, Collection, Sequence
 
+from inferbench.application.atom_catalog_extended import (
+    EXTENDED_ATOM_CATALOG,
+    EXTENDED_ATOM_CATEGORIES,
+    EXTENDED_SCENARIO_RECIPES,
+)
 from inferbench.domain.models import (
     AtomSpec,
     AtomStageTemplate,
@@ -28,6 +33,7 @@ ATOM_CATEGORIES: dict[str, str] = {
     "slo_capacity": "SLO Goodput 与容量边界",
     "quality_gate": "结构化输出与 5 维智能门禁",
     "trace_replay": "真实重尾 Trace 回放",
+    **EXTENDED_ATOM_CATEGORIES,
 }
 
 ATOM_CATALOG: dict[str, AtomSpec] = {
@@ -420,6 +426,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
         ),
     ),
+    **EXTENDED_ATOM_CATALOG,
 }
 
 SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
@@ -484,6 +491,7 @@ SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
         ),
         target_use_case="集群扩容定容与 SLA 并发上限标定",
     ),
+    **EXTENDED_SCENARIO_RECIPES,
 }
 
 
@@ -535,6 +543,53 @@ def resolve_atom_engine(
     return LoadGenEngine(atom.fallback_engine).value
 
 
+_INTENSITY_SCALES: dict[str, float] = {
+    "quick": 0.5,
+    "standard": 1.0,
+    "heavy": 2.0,
+}
+
+
+def _normalize_execution_policy(
+    raw: dict[str, Any] | None,
+    *,
+    recipe_id: str | None = None,
+) -> dict[str, Any]:
+    src = dict(raw or {})
+    default_failure = "continue_on_failure" if recipe_id == "soak_24h_unattended" else "fail_fast"
+    failure_policy = str(src.get("failure_policy") or default_failure).strip().lower()
+    if failure_policy not in ("fail_fast", "continue_on_failure"):
+        failure_policy = default_failure
+    policy: dict[str, Any] = {"failure_policy": failure_policy}
+    int_bounds = (
+        ("max_stage_retries", 0, 5),
+        ("warmup_requests", 0, 16),
+        ("transient_retry_max", 0, 5),
+        ("circuit_breaker_threshold", 3, 100),
+        ("worker_processes", 1, 8),
+        ("soak_duration_sec", 60, 86400),
+    )
+    for key, lo, hi in int_bounds:
+        if src.get(key) is not None and str(src.get(key)).strip() != "":
+            policy[key] = max(lo, min(hi, int(src[key])))
+    if src.get("hbm_abort_pct") is not None and str(src.get("hbm_abort_pct")).strip() != "":
+        policy["hbm_abort_pct"] = max(70.0, min(99.0, float(src["hbm_abort_pct"])))
+    if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
+        rr = float(src["request_rate"])
+        if rr > 0:
+            policy["request_rate"] = round(rr, 3)
+    if src.get("slo_ttft_ms") is not None and str(src.get("slo_ttft_ms")).strip() != "":
+        policy["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
+    if src.get("slo_tpot_ms") is not None and str(src.get("slo_tpot_ms")).strip() != "":
+        policy["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
+    if recipe_id == "soak_24h_unattended":
+        policy.setdefault("soak_duration_sec", 86400)
+        policy.setdefault("transient_retry_max", 2)
+        policy.setdefault("circuit_breaker_threshold", 15)
+        policy.setdefault("warmup_requests", 2)
+    return policy
+
+
 def compose_experiment_spec(
     *,
     node_id: str,
@@ -549,12 +604,20 @@ def compose_experiment_spec(
     description: str = "",
     available_engines: Collection[str] | None = None,
     overrides: dict[str, dict[str, Any]] | None = None,
+    intensity: str = "standard",
+    execution_policy: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compose a plan_experiment()-compatible spec from atom_ids and/or a scenario recipe."""
 
     LoadMode(load_mode)
     if engine != "auto":
         LoadGenEngine(engine)
+
+    intensity_key = str(intensity or "standard").strip().lower()
+    if intensity_key not in _INTENSITY_SCALES:
+        raise ValueError(f"Unsupported intensity {intensity!r}; supported={sorted(_INTENSITY_SCALES)}")
+    scale = _INTENSITY_SCALES[intensity_key]
+    policy = _normalize_execution_policy(execution_policy, recipe_id=recipe_id)
 
     selected_ids: list[str] = []
     recipe_obj: ScenarioRecipe | None = None
@@ -592,8 +655,37 @@ def compose_experiment_spec(
             extra.update(atom_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
+            extra["execution_policy"] = dict(policy)
+            for flat_key in (
+                "warmup_requests",
+                "transient_retry_max",
+                "circuit_breaker_threshold",
+                "worker_processes",
+                "hbm_abort_pct",
+            ):
+                if flat_key in policy:
+                    extra.setdefault(flat_key, policy[flat_key])
+            if "request_rate" in policy and "request_rate" not in atom_extra_ov and tmpl.profile != "env_probe":
+                extra["request_rate"] = policy["request_rate"]
+            if "slo_ttft_ms" in policy:
+                extra["slo_ttft_ms"] = policy["slo_ttft_ms"]
+            if "slo_tpot_ms" in policy:
+                extra["slo_tpot_ms"] = policy["slo_tpot_ms"]
+            if tmpl.profile == "soak_endurance":
+                if "duration_sec" not in atom_extra_ov and "soak_duration_sec" in policy:
+                    extra["duration_sec"] = int(policy["soak_duration_sec"])
+                dur = int(extra.get("duration_sec", tmpl.estimated_duration_sec) or 300)
+                if "window_sec" not in atom_extra_ov:
+                    extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
+
+            is_probe = tmpl.profile == "env_probe"
+            def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
+            def_reqs = tmpl.num_requests if is_probe else max(1, int(round(tmpl.num_requests * scale)))
+            est_dur = int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
+            if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
+                est_dur = max(est_dur, int(extra["duration_sec"]))
 
             st: dict[str, Any] = {
                 "seq_no": seq,
@@ -601,13 +693,13 @@ def compose_experiment_spec(
                 "node_id": node_id,
                 "profile": tmpl.profile,
                 "load_mode": load_mode,
-                "engine": LoadGenEngine.HTTPX.value if tmpl.profile == "env_probe" else resolved_eng,
+                "engine": LoadGenEngine.HTTPX.value if is_probe else resolved_eng,
                 "model": str(atom_ov.get("model", model)),
-                "concurrency": int(atom_ov.get("concurrency", tmpl.concurrency)),
-                "num_requests": int(atom_ov.get("num_requests", tmpl.num_requests)),
+                "concurrency": max(1, int(atom_ov.get("concurrency", def_conc))),
+                "num_requests": max(1, int(atom_ov.get("num_requests", def_reqs))),
                 "prompt_tokens": int(atom_ov.get("prompt_tokens", tmpl.prompt_tokens)),
                 "max_tokens": int(atom_ov.get("max_tokens", tmpl.max_tokens)),
-                "estimated_duration_sec": int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec)),
+                "estimated_duration_sec": max(1, est_dur),
                 "extra_params": extra,
             }
             if urls:
@@ -631,12 +723,15 @@ def compose_experiment_spec(
         "notes": (
             f"composed_atoms={','.join(selected_ids)}; "
             f"recipe={recipe_obj.recipe_id if recipe_obj else 'custom'}; "
-            f"engine_mode={engine}"
+            f"engine_mode={engine}; intensity={intensity_key}; "
+            f"failure_policy={policy['failure_policy']}"
         ),
         "stages": stages,
         "metadata": {
             "recipe_id": recipe_obj.recipe_id if recipe_obj else None,
             "atom_ids": selected_ids,
             "resolved_engines": resolved_engines,
+            "intensity": intensity_key,
+            "execution_policy": policy,
         },
     }

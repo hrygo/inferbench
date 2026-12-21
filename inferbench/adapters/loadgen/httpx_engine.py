@@ -1,4 +1,4 @@
-"""Built-in async SSE load generator (httpx primary, stdlib urllib fallback) & profile payload contract."""
+"""Built-in async SSE load generator (httpx primary, stdlib urllib fallback) with 24h soak resilience."""
 
 from __future__ import annotations
 
@@ -12,11 +12,20 @@ import time
 import urllib.error
 import urllib.request
 import zlib
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from inferbench.adapters.loadgen.resilience import (
+    BoundedReservoir,
+    CircuitBreaker,
+    PoissonPacer,
+    RollingSoakTracker,
+    StreamingTraceWriter,
+    is_retryable_failure,
+    retry_backoff_sec,
+)
 from inferbench.domain.calculators import percentile
 from inferbench.domain.models import (
     LoadGenEngine,
@@ -31,6 +40,8 @@ try:
     import httpx  # type: ignore[import-not-found]
 except ImportError:  # pragma: no cover
     httpx = None
+
+ProgressCallback = Callable[[dict[str, Any]], None]
 
 
 @dataclass(frozen=True)
@@ -63,8 +74,7 @@ def check_open_file_limit(min_fd: int = 65535) -> dict[str, int | bool]:
 def crc32_session_route(user_id: str, urls: tuple[str, ...]) -> str:
     if not urls:
         return ""
-    idx = (zlib.crc32(user_id.encode("utf-8")) & 0xFFFFFFFF) % len(urls)
-    return urls[idx]
+    return urls[(zlib.crc32(user_id.encode("utf-8")) & 0xFFFFFFFF) % len(urls)]
 
 
 def round_robin_route(seq_idx: int, urls: tuple[str, ...]) -> str:
@@ -77,19 +87,15 @@ def _normalize_chat_url(base_url: str) -> str:
     u = base_url.rstrip("/")
     if u.endswith("/v1/chat/completions") or u.endswith("/v1/completions"):
         return u
-    if u.endswith("/v1"):
-        return f"{u}/chat/completions"
-    return f"{u}/v1/chat/completions"
+    return f"{u}/chat/completions" if u.endswith("/v1") else f"{u}/v1/chat/completions"
 
 
 def _prompt_sha256(payload: dict[str, Any]) -> str:
-    msgs = payload.get("messages") or payload.get("prompt") or ""
-    raw = json.dumps(msgs, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    raw = json.dumps(payload.get("messages") or payload.get("prompt") or "", sort_keys=True, ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
 def _partition_requests(planned: list[PlannedRequest], shards: int) -> list[list[PlannedRequest]]:
-    """Partition planned requests into up to `shards` balanced non-empty chunks."""
     count = max(1, min(shards, len(planned))) if planned else 1
     if count == 1:
         return [list(planned)]
@@ -121,8 +127,140 @@ def _execute_shard_worker(
     return engine._execute_single_process(shard, spec=spec, stop_ev=threading.Event())
 
 
+def _parse_sse_json(raw_line: str) -> tuple[str, str, str] | None:
+    """Return (content_delta, reasoning_delta, finish_reason) or None if non-data/DONE."""
+    line = raw_line.strip()
+    if not line.startswith("data:"):
+        return None
+    data_str = line[5:].strip()
+    if data_str == "[DONE]":
+        return ("__DONE__", "", "")
+    try:
+        obj = json.loads(data_str)
+    except json.JSONDecodeError:
+        return None
+    choice = (obj.get("choices") or [{}])[0]
+    delta = choice.get("delta") or {}
+    c_txt = str(delta.get("content") or "")
+    r_txt = str(delta.get("reasoning_content") or "")
+    fr = str(choice.get("finish_reason") or "")
+    return (c_txt, r_txt, fr)
+
+
+def _strip_code_fence(raw_text: str) -> str:
+    txt = raw_text.strip()
+    if txt.startswith("```"):
+        lines = txt.splitlines()
+        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
+            return "\n".join(lines[1:-1]).strip()
+    return txt
+
+
+def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
+    if cycle == 0:
+        return req
+    return PlannedRequest(
+        req_id=f"{req.req_id}_c{cycle}",
+        template_id=req.template_id,
+        worker_url=req.worker_url,
+        payload=req.payload,
+        prompt_tokens_est=req.prompt_tokens_est,
+        user_id=f"{req.user_id}_c{cycle}",
+        turn_idx=req.turn_idx,
+        is_cold=False,
+        extra=req.extra,
+    )
+
+
+class _LiveAccumulator:
+    """Thread-safe bounded streaming accumulator for 24h runs."""
+
+    def __init__(self, *, total_est: int, duration_sec: float, window_sec: float, progress_cb: ProgressCallback | None) -> None:
+        self.t0 = time.monotonic()
+        self.total_est = max(0, int(total_est))
+        self.duration_sec = max(0.0, float(duration_sec))
+        self.progress_cb = progress_cb
+        self.lock = threading.Lock()
+        self.count = 0
+        self.ok_count = 0
+        self.error_count = 0
+        self.in_flight = 0
+        self.total_out_tokens = 0
+        self.finish_length = 0
+        self.empty_content = 0
+        self.tag_leak = 0
+        self.ttft_gt_120s = 0
+        self.ttfts = BoundedReservoir(capacity=10_000)
+        self.tpots = BoundedReservoir(capacity=10_000)
+        self.itls = BoundedReservoir(capacity=10_000)
+        self.e2es = BoundedReservoir(capacity=10_000)
+        self.cold_ttfts = BoundedReservoir(capacity=5_000)
+        self.warm_ttfts = BoundedReservoir(capacity=5_000)
+        self.soak = RollingSoakTracker(window_sec=window_sec) if self.duration_sec > 0 else None
+        self.last_emit = 0.0
+
+    def record(self, tr: RequestTraceRecord, is_cold: bool) -> None:
+        snap: dict[str, Any] | None = None
+        with self.lock:
+            self.count += 1
+            ok = not tr.error_code and 200 <= tr.http_status < 300
+            if ok:
+                self.ok_count += 1
+                self.total_out_tokens += tr.completion_tokens
+                self.ttfts.add(tr.ttft_ms)
+                self.tpots.add(tr.tpot_ms)
+                self.itls.add(tr.itl_ms)
+                self.e2es.add(tr.e2e_ms)
+                if is_cold:
+                    self.cold_ttfts.add(tr.ttft_ms)
+                else:
+                    self.warm_ttfts.add(tr.ttft_ms)
+                if tr.ttft_ms is not None and tr.ttft_ms > TTFT_HARD_TIMEOUT_MS:
+                    self.ttft_gt_120s += 1
+                if tr.finish_reason == "length":
+                    self.finish_length += 1
+                if tr.content_empty:
+                    self.empty_content += 1
+                if tr.tag_leak_flag:
+                    self.tag_leak += 1
+            else:
+                self.error_count += 1
+            if self.soak is not None:
+                self.soak.record(tr)
+            now = time.monotonic()
+            if self.progress_cb is not None and (now - self.last_emit >= 1.0 or (self.duration_sec <= 0 and self.count == self.total_est)):
+                self.last_emit = now
+                elapsed = max(0.001, now - self.t0)
+                if self.duration_sec > 0:
+                    eta = max(0.0, self.duration_sec - elapsed)
+                else:
+                    rate = self.count / elapsed
+                    eta = max(0.0, (self.total_est - self.count) / rate) if rate > 0 else 0.0
+                snap = {
+                    "completed": self.count,
+                    "total": self.total_est if self.duration_sec <= 0 else None,
+                    "duration_sec": self.duration_sec if self.duration_sec > 0 else None,
+                    "ok_count": self.ok_count,
+                    "error_count": self.error_count,
+                    "in_flight": self.in_flight,
+                    "elapsed_sec": round(elapsed, 1),
+                    "eta_sec": round(eta, 1),
+                    "current_rps": round(self.count / elapsed, 3),
+                    "current_tps": round(self.total_out_tokens / elapsed, 2),
+                    "ttft_p50_ms": self.ttfts.pct(50.0),
+                    "ttft_p95_ms": self.ttfts.pct(95.0),
+                    "tpot_p95_ms": self.tpots.pct(95.0),
+                    "soak_windows": self.soak.recent_windows(12) if self.soak else [],
+                }
+        if snap is not None and self.progress_cb is not None:
+            try:
+                self.progress_cb(snap)
+            except Exception:
+                pass
+
+
 class HttpxAsyncLoadGen:
-    """Built-in LoadGenPort implementation covering all custom cluster profiles & gates."""
+    """Built-in LoadGenPort implementation covering all custom profiles, gates & 24h soak."""
 
     def __init__(self, profile_registry: dict[str, ProfileBuilder], *, worker_processes: int = 1) -> None:
         self._registry = dict(profile_registry)
@@ -153,8 +291,7 @@ class HttpxAsyncLoadGen:
 
     @staticmethod
     def _terminate_pool_processes(pool: ProcessPoolExecutor) -> None:
-        procs = getattr(pool, "_processes", None) or {}
-        for proc in list(procs.values()):
+        for proc in list((getattr(pool, "_processes", None) or {}).values()):
             try:
                 if proc.is_alive():
                     proc.terminate()
@@ -167,6 +304,7 @@ class HttpxAsyncLoadGen:
         *,
         work_dir: Path,
         job_id: str = "",
+        progress_cb: ProgressCallback | None = None,
     ) -> LoadGenExecutionResult:
         if not self.supports(spec.profile):
             raise ValueError(f"Unsupported built-in profile: {spec.profile}")
@@ -178,15 +316,33 @@ class HttpxAsyncLoadGen:
         try:
             planned = self._registry[spec.profile](spec)
             capture_eval = (
-                spec.profile in ("intel", "tool_call_gate")
+                spec.profile in ("intel", "tool_call_gate", "structured_json_constrained")
                 or spec.extra_params.get("sub_profile") == "tp_quality_probe"
             )
             captured_responses: dict[str, str] | None = {} if capture_eval else None
+            duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
+            writer: StreamingTraceWriter | None = None
+            if duration_sec > 0:
+                safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or spec.stage_name))[:48]
+                writer = StreamingTraceWriter(work_dir / f"soak_traces_{safe}.jsonl.gz")
+
             t0 = time.monotonic()
             traces, meta = self._execute_requests(
-                planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, job_id=job_id
+                planned,
+                spec=spec,
+                stop_ev=stop_ev,
+                captured_responses=captured_responses,
+                job_id=job_id,
+                progress_cb=progress_cb,
+                trace_writer=writer,
             )
             wall_sec = max(0.001, time.monotonic() - t0)
+            stream_meta = meta.pop("_stream_stats", None)
+            if writer is not None:
+                traces, dropped = writer.close()
+                meta["streamed_traces_file"] = str(writer._path)
+                meta["traces_dropped_from_ram"] = dropped
+
             normalized = self._aggregate(
                 spec=spec,
                 traces=traces,
@@ -194,8 +350,9 @@ class HttpxAsyncLoadGen:
                 meta=meta,
                 planned=planned,
                 captured_responses=captured_responses,
+                stream_stats=stream_meta,
             )
-            if capture_eval and captured_responses is not None:
+            if capture_eval and captured_responses is not None and spec.profile != "structured_json_constrained":
                 archive = self._write_eval_archive(
                     spec=spec,
                     planned=planned,
@@ -207,11 +364,7 @@ class HttpxAsyncLoadGen:
                 if archive is not None:
                     meta = dict(meta)
                     meta["eval_archive"] = str(archive)
-            return LoadGenExecutionResult(
-                normalized=normalized,
-                traces=tuple(traces),
-                extra_metadata=meta,
-            )
+            return LoadGenExecutionResult(normalized=normalized, traces=tuple(traces), extra_metadata=meta)
         finally:
             if job_id:
                 with self._stop_lock:
@@ -225,14 +378,28 @@ class HttpxAsyncLoadGen:
         spec: StageSpec,
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
+        progress_cb: ProgressCallback | None = None,
+        trace_writer: StreamingTraceWriter | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         if httpx is not None:
             return asyncio.run(
                 self._execute_httpx(
-                    planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses
+                    planned,
+                    spec=spec,
+                    stop_ev=stop_ev,
+                    captured_responses=captured_responses,
+                    progress_cb=progress_cb,
+                    trace_writer=trace_writer,
                 )
             )
-        return self._execute_urllib(planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses)
+        return self._execute_urllib(
+            planned,
+            spec=spec,
+            stop_ev=stop_ev,
+            captured_responses=captured_responses,
+            progress_cb=progress_cb,
+            trace_writer=trace_writer,
+        )
 
     def _execute_requests(
         self,
@@ -242,14 +409,27 @@ class HttpxAsyncLoadGen:
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
         job_id: str = "",
+        progress_cb: ProgressCallback | None = None,
+        trace_writer: StreamingTraceWriter | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
-        if workers > 1 and len(planned) > 1 and not stop_ev.is_set() and captured_responses is None:
+        duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
+        request_rate = max(0.0, float(spec.extra_params.get("request_rate", 0.0) or 0.0))
+        can_mp = (
+            workers > 1
+            and len(planned) > 1
+            and not stop_ev.is_set()
+            and captured_responses is None
+            and duration_sec <= 0
+            and request_rate <= 0
+        )
+        if can_mp:
             chunks = _partition_requests(planned, workers)
             per_worker_conc = max(1, (spec.concurrency + len(chunks) - 1) // len(chunks))
             timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0 if httpx is not None else 120.0))
             api_key = str(spec.extra_params.get("api_key") or "").strip()
             tasks = [(chunk, per_worker_conc, timeout_sec, api_key) for chunk in chunks]
+            transport = "httpx_multiprocess" if httpx is not None else "urllib_multiprocess"
             try:
                 with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
                     if job_id:
@@ -257,22 +437,16 @@ class HttpxAsyncLoadGen:
                             self._active_pools[job_id] = pool
                     if stop_ev.is_set():
                         self._terminate_pool_processes(pool)
-                        if hasattr(pool, "shutdown"):
-                            pool.shutdown(wait=False, cancel_futures=True)
-                        return [self._aborted_trace(r) for r in planned], {
-                            "transport": "httpx_multiprocess" if httpx is not None else "urllib_multiprocess",
-                            "worker_processes": len(chunks),
-                            "aborted": True,
-                        }
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        return [self._aborted_trace(r) for r in planned], {"transport": transport, "worker_processes": len(chunks), "aborted": True}
                     results = list(pool.map(_execute_shard_worker, tasks))
                 traces: list[RequestTraceRecord] = []
                 for shard_traces, _ in results:
                     traces.extend(shard_traces)
-                transport = "httpx_multiprocess" if httpx is not None else "urllib_multiprocess"
                 return traces, {"transport": transport, "worker_processes": len(chunks)}
             except (PermissionError, OSError) as exc:
                 traces, meta = self._execute_single_process(
-                    planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses
+                    planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, progress_cb=progress_cb, trace_writer=trace_writer
                 )
                 meta = dict(meta)
                 meta["worker_processes"] = 1
@@ -280,22 +454,29 @@ class HttpxAsyncLoadGen:
                 return traces, meta
             except Exception:
                 if stop_ev.is_set():
-                    return [self._aborted_trace(r) for r in planned], {
-                        "transport": "httpx_multiprocess" if httpx is not None else "urllib_multiprocess",
-                        "worker_processes": len(chunks),
-                        "aborted": True,
-                    }
+                    return [self._aborted_trace(r) for r in planned], {"transport": transport, "worker_processes": len(chunks), "aborted": True}
                 raise
             finally:
                 if job_id:
                     with self._stop_lock:
                         self._active_pools.pop(job_id, None)
         traces, meta = self._execute_single_process(
-            planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses
+            planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, progress_cb=progress_cb, trace_writer=trace_writer
         )
         meta = dict(meta)
         meta.setdefault("worker_processes", 1)
         return traces, meta
+
+    def _build_pacer(self, spec: StageSpec) -> PoissonPacer | None:
+        rr = float(spec.extra_params.get("request_rate", 0.0) or 0.0)
+        if rr <= 0:
+            return None
+        return PoissonPacer(
+            rr,
+            seed=int(spec.extra_params.get("seed", 42)),
+            burst_multiplier=float(spec.extra_params.get("burst_multiplier", 1.0) or 1.0),
+            burst_every=int(spec.extra_params.get("burst_every", 0) or 0),
+        )
 
     async def _execute_httpx(
         self,
@@ -304,33 +485,125 @@ class HttpxAsyncLoadGen:
         spec: StageSpec,
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
+        progress_cb: ProgressCallback | None = None,
+        trace_writer: StreamingTraceWriter | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         conc = max(1, spec.concurrency)
-        sem = asyncio.Semaphore(conc)
-        timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0))
+        extra = spec.extra_params
+        timeout_sec = float(extra.get("request_timeout_sec", 300.0))
+        read_timeout = float(extra.get("read_timeout_sec", min(timeout_sec, 120.0)))
+        duration_sec = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
+        window_sec = max(5.0, float(extra.get("window_sec", 60.0) or 60.0))
+        warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
+        max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
+        cb = CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15)) if extra.get("circuit_breaker_threshold") else None
+        pacer = self._build_pacer(spec)
+
         headers = {"Content-Type": "application/json"}
-        api_key = str(spec.extra_params.get("api_key") or "").strip()
+        api_key = str(extra.get("api_key") or "").strip()
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        limits = httpx.Limits(
-            max_connections=max(256, conc * 2),
-            max_keepalive_connections=max(64, conc),
-        )
-        async with httpx.AsyncClient(timeout=timeout_sec, limits=limits) as client:
-            async def _one(req: PlannedRequest) -> RequestTraceRecord:
-                async with sem:
-                    if stop_ev.is_set():
-                        return self._aborted_trace(req)
+        timeout = httpx.Timeout(connect=15.0, read=read_timeout, write=30.0, pool=30.0)
+        limits = httpx.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
+        acc = _LiveAccumulator(total_est=len(planned), duration_sec=duration_sec, window_sec=window_sec, progress_cb=progress_cb)
+        collected: list[RequestTraceRecord] = []
+        reasoning_toks = 0
+        total_comp_toks = 0
+        token_lock = threading.Lock()
+        idx_box = [0]
+        deadline = (time.monotonic() + duration_sec) if duration_sec > 0 else 0.0
+        local_stop = threading.Event()
+
+        async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
+            if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned:
+                w_reqs = planned[: min(warmup_n, len(planned))]
+                await asyncio.gather(
+                    *(
+                        self._send_one_httpx(
+                            client, w, headers, stop_ev=stop_ev, captured_responses=None, max_retry=0
+                        )
+                        for w in w_reqs
+                    )
+                )
+                acc.t0 = time.monotonic()
+
+            async def _worker() -> None:
+                nonlocal reasoning_toks, total_comp_toks
+                while not stop_ev.is_set() and not local_stop.is_set():
+                    if duration_sec > 0:
+                        if time.monotonic() >= deadline or not planned:
+                            break
+                        seq = idx_box[0]
+                        idx_box[0] += 1
+                        req = _clone_for_cycle(planned[seq % len(planned)], seq // len(planned))
+                    else:
+                        seq = idx_box[0]
+                        if seq >= len(planned):
+                            break
+                        idx_box[0] += 1
+                        req = planned[seq]
+
+                    if pacer is not None:
+                        delay = pacer.reserve_delay()
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                    if stop_ev.is_set() or local_stop.is_set():
+                        break
                     pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
                     if pause_ms > 0 and req.turn_idx > 0:
                         await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
-                    return await self._send_one_httpx(
-                        client, req, headers, stop_ev=stop_ev, captured_responses=captured_responses
-                    )
+                    with acc.lock:
+                        acc.in_flight += 1
+                    try:
+                        tr, r_tok = await self._send_one_httpx(
+                            client,
+                            req,
+                            headers,
+                            stop_ev=stop_ev,
+                            captured_responses=captured_responses,
+                            max_retry=max_retry,
+                        )
+                    finally:
+                        with acc.lock:
+                            acc.in_flight = max(0, acc.in_flight - 1)
+                    with token_lock:
+                        reasoning_toks += r_tok
+                        total_comp_toks += tr.completion_tokens
+                    acc.record(tr, req.is_cold)
+                    if trace_writer is not None:
+                        trace_writer.append(tr)
+                    else:
+                        collected.append(tr)
+                    if cb is not None:
+                        if not tr.error_code and 200 <= tr.http_status < 300:
+                            cb.record_success()
+                        elif tr.error_code != "ABORTED" and cb.record_failure():
+                            local_stop.set()
+                            stop_ev.set()
+                            break
 
-            traces = list(await asyncio.gather(*(_one(r) for r in planned)))
-        return traces, {"transport": "httpx_async"}
+            worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
+            await asyncio.gather(*(_worker() for _ in range(worker_n)))
+
+        meta: dict[str, Any] = {
+            "transport": "httpx_async",
+            "circuit_breaker_tripped": bool(cb and cb.tripped),
+            "warmup_requests": min(warmup_n, len(planned)) if spec.profile not in ("env_probe", "intel") else 0,
+        }
+        if total_comp_toks > 0 and reasoning_toks > 0:
+            meta["reasoning_tokens_ratio"] = round(reasoning_toks / total_comp_toks, 4)
+        if duration_sec > 0 and acc.soak is not None:
+            windows, drift = acc.soak.finalize()
+            meta["soak_windows"] = windows
+            meta["soak_drift"] = drift
+            meta["_stream_stats"] = acc
+        if stop_ev.is_set() and not (cb and cb.tripped) and duration_sec <= 0:
+            seen_ids = {t.req_id for t in collected}
+            for r in planned:
+                if r.req_id not in seen_ids:
+                    collected.append(self._aborted_trace(r))
+        return collected, meta
 
     async def _send_one_httpx(
         self,
@@ -340,145 +613,55 @@ class HttpxAsyncLoadGen:
         *,
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
-    ) -> RequestTraceRecord:
+        max_retry: int = 0,
+    ) -> tuple[RequestTraceRecord, int]:
         url = _normalize_chat_url(req.worker_url)
         psha = _prompt_sha256(req.payload)
-        ts_start = time.time_ns()
-        t_start = time.monotonic()
-        first_token_t: float | None = None
-        token_times: list[float] = []
-        chunks_text: list[str] = []
-        finish_reason = ""
-        http_status = 200
-        err_code = ""
-
-        try:
-            async with client.stream("POST", url, json=req.payload, headers=headers) as resp:
-                http_status = resp.status_code
-                if http_status >= 400:
-                    err_code = f"HTTP_{http_status}"
-                else:
-                    async for raw_line in resp.aiter_lines():
-                        if stop_ev.is_set():
-                            err_code = "ABORTED"
-                            break
-                        line = raw_line.strip()
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            obj = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        choice = (obj.get("choices") or [{}])[0]
-                        delta = choice.get("delta") or {}
-                        content = delta.get("content") or delta.get("reasoning_content") or ""
-                        if content:
-                            now_t = time.monotonic()
-                            if first_token_t is None:
-                                first_token_t = now_t
-                            token_times.append(now_t)
-                            chunks_text.append(str(content))
-                        if choice.get("finish_reason"):
-                            finish_reason = str(choice["finish_reason"])
-                    if stop_ev.is_set():
-                        err_code = err_code or "ABORTED"
-        except Exception as exc:
-            http_status = 0
-            err_code = type(exc).__name__
-
-        if captured_responses is not None:
-            captured_responses[req.req_id] = "".join(chunks_text)[:8192]
-        return self._finalize_trace(
-            req=req,
-            prompt_sha=psha,
-            ts_start=ts_start,
-            t_start=t_start,
-            first_token_t=first_token_t,
-            token_times=token_times,
-            chunks_text=chunks_text,
-            finish_reason=finish_reason,
-            http_status=http_status,
-            err_code=err_code,
-        )
-
-    def _execute_urllib(
-        self,
-        planned: list[PlannedRequest],
-        *,
-        spec: StageSpec,
-        stop_ev: threading.Event,
-        captured_responses: dict[str, str] | None = None,
-    ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        from concurrent.futures import ThreadPoolExecutor
-
-        timeout_sec = float(spec.extra_params.get("request_timeout_sec", 120.0))
-        api_key = str(spec.extra_params.get("api_key") or "").strip()
-
-        def _send_one(req: PlannedRequest) -> RequestTraceRecord:
-            if stop_ev.is_set():
-                return self._aborted_trace(req)
-            pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
-            if pause_ms > 0 and req.turn_idx > 0:
-                time.sleep(min(pause_ms, 5000) / 1000.0)
-            url = _normalize_chat_url(req.worker_url)
-            psha = _prompt_sha256(req.payload)
+        last_res: tuple[RequestTraceRecord, int] | None = None
+        for attempt in range(max_retry + 1):
             ts_start = time.time_ns()
             t_start = time.monotonic()
             first_token_t: float | None = None
             token_times: list[float] = []
             chunks_text: list[str] = []
+            reasoning_chunks = 0
             finish_reason = ""
             http_status = 200
             err_code = ""
-
-            body = json.dumps(req.payload).encode("utf-8")
-            headers = {"Content-Type": "application/json"}
-            if api_key:
-                headers["Authorization"] = f"Bearer {api_key}"
-            http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
             try:
-                with urllib.request.urlopen(http_req, timeout=timeout_sec) as resp:  # noqa: S310
-                    http_status = getattr(resp, "status", 200)
-                    for raw_b in resp:
+                async with client.stream("POST", url, json=req.payload, headers=headers) as resp:
+                    http_status = resp.status_code
+                    if http_status >= 400:
+                        err_code = f"HTTP_{http_status}"
+                    else:
+                        async for raw_line in resp.aiter_lines():
+                            if stop_ev.is_set():
+                                err_code = "ABORTED"
+                                break
+                            parsed = _parse_sse_json(raw_line)
+                            if parsed is None:
+                                continue
+                            c_txt, r_txt, fr = parsed
+                            if c_txt == "__DONE__":
+                                break
+                            piece = c_txt or r_txt
+                            if piece:
+                                now_t = time.monotonic()
+                                if first_token_t is None:
+                                    first_token_t = now_t
+                                token_times.append(now_t)
+                                chunks_text.append(piece)
+                                if r_txt and not c_txt:
+                                    reasoning_chunks += 1
+                            if fr:
+                                finish_reason = fr
                         if stop_ev.is_set():
-                            err_code = "ABORTED"
-                            break
-                        line = raw_b.decode("utf-8", errors="replace").strip()
-                        if not line.startswith("data:"):
-                            continue
-                        data_str = line[5:].strip()
-                        if data_str == "[DONE]":
-                            break
-                        try:
-                            obj = json.loads(data_str)
-                        except json.JSONDecodeError:
-                            continue
-                        choice = (obj.get("choices") or [{}])[0]
-                        delta = choice.get("delta") or {}
-                        content = delta.get("content") or delta.get("reasoning_content") or ""
-                        if content:
-                            now_t = time.monotonic()
-                            if first_token_t is None:
-                                first_token_t = now_t
-                            token_times.append(now_t)
-                            chunks_text.append(str(content))
-                        if choice.get("finish_reason"):
-                            finish_reason = str(choice["finish_reason"])
-                    if stop_ev.is_set():
-                        err_code = err_code or "ABORTED"
-            except urllib.error.HTTPError as exc:
-                http_status = exc.code
-                err_code = f"HTTP_{exc.code}"
+                            err_code = err_code or "ABORTED"
             except Exception as exc:
                 http_status = 0
                 err_code = type(exc).__name__
 
-            if captured_responses is not None:
-                captured_responses[req.req_id] = "".join(chunks_text)[:8192]
-            return self._finalize_trace(
+            tr = self._finalize_trace(
                 req=req,
                 prompt_sha=psha,
                 ts_start=ts_start,
@@ -490,6 +673,100 @@ class HttpxAsyncLoadGen:
                 http_status=http_status,
                 err_code=err_code,
             )
+            last_res = (tr, reasoning_chunks)
+            if attempt < max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
+                await asyncio.sleep(retry_backoff_sec(attempt))
+                continue
+            if captured_responses is not None:
+                captured_responses[req.req_id] = "".join(chunks_text)[:8192]
+            return last_res
+        assert last_res is not None
+        return last_res
+
+    def _execute_urllib(
+        self,
+        planned: list[PlannedRequest],
+        *,
+        spec: StageSpec,
+        stop_ev: threading.Event,
+        captured_responses: dict[str, str] | None = None,
+        progress_cb: ProgressCallback | None = None,
+        trace_writer: StreamingTraceWriter | None = None,
+    ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
+        extra = spec.extra_params
+        timeout_sec = float(extra.get("request_timeout_sec", 120.0))
+        api_key = str(extra.get("api_key") or "").strip()
+        max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
+        pacer = self._build_pacer(spec)
+
+        def _send_one(req: PlannedRequest) -> RequestTraceRecord:
+            if stop_ev.is_set():
+                return self._aborted_trace(req)
+            if pacer is not None:
+                delay = pacer.reserve_delay()
+                if delay > 0:
+                    time.sleep(delay)
+            pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
+            if pause_ms > 0 and req.turn_idx > 0:
+                time.sleep(min(pause_ms, 5000) / 1000.0)
+            url = _normalize_chat_url(req.worker_url)
+            psha = _prompt_sha256(req.payload)
+            body = json.dumps(req.payload).encode("utf-8")
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            last_tr: RequestTraceRecord | None = None
+            for attempt in range(max_retry + 1):
+                ts_start, t_start = time.time_ns(), time.monotonic()
+                first_token_t: float | None = None
+                token_times: list[float] = []
+                chunks_text: list[str] = []
+                finish_reason, http_status, err_code = "", 200, ""
+                http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                try:
+                    with urllib.request.urlopen(http_req, timeout=timeout_sec) as resp:  # noqa: S310
+                        http_status = getattr(resp, "status", 200)
+                        for raw_b in resp:
+                            if stop_ev.is_set():
+                                err_code = "ABORTED"
+                                break
+                            parsed = _parse_sse_json(raw_b.decode("utf-8", errors="replace"))
+                            if parsed is None:
+                                continue
+                            c_txt, r_txt, fr = parsed
+                            if c_txt == "__DONE__":
+                                break
+                            piece = c_txt or r_txt
+                            if piece:
+                                now_t = time.monotonic()
+                                if first_token_t is None:
+                                    first_token_t = now_t
+                                token_times.append(now_t)
+                                chunks_text.append(piece)
+                            if fr:
+                                finish_reason = fr
+                        if stop_ev.is_set():
+                            err_code = err_code or "ABORTED"
+                except urllib.error.HTTPError as exc:
+                    http_status, err_code = exc.code, f"HTTP_{exc.code}"
+                except Exception as exc:
+                    http_status, err_code = 0, type(exc).__name__
+                last_tr = self._finalize_trace(
+                    req=req, prompt_sha=psha, ts_start=ts_start, t_start=t_start,
+                    first_token_t=first_token_t, token_times=token_times,
+                    chunks_text=chunks_text, finish_reason=finish_reason,
+                    http_status=http_status, err_code=err_code,
+                )
+                if attempt < max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
+                    time.sleep(retry_backoff_sec(attempt))
+                    continue
+                if captured_responses is not None:
+                    captured_responses[req.req_id] = "".join(chunks_text)[:8192]
+                if trace_writer is not None:
+                    trace_writer.append(last_tr)
+                return last_tr
+            assert last_tr is not None
+            return last_tr
 
         with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
             traces = list(pool.map(_send_one, planned))
@@ -497,34 +774,23 @@ class HttpxAsyncLoadGen:
 
     @staticmethod
     def _write_eval_archive(
-        *,
-        spec: StageSpec,
-        planned: list[PlannedRequest],
-        traces: list[RequestTraceRecord],
-        captured: dict[str, str],
-        work_dir: Path,
-        job_id: str,
+        *, spec: StageSpec, planned: list[PlannedRequest], traces: list[RequestTraceRecord],
+        captured: dict[str, str], work_dir: Path, job_id: str,
     ) -> Path | None:
         safe_id = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or "stage"))[:48]
         by_id = {t.req_id: t for t in traces}
         lines: list[str] = []
         if spec.profile == "intel":
-            archive_name = f"intel_{safe_id}.tar.gz"
-            inner_name = "intel_results.jsonl"
+            archive_name, inner_name = f"intel_{safe_id}.tar.gz", "intel_results.jsonl"
             for req in planned:
                 tr = by_id.get(req.req_id)
                 resp_text = captured.get(req.req_id, "")
                 dim = str(req.extra.get("dimension") or "general")
                 rec: dict[str, Any] = {
-                    "req_id": req.req_id,
-                    "case_id": req.extra.get("case_id", req.req_id),
-                    "dimension": dim,
-                    "response": resp_text,
-                    "output": resp_text,
-                    "http_status": tr.http_status if tr else 0,
-                    "error_code": tr.error_code if tr else "",
-                    "content_empty": tr.content_empty if tr else True,
-                    "tag_leak_flag": tr.tag_leak_flag if tr else False,
+                    "req_id": req.req_id, "case_id": req.extra.get("case_id", req.req_id),
+                    "dimension": dim, "response": resp_text, "output": resp_text,
+                    "http_status": tr.http_status if tr else 0, "error_code": tr.error_code if tr else "",
+                    "content_empty": tr.content_empty if tr else True, "tag_leak_flag": tr.tag_leak_flag if tr else False,
                 }
                 for key in ("expected", "needles", "tests"):
                     if key in req.extra:
@@ -533,22 +799,15 @@ class HttpxAsyncLoadGen:
                     rec["exact_match"] = str(req.extra["expected"]).strip() in resp_text
                 lines.append(json.dumps(rec, ensure_ascii=False))
         else:
-            archive_name = f"tp_probe_{safe_id}.tar.gz"
-            inner_name = "tp_probe.jsonl"
+            archive_name, inner_name = f"tp_probe_{safe_id}.tar.gz", "tp_probe.jsonl"
             for req in planned:
                 tr = by_id.get(req.req_id)
-                rec = {
-                    "req_id": req.req_id,
-                    "template_id": req.template_id,
-                    "http_status": tr.http_status if tr else 0,
-                    "error_code": tr.error_code if tr else "",
-                    "content_empty": tr.content_empty if tr else True,
-                    "tag_leak_flag": tr.tag_leak_flag if tr else False,
-                    "finish_reason": tr.finish_reason if tr else "",
-                    "ttft_ms": tr.ttft_ms if tr else None,
-                    "e2e_ms": tr.e2e_ms if tr else None,
-                }
-                lines.append(json.dumps(rec, ensure_ascii=False))
+                lines.append(json.dumps({
+                    "req_id": req.req_id, "template_id": req.template_id,
+                    "http_status": tr.http_status if tr else 0, "error_code": tr.error_code if tr else "",
+                    "content_empty": tr.content_empty if tr else True, "tag_leak_flag": tr.tag_leak_flag if tr else False,
+                    "finish_reason": tr.finish_reason if tr else "", "ttft_ms": tr.ttft_ms if tr else None, "e2e_ms": tr.e2e_ms if tr else None,
+                }, ensure_ascii=False))
         if not lines:
             return None
         payload = ("\n".join(lines) + "\n").encode("utf-8")
@@ -563,36 +822,19 @@ class HttpxAsyncLoadGen:
     def _aborted_trace(req: PlannedRequest) -> RequestTraceRecord:
         now_ns = time.time_ns()
         return RequestTraceRecord(
-            req_id=req.req_id,
-            ts_start_ns=now_ns,
-            ts_end_ns=now_ns,
-            template_id=req.template_id,
-            prompt_sha256=_prompt_sha256(req.payload),
-            prompt_tokens=req.prompt_tokens_est,
-            completion_tokens=0,
-            http_status=0,
-            error_code="ABORTED",
-            worker_url=req.worker_url,
-            user_id=req.user_id,
-            turn_idx=req.turn_idx,
+            req_id=req.req_id, ts_start_ns=now_ns, ts_end_ns=now_ns, template_id=req.template_id,
+            prompt_sha256=_prompt_sha256(req.payload), prompt_tokens=req.prompt_tokens_est,
+            completion_tokens=0, http_status=0, error_code="ABORTED",
+            worker_url=req.worker_url, user_id=req.user_id, turn_idx=req.turn_idx,
         )
 
     @staticmethod
     def _finalize_trace(
-        *,
-        req: PlannedRequest,
-        prompt_sha: str,
-        ts_start: int,
-        t_start: float,
-        first_token_t: float | None,
-        token_times: list[float],
-        chunks_text: list[str],
-        finish_reason: str,
-        http_status: int,
-        err_code: str,
+        *, req: PlannedRequest, prompt_sha: str, ts_start: int, t_start: float,
+        first_token_t: float | None, token_times: list[float], chunks_text: list[str],
+        finish_reason: str, http_status: int, err_code: str,
     ) -> RequestTraceRecord:
-        t_end = time.monotonic()
-        ts_end = time.time_ns()
+        t_end, ts_end = time.monotonic(), time.time_ns()
         e2e_ms = round((t_end - t_start) * 1000.0, 2)
         ttft_ms = round((first_token_t - t_start) * 1000.0, 2) if first_token_t is not None else None
         comp_tokens = len(token_times)
@@ -605,151 +847,139 @@ class HttpxAsyncLoadGen:
         full_text = "".join(chunks_text)
         tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
         return RequestTraceRecord(
-            req_id=req.req_id,
-            ts_start_ns=ts_start,
-            ts_end_ns=ts_end,
-            template_id=req.template_id,
-            prompt_sha256=prompt_sha,
-            prompt_tokens=req.prompt_tokens_est,
-            completion_tokens=comp_tokens,
-            ttft_ms=ttft_ms,
-            tpot_ms=tpot_ms,
-            itl_ms=itl_ms,
-            e2e_ms=e2e_ms,
-            finish_reason=finish_reason,
-            http_status=http_status,
-            error_code=err_code,
-            worker_url=req.worker_url,
-            user_id=req.user_id,
-            turn_idx=req.turn_idx,
-            content_empty=(not err_code and not full_text.strip()),
-            tag_leak_flag=tag_leak,
+            req_id=req.req_id, ts_start_ns=ts_start, ts_end_ns=ts_end,
+            template_id=req.template_id, prompt_sha256=prompt_sha,
+            prompt_tokens=req.prompt_tokens_est, completion_tokens=comp_tokens,
+            ttft_ms=ttft_ms, tpot_ms=tpot_ms, itl_ms=itl_ms, e2e_ms=e2e_ms,
+            finish_reason=finish_reason, http_status=http_status, error_code=err_code,
+            worker_url=req.worker_url, user_id=req.user_id, turn_idx=req.turn_idx,
+            content_empty=(not err_code and not full_text.strip()), tag_leak_flag=tag_leak,
         )
 
     @staticmethod
     def _validate_tool_call_responses(captured: dict[str, str]) -> dict[str, Any]:
-        total = len(captured)
-        valid_json = 0
-        valid_schema = 0
+        total, valid_json, valid_schema = len(captured), 0, 0
         for raw_text in captured.values():
-            txt = raw_text.strip()
-            if txt.startswith("```"):
-                lines = txt.splitlines()
-                if len(lines) >= 2 and lines[-1].strip().startswith("```"):
-                    txt = "\n".join(lines[1:-1]).strip()
             try:
-                obj = json.loads(txt)
+                obj = json.loads(_strip_code_fence(raw_text))
+            except (ValueError, TypeError):
+                continue
+            valid_json += 1
+            if isinstance(obj, dict) and isinstance(obj.get("tool"), str) and bool(obj["tool"].strip()) and isinstance(obj.get("arguments"), dict):
+                valid_schema += 1
+        return {
+            "total": total, "valid_json_count": valid_json, "valid_schema_count": valid_schema,
+            "tool_call_valid_rate": round(valid_schema / total, 4) if total else 0.0,
+        }
+
+    @staticmethod
+    def _validate_json_schema_responses(captured: dict[str, str]) -> dict[str, Any]:
+        total, valid_json, valid_schema = len(captured), 0, 0
+        for raw_text in captured.values():
+            try:
+                obj = json.loads(_strip_code_fence(raw_text))
             except (ValueError, TypeError):
                 continue
             valid_json += 1
             if (
                 isinstance(obj, dict)
-                and isinstance(obj.get("tool"), str)
-                and bool(obj["tool"].strip())
-                and isinstance(obj.get("arguments"), dict)
+                and isinstance(obj.get("summary"), str)
+                and obj.get("severity") in ("low", "medium", "high")
+                and isinstance(obj.get("findings"), list)
+                and isinstance(obj.get("actions"), list)
             ):
                 valid_schema += 1
         return {
-            "total": total,
-            "valid_json_count": valid_json,
-            "valid_schema_count": valid_schema,
-            "tool_call_valid_rate": round(valid_schema / total, 4) if total else 0.0,
+            "total": total, "valid_json_count": valid_json, "valid_schema_count": valid_schema,
+            "schema_valid_rate": round(valid_schema / total, 4) if total else 0.0,
         }
 
     @staticmethod
     def _aggregate(
-        *,
-        spec: StageSpec,
-        traces: list[RequestTraceRecord],
-        wall_sec: float,
-        meta: dict[str, Any],
-        planned: list[PlannedRequest] | None = None,
-        captured_responses: dict[str, str] | None = None,
+        *, spec: StageSpec, traces: list[RequestTraceRecord], wall_sec: float, meta: dict[str, Any],
+        planned: list[PlannedRequest] | None = None, captured_responses: dict[str, str] | None = None,
+        stream_stats: _LiveAccumulator | None = None,
     ) -> NormalizedBenchResult:
-        ok_traces = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
-        err_count = len(traces) - len(ok_traces)
-        ttfts = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None]
-        tpots = [t.tpot_ms for t in ok_traces if t.tpot_ms is not None]
-        itls = [t.itl_ms for t in ok_traces if t.itl_ms is not None]
-        e2es = [t.e2e_ms for t in ok_traces if t.e2e_ms is not None]
-        total_out_tokens = sum(t.completion_tokens for t in ok_traces)
-
         extra_out = dict(meta)
-        ttft_cold_p95: float | None = None
-        ttft_warm_p95: float | None = None
-        if planned:
-            cold_map = {r.req_id: r.is_cold for r in planned}
-            cold_ttfts = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and cold_map.get(t.req_id, True)]
-            warm_ttfts = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and not cold_map.get(t.req_id, True)]
-            if cold_ttfts:
-                ttft_cold_p95 = round(percentile(cold_ttfts, 95.0), 2)
-            if warm_ttfts:
-                ttft_warm_p95 = round(percentile(warm_ttfts, 95.0), 2)
-            if ttft_cold_p95 and ttft_warm_p95 and ttft_warm_p95 > 0:
-                extra_out["cold_vs_warm_speedup"] = round(ttft_cold_p95 / ttft_warm_p95, 3)
+        if stream_stats is not None:
+            total_req, ok_cnt, err_cnt = stream_stats.count, stream_stats.ok_count, stream_stats.error_count
+            ttfts, tpots, itls, e2es = stream_stats.ttfts.values, stream_stats.tpots.values, stream_stats.itls.values, stream_stats.e2es.values
+            total_out_tokens = stream_stats.total_out_tokens
+            ttft_cold_p95 = stream_stats.cold_ttfts.pct(95.0)
+            ttft_warm_p95 = stream_stats.warm_ttfts.pct(95.0)
+            ttft_gt_120s, finish_len, empty_cnt, tag_leak = stream_stats.ttft_gt_120s, stream_stats.finish_length, stream_stats.empty_content, stream_stats.tag_leak
+        else:
+            ok_traces = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
+            total_req, ok_cnt, err_cnt = len(traces), len(ok_traces), len(traces) - len(ok_traces)
+            ttfts = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None]
+            tpots = [t.tpot_ms for t in ok_traces if t.tpot_ms is not None]
+            itls = [t.itl_ms for t in ok_traces if t.itl_ms is not None]
+            e2es = [t.e2e_ms for t in ok_traces if t.e2e_ms is not None]
+            total_out_tokens = sum(t.completion_tokens for t in ok_traces)
+            ttft_cold_p95 = ttft_warm_p95 = None
+            if planned:
+                cold_map = {r.req_id: r.is_cold for r in planned}
+                c_vals = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and cold_map.get(t.req_id, True)]
+                w_vals = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and not cold_map.get(t.req_id, True)]
+                ttft_cold_p95 = round(percentile(c_vals, 95.0), 2) if c_vals else None
+                ttft_warm_p95 = round(percentile(w_vals, 95.0), 2) if w_vals else None
+            ttft_gt_120s = sum(1 for x in ttfts if x > TTFT_HARD_TIMEOUT_MS)
+            finish_len = sum(1 for t in ok_traces if t.finish_reason == "length")
+            empty_cnt = sum(1 for t in ok_traces if t.content_empty)
+            tag_leak = sum(1 for t in ok_traces if t.tag_leak_flag)
+
+        if ttft_cold_p95 and ttft_warm_p95 and ttft_warm_p95 > 0:
+            extra_out["cold_vs_warm_speedup"] = round(ttft_cold_p95 / ttft_warm_p95, 3)
 
         pos_tpots = [x for x in tpots if x > 0]
         single_stream_tps = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2) if pos_tpots else None
 
-        if "slo_ttft_ms" in spec.extra_params or "slo_tpot_ms" in spec.extra_params:
+        if ("slo_ttft_ms" in spec.extra_params or "slo_tpot_ms" in spec.extra_params) and stream_stats is None:
             slo_ttft = float(spec.extra_params.get("slo_ttft_ms", 2000.0))
             slo_tpot = float(spec.extra_params.get("slo_tpot_ms", 50.0))
-            compliant = sum(
-                1
-                for t in ok_traces
-                if t.ttft_ms is not None
-                and t.ttft_ms <= slo_ttft
-                and (t.tpot_ms is None or t.tpot_ms <= slo_tpot)
-            )
-            eff_wall = max(0.001, wall_sec)
+            ok_t = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
+            compliant = sum(1 for t in ok_t if t.ttft_ms is not None and t.ttft_ms <= slo_ttft and (t.tpot_ms is None or t.tpot_ms <= slo_tpot))
             extra_out["goodput"] = {
-                "total_requests": len(traces),
-                "slo_compliant_count": compliant,
-                "slo_attainment_rate": round(compliant / len(traces), 4) if traces else 0.0,
-                "goodput_rps": round(compliant / eff_wall, 3),
-                "slo_ttft_ms": slo_ttft,
-                "slo_tpot_ms": slo_tpot,
+                "total_requests": total_req, "slo_compliant_count": compliant,
+                "slo_attainment_rate": round(compliant / total_req, 4) if total_req else 0.0,
+                "goodput_rps": round(compliant / max(0.001, wall_sec), 3),
+                "slo_ttft_ms": slo_ttft, "slo_tpot_ms": slo_tpot,
             }
 
-        tmpl_buckets: dict[str, list[RequestTraceRecord]] = {}
-        for t in traces:
-            tmpl_buckets.setdefault(t.template_id or "default", []).append(t)
-        if len(tmpl_buckets) >= 2:
-            breakdown: dict[str, dict[str, Any]] = {}
-            for tid, rows in sorted(tmpl_buckets.items()):
-                ok_r = [r for r in rows if not r.error_code and 200 <= r.http_status < 300]
-                r_ttft = [r.ttft_ms for r in ok_r if r.ttft_ms is not None]
-                r_tpot = [r.tpot_ms for r in ok_r if r.tpot_ms is not None]
-                r_itl = [r.itl_ms for r in ok_r if r.itl_ms is not None]
-                breakdown[tid] = {
-                    "count": len(rows),
-                    "ok_count": len(ok_r),
-                    "ttft_p50_ms": round(percentile(r_ttft, 50.0), 2) if r_ttft else None,
-                    "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
-                    "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
-                    "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
-                }
-            extra_out["template_breakdown"] = breakdown
+        if stream_stats is None:
+            tmpl_buckets: dict[str, list[RequestTraceRecord]] = {}
+            for t in traces:
+                tmpl_buckets.setdefault(t.template_id or "default", []).append(t)
+            if len(tmpl_buckets) >= 2:
+                breakdown: dict[str, dict[str, Any]] = {}
+                for tid, rows in sorted(tmpl_buckets.items()):
+                    ok_r = [r for r in rows if not r.error_code and 200 <= r.http_status < 300]
+                    r_ttft = [r.ttft_ms for r in ok_r if r.ttft_ms is not None]
+                    r_tpot = [r.tpot_ms for r in ok_r if r.tpot_ms is not None]
+                    r_itl = [r.itl_ms for r in ok_r if r.itl_ms is not None]
+                    breakdown[tid] = {
+                        "count": len(rows), "ok_count": len(ok_r),
+                        "ttft_p50_ms": round(percentile(r_ttft, 50.0), 2) if r_ttft else None,
+                        "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
+                        "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
+                        "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
+                    }
+                extra_out["template_breakdown"] = breakdown
 
         if spec.profile == "tool_call_gate" and captured_responses is not None:
             extra_out["tool_call_validation"] = HttpxAsyncLoadGen._validate_tool_call_responses(captured_responses)
+        if spec.profile == "structured_json_constrained" and captured_responses is not None:
+            extra_out["schema_validation"] = HttpxAsyncLoadGen._validate_json_schema_responses(captured_responses)
 
         return NormalizedBenchResult(
-            engine=LoadGenEngine.HTTPX,
-            profile=spec.profile,
-            load_mode=spec.load_mode,
-            model=spec.model,
-            concurrency=spec.concurrency,
-            total_requests=len(traces),
-            ok_count=len(ok_traces),
-            error_count=err_count,
+            engine=LoadGenEngine.HTTPX, profile=spec.profile, load_mode=spec.load_mode, model=spec.model,
+            concurrency=spec.concurrency, total_requests=total_req, ok_count=ok_cnt, error_count=err_cnt,
             wall_sec=round(wall_sec, 3),
             ttft_p50_ms=round(percentile(ttfts, 50.0), 2) if ttfts else None,
             ttft_p95_ms=round(percentile(ttfts, 95.0), 2) if ttfts else None,
             ttft_p99_ms=round(percentile(ttfts, 99.0), 2) if ttfts else None,
             ttft_max_ms=round(max(ttfts), 2) if ttfts else None,
-            ttft_cold_p95_ms=ttft_cold_p95,
-            ttft_warm_p95_ms=ttft_warm_p95,
+            ttft_cold_p95_ms=ttft_cold_p95, ttft_warm_p95_ms=ttft_warm_p95,
             tpot_p50_ms=round(percentile(tpots, 50.0), 2) if tpots else None,
             tpot_p95_ms=round(percentile(tpots, 95.0), 2) if tpots else None,
             tpot_p99_ms=round(percentile(tpots, 99.0), 2) if tpots else None,
@@ -757,9 +987,6 @@ class HttpxAsyncLoadGen:
             e2e_p95_ms=round(percentile(e2es, 95.0), 2) if e2es else None,
             agg_output_tps=round(total_out_tokens / wall_sec, 2) if total_out_tokens else 0.0,
             single_stream_tps=single_stream_tps,
-            ttft_gt_120s_count=sum(1 for x in ttfts if x > TTFT_HARD_TIMEOUT_MS),
-            finish_length_count=sum(1 for t in ok_traces if t.finish_reason == "length"),
-            empty_content_count=sum(1 for t in ok_traces if t.content_empty),
-            tag_leak_count=sum(1 for t in ok_traces if t.tag_leak_flag),
-            extra=extra_out,
+            ttft_gt_120s_count=ttft_gt_120s, finish_length_count=finish_len,
+            empty_content_count=empty_cnt, tag_leak_count=tag_leak, extra=extra_out,
         )

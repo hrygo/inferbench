@@ -7,6 +7,7 @@ from pathlib import Path
 from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
     load_first_json,
+    normalize_base_url,
     offline_model_env,
     pick_float,
     pick_int,
@@ -21,7 +22,7 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         return LoadGenEngine.VLLM_BENCH
 
     def build_command(self, spec: StageSpec, *, out_dir: Path) -> list[str]:
-        target = (spec.target_urls or ("",))[0]
+        target = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=False)
         extra = spec.extra_params
         tokenizer_path = resolve_tokenizer_path(spec)
         dataset_name = str(extra.get("dataset_name") or "random").strip()
@@ -67,6 +68,9 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             )
             if parts:
                 cmd.extend(["--goodput", *parts])
+        seed = extra.get("seed")
+        if seed is not None:
+            cmd.extend(["--seed", str(int(seed))])
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:

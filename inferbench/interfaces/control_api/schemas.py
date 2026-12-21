@@ -101,6 +101,8 @@ if BaseModel is not None:
         name: str | None = None
         description: str = ""
         overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
+        intensity: str = "standard"
+        execution_policy: dict[str, Any] = Field(default_factory=dict)
         create_draft: bool = True
 
     class WaitJobRequest(BaseModel):

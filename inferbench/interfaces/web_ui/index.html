@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#F4F8FC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#090E1A" media="(prefers-color-scheme: dark)" />
   <title>InferBench</title>
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r4" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r6" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261222r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r4" />
+  <link rel="stylesheet" href="./tokens.css?v=20261222r6" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r6" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -230,6 +230,23 @@
       <path d="M12 4 3.4 19h17.2L12 4Z" />
       <path d="M12 9.8v4.2" />
       <circle cx="12" cy="16.6" r="0.9" fill="currentColor" stroke="none" />
+    </symbol>
+    <symbol id="ic-arrow-up" viewBox="0 0 24 24">
+      <path d="m7 14 5-5 5 5" />
+    </symbol>
+    <symbol id="ic-arrow-down" viewBox="0 0 24 24">
+      <path d="m7 10 5 5 5-5" />
+    </symbol>
+    <symbol id="ic-tune" viewBox="0 0 24 24">
+      <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
+      <circle cx="16" cy="6" r="2" />
+      <circle cx="10" cy="12" r="2" />
+      <circle cx="18" cy="18" r="2" />
+    </symbol>
+    <symbol id="ic-chart" viewBox="0 0 24 24">
+      <path d="M4 19h16M6.5 15l4-4 3.5 2.5 4.5-6" />
+      <circle cx="10.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
+      <circle cx="18.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
     </symbol>
   </svg>
 
@@ -722,9 +739,16 @@
               <div id="scenario-atoms-pane" class="atom-browser" hidden>
                 <div class="atom-toolbar">
                   <div id="atom-category-tabs" class="category-tabs" role="tablist" aria-label="按调优维度筛选"></div>
-                  <div class="atom-bulk-actions">
-                    <button class="btn-text-action" id="btn-atoms-select-cat" type="button">全选本类</button>
-                    <button class="btn-text-action" id="btn-atoms-clear" type="button">清空</button>
+                  <div class="atom-tools-right">
+                    <label class="atom-search-box">
+                      <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                      <span class="visually-hidden">搜索原子实验</span>
+                      <input id="atom-search" type="search" placeholder="搜索原子或参数…" autocomplete="off" spellcheck="false" />
+                    </label>
+                    <div class="atom-bulk-actions">
+                      <button class="btn-text-action" id="btn-atoms-select-cat" type="button">全选本类</button>
+                      <button class="btn-text-action" id="btn-atoms-clear" type="button">清空</button>
+                    </div>
                   </div>
                 </div>
                 <div id="atom-cards-grid" class="atom-grid"></div>
@@ -789,6 +813,73 @@
                     </select>
                   </div>
                 </div>
+
+                <div class="strategy-group">
+                  <span class="field-label">压测强度</span>
+                  <div class="segmented" role="radiogroup" aria-label="压测强度" id="intensity-group">
+                    <label class="seg-option"><input type="radio" name="intensity_choice" value="quick" /><span>快速 0.5×</span></label>
+                    <label class="seg-option"><input type="radio" name="intensity_choice" value="standard" checked /><span>标准 1×</span></label>
+                    <label class="seg-option"><input type="radio" name="intensity_choice" value="heavy" /><span>高强度 2×</span></label>
+                  </div>
+                  <p class="field-hint">自动按倍率缩放并发数与请求量（单原子手动调参优先级更高）。</p>
+                </div>
+
+                <div id="soak-duration-bar" class="soak-duration-bar" hidden>
+                  <span class="field-label">浸泡压测时长（24h 无人值守）</span>
+                  <div class="duration-chips" id="soak-duration-chips" role="group" aria-label="浸泡压测时长预设">
+                    <button class="dur-chip" type="button" data-soak-dur="300">5 分钟</button>
+                    <button class="dur-chip" type="button" data-soak-dur="1800">30 分钟</button>
+                    <button class="dur-chip" type="button" data-soak-dur="7200">2 小时</button>
+                    <button class="dur-chip" type="button" data-soak-dur="21600">6 小时</button>
+                    <button class="dur-chip" type="button" data-soak-dur="43200">12 小时</button>
+                    <button class="dur-chip" type="button" data-soak-dur="86400">24 小时</button>
+                  </div>
+                </div>
+
+                <details class="policy-disclosure" id="policy-disclosure">
+                  <summary>
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-shield-check"></use></svg>
+                    <span>高级与 24h 无人值守保障策略</span>
+                    <span class="policy-badge" id="policy-summary-chip">默认保护</span>
+                  </summary>
+                  <div class="policy-grid">
+                    <div class="form-field form-field--wide">
+                      <span class="field-label">失败处理策略</span>
+                      <div class="segmented" role="radiogroup" aria-label="失败处理策略" id="failure-policy-group">
+                        <label class="seg-option"><input type="radio" name="failure_policy" value="fail_fast" checked /><span>遇失败中止</span></label>
+                        <label class="seg-option"><input type="radio" name="failure_policy" value="continue_on_failure" /><span>跳过失败继续（长稳推荐）</span></label>
+                      </div>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-stage-retries">阶段重试次数</label>
+                      <input id="pol-stage-retries" type="number" min="0" max="5" value="2" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-req-retries">瞬态请求重试</label>
+                      <input id="pol-req-retries" type="number" min="0" max="5" value="2" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cb-thresh">连续失败熔断阈值</label>
+                      <input id="pol-cb-thresh" type="number" min="3" max="100" value="15" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-warmup">预热请求数</label>
+                      <input id="pol-warmup" type="number" min="0" max="16" value="2" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-hbm-abort">HBM 红线熔断 (%)</label>
+                      <input id="pol-hbm-abort" type="number" min="70" max="99" value="95" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-workers">发压进程数</label>
+                      <select id="pol-workers">
+                        <option value="1" selected>1 进程（异步高并发）</option>
+                        <option value="2">2 进程（多核）</option>
+                        <option value="4">4 进程（极限吞吐）</option>
+                      </select>
+                    </div>
+                  </div>
+                </details>
               </div>
             </fieldset>
           </form>
@@ -831,6 +922,8 @@
               </div>
 
               <div id="blueprint-warnings" class="blueprint-warnings" hidden role="status"></div>
+              <div id="blueprint-policy-chip" class="blueprint-policy-chip" hidden></div>
+              <div id="atom-override-panel" class="override-card" hidden></div>
               <ol id="blueprint-preview" class="blueprint-list"></ol>
 
               <div class="blueprint-footer">
@@ -1013,6 +1106,7 @@
       <div id="exp-detail-export-status" class="inline-feedback detail-export-feedback" role="status" aria-live="polite" hidden></div>
 
       <div class="detail-scroll-body">
+        <div id="exp-detail-observe" class="observe-section" hidden></div>
         <div id="exp-detail-kpis" class="detail-kpi-strip" hidden></div>
         <div id="exp-detail-insights" class="insight-section"></div>
         <div id="exp-detail-stages" class="stage-stack"></div>
@@ -1244,12 +1338,13 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r4"></script>
-  <script src="./app-compose.js?v=20261222r4"></script>
-  <script src="./app-runs.js?v=20261222r4"></script>
-  <script src="./app-nodes.js?v=20261222r4"></script>
-  <script src="./app-activity.js?v=20261222r4"></script>
-  <script src="./app-workspace.js?v=20261222r4"></script>
-  <script src="./app.js?v=20261222r4"></script>
+  <script src="./app-core.js?v=20261222r6"></script>
+  <script src="./app-compose.js?v=20261222r6"></script>
+  <script src="./app-observe.js?v=20261222r6"></script>
+  <script src="./app-runs.js?v=20261222r6"></script>
+  <script src="./app-nodes.js?v=20261222r6"></script>
+  <script src="./app-activity.js?v=20261222r6"></script>
+  <script src="./app-workspace.js?v=20261222r6"></script>
+  <script src="./app.js?v=20261222r6"></script>
 </body>
 </html>

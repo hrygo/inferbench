@@ -26,7 +26,22 @@ class BaseExternalRunnerAdapter(ABC):
     """Abstract base implementing LoadGenPort for external CLI benchmark tools."""
 
     SUPPORTED_PROFILES: frozenset[str] = frozenset(
-        {"throughput_sweep", "sla_autotune", "multiturn_trace", "standard_bench", "smoke"}
+        {
+            "throughput_sweep",
+            "sla_autotune",
+            "multiturn_trace",
+            "standard_bench",
+            "smoke",
+            "ab",
+            "long_context",
+            "prefix_ratio_matrix",
+            "spec_decode_code_edit",
+            "heavy_tail_replay",
+            "poisson_burst_arrival",
+            "rag_shared_knowledge_qa",
+            "soak",
+            "soak_endurance",
+        }
     )
 
     def __init__(
@@ -80,7 +95,9 @@ class BaseExternalRunnerAdapter(ABC):
         *,
         work_dir: Path,
         job_id: str = "",
+        progress_cb: Any = None,
     ) -> LoadGenExecutionResult:
+        _ = progress_cb
         availability = self.availability()
         if not availability.available:
             raise ExternalRunnerUnavailableError(
@@ -92,9 +109,18 @@ class BaseExternalRunnerAdapter(ABC):
         out_dir.mkdir(parents=True, exist_ok=True)
         invocation = self._toolchain.invocation(self.engine_name)
         argv = [*invocation.argv_prefix, *self.build_command(spec, out_dir=out_dir)]
-        timeout = float(spec.extra_params.get("timeout_sec", self._default_timeout))
+        dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
+        dyn_timeout = max(
+            self._default_timeout,
+            dur_sec * 1.35 + 600.0 if dur_sec > 0 else 0.0,
+            float(spec.estimated_duration_sec) * 3.0 + 300.0,
+        )
+        timeout = float(spec.extra_params.get("timeout_sec", dyn_timeout))
         env = dict(invocation.env)
         env.update(self.extra_env(spec))
+        api_key = str(spec.extra_params.get("api_key") or "").strip()
+        if api_key:
+            env.setdefault("OPENAI_API_KEY", api_key)
         t0 = time.monotonic()
         res = self._run_command(
             argv,
@@ -234,6 +260,22 @@ def resolve_tokenizer_path(spec: StageSpec) -> str:
         f"tokenizer path {value!r} is not an existing local directory; pass a node-local tokenizer "
         "directory or set extra_params.allow_tokenizer_download=true"
     )
+
+
+def normalize_base_url(url: str, *, include_chat_path: bool = False) -> str:
+    """Normalize target URL to either server root or OpenAI /v1/chat/completions."""
+    u = str(url or "").strip().rstrip("/")
+    if not u:
+        return ""
+    for suffix in ("/v1/chat/completions", "/v1/completions"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)]
+            break
+    if u.endswith("/v1") and not include_chat_path:
+        u = u[:-3]
+    if include_chat_path:
+        return f"{u}/chat/completions" if u.endswith("/v1") else f"{u}/v1/chat/completions"
+    return u
 
 
 def offline_model_env(spec: StageSpec, *, allow_dataset: bool = False) -> dict[str, str]:

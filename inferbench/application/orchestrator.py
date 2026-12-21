@@ -8,6 +8,7 @@ from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from inferbench.application.live_observer import LiveRunTracker
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -62,6 +63,13 @@ class AutonomousRunUseCase:
         self._emit = event_callback or (lambda _ev: None)
         self._abort_lock = threading.Lock()
         self._aborted_experiments: set[str] = set()
+        self._live_observer = LiveRunTracker()
+
+    def get_live_snapshot(self, run_id: str) -> dict[str, Any] | None:
+        return self._live_observer.snapshot(run_id)
+
+    def get_live_telemetry(self, run_id: str) -> list[dict[str, Any]]:
+        return self._live_observer.telemetry_series(run_id)
 
     def request_abort(self, experiment_id: str) -> None:
         with self._abort_lock:
@@ -118,6 +126,7 @@ class AutonomousRunUseCase:
             started_at=now_iso,
         )
         self._repo.create_run(run)
+        self._live_observer.init_run(run_id, experiment_id, plan.stages)
         self._repo.append_audit_event(
             AuditEvent(
                 event_id=generate_id("ev"),
@@ -138,6 +147,8 @@ class AutonomousRunUseCase:
         acquired_nodes: list[str] = []
         run_error: Exception | None = None
 
+        run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
+        failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
         try:
             for st_spec in plan.stages:
                 if self._is_aborted(experiment_id):
@@ -180,13 +191,29 @@ class AutonomousRunUseCase:
                     idempotency_key=idempotency_key,
                 )
                 stage_summaries.append(stage_rec.to_dict())
+                try:
+                    self._artifacts.write_json(
+                        run_dir,
+                        "checkpoint.json",
+                        {
+                            "run_id": run_id,
+                            "experiment_id": experiment_id,
+                            "completed_stage_count": len(stage_summaries),
+                            "total_stage_count": len(plan.stages),
+                            "stages": stage_summaries,
+                            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                        },
+                    )
+                except Exception:
+                    pass
                 if self._is_aborted(experiment_id):
                     aborted = True
                     overall_ok = False
                     break
                 if stage_rec.status != StageStatus.COMPLETED or stage_rec.gate_verdict == GateVerdict.FAIL:
                     overall_ok = False
-                    break
+                    if failure_policy != "continue_on_failure":
+                        break
         except Exception as exc:
             run_error = exc
             overall_ok = False
@@ -227,7 +254,8 @@ class AutonomousRunUseCase:
             )
         except Exception:
             pass
-        self._emit({"type": "run_finished", "run_id": run_id, "status": final_status.value})
+        self._live_observer.finish_run(run_id, final_status.value)
+        self._emit({"type": "run_finished", "run_id": run_id, "experiment_id": experiment_id, "status": final_status.value})
         if run_error is not None:
             raise run_error
         return finished_run
@@ -243,11 +271,14 @@ class AutonomousRunUseCase:
         idempotency_key: str,
         metrics_urls: tuple[str, ...],
         baseline_retracted: int | None = None,
+        hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
+        sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
         renew_interval = max(0.05, float(lease_ttl_sec) / 3.0)
+        eff_interval = max(0.05, float(sample_interval_sec if sample_interval_sec is not None else self._telemetry_interval_sec))
 
         def _trip(reason: str) -> None:
             if not tripped_reasons:
@@ -270,15 +301,33 @@ class AutonomousRunUseCase:
 
         def _monitor_loop() -> None:
             last_renew = time.monotonic()
-            while not stop_ev.wait(timeout=self._telemetry_interval_sec):
+            last_tel_emit = 0.0
+            renew_had_failure = False
+            while not stop_ev.wait(timeout=eff_interval):
                 if experiment_id and self._is_aborted(experiment_id):
                     _trip("ABORTED_BY_ACTOR")
                     break
                 try:
                     sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                     self._artifacts.append_telemetry(run_dir, [sample])
+                    sample_dict = sample.to_dict() if hasattr(sample, "to_dict") else {}
+                    self._live_observer.record_telemetry(run_id, sample_dict)
+                    now_emit = time.monotonic()
+                    if now_emit - last_tel_emit >= 3.0:
+                        last_tel_emit = now_emit
+                        self._emit(
+                            {
+                                "type": "telemetry_sample",
+                                "experiment_id": experiment_id,
+                                "run_id": run_id,
+                                "node_id": node.node_id,
+                                "hbm_peak_pct": getattr(sample, "hbm_peak_pct", None),
+                                "host_ram_pct": getattr(sample, "host_ram_pct", None),
+                                "engine_cache_hit_rate": getattr(sample, "engine_cache_hit_rate", None),
+                            }
+                        )
                     hbm_pct = getattr(sample, "hbm_peak_pct", None)
-                    if hbm_pct is not None and float(hbm_pct) >= HBM_LIVE_ABORT_PCT:
+                    if hbm_pct is not None and float(hbm_pct) >= hbm_abort_pct:
                         _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
                         break
                     cur_retracted = getattr(sample, "engine_retracted_total", None)
@@ -295,23 +344,36 @@ class AutonomousRunUseCase:
                 if now_m - last_renew >= renew_interval:
                     renew_fn = getattr(self._transport, "renew_lease", None)
                     if callable(renew_fn):
-                        try:
-                            renew_fn(node, run_id=run_id, ttl_sec=lease_ttl_sec)
-                            now_utc = datetime.now(timezone.utc)
-                            self._repo.acquire_lease(
-                                Lease(
-                                    node_id=node.node_id,
-                                    run_id=run_id,
-                                    idempotency_key=idempotency_key,
-                                    holder="control_plane",
-                                    acquired_at=now_utc.isoformat(timespec="seconds"),
-                                    expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                        timespec="seconds"
-                                    ),
+                        renewed_ok = False
+                        last_renew_err = ""
+                        for r_idx in range(3):
+                            try:
+                                renew_fn(node, run_id=run_id, ttl_sec=lease_ttl_sec)
+                                now_utc = datetime.now(timezone.utc)
+                                self._repo.acquire_lease(
+                                    Lease(
+                                        node_id=node.node_id,
+                                        run_id=run_id,
+                                        idempotency_key=idempotency_key,
+                                        holder="control_plane",
+                                        acquired_at=now_utc.isoformat(timespec="seconds"),
+                                        expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
+                                            timespec="seconds"
+                                        ),
+                                    )
                                 )
-                            )
-                        except Exception:
-                            pass
+                                renewed_ok = True
+                                break
+                            except Exception as exc:
+                                last_renew_err = str(exc)
+                                if r_idx < 2 and not stop_ev.is_set():
+                                    time.sleep(1.5 * (r_idx + 1))
+                        if renewed_ok and renew_had_failure:
+                            renew_had_failure = False
+                            self._emit({"type": "lease_renewed", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id})
+                        elif not renewed_ok:
+                            renew_had_failure = True
+                            self._emit({"type": "lease_renew_warning", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id, "error": last_renew_err})
                     last_renew = now_m
 
         t = threading.Thread(target=_monitor_loop, daemon=True, name=f"mon-{run_id[:8]}")
@@ -334,8 +396,14 @@ class AutonomousRunUseCase:
         assert node is not None
         metrics_urls = self._metrics_urls(spec)
 
+        stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
+        max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
+        hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
+        dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
+        eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
+
         last_err: ErrorEnvelope | None = None
-        for attempt in range(self._max_retries + 1):
+        for attempt in range(max_retries + 1):
             start_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             running_rec = RunStage(
                 stage_id=stage_id,
@@ -348,7 +416,8 @@ class AutonomousRunUseCase:
                 started_at=start_iso,
             )
             self._repo.upsert_run_stage(running_rec)
-            self._emit({"type": "stage_running", "run_id": run_id, "stage_name": spec.stage_name, "attempt": attempt})
+            self._live_observer.mark_stage_running(run_id, spec.seq_no, spec.stage_name, attempt=attempt)
+            self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt})
 
             stop_mon: threading.Event | None = None
             mon_thread: threading.Thread | None = None
@@ -361,6 +430,8 @@ class AutonomousRunUseCase:
             try:
                 sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                 self._artifacts.append_telemetry(run_dir, [sample_before])
+                if hasattr(sample_before, "to_dict"):
+                    self._live_observer.record_telemetry(run_id, sample_before.to_dict())
                 baseline_retracted = getattr(sample_before, "engine_retracted_total", None)
 
                 def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
@@ -371,6 +442,30 @@ class AutonomousRunUseCase:
                     else:
                         self._router.stop(spec.engine, _job_id)
 
+                last_prog_emit = [0.0]
+
+                def _on_progress(prog: dict[str, Any]) -> None:
+                    self._live_observer.update_stage_progress(run_id, spec.seq_no, prog)
+                    now_p = time.monotonic()
+                    if now_p - last_prog_emit[0] >= 2.0:
+                        last_prog_emit[0] = now_p
+                        self._emit(
+                            {
+                                "type": "stage_progress",
+                                "experiment_id": experiment_id,
+                                "run_id": run_id,
+                                "stage_name": spec.stage_name,
+                                "seq_no": spec.seq_no,
+                                "completed": prog.get("completed"),
+                                "total": prog.get("total"),
+                                "ok_count": prog.get("ok_count"),
+                                "error_count": prog.get("error_count"),
+                                "current_tps": prog.get("current_tps"),
+                                "ttft_p95_ms": prog.get("ttft_p95_ms"),
+                                "eta_sec": prog.get("eta_sec"),
+                            }
+                        )
+
                 stop_mon, mon_thread, tripped_reasons = self._start_stage_background_monitors(
                     experiment_id=experiment_id,
                     node=node,
@@ -380,6 +475,8 @@ class AutonomousRunUseCase:
                     idempotency_key=idempotency_key,
                     metrics_urls=metrics_urls,
                     baseline_retracted=baseline_retracted,
+                    hbm_abort_pct=hbm_abort,
+                    sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
                 )
 
@@ -395,12 +492,20 @@ class AutonomousRunUseCase:
                         node, job_id=stage_job_id, spec=spec, experiment_id=experiment_id
                     )
                 else:
-                    res = self._router.run(spec, work_dir=run_dir, job_id=stage_job_id)
+                    import inspect
+
+                    run_fn = self._router.run
+                    if "progress_cb" in inspect.signature(run_fn).parameters:
+                        res = run_fn(spec, work_dir=run_dir, job_id=stage_job_id, progress_cb=_on_progress)
+                    else:
+                        res = run_fn(spec, work_dir=run_dir, job_id=stage_job_id)
                     normalized = res.normalized
                     traces = res.traces
 
                 sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                 self._artifacts.append_telemetry(run_dir, [sample_after])
+                if hasattr(sample_after, "to_dict"):
+                    self._live_observer.record_telemetry(run_id, sample_after.to_dict())
                 normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
                 if traces:
                     self._artifacts.append_request_traces(run_dir, traces)
@@ -415,6 +520,8 @@ class AutonomousRunUseCase:
                     break
 
                 gate_eval = evaluate_safety_gates(normalized)
+                metrics_dict = normalized.to_dict()
+                metrics_dict["gate_checks"] = [c.to_dict() for c in gate_eval.checks]
                 done_rec = RunStage(
                     stage_id=stage_id,
                     run_id=run_id,
@@ -424,11 +531,23 @@ class AutonomousRunUseCase:
                     status=StageStatus.COMPLETED,
                     retry_count=attempt,
                     gate_verdict=gate_eval.verdict,
-                    metrics=normalized.to_dict(),
+                    metrics=metrics_dict,
                     started_at=start_iso,
                     ended_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 )
                 self._repo.upsert_run_stage(done_rec)
+                self._live_observer.mark_stage_finished(run_id, spec.seq_no, done_rec.status.value, gate_eval.verdict.value, metrics_dict)
+                self._emit(
+                    {
+                        "type": "stage_completed",
+                        "experiment_id": experiment_id,
+                        "run_id": run_id,
+                        "stage_name": spec.stage_name,
+                        "gate_verdict": gate_eval.verdict.value,
+                        "ttft_p95_ms": metrics_dict.get("ttft_p95_ms"),
+                        "agg_output_tps": metrics_dict.get("agg_output_tps"),
+                    }
+                )
                 return done_rec
             except NodeTransportError as exc:
                 last_err = exc.envelope
@@ -445,7 +564,7 @@ class AutonomousRunUseCase:
                 if mon_thread is not None:
                     mon_thread.join(timeout=2.0)
 
-            if last_err.retryable and attempt < self._max_retries:
+            if last_err.retryable and attempt < max_retries:
                 if self._retry_sleep_sec > 0:
                     time.sleep(self._retry_sleep_sec)
                 continue
@@ -458,12 +577,22 @@ class AutonomousRunUseCase:
             stage_name=spec.stage_name,
             node_id=node_id,
             status=StageStatus.FAILED,
-            retry_count=self._max_retries,
+            retry_count=max_retries,
             gate_verdict=GateVerdict.FAIL,
             error=last_err,
             ended_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )
         self._repo.upsert_run_stage(failed_rec)
+        self._live_observer.mark_stage_finished(run_id, spec.seq_no, failed_rec.status.value, GateVerdict.FAIL.value)
+        self._emit(
+            {
+                "type": "stage_failed",
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "stage_name": spec.stage_name,
+                "error_code": last_err.code if last_err else "UNKNOWN",
+            }
+        )
         return failed_rec
 
     def _run_env_probe_stage(
@@ -540,7 +669,13 @@ class AutonomousRunUseCase:
         spec: StageSpec,
         experiment_id: str = "",
     ) -> tuple[NormalizedBenchResult, tuple[RequestTraceRecord, ...]]:
-        timeout_sec = max(1.0, float(spec.extra_params.get("local_bench_timeout_sec", 300.0)))
+        dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
+        dyn_timeout = max(
+            300.0,
+            dur_sec * 1.5 + 600.0 if dur_sec > 0 else 0.0,
+            float(spec.estimated_duration_sec) * 3.0 + 300.0,
+        )
+        timeout_sec = max(1.0, float(spec.extra_params.get("local_bench_timeout_sec", dyn_timeout)))
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             if experiment_id and self._is_aborted(experiment_id):
@@ -679,6 +814,14 @@ class AutonomousRunUseCase:
                         atomic_insights["burst_prefill_ttft_p95_ms"] = tb["burst_prefill"]["ttft_p95_ms"]
                 if isinstance(ex.get("tool_call_validation"), dict):
                     atomic_insights["tool_call_valid_rate"] = ex["tool_call_validation"].get("tool_call_valid_rate")
+                if isinstance(ex.get("schema_validation"), dict):
+                    atomic_insights["schema_valid_rate"] = ex["schema_validation"].get("schema_valid_rate")
+                if ex.get("reasoning_tokens_ratio") is not None:
+                    atomic_insights["reasoning_tokens_ratio"] = float(ex["reasoning_tokens_ratio"])
+                if isinstance(ex.get("soak_drift"), dict):
+                    atomic_insights["soak_drift"] = ex["soak_drift"]
+                if isinstance(ex.get("soak_windows"), list) and ex["soak_windows"]:
+                    atomic_insights["soak_windows"] = ex["soak_windows"]
             if cold_stage_ttft is not None and warm_stage_ttft is not None and warm_stage_ttft > 0:
                 atomic_insights["cold_vs_warm_speedup"] = round(cold_stage_ttft / warm_stage_ttft, 3)
             if goodput_stages:

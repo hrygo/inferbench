@@ -5,7 +5,13 @@ let modelProbeBusy = false;
 let dryRunBusy = false;
 let probeCache = { models: [], endpoints: [] };
 let scenarioMode = "recipe";
+let atomSearchQuery = "";
+let composeIntensity = "standard";
+let editingOverrideAtomId = null;
 const CHECK_SVG = iconSvg("ic-check", "ui-icon--xs");
+const INTENSITY_SCALES = { quick: 0.5, standard: 1.0, heavy: 2.0 };
+const SOAK_DUR_LABELS = { 300: "5 分钟", 1800: "30 分钟", 7200: "2 小时", 21600: "6 小时", 43200: "12 小时", 86400: "24 小时" };
+state.atomOverrides = state.atomOverrides || {};
 
 function initComposeUi() {
   ui.journeyStepEls = Array.from(document.querySelectorAll("[data-journey-step]"));
@@ -27,6 +33,7 @@ function initComposeUi() {
   ui.recipeCardsGrid = $("recipe-cards-grid");
   ui.qpRecipe = $("qp-recipe");
   ui.atomCategoryTabs = $("atom-category-tabs");
+  ui.atomSearch = $("atom-search");
   ui.btnAtomsSelectCat = $("btn-atoms-select-cat");
   ui.btnAtomsClear = $("btn-atoms-clear");
   ui.atomSummary = $("atom-summary");
@@ -35,6 +42,18 @@ function initComposeUi() {
   ui.loadModeHint = $("load-mode-hint");
   ui.engineGroup = $("engine-group");
   ui.qpEngine = $("qp-engine");
+  ui.intensityGroup = $("intensity-group");
+  ui.soakDurationBar = $("soak-duration-bar");
+  ui.soakDurationChips = $("soak-duration-chips");
+  ui.policyDisclosure = $("policy-disclosure");
+  ui.policySummaryChip = $("policy-summary-chip");
+  ui.failurePolicyGroup = $("failure-policy-group");
+  ui.polStageRetries = $("pol-stage-retries");
+  ui.polReqRetries = $("pol-req-retries");
+  ui.polCbThresh = $("pol-cb-thresh");
+  ui.polWarmup = $("pol-warmup");
+  ui.polHbmAbort = $("pol-hbm-abort");
+  ui.polWorkers = $("pol-workers");
   ui.catalogEnginesHint = $("catalog-engines-hint");
   ui.btnQuickPlan = $("btn-quick-plan");
   ui.btnDryRunCompose = $("btn-dry-run-compose");
@@ -52,6 +71,8 @@ function initComposeUi() {
   ui.bpStatDuration = $("bp-stat-duration");
   ui.bpStatMode = $("bp-stat-mode");
   ui.blueprintWarnings = $("blueprint-warnings");
+  ui.blueprintPolicyChip = $("blueprint-policy-chip");
+  ui.atomOverridePanel = $("atom-override-panel");
   ui.blueprintPreview = $("blueprint-preview");
 }
 
@@ -163,21 +184,33 @@ function renderAtomCategories() {
   ).join("");
 }
 
+function getFilteredAtoms() {
+  const atoms = catalogCache.atoms || [];
+  const catFiltered = state.atomCategory === "all" ? atoms : atoms.filter((a) => a.category === state.atomCategory);
+  const q = atomSearchQuery.trim().toLowerCase();
+  if (!q) return catFiltered;
+  return catFiltered.filter((a) => {
+    const hay = [a.atom_id, a.title, a.purpose, (a.tuning_knobs || []).join(" "), (a.primary_metrics || []).join(" ")].join(" ").toLowerCase();
+    return hay.includes(q);
+  });
+}
+
 function renderAtomCards() {
   if (!ui.atomCardsGrid) return;
-  const atoms = catalogCache.atoms || [];
   const selected = getSelectedAtomSet();
-  const filtered = state.atomCategory === "all" ? atoms : atoms.filter((a) => a.category === state.atomCategory);
-  if (!filtered.length) { ui.atomCardsGrid.innerHTML = '<p class="empty-note">当前分类暂无原子实验。</p>'; return; }
+  const filtered = getFilteredAtoms();
+  if (!filtered.length) { ui.atomCardsGrid.innerHTML = '<p class="empty-note">暂无匹配的原子实验，请调整分类或搜索词。</p>'; return; }
   ui.atomCardsGrid.innerHTML = filtered.map((a) => {
     const stageCount = Array.isArray(a.stage_templates) ? a.stage_templates.length : 1;
     const pref = Array.isArray(a.preferred_engines) && a.preferred_engines.length ? a.preferred_engines[0] : (a.fallback_engine || "httpx");
+    const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics.slice(0, 2) : [];
     return '<label class="atom-card" title="' + esc(a.purpose || "") + '">' +
       '<input class="atom-checkbox" type="checkbox" name="atom_ids" value="' + esc(a.atom_id) + '"' + (selected.has(a.atom_id) ? " checked" : "") + ' />' +
       '<span class="atom-body">' +
         '<span class="atom-title">' + esc(cleanCatalogTitle(a.title || a.atom_id)) + '</span>' +
         '<span class="atom-purpose">' + esc(a.purpose || "") + '</span>' +
-        '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(pref) + '</span></span>' +
+        '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(pref) + '</span>' +
+        metrics.map((m) => '<span class="meta-chip">' + esc(m) + '</span>').join("") + '</span>' +
       '</span></label>';
   }).join("");
 }
@@ -220,11 +253,127 @@ function derivePreviewEndpoint(node) {
   return ports.map((p) => "http://" + host + ":" + p).join(", ");
 }
 
-function renderBlueprintList(stages, node) {
+function readExecutionPolicy() {
+  const checkedFp = ui.failurePolicyGroup ? ui.failurePolicyGroup.querySelector('input[name="failure_policy"]:checked') : null;
+  const pol = {
+    failure_policy: checkedFp ? checkedFp.value : "fail_fast",
+    max_stage_retries: Math.max(0, Math.min(5, Number(ui.polStageRetries ? ui.polStageRetries.value : 2) || 0)),
+    transient_retry_max: Math.max(0, Math.min(5, Number(ui.polReqRetries ? ui.polReqRetries.value : 2) || 0)),
+    circuit_breaker_threshold: Math.max(3, Math.min(100, Number(ui.polCbThresh ? ui.polCbThresh.value : 15) || 15)),
+    warmup_requests: Math.max(0, Math.min(16, Number(ui.polWarmup ? ui.polWarmup.value : 2) || 0)),
+    hbm_abort_pct: Math.max(70, Math.min(99, Number(ui.polHbmAbort ? ui.polHbmAbort.value : 95) || 95)),
+    worker_processes: Math.max(1, Math.min(8, Number(ui.polWorkers ? ui.polWorkers.value : 1) || 1))
+  };
+  const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
+  if (soakOv && soakOv.extra_params && soakOv.extra_params.duration_sec) {
+    pol.soak_duration_sec = Number(soakOv.extra_params.duration_sec);
+  }
+  return pol;
+}
+
+function hasSoakAtomSelected() {
+  return getCheckedAtomIds().includes("soak_endurance_stability");
+}
+
+function syncPolicyUi() {
+  const hasSoak = hasSoakAtomSelected();
+  if (ui.soakDurationBar) ui.soakDurationBar.hidden = !hasSoak;
+  const soakOv = state.atomOverrides.soak_endurance_stability || {};
+  const activeDur = Number((soakOv.extra_params && soakOv.extra_params.duration_sec) || (ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended" ? 86400 : 300));
+  if (ui.soakDurationChips) {
+    ui.soakDurationChips.querySelectorAll("[data-soak-dur]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", Number(btn.getAttribute("data-soak-dur")) === activeDur ? "true" : "false");
+    });
+  }
+  const pol = readExecutionPolicy();
+  if (ui.policySummaryChip) {
+    const bits = [];
+    if (pol.failure_policy === "continue_on_failure") bits.push("跳过失败继续");
+    if (hasSoak && activeDur >= 3600) bits.push(Math.round(activeDur / 3600) + "h 浸泡");
+    bits.push("重试 " + pol.max_stage_retries);
+    ui.policySummaryChip.textContent = bits.join(" · ");
+  }
+  if (ui.blueprintPolicyChip) {
+    const show = hasSoak || pol.failure_policy === "continue_on_failure" || pol.worker_processes > 1;
+    ui.blueprintPolicyChip.hidden = !show;
+    if (show) {
+      const txt = hasSoak
+        ? ("无人值守保护已开启 · " + (SOAK_DUR_LABELS[activeDur] || formatDuration(activeDur)) + " · 熔断 " + pol.circuit_breaker_threshold)
+        : (pol.failure_policy === "continue_on_failure" ? "跳过失败继续 · " : "") + "重试 " + pol.max_stage_retries + " · " + pol.worker_processes + " 进程";
+      ui.blueprintPolicyChip.innerHTML = iconSvg("ic-shield-check", "ui-icon--xs") + '<span>' + esc(txt) + '</span>';
+    }
+  }
+}
+
+function renderAtomOverridePanel() {
+  if (!ui.atomOverridePanel) return;
+  if (!editingOverrideAtomId) { ui.atomOverridePanel.hidden = true; return; }
+  const atom = (catalogCache.atoms || []).find((a) => a.atom_id === editingOverrideAtomId);
+  if (!atom) { editingOverrideAtomId = null; ui.atomOverridePanel.hidden = true; return; }
+  const tmpl = (atom.stage_templates && atom.stage_templates[0]) || {};
+  const ov = state.atomOverrides[editingOverrideAtomId] || {};
+  const ex = ov.extra_params || {};
+  const isSoak = atom.atom_id === "soak_endurance_stability";
+  const recipeDefaultDur = (isSoak && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : 0;
+  const defDur = Number(ex.duration_sec || recipeDefaultDur || (tmpl.extra_params && tmpl.extra_params.duration_sec) || (isSoak ? 300 : 0));
+  const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmpl.extra_params && tmpl.extra_params.request_rate !== undefined ? tmpl.extra_params.request_rate : "");
+  ui.atomOverridePanel.hidden = false;
+  ui.atomOverridePanel.innerHTML =
+    '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
+    '<button class="dialog-close-btn" type="button" id="btn-ov-close" aria-label="关闭调参">' + iconSvg("ic-close", "ui-icon--xs") + '</button></div>' +
+    '<div class="override-grid">' +
+      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? tmpl.concurrency ?? 4) + '" /></label>' +
+      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? tmpl.num_requests ?? 8) + '" /></label>' +
+      '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
+      '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
+      '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
+      (isSoak ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>' : '<div></div>') +
+    '</div>' +
+    '<div class="override-actions"><button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
+    '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
+  $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
+  $("btn-ov-reset").addEventListener("click", () => { delete state.atomOverrides[editingOverrideAtomId]; editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint(); });
+  $("btn-ov-apply").addEventListener("click", () => {
+    const next = {
+      concurrency: Math.max(1, Number($("ov-conc").value) || 1),
+      num_requests: Math.max(1, Number($("ov-reqs").value) || 1),
+      prompt_tokens: Math.max(0, Number($("ov-ptok").value) || 0),
+      max_tokens: Math.max(0, Number($("ov-mtok").value) || 0),
+      extra_params: {}
+    };
+    const rVal = $("ov-rate").value.trim();
+    if (rVal && Number(rVal) > 0) next.extra_params.request_rate = Number(rVal);
+    const dEl = $("ov-dur");
+    if (dEl && Number(dEl.value) >= 60) next.extra_params.duration_sec = Math.min(86400, Number(dEl.value));
+    state.atomOverrides[editingOverrideAtomId] = next;
+    editingOverrideAtomId = null;
+    resetFlowForChoiceChange();
+    renderAtomOverridePanel();
+    syncPolicyUi();
+    renderExecutionBlueprint();
+    showToast("已更新单原子参数", "ok");
+  });
+}
+
+function renderBlueprintList(stages, node, editable) {
+  const seenAtom = new Set();
   return stages.map((st, idx) => {
     const urls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls.join(", ") : derivePreviewEndpoint(node);
+    const aid = st.atom_id || "";
+    const showControls = editable && aid && !seenAtom.has(aid);
+    if (aid) seenAtom.add(aid);
+    const controls = showControls ? (
+      '<span class="bp-item-actions">' +
+        '<button type="button" data-bp-move="-1" data-bp-atom="' + esc(aid) + '" title="上移" aria-label="上移">' + iconSvg("ic-arrow-up", "ui-icon--xs") + '</button>' +
+        '<button type="button" data-bp-move="1" data-bp-atom="' + esc(aid) + '" title="下移" aria-label="下移">' + iconSvg("ic-arrow-down", "ui-icon--xs") + '</button>' +
+        '<button type="button" data-bp-tune="' + esc(aid) + '" title="调参" aria-label="调参">' + iconSvg("ic-tune", "ui-icon--xs") + '</button>' +
+        '<button type="button" data-bp-remove="' + esc(aid) + '" title="移除" aria-label="移除">' + iconSvg("ic-close", "ui-icon--xs") + '</button>' +
+      '</span>'
+    ) : "";
+    const tuned = aid && state.atomOverrides && state.atomOverrides[aid] ? ' <span class="bp-tuned-tag">已调参</span>' : "";
     return '<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
-      '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + '</strong><span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></div>' +
+      '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
+      '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
       '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
       '<div class="bp-meta">' + esc(urls) + '</div></div></li>';
   }).join("");
@@ -233,6 +382,7 @@ function renderBlueprintList(stages, node) {
 function renderExecutionBlueprint() {
   if (!ui.blueprintPreview) return;
   const node = state.nodes.find((n) => String(n.node_id) === String(state.selectedNode));
+  syncPolicyUi();
   if (state.serverBlueprint && Array.isArray(state.serverBlueprint.stages)) {
     const stages = state.serverBlueprint.stages;
     ui.blueprintStats.hidden = false;
@@ -241,10 +391,11 @@ function renderExecutionBlueprint() {
     ui.bpStatMode.textContent = state.loadMode === "local_agent" ? "本地" : "远端";
     ui.blueprintSummary.textContent = "已通过服务端校验";
     ui.blueprintWarnings.hidden = true;
-    ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node);
+    ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, false);
     return;
   }
   const atomMap = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, a]));
+  const scale = INTENSITY_SCALES[composeIntensity] || 1.0;
   const stages = [];
   let seq = 1;
   let totalSec = 0;
@@ -252,10 +403,17 @@ function renderExecutionBlueprint() {
     const atom = atomMap.get(aid);
     if (!atom) continue;
     const eng = resolveClientEngine(atom);
+    const ov = state.atomOverrides[aid] || {};
     const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
     for (const tmpl of tmpls) {
-      totalSec += Number(tmpl.estimated_duration_sec || 0);
-      stages.push({ seq_no: seq++, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c: tmpl.concurrency, n: tmpl.num_requests, dur: tmpl.estimated_duration_sec });
+      const isProbe = tmpl.profile === "env_probe";
+      const c = ov.concurrency ?? (isProbe ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale)));
+      const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
+      const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
+      const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
+      const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
+      totalSec += dur;
+      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur });
     }
   }
   if (!stages.length) {
@@ -272,7 +430,7 @@ function renderExecutionBlueprint() {
   ui.blueprintSummary.textContent = (node ? node.node_id : "未选节点") + " · " + (ui.qpModel.value.trim() || "未填模型");
   ui.blueprintWarnings.hidden = Boolean(state.selectedNode);
   if (!state.selectedNode) ui.blueprintWarnings.textContent = "请先选择一个在线节点。";
-  ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node);
+  ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, true);
 }
 
 function syncJourney() {
@@ -358,10 +516,16 @@ function applyRecipe(recipeId) {
   const recipe = rid ? (catalogCache.recipes || []).find((r) => r.recipe_id === rid) : null;
   if (recipe && Array.isArray(recipe.atom_ids)) {
     state.selectedAtoms = recipe.atom_ids.slice();
+    if (rid === "soak_24h_unattended" && ui.failurePolicyGroup) {
+      const cont = ui.failurePolicyGroup.querySelector('input[name="failure_policy"][value="continue_on_failure"]');
+      if (cont) cont.checked = true;
+    }
     setScenarioMode("recipe");
   } else {
     setScenarioMode("atoms");
   }
+  editingOverrideAtomId = null;
+  renderAtomOverridePanel();
   resetFlowForChoiceChange();
   renderRecipeCards();
   renderAtomCards();
@@ -424,6 +588,9 @@ function buildComposePayload(createDraft) {
     engine: state.engine || "auto",
     name: ui.qpName ? (ui.qpName.value.trim() || null) : null,
     target_urls: parseTargetUrls(ui.qpTarget.value),
+    intensity: composeIntensity || "standard",
+    overrides: state.atomOverrides || {},
+    execution_policy: readExecutionPolicy(),
     create_draft: Boolean(createDraft)
   };
 }
@@ -535,15 +702,47 @@ function wireComposeEvents() {
     ui.qpRecipe.value = "";
     resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); syncJourney();
   });
+  if (ui.atomSearch) ui.atomSearch.addEventListener("input", () => { atomSearchQuery = ui.atomSearch.value; renderAtomCards(); });
   ui.btnAtomsSelectCat.addEventListener("click", () => {
     const set = getSelectedAtomSet();
-    (state.atomCategory === "all" ? catalogCache.atoms : catalogCache.atoms.filter((a) => a.category === state.atomCategory)).forEach((a) => set.add(a.atom_id));
+    getFilteredAtoms().forEach((a) => set.add(a.atom_id));
     state.selectedAtoms = Array.from(set); ui.qpRecipe.value = "";
     resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
   });
   ui.btnAtomsClear.addEventListener("click", () => {
-    state.selectedAtoms = []; ui.qpRecipe.value = "";
-    resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
+    state.selectedAtoms = []; state.atomOverrides = {}; editingOverrideAtomId = null; ui.qpRecipe.value = "";
+    renderAtomOverridePanel(); resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
+  });
+  if (ui.intensityGroup) ui.intensityGroup.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.name === "intensity_choice") { composeIntensity = ev.target.value; resetFlowForChoiceChange(); syncJourney(); }
+  });
+  if (ui.soakDurationChips) ui.soakDurationChips.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-soak-dur]") : null;
+    if (!btn) return;
+    const dur = Number(btn.getAttribute("data-soak-dur"));
+    state.atomOverrides.soak_endurance_stability = Object.assign({}, state.atomOverrides.soak_endurance_stability, { extra_params: Object.assign({}, (state.atomOverrides.soak_endurance_stability || {}).extra_params, { duration_sec: dur }) });
+    resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
+  });
+  if (ui.policyDisclosure) ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); });
+  ui.blueprintPreview.addEventListener("click", (ev) => {
+    const el = ev.target instanceof Element ? ev.target : null;
+    if (!el) return;
+    const mv = el.closest("[data-bp-move]");
+    if (mv) {
+      const aid = mv.getAttribute("data-bp-atom"), dir = Number(mv.getAttribute("data-bp-move"));
+      const arr = getCheckedAtomIds(), i = arr.indexOf(aid), j = i + dir;
+      if (i >= 0 && j >= 0 && j < arr.length) { [arr[i], arr[j]] = [arr[j], arr[i]]; state.selectedAtoms = arr; ui.qpRecipe.value = ""; resetFlowForChoiceChange(); renderRecipeCards(); syncJourney(); }
+      return;
+    }
+    const tn = el.closest("[data-bp-tune]");
+    if (tn) { editingOverrideAtomId = tn.getAttribute("data-bp-tune"); renderAtomOverridePanel(); return; }
+    const rm = el.closest("[data-bp-remove]");
+    if (rm) {
+      const aid = rm.getAttribute("data-bp-remove");
+      state.selectedAtoms = getCheckedAtomIds().filter((x) => x !== aid);
+      delete state.atomOverrides[aid]; if (editingOverrideAtomId === aid) editingOverrideAtomId = null;
+      ui.qpRecipe.value = ""; renderAtomOverridePanel(); resetFlowForChoiceChange(); updateAtomSummary(); renderRecipeCards(); renderAtomCards(); syncJourney();
+    }
   });
   ui.loadModeGroup.addEventListener("change", (ev) => {
     if (ev.target && ev.target.name === "load_mode") { state.loadMode = ev.target.value; resetFlowForChoiceChange(); syncStrategyControls(); syncJourney(); }

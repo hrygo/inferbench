@@ -13,6 +13,14 @@ from inferbench.adapters.loadgen.profiles.atomic_profiles import (
 )
 from inferbench.adapters.loadgen.profiles.coding_long_horizon import build_coding_long_horizon_requests
 from inferbench.adapters.loadgen.profiles.conversation_replay import build_conversation_replay_requests
+from inferbench.adapters.loadgen.profiles.extended_profiles import (
+    build_kv_cache_eviction_thrash_requests,
+    build_poisson_burst_arrival_requests,
+    build_rag_shared_knowledge_qa_requests,
+    build_reasoning_cot_asymmetric_requests,
+    build_soak_endurance_requests,
+    build_structured_json_constrained_requests,
+)
 from inferbench.adapters.loadgen.profiles.intel import build_intel_requests
 from inferbench.adapters.loadgen.profiles.parity import build_parity_requests
 from inferbench.adapters.loadgen.profiles.standard import build_standard_requests
@@ -38,6 +46,13 @@ BUILTIN_PROFILES: dict[str, ProfileBuilder] = {
     "prefill_decode_interference": build_prefill_decode_interference_requests,
     "tool_call_gate": build_tool_call_gate_requests,
     "heavy_tail_replay": build_heavy_tail_replay_requests,
+    # Design v1.3 extended best-practice profiles
+    "reasoning_cot_asymmetric": build_reasoning_cot_asymmetric_requests,
+    "kv_cache_eviction_thrash": build_kv_cache_eviction_thrash_requests,
+    "rag_shared_knowledge_qa": build_rag_shared_knowledge_qa_requests,
+    "poisson_burst_arrival": build_poisson_burst_arrival_requests,
+    "structured_json_constrained": build_structured_json_constrained_requests,
+    "soak_endurance": build_soak_endurance_requests,
 }
 
 __all__ = ["BUILTIN_PROFILES"]

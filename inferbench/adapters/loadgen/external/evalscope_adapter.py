@@ -9,6 +9,7 @@ from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
     ExternalRunnerParseError,
     as_bool,
+    normalize_base_url,
     offline_model_env,
     pick_float,
     pick_int,
@@ -23,7 +24,7 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         return LoadGenEngine.EVALSCOPE
 
     def build_command(self, spec: StageSpec, *, out_dir: Path) -> list[str]:
-        target = (spec.target_urls or ("",))[0]
+        target = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=True)
         extra = spec.extra_params
         tokenizer_path = resolve_tokenizer_path(spec)
         dataset = str(extra.get("dataset") or "").strip()

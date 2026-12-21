@@ -105,7 +105,7 @@
               "properties": {
                 "stage_name": {"type": "string"},
                 "node_id": {"type": "string"},
-                "profile": {"type": "string", "enum": ["env_probe","smoke","ab","coding_long_horizon","prefix_cache_zipf","parity","intel","tp_quality_probe","long_context","prefix_cold_warm","prefix_ratio_matrix","coding_branching_tree","spec_decode_code_edit","prefill_decode_interference","tool_call_gate","heavy_tail_replay","conversation_replay","embedding_rerank","soak"]},
+                "profile": {"type": "string", "enum": ["env_probe","smoke","ab","coding_long_horizon","prefix_cache_zipf","parity","intel","tp_quality_probe","long_context","prefix_cold_warm","prefix_ratio_matrix","coding_branching_tree","spec_decode_code_edit","prefill_decode_interference","tool_call_gate","heavy_tail_replay","conversation_replay","embedding_rerank","soak","reasoning_cot_asymmetric","kv_cache_eviction_thrash","rag_shared_knowledge_qa","poisson_burst_arrival","structured_json_constrained","soak_endurance"]},
                 "load_mode": {"type": "string", "enum": ["remote", "local_agent"]},
                 "engine": {"type": "string", "enum": ["httpx", "evalscope", "sglang_bench", "vllm_bench"]},
                 "target_urls": {"type": "array", "items": {"type": "string"}},
