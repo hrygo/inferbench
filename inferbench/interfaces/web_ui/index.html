@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#F4F8FC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#090E1A" media="(prefers-color-scheme: dark)" />
   <title>InferBench · 分布式推理评测</title>
+  <script>(function(){try{var t=localStorage.getItem("inferbench_theme");if(t==="light"||t==="dark")document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
@@ -21,6 +22,10 @@
     </a>
     <div class="topbar-actions">
       <div class="status-pill status-pill--idle" id="health-pill" role="status" aria-live="polite">未连接</div>
+      <button class="btn btn--toolbar btn--theme" id="btn-theme-toggle" type="button" aria-label="切换主题（当前：跟随系统）" title="切换主题（当前：跟随系统）">
+        <span class="theme-icon" id="theme-toggle-icon" aria-hidden="true"></span>
+        <span class="theme-label" id="theme-toggle-label">自动</span>
+      </button>
       <button class="btn btn--toolbar" id="btn-refresh" type="button" aria-label="刷新控制面数据">刷新</button>
       <button class="btn btn--toolbar" id="btn-open-connect" type="button">连接设置</button>
     </div>

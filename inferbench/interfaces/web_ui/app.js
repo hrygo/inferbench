@@ -746,8 +746,41 @@
     });
   }
 
+  const THEME_KEY = "inferbench_theme";
+  const THEME_ICONS = {
+    system: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+    light: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/></svg>',
+    dark: '<svg viewBox="0 0 24 24"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>'
+  };
+  const THEME_LABELS = { system: "自动", light: "浅色", dark: "深色" };
+  function applyTheme(mode) {
+    const m = mode === "light" || mode === "dark" ? mode : "system";
+    if (m === "system") document.documentElement.removeAttribute("data-theme");
+    else document.documentElement.setAttribute("data-theme", m);
+    const btn = $("btn-theme-toggle"), icon = $("theme-toggle-icon"), lbl = $("theme-toggle-label");
+    if (icon) icon.innerHTML = THEME_ICONS[m];
+    if (lbl) lbl.textContent = THEME_LABELS[m];
+    if (btn) {
+      const tip = "切换主题（当前：" + (m === "system" ? "跟随系统" : THEME_LABELS[m]) + "）";
+      btn.setAttribute("aria-label", tip); btn.setAttribute("title", tip);
+    }
+  }
+  function wireThemeToggle() {
+    let saved = "system";
+    try { const v = localStorage.getItem(THEME_KEY); if (v === "light" || v === "dark") saved = v; } catch (e) {}
+    applyTheme(saved);
+    const btn = $("btn-theme-toggle");
+    if (btn) btn.addEventListener("click", () => {
+      const cur = document.documentElement.getAttribute("data-theme") || "system";
+      const next = cur === "system" ? "light" : (cur === "light" ? "dark" : "system");
+      try { if (next === "system") localStorage.removeItem(THEME_KEY); else localStorage.setItem(THEME_KEY, next); } catch (e) {}
+      applyTheme(next);
+    });
+  }
+
   function init() {
     initUi();
+    wireThemeToggle();
     wireEvents();
     wireKeyboardShortcuts();
     setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
