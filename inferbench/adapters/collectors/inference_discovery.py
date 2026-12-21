@@ -230,6 +230,7 @@ def analyze_inference_process(
     raw_cmdline: list[str] | tuple[str, ...],
     container: ContainerWorkload | None = None,
     env_vars: Mapping[str, str] | None = None,
+    extra_ports: tuple[int, ...] = (),
 ) -> InferenceServiceInstance:
     """Parse process argv and container metadata into a structured InferenceServiceInstance."""
     redacted = redact_cmdline(raw_cmdline)
@@ -305,6 +306,10 @@ def analyze_inference_process(
     upstreams = _extract_upstream_targets(multi_flags)
 
     listen_ports = [int(port)]
+    for ep_port in extra_ports:
+        ip_port = int(ep_port)
+        if ip_port not in listen_ports:
+            listen_ports.append(ip_port)
     prom_port = _parse_int(flags.get("--prometheus-port"))
     if prom_port and prom_port not in listen_ports:
         listen_ports.append(prom_port)
@@ -377,17 +382,54 @@ def _classify_metrics_format(text: str, engine: str) -> tuple[str, tuple[str, ..
     return fmt, tuple(names[:8])
 
 
+def _select_serving_port(inst: InferenceServiceInstance) -> int:
+    flag_port = _parse_int(inst.key_flags.get("--port"))
+    if flag_port and flag_port in inst.listen_ports:
+        return flag_port
+    aux_ports = {
+        p
+        for p in (
+            inst.parallelism.bootstrap_port,
+            _parse_int(inst.key_flags.get("--prometheus-port")),
+        )
+        if p
+    }
+    for p in inst.listen_ports:
+        if p not in aux_ports:
+            return p
+    return inst.listen_ports[0]
+
+
+def _pick_host_port(container: ContainerWorkload | None, container_port: int) -> int | None:
+    if container is None:
+        return None
+    for pm in container.ports:
+        if isinstance(pm, Mapping) and _parse_int(pm.get("container_port")) == container_port:
+            hp = _parse_int(pm.get("host_port"))
+            if hp and 1 <= hp <= 65535:
+                return hp
+    return None
+
+
 def _probe_instance_endpoints(
     inst: InferenceServiceInstance,
     host_ip: str,
     http_get: HttpGetFn,
     timeout_sec: float = 1.5,
+    container: ContainerWorkload | None = None,
 ) -> InferenceServiceInstance:
     if not inst.listen_ports:
         return inst
-    serve_port = inst.listen_ports[0]
-    pub_host = host_ip if host_ip and host_ip not in ("0.0.0.0", "::") else "127.0.0.1"
-    probe_host = "127.0.0.1"
+    serve_port = _select_serving_port(inst)
+    is_pod_net = bool(container and container.k8s_pod_ip and not container.host_network)
+    mapped_host_port = _pick_host_port(container, serve_port) if is_pod_net else None
+    if is_pod_net and not mapped_host_port:
+        pub_host = container.k8s_pod_ip  # type: ignore[union-attr]
+        pub_serve_port = serve_port
+    else:
+        pub_host = host_ip if host_ip and host_ip not in ("0.0.0.0", "::") else "127.0.0.1"
+        pub_serve_port = mapped_host_port or serve_port
+    probe_hosts: tuple[str, ...] = (container.k8s_pod_ip, "127.0.0.1") if is_pod_net else ("127.0.0.1",)  # type: ignore[assignment]
 
     endpoints: list[DiscoveredEndpoint] = []
     models = list(inst.models)
@@ -398,11 +440,13 @@ def _probe_instance_endpoints(
 
     def _call(path: str, port: int) -> tuple[int | None, str, float | None]:
         t0 = time.monotonic()
-        try:
-            code, body = http_get(f"http://{probe_host}:{port}{path}", timeout_sec)
-            return code, body, round((time.monotonic() - t0) * 1000.0, 1)
-        except Exception:
-            return None, "", None
+        for target_host in probe_hosts:
+            try:
+                code, body = http_get(f"http://{target_host}:{port}{path}", timeout_sec)
+                return code, body, round((time.monotonic() - t0) * 1000.0, 1)
+            except Exception:
+                continue
+        return None, "", None
 
     if inst.role != "exporter":
         # /v1/models
@@ -419,11 +463,11 @@ def _probe_instance_endpoints(
                 pass
             endpoints.append(
                 DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:openai_api:{serve_port}",
+                    endpoint_id=f"{inst.instance_id}:openai_api:{pub_serve_port}",
                     kind="openai_api",
-                    url=f"http://{pub_host}:{serve_port}",
+                    url=f"http://{pub_host}:{pub_serve_port}",
                     host=pub_host,
-                    port=serve_port,
+                    port=pub_serve_port,
                     path="/v1/models",
                     reachable=True,
                     status_code=code,
@@ -443,11 +487,11 @@ def _probe_instance_endpoints(
                 health_status = "degraded"
             endpoints.append(
                 DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:health:{serve_port}",
+                    endpoint_id=f"{inst.instance_id}:health:{pub_serve_port}",
                     kind="health",
-                    url=f"http://{pub_host}:{serve_port}/health",
+                    url=f"http://{pub_host}:{pub_serve_port}/health",
                     host=pub_host,
-                    port=serve_port,
+                    port=pub_serve_port,
                     path="/health",
                     reachable=ok,
                     status_code=code,
@@ -483,11 +527,11 @@ def _probe_instance_endpoints(
                 if code is not None and 200 <= code < 300:
                     endpoints.append(
                         DiscoveredEndpoint(
-                            endpoint_id=f"{inst.instance_id}:router_admin:{serve_port}",
+                            endpoint_id=f"{inst.instance_id}:router_admin:{pub_serve_port}",
                             kind="router_admin",
-                            url=f"http://{pub_host}:{serve_port}{wpath}",
+                            url=f"http://{pub_host}:{pub_serve_port}{wpath}",
                             host=pub_host,
-                            port=serve_port,
+                            port=pub_serve_port,
                             path=wpath,
                             reachable=True,
                             status_code=code,
@@ -519,13 +563,15 @@ def _probe_instance_endpoints(
         code, body, lat = _call("/metrics", mp)
         if code is not None and 200 <= code < 300 and ("# HELP" in body or "# TYPE" in body or _PROM_METRIC_LINE_RE.search(body)):
             fmt, sample_names = _classify_metrics_format(body, inst.engine)
+            mapped_mp = _pick_host_port(container, mp) if is_pod_net else None
+            pub_mp = mapped_mp or mp
             endpoints.append(
                 DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:metrics:{mp}",
+                    endpoint_id=f"{inst.instance_id}:metrics:{pub_mp}",
                     kind="metrics",
-                    url=f"http://{pub_host}:{mp}/metrics",
+                    url=f"http://{pub_host}:{pub_mp}/metrics",
                     host=pub_host,
-                    port=mp,
+                    port=pub_mp,
                     path="/metrics",
                     reachable=True,
                     status_code=code,
@@ -651,8 +697,43 @@ def collect_node_topology(
         exclude_ports=exclude, watch_ports=resolved_watch
     )
 
-    raw_instances: list[InferenceServiceInstance] = []
-    for port, pid, name, cmd in entries:
+    def _group_entries_by_pid(
+        raw_entries: list[tuple[int, int, str, list[str]]],
+    ) -> list[tuple[int, tuple[int, ...], int, str, list[str]]]:
+        """Collapse multi-port listeners sharing the same PID into one service entry."""
+        grouped: dict[int, list[tuple[int, str, list[str]]]] = {}
+        unkeyed: list[tuple[int, tuple[int, ...], int, str, list[str]]] = []
+        for port, pid, name, cmd in raw_entries:
+            if pid and pid > 0:
+                grouped.setdefault(int(pid), []).append((int(port), name, cmd))
+            else:
+                unkeyed.append((int(port), (), pid, name, cmd))
+
+        collapsed: list[tuple[int, tuple[int, ...], int, str, list[str]]] = list(unkeyed)
+        for pid, items in sorted(grouped.items()):
+            ports_all = sorted({p for p, _n, _c in items})
+            _p0, name, cmd = items[0]
+            flags, _multi = _parse_flag_values(redact_cmdline(cmd))
+            flag_port = _parse_int(flags.get("--port"))
+            aux_ports = {
+                ap
+                for ap in (
+                    _parse_int(flags.get("--disaggregation-bootstrap-port")),
+                    _parse_int(flags.get("--prometheus-port")),
+                )
+                if ap
+            }
+            if flag_port and flag_port in ports_all:
+                primary = flag_port
+            else:
+                candidates = [p for p in ports_all if p not in aux_ports]
+                primary = candidates[0] if candidates else ports_all[0]
+            extra = tuple(p for p in ports_all if p != primary)
+            collapsed.append((primary, extra, pid, name, cmd))
+        return sorted(collapsed, key=lambda row: (row[0], row[2]))
+
+    raw_pairs: list[tuple[InferenceServiceInstance, ContainerWorkload | None]] = []
+    for port, extra_ports, pid, name, cmd in _group_entries_by_pid(entries):
         container = by_pid.get(pid)
         if container is None and pid:
             try:
@@ -662,24 +743,24 @@ def collect_node_topology(
                     container = by_cid.get(cid)
             except OSError:
                 pass
-        raw_instances.append(
-            analyze_inference_process(
-                node_id=node_id,
-                host_ip=host_ip,
-                port=port,
-                pid=pid,
-                process_name=name,
-                raw_cmdline=cmd,
-                container=container,
-            )
+        inst = analyze_inference_process(
+            node_id=node_id,
+            host_ip=host_ip,
+            port=port,
+            pid=pid,
+            process_name=name,
+            raw_cmdline=cmd,
+            container=container,
+            extra_ports=extra_ports,
         )
+        raw_pairs.append((inst, container))
 
     getter = http_get or _default_http_get
-    if len(raw_instances) <= 1:
-        probed = [_probe_instance_endpoints(inst, host_ip, getter) for inst in raw_instances]
+    if len(raw_pairs) <= 1:
+        probed = [_probe_instance_endpoints(inst, host_ip, getter, container=ctr) for inst, ctr in raw_pairs]
     else:
-        with ThreadPoolExecutor(max_workers=min(6, len(raw_instances))) as pool:
-            probed = list(pool.map(lambda s: _probe_instance_endpoints(s, host_ip, getter), raw_instances))
+        with ThreadPoolExecutor(max_workers=min(6, len(raw_pairs))) as pool:
+            probed = list(pool.map(lambda pair: _probe_instance_endpoints(pair[0], host_ip, getter, container=pair[1]), raw_pairs))
 
     collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dur_ms = round((time.monotonic() - t0) * 1000.0, 1)

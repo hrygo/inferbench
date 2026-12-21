@@ -814,7 +814,7 @@ class SqliteExperimentRepo:
                 """
                 DELETE FROM topology_change_events
                 WHERE event_id NOT IN (
-                    SELECT event_id FROM topology_change_events ORDER BY ts DESC LIMIT ?
+                    SELECT event_id FROM topology_change_events ORDER BY ts DESC, event_id DESC LIMIT ?
                 )
                 """,
                 (limit,),

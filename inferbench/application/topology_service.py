@@ -15,13 +15,58 @@ from typing import Any
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.topology import (
     TOPOLOGY_SCHEMA_VERSION,
+    DiscoveredEndpoint,
     GlobalTopologyGraph,
     InferenceClusterTopology,
+    InferenceServiceInstance,
     NodeTopologySnapshot,
+    ParallelismSpec,
     TopologyChangeEvent,
     TopologyEdge,
     canonical_topology_fingerprint,
 )
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", ""})
+
+
+def _rewrite_loopback_url(url: str, replacement_host: str) -> str:
+    if not url or not replacement_host:
+        return url
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        host = (parsed.hostname or "").lower()
+        if host not in _LOOPBACK_HOSTS or not parsed.scheme:
+            return url
+        netloc = f"{replacement_host}:{parsed.port}" if parsed.port else replacement_host
+        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    except ValueError:
+        return url
+
+
+def _normalize_snapshot_hosts(snap: NodeTopologySnapshot, node_host_ip: str) -> NodeTopologySnapshot:
+    """Replace loopback endpoint/bootstrap hosts with the registered node IP when known."""
+    target_ip = str(node_host_ip or "").strip()
+    if not target_ip or target_ip.lower() in _LOOPBACK_HOSTS:
+        return snap
+    eff_host_ip = target_ip if snap.host_ip.lower() in _LOOPBACK_HOSTS else snap.host_ip
+    new_services: list[InferenceServiceInstance] = []
+    for svc in snap.services:
+        new_eps = tuple(
+            DiscoveredEndpoint(
+                **{
+                    **ep.__dict__,
+                    "host": target_ip if ep.host.lower() in _LOOPBACK_HOSTS else ep.host,
+                    "url": _rewrite_loopback_url(ep.url, target_ip),
+                }
+            )
+            for ep in svc.endpoints
+        )
+        par = svc.parallelism
+        if par.bootstrap_port and par.bootstrap_host.lower() in _LOOPBACK_HOSTS:
+            par = ParallelismSpec(**{**par.__dict__, "bootstrap_host": target_ip})
+        updated = InferenceServiceInstance(**{**svc.__dict__, "endpoints": new_eps, "parallelism": par, "fingerprint": ""})
+        new_services.append(InferenceServiceInstance(**{**updated.__dict__, "fingerprint": canonical_topology_fingerprint(updated.to_dict())[:16]}))
+    return NodeTopologySnapshot(**{**snap.__dict__, "host_ip": eff_host_ip, "services": tuple(new_services)})
 from inferbench.ports.storage import ExperimentRepoPort
 
 
@@ -292,6 +337,8 @@ class TopologyService:
                 "collected_at": received_at,
             },
         )
+        # Normalize loopback hosts (e.g. pull refresh when agent omitted --host-ip)
+        snap = _normalize_snapshot_hosts(snap, node.host_ip)
         # Recompute canonical fingerprint deterministically
         fp = canonical_topology_fingerprint(snap.to_dict())[:24]
         snap = NodeTopologySnapshot(**{**snap.__dict__, "node_id": node_id, "fingerprint": fp})

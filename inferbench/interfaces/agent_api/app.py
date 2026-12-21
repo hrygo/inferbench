@@ -342,6 +342,17 @@ class NodeAgentService:
             "processes": [fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in fingerprints],
         }
 
+    def _resolve_advertised_host_ip(self) -> str:
+        if self._host_ip and self._host_ip not in ("0.0.0.0", "127.0.0.1", "localhost", "::1"):
+            return self._host_ip
+        try:
+            ip = socket.gethostbyname(socket.gethostname())
+            if ip and not ip.startswith("127.") and not ip.startswith("0."):
+                return str(ip)
+        except OSError:
+            pass
+        return self._host_ip
+
     def probe_topology(self, *, force_refresh: bool = False) -> dict[str, Any]:
         """Read-only discovery of hardware fabric, K8s/containers, and inference PD/DP topology."""
         now = time.monotonic()
@@ -357,7 +368,7 @@ class NodeAgentService:
             snap = collect_node_topology(
                 node_id=self._node_id,
                 hostname=socket.gethostname() or self._node_id,
-                host_ip=self._host_ip,
+                host_ip=self._resolve_advertised_host_ip(),
                 vendor=str(caps.get("vendor") or "hygon"),
                 arch=str(caps.get("arch") or "x86_64"),
                 card_model=str(caps.get("card_model") or ""),

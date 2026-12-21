@@ -229,9 +229,10 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
       d = "M" + x1 + " " + y1 + " C" + cx + " " + y1 + " " + cx + " " + y2 + " " + x2 + " " + y2;
       lx = cx; ly = (y1 + y2) / 2;
     }
+    const markerPrefix = "topo-arrow-" + String(cluster.cluster_id || "c").replace(/[^a-zA-Z0-9_-]/g, "_");
     const cls = "topo-edge topo-edge--" + esc(e.kind) + (e.inferred ? " is-inferred" : "");
     return '<g class="topo-edge-group">' +
-      '<path class="' + cls + '" d="' + d + '" marker-end="url(#topo-arrow-' + esc(e.kind === "kv_transfer" ? "kv" : (e.kind === "dp_sync" || e.kind === "tp_pp_collective" ? "dp" : "route")) + ')" />' +
+      '<path class="' + cls + '" d="' + d + '" marker-end="url(#' + markerPrefix + '-' + esc(e.kind === "kv_transfer" ? "kv" : (e.kind === "dp_sync" || e.kind === "tp_pp_collective" ? "dp" : "route")) + ')" />' +
       (e.label && !isSkip ? '<text class="topo-edge-label" x="' + Math.round(lx) + '" y="' + Math.round(ly - 5) + '" text-anchor="middle">' + esc(e.label) + '</text>' : "") +
     '</g>';
   }).join("");
@@ -263,6 +264,7 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
   const rec = (cluster.recommended_loadgen_endpoints || []).find((e) => e.recommended);
   const archLbl = ARCH_LABELS[cluster.architecture] || cluster.architecture;
   const hostBadges = (cluster.node_ids || []).map((nid) => '<span class="topo-host-chip">' + esc(nid) + '</span>').join("");
+  const markerPrefix = "topo-arrow-" + String(cluster.cluster_id || "c").replace(/[^a-zA-Z0-9_-]/g, "_");
   return '<article class="topo-cluster-card">' +
     '<header class="topo-cluster-head">' +
       '<div>' +
@@ -277,9 +279,9 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
     '<div class="topo-svg-wrap">' +
       '<svg class="topo-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="img" aria-label="' + esc(cluster.name + " 拓扑关系图") + '">' +
         '<defs>' +
-          '<marker id="topo-arrow-route" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-route" /></marker>' +
-          '<marker id="topo-arrow-kv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-kv" /></marker>' +
-          '<marker id="topo-arrow-dp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-dp" /></marker>' +
+          '<marker id="' + markerPrefix + '-route" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-route" /></marker>' +
+          '<marker id="' + markerPrefix + '-kv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-kv" /></marker>' +
+          '<marker id="' + markerPrefix + '-dp" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-dp" /></marker>' +
         '</defs>' +
         busSvg + colHeaders + edgesSvg + nodesSvg +
       '</svg>' +
@@ -472,6 +474,18 @@ function wireTopologyEvents() {
           .catch((e) => showToast("重探失败：" + friendlyError(e), "error"))
           .finally(() => { if (rfn.isConnected) rfn.disabled = false; });
       }
+    });
+    viewEl.addEventListener("keydown", (ev) => {
+      if (ev.key !== "Enter" && ev.key !== " ") return;
+      const sel = ev.target instanceof Element ? ev.target.closest("[data-topo-select]") : null;
+      if (!sel) return;
+      ev.preventDefault();
+      const id = sel.getAttribute("data-topo-select");
+      topoSelectedInstanceId = id;
+      renderTopoGraphPanel();
+      renderTopoInspector();
+      const next = viewEl.querySelector('[data-topo-select="' + (window.CSS && CSS.escape ? CSS.escape(id) : id) + '"]');
+      if (next && next.focus) next.focus();
     });
   }
 }

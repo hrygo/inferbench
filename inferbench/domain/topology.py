@@ -39,6 +39,9 @@ def _known_values(
     return {f.name: raw[f.name] for f in fields(cls) if f.init and f.name in raw}
 
 
+_SORT_IDENTITY_KEYS = ("instance_id", "container_id", "endpoint_id", "device_id")
+
+
 def _strip_volatile(value: Any) -> Any:
     if isinstance(value, Mapping):
         return {
@@ -47,7 +50,12 @@ def _strip_volatile(value: Any) -> Any:
             if str(k) not in _VOLATILE_FINGERPRINT_KEYS
         }
     if isinstance(value, (list, tuple)):
-        return [_strip_volatile(v) for v in value]
+        items = [_strip_volatile(v) for v in value]
+        if items and all(isinstance(x, Mapping) for x in items):
+            for key_name in _SORT_IDENTITY_KEYS:
+                if all(key_name in x for x in items):
+                    return sorted(items, key=lambda x: str(x.get(key_name, "")))
+        return items
     return value
 
 
@@ -433,12 +441,15 @@ class InferenceServiceInstance:
                 v["pid"] = int(v["pid"])
             except (TypeError, ValueError):
                 v["pid"] = None
-        v["listen_ports"] = _int_tuple(v.get("listen_ports"))
+        v["listen_ports"] = tuple(sorted(set(_int_tuple(v.get("listen_ports")))))
         v["allocated_devices"] = _str_tuple(v.get("allocated_devices"))
         p_raw = v.get("parallelism")
         v["parallelism"] = ParallelismSpec.from_dict(p_raw) if isinstance(p_raw, Mapping) else ParallelismSpec()
         v["endpoints"] = tuple(
-            DiscoveredEndpoint.from_dict(x) for x in (v.get("endpoints") or ()) if isinstance(x, Mapping)
+            sorted(
+                (DiscoveredEndpoint.from_dict(x) for x in (v.get("endpoints") or ()) if isinstance(x, Mapping)),
+                key=lambda ep: ep.endpoint_id,
+            )
         )
         v["upstream_targets"] = _str_tuple(v.get("upstream_targets"))
         v["key_flags"] = _str_dict(v.get("key_flags"))
@@ -498,12 +509,20 @@ class NodeTopologySnapshot:
         k8s = v.get("k8s")
         v["k8s"] = K8sContext.from_dict(k8s) if isinstance(k8s, Mapping) else K8sContext()
         v["containers"] = tuple(
-            ContainerWorkload.from_dict(x) for x in (v.get("containers") or ()) if isinstance(x, Mapping)
+            sorted(
+                (ContainerWorkload.from_dict(x) for x in (v.get("containers") or ()) if isinstance(x, Mapping)),
+                key=lambda c: c.container_id,
+            )
         )
         v["services"] = tuple(
-            InferenceServiceInstance.from_dict(x, defaults={"node_id": v["node_id"]})
-            for x in (v.get("services") or ())
-            if isinstance(x, Mapping)
+            sorted(
+                (
+                    InferenceServiceInstance.from_dict(x, defaults={"node_id": v["node_id"]})
+                    for x in (v.get("services") or ())
+                    if isinstance(x, Mapping)
+                ),
+                key=lambda s: s.instance_id,
+            )
         )
         v["warnings"] = _str_tuple(v.get("warnings"))
         v["ext"] = _any_dict(v.get("ext"))

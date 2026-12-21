@@ -483,6 +483,121 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
         topo_pushes = [u for m, u in calls if m == "POST" and u.endswith("/topology")]
         self.assertEqual(len(topo_pushes), 2)
 
+    def test_pr3_review_regressions(self) -> None:
+        # 1. Multi-port single PID collapses into one instance probing serving port
+        probed_urls: list[str] = []
+
+        def fake_multi_get(url: str, _timeout: float) -> tuple[int, str]:
+            probed_urls.append(url)
+            if url.endswith(":30000/v1/models"):
+                return 200, json.dumps({"data": [{"id": "DeepSeek-R1"}]})
+            if url.endswith(":30000/health"):
+                return 200, "{}"
+            raise ConnectionRefusedError(url)
+
+        entries = [
+            (8998, 777, "python3", ["python3", "-m", "sglang.launch_server", "--port", "30000", "--disaggregation-mode", "prefill", "--disaggregation-bootstrap-port", "8998"]),
+            (30000, 777, "python3", ["python3", "-m", "sglang.launch_server", "--port", "30000", "--disaggregation-mode", "prefill", "--disaggregation-bootstrap-port", "8998"]),
+        ]
+        snap = collect_node_topology(
+            node_id="HG-M1",
+            host_ip="10.0.0.21",
+            process_entries=entries,
+            http_get=fake_multi_get,
+            fs_root=Path("/nonexistent-fs-root"),
+        )
+        self.assertEqual(len(snap.services), 1)
+        self.assertEqual(snap.services[0].listen_ports, (8998, 30000))
+        self.assertTrue(any(u.endswith(":30000/v1/models") for u in probed_urls))
+        self.assertFalse(any(u.endswith(":8998/v1/models") for u in probed_urls))
+
+        # 2. Non-hostNetwork K8s Pod probes and publishes k8s_pod_ip
+        pod_cid = "b" * 64
+        pod_ps = json.dumps({
+            "containers": [{
+                "id": pod_cid, "state": "CONTAINER_RUNNING",
+                "metadata": {"name": "vllm-pod"}, "image": {"image": "vllm/vllm:latest"},
+                "labels": {"io.kubernetes.pod.namespace": "llm", "io.kubernetes.pod.name": "vllm-0"},
+            }]
+        })
+        pod_insp = json.dumps({
+            "info": {"pid": 888, "runtimeSpec": {"linux": {"namespaces": [{"type": "network", "path": "/var/run/netns/cni"}]}}},
+            "status": {"annotations": {"pod-ip": "10.244.9.5"}},
+        })
+        pod_runner = _FakeRunner({
+            ("crictl", "ps", "-o", "json"): pod_ps,
+            ("crictl", "inspect", pod_cid): pod_insp,
+        })
+        pod_urls: list[str] = []
+
+        def fake_pod_get(url: str, _timeout: float) -> tuple[int, str]:
+            pod_urls.append(url)
+            if url == "http://10.244.9.5:8000/v1/models":
+                return 200, json.dumps({"data": [{"id": "Qwen3"}]})
+            raise ConnectionRefusedError(url)
+
+        pod_snap = collect_node_topology(
+            node_id="K8S-01",
+            host_ip="10.0.0.30",
+            runner=pod_runner,
+            process_entries=[(8000, 888, "vllm", ["vllm", "serve", "Qwen3", "--port", "8000"])],
+            http_get=fake_pod_get,
+            fs_root=Path("/nonexistent-fs-root"),
+        )
+        self.assertTrue(any(u.startswith("http://10.244.9.5:8000") for u in pod_urls))
+        api_eps = [ep for ep in pod_snap.services[0].endpoints if ep.is_loadgen_target]
+        self.assertEqual(api_eps[0].url, "http://10.244.9.5:8000")
+
+        # 3. Order-insensitive canonical fingerprint
+        p_a = {
+            "node_id": "n1",
+            "containers": [{"container_id": "c1", "name": "a"}, {"container_id": "c2", "name": "b"}],
+            "services": [{"instance_id": "s1", "endpoints": [{"endpoint_id": "e1"}, {"endpoint_id": "e2"}]}, {"instance_id": "s2", "endpoints": []}],
+        }
+        p_b = {
+            "node_id": "n1",
+            "containers": [{"container_id": "c2", "name": "b"}, {"container_id": "c1", "name": "a"}],
+            "services": [{"instance_id": "s2", "endpoints": []}, {"instance_id": "s1", "endpoints": [{"endpoint_id": "e2"}, {"endpoint_id": "e1"}]}],
+        }
+        self.assertEqual(canonical_topology_fingerprint(p_a), canonical_topology_fingerprint(p_b))
+
+        # 4. Pull-refresh loopback URL normalization + 5. Deterministic event pruning
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="tok_norm")
+            svc.register_node({"node_id": "N-LOOP", "host_ip": "10.30.0.55", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.ingest_node_topology(
+                "N-LOOP",
+                {
+                    "node_id": "N-LOOP",
+                    "host_ip": "127.0.0.1",
+                    "services": [{
+                        "instance_id": "N-LOOP:sglang:30000",
+                        "node_id": "N-LOOP",
+                        "engine": "sglang",
+                        "role": "prefill",
+                        "listen_ports": [30000],
+                        "parallelism": {"bootstrap_port": 8998, "bootstrap_host": "127.0.0.1"},
+                        "endpoints": [
+                            {"endpoint_id": "ep1", "kind": "openai_api", "url": "http://127.0.0.1:30000", "host": "127.0.0.1", "port": 30000, "is_loadgen_target": True}
+                        ],
+                    }],
+                },
+            )
+            topo = svc.get_node_topology("N-LOOP")["snapshot"]
+            self.assertEqual(topo["host_ip"], "10.30.0.55")
+            self.assertEqual(topo["services"][0]["endpoints"][0]["url"], "http://10.30.0.55:30000")
+            self.assertEqual(topo["services"][0]["parallelism"]["bootstrap_host"], "10.30.0.55")
+
+            # Deterministic same-second pruning (keeps highest event_id rows)
+            same_ts = "2026-12-22T00:00:00+00:00"
+            evs = [
+                {"event_id": f"ev_{i:02d}", "ts": same_ts, "node_id": "N-LOOP", "change_type": "service_changed", "entity_id": "e", "summary": f"s{i}", "detail": {}}
+                for i in range(15)
+            ]
+            svc.repo.append_topology_change_events(evs, keep_latest=10)
+            kept = [r["event_id"] for r in svc.repo.list_topology_change_events(node_id="N-LOOP", limit=20)]
+            self.assertEqual(kept, [f"ev_{i:02d}" for i in range(14, 4, -1)])
+
 
 if __name__ == "__main__":
     unittest.main()
