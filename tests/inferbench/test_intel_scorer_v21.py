@@ -389,3 +389,58 @@ def test_allow_artifact_upgrade_appends_without_mutating_round() -> None:
         analyzed = WarehouseAnalyzer(wh, vault).analyze_round(ruid)
         assert analyzed["intel_results"][0]["passed_count"] == 1
         assert analyzed["intel_results"][0]["empty_content_count"] == 0
+
+
+def test_allow_artifact_upgrade_compares_hw_observation_physically() -> None:
+    import pytest
+
+    from inferbench.adapters.storage.warehouse_sqlite import RoundConflict
+
+    with tempfile.TemporaryDirectory() as td:
+        root = Path(td)
+        wh = SqliteEvidenceWarehouse(root / "wh.db")
+        wh.migrate()
+        vault = LocalEvidenceVault(root / "evidence")
+        old_obj = vault.put_sanitized_json({"suite_name": "omlx_464", "records": []}, redaction_policy_version="redaction-v1")
+        new_obj = vault.put_sanitized_json({"suite_name": "omlx_464", "records": [{"suite": "general"}]}, redaction_policy_version="redaction-v2")
+        wh.register_batch(
+            {"batch_id": "b1", "source_archive_sha256": "1" * 64, "manifest_sha256": "2" * 64, "importer_version": "v1", "status": "RECEIVED"}
+        )
+        obs = {"server_code": "HG-233", "observed_vendor": "hygon", "observed_model": "BW1100", "captured_at": "2026-12-18T00:00:00Z"}
+        base = {
+            "campaign_id": "EXP-OBS",
+            "week_code": "2026-W51",
+            "resource_id": "HG-233",
+            "arm_code": "arm_d",
+            "round_code": "r5",
+            "round_scope": "ext_intel_only",
+            "hw_observation": {**obs, "source_artifact_sha256": old_obj["sha256"]},
+            "stack": {"engine_name": "vllm", "engine_version": "0.18", "source_artifact_sha256": old_obj["sha256"]},
+            "config": {"served_model_name": "qwen4", "source_artifact_sha256": old_obj["sha256"]},
+            "source_artifact_sha256": old_obj["sha256"],
+            "source_member_path": "__round_context__.json",
+            "batch_id": "b1",
+            "importer_version": "warehouse-bundle-v1",
+        }
+        first = wh.ingest_round(base, [{**old_obj, "member_path": "arm_d/intel.tar.gz", "artifact_role": "intel_source"}])
+        upgraded = {
+            **base,
+            "hw_observation": {**obs, "source_artifact_sha256": new_obj["sha256"]},
+            "source_artifact_sha256": new_obj["sha256"],
+            "importer_version": "warehouse-bundle-v2.1",
+        }
+        # Different observed_model still fails closed.
+        with pytest.raises(RoundConflict):
+            wh.ingest_round(
+                {**upgraded, "hw_observation": {**obs, "observed_model": "910B3", "source_artifact_sha256": new_obj["sha256"]}},
+                [{**new_obj, "member_path": "arm_d/intel.tar.gz", "artifact_role": "intel_source"}],
+                allow_artifact_upgrade=True,
+            )
+        # Same physical observation with different source_artifact_sha256 succeeds on upgrade.
+        out = wh.ingest_round(
+            upgraded,
+            [{**new_obj, "member_path": "arm_d/intel.tar.gz", "artifact_role": "intel_source"}],
+            allow_artifact_upgrade=True,
+        )
+        assert out["disposition"] == "ARTIFACT_UPGRADED"
+        assert wh.get_round(first["round_uid"])["server_observation_sha256"] == first["server_observation_sha256"]

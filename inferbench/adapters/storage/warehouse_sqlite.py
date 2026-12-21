@@ -19,6 +19,7 @@ from inferbench.domain.evidence import (
     canonical_json_bytes,
     config_sha256,
     domain_separated_sha256,
+    observation_physical_equal,
     observation_sha256,
     round_uid,
     stack_sha256,
@@ -405,12 +406,17 @@ class SqliteEvidenceWarehouse:
         )
         existing = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
         if existing:
+            obs_same = existing["server_observation_sha256"] == observation_sha
+            if not obs_same and allow_artifact_upgrade and existing["server_observation_sha256"] and observation_sha:
+                old_obs = conn.execute("SELECT * FROM hw_observations WHERE observation_sha256=?", (existing["server_observation_sha256"],)).fetchone()
+                new_obs = conn.execute("SELECT * FROM hw_observations WHERE observation_sha256=?", (observation_sha,)).fetchone()
+                obs_same = bool(old_obs and new_obs and observation_physical_equal(dict(old_obs), dict(new_obs)))
             physical_same = (
                 existing["campaign_id"] == campaign_id
                 and existing["arm_code"] == values[2]
                 and existing["round_code"] == values[3]
                 and existing["round_scope"] == values[4]
-                and existing["server_observation_sha256"] == observation_sha
+                and obs_same
                 and existing["stack_sha256"] == stack_sha
                 and existing["config_sha256"] == config_sha
                 and existing["source_member_path"] == values[9]
@@ -418,7 +424,7 @@ class SqliteEvidenceWarehouse:
                 and existing["declared_variations_json"] == declared_vars
                 and existing["spec_rank_metrics_json"] == spec_ranks
             )
-            if physical_same and existing["source_artifact_sha256"] == source_sha:
+            if physical_same and existing["source_artifact_sha256"] == source_sha and existing["server_observation_sha256"] == observation_sha:
                 outcome = {**dict(existing), "disposition": "NO_CHANGE"}
             elif allow_artifact_upgrade and physical_same and existing["importer_version"] != values[11]:
                 outcome = {**dict(existing), "disposition": "ARTIFACT_UPGRADED"}
