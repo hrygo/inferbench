@@ -1,718 +1,605 @@
-  "use strict";
-  // Manual node registration & SSH agent package push/install controller.
-  // Loaded after app-workspace.js and before app.js.
+"use strict";
+// Fleet rendering, S0 preflight, 3-mode node onboarding (SSH / Manual / Bootstrap) and removal.
 
-  const DEPLOY_PHASE_LABELS = {
-    locating_package: "正在查找控制面 Agent 安装包…",
-    pushing_package: "正在通过 SSH/SCP 推送安装包到目标节点…",
-    installing_agent: "正在以 root 身份执行 Agent 安装…",
-    verifying_agent: "安装包已执行完成，正在验证目标节点 Agent 连通性与能力…",
-    done: "执行完成"
-  };
+const DEPLOY_PHASES = [
+  ["locating_package", "定位安装包"],
+  ["pushing_package", "SSH 推送"],
+  ["installing_agent", "安装 Agent"],
+  ["verifying_agent", "校验连通"]
+];
 
-  let cachedAgentPackages = [];
-  let pkgUploadBusy = false;
-  let sshTestBusy = false;
-  let modelProbeBusy = false;
-  let deleteNodeBusy = false;
-  let pendingDeleteNodeId = "";
+let cachedAgentPackages = [];
+let addNodeMode = "ssh";
+let pkgUploadBusy = false;
+let sshTestBusy = false;
+let deleteNodeBusy = false;
+let pendingDeleteNodeId = "";
+let bsTimer = 0;
 
-  function initAddNodeUi() {
-    ui.btnProbeModels = $("btn-probe-models");
-    ui.nodeDeployToggle = $("node-deploy-toggle");
-    ui.nodeDeployFields = $("node-deploy-fields");
-    ui.nodeSshUser = $("node-ssh-user");
-    ui.nodeSshPassword = $("node-ssh-password");
-    ui.nodeSshPort = $("node-ssh-port");
-    ui.nodeControlUrl = $("node-control-url");
-    ui.nodePackageSelect = $("node-package-select");
-    ui.btnUploadAgentPkg = $("btn-upload-agent-pkg");
-    ui.nodePackageFile = $("node-package-file");
-    ui.nodeRemoteDir = $("node-remote-dir");
-    ui.btnTestSsh = $("btn-test-ssh");
-    ui.sshTestStatus = $("ssh-test-status");
-    ui.nodeAutoInstall = $("node-auto-install");
-    ui.nodeAutoInstallHint = $("node-auto-install-hint");
-    ui.nodePackageHint = $("node-package-hint");
-    ui.addNodeProgress = $("add-node-progress");
-    ui.addNodeLogWrap = $("add-node-log-wrap");
-    ui.addNodeLog = $("add-node-log");
-    ui.btnAddNodeX = $("btn-add-node-x");
-    ui.nodeDeleteDialog = $("node-delete-dialog");
-    ui.nodeDeleteTitle = $("node-delete-title");
-    ui.nodeDeleteFacts = $("node-delete-facts");
-    ui.nodeDeleteError = $("node-delete-error");
-    ui.btnNodeDeleteCancel = $("btn-node-delete-cancel");
-    ui.btnNodeDeleteSubmit = $("btn-node-delete-submit");
+function initAddNodeUi() {
+  ui.nodeFilters = $("node-filters");
+  ui.nodesTbody = $("nodes-tbody");
+  ui.nodeEmpty = $("node-empty");
+  ui.fleetSummary = $("fleet-summary");
+  ui.nodeActionStatus = $("node-action-status");
+  ui.btnOpenAddNode = $("btn-open-add-node");
+  ui.addNodeDialog = $("add-node-dialog");
+  ui.addNodeForm = $("add-node-form");
+  ui.addNodeModeTabs = $("add-node-mode-tabs");
+  ui.nodeIdInput = $("node-id-input");
+  ui.nodeIpInput = $("node-ip-input");
+  ui.nodePortInput = $("node-port-input");
+  ui.nodeCardsInput = $("node-cards-input");
+  ui.nodeVendorSeg = $("node-vendor-seg");
+  ui.nodeVendorInput = $("node-vendor-input");
+  ui.nodeArchSeg = $("node-arch-seg");
+  ui.nodeArchInput = $("node-arch-input");
+  ui.nodeHostnameInput = $("node-hostname-input");
+  ui.nodeListenPortsInput = $("node-listen-ports-input");
+  ui.nodeDeploySection = $("node-deploy-section");
+  ui.nodeDeployToggle = $("node-deploy-toggle");
+  ui.nodeDeployFields = $("node-deploy-fields");
+  ui.nodeBootstrapSection = $("node-bootstrap-section");
+  ui.bsControlUrl = $("bs-control-url");
+  ui.bsKitTar = $("bs-kit-tar");
+  ui.bsCmdPreview = $("bootstrap-cmd-preview");
+  ui.btnCopyBootstrap = $("btn-copy-bootstrap");
+  ui.nodeAutoSelectWrap = $("node-auto-select-wrap");
+  ui.nodeAutoSelect = $("node-auto-select");
+  ui.nodeSshUser = $("node-ssh-user");
+  ui.nodeSshPassword = $("node-ssh-password");
+  ui.nodeSshPort = $("node-ssh-port");
+  ui.nodeControlUrl = $("node-control-url");
+  ui.nodePackageSelect = $("node-package-select");
+  ui.btnUploadAgentPkg = $("btn-upload-agent-pkg");
+  ui.nodePackageFile = $("node-package-file");
+  ui.nodeRemoteDir = $("node-remote-dir");
+  ui.btnTestSsh = $("btn-test-ssh");
+  ui.sshTestStatus = $("ssh-test-status");
+  ui.nodeAutoInstall = $("node-auto-install");
+  ui.nodeAutoInstallHint = $("node-auto-install-hint");
+  ui.nodePackageHint = $("node-package-hint");
+  ui.addNodeSteps = $("add-node-steps");
+  ui.addNodeProgress = $("add-node-progress");
+  ui.addNodeError = $("add-node-error");
+  ui.addNodeLogWrap = $("add-node-log-wrap");
+  ui.addNodeLog = $("add-node-log");
+  ui.btnAddNodeX = $("btn-add-node-x");
+  ui.btnAddNodeCancel = $("btn-add-node-cancel");
+  ui.btnAddNodeSubmit = $("btn-add-node-submit");
+  ui.nodeDeleteDialog = $("node-delete-dialog");
+  ui.nodeDeleteTitle = $("node-delete-title");
+  ui.nodeDeleteFacts = $("node-delete-facts");
+  ui.nodeDeleteError = $("node-delete-error");
+  ui.btnNodeDeleteCancel = $("btn-node-delete-cancel");
+  ui.btnNodeDeleteSubmit = $("btn-node-delete-submit");
+}
+
+function renderNodeCard(node) {
+  const nid = String(node.node_id || "");
+  const st = String(node.status || "unknown").toLowerCase();
+  const isOnline = st === "online";
+  const selected = state.selectedNode === nid && isOnline;
+  const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
+  const endPoint = (node.host_ip || "—") + (node.agent_port !== null && node.agent_port !== undefined ? ":" + node.agent_port : "");
+  const modelText = caps.card_model ? " · " + caps.card_model : "";
+  const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + (node.card_count !== undefined && node.card_count !== null ? node.card_count + " 卡" : "—");
+  const skewNum = Number(node.clock_skew_ms);
+  const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 200 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
+
+  const chips = [];
+  if (node.agent_version) chips.push('<span class="cap-chip">Agent v' + esc(node.agent_version) + '</span>');
+  if (caps.hbm_per_card_gib) chips.push('<span class="cap-chip">' + esc(formatNumber(caps.hbm_per_card_gib, 0)) + ' GiB HBM</span>');
+  if (Array.isArray(caps.listening_ports) && caps.listening_ports.length) {
+    chips.push('<span class="cap-chip">端口 ' + esc(caps.listening_ports.join(",")) + '</span>');
+  }
+  if (Array.isArray(caps.external_runners)) {
+    caps.external_runners.forEach((r) => chips.push('<span class="cap-chip cap-chip--engine">' + esc(r) + '</span>'));
   }
 
-  function showAddNodeError(message) {
-    ui.addNodeError.textContent = message;
-    ui.addNodeError.hidden = false;
-  }
+  return '<article class="node-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '">' +
+    '<div class="node-head"><span class="node-id">' + esc(nid) + '</span>' + nodeBadge(st) + '</div>' +
+    '<p class="node-spec">' + esc(spec) + '</p>' +
+    '<dl class="node-facts">' +
+      '<div><dt>地址</dt><dd title="' + esc(endPoint) + '">' + esc(endPoint) + '</dd></div>' +
+      '<div><dt>时钟漂移</dt><dd class="' + skewCls + '">' + esc(formatSkew(node.clock_skew_ms)) + '</dd></div>' +
+      '<div><dt>最后心跳</dt><dd title="' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</dd></div>' +
+    '</dl>' +
+    (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
+    '<div class="node-actions">' +
+      '<button class="btn btn--primary btn--small" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
+      '<div class="node-actions-secondary">' +
+        '<button class="btn btn--secondary btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>S0 预检</button>' +
+        '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
+      '</div>' +
+      '<button class="btn btn--danger-ghost btn--small node-actions-danger" type="button" data-delete-node="' + esc(nid) + '">移除</button>' +
+    '</div>' +
+  '</article>';
+}
 
-  function hideAddNodeError() {
-    ui.addNodeError.hidden = true;
-    ui.addNodeError.textContent = "";
-  }
+function renderFleet() {
+  if (!ui.nodesTbody || !ui.fleetSummary) return;
+  const nodes = state.nodes;
+  const onlineCount = nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
+  const offlineCount = Math.max(0, nodes.length - onlineCount);
+  const totalCards = nodes.reduce((s, n) => s + (Number.isFinite(Number(n.card_count)) ? Number(n.card_count) : 0), 0);
+  ui.fleetSummary.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 在线 · " + totalCards + " 卡") : "尚无节点注册";
 
-  function setAddNodeProgress(message) {
-    if (!ui.addNodeProgress) return;
-    if (!message) {
-      ui.addNodeProgress.hidden = true;
-      ui.addNodeProgress.textContent = "";
-      return;
-    }
-    ui.addNodeProgress.textContent = message;
-    ui.addNodeProgress.hidden = false;
-  }
-
-  function setAddNodeLog(output) {
-    if (!ui.addNodeLogWrap || !ui.addNodeLog) return;
-    const text = String(output || "").trim();
-    if (!text) {
-      ui.addNodeLogWrap.hidden = true;
-      ui.addNodeLogWrap.open = false;
-      ui.addNodeLog.textContent = "";
-      return;
-    }
-    ui.addNodeLog.textContent = text;
-    ui.addNodeLogWrap.hidden = false;
-    ui.addNodeLogWrap.open = true;
-  }
-
-  function formatPackageSize(bytes) {
-    const n = Number(bytes);
-    if (!Number.isFinite(n) || n <= 0) return "";
-    if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(1) + " MB";
-    if (n >= 1024) return (n / 1024).toFixed(0) + " KB";
-    return n + " B";
-  }
-
-  function syncSshInstallState() {
-    const deployEnabled = Boolean(ui.nodeDeployToggle && ui.nodeDeployToggle.checked);
-    if (ui.nodeDeployFields) ui.nodeDeployFields.hidden = !deployEnabled;
-    if (!deployEnabled) {
-      if (!addNodeBusy) ui.btnAddNodeSubmit.textContent = "确认添加";
-      return;
-    }
-    const sshUser = ui.nodeSshUser ? ui.nodeSshUser.value.trim() : "";
-    const isRoot = sshUser === "root";
-    if (ui.nodeAutoInstall) {
-      if (isRoot) {
-        if (ui.nodeAutoInstall.disabled) ui.nodeAutoInstall.checked = true;
-        ui.nodeAutoInstall.disabled = false;
-      } else {
-        ui.nodeAutoInstall.checked = false;
-        ui.nodeAutoInstall.disabled = true;
-      }
-    }
-    if (ui.nodeAutoInstallHint) {
-      if (!sshUser) {
-        ui.nodeAutoInstallHint.textContent = "填写 root 用户可推送后直接自动安装并验证上线；普通用户仅推送安装包并生成 sudo 安装命令。";
-      } else if (isRoot) {
-        ui.nodeAutoInstallHint.textContent = "检测到 root 用户：推送完成后将直接执行 Agent 安装并自动探测节点健康状态。";
-      } else {
-        ui.nodeAutoInstallHint.textContent = "当前用户为 " + sshUser + "（非 root）：仅推送安装包到远端目录，完成后返回 sudo 安装命令。";
-      }
-    }
-    if (!addNodeBusy) {
-      const autoInstall = Boolean(ui.nodeAutoInstall && ui.nodeAutoInstall.checked && isRoot);
-      ui.btnAddNodeSubmit.textContent = autoInstall ? "推送并安装 Agent" : "添加并推送安装包";
-    }
-  }
-
-  function renderAgentPackageOptions(arch, selectPath) {
-    if (!ui.nodePackageSelect) return;
-    const selectedArch = String(arch || "").toLowerCase();
-    const sorted = cachedAgentPackages.slice().sort((a, b) => {
-      const aMatch = a.arch === selectedArch ? 1 : 0;
-      const bMatch = b.arch === selectedArch ? 1 : 0;
-      if (aMatch !== bMatch) return bMatch - aMatch;
-      return (b.kind === "run" ? 1 : 0) - (a.kind === "run" ? 1 : 0);
+  if (ui.nodeFilters) {
+    const counts = { all: nodes.length, online: onlineCount, offline: offlineCount };
+    ui.nodeFilters.querySelectorAll("button[data-node-filter]").forEach((btn) => {
+      const k = btn.getAttribute("data-node-filter");
+      const sp = btn.querySelector("[data-node-count]");
+      if (sp) sp.textContent = String(counts[k] || 0);
+      btn.setAttribute("aria-pressed", k === state.nodeFilter ? "true" : "false");
     });
-    let html = '<option value="">自动匹配当前架构安装包（优先 .run）</option>';
-    for (const pkg of sorted) {
-      const sizeText = formatPackageSize(pkg.size_bytes);
-      const meta = [pkg.arch || "unknown", pkg.kind === "run" ? "自解压 .run" : ".tar.gz", sizeText].filter(Boolean).join(" · ");
-      html += '<option value="' + esc(pkg.path) + '">' + esc(pkg.filename) + '（' + esc(meta) + '）</option>';
-    }
-    ui.nodePackageSelect.innerHTML = html;
-    if (selectPath) ui.nodePackageSelect.value = selectPath;
-    if (ui.nodePackageHint) {
-      if (sorted.length) {
-        ui.nodePackageHint.textContent = "已在控制面检测到 " + sorted.length + " 个可用安装包，将优先推送匹配架构的 .run 安装包；也可点击右侧上传新包。";
-      } else {
-        ui.nodePackageHint.textContent = "控制面暂未检测到预置安装包；请点击右上角「上传安装包」上传 .run 或 .tar.gz。";
-      }
-    }
   }
 
-  async function loadAgentPackages(selectPath) {
-    try {
-      const res = await fetchJson("/v1/nodes/agent-packages");
-      cachedAgentPackages = Array.isArray(res && res.packages) ? res.packages : [];
-    } catch (err) {
-      cachedAgentPackages = [];
+  const filtered = nodes.filter((n) => {
+    const st = String(n.status || "").toLowerCase();
+    if (state.nodeFilter === "online") return st === "online";
+    if (state.nodeFilter === "offline") return st !== "online";
+    return true;
+  });
+  ui.nodeEmpty.hidden = filtered.length > 0;
+  ui.nodesTbody.hidden = filtered.length === 0;
+  ui.nodesTbody.innerHTML = filtered.map(renderNodeCard).join("");
+}
+
+function highlightNode(nodeId) {
+  if (!nodeId) return;
+  state.nodeFilter = "all";
+  renderFleet();
+  setView("nodes");
+  window.requestAnimationFrame(() => {
+    const card = ui.nodesTbody.querySelector('[data-node-card="' + CSS.escape(String(nodeId)) + '"]');
+    if (!card) return;
+    card.classList.add("is-highlighted");
+    scrollToElement(card);
+    window.setTimeout(() => card.classList.remove("is-highlighted"), 2400);
+  });
+}
+
+function syncVendorArchSegs() {
+  if (ui.nodeVendorSeg) {
+    ui.nodeVendorSeg.querySelectorAll('input[name="vendor_seg"]').forEach((r) => { r.checked = r.value === ui.nodeVendorInput.value; });
+  }
+  if (ui.nodeArchSeg) {
+    ui.nodeArchSeg.querySelectorAll('input[name="arch_seg"]').forEach((r) => { r.checked = r.value === ui.nodeArchInput.value; });
+  }
+}
+
+function setAddNodeMode(mode) {
+  addNodeMode = (mode === "manual" || mode === "bootstrap") ? mode : "ssh";
+  ui.addNodeModeTabs.querySelectorAll("[data-node-mode]").forEach((btn) => {
+    btn.setAttribute("aria-selected", btn.getAttribute("data-node-mode") === addNodeMode ? "true" : "false");
+  });
+  ui.nodeDeployToggle.checked = addNodeMode === "ssh";
+  ui.nodeDeploySection.hidden = addNodeMode !== "ssh";
+  ui.nodeBootstrapSection.hidden = addNodeMode !== "bootstrap";
+  ui.nodeAutoSelectWrap.hidden = addNodeMode === "bootstrap";
+  ui.addNodeForm.querySelectorAll('[data-mode-exclude="bootstrap"]').forEach((el) => { el.hidden = addNodeMode === "bootstrap"; });
+  ui.btnAddNodeSubmit.hidden = addNodeMode === "bootstrap";
+  if (addNodeMode === "bootstrap") {
+    ui.btnAddNodeCancel.textContent = "关闭";
+    scheduleBootstrapPreview();
+  } else {
+    ui.btnAddNodeCancel.textContent = "取消";
+    syncSshInstallState();
+  }
+}
+
+function syncSshInstallState() {
+  if (addNodeMode === "manual") {
+    if (!addNodeBusy) ui.btnAddNodeSubmit.textContent = "确认注册节点";
+    return;
+  }
+  const user = ui.nodeSshUser.value.trim();
+  const isRoot = user === "root";
+  if (isRoot) {
+    if (ui.nodeAutoInstall.disabled) ui.nodeAutoInstall.checked = true;
+    ui.nodeAutoInstall.disabled = false;
+  } else {
+    ui.nodeAutoInstall.checked = false;
+    ui.nodeAutoInstall.disabled = true;
+  }
+  ui.nodeAutoInstallHint.textContent = !user
+    ? "填写 root 用户可推送后直接自动安装并验证上线；普通用户仅推送安装包并生成 sudo 安装命令。"
+    : (isRoot ? "检测到 root 用户：推送完成后将直接执行 Agent 安装并自动探测节点健康状态。" : "当前用户为 " + user + "（非 root）：仅推送安装包，完成后返回 sudo 安装命令。");
+  if (!addNodeBusy) {
+    ui.btnAddNodeSubmit.textContent = (isRoot && ui.nodeAutoInstall.checked) ? "推送并安装 Agent" : "添加并推送安装包";
+  }
+}
+
+function renderDeploySteps(activePhase) {
+  if (!ui.addNodeSteps) return;
+  if (!activePhase) { ui.addNodeSteps.hidden = true; return; }
+  const activeIdx = DEPLOY_PHASES.findIndex(([k]) => k === activePhase);
+  ui.addNodeSteps.hidden = false;
+  ui.addNodeSteps.innerHTML = DEPLOY_PHASES.map(([, label], idx) => {
+    const cls = activePhase === "done" || idx < activeIdx ? "is-done" : (idx === activeIdx ? "is-active" : "");
+    return '<div class="deploy-step ' + cls + '">' + esc(label) + '</div>';
+  }).join("");
+}
+
+function renderAgentPackageOptions(arch, selectPath) {
+  const selectedArch = String(arch || "").toLowerCase();
+  const sorted = cachedAgentPackages.slice().sort((a, b) => {
+    const diff = (b.arch === selectedArch ? 1 : 0) - (a.arch === selectedArch ? 1 : 0);
+    return diff !== 0 ? diff : ((b.kind === "run" ? 1 : 0) - (a.kind === "run" ? 1 : 0));
+  });
+  let html = '<option value="">自动匹配当前架构安装包（优先 .run）</option>';
+  for (const pkg of sorted) {
+    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes)].filter(Boolean).join(" · ");
+    html += '<option value="' + esc(pkg.path) + '">' + esc(pkg.filename) + '（' + esc(meta) + '）</option>';
+  }
+  ui.nodePackageSelect.innerHTML = html;
+  if (selectPath) ui.nodePackageSelect.value = selectPath;
+  ui.nodePackageHint.textContent = sorted.length
+    ? "已在控制面检测到 " + sorted.length + " 个安装包，优先匹配当前架构 .run。"
+    : "控制面暂未检测到预置安装包；可点击右上角「上传安装包」。";
+}
+
+async function loadAgentPackages(selectPath) {
+  try {
+    const res = await fetchJson("/v1/nodes/agent-packages");
+    cachedAgentPackages = Array.isArray(res && res.packages) ? res.packages : [];
+  } catch (err) { cachedAgentPackages = []; }
+  renderAgentPackageOptions(ui.nodeArchInput.value || "x86_64", selectPath);
+}
+
+async function handleAgentPackageUpload(file) {
+  if (!file || pkgUploadBusy || addNodeBusy) return;
+  const lower = String(file.name || "").toLowerCase();
+  if (!lower.endsWith(".run") && !lower.endsWith(".tar.gz")) {
+    ui.addNodeError.textContent = "仅支持上传 .run 或 .tar.gz 格式安装包。";
+    ui.addNodeError.hidden = false;
+    return;
+  }
+  ui.addNodeError.hidden = true;
+  pkgUploadBusy = true;
+  ui.btnUploadAgentPkg.disabled = true;
+  ui.btnUploadAgentPkg.textContent = "上传中…";
+  ui.addNodeProgress.textContent = "正在上传 " + file.name + "（" + formatBytes(file.size) + "）…";
+  ui.addNodeProgress.hidden = false;
+  try {
+    // Use authHeaders() so X-Cluster-Token is sent from sessionStorage
+    const resp = await fetch("/v1/nodes/agent-packages/upload?filename=" + encodeURIComponent(file.name), {
+      method: "POST",
+      headers: authHeaders({ "Content-Type": "application/octet-stream", "X-Filename": file.name, "X-Actor": "human" }),
+      body: file
+    });
+    if (!resp.ok) throw new Error(extractErrorMessage(await resp.text()) || ("HTTP " + resp.status));
+    const uploaded = await resp.json();
+    await loadAgentPackages(uploaded && uploaded.path ? uploaded.path : "");
+    showToast("安装包已上传：" + (uploaded.filename || file.name), "ok");
+  } catch (err) {
+    ui.addNodeError.textContent = "上传安装包失败：" + friendlyError(err);
+    ui.addNodeError.hidden = false;
+    showToast("上传失败：" + friendlyError(err), "error");
+  } finally {
+    pkgUploadBusy = false;
+    ui.addNodeProgress.hidden = true;
+    ui.btnUploadAgentPkg.disabled = false;
+    ui.btnUploadAgentPkg.textContent = "上传安装包";
+    ui.nodePackageFile.value = "";
+  }
+}
+
+async function handleTestSshClick() {
+  if (sshTestBusy || addNodeBusy) return;
+  ui.addNodeError.hidden = true;
+  const hostIp = ui.nodeIpInput.value.trim();
+  const sshUser = ui.nodeSshUser.value.trim();
+  const sshPassword = ui.nodeSshPassword.value;
+  if (!hostIp || !sshUser || !sshPassword) {
+    ui.addNodeError.textContent = "请先填写节点 IP、SSH 用户名与密码后再测试连接。";
+    ui.addNodeError.hidden = false;
+    return;
+  }
+  sshTestBusy = true;
+  ui.btnTestSsh.disabled = true;
+  ui.btnTestSsh.textContent = "探测中…";
+  setFeedback(ui.sshTestStatus, "正在验证 SSH 凭据并探测远端架构…", null);
+  try {
+    const res = await fetchJson("/v1/nodes/ssh-test", {
+      method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" },
+      body: JSON.stringify({ ssh_host: hostIp, ssh_port: Number(ui.nodeSshPort.value || 22), ssh_user: sshUser, ssh_password: sshPassword })
+    });
+    if (!res || !res.ok) {
+      setFeedback(ui.sshTestStatus, "SSH 探测失败：" + shortError((res && (res.error || res.message)) || "连接失败"), "error");
+      return;
     }
-    renderAgentPackageOptions(ui.nodeArchInput ? ui.nodeArchInput.value : "x86_64", selectPath);
+    setFeedback(ui.sshTestStatus, res.message || "SSH 连通成功。", "ok");
+    if (res.arch === "x86_64" || res.arch === "aarch64") {
+      ui.nodeArchInput.value = res.arch;
+      addNodeArchTouched = true;
+      syncVendorArchSegs();
+      renderAgentPackageOptions(res.arch);
+    }
+    if (res.hostname && !ui.nodeHostnameInput.value.trim()) ui.nodeHostnameInput.value = res.hostname;
+    syncSshInstallState();
+  } catch (err) {
+    setFeedback(ui.sshTestStatus, "SSH 探测失败：" + friendlyError(err), "error");
+  } finally {
+    sshTestBusy = false;
+    ui.btnTestSsh.disabled = false;
+    ui.btnTestSsh.textContent = "测试 SSH 并探测架构";
+  }
+}
+
+function scheduleBootstrapPreview() {
+  window.clearTimeout(bsTimer);
+  bsTimer = window.setTimeout(() => { void generateBootstrapCommand(); }, 220);
+}
+
+async function generateBootstrapCommand() {
+  if (!ui.bsCmdPreview || !state.connected) return;
+  const payload = {
+    control_url: (ui.bsControlUrl.value.trim() || window.location.origin || ""),
+    kit_tar: ui.bsKitTar.value.trim() || ("inferbench-offline-kit-" + (ui.nodeArchInput.value || "x86_64") + ".tar.gz"),
+    node_id: ui.nodeIdInput.value.trim() || null,
+    host_ip: ui.nodeIpInput.value.trim() || null,
+    vendor: ui.nodeVendorInput.value || null,
+    port: Number(ui.nodePortInput.value || 8810)
+  };
+  try {
+    const res = await fetchJson("/v1/nodes/bootstrap-command", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    ui.bsCmdPreview.textContent = (res && res.command) || "未能生成命令";
+  } catch (err) {
+    ui.bsCmdPreview.textContent = "生成失败：" + friendlyError(err);
+  }
+}
+
+function openAddNodeDialog(prefillNode, mode) {
+  if (!state.connected) { showToast("请先连接控制面后再添加节点。", "error"); return; }
+  if (ui.addNodeDialog.open || addNodeBusy) return;
+  const node = prefillNode && prefillNode.node_id ? prefillNode : null;
+  ui.addNodeForm.reset();
+  ui.nodeIdInput.value = node ? String(node.node_id || "") : "";
+  ui.nodeIpInput.value = node ? String(node.host_ip || "") : "";
+  ui.nodePortInput.value = node && node.agent_port ? String(node.agent_port) : "8810";
+  ui.nodeCardsInput.value = node && node.card_count !== undefined ? String(node.card_count) : "8";
+  ui.nodeVendorInput.value = node && node.vendor ? String(node.vendor) : "hygon";
+  ui.nodeArchInput.value = node && node.arch ? String(node.arch) : "x86_64";
+  ui.nodeHostnameInput.value = node && node.hostname ? String(node.hostname) : "";
+  const ports = node && node.capabilities && Array.isArray(node.capabilities.listening_ports) ? node.capabilities.listening_ports : [];
+  ui.nodeListenPortsInput.value = ports.join(",");
+  const origin = /^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "";
+  ui.nodeControlUrl.value = origin;
+  ui.bsControlUrl.value = origin;
+  ui.bsKitTar.value = "inferbench-offline-kit-" + ui.nodeArchInput.value + ".tar.gz";
+  ui.addNodeError.hidden = true;
+  ui.addNodeProgress.hidden = true;
+  ui.addNodeSteps.hidden = true;
+  ui.addNodeLogWrap.hidden = true;
+  setFeedback(ui.sshTestStatus, "", null);
+  addNodeArchTouched = Boolean(node);
+  syncVendorArchSegs();
+  setAddNodeMode(mode || (node ? "ssh" : "ssh"));
+  ui.addNodeDialog.showModal();
+  void loadAgentPackages();
+  ui.nodeIdInput.focus();
+}
+
+async function pollDeployJob(deployId) {
+  const deadline = Date.now() + 360000;
+  while (Date.now() < deadline) {
+    const job = await fetchJson("/v1/nodes/deploy-agent/" + encodeURIComponent(deployId));
+    renderDeploySteps(job.phase || "pushing_package");
+    ui.addNodeProgress.textContent = job.message || ("部署中：" + (job.phase || ""));
+    ui.addNodeProgress.hidden = false;
+    if (job.status === "installed" || job.status === "pushed" || job.status === "failed") return job;
+    await new Promise((r) => window.setTimeout(r, 800));
+  }
+  throw new Error("推送或安装超时，请稍后检查节点状态。");
+}
+
+async function handleAddNodeSubmit(ev) {
+  ev.preventDefault();
+  if (addNodeMode === "bootstrap" || addNodeBusy || pkgUploadBusy) return;
+  ui.addNodeError.hidden = true;
+  const nodeId = ui.nodeIdInput.value.trim();
+  const hostIp = ui.nodeIpInput.value.trim();
+  const agentPort = Number(ui.nodePortInput.value);
+  const cardCount = Number(ui.nodeCardsInput.value);
+  if (!nodeId || /\s/.test(nodeId)) { ui.addNodeError.textContent = "请填写有效的节点 ID（不含空格）。"; ui.addNodeError.hidden = false; ui.nodeIdInput.focus(); return; }
+  if (!hostIp || /\s/.test(hostIp) || /^https?:\/\//i.test(hostIp)) { ui.addNodeError.textContent = "请填写有效的 IP 或主机名（不含协议前缀）。"; ui.addNodeError.hidden = false; ui.nodeIpInput.focus(); return; }
+  const parsedPorts = parseListeningPorts(ui.nodeListenPortsInput.value);
+  if (parsedPorts.error) { ui.addNodeError.textContent = parsedPorts.error; ui.addNodeError.hidden = false; ui.nodeListenPortsInput.focus(); return; }
+
+  const basePayload = {
+    node_id: nodeId, host_ip: hostIp, hostname: ui.nodeHostnameInput.value.trim() || nodeId,
+    agent_port: agentPort, vendor: ui.nodeVendorInput.value || "hygon", arch: ui.nodeArchInput.value || "x86_64", card_count: cardCount
+  };
+  if (parsedPorts.ports.length) basePayload.capabilities = { arch: basePayload.arch, vendor: basePayload.vendor, card_count: cardCount, listening_ports: parsedPorts.ports };
+
+  const deployEnabled = addNodeMode === "ssh";
+  let deployPayload = null;
+  if (deployEnabled) {
+    const sshUser = ui.nodeSshUser.value.trim();
+    const sshPassword = ui.nodeSshPassword.value;
+    const controlUrl = ui.nodeControlUrl.value.trim();
+    if (!sshUser || !sshPassword) { ui.addNodeError.textContent = "请填写 SSH 用户名与密码。"; ui.addNodeError.hidden = false; return; }
+    if (!/^https?:\/\//i.test(controlUrl)) { ui.addNodeError.textContent = "控制面回调地址需以 http:// 或 https:// 开头。"; ui.addNodeError.hidden = false; return; }
+    deployPayload = Object.assign({}, basePayload, {
+      ssh_host: hostIp, ssh_port: Number(ui.nodeSshPort.value || 22), ssh_user: sshUser, ssh_password: sshPassword,
+      auto_install: sshUser === "root" && ui.nodeAutoInstall.checked, control_url: controlUrl,
+      package_path: ui.nodePackageSelect.value || null, remote_dir: ui.nodeRemoteDir.value.trim() || "/tmp/inferbench-deploy"
+    });
   }
 
-  async function handleAgentPackageUpload(file) {
-    if (!file || pkgUploadBusy || addNodeBusy) return;
-    const lower = String(file.name || "").toLowerCase();
-    if (!lower.endsWith(".run") && !lower.endsWith(".tar.gz")) {
-      showAddNodeError("仅支持上传 .run 或 .tar.gz 格式的 Agent 安装包。");
+  addNodeBusy = true;
+  ui.btnAddNodeSubmit.disabled = true;
+  ui.btnAddNodeCancel.disabled = true;
+  ui.btnAddNodeSubmit.textContent = deployEnabled ? "部署中…" : "注册中…";
+  try {
+    if (!deployEnabled) {
+      await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(basePayload) });
+      addNodeBusy = false;
+      await closeDialogSmooth(ui.addNodeDialog);
+      setFeedback(ui.nodeActionStatus, "已注册节点 " + nodeId + "（" + hostIp + ":" + agentPort + "）。", "ok");
+      showToast("已注册节点：" + nodeId, "ok");
+      await refreshAll();
+      if (ui.nodeAutoSelect.checked) selectNode(nodeId);
       return;
     }
-    hideAddNodeError();
-    pkgUploadBusy = true;
-    if (ui.btnUploadAgentPkg) {
-      ui.btnUploadAgentPkg.disabled = true;
-      ui.btnUploadAgentPkg.textContent = "上传中…";
-    }
-    setAddNodeProgress("正在上传安装包 " + file.name + "（" + formatPackageSize(file.size) + "）到控制面…");
-    try {
-      const headers = {
-        "Content-Type": "application/octet-stream",
-        "X-Filename": file.name,
-        "X-Actor": "human"
-      };
-      if (state.token) headers["X-Cluster-Token"] = state.token;
-      const resp = await fetch("/v1/nodes/agent-packages/upload?filename=" + encodeURIComponent(file.name), {
-        method: "POST",
-        headers,
-        body: file
-      });
-      if (!resp.ok) {
-        let detail = "HTTP " + resp.status;
-        try {
-          const errJson = await resp.json();
-          if (errJson && errJson.detail) detail = String(errJson.detail);
-        } catch (ignore) {}
-        throw new Error(detail);
-      }
-      const uploaded = await resp.json();
-      await loadAgentPackages(uploaded && uploaded.path ? uploaded.path : "");
-      showToast("安装包已上传到控制面：" + (uploaded.filename || file.name), "ok");
-    } catch (err) {
-      const msg = friendlyError(err);
-      showAddNodeError("上传安装包失败：" + msg);
-      showToast("上传安装包失败：" + msg, "error");
-    } finally {
-      pkgUploadBusy = false;
-      setAddNodeProgress("");
-      if (ui.btnUploadAgentPkg) {
-        ui.btnUploadAgentPkg.disabled = false;
-        ui.btnUploadAgentPkg.textContent = "上传安装包";
-      }
-      if (ui.nodePackageFile) ui.nodePackageFile.value = "";
-    }
-  }
-
-  async function handleTestSshClick() {
-    if (sshTestBusy || addNodeBusy) return;
-    hideAddNodeError();
-    const hostIp = ui.nodeIpInput.value.trim();
-    const sshUser = ui.nodeSshUser ? ui.nodeSshUser.value.trim() : "";
-    const sshPassword = ui.nodeSshPassword ? ui.nodeSshPassword.value : "";
-    const sshPort = Number(ui.nodeSshPort ? ui.nodeSshPort.value : 22);
-    if (!hostIp || /\s/.test(hostIp) || /^https?:\/\//i.test(hostIp)) {
-      showAddNodeError("请先填写有效的节点 IP 或主机地址后再测试 SSH 连接。");
-      ui.nodeIpInput.focus();
+    const started = await fetchJson("/v1/nodes/deploy-agent", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(deployPayload) });
+    const job = await pollDeployJob(started.deploy_id);
+    if (job.status === "failed") {
+      ui.addNodeError.textContent = job.error || job.message || "部署失败";
+      ui.addNodeError.hidden = false;
+      if (job.output_tail) { ui.addNodeLog.textContent = job.output_tail; ui.addNodeLogWrap.hidden = false; ui.addNodeLogWrap.open = true; }
       return;
     }
-    if (!sshUser || !sshPassword) {
-      showAddNodeError("请先填写 SSH 用户名与密码后再测试连接。");
-      (sshUser ? ui.nodeSshPassword : ui.nodeSshUser).focus();
-      return;
+    addNodeBusy = false;
+    await closeDialogSmooth(ui.addNodeDialog);
+    if (job.status === "pushed" && job.manual_install_command) {
+      ui.nodeActionStatus.classList.add("is-ok");
+      ui.nodeActionStatus.innerHTML = esc("安装包已推送至 " + nodeId + "，请执行：") +
+        '<div class="deploy-cmd-box"><code>' + esc(job.manual_install_command) + '</code><button class="btn btn--secondary btn--small" type="button" id="btn-copy-install-cmd">复制命令</button></div>';
+      const cb = $("btn-copy-install-cmd");
+      if (cb) cb.addEventListener("click", () => copyTextWithToast(job.manual_install_command, "安装命令"));
+    } else {
+      setFeedback(ui.nodeActionStatus, job.message || ("已完成节点 " + nodeId + " Agent 部署。"), "ok");
     }
-    sshTestBusy = true;
-    if (ui.btnTestSsh) {
-      ui.btnTestSsh.disabled = true;
-      ui.btnTestSsh.textContent = "探测中…";
-    }
-    setFeedback(ui.sshTestStatus, "正在验证 SSH 凭据并探测远端架构…", null);
-    try {
-      const res = await fetchJson("/v1/nodes/ssh-test", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Actor": "human" },
-        body: JSON.stringify({ ssh_host: hostIp, ssh_port: sshPort, ssh_user: sshUser, ssh_password: sshPassword })
-      });
-      if (!res || !res.ok) {
-        const detail = (res && (res.error || res.message)) || "SSH 连接失败。";
-        setFeedback(ui.sshTestStatus, "SSH 探测失败：" + shortError(detail), "error");
-        if (res && res.error) setAddNodeLog(res.error);
-        return;
-      }
-      setFeedback(ui.sshTestStatus, res.message || "SSH 连通成功。", "ok");
-      if (res.arch === "x86_64" || res.arch === "aarch64") {
-        ui.nodeArchInput.value = res.arch;
-        addNodeArchTouched = true;
-        renderAgentPackageOptions(res.arch);
-      }
-      if (res.hostname && !ui.nodeHostnameInput.value.trim()) {
-        ui.nodeHostnameInput.value = res.hostname;
-      }
-      syncSshInstallState();
-    } catch (err) {
-      setFeedback(ui.sshTestStatus, "SSH 探测失败：" + friendlyError(err), "error");
-    } finally {
-      sshTestBusy = false;
-      if (ui.btnTestSsh) {
-        ui.btnTestSsh.disabled = false;
-        ui.btnTestSsh.textContent = "测试 SSH 连接并探测架构";
-      }
-    }
-  }
-
-  function openAddNodeDialog(prefillNode) {
-    if (!state.connected) {
-      showToast("请先连接控制面后再添加节点。", "error");
-      return;
-    }
-    if (ui.addNodeDialog.open || addNodeBusy) return;
-    const node = prefillNode && typeof prefillNode === "object" && prefillNode.node_id ? prefillNode : null;
-    ui.addNodeForm.reset();
-    ui.nodeIdInput.value = node ? String(node.node_id || "") : "";
-    ui.nodeIpInput.value = node ? String(node.host_ip || "") : "";
-    ui.nodePortInput.value = node && node.agent_port ? String(node.agent_port) : "8810";
-    ui.nodeCardsInput.value = node && node.card_count !== undefined && node.card_count !== null ? String(node.card_count) : "8";
-    ui.nodeVendorInput.value = node && node.vendor ? String(node.vendor) : "hygon";
-    ui.nodeArchInput.value = node && node.arch ? String(node.arch) : "x86_64";
-    ui.nodeHostnameInput.value = node && node.hostname ? String(node.hostname) : "";
-    const ports = node && node.capabilities && Array.isArray(node.capabilities.listening_ports) ? node.capabilities.listening_ports : [];
-    ui.nodeListenPortsInput.value = ports.join(",");
-    ui.nodeAutoSelect.checked = true;
-    if (ui.nodeDeployToggle) ui.nodeDeployToggle.checked = Boolean(node);
-    if (ui.nodeSshPort) ui.nodeSshPort.value = "22";
-    if (ui.nodeRemoteDir) ui.nodeRemoteDir.value = "/tmp/inferbench-deploy";
-    if (ui.nodeControlUrl) {
-      const origin = (window.location && window.location.origin && /^https?:\/\//i.test(window.location.origin))
-        ? window.location.origin
-        : "";
-      ui.nodeControlUrl.value = origin;
-    }
-    addNodeArchTouched = Boolean(node);
-    hideAddNodeError();
-    setAddNodeProgress("");
-    setAddNodeLog("");
-    if (ui.sshTestStatus) setFeedback(ui.sshTestStatus, "", null);
+    showToast("节点 " + nodeId + " 处理完成", "ok");
+    await refreshAll();
+    if (ui.nodeAutoSelect.checked) selectNode(nodeId);
+  } catch (err) {
+    ui.addNodeError.textContent = friendlyError(err);
+    ui.addNodeError.hidden = false;
+  } finally {
+    addNodeBusy = false;
+    ui.nodeSshPassword.value = "";
     ui.btnAddNodeSubmit.disabled = false;
-    ui.btnAddNodeSubmit.removeAttribute("aria-busy");
     ui.btnAddNodeCancel.disabled = false;
     syncSshInstallState();
-    ui.addNodeDialog.showModal();
-    void loadAgentPackages();
-    window.requestAnimationFrame(() => {
-      if (node && ui.nodeSshUser) ui.nodeSshUser.focus();
-      else ui.nodeIdInput.focus();
-    });
   }
+}
 
-  function sleepMs(ms) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
+async function runPreflight(btn) {
+  const nodeId = btn.getAttribute("data-preflight") || "";
+  if (!nodeId || btn.disabled) return;
+  const orig = btn.textContent;
+  btn.disabled = true; btn.textContent = "预检中…";
+  setFeedback(ui.nodeActionStatus, "正在执行 S0 预检：" + nodeId + "…", null);
+  try {
+    const res = await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId) + "/preflight", { method: "POST", headers: { "X-Actor": "human" } });
+    const shaShort = res && res.sha256 ? String(res.sha256).slice(0, 12) + "…" : "";
+    const detail = res && res.filename ? (" · 归档 " + res.filename + (res.size_bytes ? " (" + formatBytes(res.size_bytes) + ")" : "") + (shaShort ? " · SHA256 " + shaShort : "")) : "";
+    setFeedback(ui.nodeActionStatus, "S0 预检完成：" + nodeId + detail, "ok");
+    showToast("S0 预检完成：" + nodeId, "ok");
+    scheduleRefresh(150);
+  } catch (err) {
+    setFeedback(ui.nodeActionStatus, "S0 预检失败：" + nodeId + " · " + friendlyError(err), "error");
+    showToast("S0 预检失败：" + friendlyError(err), "error");
+  } finally {
+    if (btn.isConnected) { btn.disabled = false; btn.textContent = orig; }
   }
+}
 
-  async function pollDeployJob(deployId) {
-    const deadline = Date.now() + 360000;
-    while (Date.now() < deadline) {
-      const job = await fetchJson("/v1/nodes/deploy-agent/" + encodeURIComponent(deployId));
-      const phaseText = DEPLOY_PHASE_LABELS[job.phase] || job.message || "正在执行远程部署…";
-      setAddNodeProgress(phaseText + (job.package_name ? "（" + job.package_name + "）" : ""));
-      if (job.status === "installed" || job.status === "pushed" || job.status === "failed") {
-        return job;
-      }
-      await sleepMs(800);
-    }
-    throw new Error("推送或安装超时，请稍后检查目标节点状态。");
-  }
+function openDeleteNodeDialog(nodeId) {
+  const node = state.nodes.find((n) => String(n.node_id) === String(nodeId)) || { node_id: nodeId };
+  pendingDeleteNodeId = String(nodeId);
+  ui.nodeDeleteTitle.textContent = "确认移除节点 " + nodeId + "？";
+  ui.nodeDeleteFacts.innerHTML =
+    '<dt>节点 ID</dt><dd>' + esc(nodeId) + '</dd>' +
+    '<dt>当前状态</dt><dd>' + esc(NODE_LABELS[String(node.status || "").toLowerCase()] || node.status) + '</dd>' +
+    '<dt>地址</dt><dd>' + esc((node.host_ip || "—") + ":" + (node.agent_port || 8810)) + '</dd>';
+  ui.nodeDeleteError.hidden = true;
+  ui.btnNodeDeleteSubmit.disabled = false;
+  ui.btnNodeDeleteCancel.disabled = false;
+  ui.nodeDeleteDialog.showModal();
+  ui.btnNodeDeleteCancel.focus();
+}
 
-  function renderPushedFeedback(nodeId, hostIp, agentPort, job) {
-    if (!ui.nodeActionStatus) return;
-    ui.nodeActionStatus.classList.remove("is-error");
-    ui.nodeActionStatus.classList.add("is-ok");
-    const cmd = job.manual_install_command || "";
-    const baseText = "已添加节点 " + nodeId + "（" + hostIp + ":" + agentPort + "），安装包已推送至 " + (job.remote_path || "/tmp/inferbench-deploy") + "。";
-    if (!cmd) {
-      ui.nodeActionStatus.textContent = baseText;
-      return;
-    }
-    ui.nodeActionStatus.innerHTML =
-      esc(baseText) +
-      '<div class="deploy-cmd-box"><span>非 root 用户请在目标节点执行：</span><code>' + esc(cmd) + '</code>' +
-      '<button class="btn btn--ghost btn--small" type="button" id="btn-copy-install-cmd">复制命令</button></div>';
-    const copyBtn = $("btn-copy-install-cmd");
-    if (copyBtn && navigator.clipboard) {
-      copyBtn.addEventListener("click", () => {
-        void navigator.clipboard.writeText(cmd).then(() => {
-          showToast("已复制安装命令到剪贴板。", "ok");
-        });
-      });
-    }
-  }
-
-  async function handleAddNodeSubmit(ev) {
-    ev.preventDefault();
-    if (addNodeBusy || pkgUploadBusy) return;
-    hideAddNodeError();
-    setAddNodeProgress("");
-    setAddNodeLog("");
-
-    const nodeId = ui.nodeIdInput.value.trim();
-    const hostIp = ui.nodeIpInput.value.trim();
-    const hostname = ui.nodeHostnameInput.value.trim();
-    const vendor = ui.nodeVendorInput.value.trim() || "hygon";
-    const arch = ui.nodeArchInput.value.trim() || "x86_64";
-    const agentPort = Number(ui.nodePortInput.value);
-    const cardCount = Number(ui.nodeCardsInput.value);
-    const autoSelect = Boolean(ui.nodeAutoSelect.checked);
-    const deployEnabled = Boolean(ui.nodeDeployToggle && ui.nodeDeployToggle.checked);
-
-    if (!nodeId || /\s/.test(nodeId)) {
-      showAddNodeError("请填写有效的节点 ID（不可包含空格），例如 HG-234 或 NODE-8。");
-      ui.nodeIdInput.focus();
-      return;
-    }
-    if (!hostIp || /\s/.test(hostIp) || /^https?:\/\//i.test(hostIp)) {
-      showAddNodeError("请填写节点的 IP 或主机名（不含协议前缀与端口），例如 10.10.20.234。");
-      ui.nodeIpInput.focus();
-      return;
-    }
-    if (!Number.isInteger(agentPort) || agentPort < 1 || agentPort > 65535) {
-      showAddNodeError("Agent 端口必须是 1–65535 之间的整数。");
-      ui.nodePortInput.focus();
-      return;
-    }
-    if (!Number.isInteger(cardCount) || cardCount < 0 || cardCount > 256) {
-      showAddNodeError("卡数必须是 0–256 之间的整数。");
-      ui.nodeCardsInput.focus();
-      return;
-    }
-    const parsedPorts = parseListeningPorts(ui.nodeListenPortsInput.value);
-    if (parsedPorts.error) {
-      showAddNodeError(parsedPorts.error);
-      ui.nodeListenPortsInput.focus();
-      return;
-    }
-
-    const basePayload = {
-      node_id: nodeId,
-      host_ip: hostIp,
-      hostname: hostname || nodeId,
-      agent_port: agentPort,
-      vendor,
-      arch,
-      card_count: cardCount
-    };
-    if (parsedPorts.ports.length) {
-      basePayload.capabilities = {
-        arch,
-        vendor,
-        card_count: cardCount,
-        listening_ports: parsedPorts.ports
-      };
-    }
-
-    let deployPayload = null;
-    if (deployEnabled) {
-      const sshUser = ui.nodeSshUser.value.trim();
-      const sshPassword = ui.nodeSshPassword.value;
-      const sshPort = Number(ui.nodeSshPort.value);
-      const controlUrl = ui.nodeControlUrl.value.trim();
-      const remoteDir = ui.nodeRemoteDir.value.trim() || "/tmp/inferbench-deploy";
-      const packagePath = ui.nodePackageSelect ? ui.nodePackageSelect.value.trim() : "";
-      const autoInstall = sshUser === "root" && Boolean(ui.nodeAutoInstall && ui.nodeAutoInstall.checked);
-
-      if (!sshUser || /\s/.test(sshUser)) {
-        showAddNodeError("请填写 SSH 用户名（例如 root 或运维账号）。");
-        ui.nodeSshUser.focus();
-        return;
-      }
-      if (!sshPassword) {
-        showAddNodeError("请填写 SSH 密码（仅用于本次推送/安装，不会落盘保存）。");
-        ui.nodeSshPassword.focus();
-        return;
-      }
-      if (!Number.isInteger(sshPort) || sshPort < 1 || sshPort > 65535) {
-        showAddNodeError("SSH 端口必须是 1–65535 之间的整数。");
-        ui.nodeSshPort.focus();
-        return;
-      }
-      if (!controlUrl || !/^https?:\/\//i.test(controlUrl)) {
-        showAddNodeError("请填写目标节点可访问的控制面回调地址（需以 http 或 https 协议开头）。");
-        ui.nodeControlUrl.focus();
-        return;
-      }
-      deployPayload = Object.assign({}, basePayload, {
-        ssh_host: hostIp,
-        ssh_port: sshPort,
-        ssh_user: sshUser,
-        ssh_password: sshPassword,
-        auto_install: autoInstall,
-        control_url: controlUrl,
-        package_path: packagePath || null,
-        remote_dir: remoteDir
-      });
-    }
-
-    addNodeBusy = true;
-    ui.btnAddNodeSubmit.disabled = true;
-    ui.btnAddNodeCancel.disabled = true;
-    ui.btnAddNodeSubmit.setAttribute("aria-busy", "true");
-    ui.btnAddNodeSubmit.textContent = deployEnabled ? "推送中…" : "注册中…";
-
-    try {
-      if (!deployEnabled) {
-        const created = await fetchJson("/v1/nodes/register", {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "X-Actor": "human" },
-          body: JSON.stringify(basePayload)
-        });
-        const registeredId = (created && created.node_id) ? String(created.node_id) : nodeId;
-        ui.addNodeDialog.close();
-        setFeedback(ui.nodeActionStatus, "已添加目标节点 " + registeredId + "（" + hostIp + ":" + agentPort + "）。", "ok");
-        showToast("已添加目标节点：" + registeredId, "ok");
-        await refreshAll();
-        if (autoSelect) selectNode(registeredId);
-        return;
-      }
-
-      setAddNodeProgress("正在提交 SSH 推送任务…");
-      const started = await fetchJson("/v1/nodes/deploy-agent", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "X-Actor": "human" },
-        body: JSON.stringify(deployPayload)
-      });
-      if (!started || !started.deploy_id) throw new Error("控制面未返回部署任务标识。");
-      const finalJob = await pollDeployJob(started.deploy_id);
-      if (finalJob.status === "failed") {
-        const detail = finalJob.error || finalJob.message || "推送或安装失败。";
-        showAddNodeError(detail);
-        if (finalJob.output_tail) setAddNodeLog(finalJob.output_tail);
-        showToast("推送/安装失败：" + shortError(detail), "error");
-        return;
-      }
-
-      ui.addNodeDialog.close();
-      if (finalJob.status === "installed") {
-        const tone = finalJob.agent_verified ? "ok" : "";
-        setFeedback(ui.nodeActionStatus, finalJob.message || ("已通过 root 完成 " + nodeId + " 的 Agent 安装并注册。"), tone);
-        showToast(
-          finalJob.agent_verified
-            ? ("节点 " + nodeId + " 已安装并验证在线，可直接发起实验。")
-            : ("节点 " + nodeId + " 已执行安装，等待 Agent 端口响应。"),
-          "ok"
-        );
-      } else {
-        renderPushedFeedback(nodeId, hostIp, agentPort, finalJob);
-        showToast("安装包已推送至 " + nodeId + "，请使用 sudo 执行安装命令。", "ok");
-      }
-      await refreshAll();
-      if (autoSelect) selectNode(nodeId);
-    } catch (err) {
-      const message = friendlyError(err);
-      showAddNodeError((deployEnabled ? "推送/安装失败：" : "添加节点失败：") + message);
-      showToast((deployEnabled ? "推送/安装失败：" : "添加节点失败：") + message, "error");
-    } finally {
-      addNodeBusy = false;
-      setAddNodeProgress("");
-      if (ui.nodeSshPassword) ui.nodeSshPassword.value = "";
-      ui.btnAddNodeSubmit.disabled = false;
-      ui.btnAddNodeCancel.disabled = false;
-      ui.btnAddNodeSubmit.removeAttribute("aria-busy");
-      syncSshInstallState();
-    }
-  }
-
-  async function handleProbeModelsClick() {
-    if (modelProbeBusy) return;
-    const nodeId = (ui.qpNode && ui.qpNode.value) || state.selectedNode || "";
-    if (!nodeId) {
-      showToast("请先选择一个在线目标节点，再探测模型与端点。", "error");
-      return;
-    }
-    modelProbeBusy = true;
-    if (ui.btnProbeModels) {
-      ui.btnProbeModels.disabled = true;
-      ui.btnProbeModels.textContent = "探测中…";
-    }
-    try {
-      const res = await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId) + "/models");
-      const endpoints = Array.isArray(res && res.endpoints) ? res.endpoints : [];
-      const discoveredUrls = [];
-      const discoveredModels = [];
-      for (const ep of endpoints) {
-        if (ep && ep.base_url) discoveredUrls.push(String(ep.base_url));
-        const mods = Array.isArray(ep && ep.models) ? ep.models : [];
-        for (const m of mods) {
-          const mid = typeof m === "string" ? m : (m && (m.id || m.model || m.name));
-          if (mid && !discoveredModels.includes(String(mid))) discoveredModels.push(String(mid));
-        }
-      }
-      if (Array.isArray(res && res.models)) {
-        for (const m of res.models) {
-          const mid = typeof m === "string" ? m : (m && (m.id || m.model || m.name));
-          if (mid && !discoveredModels.includes(String(mid))) discoveredModels.push(String(mid));
-        }
-      }
-      if (discoveredModels.length && ui.qpModel) ui.qpModel.value = discoveredModels[0];
-      if (discoveredUrls.length && ui.qpTarget) ui.qpTarget.value = discoveredUrls.join(", ");
-      if (discoveredModels.length || discoveredUrls.length) {
-        const msg = "已从 " + nodeId + " 探测到 " + (discoveredModels[0] || "推理端点") +
-          (discoveredUrls.length ? "（" + discoveredUrls.join(", ") + "）" : "");
-        setFeedback(ui.composeStatus, msg, "ok");
-        showToast(msg, "ok");
-      } else {
-        const msg = "节点 " + nodeId + " 暂未探测到运行中的推理服务模型。";
-        setFeedback(ui.composeStatus, msg, null);
-        showToast(msg, "error");
-      }
-    } catch (err) {
-      const msg = "探测模型失败：" + friendlyError(err);
-      setFeedback(ui.composeStatus, msg, "error");
-      showToast(msg, "error");
-    } finally {
-      modelProbeBusy = false;
-      if (ui.btnProbeModels) {
-        ui.btnProbeModels.disabled = false;
-        ui.btnProbeModels.textContent = "探测模型与端点";
-      }
-    }
-  }
-
-  function openDeleteNodeDialog(nodeId) {
-    if (!nodeId || deleteNodeBusy || !ui.nodeDeleteDialog) return;
-    const node = state.nodes.find((item) => String(item.node_id) === String(nodeId)) || { node_id: nodeId };
-    const st = String(node.status || "unknown").toLowerCase();
-    const endpoint = (node.host_ip || "—") + (node.agent_port !== undefined && node.agent_port !== null ? ":" + node.agent_port : "");
-    const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + (node.card_count !== undefined && node.card_count !== null ? " · " + node.card_count + " 卡" : "");
-    pendingDeleteNodeId = String(nodeId);
-    ui.nodeDeleteTitle.textContent = "确认移除节点 " + nodeId + "？";
-    ui.nodeDeleteFacts.innerHTML =
-      '<dt>节点 ID</dt><dd>' + esc(nodeId) + '</dd>' +
-      '<dt>当前状态</dt><dd>' + esc(NODE_LABELS[st] || st) + '</dd>' +
-      '<dt>地址</dt><dd>' + esc(endpoint) + '</dd>' +
-      '<dt>规格</dt><dd>' + esc(spec) + '</dd>';
-    ui.nodeDeleteError.hidden = true;
-    ui.nodeDeleteError.textContent = "";
+async function confirmDeleteNode() {
+  if (!pendingDeleteNodeId || deleteNodeBusy) return;
+  const nodeId = pendingDeleteNodeId;
+  deleteNodeBusy = true;
+  ui.btnNodeDeleteSubmit.disabled = true;
+  ui.btnNodeDeleteSubmit.textContent = "移除中…";
+  try {
+    await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId), { method: "DELETE", headers: { "X-Actor": "human" } });
+    if (state.selectedNode === nodeId) state.selectedNode = "";
+    deleteNodeBusy = false;
+    await closeDialogSmooth(ui.nodeDeleteDialog);
+    setFeedback(ui.nodeActionStatus, "已移除节点 " + nodeId + "。", "ok");
+    showToast("已移除节点：" + nodeId, "ok");
+    await refreshAll();
+  } catch (err) {
+    deleteNodeBusy = false;
+    ui.nodeDeleteError.textContent = friendlyError(err);
+    ui.nodeDeleteError.hidden = false;
     ui.btnNodeDeleteSubmit.disabled = false;
-    ui.btnNodeDeleteSubmit.removeAttribute("aria-busy");
     ui.btnNodeDeleteSubmit.textContent = "确认移除";
-    ui.btnNodeDeleteCancel.disabled = false;
-    ui.nodeDeleteDialog.showModal();
-    ui.btnNodeDeleteCancel.focus();
   }
+}
 
-  async function confirmDeleteNode() {
-    if (!pendingDeleteNodeId || deleteNodeBusy) return;
-    const nodeId = pendingDeleteNodeId;
-    deleteNodeBusy = true;
-    ui.btnNodeDeleteSubmit.disabled = true;
-    ui.btnNodeDeleteCancel.disabled = true;
-    ui.btnNodeDeleteSubmit.setAttribute("aria-busy", "true");
-    ui.btnNodeDeleteSubmit.textContent = "正在移除…";
-    ui.nodeDeleteError.hidden = true;
-    try {
-      await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId), {
-        method: "DELETE",
-        headers: { "X-Actor": "human" }
-      });
-      if (state.selectedNode === nodeId) state.selectedNode = "";
-      ui.nodeDeleteDialog.close();
-      setFeedback(ui.nodeActionStatus, "已移除节点 " + nodeId + "。", "ok");
-      showToast("已移除节点：" + nodeId, "ok");
-      await refreshAll();
-    } catch (err) {
-      const msg = "移除节点失败：" + friendlyError(err);
-      ui.nodeDeleteError.textContent = msg;
-      ui.nodeDeleteError.hidden = false;
-      showToast(msg, "error");
-    } finally {
-      deleteNodeBusy = false;
-      ui.btnNodeDeleteSubmit.disabled = false;
-      ui.btnNodeDeleteCancel.disabled = false;
-      ui.btnNodeDeleteSubmit.removeAttribute("aria-busy");
-      ui.btnNodeDeleteSubmit.textContent = "确认移除";
-    }
-  }
-
-  function wireAddNodeEvents() {
-    initAddNodeUi();
-    ui.btnOpenAddNode.addEventListener("click", () => { openAddNodeDialog(null); });
-    ui.btnComposeAddNode.addEventListener("click", () => { openAddNodeDialog(null); });
-    if (ui.btnProbeModels) ui.btnProbeModels.addEventListener("click", () => { void handleProbeModelsClick(); });
-    ui.nodesTbody.addEventListener("click", (ev) => {
-      const deployBtn = ev.target && ev.target.closest ? ev.target.closest("[data-deploy-node]") : null;
-      if (deployBtn) {
-        const nid = deployBtn.getAttribute("data-deploy-node");
-        const found = state.nodes.find((item) => String(item.node_id) === String(nid));
-        openAddNodeDialog(found || null);
-        return;
-      }
-      const delBtn = ev.target && ev.target.closest ? ev.target.closest("[data-delete-node]") : null;
-      if (delBtn) {
-        openDeleteNodeDialog(delBtn.getAttribute("data-delete-node"));
-      }
-    });
-    ui.nodeVendorInput.addEventListener("change", () => {
+function wireAddNodeEvents() {
+  initAddNodeUi();
+  bindDialogLightDismiss(ui.addNodeDialog, () => !addNodeBusy && !pkgUploadBusy);
+  bindDialogLightDismiss(ui.nodeDeleteDialog, () => !deleteNodeBusy);
+  ui.btnOpenAddNode.addEventListener("click", () => openAddNodeDialog(null, "ssh"));
+  $("btn-compose-add-node").addEventListener("click", () => openAddNodeDialog(null, "ssh"));
+  ui.addNodeModeTabs.addEventListener("click", (ev) => {
+    const tab = ev.target instanceof Element ? ev.target.closest("[data-node-mode]") : null;
+    if (tab && !addNodeBusy) setAddNodeMode(tab.getAttribute("data-node-mode"));
+  });
+  ui.nodeFilters.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-node-filter]") : null;
+    if (!btn) return;
+    state.nodeFilter = btn.getAttribute("data-node-filter") || "all";
+    renderFleet();
+  });
+  ui.nodesTbody.addEventListener("click", (ev) => {
+    const el = ev.target instanceof Element ? ev.target : null;
+    if (!el) return;
+    const u = el.closest("[data-use-node]");
+    if (u) { selectNode(u.getAttribute("data-use-node")); return; }
+    const p = el.closest("[data-preflight]");
+    if (p) { void runPreflight(p); return; }
+    const d = el.closest("[data-deploy-node]");
+    if (d) { openAddNodeDialog(state.nodes.find((n) => n.node_id === d.getAttribute("data-deploy-node")) || null, "ssh"); return; }
+    const del = el.closest("[data-delete-node]");
+    if (del) openDeleteNodeDialog(del.getAttribute("data-delete-node"));
+  });
+  ui.nodeVendorSeg.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.name === "vendor_seg") {
+      ui.nodeVendorInput.value = ev.target.value;
       if (!addNodeArchTouched) {
-        ui.nodeArchInput.value = ui.nodeVendorInput.value === "ascend" ? "aarch64" : "x86_64";
+        ui.nodeArchInput.value = ev.target.value === "ascend" ? "aarch64" : "x86_64";
+        syncVendorArchSegs();
         renderAgentPackageOptions(ui.nodeArchInput.value);
       }
-    });
-    ui.nodeArchInput.addEventListener("change", () => {
+      if (addNodeMode === "bootstrap") scheduleBootstrapPreview();
+    }
+  });
+  ui.nodeArchSeg.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.name === "arch_seg") {
+      ui.nodeArchInput.value = ev.target.value;
       addNodeArchTouched = true;
-      renderAgentPackageOptions(ui.nodeArchInput.value);
-    });
-    if (ui.btnUploadAgentPkg && ui.nodePackageFile) {
-      ui.btnUploadAgentPkg.addEventListener("click", () => {
-        if (!pkgUploadBusy && !addNodeBusy) ui.nodePackageFile.click();
-      });
-      ui.nodePackageFile.addEventListener("change", () => {
-        const file = ui.nodePackageFile.files && ui.nodePackageFile.files[0];
-        if (file) void handleAgentPackageUpload(file);
-      });
+      ui.bsKitTar.value = "inferbench-offline-kit-" + ev.target.value + ".tar.gz";
+      renderAgentPackageOptions(ev.target.value);
+      if (addNodeMode === "bootstrap") scheduleBootstrapPreview();
     }
-    if (ui.btnTestSsh) ui.btnTestSsh.addEventListener("click", () => { void handleTestSshClick(); });
-    if (ui.nodeDeployToggle) ui.nodeDeployToggle.addEventListener("change", syncSshInstallState);
-    if (ui.nodeSshUser) ui.nodeSshUser.addEventListener("input", syncSshInstallState);
-    if (ui.nodeAutoInstall) ui.nodeAutoInstall.addEventListener("change", syncSshInstallState);
-    ui.addNodeForm.addEventListener("submit", (ev) => { void handleAddNodeSubmit(ev); });
-    ui.addNodeForm.addEventListener("input", () => { if (!ui.addNodeError.hidden) hideAddNodeError(); });
-    ui.btnAddNodeCancel.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) ui.addNodeDialog.close(); });
-    if (ui.btnAddNodeX) {
-      ui.btnAddNodeX.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) ui.addNodeDialog.close(); });
-    }
-    ui.addNodeDialog.addEventListener("cancel", (ev) => { if (addNodeBusy || pkgUploadBusy) ev.preventDefault(); });
-    ui.addNodeDialog.addEventListener("click", (ev) => {
-      if (!addNodeBusy && !pkgUploadBusy && isBackdropClick(ui.addNodeDialog, ev)) ui.addNodeDialog.close();
-    });
-    if (ui.btnNodeDeleteCancel) {
-      ui.btnNodeDeleteCancel.addEventListener("click", () => { if (!deleteNodeBusy) ui.nodeDeleteDialog.close(); });
-    }
-    if (ui.btnNodeDeleteSubmit) {
-      ui.btnNodeDeleteSubmit.addEventListener("click", () => { void confirmDeleteNode(); });
-    }
-    if (ui.nodeDeleteDialog) {
-      ui.nodeDeleteDialog.addEventListener("cancel", (ev) => { if (deleteNodeBusy) ev.preventDefault(); });
-      ui.nodeDeleteDialog.addEventListener("click", (ev) => {
-        if (!deleteNodeBusy && isBackdropClick(ui.nodeDeleteDialog, ev)) ui.nodeDeleteDialog.close();
-      });
-      ui.nodeDeleteDialog.addEventListener("close", () => {
-        if (deleteNodeBusy) return;
-        pendingDeleteNodeId = "";
-        ui.nodeDeleteError.hidden = true;
-        ui.nodeDeleteError.textContent = "";
-      });
-    }
-    ui.addNodeDialog.addEventListener("close", () => {
-      if (addNodeBusy) return;
-      hideAddNodeError();
-      setAddNodeProgress("");
-      setAddNodeLog("");
-      if (ui.sshTestStatus) setFeedback(ui.sshTestStatus, "", null);
-      if (ui.nodeSshPassword) ui.nodeSshPassword.value = "";
-      addNodeArchTouched = false;
-    });
-  }
+  });
+  [ui.nodeIdInput, ui.nodeIpInput, ui.nodePortInput, ui.bsControlUrl, ui.bsKitTar].forEach((inp) => {
+    if (inp) inp.addEventListener("input", () => { if (addNodeMode === "bootstrap") scheduleBootstrapPreview(); });
+  });
+  ui.btnCopyBootstrap.addEventListener("click", () => copyTextWithToast(ui.bsCmdPreview.textContent, "离线自举命令"));
+  ui.btnUploadAgentPkg.addEventListener("click", () => { if (!pkgUploadBusy && !addNodeBusy) ui.nodePackageFile.click(); });
+  ui.nodePackageFile.addEventListener("change", () => { const f = ui.nodePackageFile.files && ui.nodePackageFile.files[0]; if (f) void handleAgentPackageUpload(f); });
+  ui.btnTestSsh.addEventListener("click", () => { void handleTestSshClick(); });
+  ui.nodeSshUser.addEventListener("input", syncSshInstallState);
+  ui.nodeAutoInstall.addEventListener("change", syncSshInstallState);
+  ui.addNodeForm.addEventListener("submit", (ev) => { void handleAddNodeSubmit(ev); });
+  ui.btnAddNodeCancel.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) void closeDialogSmooth(ui.addNodeDialog); });
+  ui.btnAddNodeX.addEventListener("click", () => { if (!addNodeBusy && !pkgUploadBusy) void closeDialogSmooth(ui.addNodeDialog); });
+  ui.btnNodeDeleteCancel.addEventListener("click", () => { if (!deleteNodeBusy) void closeDialogSmooth(ui.nodeDeleteDialog); });
+  ui.btnNodeDeleteSubmit.addEventListener("click", () => { void confirmDeleteNode(); });
+}
