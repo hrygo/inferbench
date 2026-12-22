@@ -834,7 +834,7 @@ class HttpxAsyncLoadGen:
                                     except Exception:
                                         err_body = ""
                                 elif hasattr(resp, "error_body"):
-                                    err_body = str(getattr(resp, "error_body") or "")[:2048]
+                                    err_body = str(resp.error_body or "")[:2048]
                         else:
                             async for raw_line in resp.aiter_lines():
                                 if stop_ev.is_set():

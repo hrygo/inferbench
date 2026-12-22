@@ -37,14 +37,13 @@ from inferbench.adapters.loadgen.external.evalscope_adapter import EvalScopeAdap
 from inferbench.adapters.loadgen.external.sglang_bench_adapter import SGLangBenchAdapter
 from inferbench.adapters.loadgen.external.toolchain import (
     EXTERNAL_TOOL_SPECS,
-    ExternalToolchain,
     PORTABLE_TOOL_ENGINES,
+    ExternalToolchain,
     bundled_tool_problem,
     distribution_version,
 )
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, StageSpec
-
 
 LOOPBACK_HOST = "127.0.0.1"
 

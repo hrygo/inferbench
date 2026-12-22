@@ -16,15 +16,15 @@ from inferbench.application.atom_catalog_extended import (
     EXTENDED_ATOM_CATEGORIES,
     EXTENDED_SCENARIO_RECIPES,
 )
+from inferbench.application.engine_capabilities import ENGINE_CAPABILITY_MATRIX as ENGINE_CAPABILITY_MATRIX
+from inferbench.application.engine_capabilities import AtomEngineCapability as AtomEngineCapability
+from inferbench.application.engine_capabilities import EngineCapabilitySpec as EngineCapabilitySpec
+from inferbench.application.engine_capabilities import EngineResolutionDecision as EngineResolutionDecision
+from inferbench.application.engine_capabilities import build_atom_engine_matrix as build_atom_engine_matrix
 from inferbench.application.engine_capabilities import (
-    ENGINE_CAPABILITY_MATRIX,
-    AtomEngineCapability,
-    EngineCapabilitySpec,
-    EngineResolutionDecision,
-    build_atom_engine_matrix,
-    evaluate_atom_engine_capability,
-    resolve_atom_engine_decision,
+    evaluate_atom_engine_capability as evaluate_atom_engine_capability,
 )
+from inferbench.application.engine_capabilities import resolve_atom_engine_decision
 from inferbench.domain.models import (
     AtomSpec,
     AtomStageTemplate,

@@ -31,7 +31,6 @@ from inferbench.domain.policies import evaluate_safety_gates
 from inferbench.interfaces.control_api.service import ControlPlaneService
 from inferbench.ports.loadgen import LoadGenExecutionResult
 
-
 ALL_ENGINES = tuple(e.value for e in LoadGenEngine)
 
 SEMANTIC_HTTPX_ONLY_ATOMS = frozenset(

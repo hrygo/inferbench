@@ -455,6 +455,7 @@ class TestLoadGenHttpx(unittest.TestCase):
 
     def test_urllib_falls_back_when_server_rejects_stream_options(self) -> None:
         import urllib.error
+        import urllib.request
 
         seen_payloads: list[dict[str, object]] = []
         ok_body = (
@@ -464,8 +465,9 @@ class TestLoadGenHttpx(unittest.TestCase):
             + "\n\ndata: [DONE]\n\n"
         ).encode("utf-8")
 
-        def _urlopen(req: object, timeout: float = 10.0) -> _FakeSSEResponse:
-            data = json.loads(getattr(req, "data").decode("utf-8"))
+        def _urlopen(req: urllib.request.Request, timeout: float = 10.0) -> _FakeSSEResponse:
+            assert isinstance(req.data, (bytes, bytearray))
+            data = json.loads(req.data.decode("utf-8"))
             seen_payloads.append(data)
             if "stream_options" in data:
                 raise urllib.error.HTTPError(

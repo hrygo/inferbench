@@ -12,7 +12,6 @@ from pathlib import Path
 
 from inferbench.adapters.loadgen.external.toolchain import EXTERNAL_TOOL_SPECS, PORTABLE_TOOL_ENGINES
 from inferbench.adapters.packaging.offline_kit_e2e import (
-    ControlledOpenAIServer,
     run_offline_kit_e2e,
     validate_normalized_schema,
     verify_cancellation_zero_orphans,
