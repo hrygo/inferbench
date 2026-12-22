@@ -231,7 +231,7 @@
 
     <!-- Segment 3: Air-Gapped Delivery -->
     <rect x="866" y="510" width="66" height="20" rx="6" fill="#ECFDF5" stroke="#6EE7B7"/>
-    <text x="899" y="523.5" text-anchor="middle" font-size="10.4" font-weight="700" fill="#065F46">气隙交付</text>
+    <text x="899" y="523.5" text-anchor="middle" font-size="10.4" font-weight="700" fill="#065F46">离线交付</text>
     <text x="942" y="524" font-size="11.2" font-weight="500" fill="#334155">x86_64/aarch64 .run · 60s 原子回滚</text>
   </g>
 
