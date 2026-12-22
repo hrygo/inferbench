@@ -4,8 +4,7 @@ on:
   release:
     types: [published]
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: release-assets-${{ github.event.release.id }}
@@ -16,6 +15,8 @@ jobs:
     name: Validate release
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -58,6 +59,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     steps:
       - name: Check out released commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +74,7 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+          cache-dependency-path: pyproject.toml
 
       - name: Install pinned build tools
         run: |
@@ -78,11 +82,14 @@ jobs:
             build==1.6.1 \
             twine==7.0.0
 
+      - name: Pin reproducible build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
+
       - name: Build sdist and wheel
         shell: bash
         run: |
           set -euo pipefail
-          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
           python -m build --sdist --wheel --outdir release-assets .
           python -m twine check --strict release-assets/*
 
@@ -104,6 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           python - <<'PY'
+          import email
           import tarfile
           import zipfile
           from pathlib import Path
@@ -132,10 +140,24 @@ jobs:
               }
           assert not (required - sdist_names), sorted(required - sdist_names)
           assert {"pyproject.toml", "README.md"} <= sdist_names
+          assert not any(name == "app" or name.startswith("app/") for name in sdist_names)
           with zipfile.ZipFile(wheels[0]) as archive:
               wheel_names = set(archive.namelist())
+              roots = {name.split("/", 1)[0] for name in wheel_names}
+              dist_info = {root for root in roots if root.endswith(".dist-info")}
+              assert len(dist_info) == 1, dist_info
+              assert roots - dist_info == {"inferbench"}, roots
+              metadata_name = next(name for name in wheel_names if name.endswith(".dist-info/METADATA"))
+              metadata = email.message_from_bytes(archive.read(metadata_name))
           assert not (required - wheel_names), sorted(required - wheel_names)
           assert not any(name == "app" or name.startswith("app/") for name in wheel_names)
+          assert metadata["Name"] == "inferbench"
+          assert set(metadata.get_all("Provides-Extra") or []) == {"control", "agent", "analysis", "dev"}
+          requirements = metadata.get_all("Requires-Dist") or []
+          forbidden = ("psycopg", "openpyxl", "python-multipart", "psycopg2")
+          for requirement in requirements:
+              lowered = requirement.lower()
+              assert not any(name in lowered for name in forbidden), requirement
           PY
 
       - name: Smoke-test exact wheel
@@ -188,6 +210,8 @@ jobs:
     needs: validate
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
@@ -285,6 +309,8 @@ jobs:
     needs: validate
     runs-on: macos-15
     timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Check out released commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -614,3 +640,18 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --tag "$RELEASE_TAG" \
             --directory release-assets
+
+      - name: Document each release asset's platform and purpose
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/release_notes.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --version "$RELEASE_VERSION" \
+            --directory release-assets \
+            --update
