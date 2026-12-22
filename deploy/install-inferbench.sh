@@ -206,15 +206,19 @@ if [[ -z "$ADVERTISE_HOST" && "$MODE" != "agent" ]]; then
   [[ -n "$ADVERTISE_HOST" ]] || ADVERTISE_HOST="127.0.0.1"
 fi
 
+echo "==> InferBench installer (mode=${MODE}, manager=${SERVICE_MANAGER})"
+echo "    install_root=${INSTALL_ROOT} env_dir=${ENV_DIR}"
 SCRATCH_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-installer.XXXXXX")"
 chmod 700 "$SCRATCH_DIR"
 cleanup() {
   rm -rf "$SCRATCH_DIR"
 }
 trap cleanup EXIT
+echo "==> Extracting installer support files..."
 tar -xzf "$KIT_TAR" -C "$SCRATCH_DIR" \
   deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh \
   deploy/release_port_guard.py
+echo "OK: installer support files extracted"
 
 RUNTIME_PYTHON="$PYTHON_BIN"
 if [[ -z "$RUNTIME_PYTHON" ]]; then
@@ -278,7 +282,7 @@ except ValueError:
     baseline = {}
 baseline_seen = str(baseline.get("last_seen_at") or "")
 first_live_seen = ""
-for _ in range(45):
+for attempt in range(1, 46):
     try:
         req = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
         with urllib.request.urlopen(req, timeout=2.0) as resp:
@@ -305,6 +309,8 @@ for _ in range(45):
     except Exception as exc:
         last_error = str(exc)
     time.sleep(1)
+    if attempt % 5 == 0:
+        print(f"... still waiting for node {node_id} registration: {last_error}", file=sys.stderr, flush=True)
 print(f"ERROR: agent registration was not observed: {last_error}", file=sys.stderr)
 sys.exit(1)
 PY
@@ -447,6 +453,7 @@ if [[ -n "$URL_HOST" && "$URL_HOST" == *:* && "$URL_HOST" != \[* ]]; then URL_HO
 BASE_UI_URL="http://${URL_HOST}:${CONTROL_PORT}"
 
 if [[ "$MODE" == "control" ]]; then
+  echo "==> Installing control plane..."
   finish_rc=0
   install_control "${VERSION}-control" || finish_rc=$?
   exit "$finish_rc"
@@ -464,8 +471,10 @@ if [[ "$MODE" == "agent" ]]; then
       exit 1
     fi
   fi
+  echo "==> Installing agent node and waiting for registration..."
   install_agent "${VERSION}-agent" "$CONTROL_URL" "$TOKEN_SOURCE"
   if [[ "$SERVICE_MANAGER" != "none" ]]; then
+    echo "==> Verifying node ${NODE_ID} registration at ${CONTROL_URL} (up to 45s)..."
     wait_for_node "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
     show_association "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
   fi
@@ -474,6 +483,7 @@ if [[ "$MODE" == "agent" ]]; then
 fi
 
 # --mode all: install control, derive the shared token, install + register the local agent.
+echo "==> [1/3] Installing control plane..."
 install_control "${VERSION}-control"
 CONTROL_ENV_FILE="${ENV_DIR}/control.env"
 if [[ -z "$TOKEN_SOURCE" ]]; then
@@ -499,9 +509,11 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
     exit 1
   fi
 fi
+echo "==> [2/3] Installing local agent..."
 install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  echo "==> [3/3] Verifying node registration and readiness..."
   wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
@@ -520,6 +532,8 @@ print(f"Readiness: {report.get('overall', 'UNKNOWN')} (control_plane=PASS)")
 PY
   fi
   echo "Association: ${ASSOCIATION_JSON}"
+else
+  echo "==> [3/3] Skipping registration check (--service-manager none)"
 fi
 
 if [[ "$SERVICE_MANAGER" == "none" ]]; then

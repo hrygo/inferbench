@@ -180,6 +180,9 @@ elif [[ -f "$UNIT_FILE" ]] && command -v systemctl >/dev/null 2>&1 && systemctl 
   PREV_MANAGER="systemd"
 fi
 
+echo "==> InferBench control plane installer (port=${CONTROL_PORT}, manager=${SERVICE_MANAGER})"
+echo "    install_root=${INSTALL_ROOT} env_dir=${ENV_DIR} state_dir=${STATE_DIR}"
+echo "==> [control] Preparing release ${VERSION} under ${RELEASES_DIR}..."
 mkdir -p "$RELEASES_DIR" "$STATE_DIR"
 FINAL_REL_DIR="$REL_DIR"
 if [[ -e "$FINAL_REL_DIR" || -L "$FINAL_REL_DIR" ]]; then
@@ -193,8 +196,11 @@ cleanup_control_install() {
   if [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]]; then rm -rf "$BACKUP_DIR"; fi
 }
 trap cleanup_control_install EXIT
+echo "==> [control] Extracting runtime and application files..."
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
+echo "OK: [control] release files extracted"
 
+echo "==> [control] Verifying Python runtime, dependencies, and toolchains..."
 if [[ -n "$PYTHON_BIN" ]]; then
   if [[ ! -x "$PYTHON_BIN" ]]; then
     rm -rf "$REL_DIR"
@@ -257,6 +263,7 @@ if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
   fi
 fi
 
+echo "OK: [control] runtime and dependencies verified (arch=${HOST_ARCH})"
 if [[ -z "$CLUSTER_TOKEN" && -f "$ENV_FILE" ]]; then
   CLUSTER_TOKEN="$("$RUNTIME_PYTHON" - "$ENV_FILE" <<'PY'
 import shlex, sys
@@ -310,6 +317,7 @@ if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
     fi
   done
 fi
+echo "==> [control] Service manager: ${SERVICE_MANAGER}"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   OWNER_ARGS=()
@@ -328,6 +336,7 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   fi
 fi
 
+echo "==> [control] Publishing release and writing environment files..."
 mkdir -p "$INSTALL_ROOT/releases" "$BIN_DIR" "$ENV_DIR" "$RUN_DIR" "${INSTALL_ROOT}/logs"
 BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-control-backup.XXXXXX")"
 HAD_ENV_FILE=0
@@ -462,6 +471,11 @@ chmod 640 "${CLIENT_ENV_FILE}.tmp.$$"
 mv -f "${CLIENT_ENV_FILE}.tmp.$$" "$CLIENT_ENV_FILE"
 
 EFFECTIVE_MANAGER="$SERVICE_MANAGER"
+if [[ "$EFFECTIVE_MANAGER" == "none" ]]; then
+  echo "==> [control] Staging static installation (--service-manager none)..."
+else
+  echo "==> [control] Starting control plane service (${EFFECTIVE_MANAGER})..."
+fi
 if [[ "$EFFECTIVE_MANAGER" == "systemd" ]]; then
   "$RUNTIME_PYTHON" - "${CUR_LINK}/deploy/systemd/inferbench-control.service.tmpl" "$UNIT_FILE" \
     "$INSTALL_ROOT" "$STATE_DIR" "$CONTROL_PORT" "$RUNTIME_PYTHON_EXEC" "$ENV_FILE" <<'PY'
@@ -509,6 +523,7 @@ if [[ "$EFFECTIVE_MANAGER" != "none" ]]; then
   }
   HEALTH_OK=0
   HEALTH_ENDPOINT="http://127.0.0.1:${CONTROL_PORT}/v1/health"
+  echo "==> [control] Waiting up to 60s for control plane health at ${HEALTH_ENDPOINT}..."
   for _ in $(seq 1 30); do
     CURRENT_PID="$(current_control_pid)"
     if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
@@ -523,7 +538,11 @@ with urllib.request.urlopen(sys.argv[1], timeout=2.0) as resp:
 PY
     then
       HEALTH_OK=1
+      echo "OK: [control] control plane healthy (pid=${CURRENT_PID}, port=${CONTROL_PORT})"
       break
+    fi
+    if (( _ % 5 == 0 )); then
+      echo "    ... still waiting for control plane health (attempt ${_}/30)"
     fi
     sleep 2
   done
