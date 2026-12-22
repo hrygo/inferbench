@@ -469,7 +469,8 @@ class TestNetnsEngineMetricsScrape(unittest.TestCase):
         url = "http://10.244.1.10:8000/metrics"
         calls: list[tuple[int, str, float]] = []
 
-        def fake_netns(pid: int, target: str, timeout: float) -> tuple[int, str]:
+        def fake_netns(pid: int, target: str, timeout: float, *, max_bytes: int = 0) -> tuple[int, str]:
+            self.assertGreater(max_bytes, 0)
             calls.append((pid, target, timeout))
             return 200, "sglang:num_running_reqs 3\nsglang:token_usage 0.25\n"
 
