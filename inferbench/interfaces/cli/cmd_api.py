@@ -37,16 +37,33 @@ def _add_ssh_password_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--ssh-password-stdin", action="store_true")
 
 
+def _resolve_access_token(args: argparse.Namespace) -> str | None:
+    """Resolve an explicit token without echoing it; prefer --token-file over argv."""
+    token_file = str(getattr(args, "token_file", "") or "").strip()
+    explicit = getattr(args, "cluster_token", None)
+    if token_file and explicit is not None:
+        raise ValueError("--token-file and --cluster-token are mutually exclusive")
+    if token_file:
+        try:
+            token = Path(token_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            raise ValueError(f"Unable to read --token-file: {exc}") from exc
+        if not token:
+            raise ValueError("Token file is empty")
+        return token
+    return explicit
+
+
 def cmd_api(args: argparse.Namespace) -> int:
     from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
 
-    client = ControlPlaneHttpClient(
-        base_url=args.control_url or None,
-        cluster_token=args.cluster_token if args.cluster_token is not None else None,
-        actor=args.actor,
-    )
     action = args.api_action
     try:
+        client = ControlPlaneHttpClient(
+            base_url=args.control_url or None,
+            cluster_token=_resolve_access_token(args),
+            actor=args.actor,
+        )
         if action == "health":
             _print_json(client.health())
         elif action == "nodes":
@@ -247,15 +264,22 @@ def cmd_api(args: argparse.Namespace) -> int:
 
 
 def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_api = sub.add_parser("api", help="HTTP client for a live InferBench Control Plane (agent & operator entrypoint)")
+    p_api = sub.add_parser(
+        "api",
+        help="HTTP client for a live InferBench Control Plane (agent & operator entrypoint)",
+        allow_abbrev=False,
+    )
     p_api.add_argument("--control-url", default="")
     p_api.add_argument(
         "--cluster-token",
-        "--token",
         dest="cluster_token",
         default=None,
-        help="Personal access token (default: INFERBENCH_TOKEN, then INFERBENCH_CLUSTER_TOKEN)",
+        help=(
+            "Access token (legacy plaintext flag; prefer INFERBENCH_TOKEN or --token-file). "
+            "Default: INFERBENCH_TOKEN (env, then client env file), then INFERBENCH_CLUSTER_TOKEN (env only)"
+        ),
     )
+    p_api.add_argument("--token-file", default="", help="Read the access token from a 600-permission file")
     p_api.add_argument("--actor", choices=["human", "dsh_agent", "scheduler"], default="dsh_agent")
     api_sub = p_api.add_subparsers(dest="api_action", required=True)
 

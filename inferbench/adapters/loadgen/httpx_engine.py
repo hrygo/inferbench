@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import io
 import json
+import re
 import tarfile
 import threading
 import time
@@ -28,6 +29,7 @@ from inferbench.adapters.loadgen.resilience import (
     retry_backoff_sec,
 )
 from inferbench.domain.calculators import percentile
+from inferbench.domain.intelligence import normalize_intel_dimension
 from inferbench.domain.models import (
     LoadGenEngine,
     NormalizedBenchResult,
@@ -128,24 +130,71 @@ def _execute_shard_worker(
     return engine._execute_single_process(shard, spec=spec, stop_ev=threading.Event())
 
 
-def _parse_sse_json(raw_line: str) -> tuple[str, str, str] | None:
-    """Return (content_delta, reasoning_delta, finish_reason) or None if non-data/DONE."""
+def _parse_sse_json(raw_line: str) -> tuple[str, str, str, dict[str, Any] | None, bool] | None:
+    """Return (content_delta, reasoning_delta, finish_reason, usage, is_done) or None."""
     line = raw_line.strip()
     if not line.startswith("data:"):
         return None
     data_str = line[5:].strip()
     if data_str == "[DONE]":
-        return ("__DONE__", "", "")
+        return ("", "", "", None, True)
     try:
         obj = json.loads(data_str)
     except json.JSONDecodeError:
         return None
-    choice = (obj.get("choices") or [{}])[0]
-    delta = choice.get("delta") or {}
+    if not isinstance(obj, dict):
+        return None
+    choices = obj.get("choices")
+    choice = choices[0] if isinstance(choices, list) and choices and isinstance(choices[0], dict) else {}
+    delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
     c_txt = str(delta.get("content") or "")
-    r_txt = str(delta.get("reasoning_content") or "")
+    r_txt = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
     fr = str(choice.get("finish_reason") or "")
-    return (c_txt, r_txt, fr)
+    usage = obj.get("usage")
+    if not isinstance(usage, dict) or not usage:
+        usage = None
+    return (c_txt, r_txt, fr, usage, False)
+
+
+def _as_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
+        return int(value)
+    try:
+        return int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+
+
+def _usage_completion_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    return _as_int(usage.get("completion_tokens"))
+
+
+def _usage_reasoning_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    for key in ("completion_tokens_details", "output_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            val = _as_int(details.get("reasoning_tokens"))
+            if val is not None:
+                return val
+    return _as_int(usage.get("reasoning_tokens"))
+
+
+def _usage_generation_duration_sec(usage: dict[str, Any] | None) -> float | None:
+    if not isinstance(usage, dict):
+        return None
+    raw = usage.get("generation_duration")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
+        return float(raw)
+    return None
+
+
+_JSON_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
 
 
 def _strip_code_fence(raw_text: str) -> str:
@@ -154,7 +203,47 @@ def _strip_code_fence(raw_text: str) -> str:
         lines = txt.splitlines()
         if len(lines) >= 2 and lines[-1].strip().startswith("```"):
             return "\n".join(lines[1:-1]).strip()
+    for block in _JSON_FENCE_BLOCK_RE.findall(txt):
+        candidate = block.strip()
+        if candidate:
+            return candidate
     return txt
+
+
+def _loads_json_response(raw_text: str) -> Any:
+    """Parse a JSON response tolerating Markdown fences and surrounding prose."""
+    text = _strip_code_fence(raw_text)
+    try:
+        return json.loads(text)
+    except (ValueError, TypeError):
+        pass
+    start, end = text.find("{"), text.rfind("}")
+    if 0 <= start < end:
+        try:
+            return json.loads(text[start : end + 1])
+        except (ValueError, TypeError):
+            pass
+    raise ValueError("response is not valid JSON")
+
+
+def _request_body(payload: dict[str, Any], extra_params: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Return a payload copy with streaming usage and optional chat-template kwargs applied."""
+    extra = extra_params or {}
+    body: dict[str, Any] | None = None
+    if payload.get("stream") and "stream_options" not in payload:
+        flag = extra.get("include_usage")
+        if not (flag is False or (flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off"))):
+            body = dict(payload)
+            body["stream_options"] = {"include_usage": True}
+    extra_kwargs = extra.get("chat_template_kwargs")
+    if isinstance(extra_kwargs, dict) and extra_kwargs:
+        if body is None:
+            body = dict(payload)
+        existing = body.get("chat_template_kwargs")
+        merged: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+        merged.update(extra_kwargs)
+        body["chat_template_kwargs"] = merged
+    return payload if body is None else body
 
 
 def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
@@ -445,6 +534,7 @@ class HttpxAsyncLoadGen:
             and captured_responses is None
             and duration_sec <= 0
             and request_rate <= 0
+            and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
         )
         if can_mp:
             chunks = _partition_requests(planned, workers)
@@ -544,7 +634,13 @@ class HttpxAsyncLoadGen:
                 await asyncio.gather(
                     *(
                         self._send_one_httpx(
-                            client, w, headers, stop_ev=stop_ev, captured_responses=None, max_retry=0
+                            client,
+                            w,
+                            headers,
+                            stop_ev=stop_ev,
+                            captured_responses=None,
+                            max_retry=0,
+                            extra_params=extra,
                         )
                         for w in w_reqs
                     )
@@ -586,6 +682,7 @@ class HttpxAsyncLoadGen:
                             stop_ev=stop_ev,
                             captured_responses=captured_responses,
                             max_retry=max_retry,
+                            extra_params=extra,
                         )
                     finally:
                         with acc.lock:
@@ -637,22 +734,25 @@ class HttpxAsyncLoadGen:
         stop_ev: threading.Event,
         captured_responses: dict[str, str] | None = None,
         max_retry: int = 0,
+        extra_params: dict[str, Any] | None = None,
     ) -> tuple[RequestTraceRecord, int]:
         url = _normalize_chat_url(req.worker_url)
         psha = _prompt_sha256(req.payload)
+        body = _request_body(req.payload, extra_params)
         last_res: tuple[RequestTraceRecord, int] | None = None
         for attempt in range(max_retry + 1):
             ts_start = time.time_ns()
             t_start = time.monotonic()
             first_token_t: float | None = None
             token_times: list[float] = []
-            chunks_text: list[str] = []
-            reasoning_chunks = 0
+            content_chunks: list[str] = []
+            reasoning_deltas = 0
+            usage: dict[str, Any] | None = None
             finish_reason = ""
             http_status = 200
             err_code = ""
             try:
-                async with client.stream("POST", url, json=req.payload, headers=headers) as resp:
+                async with client.stream("POST", url, json=body, headers=headers) as resp:
                     http_status = resp.status_code
                     if http_status >= 400:
                         err_code = f"HTTP_{http_status}"
@@ -664,18 +764,20 @@ class HttpxAsyncLoadGen:
                             parsed = _parse_sse_json(raw_line)
                             if parsed is None:
                                 continue
-                            c_txt, r_txt, fr = parsed
-                            if c_txt == "__DONE__":
+                            c_txt, r_txt, fr, frame_usage, is_done = parsed
+                            if is_done:
                                 break
-                            piece = c_txt or r_txt
-                            if piece:
+                            if frame_usage is not None:
+                                usage = frame_usage
+                            if c_txt:
+                                content_chunks.append(c_txt)
+                            if r_txt:
+                                reasoning_deltas += 1
+                            if c_txt or r_txt:
                                 now_t = time.monotonic()
                                 if first_token_t is None:
                                     first_token_t = now_t
                                 token_times.append(now_t)
-                                chunks_text.append(piece)
-                                if r_txt and not c_txt:
-                                    reasoning_chunks += 1
                             if fr:
                                 finish_reason = fr
                         if stop_ev.is_set():
@@ -691,17 +793,22 @@ class HttpxAsyncLoadGen:
                 t_start=t_start,
                 first_token_t=first_token_t,
                 token_times=token_times,
-                chunks_text=chunks_text,
+                content_chunks=content_chunks,
                 finish_reason=finish_reason,
                 http_status=http_status,
                 err_code=err_code,
+                usage=usage,
             )
-            last_res = (tr, reasoning_chunks)
+            usage_tokens = _usage_completion_tokens(usage)
+            reasoning_tokens = _usage_reasoning_tokens(usage)
+            if reasoning_tokens is None:
+                reasoning_tokens = reasoning_deltas if usage_tokens is None else 0
+            last_res = (tr, reasoning_tokens)
             if attempt < max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
                 await asyncio.sleep(retry_backoff_sec(attempt))
                 continue
             if captured_responses is not None:
-                captured_responses[req.req_id] = "".join(chunks_text)[:8192]
+                captured_responses[req.req_id] = "".join(content_chunks)[:8192]
             return last_res
         assert last_res is not None
         return last_res
@@ -721,8 +828,16 @@ class HttpxAsyncLoadGen:
         api_key = str(extra.get("api_key") or "").strip()
         max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
         pacer = self._build_pacer(spec)
+        warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
+        warmup_reqs = (
+            planned[: min(warmup_n, len(planned))]
+            if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
+            else []
+        )
+        totals_lock = threading.Lock()
+        totals = {"comp": 0, "reasoning": 0}
 
-        def _send_one(req: PlannedRequest) -> RequestTraceRecord:
+        def _send_one(req: PlannedRequest, *, record_trace: bool = True) -> RequestTraceRecord:
             if stop_ev.is_set():
                 return self._aborted_trace(req)
             if pacer is not None:
@@ -734,7 +849,7 @@ class HttpxAsyncLoadGen:
                 time.sleep(min(pause_ms, 5000) / 1000.0)
             url = _normalize_chat_url(req.worker_url)
             psha = _prompt_sha256(req.payload)
-            body = json.dumps(req.payload).encode("utf-8")
+            body = json.dumps(_request_body(req.payload, extra)).encode("utf-8")
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
@@ -743,7 +858,9 @@ class HttpxAsyncLoadGen:
                 ts_start, t_start = time.time_ns(), time.monotonic()
                 first_token_t: float | None = None
                 token_times: list[float] = []
-                chunks_text: list[str] = []
+                content_chunks: list[str] = []
+                reasoning_deltas = 0
+                usage: dict[str, Any] | None = None
                 finish_reason, http_status, err_code = "", 200, ""
                 http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
                 try:
@@ -756,16 +873,20 @@ class HttpxAsyncLoadGen:
                             parsed = _parse_sse_json(raw_b.decode("utf-8", errors="replace"))
                             if parsed is None:
                                 continue
-                            c_txt, r_txt, fr = parsed
-                            if c_txt == "__DONE__":
+                            c_txt, r_txt, fr, frame_usage, is_done = parsed
+                            if is_done:
                                 break
-                            piece = c_txt or r_txt
-                            if piece:
+                            if frame_usage is not None:
+                                usage = frame_usage
+                            if c_txt:
+                                content_chunks.append(c_txt)
+                            if r_txt:
+                                reasoning_deltas += 1
+                            if c_txt or r_txt:
                                 now_t = time.monotonic()
                                 if first_token_t is None:
                                     first_token_t = now_t
                                 token_times.append(now_t)
-                                chunks_text.append(piece)
                             if fr:
                                 finish_reason = fr
                         if stop_ev.is_set():
@@ -777,23 +898,39 @@ class HttpxAsyncLoadGen:
                 last_tr = self._finalize_trace(
                     req=req, prompt_sha=psha, ts_start=ts_start, t_start=t_start,
                     first_token_t=first_token_t, token_times=token_times,
-                    chunks_text=chunks_text, finish_reason=finish_reason,
-                    http_status=http_status, err_code=err_code,
+                    content_chunks=content_chunks, finish_reason=finish_reason,
+                    http_status=http_status, err_code=err_code, usage=usage,
                 )
                 if attempt < max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
                     time.sleep(retry_backoff_sec(attempt))
                     continue
                 if captured_responses is not None:
-                    captured_responses[req.req_id] = "".join(chunks_text)[:8192]
-                if trace_writer is not None:
+                    captured_responses[req.req_id] = "".join(content_chunks)[:8192]
+                if trace_writer is not None and record_trace:
                     trace_writer.append(last_tr)
+                if record_trace:
+                    usage_tokens = _usage_completion_tokens(usage)
+                    reasoning_tokens = _usage_reasoning_tokens(usage)
+                    if reasoning_tokens is None:
+                        reasoning_tokens = reasoning_deltas if usage_tokens is None else 0
+                    with totals_lock:
+                        totals["comp"] += last_tr.completion_tokens
+                        totals["reasoning"] += reasoning_tokens
                 return last_tr
             assert last_tr is not None
             return last_tr
 
+        if warmup_reqs:
+            with ThreadPoolExecutor(max_workers=max(1, min(spec.concurrency, len(warmup_reqs)))) as wpool:
+                list(wpool.map(lambda r: _send_one(r, record_trace=False), warmup_reqs))
         with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
             traces = list(pool.map(_send_one, planned))
-        return traces, {"transport": "urllib_threadpool"}
+        meta: dict[str, Any] = {"transport": "urllib_threadpool"}
+        if warmup_reqs:
+            meta["warmup_requests"] = len(warmup_reqs)
+        if totals["comp"] > 0 and totals["reasoning"] > 0:
+            meta["reasoning_tokens_ratio"] = round(totals["reasoning"] / totals["comp"], 4)
+        return traces, meta
 
     @staticmethod
     def _write_eval_archive(
@@ -808,18 +945,38 @@ class HttpxAsyncLoadGen:
             for req in planned:
                 tr = by_id.get(req.req_id)
                 resp_text = captured.get(req.req_id, "")
-                dim = str(req.extra.get("dimension") or "general")
+                dim = normalize_intel_dimension(req.extra.get("dimension"))
+                http_status = tr.http_status if tr else 0
+                finish_reason = tr.finish_reason if tr else ""
                 rec: dict[str, Any] = {
                     "req_id": req.req_id, "case_id": req.extra.get("case_id", req.req_id),
                     "dimension": dim, "response": resp_text, "output": resp_text,
-                    "http_status": tr.http_status if tr else 0, "error_code": tr.error_code if tr else "",
+                    "http_status": http_status, "error_code": tr.error_code if tr else "",
+                    "ok": bool(tr and http_status == 200 and not tr.error_code),
+                    "error": tr.error_code if tr else "missing_trace",
+                    "finish_reason": finish_reason,
+                    "truncated": finish_reason.lower() in {"length", "max_tokens"},
+                    "completion_tokens": tr.completion_tokens if tr else 0,
                     "content_empty": tr.content_empty if tr else True, "tag_leak_flag": tr.tag_leak_flag if tr else False,
                 }
-                for key in ("expected", "needles", "tests"):
+                for key in (
+                    "grader_type",
+                    "expected",
+                    "expected_needles",
+                    "needles",
+                    "tests",
+                    "difficulty",
+                    "category",
+                    "suite_version",
+                    "source_suite",
+                    "source_version",
+                    "lang",
+                ):
                     if key in req.extra:
                         rec[key] = req.extra[key]
-                if dim == "parity" and "expected" in req.extra:
-                    rec["exact_match"] = str(req.extra["expected"]).strip() in resp_text
+                if dim == "deterministic_execution" and "expected" in req.extra:
+                    expected_text = str(req.extra["expected"]).strip()
+                    rec["exact_match"] = resp_text.strip().strip("`").strip() == expected_text
                 lines.append(json.dumps(rec, ensure_ascii=False))
         else:
             archive_name, inner_name = f"tp_probe_{safe_id}.tar.gz", "tp_probe.jsonl"
@@ -854,20 +1011,27 @@ class HttpxAsyncLoadGen:
     @staticmethod
     def _finalize_trace(
         *, req: PlannedRequest, prompt_sha: str, ts_start: int, t_start: float,
-        first_token_t: float | None, token_times: list[float], chunks_text: list[str],
+        first_token_t: float | None, token_times: list[float], content_chunks: list[str],
         finish_reason: str, http_status: int, err_code: str,
+        usage: dict[str, Any] | None = None,
     ) -> RequestTraceRecord:
         t_end, ts_end = time.monotonic(), time.time_ns()
         e2e_ms = round((t_end - t_start) * 1000.0, 2)
         ttft_ms = round((first_token_t - t_start) * 1000.0, 2) if first_token_t is not None else None
-        comp_tokens = len(token_times)
+        usage_tokens = _usage_completion_tokens(usage)
+        comp_tokens = usage_tokens if usage_tokens is not None else len(token_times)
+        gen_duration_sec = _usage_generation_duration_sec(usage)
         tpot_ms: float | None = None
         itl_ms: float | None = None
-        if comp_tokens >= 2 and first_token_t is not None:
-            tpot_ms = round(((token_times[-1] - first_token_t) * 1000.0) / (comp_tokens - 1), 2)
-            deltas = [(token_times[i] - token_times[i - 1]) * 1000.0 for i in range(1, comp_tokens)]
-            itl_ms = round(percentile(deltas, 95.0) or 0.0, 2)
-        full_text = "".join(chunks_text)
+        if comp_tokens >= 2:
+            if gen_duration_sec is not None:
+                tpot_ms = round(gen_duration_sec * 1000.0 / (comp_tokens - 1), 2)
+            elif first_token_t is not None and len(token_times) == comp_tokens:
+                tpot_ms = round(((token_times[-1] - first_token_t) * 1000.0) / (comp_tokens - 1), 2)
+            if first_token_t is not None and len(token_times) == comp_tokens:
+                deltas = [(token_times[i] - token_times[i - 1]) * 1000.0 for i in range(1, comp_tokens)]
+                itl_ms = round(percentile(deltas, 95.0) or 0.0, 2)
+        full_text = "".join(content_chunks)
         tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
         return RequestTraceRecord(
             req_id=req.req_id, ts_start_ns=ts_start, ts_end_ns=ts_end,
@@ -884,7 +1048,7 @@ class HttpxAsyncLoadGen:
         total, valid_json, valid_schema = len(captured), 0, 0
         for raw_text in captured.values():
             try:
-                obj = json.loads(_strip_code_fence(raw_text))
+                obj = _loads_json_response(raw_text)
             except (ValueError, TypeError):
                 continue
             valid_json += 1
@@ -900,7 +1064,7 @@ class HttpxAsyncLoadGen:
         total, valid_json, valid_schema = len(captured), 0, 0
         for raw_text in captured.values():
             try:
-                obj = json.loads(_strip_code_fence(raw_text))
+                obj = _loads_json_response(raw_text)
             except (ValueError, TypeError):
                 continue
             valid_json += 1

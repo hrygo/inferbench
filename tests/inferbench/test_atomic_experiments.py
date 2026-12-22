@@ -298,6 +298,32 @@ class AtomicExperimentsTest(unittest.TestCase):
                 self.assertEqual(tids, {"bg_decode", "burst_prefill"})
             if prof == "coding_long_horizon":
                 self.assertEqual(reqs[0].extra.get("tool_pause_ms"), 150)
+            if prof == "tool_call_gate":
+                self.assertEqual(reqs[0].payload.get("chat_template_kwargs"), {"enable_thinking": False})
+
+    def test_prefix_warm_stage_warms_cache_before_measurement(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(
+                state_dir=Path(td),
+                transport=_FakeTransport(),
+                loadgen_router=_FakeLoadGenRouter(),  # type: ignore[arg-type]
+            )
+            svc.register_node({"node_id": "node-warm", "host_ip": "203.0.113.240"})
+            composed = svc.compose_experiment(
+                {
+                    "node_id": "node-warm",
+                    "atom_ids": ["prefix_cold_warm_pair"],
+                    "engine": "httpx",
+                    "create_draft": False,
+                }
+            )
+            stages = composed["composed_spec"]["stages"]
+            warm = [s for s in stages if s["extra_params"].get("phase") == "warm"]
+            cold = [s for s in stages if s["extra_params"].get("phase") == "cold"]
+            self.assertEqual(len(warm), 1)
+            self.assertEqual(warm[0]["extra_params"].get("warmup_requests"), 2)
+            self.assertEqual(len(cold), 1)
+            self.assertIn(cold[0]["extra_params"].get("warmup_requests"), (None, 0))
 
     def test_external_adapter_passthrough_flags(self) -> None:
         loopback = "127.0.0.1"

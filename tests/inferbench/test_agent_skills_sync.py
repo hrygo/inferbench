@@ -34,6 +34,7 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("POST", "/v1/nodes/{node_id}/heartbeat"),
     ("POST", "/v1/nodes/{node_id}/topology"),
     ("GET", "/v1/events"),
+    ("POST", "/v1/events/ticket"),
     ("POST", "/v1/jobs/{job_id}/wait"),
     # Remote agent bootstrap docs (skills / contract / bundle), not experiment tools.
     ("GET", "/v1/agent/manifest"),

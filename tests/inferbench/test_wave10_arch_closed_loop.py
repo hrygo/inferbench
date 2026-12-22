@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -132,15 +133,39 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
             root = Path(td)
             spec_intel = StageSpec(seq_no=1, stage_name="s_intel", node_id="node-4", profile="intel", num_requests=5)
             planned_intel = build_intel_requests(spec_intel)
-            self.assertEqual({r.extra["dimension"] for r in planned_intel}, {"general", "agentic", "multineedle", "parity", "coding"})
+            self.assertEqual(
+                {r.extra["dimension"] for r in planned_intel},
+                {
+                    "general_reasoning",
+                    "tool_planning",
+                    "context_retrieval",
+                    "deterministic_execution",
+                    "code_generation",
+                },
+            )
 
-            captured = {
-                planned_intel[0].req_id: "391",
-                planned_intel[1].req_id: '{"name": "get_node_status", "arguments": {"node_id": "node-4"}}',
-                planned_intel[2].req_id: "BW1100-48C, TP4-NO-DSPARK, KV-1024",
-                planned_intel[3].req_id: "PARITY_OK_001",
-                planned_intel[4].req_id: "```python\ndef add_ints(a, b):\n    return a + b\n```",
-            }
+            captured = {}
+            for req in planned_intel:
+                expected = req.extra["expected"]
+                if req.extra["grader_type"] == "py_exec":
+                    answer = (
+                        "```python\n"
+                        "def rotate_right(values, k):\n"
+                        "    if not values:\n"
+                        "        return []\n"
+                        "    k %= len(values)\n"
+                        "    if k == 0:\n"
+                        "        return list(values)\n"
+                        "    return list(values[-k:]) + list(values[:-k])\n"
+                        "```"
+                    )
+                elif req.extra["grader_type"] == "approx_float":
+                    answer = str(expected["value"])
+                elif isinstance(expected, dict):
+                    answer = json.dumps(expected)
+                else:
+                    answer = str(expected)
+                captured[req.req_id] = answer
             traces = [
                 RequestTraceRecord(
                     req_id=r.req_id,

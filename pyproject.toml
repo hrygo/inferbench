@@ -74,6 +74,7 @@ version = {attr = "inferbench.__version__"}
 [tool.setuptools.package-data]
 inferbench = ["EGM.md"]
 "inferbench.adapters.analysis" = ["templates/*.j2"]
+"inferbench.adapters.loadgen.profiles" = ["data/*.jsonl"]
 "inferbench.adapters.storage" = ["migrations/*.sql"]
 "inferbench.interfaces" = [
     "dsh_skills/*.json",

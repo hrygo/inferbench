@@ -8,7 +8,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 `deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中直接执行 `.run`，验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
 
-`inferbench build-analysis-bundle` 是唯一的非 Linux 发行形态：产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`，面向 Apple Silicon macOS 的离线分析与本机 K8s 仿真宿主。它不调用本目录的安装器，不生成 `.run`、systemd 模板或 launchd 配置，也不写系统目录；真实的 Control Plane / Node Agent 仍运行在 Docker Desktop Kubernetes 的 Linux arm64 容器内。包内 `deploy/k8s/` 与 `docs/architecture/inference-optimization/specs/1221/` 供仿真宿主使用，`.dockerignore` 将 `runtime/`、`pydeps/` 排除出镜像构建上下文。`verify-installer-k8s.sh` 依赖 `.run`，不在 macOS 分析包内，需在 Linux 构建产物或源码仓库中运行。
+`inferbench build-analysis-bundle` 是唯一的非 Linux 发行形态：产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`，面向 Apple Silicon macOS 的离线分析与本机 K8s 仿真宿主。它不调用本目录的安装器，不生成 `.run`、systemd 模板或 launchd 配置，也不写系统目录；真实的 Control Plane / Node Agent 仍运行在 Docker Desktop Kubernetes 的 Linux arm64 容器内。包内 `deploy/k8s/`、`docs/architecture/inference-optimization/specs/1221/`、统一 500 题题库表与当前智力测试基线供仿真宿主使用，`.dockerignore` 将 `runtime/`、`pydeps/` 排除出镜像构建上下文。`verify-installer-k8s.sh` 依赖 `.run`，不在 macOS 分析包内，需在 Linux 构建产物或源码仓库中运行。
 
 ## Interface
 
@@ -33,7 +33,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 - 安装器使用 `set -euo pipefail`。解包后校验 bundled runtime、`inferbench` 包位于 release 目录、`pyproject.toml` 存在、核心 Python 依赖可导入；存在 `kit_manifest.json` 时还必须校验架构与 `bundled_external_tools` 自检。
 - 根用户默认使用 `/opt/inferbench`、`/var/lib/inferbench*`、`/etc/inferbench`；非根自定义安装须传 `--allow-non-root` 并使用可写 `--install-root`，默认状态与环境路径落在安装根目录内。路径和环境变量禁止换行、shell 注入字符；集群 token 仅允许 URL-safe 字符。
-- 凭据写入 `0600` 的 `control.env` / `agent.env`；`dsh-client.env` 为 `0640`，携带 `PATH`、`INFERBENCH_BIN`、同一 cluster token、控制面 URL、`INFERBENCH_SKILLS_DIR=<install-root>/current/.agents/skills` 和自定义 `INFERBENCH_ENV_FILE`。`install-control.sh`（`control`）、`install-inferbench.sh`（`all`）与 `bootstrap-agent.sh`（独立 `agent`）三条路径都会写入 `dsh-client.env`；`--dsh-group` 可授权读取组，`chgrp` 或写入失败必须回滚 `dsh-client.env` 与其余安装状态。Token 经由权限 `0600` 的临时文件传给子安装器，不出现在子进程命令行或日志。
+- 凭据写入 `0600` 的 `control.env` / `agent.env`；`dsh-client.env` 为 `0640`，只携带 `PATH`、`INFERBENCH_BIN`、控制面 URL、`INFERBENCH_SKILLS_DIR=<install-root>/current/.agents/skills`、自定义 `INFERBENCH_ENV_FILE` 与个人 Token 注释，**不写入 `INFERBENCH_CLUSTER_TOKEN`**。`install-control.sh`（`control`）、`install-inferbench.sh`（`all`）与 `bootstrap-agent.sh`（独立 `agent`）三条路径都会写入 `dsh-client.env`；`--dsh-group` 可授权读取组，`chgrp` 或写入失败必须回滚 `dsh-client.env` 与其余安装状态。Token 经由权限 `0600` 的临时文件传给子安装器，不出现在子进程命令行或日志；每位使用者通过自己的 `INFERBENCH_TOKEN`（进程环境或私有 env 文件）标识身份。
 - `--service-manager auto` 仅在 PID 1 为运行中的 systemd（`/run/systemd/system` 存在）、安装器有 root 权限且模板存在时选择 `systemd`；容器、受限环境和其余场景自动选择 `process`。显式 `--service-manager systemd` 在不可用时必须失败并提示改用 `process`。
 - `systemd` 模式渲染 unit、`daemon-reload`、`enable`、`restart`；进程模式以 `nohup` 脱离父 shell，写 `<install-root>/run/*.pid` 与 manager/env-path 元数据，日志追加到 `<install-root>/logs/*.log`。两种模式均由 `inferbench-service` 提供一致的 `status/logs/restart` 体验。
 - 安装器先备份旧 release、环境文件、unit、wrapper、service helper 与服务元数据，再原子切换 `current`。启动后在 60 秒内使用包内 Python `urllib` 轮询健康端点，不依赖宿主 `curl`；失败时停止新服务、恢复旧 release/环境/unit/元数据并重启旧托管方式。跨托管方式升级（systemd ↔ process）会先停止旧服务再启动新服务。

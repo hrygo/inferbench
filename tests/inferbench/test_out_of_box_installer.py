@@ -17,6 +17,7 @@ _CONTROL = _REPO_ROOT / "deploy" / "install-control.sh"
 _AGENT = _REPO_ROOT / "deploy" / "bootstrap-agent.sh"
 _SERVICE = _REPO_ROOT / "deploy" / "inferbench-service.sh"
 _PORT_GUARD = _REPO_ROOT / "deploy" / "release_port_guard.py"
+_DOCKER_SMOKE = _REPO_ROOT / ".github" / "scripts" / "verify_installer_docker.sh"
 
 
 def _load_port_guard():
@@ -139,6 +140,24 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         ):
             self.assertIn(token, agent)
         self.assertIn('args+=(--dsh-group "$DSH_GROUP")', unified)
+
+    def test_client_env_never_contains_admin_cluster_token(self) -> None:
+        for path in (_CONTROL, _AGENT):
+            text = path.read_text(encoding="utf-8")
+            start = text.find("printf 'PATH=%s:${PATH}\\n' \"$BIN_DIR\"")
+            self.assertNotEqual(start, -1, path)
+            end = text.find("} >", start)
+            self.assertNotEqual(end, -1, path)
+            block = text[start:end]
+            self.assertIn("INFERBENCH_CONTROL_URL=", block)
+            self.assertIn("INFERBENCH_SKILLS_DIR=", block)
+            self.assertNotIn("INFERBENCH_CLUSTER_TOKEN", block)
+
+    def test_docker_smoke_uses_service_env_not_shared_client_env_for_admin(self) -> None:
+        smoke = _DOCKER_SMOKE.read_text(encoding="utf-8")
+        self.assertNotIn("/etc/inferbench/dsh-client.env", smoke)
+        self.assertIn("/etc/inferbench/control.env", smoke)
+        self.assertIn("/etc/inferbench/agent.env", smoke)
 
     def test_port_guard_requires_owned_socket_module_and_install_root(self) -> None:
         guard = _load_port_guard()

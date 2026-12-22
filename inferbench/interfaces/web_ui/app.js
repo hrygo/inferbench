@@ -3,6 +3,7 @@
 
 let sseGeneration = 0;
 let sseRetryTimer = 0;
+let sseLastSeq = 0;
 
 async function connectSSE() {
   sseGeneration += 1;
@@ -46,7 +47,8 @@ async function connectSSE() {
     return;
   }
   try {
-    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket));
+    const resume = sseLastSeq > 0 ? "&after_seq=" + encodeURIComponent(String(sseLastSeq)) : "";
+    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + resume);
   } catch (err) {
     setSseStatus("reconnecting");
     return;
@@ -59,6 +61,8 @@ async function connectSSE() {
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
     const parsed = pushActivityEvent(ev.data);
+    const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
+    if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
     const evType = parsed && parsed.type ? String(parsed.type) : "";
     if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
       return;

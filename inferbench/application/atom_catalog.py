@@ -31,7 +31,7 @@ ATOM_CATEGORIES: dict[str, str] = {
     "decode_accel": "投机解码与解码加速",
     "long_context": "长上下文与 P/D 干扰",
     "slo_capacity": "SLO Goodput 与容量边界",
-    "quality_gate": "结构化输出与 5 维智能门禁",
+    "quality_gate": "结构化输出与统一智能门禁",
     "trace_replay": "真实重尾 Trace 回放",
     **EXTENDED_ATOM_CATEGORIES,
 }
@@ -111,7 +111,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 prompt_tokens=16384,
                 max_tokens=128,
                 estimated_duration_sec=90,
-                extra_params={"phase": "warm", "shared_prefix_ratio": 0.85, "seed": 42},
+                extra_params={"phase": "warm", "shared_prefix_ratio": 0.85, "seed": 42, "warmup_requests": 2},
             ),
         ),
     ),
@@ -384,8 +384,12 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
     "intel_5d_eval": AtomSpec(
         atom_id="intel_5d_eval",
         category="quality_gate",
-        title="5 维综合智能程度评测 (5D Intelligence Eval)",
-        purpose="覆盖数学推理、代码生成、逻辑推演、长文理解与结构化指令遵循 5 维质量回归评测，作为上线必过智能门禁。",
+        title="综合智能题库评测（统一 500 题，默认 30 题分层抽样）",
+        purpose=(
+            "内置统一 500 题智能题库，按 8 个能力维度和 40 个类别归类；默认按 8 维分层运行 30 题，"
+            "设置 num_requests=500 可运行全量题库。判分按能力维度、类别与难度输出 breakdown，"
+            "并对代码题执行隐藏测试。"
+        ),
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("IntelProfile", "IntelScorer"),
@@ -396,10 +400,10 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 stage_suffix="intel_5d",
                 profile="intel",
                 concurrency=4,
-                num_requests=10,
+                num_requests=30,
                 prompt_tokens=2048,
                 max_tokens=512,
-                estimated_duration_sec=150,
+                estimated_duration_sec=450,
             ),
         ),
     ),
@@ -440,7 +444,7 @@ SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
     "coding_agent_full_suite": ScenarioRecipe(
         recipe_id="coding_agent_full_suite",
         title="长程编码 Agent 全套调优验证 (Coding Agent Full Suite)",
-        description="覆盖环境探活、冒烟、冷热前缀缓存对拍、多轮工具停顿会话、树形代码库分支、工具调用门禁与 5 维智能评测。",
+        description="覆盖环境探活、冒烟、冷热前缀缓存对拍、多轮工具停顿会话、树形代码库分支、工具调用门禁与统一 500 题智能评测（默认 30 题分层抽样）。",
         atom_ids=(
             "env_probe_and_liveness",
             "baseline_smoke",
@@ -455,7 +459,7 @@ SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
     "speculative_rollout_gate": ScenarioRecipe(
         recipe_id="speculative_rollout_gate",
         title="投机解码上线门禁 (Speculative Rollout Gate)",
-        description="验证 MTP/EAGLE 投机解码在代码编辑负载的加速收益与高并发退化拐点，同时守住工具调用与 5 维智能基线。",
+        description="验证 MTP/EAGLE 投机解码在代码编辑负载的加速收益与高并发退化拐点，同时守住工具调用与统一智能基线。",
         atom_ids=(
             "env_probe_and_liveness",
             "baseline_smoke",

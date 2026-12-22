@@ -17,7 +17,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 | **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性**：集群总览、单卡矩阵、历史降采样遥测（`raw`/`1m`/`15m`）、15s 滑动窗口进度、脱敏进程指纹、采样器远程启停与统一告警事件 | 拓扑拼接、离线归档入库 |
 | **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、Union-Find 全局图与 revision 变更审计 | SSH 部署、实时遥测曲线 |
 | **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、`build-kit --emit-run`、全量离线包与 11 个发行资产逐包校验（含 `SHA256SUMS`）、`ErrorEnvelope` 三层分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划 |
-| **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、5D 智力判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
+| **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、统一 500 题智能判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
 
 每个 Skill 均采用渐进披露结构：`SKILL.md`（精简操作手册）+ `agents/openai.yaml`（界面元信息）+ `references/*.md`（深度参数、契约与排障速查）。
 
@@ -44,8 +44,9 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
 
-- **个人 Token**：`INFERBENCH_TOKEN` 是使用者个人 Token 的首选环境变量；CLI 优先级为显式 `--token`/`--cluster-token` → `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（环境变量 → env 文件）。
-- **管理员/服务 Token**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。
+- **个人 Token**：`INFERBENCH_TOKEN` 是使用者个人 Token 的首选环境变量；CLI 优先级为显式 `--token-file`（`--cluster-token` 仅兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量）。共享 `dsh-client.env` 不再写入管理员 Token。
+- **管理员/服务 Token**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报/刷新、遥测采样器启停、删除节点仅接受管理员 Token；确认与中止实验仅限实验创建人或管理员。显示名必须唯一且不能与管理员显示名相同。
+- **SSE 认证**：浏览器 `EventSource` 不能自定义请求头，Web UI 先用认证头调用 `POST /v1/events/ticket` 换取 120s 短期票据，再连接 `GET /v1/events?ticket=<ticket>`；个人 Token 不进入 URL 或访问日志。
 - **技能目录发现**：控制面依次查找 `--skills-dir`、`INFERBENCH_SKILLS_DIR`、安装根 `.agents/skills` 与 `inferbench/interfaces/dsh_skills/skills`；缺失时 `manifest.skills_available=false` 并在 skill 端点返回 404。
 
 远程使用示例：

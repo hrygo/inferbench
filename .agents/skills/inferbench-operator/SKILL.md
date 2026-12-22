@@ -5,7 +5,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 # InferBench 主控编排（Agent-First 入口）
 
-`inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有执行面动作均通过 Control Plane HTTP API 发起；本机已安装 CLI 时可用 `inferbench api ...` 作为等价快捷方式（自动加载 `/etc/inferbench/dsh-client.env`，优先级：显式 CLI 参数 → 进程环境变量 → env 文件）。
+`inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有执行面动作均通过 Control Plane HTTP API 发起；本机已安装 CLI 时可用 `inferbench api ...` 作为等价快捷方式（自动加载 `/etc/inferbench/dsh-client.env`，优先级：显式 `--token-file` → 进程环境变量 → env 文件；管理员 `INFERBENCH_CLUSTER_TOKEN` 仅从进程环境读取）。
 
 > **远程执行（任意 Agent，无需本机 CLI）**：只需 Control Plane 地址 `INFERBENCH_CONTROL_URL` 和**使用者自己的个人 Token** `INFERBENCH_TOKEN`。HTTP 请求带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；控制面按 Token 解析显示名，归属实验创建人、规划占用与租约。先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现 skills 与契约，完整工具见 `/v1/agent/tool-contract` 或 `/openapi.json`。`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证，普通使用者不要使用。
 
@@ -22,7 +22,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 | 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 实时指标/事件核对结论 |
 | 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | `topology-global` / `topology-changes` 证据 |
 | 发行物完整性、回归门禁、`build-kit`、`.run --verify-only`、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `$inferbench-qa` | 门禁日志 + `SHA256SUMS` / manifest 核对结果 |
-| `handback_v2` 解包、Vault/Warehouse 入库、S0/5D/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | `warehouse inspect` / `evidence verify` / `publication export --dry-run` |
+| `handback_v2` 解包、Vault/Warehouse 入库、S0/500 题智能判分/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | `warehouse inspect` / `evidence verify` / `publication export --dry-run` |
 
 ### 安装/初始化场景速判（防止错误路由）
 
@@ -110,7 +110,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 ## 3. 体系级强制红线
 
-1. **先确认后执行**：未获人工显式确认前严禁调用 `confirm` 或 `run-e2e`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。
+1. **先确认后执行**：未获人工显式确认前严禁调用 `confirm` 或 `run-e2e`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。确认与中止仅限实验创建人或管理员；个人 Token 操作他人实验返回 `403`，节点管理操作需管理员 Token。
 2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 为准。
 3. **防黑洞等待**：`wait_job` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`。
 4. **凭据零明文**：每位使用者配置自己的 `INFERBENCH_TOKEN`；`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证。严禁在命令参数、日志、汇报中出现 Token、SSH 密码或私钥。

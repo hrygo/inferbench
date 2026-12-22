@@ -148,12 +148,14 @@ inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \
 
 SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
 
+上传安装包、生成自举命令、SSH 预检/部署与删除节点属于管理操作，需管理员 Token（`INFERBENCH_CLUSTER_TOKEN`；CLI 调用时用 `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api ...` 或 `--token-file <600文件>`，不要把 Token 写在命令行）；只读 `nodes` / `agent-packages` 可用个人 Token。
+
 ## 2. 客户端环境自动加载与权限
 
-- 配置文件优先级：**显式 CLI 参数 → 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）**。
-- `control`、`all` 与独立 `agent` 三条安装路径都会生成 `<env-dir>/dsh-client.env`（`0640`），写入 `PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE`；`--dsh-group <GROUP>` 授权读取组，写入或 `chgrp` 失败触发回滚。
+- 配置文件优先级：**显式 `--token-file` / `--cluster-token`（兼容）→ 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）**；`INFERBENCH_CLUSTER_TOKEN` 只从进程环境读取，不从共享 env 文件自动加载。
+- `control`、`all` 与独立 `agent` 三条安装路径都会生成 `<env-dir>/dsh-client.env`（`0640`），写入 `PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不写管理员 Token**；`--dsh-group <GROUP>` 授权读取组，写入或 `chgrp` 失败触发回滚。
 - `control.env` / `agent.env` 为 `chmod 600`；禁止提交 env 文件或把 Token 写进命令行历史、日志与工单。
-- 每位使用者配置自己的个人 Token：`INFERBENCH_TOKEN`（优先于 `INFERBENCH_CLUSTER_TOKEN`）；`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Agent 服务身份。
+- 每位使用者配置自己的个人 Token：`INFERBENCH_TOKEN`（可放进程环境或自己的私有 env 文件，优先于 `INFERBENCH_CLUSTER_TOKEN`）；`INFERBENCH_CLUSTER_TOKEN` 仅保留给管理员进程环境与 Agent 服务身份。
 - 本地开发请复制 `.env.example` 为 `.env`（`chmod 600`），严禁将真实 IP/主机/Token 提交进仓库。
 - 轻量多人使用时，把个人 Token 与显示名的 JSON 映射写入权限 `600` 的 `/etc/inferbench/users.json`，或通过 `--user-tokens-file` / `INFERBENCH_USER_TOKENS_FILE` 指定；`INFERBENCH_CLUSTER_TOKEN` 继续作为管理员与 Agent 服务 Token。
 
@@ -191,7 +193,7 @@ inferbench-service control restart
 
 ## 5. 强制红线
 
-- 严禁在命令行或日志回显真实 `INFERBENCH_CLUSTER_TOKEN`；传递 Token 优先使用 `--token-file`（权限 `600`）。
+- 严禁在命令行或日志回显真实 `INFERBENCH_CLUSTER_TOKEN`；CLI 传递 Token 优先使用 `INFERBENCH_TOKEN` 环境变量或 `--token-file`（权限 `600`）。
 - 控制面运行期间禁止直接打开 `state_dir/inferbench.db` 或 `telemetry.db` 写入；所有操作走 `inferbench api` 或 `inferbench-service`。
 - 禁止用 `--source-only` 产物尝试生成 `.run` 自解压包（会 fail-closed）。
 - 运行 `deploy/k8s/verify-*.sh` 前必须确认当前 `kubectl` context 归属；脚本会修改当前集群的 `inferbench-lab` / 唯一验收 namespace。

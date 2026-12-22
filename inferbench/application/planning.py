@@ -18,6 +18,7 @@ from inferbench.domain.models import (
     StageSpec,
 )
 from inferbench.domain.protocol import canonical_json_sha256, generate_id
+from inferbench.domain.targeting import validate_stage_target_urls
 from inferbench.ports.storage import (
     AuditRepoPort,
     ExperimentPlanRepoPort,
@@ -75,6 +76,12 @@ class PlanExperimentUseCase:
                 raise ValueError(f"Target node not registered: {st.node_id}")
             if node.status == NodeStatus.OFFLINE:
                 raise ValueError(f"Target node is offline: {st.node_id}")
+            validate_stage_target_urls(
+                node=node,
+                load_mode=st.load_mode,
+                target_urls=st.target_urls,
+                stage_name=st.stage_name,
+            )
             if node.status == NodeStatus.DEGRADED:
                 warnings.append(f"Node {st.node_id} is degraded (clock_skew_ms={node.clock_skew_ms})")
             active_lease = self._repo.get_lease(st.node_id)

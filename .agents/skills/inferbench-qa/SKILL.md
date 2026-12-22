@@ -53,7 +53,7 @@ inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-run
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
-- 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`）。
+- 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `bash inferbench-*.run --verify-only` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
 - GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证：all-in-one 控制面与本机 Agent → 包上传 → 控制面 SSH 部署（统一 `.run` 自动 `--mode agent`）→ 独立 Agent 节点手工加入 → 3 个节点全部 `online` 且每台 `doctor --strict` 为 `PASS`。

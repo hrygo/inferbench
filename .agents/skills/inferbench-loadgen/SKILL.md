@@ -25,7 +25,7 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、5 维智能、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
+- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
 - **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash

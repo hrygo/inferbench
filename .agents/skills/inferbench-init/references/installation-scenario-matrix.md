@@ -59,7 +59,7 @@
 2. **校验完整性**：`sha256sum --check SHA256SUMS`（macOS：`shasum -a 256 -c SHA256SUMS`）；`.run` 先执行 `bash <file>.run --verify-only`。
 3. **确认权限与路径**：root 默认使用 `/opt/inferbench`、`/etc/inferbench`、`/var/lib/inferbench*`；非 root 使用可写 `--install-root` 并避免占用 `/opt/inferbench`。
 4. **确认端口**：`--control-port` 默认 `8800`、`--agent-port` 默认 `8810`；`--mode all` 两个端口必须不同；已有同安装根服务允许原地升级。
-5. **准备 Token**：控制面未传 token 时自动生成；独立 Agent 必须提供 `--control-url` 与 `--token-file`（权限 `600`）/ `--token` / `INFERBENCH_INSTALL_TOKEN`。
+5. **准备 Token**：控制面未传 token 时自动生成；独立 Agent 必须提供 `--control-url` 与 `--token-file`（权限 `600`）或 `INFERBENCH_INSTALL_TOKEN`（`--token` 仅兼容保留，避免明文进历史）。
 6. **选择托管方式**：`auto`（默认；有运行中 systemd 且 root 时选 systemd，否则 process）/ `systemd` / `process` / `none`。
 7. **安装后验收**：Linux 完整安装跑 `inferbench doctor --strict`（6/6 PASS）+ `inferbench api health` + `inferbench api nodes`；非完整形态按第 3 节对应验收命令执行。
 
@@ -73,12 +73,12 @@
   PATH=<install-root>/bin:${PATH}
   INFERBENCH_BIN=<install-root>/bin/inferbench
   INFERBENCH_CONTROL_URL=http://<control-host>:<control-port>
-  INFERBENCH_CLUSTER_TOKEN=<token>
+  # Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or user env file.
   INFERBENCH_SKILLS_DIR=<install-root>/current/.agents/skills
   INFERBENCH_ENV_FILE=<env-dir>/dsh-client.env
   ```
 
-- **加载优先级**：显式 CLI 参数 → 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）。
+- **加载优先级**：显式 `--token-file` / `--cluster-token`（兼容）→ 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）。共享 `dsh-client.env` 只自动加载个人 `INFERBENCH_TOKEN`；管理员 `INFERBENCH_CLUSTER_TOKEN` 仅从进程环境读取，绝不分发给普通用户。
 - **手工路径（wheel / 源码）**：没有安装器生成时，自建权限 `600` 的文件并导出 `INFERBENCH_ENV_FILE`；wheel 环境需显式设置 `INFERBENCH_SKILLS_DIR` 指向源码仓库 `.agents/skills`，否则 `skills_and_contract` 为 WARN。
 
 ## 6. 升级、回滚与清理边界

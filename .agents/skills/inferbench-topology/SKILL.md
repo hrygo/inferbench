@@ -7,7 +7,7 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 对应 Web UI 的 `topology` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），作为实验规划前核验“服务器真实部署形态”的事实依据。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。拓扑查询使用个人 Token；**刷新拓扑与拓扑上报**会修改共享拓扑图，必须使用管理员 Token `INFERBENCH_CLUSTER_TOKEN`（个人 Token 返回 `403`）。
 
 ## 1. 核心接口与 CLI 映射
 
@@ -15,11 +15,11 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 |---|---|---|
 | 全局集群推理拓扑图 | `GET /v1/topology/global` | `inferbench api topology-global` |
 | 拓扑变更事件历史 | `GET /v1/topology/changes` | `inferbench api topology-changes [--node-id <id>] [--limit 50]` |
-| 全集群即时刷新拓扑 | `POST /v1/topology/refresh-all` | `inferbench api topology-refresh-all` |
+| 全集群即时刷新拓扑（管理员） | `POST /v1/topology/refresh-all` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api topology-refresh-all` |
 | 单节点拓扑快照 | `GET /v1/nodes/{node_id}/topology` | `inferbench api node-topology --node-id <id>` |
-| 单节点即时拉取刷新 | `POST /v1/nodes/{node_id}/topology/refresh` | `inferbench api node-topology-refresh --node-id <id>` |
+| 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api node-topology-refresh --node-id <id>` |
 
-（注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，常规操作使用上述 5 个只读/刷新命令。）
+（注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述 5 个只读/刷新命令。）
 
 ## 2. 拓扑发现与一致性机制
 
@@ -31,8 +31,8 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 ```bash
 # 本机 CLI（可选）：
-# 1) 刷新并获取全局集群拓扑（避免依据过期角色做实验规划）
-inferbench api topology-refresh-all
+# 1) 刷新（管理员 Token，经环境变量传递）并获取全局集群拓扑（避免依据过期角色做实验规划）
+INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api topology-refresh-all
 inferbench api topology-global
 
 # 2) 下钻检查目标节点的硬件互连、并行配置与暴露端口
@@ -42,9 +42,11 @@ inferbench api node-topology --node-id <id>
 inferbench api topology-changes --node-id <id> --limit 20
 
 # 任意 Agent 远程 HTTP 等价写法（个人 Token）：
-curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/refresh-all"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/topology"
+
+# 拓扑刷新（管理员 Token）：
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/refresh-all"
 ```
 
 规划阶段（`compose` / `plan`）必须以 `topology-global` 与 `inferbench api models --node-id <id>` 返回的实际服务端口与模型为准。
@@ -52,6 +54,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 ## 4. 强制红线
 
 - **服务器无固定角色**：严禁凭节点名或历史记录假设某台机器是 Prefill/Decode/TP4/TP8，先看 `topology-global`。
+- **共享拓扑写保护**：刷新拓扑与上报拓扑仅接受管理员 Token；普通使用者只读查询即可。
 - **变更必审计**：A/B 对比前若 `topology-changes` 显示目标服务在实验窗口内发生过 revision 变更，必须告知用户并重新确认基准一致性。
 
 ## 5. 参考速查

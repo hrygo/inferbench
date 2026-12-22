@@ -200,7 +200,7 @@ async function fetchJson(url, options, tokenOverride) {
     throw err;
   }
   if (!resp.ok) {
-    if (resp.status === 401) setCurrentUser("");
+    if (resp.status === 401 && typeof tokenOverride !== "string") setCurrentUser("");
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }
     const err = new Error(extractErrorMessage(text) || ("请求失败（HTTP " + resp.status + "）"));

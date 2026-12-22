@@ -35,6 +35,7 @@ from inferbench.adapters.storage.evidence_vault import (
 )
 from inferbench.adapters.storage.warehouse_sqlite import SqliteEvidenceWarehouse
 from inferbench.domain.evidence import calculation_key
+from inferbench.domain.intelligence import INTEL_UNIFIED_SOURCE_SUITE
 from inferbench.domain.policies import scan_text_for_secrets
 
 IMPORTER_VERSION = "warehouse-bundle-v1"
@@ -383,7 +384,7 @@ class WarehouseBundleIngestor:
         suites = manifest.get("suites")
         suite = "|".join(str(item) for item in suites if str(item).strip()) if isinstance(suites, list) else ""
         if "omlx" in archive_path.name.lower() and suite == "general":
-            suite = "omlx_464"
+            suite = INTEL_UNIFIED_SOURCE_SUITE
         suite = suite or archive_path.name.removeprefix("intel_").removesuffix(".tar.gz")
         return {"suite_name": suite, "records": records}
 

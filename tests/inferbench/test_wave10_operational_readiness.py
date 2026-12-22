@@ -52,7 +52,7 @@ class TestWave10OperationalReadiness(unittest.TestCase):
             env_file = root / "dsh-client.env"
             ctrl_host = "203.0.113.230"
             env_file.write_text(
-                f"INFERBENCH_CONTROL_URL=http://{ctrl_host}:8800\nINFERBENCH_CLUSTER_TOKEN=tok_auto_99\n",
+                f"INFERBENCH_CONTROL_URL=http://{ctrl_host}:8800\nINFERBENCH_TOKEN=tok_auto_99\n",
                 encoding="utf-8",
             )
             old_url = os.environ.pop("INFERBENCH_CONTROL_URL", None)

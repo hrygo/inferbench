@@ -78,11 +78,15 @@ class ControlPlaneHttpClient:
         if cluster_token is not None:
             self.cluster_token = cluster_token
         else:
+            # `dsh-client.env` is group-readable (0640) and shared by every local
+            # user. Only a personal INFERBENCH_TOKEN may be auto-loaded from it; the
+            # admin cluster token is accepted from the process environment only so a
+            # shared client env file never hands out admin credentials.
             self.cluster_token = (
                 os.environ.get("INFERBENCH_TOKEN")
                 or file_env.get("INFERBENCH_TOKEN", "")
                 or os.environ.get("INFERBENCH_CLUSTER_TOKEN")
-                or file_env.get("INFERBENCH_CLUSTER_TOKEN", "")
+                or ""
             )
         self.actor = actor
         self.timeout_sec = timeout_sec
