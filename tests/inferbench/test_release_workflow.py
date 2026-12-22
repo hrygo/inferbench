@@ -298,3 +298,21 @@ def test_release_workflow_documents_inventory_after_asset_upload() -> None:
     document_step = publish_job[document_at:]
     assert "--directory release-assets" in document_step
     assert "--update" in document_step
+
+
+def test_ci_runs_offline_kit_arm64_e2e_job() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    job = _job(workflow, "offline-kit-arm64-e2e")
+    assert "runs-on: ubuntu-24.04-arm" in job
+    assert "--arch aarch64" in job
+    assert "--external-tools portable" in job
+    assert "deploy/verify-offline-kit-arm64.sh" in job
+    assert "offline-kit-arm64-e2e-report" in job
+
+
+def test_release_workflow_runs_arm64_offline_e2e_before_publish() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    kits_job = _job(workflow, "offline-kits")
+    assert "runner: ubuntu-24.04-arm" in kits_job
+    assert "deploy/verify-offline-kit-arm64.sh" in kits_job
+    assert kits_job.index("deploy/verify-offline-kit-arm64.sh") < kits_job.index("uses: actions/upload-artifact@")

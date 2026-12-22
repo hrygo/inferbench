@@ -19,6 +19,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from inferbench.adapters.loadgen.dp_routing import (
+    DPRoutingPolicy,
+    apply_dp_routing,
+    is_dp_routing_rejection,
+    resolve_dp_routing,
+)
 from inferbench.adapters.loadgen.resilience import (
     BoundedReservoir,
     CircuitBreaker,
@@ -170,7 +176,10 @@ def _as_int(value: Any) -> int | None:
 def _usage_completion_tokens(usage: dict[str, Any] | None) -> int | None:
     if not isinstance(usage, dict):
         return None
-    return _as_int(usage.get("completion_tokens"))
+    val = _as_int(usage.get("completion_tokens"))
+    if val is not None:
+        return val
+    return _as_int(usage.get("output_tokens"))
 
 
 def _usage_reasoning_tokens(usage: dict[str, Any] | None) -> int | None:
@@ -226,15 +235,51 @@ def _loads_json_response(raw_text: str) -> Any:
     raise ValueError("response is not valid JSON")
 
 
-def _request_body(payload: dict[str, Any], extra_params: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Return a payload copy with streaming usage and optional chat-template kwargs applied."""
+_STREAM_OPTIONS_REJECT_HINTS: tuple[str, ...] = (
+    "stream_options",
+    "include_usage",
+    "extra_forbidden",
+    "extra inputs",
+    "unrecognized",
+    "unknown field",
+    "unexpected keyword",
+    "additional properties",
+)
+
+
+def _is_stream_options_rejection(http_status: int, error_body: str) -> bool:
+    if http_status not in (400, 422):
+        return False
+    low = (error_body or "").strip().lower()
+    if not low:
+        return True
+    return any(hint in low for hint in _STREAM_OPTIONS_REJECT_HINTS)
+
+
+def _request_body_with_flags(
+    payload: dict[str, Any],
+    extra_params: dict[str, Any] | None = None,
+    *,
+    disable_stream_options: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Return (payload_copy, injected_stream_options) with streaming usage and chat-template kwargs."""
     extra = extra_params or {}
     body: dict[str, Any] | None = None
-    if payload.get("stream") and "stream_options" not in payload:
+    injected_stream_options = False
+    if not disable_stream_options and payload.get("stream") and "stream_options" not in payload:
         flag = extra.get("include_usage")
         if not (flag is False or (flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off"))):
             body = dict(payload)
             body["stream_options"] = {"include_usage": True}
+            injected_stream_options = True
+    if "ignore_eos" not in payload:
+        ignore_eos_val = extra.get("ignore_eos")
+        if ignore_eos_val is True or (
+            ignore_eos_val is not None and str(ignore_eos_val).strip().lower() in ("1", "true", "yes", "on")
+        ):
+            if body is None:
+                body = dict(payload)
+            body["ignore_eos"] = True
     extra_kwargs = extra.get("chat_template_kwargs")
     if isinstance(extra_kwargs, dict) and extra_kwargs:
         if body is None:
@@ -243,7 +288,18 @@ def _request_body(payload: dict[str, Any], extra_params: dict[str, Any] | None =
         merged: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
         merged.update(extra_kwargs)
         body["chat_template_kwargs"] = merged
-    return payload if body is None else body
+    return (payload if body is None else body), injected_stream_options
+
+
+def _request_body(
+    payload: dict[str, Any],
+    extra_params: dict[str, Any] | None = None,
+    *,
+    disable_stream_options: bool = False,
+) -> dict[str, Any]:
+    """Return a payload copy with streaming usage and optional chat-template kwargs applied."""
+    body, _ = _request_body_with_flags(payload, extra_params, disable_stream_options=disable_stream_options)
+    return body
 
 
 def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
@@ -276,6 +332,10 @@ class _LiveAccumulator:
         self.error_count = 0
         self.in_flight = 0
         self.total_out_tokens = 0
+        self.usage_token_count = 0
+        self.chunk_fallback_count = 0
+        self.tpot_bases: set[str] = set()
+        self.itl_bases: set[str] = set()
         self.finish_length = 0
         self.empty_content = 0
         self.tag_leak = 0
@@ -300,6 +360,14 @@ class _LiveAccumulator:
             if ok:
                 self.ok_count += 1
                 self.total_out_tokens += tr.completion_tokens
+                if tr.token_count_source == "usage":
+                    self.usage_token_count += 1
+                elif tr.token_count_source == "chunk_fallback":
+                    self.chunk_fallback_count += 1
+                if tr.tpot_basis:
+                    self.tpot_bases.add(tr.tpot_basis)
+                if tr.itl_basis:
+                    self.itl_bases.add(tr.itl_basis)
                 self.ttfts.add(tr.ttft_ms)
                 self.tpots.add(tr.tpot_ms)
                 self.itls.add(tr.itl_ms)
@@ -624,6 +692,15 @@ class HttpxAsyncLoadGen:
         reasoning_toks = 0
         total_comp_toks = 0
         token_lock = threading.Lock()
+        stream_options_state: dict[str, Any] = {"disabled": False, "fallback_count": 0}
+        has_session_key = any(str(r.user_id or "").strip() for r in planned)
+        explicit_dp_cfg = any(k in extra for k in ("dp_size", "dp_rank_mode", "is_gateway", "dp_rank_wire_mode"))
+        dp_policy = (
+            resolve_dp_routing(spec.target_urls, {"dp_rank_mode": "off"})
+            if (spec.profile == "env_probe" or (not has_session_key and not explicit_dp_cfg))
+            else resolve_dp_routing(spec.target_urls, extra, api_key=api_key)
+        )
+        dp_rank_state: dict[str, Any] = {"disabled": False, "injected_count": 0, "fallback_count": 0}
         idx_box = [0]
         deadline = (time.monotonic() + duration_sec) if duration_sec > 0 else 0.0
         local_stop = threading.Event()
@@ -641,6 +718,9 @@ class HttpxAsyncLoadGen:
                             captured_responses=None,
                             max_retry=0,
                             extra_params=extra,
+                            stream_options_state=stream_options_state,
+                            dp_policy=dp_policy,
+                            dp_rank_state=dp_rank_state,
                         )
                         for w in w_reqs
                     )
@@ -683,6 +763,9 @@ class HttpxAsyncLoadGen:
                             captured_responses=captured_responses,
                             max_retry=max_retry,
                             extra_params=extra,
+                            stream_options_state=stream_options_state,
+                            dp_policy=dp_policy,
+                            dp_rank_state=dp_rank_state,
                         )
                     finally:
                         with acc.lock:
@@ -710,7 +793,15 @@ class HttpxAsyncLoadGen:
             "transport": "httpx_async",
             "circuit_breaker_tripped": bool(cb and cb.tripped),
             "warmup_requests": min(warmup_n, len(planned)) if spec.profile not in ("env_probe", "intel") else 0,
+            "dp_rank_routing": dp_policy.to_metadata(
+                injected_count=int(dp_rank_state["injected_count"]),
+                fallback_count=int(dp_rank_state["fallback_count"]),
+                disabled=bool(dp_rank_state["disabled"]),
+            ),
         }
+        if stream_options_state["fallback_count"] > 0:
+            meta["stream_options_rejected"] = True
+            meta["stream_options_fallback_count"] = int(stream_options_state["fallback_count"])
         if total_comp_toks > 0 and reasoning_toks > 0:
             meta["reasoning_tokens_ratio"] = round(reasoning_toks / total_comp_toks, 4)
         if duration_sec > 0 and acc.soak is not None:
@@ -735,56 +826,115 @@ class HttpxAsyncLoadGen:
         captured_responses: dict[str, str] | None = None,
         max_retry: int = 0,
         extra_params: dict[str, Any] | None = None,
+        stream_options_state: dict[str, Any] | None = None,
+        dp_policy: DPRoutingPolicy | None = None,
+        dp_rank_state: dict[str, Any] | None = None,
     ) -> tuple[RequestTraceRecord, int]:
         url = _normalize_chat_url(req.worker_url)
         psha = _prompt_sha256(req.payload)
-        body = _request_body(req.payload, extra_params)
+        so_state = stream_options_state if stream_options_state is not None else {"disabled": False, "fallback_count": 0}
+        dp_state = dp_rank_state if dp_rank_state is not None else {"disabled": False, "injected_count": 0, "fallback_count": 0}
         last_res: tuple[RequestTraceRecord, int] | None = None
         for attempt in range(max_retry + 1):
-            ts_start = time.time_ns()
-            t_start = time.monotonic()
-            first_token_t: float | None = None
-            token_times: list[float] = []
-            content_chunks: list[str] = []
-            reasoning_deltas = 0
-            usage: dict[str, Any] | None = None
-            finish_reason = ""
-            http_status = 200
-            err_code = ""
-            try:
-                async with client.stream("POST", url, json=body, headers=headers) as resp:
-                    http_status = resp.status_code
-                    if http_status >= 400:
-                        err_code = f"HTTP_{http_status}"
-                    else:
-                        async for raw_line in resp.aiter_lines():
+            retried_without_stream_options = False
+            retried_without_dp = False
+            while True:
+                body, injected_so = _request_body_with_flags(
+                    req.payload,
+                    extra_params,
+                    disable_stream_options=bool(so_state.get("disabled", False)),
+                )
+                req_headers = dict(headers)
+                injected_dp = False
+                if dp_policy is not None:
+                    body, req_headers, injected_dp = apply_dp_routing(
+                        body,
+                        headers,
+                        policy=dp_policy,
+                        session_key=str(req.user_id or "").strip(),
+                        disabled=bool(dp_state.get("disabled", False)),
+                    )
+                    if injected_dp:
+                        dp_state["injected_count"] = int(dp_state.get("injected_count", 0)) + 1
+                ts_start = time.time_ns()
+                t_start = time.monotonic()
+                first_token_t: float | None = None
+                token_times: list[float] = []
+                content_chunks: list[str] = []
+                reasoning_deltas = 0
+                usage: dict[str, Any] | None = None
+                finish_reason = ""
+                http_status = 200
+                err_code = ""
+                err_body = ""
+                try:
+                    async with client.stream("POST", url, json=body, headers=req_headers) as resp:
+                        http_status = resp.status_code
+                        if http_status >= 400:
+                            err_code = f"HTTP_{http_status}"
+                            if (injected_so and http_status in (400, 422)) or (
+                                injected_dp and http_status in (400, 409, 422, 503)
+                            ):
+                                aread = getattr(resp, "aread", None)
+                                if callable(aread):
+                                    try:
+                                        raw_err = await aread()
+                                        err_body = raw_err[:2048].decode("utf-8", errors="replace") if isinstance(raw_err, (bytes, bytearray)) else str(raw_err)[:2048]
+                                    except Exception:
+                                        err_body = ""
+                                elif hasattr(resp, "error_body"):
+                                    err_body = str(resp.error_body or "")[:2048]
+                        else:
+                            async for raw_line in resp.aiter_lines():
+                                if stop_ev.is_set():
+                                    err_code = "ABORTED"
+                                    break
+                                parsed = _parse_sse_json(raw_line)
+                                if parsed is None:
+                                    continue
+                                c_txt, r_txt, fr, frame_usage, is_done = parsed
+                                if is_done:
+                                    break
+                                if frame_usage is not None:
+                                    usage = frame_usage
+                                if c_txt:
+                                    content_chunks.append(c_txt)
+                                if r_txt:
+                                    reasoning_deltas += 1
+                                if c_txt or r_txt:
+                                    now_t = time.monotonic()
+                                    if first_token_t is None:
+                                        first_token_t = now_t
+                                    token_times.append(now_t)
+                                if fr:
+                                    finish_reason = fr
                             if stop_ev.is_set():
-                                err_code = "ABORTED"
-                                break
-                            parsed = _parse_sse_json(raw_line)
-                            if parsed is None:
-                                continue
-                            c_txt, r_txt, fr, frame_usage, is_done = parsed
-                            if is_done:
-                                break
-                            if frame_usage is not None:
-                                usage = frame_usage
-                            if c_txt:
-                                content_chunks.append(c_txt)
-                            if r_txt:
-                                reasoning_deltas += 1
-                            if c_txt or r_txt:
-                                now_t = time.monotonic()
-                                if first_token_t is None:
-                                    first_token_t = now_t
-                                token_times.append(now_t)
-                            if fr:
-                                finish_reason = fr
-                        if stop_ev.is_set():
-                            err_code = err_code or "ABORTED"
-            except Exception as exc:
-                http_status = 0
-                err_code = type(exc).__name__
+                                err_code = err_code or "ABORTED"
+                except Exception as exc:
+                    http_status = 0
+                    err_code = type(exc).__name__
+
+                if (
+                    injected_so
+                    and not retried_without_stream_options
+                    and not stop_ev.is_set()
+                    and _is_stream_options_rejection(http_status, err_body)
+                ):
+                    so_state["disabled"] = True
+                    so_state["fallback_count"] = int(so_state.get("fallback_count", 0)) + 1
+                    retried_without_stream_options = True
+                    continue
+                if (
+                    injected_dp
+                    and not retried_without_dp
+                    and not stop_ev.is_set()
+                    and is_dp_routing_rejection(http_status, err_body)
+                ):
+                    dp_state["disabled"] = True
+                    dp_state["fallback_count"] = int(dp_state.get("fallback_count", 0)) + 1
+                    retried_without_dp = True
+                    continue
+                break
 
             tr = self._finalize_trace(
                 req=req,
@@ -835,7 +985,22 @@ class HttpxAsyncLoadGen:
             else []
         )
         totals_lock = threading.Lock()
-        totals = {"comp": 0, "reasoning": 0}
+        has_session_key = any(str(r.user_id or "").strip() for r in planned)
+        explicit_dp_cfg = any(k in extra for k in ("dp_size", "dp_rank_mode", "is_gateway", "dp_rank_wire_mode"))
+        dp_policy = (
+            resolve_dp_routing(spec.target_urls, {"dp_rank_mode": "off"})
+            if (spec.profile == "env_probe" or (not has_session_key and not explicit_dp_cfg))
+            else resolve_dp_routing(spec.target_urls, extra, api_key=api_key)
+        )
+        totals = {
+            "comp": 0,
+            "reasoning": 0,
+            "so_disabled": False,
+            "so_fallback_count": 0,
+            "dp_disabled": False,
+            "dp_injected_count": 0,
+            "dp_fallback_count": 0,
+        }
 
         def _send_one(req: PlannedRequest, *, record_trace: bool = True) -> RequestTraceRecord:
             if stop_ev.is_set():
@@ -849,52 +1014,102 @@ class HttpxAsyncLoadGen:
                 time.sleep(min(pause_ms, 5000) / 1000.0)
             url = _normalize_chat_url(req.worker_url)
             psha = _prompt_sha256(req.payload)
-            body = json.dumps(_request_body(req.payload, extra)).encode("utf-8")
             headers = {"Content-Type": "application/json"}
             if api_key:
                 headers["Authorization"] = f"Bearer {api_key}"
             last_tr: RequestTraceRecord | None = None
             for attempt in range(max_retry + 1):
-                ts_start, t_start = time.time_ns(), time.monotonic()
-                first_token_t: float | None = None
-                token_times: list[float] = []
-                content_chunks: list[str] = []
-                reasoning_deltas = 0
-                usage: dict[str, Any] | None = None
-                finish_reason, http_status, err_code = "", 200, ""
-                http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
-                try:
-                    with urllib.request.urlopen(http_req, timeout=timeout_sec) as resp:  # noqa: S310
-                        http_status = getattr(resp, "status", 200)
-                        for raw_b in resp:
+                retried_without_so = False
+                retried_without_dp = False
+                while True:
+                    with totals_lock:
+                        disable_so = bool(totals["so_disabled"])
+                        disable_dp = bool(totals["dp_disabled"])
+                    req_body_dict, injected_so = _request_body_with_flags(
+                        req.payload, extra, disable_stream_options=disable_so
+                    )
+                    req_body_dict, req_headers, injected_dp = apply_dp_routing(
+                        req_body_dict,
+                        headers,
+                        policy=dp_policy,
+                        session_key=str(req.user_id or "").strip(),
+                        disabled=disable_dp,
+                    )
+                    if injected_dp:
+                        with totals_lock:
+                            totals["dp_injected_count"] = int(totals["dp_injected_count"]) + 1
+                    body = json.dumps(req_body_dict).encode("utf-8")
+                    ts_start, t_start = time.time_ns(), time.monotonic()
+                    first_token_t: float | None = None
+                    token_times: list[float] = []
+                    content_chunks: list[str] = []
+                    reasoning_deltas = 0
+                    usage: dict[str, Any] | None = None
+                    finish_reason, http_status, err_code, err_body = "", 200, "", ""
+                    http_req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
+                    try:
+                        with urllib.request.urlopen(http_req, timeout=timeout_sec) as resp:  # noqa: S310
+                            http_status = getattr(resp, "status", 200)
+                            for raw_b in resp:
+                                if stop_ev.is_set():
+                                    err_code = "ABORTED"
+                                    break
+                                parsed = _parse_sse_json(raw_b.decode("utf-8", errors="replace"))
+                                if parsed is None:
+                                    continue
+                                c_txt, r_txt, fr, frame_usage, is_done = parsed
+                                if is_done:
+                                    break
+                                if frame_usage is not None:
+                                    usage = frame_usage
+                                if c_txt:
+                                    content_chunks.append(c_txt)
+                                if r_txt:
+                                    reasoning_deltas += 1
+                                if c_txt or r_txt:
+                                    now_t = time.monotonic()
+                                    if first_token_t is None:
+                                        first_token_t = now_t
+                                    token_times.append(now_t)
+                                if fr:
+                                    finish_reason = fr
                             if stop_ev.is_set():
-                                err_code = "ABORTED"
-                                break
-                            parsed = _parse_sse_json(raw_b.decode("utf-8", errors="replace"))
-                            if parsed is None:
-                                continue
-                            c_txt, r_txt, fr, frame_usage, is_done = parsed
-                            if is_done:
-                                break
-                            if frame_usage is not None:
-                                usage = frame_usage
-                            if c_txt:
-                                content_chunks.append(c_txt)
-                            if r_txt:
-                                reasoning_deltas += 1
-                            if c_txt or r_txt:
-                                now_t = time.monotonic()
-                                if first_token_t is None:
-                                    first_token_t = now_t
-                                token_times.append(now_t)
-                            if fr:
-                                finish_reason = fr
-                        if stop_ev.is_set():
-                            err_code = err_code or "ABORTED"
-                except urllib.error.HTTPError as exc:
-                    http_status, err_code = exc.code, f"HTTP_{exc.code}"
-                except Exception as exc:
-                    http_status, err_code = 0, type(exc).__name__
+                                err_code = err_code or "ABORTED"
+                    except urllib.error.HTTPError as exc:
+                        http_status, err_code = exc.code, f"HTTP_{exc.code}"
+                        if (injected_so and http_status in (400, 422)) or (
+                            injected_dp and http_status in (400, 409, 422, 503)
+                        ):
+                            try:
+                                raw_err = exc.read(2048)
+                                err_body = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, (bytes, bytearray)) else str(raw_err)
+                            except Exception:
+                                err_body = str(getattr(exc, "reason", "") or "")
+                    except Exception as exc:
+                        http_status, err_code = 0, type(exc).__name__
+                    if (
+                        injected_so
+                        and not retried_without_so
+                        and not stop_ev.is_set()
+                        and _is_stream_options_rejection(http_status, err_body)
+                    ):
+                        with totals_lock:
+                            totals["so_disabled"] = True
+                            totals["so_fallback_count"] = int(totals["so_fallback_count"]) + 1
+                        retried_without_so = True
+                        continue
+                    if (
+                        injected_dp
+                        and not retried_without_dp
+                        and not stop_ev.is_set()
+                        and is_dp_routing_rejection(http_status, err_body)
+                    ):
+                        with totals_lock:
+                            totals["dp_disabled"] = True
+                            totals["dp_fallback_count"] = int(totals["dp_fallback_count"]) + 1
+                        retried_without_dp = True
+                        continue
+                    break
                 last_tr = self._finalize_trace(
                     req=req, prompt_sha=psha, ts_start=ts_start, t_start=t_start,
                     first_token_t=first_token_t, token_times=token_times,
@@ -925,9 +1140,19 @@ class HttpxAsyncLoadGen:
                 list(wpool.map(lambda r: _send_one(r, record_trace=False), warmup_reqs))
         with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
             traces = list(pool.map(_send_one, planned))
-        meta: dict[str, Any] = {"transport": "urllib_threadpool"}
+        meta: dict[str, Any] = {
+            "transport": "urllib_threadpool",
+            "dp_rank_routing": dp_policy.to_metadata(
+                injected_count=int(totals["dp_injected_count"]),
+                fallback_count=int(totals["dp_fallback_count"]),
+                disabled=bool(totals["dp_disabled"]),
+            ),
+        }
         if warmup_reqs:
             meta["warmup_requests"] = len(warmup_reqs)
+        if totals["so_fallback_count"] > 0:
+            meta["stream_options_rejected"] = True
+            meta["stream_options_fallback_count"] = int(totals["so_fallback_count"])
         if totals["comp"] > 0 and totals["reasoning"] > 0:
             meta["reasoning_tokens_ratio"] = round(totals["reasoning"] / totals["comp"], 4)
         return traces, meta
@@ -1018,19 +1243,43 @@ class HttpxAsyncLoadGen:
         t_end, ts_end = time.monotonic(), time.time_ns()
         e2e_ms = round((t_end - t_start) * 1000.0, 2)
         ttft_ms = round((first_token_t - t_start) * 1000.0, 2) if first_token_t is not None else None
+        ok = not err_code and 200 <= http_status < 300
         usage_tokens = _usage_completion_tokens(usage)
-        comp_tokens = usage_tokens if usage_tokens is not None else len(token_times)
+        reasoning_tokens = _usage_reasoning_tokens(usage)
+        if usage_tokens is not None:
+            comp_tokens = usage_tokens
+            token_count_source = "usage"
+        else:
+            comp_tokens = len(token_times)
+            token_count_source = "chunk_fallback" if ok else ""
         gen_duration_sec = _usage_generation_duration_sec(usage)
         tpot_ms: float | None = None
+        tpot_basis = ""
         itl_ms: float | None = None
+        itl_basis = ""
         if comp_tokens >= 2:
-            if gen_duration_sec is not None:
-                tpot_ms = round(gen_duration_sec * 1000.0 / (comp_tokens - 1), 2)
+            if usage_tokens is not None:
+                if gen_duration_sec is not None:
+                    tpot_ms = round(gen_duration_sec * 1000.0 / (comp_tokens - 1), 2)
+                    tpot_basis = "usage_duration"
+                elif first_token_t is not None and len(token_times) == comp_tokens:
+                    tpot_ms = round(((token_times[-1] - first_token_t) * 1000.0) / (comp_tokens - 1), 2)
+                    tpot_basis = "exact_per_token"
+                elif first_token_t is not None and len(token_times) >= 2:
+                    tpot_ms = round(((token_times[-1] - first_token_t) * 1000.0) / (comp_tokens - 1), 2)
+                    tpot_basis = "chunk_approx"
+                if first_token_t is not None and len(token_times) == comp_tokens:
+                    deltas = [(token_times[i] - token_times[i - 1]) * 1000.0 for i in range(1, comp_tokens)]
+                    itl_ms = round(percentile(deltas, 95.0) or 0.0, 2)
+                    itl_basis = "exact_per_token"
+                elif token_times:
+                    itl_basis = "unavailable_multi_token_chunks"
             elif first_token_t is not None and len(token_times) == comp_tokens:
                 tpot_ms = round(((token_times[-1] - first_token_t) * 1000.0) / (comp_tokens - 1), 2)
-            if first_token_t is not None and len(token_times) == comp_tokens:
+                tpot_basis = "chunk_approx"
                 deltas = [(token_times[i] - token_times[i - 1]) * 1000.0 for i in range(1, comp_tokens)]
                 itl_ms = round(percentile(deltas, 95.0) or 0.0, 2)
+                itl_basis = "chunk_approx"
         full_text = "".join(content_chunks)
         tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
         return RequestTraceRecord(
@@ -1041,6 +1290,8 @@ class HttpxAsyncLoadGen:
             finish_reason=finish_reason, http_status=http_status, error_code=err_code,
             worker_url=req.worker_url, user_id=req.user_id, turn_idx=req.turn_idx,
             content_empty=(not err_code and not full_text.strip()), tag_leak_flag=tag_leak,
+            token_count_source=token_count_source, tpot_basis=tpot_basis,
+            itl_basis=itl_basis, reasoning_tokens=reasoning_tokens,
         )
 
     @staticmethod
@@ -1095,6 +1346,10 @@ class HttpxAsyncLoadGen:
             ttft_cold_p95 = stream_stats.cold_ttfts.pct(95.0)
             ttft_warm_p95 = stream_stats.warm_ttfts.pct(95.0)
             ttft_gt_120s, finish_len, empty_cnt, tag_leak = stream_stats.ttft_gt_120s, stream_stats.finish_length, stream_stats.empty_content, stream_stats.tag_leak
+            usage_cnt = stream_stats.usage_token_count
+            chunk_fb_cnt = stream_stats.chunk_fallback_count
+            tpot_bases = set(stream_stats.tpot_bases)
+            itl_bases = set(stream_stats.itl_bases)
         else:
             ok_traces = [t for t in traces if not t.error_code and 200 <= t.http_status < 300]
             total_req, ok_cnt, err_cnt = len(traces), len(ok_traces), len(traces) - len(ok_traces)
@@ -1103,6 +1358,10 @@ class HttpxAsyncLoadGen:
             itls = [t.itl_ms for t in ok_traces if t.itl_ms is not None]
             e2es = [t.e2e_ms for t in ok_traces if t.e2e_ms is not None]
             total_out_tokens = sum(t.completion_tokens for t in ok_traces)
+            usage_cnt = sum(1 for t in ok_traces if t.token_count_source == "usage")
+            chunk_fb_cnt = sum(1 for t in ok_traces if t.token_count_source == "chunk_fallback")
+            tpot_bases = {t.tpot_basis for t in ok_traces if t.tpot_basis}
+            itl_bases = {t.itl_basis for t in ok_traces if t.itl_basis}
             ttft_cold_p95 = ttft_warm_p95 = None
             if planned:
                 cold_map = {r.req_id: r.is_cold for r in planned}
@@ -1114,6 +1373,24 @@ class HttpxAsyncLoadGen:
             finish_len = sum(1 for t in ok_traces if t.finish_reason == "length")
             empty_cnt = sum(1 for t in ok_traces if t.content_empty)
             tag_leak = sum(1 for t in ok_traces if t.tag_leak_flag)
+
+        if usage_cnt > 0 or chunk_fb_cnt > 0:
+            extra_out["token_count_source"] = (
+                "usage" if chunk_fb_cnt == 0 else ("chunk_fallback" if usage_cnt == 0 else "mixed")
+            )
+            extra_out["token_count_source_breakdown"] = {"usage": usage_cnt, "chunk_fallback": chunk_fb_cnt}
+        if tpot_bases or itl_bases:
+            def _summarize_basis(bases: set[str]) -> str:
+                if not bases:
+                    return "unavailable"
+                if len(bases) == 1:
+                    return next(iter(bases))
+                return "mixed"
+            extra_out["timing_basis"] = {
+                "ttft": "first_visible_token_chunk",
+                "tpot": _summarize_basis(tpot_bases),
+                "itl": _summarize_basis(itl_bases),
+            }
 
         if ttft_cold_p95 and ttft_warm_p95 and ttft_warm_p95 > 0:
             extra_out["cold_vs_warm_speedup"] = round(ttft_cold_p95 / ttft_warm_p95, 3)

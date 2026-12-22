@@ -370,3 +370,61 @@ jobs:
           INFERBENCH_RUN_INSTALLER="${INSTALLERS[0]}" \
           INFERBENCH_AGENT_RUN_INSTALLER="${AGENTS[0]}" \
             bash .github/scripts/verify_installer_docker.sh
+
+  offline-kit-arm64-e2e:
+    name: Offline kit E2E (ARM64 Docker, network=none)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+
+      - name: Build aarch64 offline kit
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE" python -m inferbench.interfaces.cli.main build-kit \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --output-dir "$GITHUB_WORKSPACE/release-assets" \
+            --arch aarch64 \
+            --external-tools portable
+
+      - name: Pre-pull ARM64 base image for air-gapped container run
+        shell: bash
+        run: docker pull --platform linux/arm64 debian:bookworm-slim
+
+      - name: Run air-gapped ARM64 E2E acceptance (evalscope + sglang_bench)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t KITS < <(
+            find release-assets -maxdepth 1 -name 'inferbench-offline-kit-aarch64-*.tar.gz' -type f | LC_ALL=C sort
+          )
+          test "${#KITS[@]}" -eq 1
+          bash deploy/verify-offline-kit-arm64.sh \
+            --kit-tar "${KITS[0]}" \
+            --output-json "$RUNNER_TEMP/offline_kit_arm64_e2e_report.json"
+
+      - name: Upload ARM64 E2E acceptance report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: offline-kit-arm64-e2e-report
+          path: ${{ runner.temp }}/offline_kit_arm64_e2e_report.json
+          if-no-files-found: warn
+          retention-days: 7

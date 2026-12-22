@@ -72,6 +72,9 @@ tmp/
 *.sock
 nohup.out
 
+# Local git worktrees
+.worktrees/
+
 # OS / editor
 .DS_Store
 ._*

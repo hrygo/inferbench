@@ -18,10 +18,15 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
-| `httpx`（默认） | 内置异步 SSE 引擎（`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、门禁、A/B、长上下文、CoT、24h 浸泡 |
-| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch） | 标准吞吐扫描、多轮与 SLA 评估 |
-| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch） | SGLang `random-ids` 基准压测 |
-| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈） | vLLM 原生基准压测 |
+| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、19 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
+| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
+| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
+| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
+
+### 引擎语义能力矩阵与 `auto` 路由护栏
+
+- `--engine auto` 严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
 
 ## 2. 实验资产规模（复用优先）
 
@@ -29,7 +34,7 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 - **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
-# 本机 CLI（可选）：查看目录与复用优先组合（--engine auto 优先外部引擎，缺失自动回退 httpx）
+# 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）
 inferbench api atoms --category kv_cache
 inferbench atoms show prefix_cold_warm_pair
 inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto --preview-only

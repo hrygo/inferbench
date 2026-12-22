@@ -133,11 +133,36 @@ def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
             )
         )
 
-    all_ok = all(c.passed for c in checks)
+    semantic_scope = str((result.extra or {}).get("semantic_scope") or "").strip().lower()
+    is_generic_scope = semantic_scope == "generic"
+    if is_generic_scope:
+        checks.append(
+            GateCheck(
+                name="atomic_semantic_scope",
+                passed=False,
+                actual="generic",
+                threshold="== full",
+                detail="Generic external engine run cannot pass atomic semantic gate",
+            )
+        )
+
+    safety_ok = all(c.passed for c in checks if c.name != "atomic_semantic_scope")
+    if not safety_ok:
+        return GateEvaluation(
+            verdict=GateVerdict.FAIL,
+            checks=tuple(checks),
+            recommendation="FAIL_GUARDRAIL",
+        )
+    if is_generic_scope:
+        return GateEvaluation(
+            verdict=GateVerdict.WARN,
+            checks=tuple(checks),
+            recommendation="GENERIC_ONLY",
+        )
     return GateEvaluation(
-        verdict=GateVerdict.PASS if all_ok else GateVerdict.FAIL,
+        verdict=GateVerdict.PASS,
         checks=tuple(checks),
-        recommendation="PASS" if all_ok else "FAIL_GUARDRAIL",
+        recommendation="PASS",
     )
 
 

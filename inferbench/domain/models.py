@@ -658,6 +658,10 @@ class RequestTraceRecord:
     turn_idx: int = 0
     content_empty: bool = False
     tag_leak_flag: bool = False
+    token_count_source: str = ""
+    tpot_basis: str = ""
+    itl_basis: str = ""
+    reasoning_tokens: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

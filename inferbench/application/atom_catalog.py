@@ -16,6 +16,15 @@ from inferbench.application.atom_catalog_extended import (
     EXTENDED_ATOM_CATEGORIES,
     EXTENDED_SCENARIO_RECIPES,
 )
+from inferbench.application.engine_capabilities import ENGINE_CAPABILITY_MATRIX as ENGINE_CAPABILITY_MATRIX
+from inferbench.application.engine_capabilities import AtomEngineCapability as AtomEngineCapability
+from inferbench.application.engine_capabilities import EngineCapabilitySpec as EngineCapabilitySpec
+from inferbench.application.engine_capabilities import EngineResolutionDecision as EngineResolutionDecision
+from inferbench.application.engine_capabilities import build_atom_engine_matrix as build_atom_engine_matrix
+from inferbench.application.engine_capabilities import (
+    evaluate_atom_engine_capability as evaluate_atom_engine_capability,
+)
+from inferbench.application.engine_capabilities import resolve_atom_engine_decision
 from inferbench.domain.models import (
     AtomSpec,
     AtomStageTemplate,
@@ -528,23 +537,12 @@ def resolve_atom_engine(
     requested_engine: str = "auto",
     available_engines: Collection[str] | None = None,
 ) -> str:
-    """Resolve the execution engine for an atom following the Reuse-First policy."""
-
-    # Built-in env_probe stages execute via NodeAgent transport directly without loadgen
-    if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
-        return LoadGenEngine.HTTPX.value
-
-    req = str(requested_engine or "auto").strip().lower()
-    if req != "auto":
-        return LoadGenEngine(req).value
-
-    avail_set = {str(e).strip().lower() for e in (available_engines or ())}
-    for cand in atom.preferred_engines:
-        if cand == LoadGenEngine.HTTPX.value:
-            return LoadGenEngine.HTTPX.value
-        if cand in avail_set:
-            return LoadGenEngine(cand).value
-    return LoadGenEngine(atom.fallback_engine).value
+    """Resolve the execution engine for an atom with strict semantic auto-routing."""
+    return resolve_atom_engine_decision(
+        atom,
+        requested_engine=requested_engine,
+        available_engines=available_engines,
+    ).engine
 
 
 _INTENSITY_SCALES: dict[str, float] = {
@@ -643,14 +641,17 @@ def compose_experiment_spec(
 
     stages: list[dict[str, Any]] = []
     resolved_engines: dict[str, str] = {}
+    engine_decisions: dict[str, dict[str, Any]] = {}
     seq = 1
     for atom in atoms:
-        resolved_eng = resolve_atom_engine(
+        decision = resolve_atom_engine_decision(
             atom,
             requested_engine=engine,
             available_engines=available_engines,
         )
+        resolved_eng = decision.engine
         resolved_engines[atom.atom_id] = resolved_eng
+        engine_decisions[atom.atom_id] = decision.to_dict()
         atom_ov = dict(ov_map.get(atom.atom_id) or {})
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
 
@@ -659,6 +660,9 @@ def compose_experiment_spec(
             extra.update(atom_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
+            extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
+            extra["engine_selection_reason"] = decision.reason
+            extra["telemetry_level"] = "per_request" if tmpl.profile == "env_probe" else decision.telemetry_level
             extra["execution_policy"] = dict(policy)
             for flat_key in (
                 "warmup_requests",
@@ -735,6 +739,12 @@ def compose_experiment_spec(
             "recipe_id": recipe_obj.recipe_id if recipe_obj else None,
             "atom_ids": selected_ids,
             "resolved_engines": resolved_engines,
+            "engine_decisions": engine_decisions,
+            "semantic_scope": (
+                "generic"
+                if any(d.get("semantic_scope") == "generic" for d in engine_decisions.values())
+                else "full"
+            ),
             "intensity": intensity_key,
             "execution_policy": policy,
         },

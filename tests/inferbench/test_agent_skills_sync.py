@@ -96,17 +96,28 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_eight_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
+        name_re = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
+        rel_link_re = re.compile(r"\]\((references/[^)#]+)\)")
         for name in sorted(SKILL_NAMES):
+            self.assertLessEqual(len(name), 64, name)
+            self.assertRegex(name, name_re, name)
             skill_dir = SKILLS_ROOT / name
             text = _skill_text(name)
             self.assertTrue(text.startswith("---\n"), name)
+            lines = text.splitlines()
+            self.assertLessEqual(len(lines), 500, f"{name}/SKILL.md exceeds 500-line progressive-disclosure budget")
             frontmatter = text.split("---", 2)[1]
             self.assertIn(f"name: {name}", frontmatter)
-            self.assertIn("description:", frontmatter)
+            desc_match = re.search(r"(?m)^description:\s*(.+)$", frontmatter)
+            self.assertIsNotNone(desc_match, f"{name} missing description")
+            desc = desc_match.group(1).strip()
+            self.assertTrue(0 < len(desc) <= 1024, f"{name} description length out of 1..1024: {len(desc)}")
             openai_yaml = skill_dir / "agents" / "openai.yaml"
             self.assertTrue(openai_yaml.is_file(), f"missing {openai_yaml}")
             refs = [p for p in (skill_dir / "references").glob("*.md") if p.read_text(encoding="utf-8").strip()]
             self.assertTrue(refs, f"expected at least one non-empty reference doc in {name}/references/")
+            for rel_ref in rel_link_re.findall(text):
+                self.assertTrue((skill_dir / rel_ref).is_file(), f"{name} broken reference link: {rel_ref}")
 
     def test_skills_cover_current_feature_surface(self) -> None:
         self.assertIn("inferbench doctor --strict", _skill_text("inferbench-operator"))
@@ -144,6 +155,8 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个", loadgen)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", loadgen)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", loadgen)
+        for token in ("semantic_scope", "token_count_source", "stream_options.include_usage", "httpx2"):
+            self.assertIn(token, loadgen)
 
         obs = _skill_text("inferbench-observability")
         for token in ("obs-overview", "node-obs", "node-telemetry", "run-telemetry", "sampler-start", "sampler-stop"):
@@ -161,12 +174,16 @@ class TestAgentSkillsSync(unittest.TestCase):
         for token in (
             "run-1221-ab-k8s.sh",
             "verify-installer-k8s.sh",
+            "verify-offline-kit-arm64.sh",
+            "offline-kit-arm64-e2e",
             "test_doctor_readiness_contract.py",
             "test_ssh_node_deployer.py",
             "test_topology_discovery_and_graph.py",
             "test_control_plane_observability.py",
             "test_self_extracting_installer.py",
             "test_out_of_box_installer.py",
+            "test_engine_capability_matrix.py",
+            "test_offline_kit_e2e_harness.py",
             "release-assets-and-verification.md",
             "verify_installer_docker.sh",
             "offline-install-smoke",
