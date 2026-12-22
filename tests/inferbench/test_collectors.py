@@ -700,17 +700,60 @@ class TestCollectors(unittest.TestCase):
             port=8000,
             pid=1234,
             process_name="tritonserver",
-            raw_cmdline=["tritonserver", "--http-port=8000"],
+            raw_cmdline=["tritonserver", "--http-port=8000", "--metrics-port=8002"],
         )
 
         def fake_http(url: str, timeout: float) -> tuple[int, str]:
             if url.endswith("/v2/health/ready"):
                 return 200, "OK"
+            if ":8002/metrics" in url:
+                return 200, "nv_inference_request_success 42\n"
             return 404, "not found"
 
         probed = _probe_instance_endpoints(triton_inst, "10.0.0.1", fake_http)
         self.assertEqual(probed.health_status, "healthy")
         self.assertTrue(any(ep.kind == "health" and ep.path == "/v2/health/ready" for ep in probed.endpoints))
+        metrics_eps = [ep for ep in probed.endpoints if ep.kind == "metrics"]
+        self.assertEqual(len(metrics_eps), 1)
+        self.assertEqual(metrics_eps[0].port, 8002)
+        self.assertEqual(metrics_eps[0].metrics_format, "trtllm")
+
+    def test_vllm_v1_prefix_cache_query_weighted_aggregation_and_ascend_arch(self) -> None:
+        from unittest import mock
+
+        from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
+        from inferbench.domain import Arch
+
+        # vLLM v1 instances emitting prefix_cache_hits/queries without prompt_tokens_total
+        snap_1 = parse_prometheus_text(
+            "vllm:prefix_cache_hits_total 900\nvllm:prefix_cache_queries_total 1000\n"
+        )
+        snap_2 = parse_prometheus_text(
+            "vllm:prefix_cache_hits_total 10\nvllm:prefix_cache_queries_total 100\n"
+        )
+        by_key = {"v1-a": snap_1, "v1-b": snap_2}
+        with mock.patch(
+            "inferbench.adapters.collectors.engine_prom.fetch_engine_metrics",
+            side_effect=lambda url, **kw: by_key[url],
+        ):
+            agg = aggregate_engine_metrics(("v1-a", "v1-b"))
+        # Query-weighted: (900 + 10) / (1000 + 100) = 910 / 1100 = 0.8273 (not unweighted 0.5)
+        self.assertAlmostEqual(agg.cache_hit_rate or 0.0, 0.8273, places=3)
+
+        runner = FakeCommandRunner(
+            {
+                ("npu-smi", "info"): CommandResult(
+                    argv=("npu-smi", "info"),
+                    returncode=0,
+                    stdout="| 0 910B3 | OK | 45 110.2 | 0000:C1:00.0 | 85 1200 / 15000 32768 / 65536 |\n",
+                    stderr="",
+                )
+            }
+        )
+        with mock.patch("platform.machine", return_value="x86_64"):
+            self.assertEqual(AscendCollector(runner, driver_bin="npu-smi").capabilities().arch, Arch.X86_64)
+        with mock.patch("platform.machine", return_value="aarch64"):
+            self.assertEqual(AscendCollector(runner, driver_bin="npu-smi").capabilities().arch, Arch.AARCH64)
 
 
 if __name__ == "__main__":

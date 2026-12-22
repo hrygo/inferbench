@@ -67,6 +67,12 @@ _ENGINE_DEFAULT_PORTS: Mapping[str, int] = {
     "tgi": 80,
     "ollama": 11434,
 }
+_ENGINE_HEALTH_PATHS: Mapping[str, tuple[str, ...]] = {
+    "triton": ("/v2/health/ready", "/health"),
+    "trtllm": ("/v2/health/ready", "/health"),
+    "ollama": ("/api/tags", "/health"),
+    "mindie": ("/health", "/health/ready"),
+}
 _CONTAINER_ROLE_HINTS = frozenset({"unified", "prefill", "decode", "router", "coordinator", "exporter"})
 _PROM_METRIC_LINE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+[-+]?(?:\d|\.)")
 _URL_RE = re.compile(r"https?://[^\s,]+")
@@ -88,7 +94,7 @@ _FLAG_KEEP = frozenset({
     "--enable-dp-lm-head", "--schedule-policy", "--max-running-requests", "--speculative-algorithm",
     "--speculative-num-steps", "--speculative-eagle-topk", "--speculative-num-draft-tokens",
     "--speculative-dspark-block-size", "--page-size", "--cuda-graph-max-bs", "--enable-metrics",
-    "--prometheus-port", "--port", "--host", "--pd-disaggregation", "--quantization", "--kv-cache-dtype",
+    "--prometheus-port", "--metrics-port", "--port", "--http-port", "--host", "--pd-disaggregation", "--quantization", "--kv-cache-dtype",
 })
 
 
@@ -419,6 +425,8 @@ def _classify_metrics_format(text: str, engine: str) -> tuple[str, tuple[str, ..
         fmt = "vllm"
     elif "mindie" in joined or "npu_" in joined:
         fmt = "mindie"
+    elif "trtllm" in joined or "nv_inference_" in joined:
+        fmt = "trtllm"
     elif "dcgm_" in joined:
         fmt = "dcgm"
     elif "router" in engine:
@@ -432,7 +440,7 @@ def _select_serving_port(inst: InferenceServiceInstance) -> int:
     hint = _parse_int(inst.ext.get("serving_port")) if isinstance(inst.ext, Mapping) else None
     if hint and hint in inst.listen_ports:
         return hint
-    flag_port = _parse_int(inst.key_flags.get("--port"))
+    flag_port = _parse_int(inst.key_flags.get("--port") or inst.key_flags.get("--http-port"))
     if flag_port and flag_port in inst.listen_ports:
         return flag_port
     aux_ports = {
@@ -440,6 +448,7 @@ def _select_serving_port(inst: InferenceServiceInstance) -> int:
         for p in (
             inst.parallelism.bootstrap_port,
             _parse_int(inst.key_flags.get("--prometheus-port")),
+            _parse_int(inst.key_flags.get("--metrics-port")),
         )
         if p
     }
@@ -690,15 +699,7 @@ def _probe_instance_endpoints(
             ))
             health_status = "healthy"
 
-        health_paths: tuple[str, ...] = (
-            ("/v2/health/ready", "/health")
-            if inst.engine in ("triton", "trtllm")
-            else ("/api/tags", "/health")
-            if inst.engine == "ollama"
-            else ("/health", "/health/ready")
-            if inst.engine == "mindie"
-            else ("/health",)
-        )
+        health_paths = _ENGINE_HEALTH_PATHS.get(inst.engine, ("/health",))
         for hpath in health_paths:
             code, _body, lat = _call(hpath, serve_port)
             if code is not None:
@@ -759,11 +760,14 @@ def _probe_instance_endpoints(
                     break
 
     metrics_ports = [serve_port]
-    prom_flag = _parse_int(inst.key_flags.get("--prometheus-port"))
-    if prom_flag and prom_flag not in metrics_ports:
-        metrics_ports.append(prom_flag)
+    for mp_flag in (inst.key_flags.get("--prometheus-port"), inst.key_flags.get("--metrics-port")):
+        mp_val = _parse_int(mp_flag)
+        if mp_val and mp_val not in metrics_ports:
+            metrics_ports.append(mp_val)
     if inst.engine == "mindie" and 1026 not in metrics_ports:
         metrics_ports.append(1026)
+    if inst.engine in ("triton", "trtllm") and 8002 not in metrics_ports:
+        metrics_ports.append(8002)
     for mp in metrics_ports:
         code, body, lat = _call("/metrics", mp)
         if code is not None and 200 <= code < 300 and ("# HELP" in body or "# TYPE" in body or _PROM_METRIC_LINE_RE.search(body)):
