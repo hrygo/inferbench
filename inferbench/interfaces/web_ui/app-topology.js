@@ -116,7 +116,9 @@ function renderClusterTabs() {
       '</button>'
     );
   });
-  ui.topoClusterTabs.innerHTML = btns.join("");
+  const tabsHtml = btns.join("");
+  if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.topoClusterTabs, tabsHtml);
+  else ui.topoClusterTabs.innerHTML = tabsHtml;
 }
 
 function _parLabel(par) {

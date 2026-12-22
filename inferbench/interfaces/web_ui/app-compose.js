@@ -129,10 +129,10 @@ function renderComposeNodeCards() {
     ui.composeNodeCards.innerHTML = '<div class="bp-empty">暂无节点，点击右上角「添加节点」接入。</div>';
     return;
   }
-  ui.composeNodeCards.innerHTML = nodes.map((node) => {
+  const cardsHtml = nodes.map((node) => {
     const st = String(node.status || "unknown").toLowerCase();
     const isOnline = st === "online";
-    const selected = state.selectedNode === node.node_id && isOnline;
+    const selected = String(state.selectedNode) === String(node.node_id) && isOnline;
     const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
     const ports = Array.isArray(caps.listening_ports) && caps.listening_ports.length ? "端口 " + caps.listening_ports.join(",") : "默认 8000";
     const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + " · " + (node.card_count !== undefined ? node.card_count + " 卡" : "—");
@@ -141,6 +141,8 @@ function renderComposeNodeCards() {
       '<span class="node-pick-top"><span class="node-pick-id">' + esc(node.node_id) + '</span>' + nodeBadge(st) + '</span>' +
       '<span class="node-pick-spec">' + esc(spec) + '</span><span class="node-pick-ports">' + esc(ports) + ' · ' + esc(usage) + '</span></button>';
   }).join("");
+  if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.composeNodeCards, cardsHtml);
+  else ui.composeNodeCards.innerHTML = cardsHtml;
 }
 
 function renderRecipeAtomsPreview() {

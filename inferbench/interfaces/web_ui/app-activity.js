@@ -157,7 +157,7 @@ function renderActivityTimeline() {
   }
   const liveNodeIds = new Set(state.nodes.map((n) => String(n.node_id)));
   const liveExpIds = new Set(state.experiments.map((e) => String(e.experiment_id)));
-  ui.eventsTimeline.innerHTML = visible.map((it) => {
+  const eventsHtml = visible.map((it) => {
     let pretty = it.raw;
     try { pretty = JSON.stringify(JSON.parse(it.raw), null, 2); } catch (e) { /* keep raw */ }
     const jumps = [];
@@ -187,6 +187,8 @@ function renderActivityTimeline() {
       '</div>' +
     '</article>';
   }).join("");
+  if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.eventsTimeline, eventsHtml);
+  else ui.eventsTimeline.innerHTML = eventsHtml;
 }
 
 function wireActivityEvents() {

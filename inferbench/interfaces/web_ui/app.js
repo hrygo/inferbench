@@ -1,19 +1,52 @@
 "use strict";
 // Application bootstrap, SSE lifecycle and global keyboard shortcuts. Loaded last.
 
-function connectSSE() {
+let sseGeneration = 0;
+let sseRetryTimer = 0;
+
+async function connectSSE() {
+  sseGeneration += 1;
+  const gen = sseGeneration;
+  if (sseRetryTimer) {
+    window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = 0;
+  }
   if (eventSource) {
     eventSource.close();
     eventSource = null;
   }
-  const token = getToken();
-  if (!token) {
+  if (!getToken()) {
     setSseStatus("idle");
     return;
   }
   setSseStatus("connecting");
+  let ticket = "";
   try {
-    eventSource = new EventSource("/v1/events?token=" + encodeURIComponent(token));
+    const resp = await fetchJson("/v1/events/ticket", {
+      method: "POST",
+      headers: { "X-Actor": "human" }
+    });
+    ticket = resp && resp.ticket ? String(resp.ticket) : "";
+  } catch (err) {
+    if (gen === sseGeneration && err && err.status === 401) {
+      setSseStatus("idle");
+      return;
+    }
+  }
+  if (gen !== sseGeneration) return;
+  if (!getToken()) {
+    setSseStatus("idle");
+    return;
+  }
+  if (!ticket) {
+    setSseStatus("reconnecting");
+    sseRetryTimer = window.setTimeout(() => {
+      if (gen === sseGeneration) void connectSSE();
+    }, 5000);
+    return;
+  }
+  try {
+    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket));
   } catch (err) {
     setSseStatus("reconnecting");
     return;
@@ -34,7 +67,13 @@ function connectSSE() {
   };
   current.onerror = function () {
     if (eventSource !== current) return;
+    current.close();
+    eventSource = null;
     setSseStatus("reconnecting");
+    if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
+    sseRetryTimer = window.setTimeout(() => {
+      if (gen === sseGeneration) void connectSSE();
+    }, 3000);
   };
 }
 

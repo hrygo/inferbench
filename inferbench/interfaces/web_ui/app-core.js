@@ -200,7 +200,7 @@ async function fetchJson(url, options, tokenOverride) {
     throw err;
   }
   if (!resp.ok) {
-    if (resp.status === 401 || resp.status === 403) setCurrentUser("");
+    if (resp.status === 401) setCurrentUser("");
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }
     const err = new Error(extractErrorMessage(text) || ("请求失败（HTTP " + resp.status + "）"));
@@ -220,8 +220,11 @@ function friendlyError(err) {
   if (err && (err.network || /failed to fetch|networkerror|load failed|network request failed/i.test(raw))) {
     return "无法连接控制面，请确认服务可达或网络正常后重试。";
   }
-  if (err && (err.status === 401 || err.status === 403)) {
+  if (err && err.status === 401) {
     return "Token 无效或已失效，请检查个人访问 Token 后重试。";
+  }
+  if (err && err.status === 403) {
+    return raw || "当前 Token 没有权限执行此操作。";
   }
   if (!raw) return "请求失败，请稍后重试。";
   return raw.length > 320 ? raw.slice(0, 320) + "…" : raw;
@@ -626,4 +629,13 @@ function wireThemeToggle() {
   window.addEventListener("storage", (ev) => {
     if (ev.key === THEME_KEY) applyTheme(ev.newValue || "system");
   });
+}
+
+function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  const next = String(html === undefined || html === null ? "" : html);
+  if (el.dataset.lastHtml === next) return false;
+  el.innerHTML = next;
+  el.dataset.lastHtml = next;
+  return true;
 }
