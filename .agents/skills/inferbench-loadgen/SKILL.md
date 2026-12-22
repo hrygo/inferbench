@@ -57,6 +57,9 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
    - 精确 token 计数用目标机本地目录 `extra_params.tokenizer_path`；EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
    - 仅经人工明确批准后才允许 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
    - 便携包限制：`sglang_bench` 便携包仅支持 `dataset_name=random-ids`；`evalscope` 便携包支持合成 prompt 与本地 tokenizer。
-3. **高并发发压机检查**：
-   - 确认发压机 `ulimit -n >= 65535`；高并发可设 `extra_params.worker_processes > 1` 启用多进程分片绕开 GIL（受限沙箱自动回退单进程）。
+3. **高并发发压机与 `worker_processes` 选择规则**：
+   - 确认发压机 `ulimit -n >= 65535`；按并发与发压机核数确定 `extra_params.worker_processes`（预留 1 核给 OS 与遥测，`usable_cpus = max(1, cpu_count - 1)`）：
+     - 开环泊松限速（`request_rate > 0`）或定时浸泡（`duration_sec > 0`）：固定 `worker_processes = 1`（`httpx_async`，保持共享节奏器、滑动漂移窗口与原子检查点一致）。
+     - 闭环高并发吞吐扫描：`concurrency <= 32` 用 `1`；`33..128` 用 `min(2, usable_cpus)`；`129..256` 用 `min(4, usable_cpus)`；`> 256` 用 `min(8, usable_cpus)`（多进程分片 `httpx_multiprocess` 绕开 GIL，受限沙箱自动回退单进程）。
+   - 可运行 `python3 scripts/bench_httpx_client_ceiling.py --worker-processes 1,2,4,8 --concurrencies 16,64,128` 实测目标发压机事件循环 lag 与吞吐拐点。
 4. **隐私与落盘红线**：逐请求明细仅记录 `template_id`、`prompt_sha256`、`prompt_tokens` 与延迟指标，**严禁落盘 256K 原始 prompt 正文**（`FORBIDDEN_TRACE_BODY_KEYS`）。

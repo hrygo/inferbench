@@ -753,6 +753,9 @@ def build_parser() -> argparse.ArgumentParser:
         choices=[engine.value for engine in TOOL_ENGINE_ORDER],
     )
     p_tc_status.set_defaults(func=_cmd_toolchain_status)
+    from inferbench.interfaces.cli.cmd_native_addon import register_native_addon_subparsers
+
+    register_native_addon_subparsers(tc_sub)
 
     p_doc = sub.add_parser("doctor", help="Run one-shot out-of-the-box readiness & connectivity self-check")
     p_doc.allow_abbrev = False

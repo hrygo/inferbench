@@ -1722,6 +1722,32 @@ class AutonomousRunUseCase:
             for s in stage_summaries
             if isinstance(s, dict) and isinstance(s.get("metrics"), dict) and s.get("metrics")
         ]
+        telemetry_levels: set[str] = set()
+        for m in stage_metrics:
+            ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
+            lvl = str(ex.get("telemetry_level") or "").strip().lower()
+            if not lvl:
+                eng = str(m.get("engine") or primary_stage.engine.value).strip().lower()
+                lvl = "per_request" if eng == "httpx" else "aggregate"
+            telemetry_levels.add(lvl)
+        if not telemetry_levels:
+            summary["telemetry_level"] = "per_request" if primary_stage.engine.value == "httpx" else "aggregate"
+        elif len(telemetry_levels) == 1:
+            summary["telemetry_level"] = next(iter(telemetry_levels))
+        else:
+            summary["telemetry_level"] = "mixed"
+
+        merged_unsupported: dict[str, dict[str, str]] = {}
+        for m in stage_metrics:
+            ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
+            unsup = ex.get("unsupported_metrics")
+            if isinstance(unsup, dict):
+                for k, v in unsup.items():
+                    if isinstance(v, dict):
+                        merged_unsupported.setdefault(str(k), {str(ik): str(iv) for ik, iv in v.items()})
+        if merged_unsupported:
+            summary["unsupported_metrics"] = merged_unsupported
+
         if stage_metrics:
             ttft_p50s = [float(m["ttft_p50_ms"]) for m in stage_metrics if m.get("ttft_p50_ms") is not None]
             ttft_p95s = [float(m["ttft_p95_ms"]) for m in stage_metrics if m.get("ttft_p95_ms") is not None]
@@ -1729,6 +1755,8 @@ class AutonomousRunUseCase:
             tps_vals = [float(m["agg_output_tps"]) for m in stage_metrics if m.get("agg_output_tps") is not None]
             hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
             ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+            all_retracted = all(m.get("retracted_delta") is not None for m in stage_metrics)
+            all_ttft_120s = all(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
             summary.update(
                 {
                     "concurrency": max(int(m.get("concurrency", 1)) for m in stage_metrics),
@@ -1742,8 +1770,8 @@ class AutonomousRunUseCase:
                     "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
                     "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
-                    "retracted_delta": sum(int(m.get("retracted_delta", 0)) for m in stage_metrics),
-                    "ttft_gt_120s_count": sum(int(m.get("ttft_gt_120s_count", 0)) for m in stage_metrics),
+                    "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
+                    "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft_120s else None,
                 }
             )
             atomic_insights: dict[str, Any] = {}
@@ -1816,7 +1844,7 @@ class AutonomousRunUseCase:
         after_retracted = getattr(sample_after, "engine_retracted_total", None)
         if before_retracted is not None and after_retracted is not None:
             engine_delta = max(0, int(after_retracted) - int(before_retracted))
-            updates["retracted_delta"] = max(int(normalized.retracted_delta), engine_delta)
+            updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), engine_delta)
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
         if cache_hit is not None:
             updates["cache_hit_rate"] = float(cache_hit)

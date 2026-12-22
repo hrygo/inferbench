@@ -15,6 +15,10 @@ from unittest import mock
 
 from inferbench.adapters.collectors import AscendCollector, HygonCollector
 from inferbench.adapters.loadgen import build_default_loadgen_router
+from inferbench.adapters.loadgen.external.native_addon import (
+    VERIFIED_VLLM_ADDON_MATRIX,
+    build_native_addon_manifest_file,
+)
 from inferbench.adapters.loadgen.external.toolchain import (
     EXTERNAL_TOOL_SPECS,
     ExternalToolchain,
@@ -178,6 +182,7 @@ out.write_text(json.dumps({
 
     vllm = root / "vllm_bench"
     _write_spec_metadata(vllm, LoadGenEngine.VLLM_BENCH)
+    build_native_addon_manifest_file(VERIFIED_VLLM_ADDON_MATRIX[0], vllm)
     _write_script(
         vllm / "bin" / "vllm",
         """
@@ -237,7 +242,11 @@ class TestBundledExternalToolchain(unittest.TestCase):
             chain = _build_bundled_toolchain(root)
             runner = SubprocessCommandRunner()
 
-            detected = chain.detect(runner)
+            with mock.patch(
+                "inferbench.adapters.loadgen.external.native_addon.probe_native_addon_compatibility",
+                return_value={"compatible": True, "status": "ok", "failed_checks": [], "checks": [], "remediation": ""},
+            ):
+                detected = chain.detect(runner)
             self.assertTrue(all(item.available for item in detected.values()))
             for engine, item in detected.items():
                 self.assertEqual(item.source, "bundled")
