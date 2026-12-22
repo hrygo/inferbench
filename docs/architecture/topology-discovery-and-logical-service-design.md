@@ -1,6 +1,6 @@
 # InferBench 拓扑探测精准化与「物理节点 ↔ 逻辑推理服务（M:N）」三层解耦架构及实施方案
 
-> **状态**：设计方案（待评审确认） | **适用仓库**：`InferBench`（基线 `feat/p0-metering-routing-offline-e2e` / PR #29 合入 `main` 后启动） | **约束口径**：终态工程设计，纯 UTF-8 LF，示例地址仅使用 RFC 5737 `203.0.113.0/24`、`example.invalid` 与 `127.0.0.1`。
+> **状态**：设计方案（已评审修订，Phase 1 实施中） | **适用仓库**：`InferBench`（基线 `main` @ `49bdad9`，已含 PR #29 `feat/p0-metering-routing-offline-e2e`） | **约束口径**：终态工程设计，纯 UTF-8 LF，示例地址仅使用 RFC 5737 `203.0.113.0/24`、`example.invalid` 与 `127.0.0.1`。
 
 ---
 
@@ -113,8 +113,8 @@ sequenceDiagram
 
 | 编号 | 级别 | 问题位置 | 根因 | 修复规则 |
 |---|---|---|---|---|
-| **A1** | P0 | `inferbench/adapters/collectors/inference_discovery.py:278-283` | 未传 `--nnodes` 时将 `env_map["WORLD_SIZE"]` 直接赋值给 `nnodes`，导致单机 4/8 卡进程被误判为 `multi_node_tp` 或 `multi_node_dp`（`L190-L194`）。 | 按严格优先级计算 `nnodes`：① 显式 `--nnodes` → ② `LWS_GROUP_SIZE` → ③ `WORLD_SIZE // LOCAL_WORLD_SIZE`（仅两者同时存在、均为正整数且整除时生效）→ ④ 默认 `1`。绝不将裸 `WORLD_SIZE` 当作节点数；跨机规模交由控制面 rendezvous 汇合后确认。 |
-| **A2** | P0 | `inferbench/application/topology_service.py:628-683` | Rule B 未过滤 `127.0.0.1` / `localhost` / `0.0.0.0` rendezvous，导致不同物理机上的独立单机服务被错误合并；Rule C 仅凭 `same_model and (p_backend or d_backend)` 强行 `uf.union()`，会误并两套同名模型独立 PD 集群；Rule D 对低置信度 `app=vllm` 也跨机合并。 | ① 新增 `_is_routable_rendezvous_addr(addr)`，Rule B 剔除空主机、`localhost`、`0.0.0.0`、`::`、`127.0.0.0/8`、`::1`；② Rule C 仅在存在显式 `cluster_hint` 匹配或 Router `upstream_targets` 联通时执行 `uf.union()`，否则仅输出 `inferred=True` 弱提示边；③ Rule D 仅对高置信度键（`inferbench.io/cluster`、`leaderworkerset.sigs.k8s.io/name`、`app.kubernetes.io/instance`）执行跨机合并。 |
+| **A1** | P0 | `inferbench/adapters/collectors/inference_discovery.py:278-283`、`env_topology.py:21-36` | 未传 `--nnodes` 时将 `env_map["WORLD_SIZE"]` 直接赋值给 `nnodes`，导致单机 4/8 卡进程被误判为 `multi_node_tp` 或 `multi_node_dp`（`L190-L194`）；且 `LOCAL_WORLD_SIZE` 未在 `_ENV_ALLOW_EXACT` 白名单中。 | 将 `LOCAL_WORLD_SIZE` 加入 `env_topology.py` `_ENV_ALLOW_EXACT`，并按严格优先级计算 `nnodes`：① 显式 `--nnodes` → ② `LWS_GROUP_SIZE` → ③ `WORLD_SIZE // LOCAL_WORLD_SIZE`（仅两者同时存在、均为正整数且整除时生效）→ ④ 默认 `1`。绝不将裸 `WORLD_SIZE` 当作节点数；跨机规模交由控制面 rendezvous 汇合后确认。 |
+| **A2** | P0 | `inferbench/application/topology_service.py:628-683`、`k8s_workloads.py:604` | Rule B 未过滤 `127.0.0.1` / `localhost` / `0.0.0.0` rendezvous（当节点无有效 `host_ip` 或同机双实例共用回环重写地址时会误并）；Rule C 仅凭 `same_model and (p_backend or d_backend)` 强行 `uf.union()`，会误并两套同名模型独立 PD 集群；`k8s_workloads.py` 将低置信度 `app` 标签写入 `cluster_hint`，导致 Rule D 跨机误并。 | ① 新增 `_is_routable_rendezvous_addr(addr)`，Rule B 剔除空主机、`localhost`、`0.0.0.0`、`::`、`127.0.0.0/8`、`::1` 并避免误并同机独立单机实例；② Rule C 仅在存在显式 `cluster_hint` 匹配或已通过 Router `upstream_targets` 联通时执行 `uf.union()`，否则仅输出 `inferred=True` 弱提示边；③ 在 `k8s_workloads.py` 中移除低置信度 `app` 标签向 `cluster_hint` 的回退，确保 Rule D 仅对高置信度键（`inferbench.io/cluster`、`leaderworkerset.sigs.k8s.io/name`、`app.kubernetes.io/instance`）执行跨机合并。 |
 | **A3** | P0 | `inferbench/adapters/collectors/inference_discovery.py:641-672` | `_scan_listening_processes` 按单键 `port` 去重（同机不同网卡绑定同一端口会丢弃后者）；非 K8s 环境下 Docker/containerd bridge 容器独立 netns 对宿主机 `psutil` 不可见（仅看到 `docker-proxy`）。 | ① 去重键改为 `(bind_ip, port, pid)`；② 新增 `inferbench/adapters/collectors/container_discovery.py`，对 `probe_k8s_and_containers()` 发现的非 K8s 推理容器（未匹配宿主机监听 PID）基于 `Config.Cmd` + `PortBindings` / 容器网桥 IP 补全候选实例；③ 稳定 `instance_id`：K8s 用 `{node_id}:{namespace}/{pod_name}:{container_name}:{port}`；非 K8s 容器用 `{node_id}:{container_id[:12]}:{port}`；裸机用 `{node_id}:{engine}:{port}`（同端口多 IP 时追加 `:{bind_ip}`）。 |
 | **A4** | P1 | `inference_discovery.py:350,784-793`、`k8s_workloads.py:256-275` | 裸机进程 `container=None` 导致 `allocated_devices=()` 且未读 `/proc/<pid>/environ` 白名单；K8s API 从 `resources.limits` 编造 `0..N-1` 虚拟序号，无法区分同机两个各占 4 卡的 Pod 究竟占用 `0–3` 还是 `4–7`。 | 新增 `inferbench/adapters/collectors/device_attribution.py`，按 4 级权威顺序产出 `physical_device_indices: tuple[int, ...]` 与 `device_attribution_source`：① `smi`（`hy-smi --showpids` / `nvidia-smi --query-compute-apps=pid,gpu_uuid` / `npu-smi info`，沿进程树将子 worker PID 归并至监听父 PID）；② `device_mount`（容器挂载 `/dev/nvidia(\d+)`、`/dev/davinci(\d+)`、`/dev/dri/renderD(\d+)`）；③ `env`（严格经 `filter_safe_env()` 读取 `/proc/<pid>/environ` 中 `CUDA_VISIBLE_DEVICES` / `HIP_VISIBLE_DEVICES` / `ROCR_VISIBLE_DEVICES` / `ASCEND_RT_VISIBLE_DEVICES`）；④ 兜底 `k8s_limit_count` 或 `unknown`（在 Phase 3 强制 fail-closed 为整机锁 `exclusive_nodes`）。`domain/topology.py` 的 `InferenceServiceInstance` 保留旧 `allocated_devices` 兼容字段并新增上述两字段。 |
 | **A5** | P1 | `inferbench/application/topology_service.py:692-709` | `cluster_id = f"cls_{idx + 1:02d}"` 依赖成员数排序，任意增删实例即漂移互换，不能作为实验、租约或历史对比外键。 | 替换为确定性 `"cls_" + sha256(canonical_identity)[:12]`，规范身份优先级：① `(k8s_namespace, explicit_cluster_hint)` → ② 排序后的 Router/Coordinator `instance_id` 列表 → ③ 排序后的成员 `(node_id, role, primary_port, sorted_models)` 元组。 |
@@ -317,7 +317,7 @@ CREATE INDEX IF NOT EXISTS idx_lease_scopes_run ON lease_scopes(run_id);
 - `isolation_policy: str = "exclusive_nodes"`
 - `service_topology_fingerprint: str = ""`
 
-> 兼容规则：未传 `service_id` 时，`member_node_ids` 自动等价于 `(node_id,)`；传了 `service_id` 时，`node_id` 默认取入口节点（或 `sorted(member_node_ids)[0]`，纯黑盒网关则为空字符串）。
+> 兼容规则：未传 `service_id` 时，`member_node_ids` 自动等价于 `(node_id,)`；传了 `service_id` 时，`node_id` 默认取入口节点（或 `sorted(member_node_ids)[0]`，纯黑盒网关则为空字符串，写入 `plan_targets` 时跳过空 `node_id` 避免主键冲突）。
 
 ### 5.2 租约冲突矩阵与 Fail-Closed 锁规则
 
@@ -337,7 +337,7 @@ conflict(A, B) ⇔ (A.device_scope is None) OR (B.device_scope is None) OR (set(
 - **防死锁原子加锁**：
   1. 将本次 Run 所有 Stage 涉及的 `member_node_ids` 合并去重并**按字典序排序**；
   2. 在单个 SQLite `BEGIN IMMEDIATE` 事务中校验冲突并一次性写入 `lease_scopes`（整机锁同步写 `leases`）；任一节点/卡位冲突立即回滚并返回 `409 LeaseConflictError`（携带冲突 `node_id`、冲突卡号、占用 `experiment_id`/`owner_name`）；
-  3. 按同样字典序向各 Node Agent 发起 `/v1/lease/acquire`（载荷增加可选 `device_scope: list[int] | None`）；若第 `k` 台失败，立即按 `k-1..0` 逆序释放已获取的 Agent 租约与控制面事务锁，确保零半锁残留。
+  3. 按同样字典序向各 Node Agent 发起 `/v1/lease/acquire`（载荷增加可选 `device_scope: list[int] | None`），同步升级 `AgentLeaseWatchdog` 支持同机多条不相交 `device_scope` 租约共存与按 `run_id` 独立续期/回收（注：`device_scoped` 同机并发压测默认走 `CENTRALIZED` 发压；若使用 `LOCAL_AGENT` 需同步放开按 `device_scope` 计数的 `max_concurrent_jobs`）；若第 `k` 台失败，立即按 `k-1..0` 逆序释放已获取的 Agent 租约与控制面事务锁，确保零半锁残留。
 
 ### 5.3 扇出遥测与双口径归因（新增 `inferbench/application/service_telemetry.py`）
 
@@ -350,10 +350,10 @@ conflict(A, B) ⇔ (A.device_scope is None) OR (B.device_scope is None) OR (set(
 
 ### 5.4 与 PR #29 `dp_routing.py` 自动无缝联动
 
-在 `PlanExperimentUseCase` 与 `AutonomousRunUseCase` 构建发压参数时，按冻结的 `StageSpec.target_kind` 自动注入 `extra_params["dp_routing"]`（除非用户显式覆盖）：
+在 `PlanExperimentUseCase` 与 `AutonomousRunUseCase` 构建发压参数时，按冻结的 `StageSpec.target_kind` 自动写入 `dp_routing.resolve_dp_routing()` 实际读取的扁平 `extra_params` 键（除非用户显式覆盖）：
 
-- `target_kind == "direct"` 且服务 `dp_size > 1`：注入 `{"mode": "auto", "target_kind": "direct", "dp_size": service.dp_size}` → 直连压测自动按探测到的 `dp_size` 分配 `routed_dp_rank`；
-- `target_kind in ("gateway", "router")`：注入 `{"mode": "off", "target_kind": service.target_kind}` → 经由网关或内建 Router 的压测严格不注入客户端 DP rank，避免干扰服务端调度；
+- `target_kind == "direct"` 且服务 `dp_size > 1`：写入 `dp_rank_mode="auto"`、`dp_size=service.dp_size` → 直连压测自动按探测到的 `dp_size` 分配 `routed_dp_rank`；
+- `target_kind in ("gateway", "router")`：写入 `dp_rank_mode="gateway"`、`is_gateway=True` → 经由网关或内建 Router 的压测严格不注入客户端 DP rank，同时透传 `X-Session-Id` 避免干扰服务端调度；
 - 无 `service_id` 的旧单节点路径：保持 PR #29 现有自动探测逻辑不变。
 
 ---
@@ -382,7 +382,7 @@ conflict(A, B) ⇔ (A.device_scope is None) OR (B.device_scope is None) OR (set(
 
 ## 7. 分期 PR 路线、LOC 预算、验证门禁与回退保障
 
-> **前置依赖**：建议等待 PR #29（`feat/p0-metering-routing-offline-e2e`，当前 9/9 CI 全绿）合入 `main` 后，再基于最新 `main` 逐期开启独立 worktree / 分支与 PR，避免与 `dp_routing.py` 及拓扑文档产生无谓冲突。
+> **前置基线**：PR #29（`49bdad9`）已合入 `main`，当前分支 `feat/topology-logical-service` 已直接基于 `main` 创建，可立即按 **Phase 1 → Phase 2 → Phase 3 → Phase 4** 逐期独立 PR 推进。
 
 | 阶段 | PR 主题 | 涉及核心文件（新增 / 变更） | LOC 策略 | 必跑验收门禁 |
 |---|---|---|---|---|
