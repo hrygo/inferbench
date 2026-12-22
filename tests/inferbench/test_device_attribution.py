@@ -116,6 +116,129 @@ class TestDeviceAttributionAndNuma(unittest.TestCase):
             )
             self.assertEqual(numa_map, {0: 0, 1: 1})
 
+    def test_nvidia_topo_numa_handles_modern_gpu_numa_id_and_na_columns(self) -> None:
+        modern_topo = (
+            "\tGPU0\tGPU1\tGPU2\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\n"
+            "GPU0\tX\tNV18\tSYS\t0-31\t0\tN/A\n"
+            "GPU1\tNV18\tX\tSYS\t32-63\t1\t2\n"
+            "GPU2\tSYS\tSYS\tX\t0-31\tN/A\tN/A\n"
+            "\n"
+            "Legend:\n"
+            "  NV# = Connection traversing a bonded set of # NVLinks\n"
+        )
+        runner = _FakeRunner({("nvidia-smi", "topo", "-m"): modern_topo})
+        numa_map = probe_device_numa_nodes(vendor="nvidia", card_count=3, runner=runner)
+        self.assertEqual(numa_map, {0: 0, 1: 1, 2: None})
+
+        legacy_topo = (
+            "        GPU0    GPU1    CPU Affinity    NUMA Affinity\n"
+            "GPU0     X      PIX     0-15            0\n"
+            "GPU1    PIX      X      16-31           1\n"
+        )
+        legacy_runner = _FakeRunner({("nvidia-smi", "topo", "-m"): legacy_topo})
+        self.assertEqual(
+            probe_device_numa_nodes(vendor="nvidia", card_count=2, runner=legacy_runner),
+            {0: 0, 1: 1},
+        )
+
+    def test_interconnect_ignores_legend_on_pcie_nvidia_and_ascend(self) -> None:
+        nvidia_pcie_topo = (
+            "\tGPU0\tGPU1\tCPU Affinity\tNUMA Affinity\tGPU NUMA ID\n"
+            "GPU0\tX\tPIX\t0-31\t0\tN/A\n"
+            "GPU1\tPIX\tX\t0-31\t0\tN/A\n"
+            "\n"
+            "Legend:\n"
+            "  NV# = Connection traversing a bonded set of # NVLinks\n"
+        )
+        fabric_nv_pcie, _ = probe_hardware_fabric(
+            vendor="nvidia",
+            arch="x86_64",
+            card_count=2,
+            runner=_FakeRunner({("nvidia-smi", "topo", "-m"): nvidia_pcie_topo}),
+        )
+        self.assertEqual(fabric_nv_pcie.interconnect, "pcie")
+
+        ascend_pcie_topo = (
+            "        NPU0    NPU1    CPU Affinity\n"
+            "NPU0    X       PIX     0-31\n"
+            "NPU1    PIX     X       0-31\n"
+            "Legend:\n"
+            "  HCCS = Connection traversing on-chip HCCS\n"
+        )
+        fabric_asc_pcie, _ = probe_hardware_fabric(
+            vendor="ascend",
+            arch="aarch64",
+            card_count=2,
+            runner=_FakeRunner({("npu-smi", "info", "-t", "topo"): ascend_pcie_topo}),
+        )
+        self.assertEqual(fabric_asc_pcie.interconnect, "pcie")
+
+    def test_hygon_hcu_and_ascend_single_column_pid_and_numa_parity(self) -> None:
+        hy_runner = _FakeRunner(
+            {
+                ("hy-smi", "--showpids"): (
+                    "PID     PROCESS NAME    GPU\n"
+                    "4201    vllm            HCU[0] HCU[1]\n"
+                    "4202    sglang          GPU[2,3]\n"
+                    "4203    python3         4\n"
+                ),
+                ("hy-smi", "--showtoponuma"): (
+                    "HCU[0] : NUMA Node: 0\n"
+                    "HCU[1] : NUMA Node: 1\n"
+                ),
+            }
+        )
+        self.assertEqual(
+            collect_smi_pid_device_map(vendor="hygon", runner=hy_runner),
+            {4201: (0, 1), 4202: (2, 3), 4203: (4,)},
+        )
+        self.assertEqual(
+            probe_device_numa_nodes(vendor="hygon", card_count=2, runner=hy_runner),
+            {0: 0, 1: 1},
+        )
+        ctr = ContainerWorkload(
+            container_id="hcu-ctr",
+            allocated_devices=("/dev/hcu0", "/dev/dcu1"),
+        )
+        devs, src = attribute_instance_devices(pid=None, container=ctr)
+        self.assertEqual(src, "device_mount")
+        self.assertEqual(devs, (0, 1))
+
+        asc_runner = _FakeRunner(
+            {
+                ("npu-smi", "info"): (
+                    "| NPU   Chip    | Process id    | Process name   |\n"
+                    "| 0     0       | 3101          | vllm           |\n"
+                    "| 1             | 3102          | mindie         |\n"
+                )
+            }
+        )
+        self.assertEqual(
+            collect_smi_pid_device_map(vendor="ascend", runner=asc_runner),
+            {3101: (0,), 3102: (1,)},
+        )
+
+    def test_proc_safe_env_uses_shared_whitelist_and_strips_secrets(self) -> None:
+        from inferbench.adapters.collectors.device_attribution import read_proc_safe_env
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            pdir = root / "proc" / "7777"
+            pdir.mkdir(parents=True)
+            (pdir / "environ").write_bytes(
+                b"VLLM_DP_RANK=1\x00HCCL_WHITELIST_DISABLE=1\x00"
+                b"VLLM_DP_API_TOKEN=secret\x00CUDA_VISIBLE_DEVICES=0,1\x00"
+            )
+            env = read_proc_safe_env(7777, fs_root=root)
+            self.assertEqual(
+                env,
+                {
+                    "VLLM_DP_RANK": "1",
+                    "HCCL_WHITELIST_DISABLE": "1",
+                    "CUDA_VISIBLE_DEVICES": "0,1",
+                },
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
