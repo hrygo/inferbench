@@ -81,6 +81,8 @@ class TestSelfExtractingInstaller(unittest.TestCase):
 
             ok = subprocess.run(["bash", str(run_path), "--verify-only"], capture_output=True, text=True)
             self.assertEqual(ok.returncode, 0, ok.stderr)
+            self.assertIn("Preparing embedded offline payload", ok.stdout)
+            self.assertIn("Verifying embedded payload SHA-256", ok.stdout)
             self.assertIn("OK: payload SHA-256 verified", ok.stdout)
 
             tampered = root / "tampered.run"
@@ -169,6 +171,10 @@ class TestSelfExtractingInstaller(unittest.TestCase):
             self.assertTrue(recorded[1].startswith(str(staging_root)))
             self.assertTrue(recorded[1].endswith(".tar.gz"))
             self.assertEqual(recorded[2:], ["--port", "8800"])
+            self.assertIn("Verifying embedded payload SHA-256", result.stdout)
+            self.assertIn("OK: payload SHA-256 verified", result.stdout)
+            self.assertIn("Extracting embedded installer", result.stdout)
+            self.assertIn("Running embedded installer", result.stdout)
             self.assertEqual(list(staging_root.glob("inferbench-sfx.*")), [])
 
     def test_run_exports_original_installer_location_for_kit_seeding(self) -> None:
@@ -216,6 +222,7 @@ class TestSelfExtractingInstaller(unittest.TestCase):
                 ["bash", str(run_path)], env=env, capture_output=True, text=True
             )
             self.assertEqual(result.returncode, 7)
+            self.assertIn("Running embedded installer", result.stdout)
             self.assertEqual(list(staging_root.glob("inferbench-sfx.*")), [])
 
     def test_all_mode_invokes_unified_installer(self) -> None:
