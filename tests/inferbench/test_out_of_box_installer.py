@@ -134,6 +134,10 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             self.assertIn(f"OK: [{role}] runtime and dependencies verified", text)
             self.assertIn("Waiting up to 60s", text)
             self.assertIn(f"still waiting for {service} health", text)
+            # Bash's `_` special variable is overwritten by command arguments, so
+            # arithmetic progress checks must use a dedicated loop variable.
+            self.assertIn("for attempt in $(seq 1 30); do", text)
+            self.assertNotIn("(( _ %", text)
 
     def test_role_installers_have_process_fallback_and_full_rollback_state(self) -> None:
         for path in (_CONTROL, _AGENT):

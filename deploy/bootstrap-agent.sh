@@ -568,7 +568,7 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   HEALTH_OK=0
   HEALTH_ENDPOINT="${SCHEME}://127.0.0.1:${AGENT_PORT}/v1/health"
   echo "==> [agent] Waiting up to 60s for agent health at ${HEALTH_ENDPOINT}..."
-  for _ in $(seq 1 30); do
+  for attempt in $(seq 1 30); do
     CURRENT_PID="$(current_agent_pid)"
     if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
       && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
@@ -591,8 +591,8 @@ PY
       echo "OK: [agent] healthy (pid=${CURRENT_PID}, port=${AGENT_PORT})"
       break
     fi
-    if (( _ % 5 == 0 )); then
-      echo "    ... still waiting for agent health (attempt ${_}/30)"
+    if (( attempt % 5 == 0 )); then
+      echo "    ... still waiting for agent health (attempt ${attempt}/30)"
     fi
     sleep 2
   done

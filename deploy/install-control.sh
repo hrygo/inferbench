@@ -524,7 +524,7 @@ if [[ "$EFFECTIVE_MANAGER" != "none" ]]; then
   HEALTH_OK=0
   HEALTH_ENDPOINT="http://127.0.0.1:${CONTROL_PORT}/v1/health"
   echo "==> [control] Waiting up to 60s for control plane health at ${HEALTH_ENDPOINT}..."
-  for _ in $(seq 1 30); do
+  for attempt in $(seq 1 30); do
     CURRENT_PID="$(current_control_pid)"
     if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
       && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
@@ -541,8 +541,8 @@ PY
       echo "OK: [control] control plane healthy (pid=${CURRENT_PID}, port=${CONTROL_PORT})"
       break
     fi
-    if (( _ % 5 == 0 )); then
-      echo "    ... still waiting for control plane health (attempt ${_}/30)"
+    if (( attempt % 5 == 0 )); then
+      echo "    ... still waiting for control plane health (attempt ${attempt}/30)"
     fi
     sleep 2
   done
