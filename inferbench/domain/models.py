@@ -696,11 +696,11 @@ class NormalizedBenchResult:
     cache_hit_rate: float | None = None
     hbm_peak_pct: float | None = None
     ram_peak_pct: float | None = None
-    retracted_delta: int = 0
-    ttft_gt_120s_count: int = 0
-    finish_length_count: int = 0
-    empty_content_count: int = 0
-    tag_leak_count: int = 0
+    retracted_delta: int | None = 0
+    ttft_gt_120s_count: int | None = 0
+    finish_length_count: int | None = 0
+    empty_content_count: int | None = 0
+    tag_leak_count: int | None = 0
     extra: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:

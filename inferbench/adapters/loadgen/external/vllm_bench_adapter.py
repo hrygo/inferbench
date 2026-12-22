@@ -6,6 +6,8 @@ from pathlib import Path
 
 from inferbench.adapters.loadgen.external.base import (
     BaseExternalRunnerAdapter,
+    as_bool,
+    build_traces_from_detailed_arrays,
     load_first_json,
     normalize_base_url,
     offline_model_env,
@@ -13,7 +15,7 @@ from inferbench.adapters.loadgen.external.base import (
     pick_int,
     resolve_tokenizer_path,
 )
-from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, StageSpec
+from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
 
 
 class VLLMBenchAdapter(BaseExternalRunnerAdapter):
@@ -50,6 +52,8 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             "--result-filename",
             "vllm_bench_result.json",
         ]
+        if as_bool(extra.get("save_detailed", True)):
+            cmd.append("--save-detailed")
         if tokenizer_path:
             cmd.extend(["--tokenizer", tokenizer_path])
         if dataset_path:
@@ -117,3 +121,22 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             e2e_p95_ms=pick_float(raw, "p95_e2el_ms", "p95_e2e_latency_ms", "e2e_p95_ms"),
             agg_output_tps=pick_float(raw, "output_throughput", "total_token_throughput"),
         )
+
+    def parse_traces(
+        self,
+        spec: StageSpec,
+        *,
+        out_dir: Path,
+    ) -> tuple[tuple[RequestTraceRecord, ...], str]:
+        try:
+            raw = load_first_json(out_dir, "", preferred_names=("vllm_bench_result.json",))
+        except Exception:
+            return (), ""
+        traces = build_traces_from_detailed_arrays(
+            raw,
+            engine_label=self.engine_name.value,
+            profile=spec.profile,
+            worker_url=normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=False),
+            trace_source="vllm_bench_detailed",
+        )
+        return (traces, "vllm_bench_detailed") if traces else ((), "")

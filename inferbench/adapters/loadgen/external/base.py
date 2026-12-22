@@ -6,11 +6,13 @@ import json
 import threading
 import time
 from abc import ABC, abstractmethod
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, ToolAvailability
-from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, StageSpec
+from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
+from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
 from inferbench.ports.loadgen import LoadGenExecutionResult
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -89,6 +91,15 @@ class BaseExternalRunnerAdapter(ABC):
         out_dir: Path,
         wall_sec: float,
     ) -> NormalizedBenchResult: ...
+
+    def parse_traces(
+        self,
+        spec: StageSpec,
+        *,
+        out_dir: Path,
+    ) -> tuple[tuple[RequestTraceRecord, ...], str]:
+        """Extract normalized per-request traces from upstream artifacts when available."""
+        return (), ""
 
     def run(
         self,
@@ -171,16 +182,26 @@ class BaseExternalRunnerAdapter(ABC):
             )
 
         normalized = self.parse_output(spec, stdout=res.stdout, out_dir=out_dir, wall_sec=wall_sec)
+        traces, trace_source = self.parse_traces(spec, out_dir=out_dir)
+        normalized = _apply_external_evidence_lineage(
+            normalized,
+            spec=spec,
+            traces=traces,
+            trace_source=trace_source,
+        )
         raw_files = tuple(sorted(p for p in out_dir.rglob("*") if p.is_file()))
         return LoadGenExecutionResult(
             normalized=normalized,
-            traces=(),
+            traces=traces,
             raw_output_files=raw_files,
             extra_metadata={
                 "external_argv": argv,
                 "job_id": job_id,
                 "tool_source": invocation.source,
                 "tool_version": availability.version,
+                "telemetry_level": normalized.extra.get("telemetry_level"),
+                "trace_source": trace_source or "none",
+                "trace_count": len(traces),
             },
         )
 
@@ -320,3 +341,140 @@ def offline_model_env(spec: StageSpec, *, allow_dataset: bool = False) -> dict[s
         "TRANSFORMERS_OFFLINE": "1",
         "HF_DATASETS_OFFLINE": "1",
     }
+
+
+AGGREGATE_ONLY_UNSUPPORTED_METRICS: tuple[str, ...] = (
+    "ttft_gt_120s_count",
+    "template_breakdown",
+    "tool_call_valid_rate",
+    "schema_valid_rate",
+    "reasoning_tokens_ratio",
+    "cold_vs_warm_speedup",
+    "empty_content_count",
+    "tag_leak_count",
+)
+
+
+def _apply_external_evidence_lineage(
+    normalized: NormalizedBenchResult,
+    *,
+    spec: StageSpec,
+    traces: tuple[RequestTraceRecord, ...],
+    trace_source: str,
+) -> NormalizedBenchResult:
+    """Attach unambiguous telemetry_level, semantic_scope, and unsupported_metrics lineage (Issue #22)."""
+
+    extra = dict(normalized.extra or {})
+    if traces:
+        ttft_gt_120s = sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
+        extra["telemetry_level"] = "per_request"
+        extra["trace_source"] = trace_source or f"{normalized.engine.value}_detailed"
+        extra.setdefault("semantic_scope", str(spec.extra_params.get("semantic_scope") or "full"))
+        extra["evidence_lineage"] = {
+            "telemetry_level": "per_request",
+            "trace_source": extra["trace_source"],
+            "trace_count": len(traces),
+            "unsupported_metrics": {},
+        }
+        return replace(
+            normalized,
+            ttft_gt_120s_count=ttft_gt_120s,
+            finish_length_count=None,
+            empty_content_count=None,
+            tag_leak_count=None,
+            extra=extra,
+        )
+
+    reason = (
+        f"{normalized.engine.value} returned aggregate summary only without per-request traces; "
+        "per-request derived metrics are unsupported rather than 0"
+    )
+    unsupported = {k: {"status": "unsupported", "reason": reason} for k in AGGREGATE_ONLY_UNSUPPORTED_METRICS}
+    extra["telemetry_level"] = "aggregate"
+    extra["trace_source"] = "none"
+    extra.setdefault("semantic_scope", str(spec.extra_params.get("semantic_scope") or "generic"))
+    extra["unsupported_metrics"] = unsupported
+    extra["evidence_lineage"] = {
+        "telemetry_level": "aggregate",
+        "trace_source": "none",
+        "trace_count": 0,
+        "unsupported_metrics": unsupported,
+    }
+    return replace(
+        normalized,
+        retracted_delta=None,
+        ttft_gt_120s_count=None,
+        finish_length_count=None,
+        empty_content_count=None,
+        tag_leak_count=None,
+        extra=extra,
+    )
+
+
+def build_traces_from_detailed_arrays(
+    raw: Mapping[str, Any],
+    *,
+    engine_label: str,
+    profile: str,
+    worker_url: str,
+    trace_source: str,
+) -> tuple[RequestTraceRecord, ...]:
+    """Normalize per-request array fields (ttfts/itls/input_lens/output_lens/errors) into RequestTraceRecord."""
+
+    ttfts = raw.get("ttfts") if isinstance(raw.get("ttfts"), list) else []
+    input_lens = raw.get("input_lens") if isinstance(raw.get("input_lens"), list) else []
+    output_lens = raw.get("output_lens") if isinstance(raw.get("output_lens"), list) else []
+    itls = raw.get("itls") if isinstance(raw.get("itls"), list) else []
+    e2els = raw.get("e2els") if isinstance(raw.get("e2els"), list) else (
+        raw.get("e2e_latencies") if isinstance(raw.get("e2e_latencies"), list) else []
+    )
+    errors = raw.get("errors") if isinstance(raw.get("errors"), list) else []
+
+    n = max(len(ttfts), len(output_lens), len(e2els))
+    if n <= 0:
+        return ()
+
+    now_ns = time.time_ns()
+    records: list[RequestTraceRecord] = []
+    for idx in range(n):
+        ttft_s = ttfts[idx] if idx < len(ttfts) else None
+        e2e_s = e2els[idx] if idx < len(e2els) else None
+        p_tok = int(input_lens[idx]) if idx < len(input_lens) and input_lens[idx] is not None else 0
+        c_tok = int(output_lens[idx]) if idx < len(output_lens) and output_lens[idx] is not None else 0
+        err_msg = str(errors[idx] or "").strip() if idx < len(errors) else ""
+        ttft_ms = round(float(ttft_s) * 1000.0, 2) if isinstance(ttft_s, (int, float)) and not isinstance(ttft_s, bool) else None
+        e2e_ms = round(float(e2e_s) * 1000.0, 2) if isinstance(e2e_s, (int, float)) and not isinstance(e2e_s, bool) else None
+        itl_entry = itls[idx] if idx < len(itls) else None
+        itl_ms: float | None = None
+        tpot_ms: float | None = None
+        if isinstance(itl_entry, list) and itl_entry:
+            vals = [float(x) * 1000.0 for x in itl_entry if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            if vals:
+                itl_ms = round(max(vals), 2)
+                tpot_ms = round(sum(vals) / len(vals), 2)
+        elif isinstance(itl_entry, (int, float)) and not isinstance(itl_entry, bool):
+            itl_ms = round(float(itl_entry) * 1000.0, 2)
+        if tpot_ms is None and e2e_ms is not None and ttft_ms is not None and c_tok >= 2:
+            tpot_ms = round(max(0.0, e2e_ms - ttft_ms) / (c_tok - 1), 2)
+        records.append(
+            RequestTraceRecord(
+                req_id=f"{engine_label}_req_{idx:05d}",
+                ts_start_ns=now_ns,
+                ts_end_ns=now_ns + int((e2e_ms or 0.0) * 1_000_000),
+                template_id=profile or engine_label,
+                prompt_sha256="",
+                prompt_tokens=p_tok,
+                completion_tokens=c_tok,
+                ttft_ms=ttft_ms,
+                tpot_ms=tpot_ms,
+                itl_ms=itl_ms,
+                e2e_ms=e2e_ms,
+                http_status=500 if err_msg else 200,
+                error_code=err_msg[:64],
+                worker_url=worker_url,
+                token_count_source=trace_source,
+                tpot_basis=trace_source if tpot_ms is not None else "",
+                itl_basis=trace_source if itl_ms is not None else "",
+            )
+        )
+    return tuple(records)

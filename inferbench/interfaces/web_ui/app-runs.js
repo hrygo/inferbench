@@ -318,7 +318,15 @@ function renderDetail(data) {
     ui.detailKpis.hidden = true;
   }
 
-  ui.detailInsights.innerHTML = latestRun ? renderInsightsSection(summary.atomic_insights, latestRun, summary.error) : "";
+  let lineageBanner = "";
+  if (summary.semantic_scope === "generic" || summary.telemetry_level === "aggregate" || (summary.unsupported_metrics && Object.keys(summary.unsupported_metrics).length)) {
+    const unsupKeys = summary.unsupported_metrics && typeof summary.unsupported_metrics === "object" ? Object.keys(summary.unsupported_metrics) : [];
+    lineageBanner = '<div class="insight-chip" style="margin-bottom:8px;"><span>证据级别</span><strong>' +
+      esc((summary.semantic_scope || "generic") + " · " + (summary.telemetry_level || "aggregate")) +
+      (unsupKeys.length ? (" · 未采集指标 " + unsupKeys.length + " 项（unsupported）") : "") +
+      '</strong></div>';
+  }
+  ui.detailInsights.innerHTML = latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "";
 
   if (ui.detailObserve && typeof renderLiveMissionControl === "function") {
     const insights = summary.atomic_insights && typeof summary.atomic_insights === "object" ? summary.atomic_insights : {};

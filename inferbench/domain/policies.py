@@ -84,7 +84,7 @@ class GateEvaluation:
 
 
 def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
-    """Evaluate single-run fail-closed safety guardrails."""
+    """Evaluate single-run fail-closed safety guardrails using only observed metrics."""
     checks: list[GateCheck] = [
         GateCheck(
             name="error_count",
@@ -92,19 +92,25 @@ def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
             actual=result.error_count,
             threshold="== 0",
         ),
-        GateCheck(
-            name="retracted_delta",
-            passed=result.retracted_delta == 0,
-            actual=result.retracted_delta,
-            threshold="== 0",
-        ),
-        GateCheck(
-            name="ttft_gt_120s_count",
-            passed=result.ttft_gt_120s_count == 0,
-            actual=result.ttft_gt_120s_count,
-            threshold="== 0",
-        ),
     ]
+    if result.retracted_delta is not None:
+        checks.append(
+            GateCheck(
+                name="retracted_delta",
+                passed=result.retracted_delta == 0,
+                actual=result.retracted_delta,
+                threshold="== 0",
+            )
+        )
+    if result.ttft_gt_120s_count is not None:
+        checks.append(
+            GateCheck(
+                name="ttft_gt_120s_count",
+                passed=result.ttft_gt_120s_count == 0,
+                actual=result.ttft_gt_120s_count,
+                threshold="== 0",
+            )
+        )
     if result.hbm_peak_pct is not None:
         checks.append(
             GateCheck(
