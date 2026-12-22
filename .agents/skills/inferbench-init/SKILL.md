@@ -31,7 +31,7 @@ description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、
 
 ## 1. 六种安装路径
 
-### 路径 A：气隙自解压 `.run` 安装器（Linux 生产推荐）
+### 路径 A：离线自解压 `.run` 安装器（Linux 生产推荐）
 
 先做离线校验，再按角色执行（主入口支持 `--mode all | control | agent`，默认 `all`）：
 
