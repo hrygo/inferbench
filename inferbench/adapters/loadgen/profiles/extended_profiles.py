@@ -10,6 +10,7 @@ import random
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, round_robin_route
 from inferbench.adapters.loadgen.profiles.atomic_profiles import (
+    _apply_thinking_control,
     _build_repo_context,
     _chat_payload,
     _default_urls,
@@ -184,7 +185,8 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
         "Return ONLY a valid JSON object matching this exact schema: "
         '{"summary": "<string>", "severity": "low"|"medium"|"high", '
         '"findings": [{"id": "<string>", "component": "<string>", "risk": "<string>"}], '
-        '"actions": ["<string>"]}. Do not wrap with extra prose or raw </think> tags.'
+        '"actions": ["<string>"]}. Do not wrap with extra prose or raw </think> tags. '
+        "Keep every string concise (one sentence each) and return at most 2 findings and 2 actions."
     )
     topics = (
         "Audit HBM peak utilization climbing from 78% to 94% during 32K prefill bursts.",
@@ -196,6 +198,7 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
     for i in range(max(1, spec.num_requests)):
         prompt = f"Incident #{i + 1}: {topics[i % len(topics)]}\nEmit the structured triage report JSON."
         payload = _chat_payload(model=spec.model, system=system, content=prompt, max_tokens=spec.max_tokens)
+        payload = _apply_thinking_control(payload, spec)
         if use_rf:
             payload["response_format"] = {"type": "json_object"}
         requests.append(
