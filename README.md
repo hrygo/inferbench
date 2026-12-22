@@ -92,6 +92,7 @@ InferBench 将 **AI Agent 与 CLI 视为一等操作入口**，与浅/深/自动
 ### 6. 双架构气隙交付与零摩擦运维
 
 - **自解压 `.run` 统一安装器**：`inferbench build-kit --arch multi --emit-run` 产出 `x86_64`（Hygon BW1100）与 `aarch64`（Ascend 910B3）双架构离线包与 SHA-256 自校验主安装器，内嵌便携 Python 运行时（目标机免 pip / 免外网）。
+- **macOS ARM64 离线分析包**：GitHub Release 额外附带 `inferbench-analysis-macos-arm64-<date>.tar.gz`，内嵌 Apple Silicon Python 运行时、分析依赖、`bin/inferbench`、Skills 与 `deploy/k8s/` 仿真脚本。macOS 侧仅做离线分析和本机 K8s 仿真宿主（真实 Control Plane / Agent 跑在 Linux arm64 容器中），不提供原生 macOS 控制面、launchd/systemd 或 `.run` 安装器。
 - **环境自适应托管**：支持 `--mode all|control|agent` 与 `--service-manager auto|systemd|process|none`，容器或受限环境自动切换纯进程托管，支持非 root 自定义根目录（`--install-root "$HOME/inferbench"`）。
 - **原子升级与 60s 回滚**：部署至 `releases/<timestamp>_<pid>` 并原子切换 `current` 软链，升级后 60s 健康检查失败自动回退旧版本；SQLite 状态持久隔离不丢失。
 - **SSH 批量纳管（UI/CLI 双轨）**：安装包发现上传（≤ 512 MiB）、SSH 预检、root 自动安装 / 非 root 返回 `sudo` 手工命令；密码仅经环境变量、权限 `600` 文件或 stdin 传递，通过临时 `SSH_ASKPASS` 使用，零落盘零回显。
@@ -191,6 +192,8 @@ inferbench publication export --db ./var/inferbench_warehouse.db \
   --out ./publication.json --dry-run
 ```
 
+Apple Silicon macOS 工作站可直接从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，解压后以 `./bin/inferbench` 运行同一套 `analyze` / `warehouse` / `publication export` 命令，无需宿主 Python、pip 或联网；详见[部署文档](docs/deployment.md)。该包不安装原生控制面服务，也不含 `.run` 安装器；本机 Docker Desktop Kubernetes 仅作为 `deploy/k8s/` 仿真宿主。
+
 ## 安全与合规模型
 
 - **确定性与并发安全**：Control Plane 使用 SQLite WAL 与单调 `resource_version` 乐观锁；已完成的 run 与已封存的证据修订均不可变。
@@ -244,6 +247,7 @@ inferbench publication export --db ./var/inferbench_warehouse.db \
 | `inferbench analyze` / `compare` | 脱敏离线待分析包副本分析与 S1 六门禁 A/B 对比 |
 | `inferbench warehouse ...` / `publication export` / `evidence verify` | 证据仓、Vault 校验、不可变修订与 v2 摘要发布 |
 | `inferbench build-kit [--emit-run]` / `toolchain status` | 双架构气隙包 / 自解压 `.run` 构建与外部引擎探测 |
+| `inferbench build-analysis-bundle` | 构建 Apple Silicon macOS ARM64 离线分析包（仅分析 + K8s 仿真宿主，不含原生控制面） |
 
 </details>
 

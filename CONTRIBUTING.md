@@ -39,6 +39,18 @@ git diff --check
 
 CI runs Python 3.12 and 3.13, then builds the sdist and wheel and smoke-installs each capability extra in a clean environment outside the checkout. Testing the real Kubernetes simulation (`deploy/k8s/verify-k8s.sh`) is optional and writes to a local cluster — only run it on a cluster you own.
 
+## Publishing a release
+
+1. Update `inferbench.__version__` and the release notes on `main`.
+2. Create and push a canonical tag `v<version>` that exactly matches `inferbench.__version__`.
+3. Publish the GitHub Release for that tag. The `Release distributions` workflow builds the sdist, wheel, both self-contained offline kits with their self-extracting `.run` installers, and the Apple Silicon macOS ARM64 offline-analysis bundle; verifies the exact artifacts, checksums, and build provenance; then attaches them to the Release.
+
+The macOS ARM64 bundle (`inferbench-analysis-macos-arm64-<date>.tar.gz`) is built and smoke-tested on a `macos-15` ARM64 runner via `inferbench build-analysis-bundle`. It is an offline-analysis and local Kubernetes simulation host only: it carries a native Python runtime, analysis dependencies and `bin/inferbench`, but no native control plane, no systemd/launchd unit and no `.run` installer. Do not run the local Kubernetes simulation on a cluster you do not own; it rewrites resources in its namespace.
+
+The workflow runs only on a published Release. It refuses a tag that does not match the package version, checks that the released commit is still the tag target before upload, and never overwrites an existing asset. On a retry, byte-identical assets are skipped and differing content fails closed.
+
+Because assets are attached after the `published` event, this flow requires GitHub immutable releases to remain disabled. If immutable releases are enabled later, move the build to a draft-release flow and attach every asset before publishing.
+
 ## Pull requests
 
 - use a short-lived branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`);

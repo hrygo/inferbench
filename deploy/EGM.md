@@ -8,6 +8,8 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 `deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中直接执行 `.run`，验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
 
+`inferbench build-analysis-bundle` 是唯一的非 Linux 发行形态：产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`，面向 Apple Silicon macOS 的离线分析与本机 K8s 仿真宿主。它不调用本目录的安装器，不生成 `.run`、systemd 模板或 launchd 配置，也不写系统目录；真实的 Control Plane / Node Agent 仍运行在 Docker Desktop Kubernetes 的 Linux arm64 容器内。包内 `deploy/k8s/` 与 `docs/architecture/inference-optimization/specs/1221/` 供仿真宿主使用，`.dockerignore` 将 `runtime/`、`pydeps/` 排除出镜像构建上下文。`verify-installer-k8s.sh` 依赖 `.run`，不在 macOS 分析包内，需在 Linux 构建产物或源码仓库中运行。
+
 ## Interface
 
 - `deploy/install-inferbench.sh`：统一入口，必需 `--kit-tar`；`--mode all|control|agent`（默认 `all`，`join` 为 `agent` 别名）。支持 `--install-root`、`--env-dir`、`--service-manager auto|systemd|process|none`、`--token`、`--token-file`、`--python-bin`、`--version`、`--allow-non-root`；控制面参数 `--control-port`、`--state-dir`、`--advertise-host`、`--dsh-group`；Agent 参数 `--control-url`、`--agent-port`、`--node-id`、`--host-ip`、`--vendor`、`--work-dir`、`--keep-releases`。
@@ -17,6 +19,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
 - `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
 - `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
+- macOS ARM64 分析包内的 `ANALYSIS_QUICKSTART.md` / `bundle_manifest.json`：分别记录解压、离线分析、K8s 仿真命令与 `schema`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、`has_bundled_runtime`、`has_pydeps`、`file_count`、`files`；不包含 `install-inferbench.sh` 与 systemd 模板。
 
 ## Invariants
 
@@ -79,3 +82,4 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - 构建 `.run`: `inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`
 - 本机 Kubernetes 安装包闭环：`INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh`
 - 本机 Kubernetes 业务闭环：`bash deploy/k8s/verify-k8s.sh`
+- macOS ARM64 离线分析包：`inferbench build-analysis-bundle --repo-root . --output-dir dist`（在 `macos-15` ARM64 runner 上构建；Release 工作流会解包后执行 `./bin/inferbench --version`、`analyze`、`warehouse migrate`/`ingest`/`inspect` 冒烟，并 `bash -n` 校验 `deploy/k8s` 脚本）
