@@ -48,6 +48,7 @@ function initWorkspaceUi() {
   ui.sidebarHealth = $("sidebar-health");
   ui.sidebarHealthTitle = $("sidebar-health-title");
   ui.sidebarHealthCopy = $("sidebar-health-copy");
+  ui.sidebarVersion = $("sidebar-version");
   ui.lastUpdated = $("last-updated");
   ui.overviewHero = $("overview-hero");
   ui.overviewHeroBadge = $("overview-hero-badge");
@@ -134,13 +135,18 @@ function renderHealthFromState() {
   const h = state.health || {};
   const isOk = String(h.status || "").toLowerCase() === "ok";
   const nodeCount = h.node_count !== undefined ? h.node_count : state.nodes.length;
+  const verLabel = h.version ? ("v" + h.version) : "v—";
   ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
-  ui.healthPillText.textContent = isOk ? ("v" + (h.version || "?") + " · " + nodeCount + " 节点") : ("降级 · " + (h.status || "unknown"));
+  ui.healthPillText.textContent = isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "unknown"));
   if (ui.sidebarHealth) ui.sidebarHealth.setAttribute("data-state", isOk ? "ok" : "fail");
   ui.sidebarHealthTitle.textContent = isOk ? "控制面正常" : "控制面降级";
   ui.sidebarHealthCopy.textContent = isOk ? ("协议 " + (h.protocol_version || "?") + " · " + nodeCount + " 节点") : String(h.status || "unknown");
+  if (ui.sidebarVersion) {
+    ui.sidebarVersion.textContent = verLabel;
+    ui.sidebarVersion.title = "控制面 " + verLabel + " · 协议 " + (h.protocol_version || "—");
+  }
   ui.diagnosticsStatus.textContent = isOk ? "正常" : "降级";
-  ui.diagnosticsVersion.textContent = "v" + (h.version || "—");
+  ui.diagnosticsVersion.textContent = verLabel;
   ui.diagnosticsProtocol.textContent = String(h.protocol_version || "—");
   ui.diagnosticsCounts.textContent = nodeCount + " 节点 / " + state.experiments.length + " 实验";
   if (ui.overviewHeroMeta) {
@@ -155,6 +161,10 @@ function setHealthIdle(text) {
   if (ui.sidebarHealth) ui.sidebarHealth.setAttribute("data-state", "idle");
   ui.sidebarHealthTitle.textContent = text === "未连接" ? "等待连接" : text;
   ui.sidebarHealthCopy.textContent = "访问令牌";
+  if (ui.sidebarVersion) {
+    ui.sidebarVersion.textContent = "v—";
+    ui.sidebarVersion.title = "控制面版本";
+  }
   ui.diagnosticsStatus.textContent = text;
   if (ui.overviewHeroMeta) ui.overviewHeroMeta.hidden = true;
 }
@@ -491,6 +501,7 @@ function wireWorkspaceEvents() {
   ui.btnConnectBack.addEventListener("click", () => { ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
   ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
   ui.healthPill.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
+  if (ui.sidebarHealth) ui.sidebarHealth.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
 
   document.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-view-target]") : null;
