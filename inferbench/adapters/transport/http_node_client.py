@@ -108,13 +108,24 @@ class HttpNodeClient:
             },
         )
 
-    def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int) -> Lease:
-        d = self._request_json(
-            node,
-            "POST",
-            "/v1/lease/acquire",
-            {"run_id": run_id, "idempotency_key": idempotency_key, "holder": "control_plane", "ttl_sec": ttl_sec},
-        )
+    def acquire_lease(
+        self,
+        node: Node,
+        *,
+        run_id: str,
+        idempotency_key: str,
+        ttl_sec: int,
+        device_scope: tuple[int, ...] | None = None,
+    ) -> Lease:
+        body: dict[str, Any] = {
+            "run_id": run_id,
+            "idempotency_key": idempotency_key,
+            "holder": "control_plane",
+            "ttl_sec": ttl_sec,
+        }
+        if device_scope is not None:
+            body["device_scope"] = list(device_scope)
+        d = self._request_json(node, "POST", "/v1/lease/acquire", body)
         return Lease.from_dict(
             d,
             defaults={

@@ -289,9 +289,20 @@ class StageSpec:
     max_tokens: int = 256
     extra_params: dict[str, Any] = field(default_factory=dict)
     estimated_duration_sec: int = 120
+    service_id: str = ""
+    target_kind: str = ""
+    member_node_ids: tuple[str, ...] = ()
+    member_devices: dict[str, tuple[int, ...]] = field(default_factory=dict)
+    isolation_policy: str = ""
+    service_topology_fingerprint: str = ""
+
+    def effective_node_ids(self) -> tuple[str, ...]:
+        if self.member_node_ids:
+            return tuple(sorted({str(n).strip() for n in self.member_node_ids if str(n).strip()}))
+        return (self.node_id,) if self.node_id else ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "seq_no": self.seq_no,
             "stage_name": self.stage_name,
             "node_id": self.node_id,
@@ -307,6 +318,14 @@ class StageSpec:
             "extra_params": dict(self.extra_params),
             "estimated_duration_sec": self.estimated_duration_sec,
         }
+        if self.service_id or self.member_node_ids or self.target_kind or self.member_devices or self.isolation_policy:
+            out["service_id"] = self.service_id
+            out["target_kind"] = self.target_kind
+            out["member_node_ids"] = list(self.member_node_ids)
+            out["member_devices"] = {str(k): list(v) for k, v in self.member_devices.items()}
+            out["isolation_policy"] = self.isolation_policy or "exclusive_nodes"
+            out["service_topology_fingerprint"] = self.service_topology_fingerprint
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> StageSpec:
@@ -314,7 +333,7 @@ class StageSpec:
         values = _known_dataclass_values(cls, data)
         values["seq_no"] = int(values["seq_no"])
         values["stage_name"] = str(values["stage_name"])
-        values["node_id"] = str(values["node_id"])
+        values["node_id"] = str(values.get("node_id", ""))
         values["profile"] = str(values["profile"])
         values["load_mode"] = LoadMode(str(values.get("load_mode", LoadMode.REMOTE.value)))
         values["engine"] = LoadGenEngine(str(values.get("engine", LoadGenEngine.HTTPX.value)))
@@ -326,6 +345,22 @@ class StageSpec:
                 values[int_field] = int(values[int_field])
         if "extra_params" in values:
             values["extra_params"] = dict(values["extra_params"] or {})
+        if "service_id" in values:
+            values["service_id"] = str(values["service_id"] or "")
+        if "target_kind" in values:
+            values["target_kind"] = str(values["target_kind"] or "")
+        if "member_node_ids" in values:
+            values["member_node_ids"] = tuple(str(n) for n in (values["member_node_ids"] or ()) if str(n).strip())
+        if "member_devices" in values:
+            raw_md = values["member_devices"] or {}
+            values["member_devices"] = {
+                str(k): tuple(sorted({int(x) for x in (v or ()) if str(x).strip().isdigit()}))
+                for k, v in dict(raw_md).items()
+            }
+        if "isolation_policy" in values:
+            values["isolation_policy"] = str(values["isolation_policy"] or "exclusive_nodes")
+        if "service_topology_fingerprint" in values:
+            values["service_topology_fingerprint"] = str(values["service_topology_fingerprint"] or "")
         return cls(**values)
 
 

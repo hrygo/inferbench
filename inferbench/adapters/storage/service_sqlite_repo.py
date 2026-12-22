@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
+from inferbench.adapters.storage.sqlite_repo import LeaseConflictError
 from inferbench.domain.inference_service import (
     InferenceService,
     IsolationPolicy,
@@ -17,6 +19,7 @@ from inferbench.domain.inference_service import (
     ServiceSource,
     TargetKind,
 )
+from inferbench.domain.protocol import generate_id
 
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 
@@ -226,6 +229,208 @@ class SqliteServiceRepo:
                 (now_iso,),
             ).fetchall()
         return [self._row_to_lease_scope(r) for r in rows]
+
+    @staticmethod
+    def _has_legacy_leases_table(conn: sqlite3.Connection) -> bool:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'leases'"
+        ).fetchone()
+        return row is not None
+
+    def acquire_lease_scopes(
+        self,
+        scopes: Sequence[LeaseScope],
+        *,
+        now_iso: str,
+    ) -> list[LeaseScope]:
+        """Atomically acquire one or more node/device lease scopes in a single BEGIN IMMEDIATE transaction."""
+        if not scopes:
+            return []
+        ordered = sorted(scopes, key=lambda s: (s.node_id, s.scope_id))
+        acquired: list[LeaseScope] = []
+
+        with self._write_lock:
+            conn = sqlite3.connect(
+                str(self._db_path),
+                timeout=30.0,
+                check_same_thread=False,
+                isolation_level=None,
+            )
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode = WAL;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.execute("PRAGMA foreign_keys = ON;")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                has_legacy = self._has_legacy_leases_table(conn)
+                conn.execute("DELETE FROM lease_scopes WHERE expires_at <= ?", (now_iso,))
+                if has_legacy:
+                    conn.execute("DELETE FROM leases WHERE expires_at <= ?", (now_iso,))
+
+                for scope in ordered:
+                    # 1. Check conflict against active lease_scopes on this node.
+                    existing_rows = conn.execute(
+                        "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ?",
+                        (scope.node_id, now_iso),
+                    ).fetchall()
+                    for erow in existing_rows:
+                        existing = self._row_to_lease_scope(erow)
+                        if existing.run_id == scope.run_id:
+                            continue
+                        if scope.conflicts_with(existing):
+                            owner = existing.owner_name or existing.holder or "unknown"
+                            exp_txt = existing.experiment_id or "unknown"
+                            scope_txt = (
+                                f"devices={list(existing.device_scope)}"
+                                if existing.device_scope is not None
+                                else "exclusive_node"
+                            )
+                            raise LeaseConflictError(
+                                f"Node {scope.node_id} ({scope_txt}) is leased by {owner} "
+                                f"(run={existing.run_id}, experiment={exp_txt}) until {existing.expires_at}"
+                            )
+
+                    # 2. Check conflict against legacy whole-node leases table.
+                    if has_legacy:
+                        legacy = conn.execute(
+                            "SELECT * FROM leases WHERE node_id = ? AND expires_at > ?",
+                            (scope.node_id, now_iso),
+                        ).fetchone()
+                        if legacy is not None and str(legacy["run_id"]) != scope.run_id:
+                            owner = str(legacy["owner_name"] or legacy["holder"] or "unknown")
+                            exp_txt = str(legacy["experiment_id"] or "unknown")
+                            raise LeaseConflictError(
+                                f"Node {scope.node_id} is leased by {owner} "
+                                f"(run={legacy['run_id']}, experiment={exp_txt}) until {legacy['expires_at']}"
+                            )
+
+                # All checks passed; write every scope atomically.
+                for scope in ordered:
+                    scope_id = scope.scope_id or generate_id("lsc")
+                    eff_scope = LeaseScope(
+                        scope_id=scope_id,
+                        node_id=scope.node_id,
+                        service_id=scope.service_id,
+                        run_id=scope.run_id,
+                        experiment_id=scope.experiment_id,
+                        idempotency_key=scope.idempotency_key,
+                        holder=scope.holder,
+                        owner_name=scope.owner_name,
+                        device_scope=scope.device_scope,
+                        acquired_at=scope.acquired_at or now_iso,
+                        expires_at=scope.expires_at,
+                    )
+                    dev_json = (
+                        None
+                        if eff_scope.device_scope is None
+                        else json.dumps(list(eff_scope.device_scope))
+                    )
+                    conn.execute(
+                        "DELETE FROM lease_scopes WHERE node_id = ? AND run_id = ?",
+                        (eff_scope.node_id, eff_scope.run_id),
+                    )
+                    conn.execute(
+                        """
+                        INSERT INTO lease_scopes (
+                            scope_id, node_id, service_id, run_id, experiment_id,
+                            idempotency_key, holder, owner_name, device_scope_json,
+                            acquired_at, expires_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            eff_scope.scope_id,
+                            eff_scope.node_id,
+                            eff_scope.service_id,
+                            eff_scope.run_id,
+                            eff_scope.experiment_id,
+                            eff_scope.idempotency_key,
+                            eff_scope.holder,
+                            eff_scope.owner_name,
+                            dev_json,
+                            eff_scope.acquired_at,
+                            eff_scope.expires_at,
+                        ),
+                    )
+                    if has_legacy and eff_scope.device_scope is None:
+                        conn.execute(
+                            """
+                            INSERT INTO leases (
+                                node_id, run_id, idempotency_key, holder, owner_name,
+                                experiment_id, acquired_at, expires_at
+                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                            ON CONFLICT(node_id) DO UPDATE SET
+                                run_id = excluded.run_id,
+                                idempotency_key = excluded.idempotency_key,
+                                holder = excluded.holder,
+                                owner_name = excluded.owner_name,
+                                experiment_id = excluded.experiment_id,
+                                acquired_at = excluded.acquired_at,
+                                expires_at = excluded.expires_at
+                            """,
+                            (
+                                eff_scope.node_id,
+                                eff_scope.run_id,
+                                eff_scope.idempotency_key,
+                                eff_scope.holder,
+                                eff_scope.owner_name,
+                                eff_scope.experiment_id,
+                                eff_scope.acquired_at,
+                                eff_scope.expires_at,
+                            ),
+                        )
+                    acquired.append(eff_scope)
+
+                conn.execute("COMMIT")
+                return acquired
+            except Exception:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+            finally:
+                conn.close()
+
+    def release_lease_scopes(
+        self,
+        run_id: str,
+        *,
+        node_ids: Sequence[str] | None = None,
+    ) -> int:
+        with self._write_lock, self._connect() as conn:
+            has_legacy = self._has_legacy_leases_table(conn)
+            if node_ids:
+                nids = [str(n) for n in node_ids if str(n)]
+                if not nids:
+                    return 0
+                placeholders = ",".join("?" for _ in nids)
+                cur = conn.execute(
+                    f"DELETE FROM lease_scopes WHERE run_id = ? AND node_id IN ({placeholders})",
+                    [run_id, *nids],
+                )
+                if has_legacy:
+                    conn.execute(
+                        f"DELETE FROM leases WHERE run_id = ? AND node_id IN ({placeholders})",
+                        [run_id, *nids],
+                    )
+                return cur.rowcount
+            cur = conn.execute("DELETE FROM lease_scopes WHERE run_id = ?", (run_id,))
+            if has_legacy:
+                conn.execute("DELETE FROM leases WHERE run_id = ?", (run_id,))
+            return cur.rowcount
+
+    def renew_lease_scopes(self, run_id: str, *, new_expires_at: str) -> int:
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE lease_scopes SET expires_at = ? WHERE run_id = ?",
+                (new_expires_at, run_id),
+            )
+            if self._has_legacy_leases_table(conn):
+                conn.execute(
+                    "UPDATE leases SET expires_at = ? WHERE run_id = ?",
+                    (new_expires_at, run_id),
+                )
+            return cur.rowcount
 
     def purge_expired_lease_scopes(self, now_iso: str) -> int:
         with self._write_lock, self._connect() as conn:

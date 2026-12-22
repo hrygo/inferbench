@@ -19,7 +19,7 @@ from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
-from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
@@ -30,13 +30,17 @@ from inferbench.application.fleet import FleetService
 from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
 from inferbench.application.planning import PlanExperimentUseCase
+from inferbench.application.service_leases import (
+    acquire_agent_leases_ordered,
+    build_plan_lease_scopes,
+    release_agent_leases_reverse,
+)
 from inferbench.application.topology_service import TopologyService
 from inferbench.domain.models import (
     ActorKind,
     Arch,
     Experiment,
     ExperimentStatus,
-    Lease,
     LoadGenEngine,
     LoadMode,
     NodeCapabilities,
@@ -127,6 +131,7 @@ class ControlPlaneService:
         )
         self.planner = PlanExperimentUseCase(
             self.repo,
+            service_repo=self.service_repo,
             control_engine_checker=self._check_control_engine,
             known_profiles=frozenset(BUILTIN_PROFILES),
         )
@@ -157,6 +162,7 @@ class ControlPlaneService:
             transport=self.transport,
             loadgen_router=self.router,
             telemetry_store=self.telemetry_store,
+            service_repo=self.service_repo,
             event_callback=self._publish_event,
         )
 
@@ -845,10 +851,14 @@ class ControlPlaneService:
                 extra["sub_profile"] = str(s["sub_profile"])
             if s.get("target_port") and "target_port" not in extra:
                 extra["target_port"] = int(s["target_port"])
-            node_id = str(s["node_id"])
+            service_id = str(s.get("service_id") or "").strip()
+            node_id = str(s.get("node_id") or "").strip()
+            if not service_id and not node_id:
+                raise ValueError(f"Stage {s.get('stage_name', idx)!r} requires either node_id or service_id")
+            isolation_policy = str(s.get("isolation_policy") or "").strip()
             load_mode = LoadMode(str(s.get("load_mode", "remote")))
             resolved_urls = tuple(str(u) for u in (raw_urls or ()) if str(u).strip())
-            if not resolved_urls:
+            if not resolved_urls and not service_id:
                 resolved_urls = self._resolve_default_target_urls(
                     node_id=node_id,
                     load_mode=load_mode,
@@ -870,6 +880,8 @@ class ControlPlaneService:
                     max_tokens=int(s.get("max_tokens", 256)),
                     extra_params=extra,
                     estimated_duration_sec=int(s.get("estimated_duration_sec", 60)),
+                    service_id=service_id,
+                    isolation_policy=isolation_policy,
                 )
             )
         res = self.planner.execute(
@@ -880,13 +892,14 @@ class ControlPlaneService:
             owner_name=owner_name,
             notes=str(payload.get("notes", "")),
         )
+        target_nodes = sorted({nid for stage in res.plan.stages for nid in stage.effective_node_ids()})
         self._publish_event(
             {
                 "type": "experiment_planned",
                 "experiment_id": res.experiment.experiment_id,
                 "actor": actor.value,
                 "actor_name": res.experiment.owner_name,
-                "target_nodes": sorted({stage.node_id for stage in res.plan.stages}),
+                "target_nodes": target_nodes,
             }
         )
         return {
@@ -985,7 +998,11 @@ class ControlPlaneService:
         for exp in self.repo.list_experiments():
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
-            item["target_nodes"] = sorted({stage.node_id for stage in plan.stages}) if plan else []
+            item["target_nodes"] = (
+                sorted({nid for stage in plan.stages for nid in stage.effective_node_ids()})
+                if plan
+                else []
+            )
             out.append(item)
         return out
 
@@ -998,7 +1015,11 @@ class ControlPlaneService:
         latest_run = runs[0] if runs else None
         stages = [s.to_dict() for s in self.repo.list_run_stages(latest_run.run_id)] if latest_run else []
         live = self.orchestrator.get_live_snapshot(latest_run.run_id) if latest_run else None
-        target_nodes = sorted({stage.node_id for stage in plan.stages}) if plan else []
+        target_nodes = (
+            sorted({nid for stage in plan.stages for nid in stage.effective_node_ids()})
+            if plan
+            else []
+        )
         return {
             "experiment": exp.to_dict(),
             "plan": plan.to_dict() if plan else None,
@@ -1218,51 +1239,37 @@ class ControlPlaneService:
                 raise ValueError(f"No plan found for experiment {experiment_id}")
             now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.repo.purge_expired_leases(now_iso)
-            target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
-            for node_id in target_node_ids:
-                active = self.repo.get_lease(node_id)
-                if active is None:
-                    continue
-                owner = active.owner_name or active.holder or "unknown"
-                raise LeaseConflictError(
-                    f"Node {node_id} is leased by {owner} (experiment={active.experiment_id or 'unknown'}) "
-                    f"until {active.expires_at}; wait or choose another target"
-                )
+            self.service_repo.purge_expired_lease_scopes(now_iso)
+            target_node_ids = sorted({nid for stage in plan.stages for nid in stage.effective_node_ids()})
 
-            # Acquire every control-plane lease synchronously inside the confirm request
+            # Acquire every control-plane lease scope atomically inside the confirm request
             # so a concurrent confirmation gets 409 here instead of a 200 job that fails later.
             run_id = generate_id("run")
             lease_holder = executor_name or str(exp.owner_name or actor.value or "control_plane")
+            expires_iso = (datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
+                timespec="seconds"
+            )
             target_nodes: list[Any] = []
-            acquired_nodes: list[str] = []
-            try:
-                for node_id in target_node_ids:
-                    node = self.repo.get_node(node_id)
-                    if node is None:
-                        raise ValueError(f"Node missing during confirm: {node_id}")
-                    target_nodes.append(node)
-                    self.repo.acquire_lease(
-                        Lease(
-                            node_id=node.node_id,
-                            run_id=run_id,
-                            idempotency_key=idempotency_key,
-                            holder=lease_holder,
-                            acquired_at=now_iso,
-                            expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                timespec="seconds"
-                            ),
-                            owner_name=lease_holder,
-                            experiment_id=experiment_id,
-                        )
-                    )
-                    acquired_nodes.append(node.node_id)
-            except Exception:
-                for node_id in reversed(acquired_nodes):
-                    try:
-                        self.repo.release_lease(node_id, run_id=run_id)
-                    except Exception:
-                        pass
-                raise
+            for node_id in target_node_ids:
+                node = self.repo.get_node(node_id)
+                if node is None:
+                    raise ValueError(f"Node missing during confirm: {node_id}")
+                target_nodes.append(node)
+
+            plan_scopes = build_plan_lease_scopes(
+                plan.stages,
+                run_id=run_id,
+                experiment_id=experiment_id,
+                idempotency_key=idempotency_key,
+                holder=lease_holder,
+                owner_name=lease_holder,
+                acquired_at=now_iso,
+                expires_at=expires_iso,
+            )
+            device_scopes = {sc.node_id: sc.device_scope for sc in plan_scopes}
+            if plan_scopes:
+                self.service_repo.acquire_lease_scopes(plan_scopes, now_iso=now_iso)
+            acquired_nodes = [sc.node_id for sc in plan_scopes]
 
             job_id = generate_id("job")
             rec: dict[str, Any] = {
@@ -1282,22 +1289,20 @@ class ControlPlaneService:
 
         # Agent HTTP calls can take seconds; keep them outside the service lock so other
         # users' job polling and event reads stay responsive.
-        acquired_agent_nodes: list[Any] = []
         try:
-            for node in target_nodes:
-                self.transport.acquire_lease(
-                    node,
-                    run_id=run_id,
-                    idempotency_key=idempotency_key,
-                    ttl_sec=lease_ttl_sec,
-                )
-                acquired_agent_nodes.append(node)
+            acquire_agent_leases_ordered(
+                self.transport,
+                target_nodes,
+                run_id=run_id,
+                idempotency_key=idempotency_key,
+                ttl_sec=lease_ttl_sec,
+                device_scopes=device_scopes,
+            )
         except Exception:
-            for node in reversed(acquired_agent_nodes):
-                try:
-                    self.transport.release_lease(node, run_id=run_id)
-                except Exception:
-                    pass
+            try:
+                self.service_repo.release_lease_scopes(run_id)
+            except Exception:
+                pass
             for node_id in reversed(acquired_nodes):
                 try:
                     self.repo.release_lease(node_id, run_id=run_id)
@@ -1315,16 +1320,17 @@ class ControlPlaneService:
             idempotency_key=idempotency_key,
             lease_ttl_sec=lease_ttl_sec,
             target_node_ids=tuple(node.node_id for node in target_nodes),
+            device_scopes=device_scopes,
         )
         with self._lock:
             self._persist_job(job_id, rec)
 
         def _release_reservation() -> None:
-            for node in reversed(target_nodes):
-                try:
-                    self.transport.release_lease(node, run_id=run_id)
-                except Exception:
-                    pass
+            release_agent_leases_reverse(self.transport, target_nodes, run_id=run_id)
+            try:
+                self.service_repo.release_lease_scopes(run_id)
+            except Exception:
+                pass
             for node_id in reversed(acquired_nodes):
                 try:
                     self.repo.release_lease(node_id, run_id=run_id)
@@ -1413,16 +1419,25 @@ class ControlPlaneService:
             plan = self.repo.get_latest_plan(experiment_id) if experiment_id else None
             if plan is not None:
                 for stage in plan.stages:
-                    lease = self.repo.get_lease(stage.node_id)
-                    if lease is None:
-                        continue
-                    owned_by_run = run is not None and lease.run_id == run.run_id
-                    owned_by_job = bool(idempotency_key) and lease.idempotency_key == idempotency_key
-                    if owned_by_run or owned_by_job:
-                        self.repo.release_lease(stage.node_id, run_id=lease.run_id)
-                        node = self.repo.get_node(stage.node_id)
-                        if node is not None:
-                            agent_release_targets.append((node, lease.run_id))
+                    for nid in stage.effective_node_ids():
+                        lease = self.repo.get_lease(nid)
+                        if lease is not None:
+                            owned_by_run = run is not None and lease.run_id == run.run_id
+                            owned_by_job = bool(idempotency_key) and lease.idempotency_key == idempotency_key
+                            if owned_by_run or owned_by_job:
+                                self.repo.release_lease(nid, run_id=lease.run_id)
+                                self.service_repo.release_lease_scopes(lease.run_id, node_ids=(nid,))
+                                node = self.repo.get_node(nid)
+                                if node is not None:
+                                    agent_release_targets.append((node, lease.run_id))
+                        for sc in self.service_repo.list_lease_scopes_for_node(nid):
+                            owned_by_run = run is not None and sc.run_id == run.run_id
+                            owned_by_job = bool(idempotency_key) and sc.idempotency_key == idempotency_key
+                            if owned_by_run or owned_by_job:
+                                self.service_repo.release_lease_scopes(sc.run_id, node_ids=(nid,))
+                                node = self.repo.get_node(nid)
+                                if node is not None:
+                                    agent_release_targets.append((node, sc.run_id))
 
             if run is not None and run.status == ExperimentStatus.RUNNING:
                 summary = {
