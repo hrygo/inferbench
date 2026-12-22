@@ -284,9 +284,17 @@ class PlanExperimentUseCase:
                 st_resolved.engine.value,
                 atom_id=str(enriched_extra.get("atom_id") or "") or None,
             )
-            enriched_extra.setdefault("semantic_scope", cap.semantic_scope)
+            if (
+                st_resolved.load_mode == LoadMode.LOCAL_AGENT
+                and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value
+            ):
+                raise ValueError(
+                    f"Stage {st_resolved.stage_name!r} uses load_mode='local_agent' with device_scoped isolation; "
+                    "the local agent currently supports one exclusive node job at a time"
+                )
+            enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
-            enriched_extra.setdefault("telemetry_level", cap.telemetry_level)
+            enriched_extra["telemetry_level"] = cap.telemetry_level
             if enriched_extra["semantic_scope"] == "generic":
                 warnings.append(
                     f"Stage {st_resolved.stage_name!r} uses {st_resolved.engine.value!r} in generic semantic_scope "

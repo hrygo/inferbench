@@ -244,6 +244,15 @@ class InferenceServiceRegistry:
                     [*entry_urls, *(str(u).strip() for u in (overrides.get("entry_urls") or ()) if str(u).strip())]
                 )
             )
+            override_members = overrides.get("members")
+            effective_members = tuple(members)
+            if isinstance(override_members, list):
+                override_parsed = tuple(
+                    ServiceMember.from_dict(m) for m in override_members if isinstance(m, Mapping)
+                )
+                if override_parsed:
+                    effective_members = override_parsed
+            effective_status = "archived" if existing is not None and existing.status == "archived" else "active"
             svc = InferenceService(
                 service_id=service_id,
                 display_name=display_name,
@@ -253,10 +262,10 @@ class InferenceServiceRegistry:
                 models=tuple(models),
                 architecture=architecture,
                 dp_size=eff_dp,
-                members=tuple(members),
+                members=effective_members,
                 isolation_policy=eff_policy,
                 topology_fingerprint=fp,
-                status="active",
+                status=effective_status,
                 user_overrides=overrides,
                 discovered_snapshot=discovered_snapshot,
                 created_at=existing.created_at if existing else now_iso,

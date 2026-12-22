@@ -116,7 +116,9 @@ if BaseModel is not None:
         stages: list[StagePlanItem] = Field(default_factory=list)
 
     class ExperimentComposeRequest(BaseModel):
-        node_id: str
+        node_id: str = ""
+        service_id: str = ""
+        isolation_policy: str = ""
         recipe_id: str | None = None
         atom_ids: list[str] = Field(default_factory=list)
         model: str = "DeepSeek-V4-Flash"

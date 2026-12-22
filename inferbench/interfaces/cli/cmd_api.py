@@ -317,7 +317,7 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_atoms.set_defaults(func=cmd_api)
 
     p_api_comp = api_sub.add_parser("compose", help="POST /v1/experiments/compose")
-    p_api_comp.add_argument("--node-id", required=True)
+    p_api_comp.add_argument("--node-id", default="")
     p_api_comp.add_argument("--service-id", default="")
     p_api_comp.add_argument("--isolation-policy", default="")
     p_api_comp.add_argument("--recipe", default="")

@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
@@ -36,6 +37,7 @@ from inferbench.application.service_leases import (
     release_agent_leases_reverse,
 )
 from inferbench.application.topology_service import TopologyService
+from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy
 from inferbench.domain.models import (
     ActorKind,
     Arch,
@@ -279,6 +281,10 @@ class ControlPlaneService:
     def ingest_node_topology(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         res = self.topology.ingest_snapshot(node_id, payload)
         if res.get("changed"):
+            try:
+                res["services_sync"] = self.sync_services_from_topology()
+            except Exception as exc:
+                res["services_sync"] = {"error": str(exc)}
             self._publish_event(
                 {
                     "type": "topology_changed",
@@ -646,7 +652,9 @@ class ControlPlaneService:
 
     def list_nodes(self) -> list[dict[str, Any]]:
         snaps = {s["node_id"]: s for s in self.telemetry_store.list_node_snapshots()}
-        self.repo.purge_expired_leases(datetime.now(timezone.utc).isoformat(timespec="seconds"))
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.repo.purge_expired_leases(now_iso)
+        self.service_repo.purge_expired_lease_scopes(now_iso)
         out: list[dict[str, Any]] = []
         for n in self.fleet.list_nodes():
             d = n.to_dict()
@@ -676,6 +684,7 @@ class ControlPlaneService:
             raise KeyError(f"Node not found: {node_id}")
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         self.repo.purge_expired_leases(now_iso)
+        self.service_repo.purge_expired_lease_scopes(now_iso)
         active_lease = self.repo.get_lease(node_id)
         if active_lease is not None:
             owner = active_lease.owner_name or active_lease.holder or "unknown"
@@ -967,13 +976,24 @@ class ControlPlaneService:
         from inferbench.application.atom_catalog import compose_experiment_spec
 
         node_id = str(payload.get("node_id") or "").strip()
-        if not node_id:
-            raise ValueError("node_id is required to compose an experiment")
+        service_id = str(payload.get("service_id") or "").strip()
+        if not node_id and not service_id:
+            raise ValueError("node_id or service_id is required to compose an experiment")
+        if service_id and not node_id:
+            svc = self.service_repo.get_service(service_id)
+            if svc is None:
+                raise ValueError(f"Inference service not found: {service_id}")
+            if svc.status == "archived":
+                raise ValueError(f"Inference service is archived: {service_id}")
+            members = svc.member_node_ids()
+            node_id = members[0] if members else ""
         load_mode_str = str(payload.get("load_mode") or "remote")
         load_mode = LoadMode(load_mode_str)
         available_engines = self._detect_available_engines(node_id=node_id, load_mode=load_mode)
         spec = compose_experiment_spec(
             node_id=node_id,
+            service_id=service_id,
+            isolation_policy=str(payload.get("isolation_policy") or "").strip(),
             atom_ids=payload.get("atom_ids") or None,
             recipe_id=payload.get("recipe_id") or None,
             model=str(payload.get("model") or "DeepSeek-V4-Flash"),
@@ -1256,8 +1276,41 @@ class ControlPlaneService:
                     raise ValueError(f"Node missing during confirm: {node_id}")
                 target_nodes.append(node)
 
+            effective_stages = []
+            for st in plan.stages:
+                if not st.service_id:
+                    effective_stages.append(st)
+                    continue
+                live = self.service_repo.get_service(st.service_id)
+                if live is None:
+                    raise ValueError(f"Inference service not found during confirm: {st.service_id}")
+                if live.status == "archived":
+                    raise ValueError(f"Inference service is archived during confirm: {st.service_id}")
+                safe_scoped = (
+                    st.isolation_policy == IsolationPolicy.DEVICE_SCOPED.value
+                    and live.topology_fingerprint == st.service_topology_fingerprint
+                    and set(live.member_node_ids()) == set(st.member_node_ids)
+                )
+                if safe_scoped:
+                    live_devices: dict[str, set[int]] = {}
+                    for member in live.members:
+                        src = (member.device_attribution_source or "unknown").strip().lower()
+                        if not member.physical_device_indices or src not in AUTHORITATIVE_DEVICE_SOURCES:
+                            safe_scoped = False
+                            break
+                        live_devices.setdefault(member.node_id, set()).update(member.physical_device_indices)
+                    expected = {nid: tuple(sorted(devs)) for nid, devs in live_devices.items()}
+                    planned = {nid: tuple(sorted(devs)) for nid, devs in st.member_devices.items()}
+                    safe_scoped = safe_scoped and expected == planned
+                if st.isolation_policy == IsolationPolicy.DEVICE_SCOPED.value and not safe_scoped:
+                    effective_stages.append(
+                        replace(st, isolation_policy=IsolationPolicy.EXCLUSIVE_NODES.value)
+                    )
+                else:
+                    effective_stages.append(st)
+
             plan_scopes = build_plan_lease_scopes(
-                plan.stages,
+                effective_stages,
                 run_id=run_id,
                 experiment_id=experiment_id,
                 idempotency_key=idempotency_key,

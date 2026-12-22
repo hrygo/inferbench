@@ -53,6 +53,7 @@ class ServiceTelemetryAggregate:
     card_util_avg_pct: float | None = None
     engine_retracted_total: int | None = None
     role_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -62,6 +63,7 @@ class ServiceTelemetryAggregate:
             "card_util_avg_pct": self.card_util_avg_pct,
             "engine_retracted_total": self.engine_retracted_total,
             "role_breakdown": dict(self.role_breakdown),
+            "errors": dict(self.errors),
             "members": [r.to_dict() for r in self.records],
         }
 
@@ -93,14 +95,16 @@ def slice_sample_for_devices(
     elif not scope_set:
         scoped_hbm_peak = float(sample.hbm_peak_pct) if sample.hbm_peak_pct is not None else None
     else:
-        scoped_hbm_peak = float(sample.hbm_peak_pct) if sample.hbm_peak_pct is not None else None
+        # Never substitute the whole-node peak for an explicit device scope: other
+        # tenants may be driving cards outside this service's scope.
+        scoped_hbm_peak = None
 
     if scoped_utils:
         scoped_util_avg: float | None = round(sum(scoped_utils) / len(scoped_utils), 2)
     elif not scope_set:
         scoped_util_avg = float(sample.card_util_avg_pct) if sample.card_util_avg_pct is not None else None
     else:
-        scoped_util_avg = float(sample.card_util_avg_pct) if sample.card_util_avg_pct is not None else None
+        scoped_util_avg = None
 
     return scoped_hbm_peak, scoped_util_avg, tuple(audit_cards)
 
@@ -172,6 +176,7 @@ def aggregate_member_samples(
         card_util_avg_pct=round(sum(util_vals) / len(util_vals), 2) if util_vals else None,
         engine_retracted_total=retracted_sum if has_retracted else None,
         role_breakdown=role_breakdown,
+        errors=dict(err_map),
     )
 
 

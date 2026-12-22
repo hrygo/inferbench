@@ -9,10 +9,9 @@ const SVC_STATE = {
 };
 
 const SVC_KIND_LABELS = {
-  single_node: "单机单实例",
-  multi_node: "多机分布式",
-  pd_disagg: "PD分离",
-  external_gateway: "外部网关",
+  direct: "单机直连",
+  router: "路由/分布式",
+  gateway: "外部网关",
 };
 
 const SVC_MODE_LABELS = {
@@ -22,9 +21,9 @@ const SVC_MODE_LABELS = {
 };
 
 const SVC_SOURCE_LABELS = {
-  auto_discovered: "自动发现",
-  manual: "人工登记",
-  imported: "外部导入",
+  discovered: "自动发现",
+  composite: "人工登记",
+  external_gateway: "外部网关",
 };
 
 function _svcEl(id) {
@@ -32,14 +31,15 @@ function _svcEl(id) {
 }
 
 function _svcTopologyLabel(svc) {
-  const kind = String(svc.target_kind || "single_node");
+  const kind = String(svc.target_kind || "direct");
   const members = Array.isArray(svc.members) ? svc.members : [];
-  if (kind === "external_gateway") return "外部网关";
-  if (kind === "pd_disagg") return "PD分离";
-  if (kind === "multi_node" || members.length > 1) return "多机TP";
+  const arch = String(svc.architecture || "");
+  if (kind === "gateway") return "外部网关";
+  if (arch === "pd_disaggregated") return "PD分离";
+  if (members.length > 1) return "多机分布式";
   const m0 = members[0] || {};
-  const devs = Array.isArray(m0.device_indices) ? m0.device_indices : [];
-  const tp = Number((svc.parallelism && svc.parallelism.tp) || devs.length || 0);
+  const devs = Array.isArray(m0.physical_device_indices) ? m0.physical_device_indices : [];
+  const tp = Number(devs.length || (svc.dp_size > 1 ? devs.length : 0));
   if (tp > 0) return "单机" + tp + "卡";
   return SVC_KIND_LABELS[kind] || kind;
 }
@@ -52,8 +52,8 @@ function _svcDeviceAttributionHtml(svc) {
   return members.map((m) => {
     const nid = String(m.node_id || "—");
     const role = m.role && m.role !== "unified" ? ("/" + String(m.role)) : "";
-    const devs = Array.isArray(m.device_indices) ? m.device_indices : [];
-    const src = String(m.device_source || m.attribution_source || "").toLowerCase();
+    const devs = Array.isArray(m.physical_device_indices) ? m.physical_device_indices : [];
+    const src = String(m.device_attribution_source || "").toLowerCase();
     let devText = "未归属(整机锁)";
     if (devs.length > 0) {
       const srcLabel = src === "smi" ? "smi" : (src === "env" ? "env" : (src || "inferred"));
@@ -80,13 +80,13 @@ function _svcStatusBadge(status) {
 function _svcFilteredItems() {
   const list = Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
   if (SVC_STATE.filter === "auto") {
-    return list.filter((s) => String(s.source || "") === "auto_discovered");
+    return list.filter((s) => String(s.source || "") === "discovered");
   }
   if (SVC_STATE.filter === "manual") {
-    return list.filter((s) => String(s.source || "") === "manual" && String(s.target_kind || "") !== "external_gateway");
+    return list.filter((s) => String(s.source || "") === "composite");
   }
   if (SVC_STATE.filter === "gateway") {
-    return list.filter((s) => String(s.target_kind || "") === "external_gateway");
+    return list.filter((s) => String(s.target_kind || "") === "gateway");
   }
   return list;
 }
@@ -108,9 +108,9 @@ function renderServices() {
   const all = Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
   const counts = {
     all: all.length,
-    auto: all.filter((s) => String(s.source || "") === "auto_discovered").length,
-    manual: all.filter((s) => String(s.source || "") === "manual" && String(s.target_kind || "") !== "external_gateway").length,
-    gateway: all.filter((s) => String(s.target_kind || "") === "external_gateway").length,
+    auto: all.filter((s) => String(s.source || "") === "discovered").length,
+    manual: all.filter((s) => String(s.source || "") === "composite").length,
+    gateway: all.filter((s) => String(s.target_kind || "") === "gateway").length,
   };
   document.querySelectorAll("[data-svc-count]").forEach((el) => {
     const key = el.getAttribute("data-svc-count");
@@ -142,9 +142,9 @@ function renderServices() {
   grid.innerHTML = filtered.map((svc) => {
     const sid = String(svc.service_id || "");
     const name = String(svc.display_name || svc.name || sid);
-    const model = String(svc.model_name || svc.model || "—");
+    const model = Array.isArray(svc.models) && svc.models.length ? svc.models.map((m) => String(m)).join(", ") : "—";
     const topoLabel = _svcTopologyLabel(svc);
-    const accessMode = SVC_MODE_LABELS[String(svc.access_mode || "direct")] || String(svc.access_mode || "direct");
+    const accessMode = SVC_MODE_LABELS[String(svc.target_kind || "direct")] || String(svc.target_kind || "direct");
     const srcLabel = SVC_SOURCE_LABELS[String(svc.source || "")] || String(svc.source || "—");
     const urls = _svcEntryUrls(svc);
     const policy = String(svc.isolation_policy || "exclusive_nodes");
@@ -152,10 +152,7 @@ function renderServices() {
     const leaseHtml = leases.length
       ? leases.map((l) => '<span class="meta-chip meta-chip--accent">租约: ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
       : '<span class="meta-chip">空闲</span>';
-    const isManual = String(svc.source || "") === "manual" || String(svc.target_kind || "") === "external_gateway";
-    const delBtn = isManual
-      ? '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">移除</button>'
-      : "";
+    const delBtn = '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">移除</button>';
     return '<article class="node-card service-card" role="listitem" data-service-id="' + esc(sid) + '">' +
       '<div class="node-card-head">' +
         '<div class="node-card-title">' +
@@ -242,7 +239,7 @@ function launchComposeFromService(serviceId) {
   }
   const urls = _svcEntryUrls(svc);
   if (ui.qpTarget && urls.length) ui.qpTarget.value = urls.join(", ");
-  if (ui.qpModel && (svc.model_name || svc.model)) ui.qpModel.value = String(svc.model_name || svc.model);
+  if (ui.qpModel && Array.isArray(svc.models) && svc.models.length) ui.qpModel.value = String(svc.models[0]);
   if (ui.qpName) ui.qpName.value = String(svc.display_name || svc.service_id) + "-bench";
   state.selectedServiceId = String(svc.service_id);
   if (typeof resetFlowForChoiceChange === "function") resetFlowForChoiceChange();
@@ -267,8 +264,7 @@ async function handleCreateServiceSubmit(ev) {
   const btn = _svcEl("btn-add-service-submit");
   const dlg = _svcEl("add-service-dialog");
   const name = String((_svcEl("svc-name-input") || {}).value || "").trim();
-  const kind = String((_svcEl("svc-kind-input") || {}).value || "external_gateway").trim();
-  const mode = String((_svcEl("svc-mode-input") || {}).value || "gateway").trim();
+  const kind = String((_svcEl("svc-kind-input") || {}).value || "gateway").trim();
   const model = String((_svcEl("svc-model-input") || {}).value || "").trim();
   const entryRaw = String((_svcEl("svc-entry-input") || {}).value || "").trim();
   const policy = String((_svcEl("svc-policy-input") || {}).value || "exclusive_nodes").trim();
@@ -286,14 +282,18 @@ async function handleCreateServiceSubmit(ev) {
   const members = membersRaw
     ? membersRaw.split(",").map((s) => s.trim()).filter(Boolean).map((nid) => ({ node_id: nid, role: "unified" }))
     : [];
+  const source = kind === "gateway" ? "external_gateway" : "composite";
+  if (source === "composite" && !members.length) {
+    if (errEl) { errEl.textContent = "人工登记 composite 服务至少需要一个成员节点 ID。"; errEl.hidden = false; }
+    return;
+  }
   const payload = {
     display_name: name,
+    source,
     target_kind: kind,
-    access_mode: mode,
-    model_name: model || "unknown",
     entry_urls: entryUrls,
+    models: model ? [model] : [],
     isolation_policy: policy,
-    source: "manual",
     members,
   };
   if (btn) btn.disabled = true;

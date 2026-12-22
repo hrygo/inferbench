@@ -45,7 +45,7 @@ def build_services_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.post("/v1/services", status_code=201)
+    @router.post("/v1/services", status_code=201, dependencies=admin_deps)
     def create_service(body: dict[str, Any]) -> dict[str, Any]:
         try:
             return service.create_service(body)
@@ -54,7 +54,7 @@ def build_services_router(
         except (ValueError, KeyError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.patch("/v1/services/{service_id}")
+    @router.patch("/v1/services/{service_id}", dependencies=admin_deps)
     def update_service(service_id: str, body: dict[str, Any]) -> dict[str, Any]:
         try:
             return service.update_service(service_id, body)
@@ -65,7 +65,7 @@ def build_services_router(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    @router.delete("/v1/services/{service_id}")
+    @router.delete("/v1/services/{service_id}", dependencies=admin_deps)
     def delete_service(service_id: str) -> dict[str, Any]:
         try:
             return service.delete_service(service_id)

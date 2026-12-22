@@ -442,7 +442,6 @@ class AutonomousRunUseCase:
         guard: _LeaseRenewalGuard,
         device_scopes: dict[str, tuple[int, ...] | None] | None = None,
     ) -> threading.Thread:
-        scopes_map = device_scopes or {}
 
         def _loop() -> None:
             had_warning = False
@@ -458,9 +457,11 @@ class AutonomousRunUseCase:
                         for node in target_nodes:
                             self._transport.renew_lease(node, run_id=run_id, ttl_sec=guard.ttl_sec)
                         if self._service_repo is not None:
-                            self._service_repo.renew_lease_scopes(run_id, new_expires_at=new_exp)
-                        for node in target_nodes:
-                            if self._service_repo is None or scopes_map.get(node.node_id) is None:
+                            updated = self._service_repo.renew_lease_scopes(run_id, new_expires_at=new_exp)
+                            if updated <= 0:
+                                raise RuntimeError(f"Scoped lease for run {run_id} is no longer held")
+                        else:
+                            for node in target_nodes:
                                 self._repo.acquire_lease(
                                     Lease(
                                         node_id=node.node_id,
@@ -986,6 +987,18 @@ class AutonomousRunUseCase:
                             member_metrics_urls=member_metrics_urls,
                             member_roles=member_roles,
                         )
+                        if agg.errors:
+                            for failed_nid, err in sorted(agg.errors.items()):
+                                self._report_storage_failure(
+                                    component="run_monitor",
+                                    run_id=run_id,
+                                    experiment_id=experiment_id,
+                                    stage_id=stage_id,
+                                    node_id=failed_nid,
+                                    exc=RuntimeError(err),
+                                )
+                            _trip("TELEMETRY_COLLECTION_FAILED:" + ",".join(sorted(agg.errors)))
+                            break
                         for rec in agg.records:
                             self._artifacts.append_telemetry(run_dir, [rec.sample])
                             self._persist_telemetry_sample(
@@ -1008,6 +1021,32 @@ class AutonomousRunUseCase:
                         ):
                             _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
                             break
+                        now_emit = time.monotonic()
+                        if now_emit - last_tel_emit >= 2.0:
+                            last_tel_emit = now_emit
+                            for rec in agg.records:
+                                sample = rec.sample
+                                self._emit(
+                                    {
+                                        "type": "telemetry_sample",
+                                        "experiment_id": experiment_id,
+                                        "run_id": run_id,
+                                        "stage_id": stage_id,
+                                        "seq_no": seq_no,
+                                        "node_id": rec.node_id,
+                                        "ts_ns": sample.ts_ns,
+                                        "hbm_peak_pct": sample.hbm_peak_pct,
+                                        "scoped_hbm_peak_pct": rec.scoped_hbm_peak_pct,
+                                        "card_util_avg_pct": sample.card_util_avg_pct,
+                                        "scoped_card_util_avg_pct": rec.scoped_card_util_avg_pct,
+                                        "host_ram_pct": sample.host_ram_pct,
+                                        "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
+                                        "engine_cache_hit_rate": sample.engine_cache_hit_rate,
+                                        "engine_running_requests": sample.engine_running_requests,
+                                        "engine_queue_depth": sample.engine_queue_depth,
+                                        "engine_retracted_total": sample.engine_retracted_total,
+                                    }
+                                )
                         continue
 
                     sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
@@ -1171,6 +1210,11 @@ class AutonomousRunUseCase:
                         member_metrics_urls=member_metrics_urls,
                         member_roles=member_roles,
                     )
+                    if agg_before.errors:
+                        raise RuntimeError(
+                            "Telemetry collection failed for member(s): "
+                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_before.errors.items()))
+                        )
                     for rec in agg_before.records:
                         self._artifacts.append_telemetry(run_dir, [rec.sample])
                         self._persist_telemetry_sample(
@@ -1333,6 +1377,11 @@ class AutonomousRunUseCase:
                         member_metrics_urls=member_metrics_urls,
                         member_roles=member_roles,
                     )
+                    if agg_after.errors:
+                        raise RuntimeError(
+                            "Telemetry collection failed for member(s): "
+                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_after.errors.items()))
+                        )
                     for rec in agg_after.records:
                         self._artifacts.append_telemetry(run_dir, [rec.sample])
                         self._persist_telemetry_sample(

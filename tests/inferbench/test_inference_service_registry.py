@@ -204,7 +204,7 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             # Sync discovered services
             r_sync = client.post("/v1/services/sync", headers=headers)
             self.assertEqual(r_sync.status_code, 200, r_sync.text)
-            self.assertEqual(r_sync.json()["created"], 2)
+            self.assertEqual(r_sync.json()["created"] + r_sync.json()["updated"], 2)
 
             r_list = client.get("/v1/services?source=discovered", headers=headers)
             self.assertEqual(r_list.status_code, 200)

@@ -24,6 +24,7 @@ from inferbench.domain.inference_service import (
 from inferbench.domain.models import (
     Arch,
     ExperimentStatus,
+    Lease,
     LoadGenEngine,
     LoadMode,
     Node,
@@ -236,6 +237,70 @@ def test_sqlite_lease_scope_conflict_matrix_and_atomic_rollback(tmp_path: Path) 
     svc_repo.release_lease_scopes("run_5")
     assert exp_repo.get_lease("node-b") is None
     assert svc_repo.list_lease_scopes_for_node("node-b", now_iso=now_iso) == []
+
+
+def test_scoped_lease_visibility_and_legacy_conflict(tmp_path: Path) -> None:
+    db = tmp_path / "ctrl.db"
+    exp_repo = SqliteExperimentRepo(db)
+    svc_repo = SqliteServiceRepo(db)
+    now_iso, exp_iso = _now_and_exp()
+    svc_repo.acquire_lease_scopes(
+        [
+            LeaseScope(
+                node_id="node-a",
+                service_id="svc_a",
+                run_id="run_scoped",
+                experiment_id="exp_s",
+                idempotency_key="ik_s",
+                holder="alice",
+                owner_name="alice",
+                device_scope=(0, 1),
+                acquired_at=now_iso,
+                expires_at=exp_iso,
+            )
+        ],
+        now_iso=now_iso,
+    )
+    lease = exp_repo.get_lease("node-a")
+    assert lease is not None and lease.run_id == "run_scoped"
+    with pytest.raises(LeaseConflictError):
+        exp_repo.acquire_lease(
+            Lease(
+                node_id="node-a",
+                run_id="run_legacy",
+                idempotency_key="ik_l",
+                holder="bob",
+                acquired_at=now_iso,
+                expires_at=exp_iso,
+            )
+        )
+    svc_repo.release_lease_scopes("run_scoped")
+    assert exp_repo.get_lease("node-a") is None
+    exp_repo.acquire_lease(
+        Lease(
+            node_id="node-a",
+            run_id="run_legacy",
+            idempotency_key="ik_l",
+            holder="bob",
+            acquired_at=now_iso,
+            expires_at=exp_iso,
+        )
+    )
+    with pytest.raises(LeaseConflictError):
+        svc_repo.acquire_lease_scopes(
+            [
+                LeaseScope(
+                    node_id="node-a",
+                    run_id="run_scoped2",
+                    idempotency_key="ik_s2",
+                    holder="carol",
+                    device_scope=(2, 3),
+                    acquired_at=now_iso,
+                    expires_at=exp_iso,
+                )
+            ],
+            now_iso=now_iso,
+        )
 
 
 def test_agent_lease_watchdog_disjoint_and_overlapping_scopes() -> None:

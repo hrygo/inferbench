@@ -126,6 +126,21 @@ def test_collect_service_telemetry_pd_role_breakdown() -> None:
     assert agg.role_breakdown["decode"]["hbm_peak_pct"] == 88.5
 
 
+def test_scoped_slice_missing_cards_is_unknown_and_errors_are_preserved() -> None:
+    sample = _make_sample("node-shared", {7: 98.5})
+    scoped_hbm, scoped_util, _audit = slice_sample_for_devices(sample, device_indices=(0, 1))
+    assert scoped_hbm is None
+    assert scoped_util is None
+    agg = aggregate_member_samples(
+        service_id="svc_err",
+        samples_by_node={},
+        member_devices={"node-x": (0,)},
+        errors_by_node={"node-x": "metrics timeout"},
+    )
+    assert agg.errors == {"node-x": "metrics timeout"}
+    assert agg.to_dict()["errors"] == {"node-x": "metrics timeout"}
+
+
 def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     db = tmp_path / "ctrl.db"
     exp_repo = SqliteExperimentRepo(db)
