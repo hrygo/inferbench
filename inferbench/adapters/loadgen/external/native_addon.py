@@ -75,7 +75,7 @@ class NativeAddonManifest:
             required_shared_libs=libs,
             torch_version=str(data.get("torch_version") or "").strip(),
             vllm_version=str(data.get("vllm_version") or "").strip(),
-            verified=bool(data.get("verified", False)),
+            verified=data.get("verified") is True,
         )
 
 

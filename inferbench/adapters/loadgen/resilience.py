@@ -261,11 +261,11 @@ class RollingSoakTracker:
                 "window_sec": self._window_sec,
                 "planned_duration_sec": round(self._planned_duration_sec, 2),
                 "actual_duration_sec": actual_duration_sec,
-                "evidence_tier": evidence_tier,
+                "evidence_tier": "insufficient_evidence",
                 "ttft_p95_drift_pct": 0.0,
                 "tpot_p95_drift_pct": 0.0,
                 "error_rate_max": 0.0,
-                "stability_verdict": "STABLE",
+                "stability_verdict": "INSUFFICIENT_EVIDENCE",
             }
         first, last = windows[0], windows[-1]
         ttft_drift = _drift_pct(first.get("ttft_p95_ms"), last.get("ttft_p95_ms"))

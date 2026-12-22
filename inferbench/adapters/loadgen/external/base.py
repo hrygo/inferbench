@@ -242,7 +242,7 @@ def pick_float(obj: dict[str, Any], *keys: str) -> float | None:
             f = float(val)
         except (TypeError, ValueError):
             continue
-        if f == f:
+        if math.isfinite(f):
             return f
     return None
 
@@ -393,15 +393,16 @@ def _apply_external_evidence_lineage(
             else None
         )
         unobs_reason = f"{normalized.engine.value} per-request traces do not observe this metric"
+        per_req_keys = set(AGGREGATE_ONLY_UNSUPPORTED_METRICS) | {"retracted_delta", "finish_length_count"}
+        if has_ttft:
+            per_req_keys.discard("ttft_gt_120s_count")
         per_req_unsup: dict[str, dict[str, str]] = {
             k: {"status": "unsupported", "reason": unobs_reason}
-            for k in ("retracted_delta", "finish_length_count", "empty_content_count", "tag_leak_count")
+            for k in sorted(per_req_keys)
         }
-        if not has_ttft:
-            per_req_unsup["ttft_gt_120s_count"] = {"status": "unsupported", "reason": unobs_reason}
         extra["telemetry_level"] = "per_request"
         extra["trace_source"] = trace_source or f"{normalized.engine.value}_detailed"
-        extra.setdefault("semantic_scope", str(spec.extra_params.get("semantic_scope") or "full"))
+        extra["semantic_scope"] = str(spec.extra_params.get("semantic_scope") or "full")
         extra["unsupported_metrics"] = per_req_unsup
         extra["evidence_lineage"] = {
             "telemetry_level": "per_request",
@@ -426,7 +427,7 @@ def _apply_external_evidence_lineage(
     unsupported = {k: {"status": "unsupported", "reason": reason} for k in AGGREGATE_ONLY_UNSUPPORTED_METRICS}
     extra["telemetry_level"] = "aggregate"
     extra["trace_source"] = "none"
-    extra.setdefault("semantic_scope", str(spec.extra_params.get("semantic_scope") or "generic"))
+    extra["semantic_scope"] = "generic"
     extra["unsupported_metrics"] = unsupported
     extra["evidence_lineage"] = {
         "telemetry_level": "aggregate",

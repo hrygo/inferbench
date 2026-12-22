@@ -376,6 +376,9 @@ class SoakAcceptanceResilienceTests(unittest.TestCase):
             store = SoakCheckpointStore(cp_path)
             store.clear()
             self.assertFalse(stale_tmp.exists())
+            # Engine checkpoints must stay under work_dir; exercise resume there.
+            cp_path = work_dir / "ext_soak_cp.json"
+            store = SoakCheckpointStore(cp_path)
 
             # Corrupt NaN numeric field rejected by load()
             cp_path.write_text('{"next_seq": 4, "elapsed_sec": NaN}', encoding="utf-8")
@@ -467,9 +470,10 @@ class SoakAcceptanceResilienceTests(unittest.TestCase):
                 res_ok = engine.run(spec_match, work_dir=work_dir, job_id="soak_cum")
             saved = store.load()
             assert saved is not None
-            self.assertEqual(saved["completed_count"], 10 + res_ok.normalized.total_requests)
-            self.assertEqual(saved["ok_count"], 9 + res_ok.normalized.ok_count)
-            self.assertEqual(saved["error_count"], 1 + res_ok.normalized.error_count)
+            self.assertEqual(saved["completed_count"], res_ok.normalized.total_requests)
+            self.assertEqual(saved["ok_count"], res_ok.normalized.ok_count)
+            self.assertEqual(saved["error_count"], res_ok.normalized.error_count)
+            self.assertEqual(res_ok.normalized.extra["soak_checkpoint"]["evidence_scope"], "post_resume_segment")
 
             # Already-completed checkpoint short-circuits without opening AsyncClient or overwriting file
             store.save(
@@ -501,6 +505,27 @@ class SoakAcceptanceResilienceTests(unittest.TestCase):
             after_done = store.load()
             assert after_done is not None
             self.assertEqual(after_done["next_seq"], 99)
+
+    def test_checkpoint_path_outside_work_dir_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as outside:
+            engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+            spec = StageSpec(
+                seq_no=1,
+                stage_name="escape",
+                node_id="n1",
+                profile="soak_endurance",
+                load_mode=LoadMode.REMOTE,
+                engine=LoadGenEngine.HTTPX,
+                model="mock-model",
+                target_urls=("http://127.0.0.1:8000",),
+                extra_params={
+                    "duration_sec": 5.0,
+                    "checkpoint_path": str(Path(outside) / "escaped.json"),
+                },
+            )
+            with self.assertRaisesRegex(ValueError, "inside work_dir"):
+                engine.run(spec, work_dir=Path(td), job_id="escape")
+            self.assertFalse((Path(outside) / "escaped.json").exists())
 
     def test_urllib_fallback_supports_soak_checkpoint_resume(self) -> None:
         with tempfile.TemporaryDirectory() as td:

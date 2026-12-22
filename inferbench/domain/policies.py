@@ -151,6 +151,21 @@ def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
                 detail="Generic external engine run cannot pass atomic semantic gate",
             )
         )
+    else:
+        for metric_name, metric_value in (
+            ("retracted_delta", result.retracted_delta),
+            ("ttft_gt_120s_count", result.ttft_gt_120s_count),
+        ):
+            if metric_value is None:
+                checks.append(
+                    GateCheck(
+                        name=metric_name,
+                        passed=False,
+                        actual="unavailable",
+                        threshold="observed",
+                        detail="Required safety metric was not observed for a full semantic-scope run",
+                    )
+                )
 
     safety_ok = all(c.passed for c in checks if c.name != "atomic_semantic_scope")
     if not safety_ok:

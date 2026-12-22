@@ -131,9 +131,9 @@ class PlanExperimentUseCase:
                 atom_id=str(st.extra_params.get("atom_id") or "") or None,
             )
             enriched_extra = dict(st.extra_params)
-            enriched_extra.setdefault("semantic_scope", cap.semantic_scope)
+            enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
-            enriched_extra.setdefault("telemetry_level", cap.telemetry_level)
+            enriched_extra["telemetry_level"] = cap.telemetry_level
             if enriched_extra["semantic_scope"] == "generic":
                 warnings.append(
                     f"Stage {st.stage_name!r} uses {st.engine.value!r} in generic semantic_scope "

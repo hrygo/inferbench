@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 
@@ -227,13 +228,13 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
                 if e2e is None:
                     e2e_s = pick_float(row, "latency", "e2e")
                     e2e = round(e2e_s * 1000.0, 2) if e2e_s is not None else None
-                if e2e is not None and not (e2e == e2e and abs(e2e) != float("inf")):
+                if e2e is not None and not math.isfinite(e2e):
                     e2e = None
                 err = str(row.get("error") or "").strip()
                 e2e_ns = int(max(0.0, e2e or 0.0) * 1_000_000)
                 records.append(
                     RequestTraceRecord(
-                        req_id=str(row.get("request_id") or f"evalscope_req_{idx:05d}"),
+                        req_id=str(row.get("request_id") or f"evalscope_{path.stem}_{idx:05d}"),
                         ts_start_ns=now_ns,
                         ts_end_ns=now_ns + e2e_ns,
                         template_id=spec.profile or "evalscope",
@@ -250,8 +251,8 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
                         tpot_basis="evalscope_request_log" if tpot is not None else "",
                     )
                 )
-            if records:
-                return tuple(records), "evalscope_request_log"
+        if records:
+            return tuple(records), "evalscope_request_log"
         return (), ""
 
 

@@ -537,10 +537,17 @@ class HttpxAsyncLoadGen:
                 safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or spec.stage_name))[:48]
                 writer = StreamingTraceWriter(work_dir / f"soak_traces_{safe}.jsonl.gz")
                 cp_raw = str(spec.extra_params.get("checkpoint_path") or "").strip()
-                cp_path = Path(cp_raw) if cp_raw else (work_dir / f"soak_checkpoint_{safe}.json")
+                work_root = work_dir.resolve()
+                if cp_raw:
+                    candidate = Path(cp_raw)
+                    if not candidate.is_absolute():
+                        candidate = work_dir / candidate
+                    cp_path = candidate.resolve()
+                    if cp_path == work_root or work_root not in cp_path.parents:
+                        raise ValueError("checkpoint_path must stay inside work_dir")
+                else:
+                    cp_path = (work_dir / f"soak_checkpoint_{safe}.json").resolve()
                 checkpoint_store = SoakCheckpointStore(cp_path)
-                if cp_path.parent.resolve() != work_dir.resolve():
-                    cp_extra_dirs = [cp_path.parent]
                 res_before = capture_process_resource_snapshot(work_dir, extra_dirs=cp_extra_dirs)
 
             t0 = time.monotonic()
@@ -763,10 +770,6 @@ class HttpxAsyncLoadGen:
         measure_lag = bool(extra.get("measure_event_loop_lag", False))
         start_seq = 0
         prior_elapsed_sec = 0.0
-        prior_completed_count = 0
-        prior_ok_count = 0
-        prior_error_count = 0
-        prior_total_out_tokens = 0
         prior_last_req_id = ""
         resumed_from_checkpoint = False
         checkpoint_mismatch = ""
@@ -782,14 +785,28 @@ class HttpxAsyncLoadGen:
                             f"does not match ({spec.stage_name}/{spec.profile})"
                         )
                     else:
-                        start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
-                        prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
-                        prior_completed_count = max(0, int(prior_cp.get("completed_count", 0) or 0))
-                        prior_ok_count = max(0, int(prior_cp.get("ok_count", 0) or 0))
-                        prior_error_count = max(0, int(prior_cp.get("error_count", 0) or 0))
-                        prior_total_out_tokens = max(0, int(prior_cp.get("total_out_tokens", 0) or 0))
-                        prior_last_req_id = str(prior_cp.get("last_req_id") or "")
-                        resumed_from_checkpoint = True
+                        expected_fields: dict[str, Any] = {
+                            "model": spec.model,
+                            "concurrency": int(spec.concurrency),
+                            "prompt_tokens": int(spec.prompt_tokens),
+                            "max_tokens": int(spec.max_tokens),
+                            "target_urls": sorted(str(u) for u in spec.target_urls),
+                            "duration_sec": round(duration_sec, 3),
+                            "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
+                        }
+                        mismatched = [
+                            key for key, expected in expected_fields.items()
+                            if key in prior_cp and prior_cp[key] != expected
+                        ]
+                        if mismatched:
+                            checkpoint_mismatch = (
+                                "checkpoint workload mismatch: " + ", ".join(sorted(mismatched))
+                            )
+                        else:
+                            start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
+                            prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
+                            prior_last_req_id = str(prior_cp.get("last_req_id") or "")
+                            resumed_from_checkpoint = True
             else:
                 checkpoint_store.clear()
 
@@ -805,7 +822,7 @@ class HttpxAsyncLoadGen:
             duration_sec=duration_sec,
             window_sec=window_sec,
             progress_cb=progress_cb,
-            prior_elapsed_sec=prior_elapsed_sec,
+            prior_elapsed_sec=0.0,
         )
         collected: list[RequestTraceRecord] = []
         reasoning_toks = 0
@@ -813,6 +830,16 @@ class HttpxAsyncLoadGen:
         token_lock = threading.Lock()
         cp_lock = threading.Lock()
         cp_io_lock = asyncio.Lock()
+        watermark_lock = threading.Lock()
+        completed_seqs: set[int] = set()
+        next_seq_box = [start_seq]
+
+        def _mark_seq_done(seq_no: int) -> None:
+            with watermark_lock:
+                completed_seqs.add(int(seq_no))
+                while next_seq_box[0] in completed_seqs:
+                    next_seq_box[0] += 1
+
         cp_state: dict[str, Any] = {
             "saves": 0,
             "last_save_t": time.monotonic(),
@@ -855,12 +882,19 @@ class HttpxAsyncLoadGen:
                     "stage_name": spec.stage_name,
                     "profile": spec.profile,
                     "resume_mode": resume_mode,
-                    "next_seq": idx_box[0],
+                    "next_seq": next_seq_box[0],
+                    "model": spec.model,
+                    "concurrency": int(spec.concurrency),
+                    "prompt_tokens": int(spec.prompt_tokens),
+                    "max_tokens": int(spec.max_tokens),
+                    "target_urls": sorted(str(u) for u in spec.target_urls),
+                    "duration_sec": round(duration_sec, 3),
+                    "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
                     "elapsed_sec": elapsed_total,
-                    "completed_count": prior_completed_count + acc.count,
-                    "ok_count": prior_ok_count + acc.ok_count,
-                    "error_count": prior_error_count + acc.error_count,
-                    "total_out_tokens": prior_total_out_tokens + acc.total_out_tokens,
+                    "completed_count": acc.count,
+                    "ok_count": acc.ok_count,
+                    "error_count": acc.error_count,
+                    "total_out_tokens": acc.total_out_tokens,
                     "last_req_id": cp_state["last_req_id"],
                 }
                 cp_state["saves"] = int(cp_state["saves"]) + 1
@@ -940,6 +974,7 @@ class HttpxAsyncLoadGen:
                             reasoning_toks += r_tok
                             total_comp_toks += tr.completion_tokens
                         acc.record(tr, req.is_cold)
+                        _mark_seq_done(seq)
                         if trace_writer is not None:
                             trace_writer.append(tr)
                         else:
@@ -997,8 +1032,9 @@ class HttpxAsyncLoadGen:
                     "resumed": resumed_from_checkpoint,
                     "already_completed": already_completed,
                     "start_seq": start_seq,
-                    "next_seq": idx_box[0],
+                    "next_seq": next_seq_box[0],
                     "prior_elapsed_sec": round(prior_elapsed_sec, 2),
+                    "evidence_scope": "post_resume_segment" if resumed_from_checkpoint else "full",
                     "saved_count": int(cp_state["saves"]),
                 }
                 if checkpoint_mismatch:
@@ -1187,10 +1223,6 @@ class HttpxAsyncLoadGen:
         checkpoint_every_sec = max(0.5, float(extra.get("checkpoint_every_sec", 15.0) or 15.0))
         start_seq = 0
         prior_elapsed_sec = 0.0
-        prior_completed_count = 0
-        prior_ok_count = 0
-        prior_error_count = 0
-        prior_total_out_tokens = 0
         prior_last_req_id = ""
         resumed_from_checkpoint = False
         checkpoint_mismatch = ""
@@ -1206,14 +1238,28 @@ class HttpxAsyncLoadGen:
                             f"does not match ({spec.stage_name}/{spec.profile})"
                         )
                     else:
-                        start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
-                        prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
-                        prior_completed_count = max(0, int(prior_cp.get("completed_count", 0) or 0))
-                        prior_ok_count = max(0, int(prior_cp.get("ok_count", 0) or 0))
-                        prior_error_count = max(0, int(prior_cp.get("error_count", 0) or 0))
-                        prior_total_out_tokens = max(0, int(prior_cp.get("total_out_tokens", 0) or 0))
-                        prior_last_req_id = str(prior_cp.get("last_req_id") or "")
-                        resumed_from_checkpoint = True
+                        expected_fields: dict[str, Any] = {
+                            "model": spec.model,
+                            "concurrency": int(spec.concurrency),
+                            "prompt_tokens": int(spec.prompt_tokens),
+                            "max_tokens": int(spec.max_tokens),
+                            "target_urls": sorted(str(u) for u in spec.target_urls),
+                            "duration_sec": round(duration_sec, 3),
+                            "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
+                        }
+                        mismatched = [
+                            key for key, expected in expected_fields.items()
+                            if key in prior_cp and prior_cp[key] != expected
+                        ]
+                        if mismatched:
+                            checkpoint_mismatch = (
+                                "checkpoint workload mismatch: " + ", ".join(sorted(mismatched))
+                            )
+                        else:
+                            start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
+                            prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
+                            prior_last_req_id = str(prior_cp.get("last_req_id") or "")
+                            resumed_from_checkpoint = True
             else:
                 checkpoint_store.clear()
         totals_lock = threading.Lock()
@@ -1374,12 +1420,21 @@ class HttpxAsyncLoadGen:
                 duration_sec=duration_sec,
                 window_sec=window_sec,
                 progress_cb=progress_cb,
-                prior_elapsed_sec=prior_elapsed_sec,
+                prior_elapsed_sec=0.0,
             )
             if duration_sec > 0
             else None
         )
         cp_lock = threading.Lock()
+        watermark_lock = threading.Lock()
+        completed_seqs: set[int] = set()
+        next_seq_box = [start_seq]
+
+        def _mark_seq_done(seq_no: int) -> None:
+            with watermark_lock:
+                completed_seqs.add(int(seq_no))
+                while next_seq_box[0] in completed_seqs:
+                    next_seq_box[0] += 1
         cp_state: dict[str, Any] = {
             "saves": 0,
             "last_save_t": time.monotonic(),
@@ -1405,15 +1460,22 @@ class HttpxAsyncLoadGen:
                 elapsed_total = round(prior_elapsed_sec + max(0.0, now_cp - acc.t0), 2)
                 checkpoint_store.save(
                     {
-                        "stage_name": spec.stage_name,
-                        "profile": spec.profile,
-                        "resume_mode": resume_mode,
-                        "next_seq": idx_box[0],
-                        "elapsed_sec": elapsed_total,
-                        "completed_count": prior_completed_count + acc.count,
-                        "ok_count": prior_ok_count + acc.ok_count,
-                        "error_count": prior_error_count + acc.error_count,
-                        "total_out_tokens": prior_total_out_tokens + acc.total_out_tokens,
+                    "stage_name": spec.stage_name,
+                    "profile": spec.profile,
+                    "resume_mode": resume_mode,
+                    "next_seq": next_seq_box[0],
+                    "model": spec.model,
+                    "concurrency": int(spec.concurrency),
+                    "prompt_tokens": int(spec.prompt_tokens),
+                    "max_tokens": int(spec.max_tokens),
+                    "target_urls": sorted(str(u) for u in spec.target_urls),
+                    "duration_sec": round(duration_sec, 3),
+                    "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
+                    "elapsed_sec": elapsed_total,
+                    "completed_count": acc.count,
+                    "ok_count": acc.ok_count,
+                    "error_count": acc.error_count,
+                    "total_out_tokens": acc.total_out_tokens,
                         "last_req_id": cp_state["last_req_id"],
                     }
                 )
@@ -1443,6 +1505,7 @@ class HttpxAsyncLoadGen:
                         req = _clone_for_cycle(planned[seq % len(planned)], seq // len(planned))
                         tr = _send_one(req, record_trace=True)
                         acc.record(tr, req.is_cold)
+                        _mark_seq_done(seq)
                         if trace_writer is None:
                             with seq_lock:
                                 traces.append(tr)
@@ -1483,8 +1546,9 @@ class HttpxAsyncLoadGen:
                     "resumed": resumed_from_checkpoint,
                     "already_completed": already_completed,
                     "start_seq": start_seq,
-                    "next_seq": idx_box[0],
+                    "next_seq": next_seq_box[0],
                     "prior_elapsed_sec": round(prior_elapsed_sec, 2),
+                    "evidence_scope": "post_resume_segment" if resumed_from_checkpoint else "full",
                     "saved_count": int(cp_state["saves"]),
                 }
                 if checkpoint_mismatch:

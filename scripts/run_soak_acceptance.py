@@ -96,19 +96,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     resource_audit = diff_process_resource_snapshots(before_res, after_res)
     soak_drift = dict(result.normalized.extra.get("soak_drift") or {})
     actual_dur = float(soak_drift.get("actual_duration_sec", result.normalized.wall_sec))
-    stability_ok = str(soak_drift.get("stability_verdict") or "STABLE").upper() != "DEGRADED"
+    stability_verdict = str(soak_drift.get("stability_verdict") or "INSUFFICIENT_EVIDENCE").upper()
+    stability_ok = stability_verdict in ("STABLE", "DRIFT_WARN")
+    evidence_tier = str(soak_drift.get("evidence_tier") or classify_soak_evidence_tier(actual_dur))
+    soak_checkpoint = result.normalized.extra.get("soak_checkpoint") or {}
+    evidence_gap = bool(soak_checkpoint.get("resumed")) and soak_checkpoint.get("evidence_scope") == "post_resume_segment"
     report = {
         "schema": "inferbench.soak_acceptance.v1",
         "mode": args.mode,
         "planned_duration_sec": float(args.duration_sec),
         "actual_duration_sec": actual_dur,
-        "evidence_tier": classify_soak_evidence_tier(actual_dur),
+        "evidence_tier": evidence_tier,
+        "evidence_gap": evidence_gap,
         "ok_count": result.normalized.ok_count,
         "error_count": result.normalized.error_count,
         "ttft_p95_ms": result.normalized.ttft_p95_ms,
         "tpot_p95_ms": result.normalized.tpot_p95_ms,
         "soak_drift": soak_drift,
-        "soak_checkpoint": result.normalized.extra.get("soak_checkpoint"),
+        "soak_checkpoint": soak_checkpoint,
         "engine_resource_audit": result.normalized.extra.get("soak_resource_audit"),
         "runner_resource_audit": resource_audit,
         "resource_audit": resource_audit,
@@ -119,7 +124,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if result.normalized.error_count == 0 and resource_audit["clean_exit"] and stability_ok else 1
+    return 0 if (
+        result.normalized.error_count == 0
+        and resource_audit["clean_exit"]
+        and stability_ok
+        and not evidence_gap
+    ) else 1
 
 
 if __name__ == "__main__":
