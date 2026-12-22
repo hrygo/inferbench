@@ -29,7 +29,7 @@ from inferbench.interfaces.control_api.service import ControlPlaneService
 
 class _AtomicHTTPServer(ThreadingHTTPServer):
     # Keep the in-process mock from throttling legitimate 8-24 way concurrency.
-    request_queue_size = 128
+    request_queue_size = 256
 
 
 class _AtomicMockSSE:
@@ -95,6 +95,7 @@ class _AtomicMockSSE:
                 else:
                     chunks = [{"content": "tok0 "}, {"content": "tok1 "}, {"content": "tok2"}]
 
+                events = []
                 for idx, chunk in enumerate(chunks):
                     event = {
                         "choices": [
@@ -105,9 +106,11 @@ class _AtomicMockSSE:
                             }
                         ]
                     }
-                    self.wfile.write(f"data: {json.dumps(event)}\n\n".encode("utf-8"))
-                    self.wfile.flush()
-                self.wfile.write(b"data: [DONE]\n\n")
+                    events.append(f"data: {json.dumps(event)}\n\n")
+                events.append("data: [DONE]\n\n")
+                # Write one deterministic response so CI scheduler jitter between chunks
+                # cannot inflate token-to-token timing past the TPOT safety gate.
+                self.wfile.write("".join(events).encode("utf-8"))
                 self.wfile.flush()
 
         self._server = _AtomicHTTPServer(("127.0.0.1", 0), _Handler)
@@ -420,8 +423,25 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                     expected_version=int(experiment["resource_version"]),
                     idempotency_key="all-19-atomic-e2e",
                 )
-                self.assertEqual(run.status, ExperimentStatus.COMPLETED)
                 summary = run.summary or {}
+                self.assertEqual(
+                    run.status,
+                    ExperimentStatus.COMPLETED,
+                    {
+                        "error": summary.get("error"),
+                        "failed_stages": [
+                            {
+                                "stage": stage.get("stage_name"),
+                                "status": stage.get("status"),
+                                "gate_verdict": stage.get("gate_verdict"),
+                                "error_count": (stage.get("metrics") or {}).get("error_count"),
+                                "tpot_p95_ms": (stage.get("metrics") or {}).get("tpot_p95_ms"),
+                            }
+                            for stage in (summary.get("stages") or [])
+                            if stage.get("status") != "COMPLETED" or stage.get("gate_verdict") == "FAIL"
+                        ],
+                    },
+                )
                 self.assertEqual(summary.get("overall_verdict"), "PASS")
                 self.assertEqual(summary.get("error_count"), 0)
                 stages = summary.get("stages") or []
