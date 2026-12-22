@@ -40,7 +40,7 @@ B 的后端可能认下面两种写法之一，先测一下确认用哪种：
 直接跑下面命令（需要 Python 3，无第三方依赖）：
 
 ```bash
-python3 gate0_and_preflight_1222.py gate0 --url "http://<B后端IP>:8000"
+python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py gate0 --url "http://<B后端IP>:8000"
 ```
 
 看最后输出的 `recommended_wire_mode`：

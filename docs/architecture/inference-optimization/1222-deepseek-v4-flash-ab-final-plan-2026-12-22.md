@@ -44,7 +44,7 @@ flowchart TB
 
 ### 2.2 Gate-0：`routed_dp_rank` 线协议前置探测（20 秒）
 
-在 B 实例上执行 `python3 gate0_and_preflight_1222.py gate0 --url http://<B_POD_IP>:8000`，依次探测两种注入方式（每次探测前执行 `POST /flush_cache`，连发 2 次相同 `>16K` 前缀请求，`max_tokens=16, temperature=0`）：
+在 B 实例上执行 `python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py gate0 --url http://<B_POD_IP>:8000`，依次探测两种注入方式（每次探测前执行 `POST /flush_cache`，连发 2 次相同 `>16K` 前缀请求，`max_tokens=16, temperature=0`）：
 - **Mode A**：请求 JSON 顶层 `"routed_dp_rank": 0`；
 - **Mode B**：HTTP Header `x-data-parallel-rank: 0`。
 
@@ -146,15 +146,15 @@ if resp.status_code in (400, 409, 503) and "DPRoutingUnavailable" in resp.text:
 
 ```bash
 # 1) Gate-0：探测 B 端 routed_dp_rank 线协议（json_body vs http_header）
-python3 gate0_and_preflight_1222.py \
+python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
   gate0 --url "http://<B_POD_OR_GW_ADDR>"
 
 # 2) Assert-Arm：开跑前校验目标实例 /get_server_info 与臂定义完全一致（例：A1 / B0）
-python3 gate0_and_preflight_1222.py \
+python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
   assert-arm --url "http://<POD_IP>:8000" --arm A1
 
 # 3) Flush-Cache：冷启动阶段前清空 RadixCache 并核验 kv_evictable_tokens == 0
-python3 gate0_and_preflight_1222.py \
+python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
   flush-cache --url "http://<POD_IP>:8000"
 ```
 
