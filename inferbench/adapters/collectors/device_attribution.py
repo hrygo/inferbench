@@ -27,13 +27,32 @@ _VISIBLE_ENV_KEYS = (
     "ROCR_VISIBLE_DEVICES",
     "ASCEND_RT_VISIBLE_DEVICES",
 )
-_DEV_MOUNT_RE = re.compile(r"^/dev/(?:nvidia|davinci)(\d+)$")
+_SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|KEY|PASS|AUTH|CRED|COOKIE)", re.IGNORECASE)
+_ENV_ALLOW_EXACT = frozenset(
+    {
+        *_VISIBLE_ENV_KEYS,
+        "MASTER_ADDR",
+        "MASTER_PORT",
+        "RANK",
+        "WORLD_SIZE",
+        "LOCAL_WORLD_SIZE",
+        "LOCAL_RANK",
+        "POD_IP",
+        "NODE_NAME",
+        "HOST_IP",
+    }
+)
+_ENV_ALLOW_PREFIXES = ("VLLM_DP_", "SGLANG_", "MINDIE_", "HCCL_", "LWS_")
+
+_DEV_MOUNT_RE = re.compile(r"^/dev/(?:nvidia|davinci|dcu|hcu)(\d+)$")
 _DRI_RENDER_RE = re.compile(r"^/dev/dri/renderD(\d+)$")
 _PROC_STAT_PPID_RE = re.compile(r"\)\s+\S+\s+(\d+)")
-_HY_PID_LINE_RE = re.compile(r"^\s*(\d+)\s+\S+\s+(\d+)\b")
-_HY_PID_GPU_RE = re.compile(r"(?:gpu|dcu|card)\s*\[?(\d+)\]?", re.IGNORECASE)
-_NPU_PID_RE = re.compile(r"^\|\s*(\d+)\s+\d+\s+\|\s*(\d+)\s+\|")
-_TOPO_NUMA_RE = re.compile(r"^(?:GPU|NPU|DCU)(\d+)\b.*?\b(\d+(?:-\d+)?)\s*$", re.IGNORECASE)
+_HY_PID_LINE_RE = re.compile(r"^\s*(\d+)\s+\S+(?:\s+(\d+)\b)?")
+_HY_PID_GPU_RE = re.compile(r"(?:gpu|dcu|hcu|card)\s*\[?(\d+(?:\s*,\s*\d+)*)\]?", re.IGNORECASE)
+_NPU_PID_RE = re.compile(r"^\|\s*(\d+)(?:\s+\d+)?\s*\|\s*(\d+)\s*\|")
+_TOPO_DEV_ROW_RE = re.compile(r"^(?:GPU|NPU|DCU|HCU)(\d+)\b", re.IGNORECASE)
+_NUMA_SPEC_RE = re.compile(r"^(\d+)(?:-\d+)?$")
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def _safe_read_bytes(path: Path) -> bytes:
@@ -43,22 +62,46 @@ def _safe_read_bytes(path: Path) -> bytes:
         return b""
 
 
+def filter_safe_env(raw_env: object) -> dict[str, str]:
+    """Keep only whitelisted non-secret topology environment variables."""
+    pairs: list[tuple[str, str]] = []
+    if isinstance(raw_env, Mapping):
+        pairs = [(str(k), str(v)) for k, v in raw_env.items()]
+    elif isinstance(raw_env, (list, tuple)):
+        for item in raw_env:
+            if isinstance(item, Mapping):
+                if "key" in item:
+                    pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
+                elif "name" in item and "value" in item and item.get("value") is not None:
+                    pairs.append((str(item.get("name", "")), str(item.get("value", ""))))
+            elif isinstance(item, str) and "=" in item:
+                k, _, v = item.partition("=")
+                pairs.append((k.strip(), v))
+    out: dict[str, str] = {}
+    for k, v in pairs:
+        if not k or _SECRET_ENV_RE.search(k):
+            continue
+        if k in _ENV_ALLOW_EXACT or any(k.startswith(p) for p in _ENV_ALLOW_PREFIXES):
+            out[k] = v[:256]
+    return out
+
+
 def read_proc_safe_env(pid: int | None, *, fs_root: Path = Path("/")) -> dict[str, str]:
-    """Read /proc/<pid>/environ and return only *_VISIBLE_DEVICES and topology keys."""
+    """Read /proc/<pid>/environ and return only whitelisted non-secret topology keys."""
     if not pid or pid <= 0:
         return {}
     raw = _safe_read_bytes(Path(fs_root) / "proc" / str(pid) / "environ")
     if not raw:
         return {}
-    out: dict[str, str] = {}
+    raw_map: dict[str, str] = {}
     for entry in raw.split(b"\x00"):
         if b"=" not in entry:
             continue
         k_b, _, v_b = entry.partition(b"=")
         k = k_b.decode("utf-8", errors="ignore").strip()
-        if k in _VISIBLE_ENV_KEYS or k in ("WORLD_SIZE", "LOCAL_WORLD_SIZE", "RANK", "LOCAL_RANK", "MASTER_ADDR", "MASTER_PORT", "LWS_GROUP_SIZE", "MINDIE_ROLE"):
-            out[k] = v_b.decode("utf-8", errors="ignore").strip()[:256]
-    return out
+        if k:
+            raw_map[k] = v_b.decode("utf-8", errors="ignore").strip()
+    return filter_safe_env(raw_map)
 
 
 def collect_process_tree_pids(root_pid: int | None, *, fs_root: Path = Path("/")) -> set[int]:
@@ -135,12 +178,15 @@ def collect_smi_pid_device_map(
                 m_line = _HY_PID_LINE_RE.match(s)
                 if m_line:
                     pid = int(m_line.group(1))
-                    # Support both "PID PROCESS_NAME GPU_IDX ..." and "PID ... GPU[0,1]"
+                    # Support "PID PROCESS_NAME GPU_IDX ...", "PID ... HCU[0] HCU[1]", and "PID ... GPU[0,1]"
                     gpu_matches = _HY_PID_GPU_RE.findall(s)
                     if gpu_matches:
-                        for g in gpu_matches:
-                            pid_to_devs.setdefault(pid, set()).add(int(g))
-                    else:
+                        for group in gpu_matches:
+                            for tok in group.split(","):
+                                tok_s = tok.strip()
+                                if tok_s.isdigit():
+                                    pid_to_devs.setdefault(pid, set()).add(int(tok_s))
+                    elif m_line.group(2):
                         pid_to_devs.setdefault(pid, set()).add(int(m_line.group(2)))
     elif low == "ascend":
         res = runner.run([resolve_npu_smi_bin(), "info"], timeout_sec=3.0)
@@ -244,6 +290,49 @@ def attribute_instance_devices(
     return (), "unknown"
 
 
+def _parse_nvidia_topo_numa(stdout: str, valid_indices: Mapping[int, int | None]) -> dict[int, int]:
+    """Parse NUMA Affinity from ``nvidia-smi topo -m`` across legacy and 535+/550+ drivers.
+
+    Modern drivers append a ``GPU NUMA ID`` column (often ``N/A`` or an integer on
+    Grace Hopper) after ``NUMA Affinity``. Inspecting the header prevents both
+    dropping valid NUMA rows and misreading ``CPU Affinity`` when ``NUMA Affinity``
+    is ``N/A``.
+    """
+    parsed: dict[int, int] = {}
+    has_header = False
+    has_gpu_numa_id = False
+    for raw_line in stdout.splitlines():
+        line = _ANSI_RE.sub("", raw_line).strip()
+        if not line:
+            continue
+        low_line = line.lower()
+        if low_line.startswith("legend:"):
+            break
+        if "numa affinity" in low_line:
+            has_header = True
+            has_gpu_numa_id = "gpu numa id" in low_line
+            continue
+        m_row = _TOPO_DEV_ROW_RE.match(line)
+        if not m_row:
+            continue
+        idx = int(m_row.group(1))
+        if idx not in valid_indices:
+            continue
+        tokens = line.split()
+        if len(tokens) < 3:
+            continue
+        if has_header:
+            numa_tok = tokens[-2] if has_gpu_numa_id and len(tokens) >= 4 else tokens[-1]
+        elif tokens[-1].upper() == "N/A" and len(tokens) >= 4:
+            numa_tok = tokens[-2]
+        else:
+            numa_tok = tokens[-1]
+        m_numa = _NUMA_SPEC_RE.match(numa_tok)
+        if m_numa:
+            parsed[idx] = int(m_numa.group(1))
+    return parsed
+
+
 def probe_device_numa_nodes(
     *,
     vendor: str,
@@ -279,18 +368,12 @@ def probe_device_numa_nodes(
     if low == "nvidia":
         res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
         if res.ok and res.stdout:
-            for line in res.stdout.splitlines():
-                m = _TOPO_NUMA_RE.match(line.strip())
-                if m:
-                    idx = int(m.group(1))
-                    numa_tok = m.group(2).split("-")[0]
-                    if idx in result and numa_tok.isdigit():
-                        result[idx] = int(numa_tok)
+            result.update(_parse_nvidia_topo_numa(res.stdout, result))
     elif low == "hygon":
         res = runner.run([resolve_hy_smi_bin(), "--showtoponuma"], timeout_sec=3.0)
         if res.ok and res.stdout:
             for line in res.stdout.splitlines():
-                m = re.search(r"(?:GPU|DCU)\[(\d+)\].*?NUMA.*?(\d+)", line, re.IGNORECASE)
+                m = re.search(r"(?:GPU|DCU|HCU)\[(\d+)\].*?NUMA.*?(\d+)", line, re.IGNORECASE)
                 if m:
                     idx = int(m.group(1))
                     if idx in result:
