@@ -208,14 +208,18 @@ jobs:
   offline-kits:
     name: Offline kit (${{ matrix.arch }})
     needs: validate
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        arch: [x86_64, aarch64]
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Check out released commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,6 +298,18 @@ jobs:
           assert manifest["external_tools_ready"] is True
           assert set(manifest["bundled_external_tools"]) == {"evalscope", "sglang_bench"}
           PY
+
+      - name: Run air-gapped ARM64 E2E acceptance before publish
+        if: matrix.arch == 'aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t KITS < <(find release-assets -maxdepth 1 -name 'inferbench-offline-kit-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
+          test "${#KITS[@]}" -eq 1
+          docker pull --platform linux/arm64 debian:bookworm-slim
+          bash deploy/verify-offline-kit-arm64.sh \
+            --kit-tar "${KITS[0]}" \
+            --output-json "$RUNNER_TEMP/offline_kit_arm64_e2e_report.json"
 
       - name: Upload offline kit and installers
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -22,7 +22,8 @@ pytest -q
 
 # 3) 部署脚本与 Web UI JS 语法检查
 bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
-  deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
+  deploy/inferbench-service.sh deploy/verify-offline-kit-arm64.sh \
+  deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 
 # 4) 技能、契约与架构边界专项回归
@@ -44,6 +45,8 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 - `tests/inferbench/test_topology_discovery_and_graph.py`：节点拓扑解析、指纹同步、Union-Find 全局图与变更事件。
 - `tests/inferbench/test_control_plane_observability.py`：`telemetry.db` WAL、降采样、滑动窗口进度与告警评估。
 - `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：自解压 `.run`、fail-closed 校验与开箱安装回滚。
+- `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
+- `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
 ## 3. 全量离线发行包构建与完整性终检
 
@@ -56,13 +59,18 @@ inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-run
 - 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `bash inferbench-*.run --verify-only` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
-- GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证：all-in-one 控制面与本机 Agent → 包上传 → 控制面 SSH 部署（统一 `.run` 自动 `--mode agent`）→ 独立 Agent 节点手工加入 → 3 个节点全部 `online` 且每台 `doctor --strict` 为 `PASS`。
+- GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证 all-in-one / SSH 部署 / 独立 Agent 加入与 `doctor --strict` PASS；`offline-kit-arm64-e2e` job 在 `ubuntu-24.04-arm` 原生 ARM64 runner 上构建 `aarch64` 离线包，并通过 `deploy/verify-offline-kit-arm64.sh` 在 `--network=none` 容器内完成 `evalscope`（1.16.0）与 `sglang_bench`（1.0.1）端到端及故障/取消零孤儿进程验收。
 
 ```bash
-# 本地复现（替换为本机架构的构建产物；不会操作 kubectl context）
+# 本地复现安装器 Docker 冒烟（替换为本机架构产物；不会操作 kubectl context）
 INFERBENCH_RUN_INSTALLER="$PWD/var/dist/inferbench-installer-aarch64-<date>.run" \
 INFERBENCH_AGENT_RUN_INSTALLER="$PWD/var/dist/inferbench-agent-aarch64-<date>.run" \
   bash .github/scripts/verify_installer_docker.sh
+
+# 本地复现 Linux ARM64 离线包工具链端到端验收（--network=none）
+bash deploy/verify-offline-kit-arm64.sh \
+  --kit-tar "$PWD/var/dist/inferbench-offline-kit-aarch64-<date>.tar.gz" \
+  --output-json /tmp/offline_kit_e2e_report.json
 ```
 
 ## 4. 本地 K8s 多容器仿真验收
