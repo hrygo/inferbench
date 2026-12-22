@@ -77,4 +77,5 @@
 | Agent 健康但未上线 | `control_url` 不可达、防火墙拦截或 Token 不符 | 核对 `agent.env` 的 `INFERBENCH_CONTROL_URL` 与控制面 `8800/tcp` 连通性；复查 `inferbench api nodes` |
 | `deploy-agent` 报找不到安装包 | `INFERBENCH_AGENT_PACKAGES_DIR`、`state_dir/kits`、`/opt/inferbench/kits`、`dist/kits` 均无匹配架构包 | 先 `upload-agent-package`；包名需含 `inferbench` 且带 `x86_64`/`amd64` 或 `aarch64`/`arm64`；`control` 单角色包会被排除 |
 | `deploy-agent` 后节点装成控制面 | 旧版本对统一 `.run` 未传 `--mode agent` | 当前版本已修正：远程 `.run` 固定追加 `--mode agent`；若是旧客户端，改用 `inferbench-agent-<arch>-*.run` 或升级控制面 |
+| `deploy-agent` 返回 `installed=true` 但 `agent_verified=false`，或节点始终不上线 | 远端 Agent 的 `control_url` 不可达；常见原因是控制面主机本地 CLI 的 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800` 被回落到远端 | 在 `deploy-agent` 显式传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，确认目标节点到该地址的 TCP 8800 连通与 Token 一致后重新部署；每个远程节点单独验证 `agent_verified=true` 与 `api nodes` 的 `online` |
 | macOS 上 `doctor --strict` 失败 | macOS 分析包只携带 `analysis` 依赖与 2 个 Skills，不含控制面 | 这是预期边界；改用 `./bin/inferbench --version` 与 `analyze` / `warehouse` 冒烟验收 |

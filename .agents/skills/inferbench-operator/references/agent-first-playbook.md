@@ -15,8 +15,8 @@
 
 ### 剧本 A：新集群冷启动到首轮验收
 
-1. **Day-0 初始化**（`inferbench-init`）：`sudo bash inferbench-installer-<arch>-<date>.run --mode all` → `inferbench doctor --strict`（6/6 PASS）。
-2. **远程算力节点入网**（`inferbench-fleet`）：`inferbench api agent-packages` → 按需 `upload-agent-package` → 设置 `INFERBENCH_SSH_PASSWORD` → `inferbench api ssh-test` → `inferbench api deploy-agent --wait`。
+1. **Day-0 初始化**（`inferbench-init`）：`sudo bash inferbench-installer-<arch>-<date>.run --mode all --advertise-host <CONTROL_IP>` → `inferbench doctor --strict`（6/6 PASS）。`--mode all` 只纳管控面本机 Agent，不代表远程算力节点已入网。
+2. **远程算力节点入网**（`inferbench-fleet`）：每个节点按架构执行 `inferbench api agent-packages` → 按需 `upload-agent-package` → 设置 `INFERBENCH_SSH_PASSWORD` → `inferbench api ssh-test` → `inferbench api deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait --max-wait 90`，直到 `deploy-status` 返回 `installed=true`、`agent_verified=true` 且节点 `online`。
 3. **拓扑与健康确认**（`inferbench-topology` + `inferbench-observability`）：`inferbench api topology-refresh-all` → `inferbench api topology-global` → `inferbench api obs-overview`。
 4. **编排与人工确认**（`inferbench-loadgen` + `inferbench-operator`）：`inferbench api compose --recipe quick_onboarding_check --node-id <id> --model <m> --engine auto` → 展示矩阵等待人工确认。
 5. **执行与导出**（`inferbench-operator`）：`inferbench api run-e2e --experiment-id <exp> --expected-version 1 --idempotency-key run-001 --preflight-node <id> --output-dir var/handback --total-timeout 90`。
@@ -38,7 +38,7 @@
 
 | 目标环境 | 选择产物 | 默认初始化 |
 |---|---|---|
-| Linux 裸机/VM（`x86_64`/`aarch64`），root，systemd | `inferbench-installer-<arch>-<date>.run`（主入口） | `sudo bash ... --mode all` → `inferbench doctor --strict` |
+| Linux 裸机/VM（`x86_64`/`aarch64`），root，systemd | `inferbench-installer-<arch>-<date>.run`（主入口） | `sudo bash ... --mode all --advertise-host <CONTROL_IP>` → `inferbench doctor --strict`；仅本机 Agent，远程节点逐个再装 |
 | Linux 仅控制面 | 主 `.run` 或兼容 `inferbench-control-<arch>-*.run` | `--mode control --advertise-host <CONTROL_IP>` |
 | Linux 独立算力节点 | 主 `.run --mode agent` 或兼容 `inferbench-agent-<arch>-*.run` | `--control-url <URL> --token-file <600文件> --node-id <ID> --host-ip <IP>` |
 | 气隙 Linux 手工铺包/镜像预装 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 解出 `deploy/` 后 `install-inferbench.sh --kit-tar ... --mode <角色>`；镜像预装追加 `--service-manager none` |
@@ -61,7 +61,7 @@
 ### 剧本 F：批量纳管与无 SSH 自举
 
 1. **准备安装包**（`$inferbench-fleet`）：`inferbench api agent-packages --arch <arch>` 查看候选；必要时 `inferbench api upload-agent-package --file <inferbench-agent-*.run | inferbench-installer-*.run | inferbench-offline-kit-*.tar.gz>`（<= 512 MiB）。
-2. **SSH 纳管**：设置 `INFERBENCH_SSH_PASSWORD` 或 `--ssh-password-file`（权限 `600`）→ `inferbench api ssh-test ...` → `inferbench api deploy-agent --node-id <ID> --host-ip <IP> --ssh-user root --arch <arch> --vendor <hygon|ascend> --wait --max-wait 90` → `deploy-status` 核对 `installed=true` 与 `agent_verified=true`。
+2. **SSH 纳管**：设置 `INFERBENCH_SSH_PASSWORD` 或 `--ssh-password-file`（权限 `600`）→ `inferbench api ssh-test ...` → `inferbench api deploy-agent --node-id <ID> --host-ip <IP> --ssh-user root --arch <arch> --vendor <hygon|ascend> --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait --max-wait 90` → `deploy-status` 核对 `installed=true` 与 `agent_verified=true`。每个远程节点重复一次。
 3. **无 SSH 自举**：`inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <包> --node-id <ID> --host-ip <IP>`，在目标机执行返回命令。
 4. **验收闭环**（`$inferbench-init`）：`inferbench api nodes` 确认目标节点 `status == "online"`；节点本机 `inferbench-service agent status`。
 

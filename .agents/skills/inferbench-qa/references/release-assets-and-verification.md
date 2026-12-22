@@ -45,10 +45,20 @@ pytest -q tests/inferbench/test_release_workflow.py \
 #    - wheel: venv 安装后 inferbench --version 与 import metadata 校验
 #    - offline kit / .run: --mode all 后 inferbench doctor --strict（6/6 PASS）
 #    - macOS 分析包: ./bin/inferbench --version + analyze + warehouse migrate/ingest/inspect
+
+# 4) Docker 隔离验收：all-in-one + 逐节点 Agent 纳管（CI 的 offline-install-smoke job 执行）
+INFERBENCH_RUN_INSTALLER="$PWD/release-assets/inferbench-installer-x86_64-<date>.run" \
+INFERBENCH_AGENT_RUN_INSTALLER="$PWD/release-assets/inferbench-agent-x86_64-<date>.run" \
+  bash .github/scripts/verify_installer_docker.sh
 ```
+
+`.github/scripts/verify_installer_docker.sh` 在独立 Docker 网络中创建 3 个 Ubuntu 24.04 容器：控制面容器执行 `--mode all`（控制面 + 本机 Agent）；第二个容器经控制面 `upload-agent-package`、`ssh-test`、`deploy-agent` 安装统一 `.run`，验证远端固定追加 `--mode agent`；第三个容器用独立 `inferbench-agent-*.run --mode agent` 和 `--token-file` 手工加入。脚本最终断言 3 个节点全部 `online`、架构一致，且每台容器本机 `doctor --strict` 与 `inferbench-service agent status` 通过。该脚本只操作自建 Docker 资源，不读写 kubeconfig。
+
+CI 的 `offline-install-smoke` job 会先真实执行 `build-kit --arch x86_64 --emit-run --external-tools portable` 并校验 3 个 `.run` 的 `--verify-only`，再运行上述 Docker 冒烟；x86_64 为 CI 原生机验证。aarch64 包仍由构建门禁、manifest、`--verify-only` 与本地 Apple Silicon / arm64 环境运行态冒烟覆盖。
 
 ## 4. 常见回归点
 
 - 新增/改名 Release 资产时，必须同步更新 `.github/workflows/release.yml` 的 `Verify complete asset set`、`SHA256SUMS` 生成、`publish_release_assets.py` 调用、本表、`docs/deployment.md` 与 `installation-scenario-matrix.md`。
 - `.run` 只允许在自包含 kit 上由 `build-kit --emit-run` 生成；`--source-only` 必须 fail-closed。
 - wheel/sdist 不携带 `.agents/skills/`、便携运行时或工具链；不要用 `doctor --strict` 6/6 作为二者的发布门禁。
+- 修改 `deploy-agent` 的远程命令构造时，必须同时通过 `test_ssh_node_deployer.py` 的 `--mode agent` / `--target-control-url` 单测与 `offline-install-smoke` 真实 Docker 冒烟；控制面本机 CLI 的 `INFERBENCH_CONTROL_URL` 常是 `127.0.0.1`，不能直接作为远端节点的控制面地址。

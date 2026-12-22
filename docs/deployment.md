@@ -157,7 +157,7 @@ sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-offline-kit-x86_64
 ./inferbench-installer-x86_64-<date>.run --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
 ```
 
-算力节点接入（在控制机生成带 Token 的单行引导命令后，到目标节点执行）：
+`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点都必须按架构单独安装一次 Agent。可以在控制机生成带 Token 的单行引导命令后到目标节点执行：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
@@ -178,7 +178,7 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
 
 独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR` 与 `INFERBENCH_ENV_FILE`），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 
-通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，远程执行 `.run` 会统一附加 `--mode agent`；`inferbench-installer-*.run`、`inferbench-agent-*.run` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
+通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。远程执行 `.run` 会统一附加 `--mode agent`；`inferbench-installer-*.run`、`inferbench-agent-*.run` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
 
 ## macOS ARM64 离线分析包
 

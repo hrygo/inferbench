@@ -37,6 +37,8 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 ## 3. SSH 一键纳管 SOP（无 UI，零明文密码）
 
+> **逐节点安装边界**：控制面 `--mode all` 只安装控制面所在主机的本机 Agent；**每个远程算力节点都必须单独安装一次 Agent**。每个节点按实际 CPU 架构选择 `x86_64` / `aarch64` 包，并通过 `deploy-agent --arch <arch>` 逐个纳管，不能假定控制面安装包会自动覆盖远程节点。
+
 **凭据安全硬约束**：CLI **刻意不提供明文 `--ssh-password` 参数**。密码仅允许通过以下任一方式传入：
 1. 环境变量：`--ssh-password-env`（默认 `INFERBENCH_SSH_PASSWORD`）
 2. 权限 `600` 文件：`--ssh-password-file <path>`
@@ -46,8 +48,10 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 ```bash
 # 1) 检查控制面已发现的安装包，必要时上传 agent .run / 主 installer .run / offline kit .tar.gz（<= 512 MiB）
-inferbench api agent-packages --arch x86_64
+inferbench api agent-packages
 inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.run
+inferbench api upload-agent-package --file ./var/dist/inferbench-agent-aarch64-<date>.run
+inferbench api agent-packages --arch x86_64
 
 # 2) SSH 预检（密码从权限 600 文件读取，不进入命令行历史或日志）
 inferbench api ssh-test --ssh-host <IP> --ssh-port 22 --ssh-user root --ssh-password-file ~/.ssh/ib_pass
@@ -56,6 +60,7 @@ inferbench api ssh-test --ssh-host <IP> --ssh-port 22 --ssh-user root --ssh-pass
 inferbench api deploy-agent \
   --node-id node-4 --host-ip <IP> --ssh-user root \
   --arch x86_64 --vendor hygon --card-count 8 \
+  --target-control-url http://<CONTROL_REACHABLE_IP>:8800 \
   --ssh-password-file ~/.ssh/ib_pass --wait --max-wait 90
 
 # 4) 如仍在运行，轮询部署任务；核验 installed 与 agent_verified
@@ -67,6 +72,8 @@ inferbench api nodes
 
 - 仅当 SSH 用户为 `root` 且未传 `--no-auto-install` 时自动执行远端安装；非 root 仅推送安装包并返回 `manual_install_command`。
 - `installed=true` 但 `agent_verified=false` 表示已安装但代理端口暂未响应（检查服务启动或防火墙）。
+- `--target-control-url` 必须填写目标节点可访问的控制面地址。若在控制面主机上直接执行 CLI 且 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800`，不传该参数会把远端 Agent 的 `control_url` 写成 `127.0.0.1`，导致节点只能连到自己而永远不会在控制面 `online`。
+- 混合架构集群先分别上传 `x86_64` 与 `aarch64` 包；`--arch` 必须与目标节点 `uname -m` 一致（`arm64` 映射为 `aarch64`）。每个节点重复执行第 2–5 步，直到 `inferbench api nodes` 中所有目标节点均为 `online`。
 
 ## 4. 离线自举纳管（无 SSH 直连场景）
 
@@ -75,11 +82,14 @@ inferbench api nodes
 
 ## 5. 在线核验与租约保护
 
-核验 `GET /v1/nodes` 返回字段：
+核验每个节点 `GET /v1/nodes` 返回字段（控制面本机 Agent 与所有远程节点都要逐条核对）：
 - `status == "online"`（心跳超 `90s` 自动收敛为 `offline`）
 - `protocol_version` 与控制面一致（`1.0`）
 - `clock_skew_ms < 100`（超限会扭曲跨节点 TTFT/遥测对齐）
+- `arch` 与节点实际架构一致，`agent_version` 为本次部署版本
 - `capabilities.external_runners` 与 `capabilities.listening_ports` 符合预期
+
+节点本机再执行 `inferbench doctor --strict` 与 `inferbench-service agent status`，确认 `dsh-client.env` 已生成且 Agent 服务运行中。
 
 删除节点：`inferbench api delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
 

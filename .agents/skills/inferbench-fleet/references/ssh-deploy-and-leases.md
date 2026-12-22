@@ -23,6 +23,8 @@
 | `agent_verified` | 控制面是否成功探测到 Agent 健康响应 |
 | `manual_install_command` | `push_only` 模式下返回带 `sudo` 的手工安装命令 |
 
+`deploy-agent` 的 `control_url` 优先取 `--target-control-url`，未传时回落到执行 CLI 的 `INFERBENCH_CONTROL_URL`。在控制面主机本地执行时该值通常是 `http://127.0.0.1:8800`，不能供远程节点使用；因此跨节点部署必须显式传入节点可达地址（如 `http://<CONTROL_REACHABLE_IP>:8800`）。远端 `.run` 命令固定追加 `--mode agent`，避免把统一主安装器误装成第二个控制面。
+
 ## 4. 独占租约与看门狗
 
 - 租约以 `node_id` 唯一：同一算力节点同时只允许一个实验阶段持有租约（冲突返回 HTTP `409 LeaseConflictError`）。

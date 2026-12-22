@@ -65,6 +65,8 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode all --dsh-group <GROUP>
 
 非 root 注意：统一安装器检测到非 root 时会自动开启 `--allow-non-root` 并要求可写 `--install-root`；直接调用 `install-control.sh` / `bootstrap-agent.sh` 时必须显式传 `--allow-non-root`。在容器/K8s 无 systemd 环境中使用 `--service-manager process`，镜像构建期静态铺包用 `--service-manager none`。
 
+> **节点级安装边界**：`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点都必须单独安装一次匹配架构的 Agent（`upload-agent-package` + `deploy-agent`，或目标机手工 `--mode agent`），执行细节转 `$inferbench-fleet`。
+
 ### 路径 B：离线 `tar.gz` 安装
 
 ```bash
@@ -136,7 +138,7 @@ inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \
   --kit-tar inferbench-installer-x86_64-<date>.run --node-id <ID> --host-ip <IP>
 ```
 
-SSH 预检、`deploy-agent --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
+SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
 
 ## 2. 客户端环境自动加载与权限
 

@@ -111,7 +111,21 @@ class TestCliAndSkills(unittest.TestCase):
                     ["api", "agent-packages", "--arch", "x86_64"],
                     ["api", "upload-agent-package", "--file", str(pkg)],
                     ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(pw_file)],
-                    ["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(pw_file), "--wait"],
+                    [
+                        "api",
+                        "deploy-agent",
+                        "--node-id",
+                        "n1",
+                        "--host-ip",
+                        "127.0.0.1",
+                        "--ssh-user",
+                        "root",
+                        "--target-control-url",
+                        "http://192.0.2.50:8800",
+                        "--ssh-password-file",
+                        str(pw_file),
+                        "--wait",
+                    ],
                     ["api", "deploy-status", "--deploy-id", "dep-1"],
                     ["api", "delete-node", "--node-id", "n1"],
                     ["api", "sampler-start", "--node-id", "n1", "--interval-sec", "2.5", "--metrics-url", "http://127.0.0.1:8000/metrics"],
@@ -135,6 +149,9 @@ class TestCliAndSkills(unittest.TestCase):
             fake.upload_agent_package.assert_called_once()
             self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "s3cr3t")
             self.assertEqual(fake.test_node_ssh.call_args_list[1].args[0]["ssh_password"], "stdin-secret")
+            deploy_payload = fake.deploy_node_agent.call_args.args[0]
+            self.assertEqual(deploy_payload["control_url"], "http://192.0.2.50:8800")
+            self.assertEqual(deploy_payload["arch"], "x86_64")
             fake.wait_node_agent_deploy.assert_called_once_with("dep-1", max_wait=90.0)
             fake.start_node_sampler.assert_called_once_with("n1", interval_sec=2.5, metrics_urls=("http://127.0.0.1:8000/metrics",))
             fake.stop_node_sampler.assert_called_once_with("n1")

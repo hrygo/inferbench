@@ -27,7 +27,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 - **Linux 裸机/VM 生产** → `$inferbench-init` 路径 A：`inferbench-installer-<arch>-<date>.run`（`all`/`control`/`agent`）。气隙主机手工铺包用路径 B：`inferbench-offline-kit-<arch>-<date>.tar.gz`。
 - **Python 集成 / CI / 自定义镜像** → `$inferbench-init` 路径 C：wheel/sdist 仅提供 Python 包与 extras（`control`/`agent`/`analysis`/`dev`），不含自带运行时、工具链与 8 个 Skills；不要承诺 `doctor --strict` 6/6。
 - **容器 / K8s / 非 root** → `$inferbench-init` 路径 A（`--service-manager process` / `none`、`--install-root`、`--allow-non-root`）；跨 Pod 验收转 `$inferbench-qa` 的 `verify-installer-k8s.sh`。
-- **独立/批量算力节点** → 安装包选择与手工加入路由 `$inferbench-init`，SSH 上传/预检/部署与租约治理路由 `$inferbench-fleet`；远程 `.run` 自动带 `--mode agent`。
+- **独立/批量算力节点** → 控制面 `--mode all` 只带本机 Agent；每个远程节点按架构单独选择安装包并逐个纳管。安装包选择与手工加入路由 `$inferbench-init`，SSH 上传/预检/部署与租约治理路由 `$inferbench-fleet`；跨节点 `deploy-agent` 必须传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，远程 `.run` 自动带 `--mode agent`。
 - **Apple Silicon macOS** → `$inferbench-init` 路径 E 初始化 `inferbench-analysis-macos-arm64-<date>.tar.gz`，分析与证据仓转 `$inferbench-analysis`；不存在原生 macOS 控制面、`.run` 或 launchd/systemd。
 - **完整矩阵**：`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`（官方发行物清单 × 环境 × 角色 × 验收 × 回滚）。
 
@@ -41,7 +41,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
    inferbench api health
    inferbench api nodes
    ```
-   核验目标节点 `status == "online"`、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --wait` 或 `inferbench api bootstrap`）。
+   核验每个目标节点 `status == "online"`、`arch` 与预期一致、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait` 或 `inferbench api bootstrap`）；每个远程节点必须逐个完成安装。
 2. **实时拓扑与模型探活**（严禁靠静态角色假设）：
    ```bash
    inferbench api topology-global

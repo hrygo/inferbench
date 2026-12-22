@@ -93,7 +93,14 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
 
         init_skill = _skill_text("inferbench-init")
-        for token in ("inferbench-installer", "doctor --strict", "inferbench-service", "dsh-client.env"):
+        for token in (
+            "inferbench-installer",
+            "doctor --strict",
+            "inferbench-service",
+            "dsh-client.env",
+            "每个远程算力节点",
+            "--target-control-url",
+        ):
             self.assertIn(token, init_skill)
 
         fleet = _skill_text("inferbench-fleet")
@@ -106,6 +113,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "INFERBENCH_SSH_PASSWORD",
             "ssh-password-file",
             "deploy-agent",
+            "--target-control-url",
         ):
             self.assertIn(token, fleet)
 
@@ -138,6 +146,8 @@ class TestAgentSkillsSync(unittest.TestCase):
             "test_self_extracting_installer.py",
             "test_out_of_box_installer.py",
             "release-assets-and-verification.md",
+            "verify_installer_docker.sh",
+            "offline-install-smoke",
         ):
             self.assertIn(token, qa)
 
@@ -184,6 +194,8 @@ class TestAgentSkillsSync(unittest.TestCase):
             "--dsh-group",
             "verify-installer-k8s.sh",
             "deploy-agent",
+            "--target-control-url",
+            "每个远程算力节点",
             "bootstrap",
             "升级",
             "回滚",
@@ -191,7 +203,15 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(token, matrix, token)
 
         operator = _skill_text("inferbench-operator")
-        for token in ("wheel", "sdist", "macOS", "installation-scenario-matrix.md", "inferbench-fleet"):
+        for token in (
+            "wheel",
+            "sdist",
+            "macOS",
+            "installation-scenario-matrix.md",
+            "inferbench-fleet",
+            "--target-control-url",
+            "每个远程节点",
+        ):
             self.assertIn(token, operator, token)
 
     def test_tool_contract_enums_cover_profiles_recipes_and_categories(self) -> None:

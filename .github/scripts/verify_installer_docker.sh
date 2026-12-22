@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Docker acceptance for the self-contained installer:
+# 1. install an all-in-one control plane (control + local agent);
+# 2. upload matching-architecture packages through the Control Plane API;
+# 3. deploy a second node through the Control Plane SSH API using the unified
+#    installer (the remote command must add --mode agent);
+# 4. install a dedicated agent .run on a third node with a token file;
+# 5. verify all nodes are online and `doctor --strict` passes on every node.
+#
+# Required:
+#   INFERBENCH_RUN_INSTALLER=/path/to/inferbench-installer-<arch>-<date>.run
+#   INFERBENCH_AGENT_RUN_INSTALLER=/path/to/inferbench-agent-<arch>-<date>.run
+
+INSTALLER="${INFERBENCH_RUN_INSTALLER:-}"
+AGENT_INSTALLER="${INFERBENCH_AGENT_RUN_INSTALLER:-}"
+
+die() {
+  printf 'ERROR: %s\n' "$*" >&2
+  exit 2
+}
+
+[[ -n "$INSTALLER" ]] || die "INFERBENCH_RUN_INSTALLER is required"
+[[ -n "$AGENT_INSTALLER" ]] || die "INFERBENCH_AGENT_RUN_INSTALLER is required"
+[[ -f "$INSTALLER" ]] || die "installer not found: $INSTALLER"
+[[ -f "$AGENT_INSTALLER" ]] || die "agent installer not found: $AGENT_INSTALLER"
+
+INSTALLER="$(cd "$(dirname "$INSTALLER")" && pwd)/$(basename "$INSTALLER")"
+AGENT_INSTALLER="$(cd "$(dirname "$AGENT_INSTALLER")" && pwd)/$(basename "$AGENT_INSTALLER")"
+INSTALLER_NAME="$(basename "$INSTALLER")"
+AGENT_INSTALLER_NAME="$(basename "$AGENT_INSTALLER")"
+
+case "$INSTALLER_NAME" in
+  *aarch64*.run)
+    EXPECTED_ARCH="aarch64"
+    DOCKER_PLATFORM="linux/arm64"
+    VENDOR="ascend"
+    ;;
+  *x86_64*.run)
+    EXPECTED_ARCH="x86_64"
+    DOCKER_PLATFORM="linux/amd64"
+    VENDOR="hygon"
+    ;;
+  *)
+    die "installer name must contain x86_64 or aarch64 and end with .run: $INSTALLER_NAME"
+    ;;
+esac
+
+case "$AGENT_INSTALLER_NAME" in
+  *"$EXPECTED_ARCH"*.run) ;;
+  *) die "agent installer must match $EXPECTED_ARCH: $AGENT_INSTALLER_NAME" ;;
+esac
+
+for value in "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME"; do
+  [[ "$value" =~ ^[A-Za-z0-9._-]+$ ]] || die "unsupported package filename: $value"
+done
+
+command -v docker >/dev/null 2>&1 || die "docker CLI is required"
+docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
+command -v python3 >/dev/null 2>&1 || die "python3 is required for JSON assertions"
+
+SUFFIX="${GITHUB_RUN_ID:-local}-$$"
+NETWORK="ib-ci-smoke-net-${SUFFIX}"
+CONTROL="ib-ci-smoke-control-${SUFFIX}"
+SSH_NODE="ib-ci-smoke-node-ssh-${SUFFIX}"
+AGENT_NODE="ib-ci-smoke-node-agent-${SUFFIX}"
+WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-docker-smoke.XXXXXX")"
+chmod 700 "$WORK_DIR"
+
+cleanup() {
+  local rc=$?
+  docker rm -f "$CONTROL" "$SSH_NODE" "$AGENT_NODE" >/dev/null 2>&1 || true
+  docker network rm "$NETWORK" >/dev/null 2>&1 || true
+  rm -rf -- "$WORK_DIR" 2>/dev/null || true
+  exit "$rc"
+}
+trap cleanup EXIT
+
+echo "[1/6] Verifying installer payloads ..."
+bash "$INSTALLER" --verify-only >/dev/null
+bash "$AGENT_INSTALLER" --verify-only >/dev/null
+
+echo "[2/6] Starting isolated containers (${DOCKER_PLATFORM}) ..."
+docker network create "$NETWORK" >/dev/null
+for spec in \
+  "${CONTROL}:control-node" \
+  "${SSH_NODE}:ssh-node" \
+  "${AGENT_NODE}:agent-node"; do
+  container="${spec%%:*}"
+  hostname="${spec##*:}"
+  docker run -d \
+    --name "$container" \
+    --hostname "$hostname" \
+    --platform "$DOCKER_PLATFORM" \
+    --network "$NETWORK" \
+    ubuntu:24.04 \
+    sleep infinity >/dev/null
+done
+
+docker cp "$INSTALLER" "$CONTROL:/tmp/inferbench-installer.run"
+docker cp "$INSTALLER" "$CONTROL:/tmp/agent-unified.run"
+docker cp "$AGENT_INSTALLER" "$CONTROL:/tmp/agent-standalone.run"
+docker cp "$AGENT_INSTALLER" "$AGENT_NODE:/tmp/inferbench-agent.run"
+
+echo "[3/6] Installing all-in-one control plane and local agent ..."
+docker exec "$CONTROL" bash /tmp/inferbench-installer.run \
+  --mode all \
+  --service-manager process \
+  --control-port 8800 \
+  --agent-port 8810 \
+  --advertise-host 127.0.0.1 \
+  --host-ip 127.0.0.1 \
+  --node-id control-node \
+  --install-root /opt/inferbench \
+  --env-dir /etc/inferbench
+
+docker exec "$CONTROL" sh -c '. /etc/inferbench/dsh-client.env && inferbench doctor --strict' \
+  | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
+
+echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
+docker exec "$CONTROL" sh -c \
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client' >/dev/null
+docker exec "$SSH_NODE" sh -c \
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server' >/dev/null
+
+umask 077
+SSH_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
+printf '%s\n' "$SSH_PASSWORD" > "$WORK_DIR/ssh-password"
+printf 'root:%s\n' "$SSH_PASSWORD" | docker exec -i "$SSH_NODE" chpasswd
+unset SSH_PASSWORD
+docker exec "$SSH_NODE" sh -c \
+  'mkdir -p /run/sshd && /usr/sbin/sshd -o PermitRootLogin=yes -o PasswordAuthentication=yes'
+docker cp "$WORK_DIR/ssh-password" "$CONTROL:/tmp/inferbench-smoke-ssh.pw"
+docker exec "$CONTROL" chmod 600 /tmp/inferbench-smoke-ssh.pw
+
+docker exec "$CONTROL" sh -c '
+set -eu
+. /etc/inferbench/dsh-client.env
+inferbench api upload-agent-package --file /tmp/agent-unified.run --filename "$1" >/dev/null
+inferbench api upload-agent-package --file /tmp/agent-standalone.run --filename "$2" >/dev/null
+inferbench api agent-packages --arch "$3"
+' sh "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
+import json
+import sys
+
+expected_arch, installer_name, agent_name = sys.argv[1:]
+data = json.load(sys.stdin)
+packages = {item["filename"]: item for item in data["packages"]}
+assert installer_name in packages, packages
+assert agent_name in packages, packages
+assert packages[installer_name]["arch"] == expected_arch, packages[installer_name]
+assert packages[agent_name]["arch"] == expected_arch, packages[agent_name]
+' "$EXPECTED_ARCH" "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME"
+
+SSH_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$SSH_NODE")"
+AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$AGENT_NODE")"
+[[ -n "$SSH_NODE_IP" ]] || die "failed to resolve SSH node IP"
+[[ -n "$AGENT_NODE_IP" ]] || die "failed to resolve agent node IP"
+
+docker exec "$CONTROL" sh -c '
+set -eu
+. /etc/inferbench/dsh-client.env
+inferbench api ssh-test \
+  --ssh-host "$1" \
+  --ssh-user root \
+  --ssh-password-file /tmp/inferbench-smoke-ssh.pw
+' sh "$SSH_NODE_IP" | python3 -c '
+import json
+import sys
+
+expected_arch = sys.argv[1]
+data = json.load(sys.stdin)
+assert data["ok"] is True, data
+assert data["uid"] == 0 and data["is_root"] is True, data
+assert data["arch"] == expected_arch, data
+' "$EXPECTED_ARCH"
+
+echo "[5/6] Deploying unified installer via Control Plane SSH API ..."
+docker exec "$CONTROL" sh -c '
+set -eu
+. /etc/inferbench/dsh-client.env
+inferbench api deploy-agent \
+  --node-id node-ssh \
+  --host-ip "$1" \
+  --ssh-user root \
+  --arch "$2" \
+  --vendor "$3" \
+  --target-control-url "http://$4:8800" \
+  --package-path "/var/lib/inferbench/kits/$5" \
+  --ssh-password-file /tmp/inferbench-smoke-ssh.pw \
+  --wait --max-wait 90
+' sh "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$INSTALLER_NAME" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+assert data["status"] == "installed", data
+assert data["installed"] is True, data
+assert data["agent_verified"] is True, data
+assert data["package_name"] == sys.argv[1], data
+' "$INSTALLER_NAME"
+
+echo "[6/6] Installing dedicated agent .run on a third node ..."
+docker exec "$CONTROL" sh -c \
+  'sed -n "s/^INFERBENCH_CLUSTER_TOKEN=//p" /etc/inferbench/dsh-client.env' \
+  | docker exec -i "$AGENT_NODE" sh -c 'umask 077; cat > /root/inferbench.token'
+
+docker exec "$AGENT_NODE" bash /tmp/inferbench-agent.run \
+  --mode agent \
+  --control-url "http://$CONTROL:8800" \
+  --token-file /root/inferbench.token \
+  --node-id node-agent \
+  --host-ip "$AGENT_NODE_IP" \
+  --vendor "$VENDOR" \
+  --service-manager process \
+  --install-root /opt/inferbench \
+  --env-dir /etc/inferbench
+
+for container in "$CONTROL" "$SSH_NODE" "$AGENT_NODE"; do
+  docker exec "$container" sh -c \
+    '. /etc/inferbench/dsh-client.env && inferbench doctor --strict' \
+    | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
+  docker exec "$container" /opt/inferbench/bin/inferbench-service agent status >/dev/null
+done
+
+docker exec "$CONTROL" sh -c \
+  '. /etc/inferbench/dsh-client.env && inferbench api health' \
+  | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+assert data["status"] == "ok", data
+assert data["node_count"] == 3, data
+'
+
+docker exec "$CONTROL" sh -c \
+  '. /etc/inferbench/dsh-client.env && inferbench api nodes' \
+  | python3 -c '
+import json
+import sys
+
+expected_arch = sys.argv[1]
+nodes = {node["node_id"]: node for node in json.load(sys.stdin)}
+for node_id in ("control-node", "node-ssh", "node-agent"):
+    assert node_id in nodes, (node_id, nodes)
+    node = nodes[node_id]
+    assert node["status"] == "online", node
+    assert node["arch"] == expected_arch, node
+print("Docker installer smoke passed: 3 nodes online, all doctor --strict checks PASS")
+' "$EXPECTED_ARCH"

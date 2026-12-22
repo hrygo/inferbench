@@ -24,10 +24,10 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 `inferbench-operator` 负责把任何用户场景路由到唯一主责 Skill；`inferbench-init` 是 Day-0 安装/初始化/升级/回滚的唯一入口，覆盖「环境 → 安装包 → 角色 → 托管方式」四问决策，并通过 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](../../../.agents/skills/inferbench-init/references/installation-scenario-matrix.md) 把全部官方发行物映射到初始化命令、验收门禁与回滚边界。
 
 - **Linux 生产**：`inferbench-installer-<arch>-<date>.run`（`--mode all|control|agent`，兼容 `inferbench-control-*` / `inferbench-agent-*`）或 `inferbench-offline-kit-<arch>-<date>.tar.gz`；支持 systemd / process / none 托管、非 root 自定义目录、容器与 K8s。
-- **批量节点纳管**：`inferbench-fleet` 负责 `agent-packages` / 上传 / `ssh-test` / `deploy-agent` / `bootstrap`；远程 `.run` 统一携带 `--mode agent`；独立 Agent 安装也会生成 `dsh-client.env`（`0640`，支持 `--dsh-group`）。
+- **批量节点纳管**：`--mode all` 只安装控制面本机 Agent；每个远程算力节点由 `inferbench-fleet` 按架构逐个纳管，负责 `agent-packages` / 上传 / `ssh-test` / `deploy-agent --target-control-url ...` / `bootstrap`；远程 `.run` 统一携带 `--mode agent`；独立 Agent 安装也会生成 `dsh-client.env`（`0640`，支持 `--dsh-group`）。
 - **Python 集成**：wheel/sdist 与 `[control]` / `[agent]` / `[analysis]` / `[dev]` extras 由 `inferbench-init` 路径 C 覆盖，但不承诺气隙全功能或 `doctor --strict` 6/6。
 - **Apple Silicon macOS**：仅 `inferbench-analysis-macos-arm64-<date>.tar.gz`（路径 E），做离线分析与 Docker Desktop 本机 K8s 仿真；不提供原生控制面、`.run` 或 launchd/systemd。
-- **发行验证**：`inferbench-qa` 的 `release-assets-and-verification.md` 逐包列明 11 个 Release 资产 + `SHA256SUMS` 的平台、用途与验收命令。
+- **发行验证**：`inferbench-qa` 的 `release-assets-and-verification.md` 逐包列明 11 个 Release 资产 + `SHA256SUMS` 的平台、用途与验收命令；GitHub CI 的 `offline-install-smoke` 用真实 Docker 验证 all-in-one、控制面 SSH 逐节点部署与独立 Agent 安装，直到 3 个节点全部 `online`。
 
 ## 2. Web UI 6 视图 ↔ Agent-First 并行对照
 
