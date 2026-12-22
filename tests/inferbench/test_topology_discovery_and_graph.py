@@ -594,8 +594,10 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
                 {"event_id": f"ev_{i:02d}", "ts": same_ts, "node_id": "N-LOOP", "change_type": "service_changed", "entity_id": "e", "summary": f"s{i}", "detail": {}}
                 for i in range(15)
             ]
-            svc.repo.append_topology_change_events(evs, keep_latest=10)
-            kept = [r["event_id"] for r in svc.repo.list_topology_change_events(node_id="N-LOOP", limit=20)]
+            with tempfile.TemporaryDirectory() as prune_td:
+                prune_repo = ControlPlaneService(state_dir=Path(prune_td), cluster_token="tok_prune").repo
+                prune_repo.append_topology_change_events(evs, keep_latest=10)
+                kept = [r["event_id"] for r in prune_repo.list_topology_change_events(node_id="N-LOOP", limit=20)]
             self.assertEqual(kept, [f"ev_{i:02d}" for i in range(14, 4, -1)])
 
 
