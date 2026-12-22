@@ -427,6 +427,11 @@
           <span>算力节点</span>
           <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
         </button>
+        <button class="nav-item" type="button" data-view-target="services">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
+          <span>推理服务</span>
+          <span class="nav-badge nav-badge--quiet" id="nav-services-badge" hidden>0</span>
+        </button>
         <button class="nav-item" type="button" data-view-target="topology">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
           <span>推理拓扑</span>
@@ -481,6 +486,14 @@
           <button class="btn btn--ghost btn--small" id="btn-events-clear" type="button" hidden>
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
             <span class="btn-label">清空</span>
+          </button>
+          <button class="btn btn--secondary btn--small" id="btn-sync-services" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+            <span class="btn-label">从拓扑同步</span>
+          </button>
+          <button class="btn btn--primary" id="btn-open-add-service" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+            <span class="btn-label">登记服务</span>
           </button>
           <button class="btn btn--secondary btn--small" id="btn-refresh-topology" type="button" hidden>
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
@@ -1053,6 +1066,30 @@
         </section>
       </section>
 
+      <!-- View 4b: Logical Inference Services -->
+      <section id="view-services" class="app-view" data-view-panel="services" hidden>
+        <section class="panel fleet-panel" aria-label="逻辑推理服务清单">
+          <div class="fleet-toolbar">
+            <div id="service-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按来源筛选服务">
+              <button type="button" data-service-filter="all" aria-pressed="true">全部 <span data-svc-count="all">0</span></button>
+              <button type="button" data-service-filter="auto" aria-pressed="false">自动发现 <span data-svc-count="auto">0</span></button>
+              <button type="button" data-service-filter="manual" aria-pressed="false">人工登记 <span data-svc-count="manual">0</span></button>
+              <button type="button" data-service-filter="gateway" aria-pressed="false">外部网关 <span data-svc-count="gateway">0</span></button>
+            </div>
+            <span class="fleet-inline-summary" id="services-summary">等待载入服务目录</span>
+          </div>
+          <p id="services-feedback" class="inline-feedback" role="status" aria-live="polite"></p>
+          <div id="services-grid" class="node-grid" role="list" aria-label="推理服务列表"></div>
+          <div id="services-empty" class="empty-state" hidden>
+            <span class="empty-state-icon" aria-hidden="true">
+              <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-layers"></use></svg>
+            </span>
+            <strong>暂无符合条件的推理服务</strong>
+            <span>可从全局拓扑自动同步，或手工登记外部网关 / 多机复合服务。</span>
+          </div>
+        </section>
+      </section>
+
       <!-- View 5: Global Inference Engine Topology -->
       <section id="view-topology" class="app-view" data-view-panel="topology" hidden>
         <div id="topo-summary" class="topo-kpi-strip" aria-label="拓扑汇总指标"></div>
@@ -1125,6 +1162,9 @@
       </button>
       <button class="mobile-tab" type="button" data-view-target="nodes">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="services">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg><span>服务</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="topology">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg><span>拓扑</span>
@@ -1416,6 +1456,62 @@
     </div>
   </dialog>
 
+  <!-- Dialog 6: Register Logical Inference Service -->
+  <dialog id="add-service-dialog" class="action-dialog node-dialog" closedby="any" aria-labelledby="add-service-title">
+    <div class="action-card node-dialog-card">
+      <div class="dialog-head">
+        <div>
+          <h2 id="add-service-title">登记逻辑推理服务</h2>
+        </div>
+        <button class="dialog-close-btn" id="btn-add-service-x" type="button" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </div>
+      <form id="add-service-form" class="node-form" novalidate>
+        <div class="form-grid node-form-grid">
+          <div class="form-field">
+            <label for="svc-name-input">服务名称 <span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="svc-name-input" type="text" required placeholder="如 prod-deepseek-gateway" autocomplete="off" />
+          </div>
+          <div class="form-field">
+            <label for="svc-model-input">模型名</label>
+            <input id="svc-model-input" type="text" placeholder="如 DeepSeek-V4-Flash" autocomplete="off" />
+          </div>
+          <div class="form-field">
+            <label for="svc-kind-input">拓扑类型</label>
+            <select id="svc-kind-input">
+              <option value="gateway">外部网关</option>
+              <option value="router">路由 / 分布式</option>
+              <option value="direct">直连单机</option>
+            </select>
+          </div>
+          <div class="form-field form-field--wide">
+            <label for="svc-entry-input">入口地址（逗号或空格分隔）<span class="req-mark" aria-hidden="true">*</span></label>
+            <input id="svc-entry-input" type="text" inputmode="url" required placeholder="host:port 完整推理入口 URL" autocomplete="off" spellcheck="false" />
+          </div>
+          <div class="form-field">
+            <label for="svc-policy-input">隔离策略</label>
+            <select id="svc-policy-input">
+              <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
+              <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label for="svc-members-input">成员节点 ID（逗号分隔，可选）</label>
+            <input id="svc-members-input" type="text" placeholder="如 node-1,node-2" autocomplete="off" spellcheck="false" />
+          </div>
+        </div>
+        <p id="add-service-error" class="form-error" role="alert" hidden></p>
+        <div class="action-actions">
+          <button class="btn btn--ghost" id="btn-add-service-cancel" type="button">取消</button>
+          <button class="btn btn--primary" id="btn-add-service-submit" type="submit">
+            <span class="btn-label">保存服务</span>
+          </button>
+        </div>
+      </form>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261222r21"></script>
@@ -1424,6 +1520,7 @@
   <script src="./app-node-observe.js?v=20261222r21"></script>
   <script src="./app-runs.js?v=20261222r11"></script>
   <script src="./app-nodes.js?v=20261222r23"></script>
+  <script src="./app-services.js?v=20261222r26"></script>
   <script src="./app-topology.js?v=20261222r24"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
   <script src="./app-workspace.js?v=20261222r11"></script>

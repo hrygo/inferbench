@@ -153,6 +153,10 @@ def cmd_api(args: argparse.Namespace) -> int:
                 "name": args.name or None,
                 "create_draft": not bool(args.preview_only),
             }
+            if args.service_id:
+                payload["service_id"] = args.service_id
+            if args.isolation_policy:
+                payload["isolation_policy"] = args.isolation_policy
             _print_json(client.compose_experiment(payload))
         elif action == "plan":
             spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
@@ -224,6 +228,27 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.list_topology_changes(node_id=args.node_id or None, limit=int(args.limit)))
         elif action == "topology-refresh-all":
             _print_json(client.refresh_all_topologies())
+        elif action == "services":
+            _print_json(
+                client.list_services(
+                    source=args.source or None,
+                    target_kind=args.target_kind or None,
+                    status=args.status or None,
+                    node_id=args.node_id or None,
+                )
+            )
+        elif action == "service":
+            _print_json(client.get_service(args.service_id))
+        elif action == "register-service":
+            payload = json.loads(Path(args.service_json).read_text(encoding="utf-8"))
+            _print_json(client.create_service(payload))
+        elif action == "update-service":
+            payload = json.loads(Path(args.service_json).read_text(encoding="utf-8"))
+            _print_json(client.update_service(args.service_id, payload))
+        elif action == "delete-service":
+            _print_json(client.delete_service(args.service_id))
+        elif action == "sync-services":
+            _print_json(client.sync_services())
         elif action == "job":
             _print_json(client.get_job(args.job_id))
         elif action == "wait":
@@ -300,7 +325,9 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_atoms.set_defaults(func=cmd_api)
 
     p_api_comp = api_sub.add_parser("compose", help="POST /v1/experiments/compose")
-    p_api_comp.add_argument("--node-id", required=True)
+    p_api_comp.add_argument("--node-id", default="")
+    p_api_comp.add_argument("--service-id", default="")
+    p_api_comp.add_argument("--isolation-policy", default="")
     p_api_comp.add_argument("--recipe", default="")
     p_api_comp.add_argument("--atom", action="append", default=[])
     p_api_comp.add_argument("--model", default="DeepSeek-V4-Flash")
@@ -461,6 +488,32 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_tchg.set_defaults(func=cmd_api)
 
     api_sub.add_parser("topology-refresh-all", help="POST /v1/topology/refresh-all").set_defaults(func=cmd_api)
+
+    p_api_svcs = api_sub.add_parser("services", help="GET /v1/services")
+    p_api_svcs.add_argument("--source", default="")
+    p_api_svcs.add_argument("--target-kind", default="")
+    p_api_svcs.add_argument("--status", default="")
+    p_api_svcs.add_argument("--node-id", default="")
+    p_api_svcs.set_defaults(func=cmd_api)
+
+    p_api_svc = api_sub.add_parser("service", help="GET /v1/services/{service_id}")
+    p_api_svc.add_argument("--service-id", required=True)
+    p_api_svc.set_defaults(func=cmd_api)
+
+    p_api_rsvc = api_sub.add_parser("register-service", help="POST /v1/services")
+    p_api_rsvc.add_argument("--service-json", required=True)
+    p_api_rsvc.set_defaults(func=cmd_api)
+
+    p_api_usvc = api_sub.add_parser("update-service", help="PATCH /v1/services/{service_id}")
+    p_api_usvc.add_argument("--service-id", required=True)
+    p_api_usvc.add_argument("--service-json", required=True)
+    p_api_usvc.set_defaults(func=cmd_api)
+
+    p_api_dsvc = api_sub.add_parser("delete-service", help="DELETE /v1/services/{service_id}")
+    p_api_dsvc.add_argument("--service-id", required=True)
+    p_api_dsvc.set_defaults(func=cmd_api)
+
+    api_sub.add_parser("sync-services", help="POST /v1/services/sync").set_defaults(func=cmd_api)
 
     p_api_job = api_sub.add_parser("job", help="GET /v1/jobs/{job_id}")
     p_api_job.add_argument("--job-id", required=True)

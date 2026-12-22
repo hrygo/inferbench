@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import time
 from pathlib import Path
 
 from inferbench.adapters.loadgen.external.base import (
@@ -15,7 +17,7 @@ from inferbench.adapters.loadgen.external.base import (
     pick_int,
     resolve_tokenizer_path,
 )
-from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, StageSpec
+from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
 
 
 class EvalScopeAdapter(BaseExternalRunnerAdapter):
@@ -185,6 +187,73 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
             cache_hit_rate=round(cache_hit, 4) if cache_hit is not None else None,
             extra={"raw_summary_keys": sorted(raw.keys())},
         )
+
+    def parse_traces(
+        self,
+        spec: StageSpec,
+        *,
+        out_dir: Path,
+    ) -> tuple[tuple[RequestTraceRecord, ...], str]:
+        candidates = [
+            *sorted(out_dir.rglob("benchmark_data.jsonl")),
+            *sorted(out_dir.rglob("request_results.jsonl")),
+        ]
+        worker_url = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=True)
+        records: list[RequestTraceRecord] = []
+        now_ns = time.time_ns()
+        for path in candidates:
+            try:
+                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError:
+                continue
+            for idx, line in enumerate(lines):
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    row = json.loads(s)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(row, dict):
+                    continue
+                ttft = pick_float(row, "ttft_ms", "first_chunk_latency_ms")
+                if ttft is None:
+                    ttft_s = pick_float(row, "ttft", "first_chunk_latency")
+                    ttft = round(ttft_s * 1000.0, 2) if ttft_s is not None else None
+                tpot = pick_float(row, "tpot_ms")
+                if tpot is None:
+                    tpot_s = pick_float(row, "tpot")
+                    tpot = round(tpot_s * 1000.0, 2) if tpot_s is not None else None
+                e2e = pick_float(row, "latency_ms", "e2e_ms")
+                if e2e is None:
+                    e2e_s = pick_float(row, "latency", "e2e")
+                    e2e = round(e2e_s * 1000.0, 2) if e2e_s is not None else None
+                if e2e is not None and not math.isfinite(e2e):
+                    e2e = None
+                err = str(row.get("error") or "").strip()
+                e2e_ns = int(max(0.0, e2e or 0.0) * 1_000_000)
+                records.append(
+                    RequestTraceRecord(
+                        req_id=str(row.get("request_id") or f"evalscope_{path.stem}_{idx:05d}"),
+                        ts_start_ns=now_ns,
+                        ts_end_ns=now_ns + e2e_ns,
+                        template_id=spec.profile or "evalscope",
+                        prompt_sha256="",
+                        prompt_tokens=pick_int(row, "prompt_tokens", "input_tokens") or 0,
+                        completion_tokens=pick_int(row, "completion_tokens", "output_tokens") or 0,
+                        ttft_ms=ttft,
+                        tpot_ms=tpot,
+                        e2e_ms=e2e,
+                        http_status=500 if err else 200,
+                        error_code=err[:64],
+                        worker_url=worker_url,
+                        token_count_source="evalscope_request_log",
+                        tpot_basis="evalscope_request_log" if tpot is not None else "",
+                    )
+                )
+        if records:
+            return tuple(records), "evalscope_request_log"
+        return (), ""
 
 
 def _load_eval_scope_summary(out_dir: Path, stdout: str) -> dict[str, object]:

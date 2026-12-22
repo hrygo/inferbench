@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
+import multiprocessing
+import os
 import random
+import resource
+import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Sequence
 
 from inferbench.domain.calculators import percentile
 from inferbench.domain.models import RequestTraceRecord
@@ -90,13 +95,15 @@ class PoissonPacer:
         seed: int = 42,
         burst_multiplier: float = 1.0,
         burst_every: int = 0,
+        clock: Callable[[], float] | None = None,
     ) -> None:
         self._rate = max(0.0, float(rate_rps))
         self._rng = random.Random(seed)
         self._burst_mult = max(1.0, float(burst_multiplier))
         self._burst_every = max(0, int(burst_every))
+        self._clock = clock or time.monotonic
         self._lock = threading.Lock()
-        self._next_t = time.monotonic()
+        self._next_t = self._clock()
         self._seq = 0
 
     def reserve_delay(self) -> float:
@@ -109,7 +116,7 @@ class PoissonPacer:
             if self._burst_every > 0 and (self._seq % self._burst_every) == 0:
                 eff_rate = self._rate * self._burst_mult
             inter = self._rng.expovariate(eff_rate)
-            now = time.monotonic()
+            now = self._clock()
             scheduled = max(now, self._next_t)
             self._next_t = scheduled + inter
             return max(0.0, scheduled - now)
@@ -150,17 +157,43 @@ class BoundedReservoir:
         return round(v, 2) if v is not None else None
 
 
+def classify_soak_evidence_tier(actual_duration_sec: float) -> str:
+    """Classify soak run evidence tier strictly from measured duration (never planned duration)."""
+    dur = max(0.0, float(actual_duration_sec))
+    if dur >= 86400.0:
+        return "soak_24h_verified"
+    if dur >= 3600.0:
+        return "soak_precheck_1h"
+    if dur >= 300.0:
+        return "soak_short_run"
+    return "framework_smoke"
+
+
 class RollingSoakTracker:
     """Time-windowed soak stability & drift detector (bounded window history)."""
 
-    def __init__(self, window_sec: float = 60.0, *, max_windows: int = 288) -> None:
+    def __init__(
+        self,
+        window_sec: float = 60.0,
+        *,
+        max_windows: int = 288,
+        planned_duration_sec: float = 0.0,
+        prior_elapsed_sec: float = 0.0,
+        clock: Callable[[], float] | None = None,
+    ) -> None:
         self._window_sec = max(5.0, float(window_sec))
         self._max_windows = max(4, int(max_windows))
-        self._t0 = time.monotonic()
+        self._planned_duration_sec = max(0.0, float(planned_duration_sec))
+        self._prior_elapsed_sec = max(0.0, float(prior_elapsed_sec))
+        self._clock = clock or time.monotonic
+        self._t0 = self._clock()
         self._lock = threading.Lock()
         self._windows: list[dict[str, Any]] = []
-        self._cur_idx = 0
+        self._cur_idx = int(self._prior_elapsed_sec // self._window_sec)
         self._reset_bucket()
+
+    def _elapsed(self, now_t: float) -> float:
+        return self._prior_elapsed_sec + max(0.0, now_t - self._t0)
 
     def _reset_bucket(self) -> None:
         self._cur_reqs = 0
@@ -176,7 +209,7 @@ class RollingSoakTracker:
         err_rate = round(self._cur_err / self._cur_reqs, 4)
         snap = {
             "window_idx": self._cur_idx,
-            "elapsed_sec": round(now_t - self._t0, 1),
+            "elapsed_sec": round(self._elapsed(now_t), 1),
             "requests": self._cur_reqs,
             "ok_count": self._cur_ok,
             "error_count": self._cur_err,
@@ -194,9 +227,9 @@ class RollingSoakTracker:
         self._reset_bucket()
 
     def record(self, trace: RequestTraceRecord) -> dict[str, Any] | None:
-        now_t = time.monotonic()
+        now_t = self._clock()
         with self._lock:
-            idx = int((now_t - self._t0) // self._window_sec)
+            idx = int(self._elapsed(now_t) // self._window_sec)
             flushed: dict[str, Any] | None = None
             if idx > self._cur_idx:
                 prev_len = len(self._windows)
@@ -216,17 +249,23 @@ class RollingSoakTracker:
             return flushed
 
     def finalize(self) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-        now_t = time.monotonic()
+        now_t = self._clock()
         with self._lock:
             self._flush_locked(now_t)
             windows = list(self._windows)
+            actual_duration_sec = round(self._elapsed(now_t), 2)
+        evidence_tier = classify_soak_evidence_tier(actual_duration_sec)
         if not windows:
             return [], {
                 "window_count": 0,
+                "window_sec": self._window_sec,
+                "planned_duration_sec": round(self._planned_duration_sec, 2),
+                "actual_duration_sec": actual_duration_sec,
+                "evidence_tier": "insufficient_evidence",
                 "ttft_p95_drift_pct": 0.0,
                 "tpot_p95_drift_pct": 0.0,
                 "error_rate_max": 0.0,
-                "stability_verdict": "STABLE",
+                "stability_verdict": "INSUFFICIENT_EVIDENCE",
             }
         first, last = windows[0], windows[-1]
         ttft_drift = _drift_pct(first.get("ttft_p95_ms"), last.get("ttft_p95_ms"))
@@ -241,6 +280,9 @@ class RollingSoakTracker:
         summary = {
             "window_count": len(windows),
             "window_sec": self._window_sec,
+            "planned_duration_sec": round(self._planned_duration_sec, 2),
+            "actual_duration_sec": actual_duration_sec,
+            "evidence_tier": evidence_tier,
             "ttft_p95_drift_pct": ttft_drift,
             "tpot_p95_drift_pct": tpot_drift,
             "error_rate_max": round(err_max, 4),
@@ -307,3 +349,161 @@ class StreamingTraceWriter:
         if rem:
             self._write_batch(rem)
         return retained, dropped
+
+
+class SoakCheckpointStore:
+    """Atomic JSON checkpoint store for resumable long-running soak tests (Issue #26)."""
+
+    SCHEMA = "inferbench.soak_checkpoint.v1"
+
+    def __init__(self, path: Path) -> None:
+        self._path = Path(path)
+        self._lock = threading.Lock()
+
+    @property
+    def path(self) -> Path:
+        return self._path
+
+    @staticmethod
+    def _is_valid_numeric(val: Any) -> bool:
+        if isinstance(val, bool) or val is None:
+            return False
+        if isinstance(val, (int, float)):
+            return math.isfinite(float(val))
+        return False
+
+    def load(self) -> dict[str, Any] | None:
+        with self._lock:
+            if not self._path.is_file():
+                return None
+            try:
+                data = json.loads(self._path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return None
+            if not isinstance(data, dict) or data.get("schema") != self.SCHEMA:
+                return None
+            for key in ("next_seq", "elapsed_sec", "completed_count", "ok_count", "error_count", "total_out_tokens"):
+                if key in data and not self._is_valid_numeric(data[key]):
+                    return None
+            return data
+
+    def save(self, state: dict[str, Any]) -> dict[str, Any]:
+        payload = {
+            "schema": self.SCHEMA,
+            "updated_at_epoch": round(time.time(), 3),
+            **state,
+        }
+        encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        with self._lock:
+            self._path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")
+            try:
+                with open(tmp, "wb") as fh:
+                    fh.write(encoded)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, self._path)
+            finally:
+                if tmp.exists():
+                    try:
+                        tmp.unlink()
+                    except OSError:
+                        pass
+        return payload
+
+    def clear(self) -> None:
+        with self._lock:
+            candidates = [self._path]
+            if self._path.parent.is_dir():
+                candidates.extend(self._path.parent.glob(f".{self._path.name}.*.tmp"))
+            for candidate in candidates:
+                if candidate.exists():
+                    try:
+                        candidate.unlink()
+                    except OSError:
+                        pass
+
+
+def _count_open_fds() -> int | None:
+    for fd_dir in ("/proc/self/fd", "/dev/fd"):
+        p = Path(fd_dir)
+        if p.is_dir():
+            try:
+                return len(list(p.iterdir()))
+            except OSError:
+                continue
+    return None
+
+
+def _current_max_rss_kb() -> int:
+    try:
+        rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+        if sys.platform == "darwin":
+            return rss // 1024
+        return rss
+    except (ValueError, OSError):
+        return 0
+
+
+def capture_process_resource_snapshot(
+    work_dir: Path | None = None,
+    *,
+    extra_dirs: Sequence[Path] | None = None,
+) -> dict[str, Any]:
+    """Capture process-level resource metrics for post-soak leak audit."""
+    residual_tmps: list[str] = []
+    scan_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in [work_dir, *(extra_dirs or ())]:
+        if d is not None and d.is_dir():
+            resolved = d.resolve()
+            if resolved not in seen_dirs:
+                seen_dirs.add(resolved)
+                scan_dirs.append(d)
+    for d in scan_dirs:
+        residual_tmps.extend(p.name for p in d.glob("*.tmp"))
+    residual_tmps = sorted(set(residual_tmps))
+    return {
+        "thread_count": threading.active_count(),
+        "open_fd_count": _count_open_fds(),
+        "max_rss_kb": _current_max_rss_kb(),
+        "child_process_count": len(multiprocessing.active_children()),
+        "residual_tmp_files": residual_tmps,
+    }
+
+
+def diff_process_resource_snapshots(
+    before: dict[str, Any],
+    after: dict[str, Any],
+    *,
+    max_fd_delta: int = 16,
+    max_thread_delta: int = 4,
+) -> dict[str, Any]:
+    """Compare pre/post soak resource snapshots and report clean-exit audit."""
+    fd_before = before.get("open_fd_count")
+    fd_after = after.get("open_fd_count")
+    fd_delta = (int(fd_after) - int(fd_before)) if isinstance(fd_before, int) and isinstance(fd_after, int) else None
+    thread_delta = int(after.get("thread_count", 0)) - int(before.get("thread_count", 0))
+    rss_delta_kb = int(after.get("max_rss_kb", 0)) - int(before.get("max_rss_kb", 0))
+    child_after = int(after.get("child_process_count", 0))
+    residual_tmps = list(after.get("residual_tmp_files") or [])
+    clean_exit = (
+        child_after == 0
+        and len(residual_tmps) == 0
+        and thread_delta <= max_thread_delta
+        and (fd_delta is None or fd_delta <= max_fd_delta)
+    )
+    return {
+        "fd_before": fd_before,
+        "fd_after": fd_after,
+        "fd_delta": fd_delta,
+        "thread_before": int(before.get("thread_count", 0)),
+        "thread_after": int(after.get("thread_count", 0)),
+        "thread_delta": thread_delta,
+        "max_rss_before_kb": int(before.get("max_rss_kb", 0)),
+        "max_rss_after_kb": int(after.get("max_rss_kb", 0)),
+        "max_rss_delta_kb": rss_delta_kb,
+        "child_process_count": child_after,
+        "residual_tmp_files": residual_tmps,
+        "clean_exit": clean_exit,
+    }

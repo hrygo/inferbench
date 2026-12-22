@@ -19,6 +19,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
+from inferbench.adapters.collectors.container_discovery import discover_unmatched_container_instances
+from inferbench.adapters.collectors.device_attribution import (
+    attribute_instance_devices,
+    collect_smi_pid_device_map,
+    read_proc_safe_env,
+)
 from inferbench.adapters.collectors.env_topology import (
     filter_safe_env,
     parse_cgroup_container_id,
@@ -44,32 +50,29 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 HttpGetFn = Callable[[str, float], tuple[int, str]]
-
 _EXPORTER_PORTS: tuple[int, ...] = (1026, 8082, 8088, 9400, 9401)
 _PROM_METRIC_LINE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+[-+]?(?:\d|\.)")
 _URL_RE = re.compile(r"https?://[^\s,]+")
-
-_FLAG_KEEP = frozenset(
-    {
-        "--model-path", "--model", "--served-model-name",
-        "--tp-size", "--tp", "-tp", "--tensor-parallel-size",
-        "--pp-size", "--pp", "-pp", "--pipeline-parallel-size",
-        "--dp-size", "--dp", "-dp", "--data-parallel-size",
-        "--data-parallel-size-local", "--data-parallel-rank",
-        "--data-parallel-start-rank", "--data-parallel-address",
-        "--data-parallel-rpc-port", "--dp-rank", "--ep-size",
-        "--enable-expert-parallel", "--nnodes", "--node-rank",
-        "--dist-init-addr", "--head-addr", "--master-addr",
-        "--disaggregation-mode", "--disaggregation-bootstrap-port",
-        "--disaggregation-transfer-backend", "--kv-transfer-config",
-        "--mem-fraction-static", "--gpu-memory-utilization",
-        "--max-model-len", "--context-length", "--chunked-prefill-size",
-        "--enable-prefix-caching", "--enable-radix-cache",
-        "--enable-hierarchical-cache", "--speculative-algorithm",
-        "--enable-metrics", "--prometheus-port", "--port", "--host",
-        "--pd-disaggregation", "--quantization", "--kv-cache-dtype",
-    }
+_RUNTIME_CONFIG_KEYS: tuple[str, ...] = (
+    "enable_dp_attention", "enable_dp_lm_head", "schedule_policy", "max_running_requests",
+    "speculative_algorithm", "speculative_num_steps", "speculative_eagle_topk",
+    "speculative_num_draft_tokens", "speculative_dspark_block_size", "chunked_prefill_size",
+    "disable_radix_cache", "page_size", "cuda_graph_max_bs",
 )
+_FLAG_KEEP = frozenset({
+    "--model-path", "--model", "--served-model-name", "--tp-size", "--tp", "-tp", "--tensor-parallel-size",
+    "--pp-size", "--pp", "-pp", "--pipeline-parallel-size", "--dp-size", "--dp", "-dp", "--data-parallel-size",
+    "--data-parallel-size-local", "--data-parallel-rank", "--data-parallel-start-rank", "--data-parallel-address",
+    "--data-parallel-rpc-port", "--dp-rank", "--ep-size", "--enable-expert-parallel", "--nnodes", "--node-rank",
+    "--dist-init-addr", "--head-addr", "--master-addr", "--disaggregation-mode", "--disaggregation-bootstrap-port",
+    "--disaggregation-transfer-backend", "--kv-transfer-config", "--mem-fraction-static", "--gpu-memory-utilization",
+    "--max-model-len", "--context-length", "--chunked-prefill-size", "--enable-prefix-caching",
+    "--enable-radix-cache", "--disable-radix-cache", "--enable-hierarchical-cache", "--enable-dp-attention",
+    "--enable-dp-lm-head", "--schedule-policy", "--max-running-requests", "--speculative-algorithm",
+    "--speculative-num-steps", "--speculative-eagle-topk", "--speculative-num-draft-tokens",
+    "--speculative-dspark-block-size", "--page-size", "--cuda-graph-max-bs", "--enable-metrics",
+    "--prometheus-port", "--port", "--host", "--pd-disaggregation", "--quantization", "--kv-cache-dtype",
+})
 
 
 def _default_http_get(url: str, timeout_sec: float) -> tuple[int, str]:
@@ -221,6 +224,37 @@ def _extract_upstream_targets(multi_flags: Mapping[str, list[str]]) -> tuple[str
     return tuple(dict.fromkeys(out))
 
 
+def _resolve_nnodes(flags: Mapping[str, str], env_map: Mapping[str, str]) -> int:
+    """Strict nnodes precedence: --nnodes -> LWS_GROUP_SIZE -> WORLD_SIZE//LOCAL_WORLD_SIZE -> 1."""
+    explicit = _parse_int(flags.get("--nnodes"))
+    if explicit and explicit > 0:
+        return explicit
+    lws_group = _parse_int(env_map.get("LWS_GROUP_SIZE"))
+    if lws_group and lws_group > 0:
+        return lws_group
+    ws = _parse_int(env_map.get("WORLD_SIZE"))
+    lws = _parse_int(env_map.get("LOCAL_WORLD_SIZE"))
+    if ws and lws and ws > 0 and lws > 0 and ws >= lws and ws % lws == 0:
+        return ws // lws
+    return 1
+
+
+def _extract_runtime_config_from_flags(flags: Mapping[str, str]) -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    for key in _RUNTIME_CONFIG_KEYS:
+        flag = "--" + key.replace("_", "-")
+        if flag not in flags:
+            continue
+        raw = flags[flag]
+        if raw.lower() in ("true", "false"):
+            cfg[key] = raw.lower() == "true"
+        elif raw.isdigit():
+            cfg[key] = int(raw)
+        else:
+            cfg[key] = raw
+    return cfg
+
+
 def analyze_inference_process(
     *,
     node_id: str,
@@ -237,6 +271,9 @@ def analyze_inference_process(
     role_hint: str = "",
     model_hints: tuple[str, ...] = (),
     cluster_hint_override: str = "",
+    physical_device_indices: tuple[int, ...] = (),
+    device_attribution_source: str = "unknown",
+    bind_host_override: str = "",
 ) -> InferenceServiceInstance:
     """Parse process argv and container metadata into a structured InferenceServiceInstance."""
     redacted = redact_cmdline(raw_cmdline)
@@ -245,15 +282,17 @@ def analyze_inference_process(
     engine = engine_hint or engine
     role = role_hint or role
     flags, multi_flags = _parse_flag_values(redacted)
-    env_map = filter_safe_env(env_vars or (container.ext.get("env") if container and isinstance(container.ext, Mapping) else {}))
+    merged_raw_env: dict[str, str] = {}
+    if container and isinstance(container.ext, Mapping) and isinstance(container.ext.get("env"), Mapping):
+        merged_raw_env.update({str(k): str(v) for k, v in container.ext["env"].items()})
+    if env_vars:
+        merged_raw_env.update({str(k): str(v) for k, v in env_vars.items()})
+    env_map = filter_safe_env(merged_raw_env)
 
     kv_backend, kv_role = _parse_kv_transfer_config(flags.get("--kv-transfer-config", ""))
     disagg_mode = (flags.get("--disaggregation-mode") or "").strip().lower()
     if not disagg_mode and kv_role:
-        if "producer" in kv_role:
-            disagg_mode = "prefill"
-        elif "consumer" in kv_role:
-            disagg_mode = "decode"
+        disagg_mode = "prefill" if "producer" in kv_role else ("decode" if "consumer" in kv_role else "")
     if not disagg_mode and engine == "mindie":
         m_role = env_map.get("MINDIE_ROLE", "").strip().lower()
         if m_role in ("prefill", "decode", "coordinator"):
@@ -275,12 +314,8 @@ def analyze_inference_process(
     ep_size = _parse_int(flags.get("--ep-size"), 1) or 1
     if flags.get("--enable-expert-parallel") == "true" and ep_size == 1:
         ep_size = max(tp_size * dp_size, 1)
-    nnodes = _parse_int(flags.get("--nnodes"), 1) or 1
+    nnodes = _resolve_nnodes(flags, env_map)
     node_rank = _parse_int(flags.get("--node-rank") or env_map.get("RANK"), 0) or 0
-    if env_map.get("WORLD_SIZE") and nnodes == 1:
-        ws = _parse_int(env_map.get("WORLD_SIZE"), 1) or 1
-        if ws > 1:
-            nnodes = ws
     dist_init_addr = flags.get("--dist-init-addr") or flags.get("--head-addr") or flags.get("--master-addr") or ""
     if not dist_init_addr and flags.get("--data-parallel-address"):
         dp_rpc = flags.get("--data-parallel-rpc-port") or ""
@@ -290,70 +325,55 @@ def analyze_inference_process(
         dist_init_addr = f"{env_map['MASTER_ADDR']}:{mp}" if mp else env_map["MASTER_ADDR"]
 
     bootstrap_port = _parse_int(flags.get("--disaggregation-bootstrap-port"))
-    bootstrap_host = host_ip if bootstrap_port else ""
-
     par = ParallelismSpec(
-        tp_size=max(1, tp_size),
-        pp_size=max(1, pp_size),
-        dp_size=max(1, dp_size),
-        ep_size=max(1, ep_size),
-        dp_rank=dp_rank,
-        dp_local_size=dp_local,
-        node_rank=max(0, node_rank),
-        nnodes=max(1, nnodes),
-        dist_init_addr=dist_init_addr,
-        head_addr=dist_init_addr.split(":")[0] if dist_init_addr else "",
+        tp_size=max(1, tp_size), pp_size=max(1, pp_size), dp_size=max(1, dp_size), ep_size=max(1, ep_size),
+        dp_rank=dp_rank, dp_local_size=dp_local, node_rank=max(0, node_rank), nnodes=max(1, nnodes),
+        dist_init_addr=dist_init_addr, head_addr=dist_init_addr.split(":")[0] if dist_init_addr else "",
         disaggregation_mode=role if role in ("prefill", "decode", "router", "coordinator") else "unified",
         disaggregation_transfer_backend=transfer_backend,
-        bootstrap_host=bootstrap_host,
-        bootstrap_port=bootstrap_port,
-        kv_role=kv_role,
+        bootstrap_host=host_ip if bootstrap_port else "", bootstrap_port=bootstrap_port, kv_role=kv_role,
     )
     pattern = _classify_deployment_pattern(role, par)
     models = model_hints or _extract_model_name(flags)
     upstreams = _extract_upstream_targets(multi_flags)
 
     listen_ports = [int(port)]
-    for ep_port in extra_ports:
-        ip_port = int(ep_port)
-        if ip_port not in listen_ports:
-            listen_ports.append(ip_port)
-    prom_port = _parse_int(flags.get("--prometheus-port"))
-    if prom_port and prom_port not in listen_ports:
-        listen_ports.append(prom_port)
-    if bootstrap_port and bootstrap_port not in listen_ports:
-        listen_ports.append(bootstrap_port)
+    for ep_port in (*extra_ports, _parse_int(flags.get("--prometheus-port")), bootstrap_port):
+        if ep_port and int(ep_port) not in listen_ports:
+            listen_ports.append(int(ep_port))
 
     k8s_ns = container.k8s_namespace if container else ""
     k8s_pod = container.k8s_pod_name if container else ""
     cluster_hint = cluster_hint_override
     if container and not cluster_hint:
-        cluster_hint = container.labels.get("leaderworkerset.sigs.k8s.io/name") or container.labels.get(
-            "app.kubernetes.io/instance"
-        ) or container.k8s_workload_name or ""
-    instance_id = instance_id_override or f"{node_id}:{engine}:{port}"
+        cluster_hint = (
+            container.labels.get("inferbench.io/cluster")
+            or container.labels.get("leaderworkerset.sigs.k8s.io/name")
+            or container.labels.get("app.kubernetes.io/instance")
+            or ""
+        )
+    if instance_id_override:
+        instance_id = instance_id_override
+    elif container and k8s_pod:
+        pod_ref = f"{k8s_ns}/{k8s_pod}" if k8s_ns else k8s_pod
+        instance_id = f"{node_id}:{pod_ref}:{container.name}:{port}"
+    elif container and container.container_id:
+        instance_id = f"{node_id}:{container.container_id[:12]}:{port}"
+    else:
+        instance_id = f"{node_id}:{engine}:{port}"
     return InferenceServiceInstance(
-        instance_id=instance_id,
-        node_id=node_id,
-        engine=engine,
-        role=role,
-        deployment_pattern=pattern,
-        models=models,
-        served_model_names=models,
-        pid=pid,
-        process_name=process_name,
-        container_id=container.container_id if container else "",
-        k8s_namespace=k8s_ns,
-        k8s_pod_name=k8s_pod,
-        bind_host=flags.get("--host") or "0.0.0.0",
+        instance_id=instance_id, node_id=node_id, engine=engine, role=role, deployment_pattern=pattern,
+        models=models, served_model_names=models, pid=pid, process_name=process_name,
+        container_id=container.container_id if container else "", k8s_namespace=k8s_ns, k8s_pod_name=k8s_pod,
+        bind_host=bind_host_override or flags.get("--host") or "0.0.0.0",
         listen_ports=tuple(sorted(listen_ports)),
         allocated_devices=container.allocated_devices if container else (),
-        parallelism=par,
-        upstream_targets=upstreams,
-        cluster_hint=cluster_hint,
+        physical_device_indices=physical_device_indices,
+        device_attribution_source=device_attribution_source,
+        parallelism=par, upstream_targets=upstreams, cluster_hint=cluster_hint,
         key_flags={k: v for k, v in flags.items() if k not in ("--kv-transfer-config",)},
-        health_status="unknown",
-        lifecycle_state="active",
+        runtime_config=_extract_runtime_config_from_flags(flags),
+        health_status="unknown", lifecycle_state="active",
     )
 
 
@@ -429,8 +449,7 @@ def _probe_instance_endpoints(
     is_pod_net = bool(container and container.k8s_pod_ip and not container.host_network)
     mapped_host_port = _pick_host_port(container, serve_port) if is_pod_net else None
     if is_pod_net and not mapped_host_port:
-        pub_host = container.k8s_pod_ip  # type: ignore[union-attr]
-        pub_serve_port = serve_port
+        pub_host, pub_serve_port = container.k8s_pod_ip, serve_port  # type: ignore[union-attr]
     else:
         pub_host = host_ip if host_ip and host_ip not in ("0.0.0.0", "::") else "127.0.0.1"
         pub_serve_port = mapped_host_port or serve_port
@@ -440,23 +459,15 @@ def _probe_instance_endpoints(
             return (("127.0.0.1", port),)
         targets = [(str(container.k8s_pod_ip), port)]  # type: ignore[union-attr]
         mapped = _pick_host_port(container, port)
-        if mapped:
-            # hostPort remains reachable from the node even when CNI policies
-            # block host -> pod-IP probes.
-            pair = ("127.0.0.1", int(mapped))
+        for pair in ((("127.0.0.1", int(mapped)),) if mapped else ()) + (("127.0.0.1", port),):
             if pair not in targets:
                 targets.append(pair)
-        pair = ("127.0.0.1", port)
-        if pair not in targets:
-            targets.append(pair)
         return tuple(targets)
 
     endpoints: list[DiscoveredEndpoint] = []
-    models = list(inst.models)
-    upstreams = list(inst.upstream_targets)
-    engine_version = inst.engine_version
-    par = inst.parallelism
-    health_status = "unknown"
+    models, upstreams = list(inst.models), list(inst.upstream_targets)
+    runtime_config = dict(inst.runtime_config)
+    engine_version, par, health_status = inst.engine_version, inst.parallelism, "unknown"
 
     def _call(path: str, port: int) -> tuple[int | None, str, float | None]:
         t0 = time.monotonic()
@@ -469,57 +480,34 @@ def _probe_instance_endpoints(
         return None, "", None
 
     if inst.role != "exporter":
-        # /v1/models
         code, body, lat = _call("/v1/models", serve_port)
         if code is not None and 200 <= code < 300:
             try:
                 data = json.loads(body)
                 for item in (data.get("data") or ()) if isinstance(data, Mapping) else ():
-                    if isinstance(item, Mapping) and item.get("id"):
-                        mid = str(item["id"])
-                        if mid not in models:
-                            models.append(mid)
+                    mid = str(item["id"]) if isinstance(item, Mapping) and item.get("id") else ""
+                    if mid and mid not in models:
+                        models.append(mid)
             except json.JSONDecodeError:
                 pass
-            endpoints.append(
-                DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:openai_api:{pub_serve_port}",
-                    kind="openai_api",
-                    url=f"http://{pub_host}:{pub_serve_port}",
-                    host=pub_host,
-                    port=pub_serve_port,
-                    path="/v1/models",
-                    reachable=True,
-                    status_code=code,
-                    latency_ms=lat,
-                    is_loadgen_target=True,
-                )
-            )
+            endpoints.append(DiscoveredEndpoint(
+                endpoint_id=f"{inst.instance_id}:openai_api:{pub_serve_port}", kind="openai_api",
+                url=f"http://{pub_host}:{pub_serve_port}", host=pub_host, port=pub_serve_port,
+                path="/v1/models", reachable=True, status_code=code, latency_ms=lat, is_loadgen_target=True,
+            ))
             health_status = "healthy"
 
-        # /health
         code, _body, lat = _call("/health", serve_port)
         if code is not None:
             ok = 200 <= code < 300
-            if ok and health_status == "unknown":
-                health_status = "healthy"
-            elif not ok and health_status == "unknown":
-                health_status = "degraded"
-            endpoints.append(
-                DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:health:{pub_serve_port}",
-                    kind="health",
-                    url=f"http://{pub_host}:{pub_serve_port}/health",
-                    host=pub_host,
-                    port=pub_serve_port,
-                    path="/health",
-                    reachable=ok,
-                    status_code=code,
-                    latency_ms=lat,
-                )
-            )
+            if health_status == "unknown":
+                health_status = "healthy" if ok else "degraded"
+            endpoints.append(DiscoveredEndpoint(
+                endpoint_id=f"{inst.instance_id}:health:{pub_serve_port}", kind="health",
+                url=f"http://{pub_host}:{pub_serve_port}/health", host=pub_host, port=pub_serve_port,
+                path="/health", reachable=ok, status_code=code, latency_ms=lat,
+            ))
 
-        # SGLang server metadata
         if inst.engine in ("sglang", "unknown"):
             code, body, _lat = _call("/get_server_info", serve_port)
             if code is not None and 200 <= code < 300:
@@ -537,42 +525,33 @@ def _probe_instance_endpoints(
                             p_dict["bootstrap_port"] = int(info["disaggregation_bootstrap_port"])
                             p_dict["bootstrap_host"] = pub_host
                         par = ParallelismSpec.from_dict(p_dict)
+                        for rkey in _RUNTIME_CONFIG_KEYS:
+                            if rkey in info and info[rkey] is not None:
+                                runtime_config[rkey] = info[rkey]
                 except (json.JSONDecodeError, ValueError, TypeError):
                     pass
 
-        # Router / Coordinator live workers
         if inst.role in ("router", "coordinator"):
             for wpath in ("/workers", "/list_workers"):
                 code, body, lat = _call(wpath, serve_port)
                 if code is not None and 200 <= code < 300:
-                    endpoints.append(
-                        DiscoveredEndpoint(
-                            endpoint_id=f"{inst.instance_id}:router_admin:{pub_serve_port}",
-                            kind="router_admin",
-                            url=f"http://{pub_host}:{pub_serve_port}{wpath}",
-                            host=pub_host,
-                            port=pub_serve_port,
-                            path=wpath,
-                            reachable=True,
-                            status_code=code,
-                            latency_ms=lat,
-                        )
-                    )
+                    endpoints.append(DiscoveredEndpoint(
+                        endpoint_id=f"{inst.instance_id}:router_admin:{pub_serve_port}", kind="router_admin",
+                        url=f"http://{pub_host}:{pub_serve_port}{wpath}", host=pub_host, port=pub_serve_port,
+                        path=wpath, reachable=True, status_code=code, latency_ms=lat,
+                    ))
                     try:
                         wdata = json.loads(body)
                         if isinstance(wdata, Mapping):
                             for wkey, pref in (("prefill", "prefill:"), ("decode", "decode:"), ("workers", "")):
                                 for entry in (wdata.get(wkey) or ()):
                                     u = entry.get("url") if isinstance(entry, Mapping) else str(entry)
-                                    if u and u.startswith("http"):
-                                        tagged = f"{pref}{u}"
-                                        if tagged not in upstreams:
-                                            upstreams.append(tagged)
+                                    if u and u.startswith("http") and f"{pref}{u}" not in upstreams:
+                                        upstreams.append(f"{pref}{u}")
                     except json.JSONDecodeError:
                         pass
                     break
 
-    # /metrics probe on serving port + sibling ports (excluding bootstrap)
     metrics_ports = [serve_port]
     prom_flag = _parse_int(inst.key_flags.get("--prometheus-port"))
     if prom_flag and prom_flag not in metrics_ports:
@@ -583,70 +562,40 @@ def _probe_instance_endpoints(
         code, body, lat = _call("/metrics", mp)
         if code is not None and 200 <= code < 300 and ("# HELP" in body or "# TYPE" in body or _PROM_METRIC_LINE_RE.search(body)):
             fmt, sample_names = _classify_metrics_format(body, inst.engine)
-            mapped_mp = _pick_host_port(container, mp) if is_pod_net else None
-            pub_mp = mapped_mp or mp
-            endpoints.append(
-                DiscoveredEndpoint(
-                    endpoint_id=f"{inst.instance_id}:metrics:{pub_mp}",
-                    kind="metrics",
-                    url=f"http://{pub_host}:{pub_mp}/metrics",
-                    host=pub_host,
-                    port=pub_mp,
-                    path="/metrics",
-                    reachable=True,
-                    status_code=code,
-                    latency_ms=lat,
-                    is_metrics_target=True,
-                    metrics_format=fmt,
-                    sample_metrics=sample_names,
-                )
-            )
+            pub_mp = (_pick_host_port(container, mp) if is_pod_net else None) or mp
+            endpoints.append(DiscoveredEndpoint(
+                endpoint_id=f"{inst.instance_id}:metrics:{pub_mp}", kind="metrics",
+                url=f"http://{pub_host}:{pub_mp}/metrics", host=pub_host, port=pub_mp, path="/metrics",
+                reachable=True, status_code=code, latency_ms=lat, is_metrics_target=True,
+                metrics_format=fmt, sample_metrics=sample_names,
+            ))
             if health_status == "unknown":
                 health_status = "healthy"
             break
 
     if par.bootstrap_port:
-        endpoints.append(
-            DiscoveredEndpoint(
-                endpoint_id=f"{inst.instance_id}:bootstrap:{par.bootstrap_port}",
-                kind="bootstrap",
-                url=f"http://{pub_host}:{par.bootstrap_port}",
-                host=pub_host,
-                port=par.bootstrap_port,
-                path="",
-                reachable=True,
-            )
-        )
+        endpoints.append(DiscoveredEndpoint(
+            endpoint_id=f"{inst.instance_id}:bootstrap:{par.bootstrap_port}", kind="bootstrap",
+            url=f"http://{pub_host}:{par.bootstrap_port}", host=pub_host, port=par.bootstrap_port, path="", reachable=True,
+        ))
 
     role = par.disaggregation_mode if par.disaggregation_mode in ("prefill", "decode") else inst.role
-    updated = InferenceServiceInstance(
-        **{
-            **inst.__dict__,
-            "engine_version": engine_version,
-            "role": role,
-            "deployment_pattern": _classify_deployment_pattern(role, par),
-            "models": tuple(models),
-            "served_model_names": tuple(models),
-            "parallelism": par,
-            "endpoints": tuple(endpoints),
-            "upstream_targets": tuple(upstreams),
-            "health_status": health_status,
-            "fingerprint": "",
-        }
-    )
+    updated = InferenceServiceInstance(**{
+        **inst.__dict__, "engine_version": engine_version, "role": role,
+        "deployment_pattern": _classify_deployment_pattern(role, par),
+        "models": tuple(models), "served_model_names": tuple(models), "parallelism": par,
+        "endpoints": tuple(endpoints), "upstream_targets": tuple(upstreams),
+        "runtime_config": runtime_config, "health_status": health_status, "fingerprint": "",
+    })
     fp = canonical_topology_fingerprint(updated.to_dict())[:16]
     return InferenceServiceInstance(**{**updated.__dict__, "fingerprint": fp})
 
 
-def _scan_listening_processes(
-    *,
-    exclude_ports: set[int],
-    watch_ports: tuple[int, ...],
-) -> list[tuple[int, int, str, list[str]]]:
+def _scan_listening_processes(*, exclude_ports: set[int], watch_ports: tuple[int, ...]) -> list[tuple[str, int, int, str, list[str]]]:
     if psutil is None:
         return []
     watch_set = set(watch_ports) | set(_EXPORTER_PORTS)
-    port_to_proc: dict[int, tuple[int, str, list[str]]] = {}
+    key_to_proc: dict[tuple[str, int, int], tuple[str, list[str]]] = {}
     try:
         conns = psutil.net_connections(kind="inet")
     except Exception:
@@ -657,121 +606,93 @@ def _scan_listening_processes(
         port = int(conn.laddr.port)
         if port in exclude_ports:
             continue
-        if port in port_to_proc:
+        bind_ip = str(getattr(conn.laddr, "ip", "") or "")
+        key = (bind_ip, port, int(conn.pid))
+        if key in key_to_proc:
             continue
         try:
             proc = psutil.Process(int(conn.pid))
-            name = proc.name()
-            cmd = proc.cmdline()
+            name, cmd = proc.name(), proc.cmdline()
         except Exception:
             continue
         eng, _role = _detect_engine_and_role(" ".join(cmd), name)
         if port in watch_set or eng != "unknown":
-            port_to_proc[port] = (int(conn.pid), name, cmd)
-    return [(p, pid, name, cmd) for p, (pid, name, cmd) in sorted(port_to_proc.items())]
+            key_to_proc[key] = (name, cmd)
+    return [(bip, p, pid, name, cmd) for (bip, p, pid), (name, cmd) in sorted(key_to_proc.items())]
+
+
+def _group_entries_by_pid(raw_entries: list[tuple[Any, ...]]) -> list[tuple[str, int, tuple[int, ...], int, str, list[str]]]:
+    """Collapse multi-port listeners sharing the same PID into one service entry."""
+    grouped: dict[int, list[tuple[str, int, str, list[str]]]] = {}
+    unkeyed: list[tuple[str, int, tuple[int, ...], int, str, list[str]]] = []
+    for row in raw_entries:
+        if len(row) == 5:
+            bind_ip, port, pid, name, cmd = str(row[0]), int(row[1]), int(row[2]), str(row[3]), list(row[4])
+        else:
+            bind_ip, port, pid, name, cmd = "", int(row[0]), int(row[1]), str(row[2]), list(row[3])
+        if pid and pid > 0:
+            grouped.setdefault(pid, []).append((bind_ip, port, name, cmd))
+        else:
+            unkeyed.append((bind_ip, port, (), pid, name, cmd))
+    collapsed = list(unkeyed)
+    for pid, items in sorted(grouped.items()):
+        ports_all = sorted({p for _b, p, _n, _c in items})
+        bind_ip, _p0, name, cmd = items[0]
+        flags, _multi = _parse_flag_values(redact_cmdline(cmd))
+        flag_port = _parse_int(flags.get("--port"))
+        aux_ports = {ap for ap in (_parse_int(flags.get("--disaggregation-bootstrap-port")), _parse_int(flags.get("--prometheus-port"))) if ap}
+        primary = flag_port if (flag_port and flag_port in ports_all) else next((p for p in ports_all if p not in aux_ports), ports_all[0])
+        collapsed.append((bind_ip, primary, tuple(p for p in ports_all if p != primary), pid, name, cmd))
+    return sorted(collapsed, key=lambda r: (r[1], r[0], r[3]))
 
 
 def collect_node_topology(
-    *,
-    node_id: str,
-    hostname: str = "",
-    host_ip: str = "",
-    vendor: str = "hygon",
-    arch: str = "x86_64",
-    card_model: str = "",
-    card_count: int = 0,
-    hbm_per_card_gib: float = 0.0,
-    agent_port: int = 8810,
-    watch_ports: tuple[int, ...] | None = None,
-    runner: CommandRunnerPort | None = None,
-    http_get: HttpGetFn | None = None,
-    fs_root: Path = Path("/"),
-    env: Mapping[str, str] | None = None,
-    process_entries: list[tuple[int, int, str, list[str]]] | None = None,
-    k8s_api_get: K8sApiGetFn | None = None,
+    *, node_id: str, hostname: str = "", host_ip: str = "", vendor: str = "hygon", arch: str = "x86_64",
+    card_model: str = "", card_count: int = 0, hbm_per_card_gib: float = 0.0, agent_port: int = 8810,
+    watch_ports: tuple[int, ...] | None = None, runner: CommandRunnerPort | None = None,
+    http_get: HttpGetFn | None = None, fs_root: Path = Path("/"), env: Mapping[str, str] | None = None,
+    process_entries: list[tuple[Any, ...]] | None = None, k8s_api_get: K8sApiGetFn | None = None,
 ) -> NodeTopologySnapshot:
     """Run full read-only node environment, container, and inference topology discovery."""
     t0 = time.monotonic()
     warnings: list[str] = []
     eff_host = hostname or socket.gethostname() or node_id
     fabric, hw_warn = probe_hardware_fabric(
-        vendor=vendor,
-        arch=arch,
-        card_model=card_model,
-        card_count=card_count,
-        hbm_per_card_gib=hbm_per_card_gib,
-        host_ip=host_ip,
-        runner=runner,
-        fs_root=fs_root,
+        vendor=vendor, arch=arch, card_model=card_model, card_count=card_count,
+        hbm_per_card_gib=hbm_per_card_gib, host_ip=host_ip, runner=runner, fs_root=fs_root,
     )
     warnings.extend(hw_warn)
-
     resolved_watch = _resolve_watch_ports(watch_ports or DEFAULT_WATCH_PORTS)
     k8s_ctx, containers, k8s_warn = probe_k8s_and_containers(runner=runner, fs_root=fs_root, env=env)
     warnings.extend(k8s_warn)
     k8s_disc = None
     if k8s_api_get is not None or k8s_ctx.in_kubernetes:
         k8s_disc = discover_k8s_inference_workloads(
-            node_id=node_id,
-            k8s_node_name=k8s_ctx.k8s_node_name,
-            agent_pod_name=eff_host,
-            agent_pod_ip=host_ip,
-            watch_ports=resolved_watch,
-            api_get=k8s_api_get,
-            fs_root=fs_root,
-            env=env,
+            node_id=node_id, k8s_node_name=k8s_ctx.k8s_node_name, agent_pod_name=eff_host,
+            agent_pod_ip=host_ip, watch_ports=resolved_watch, api_get=k8s_api_get, fs_root=fs_root, env=env,
         )
         warnings.extend(k8s_disc.warnings)
         known = {(c.k8s_pod_uid, c.name) for c in containers if c.k8s_pod_uid}
-        containers = tuple(containers) + tuple(
-            c for c in k8s_disc.containers if (c.k8s_pod_uid, c.name) not in known
-        )
+        containers = tuple(containers) + tuple(c for c in k8s_disc.containers if (c.k8s_pod_uid, c.name) not in known)
 
     by_cid = {c.container_id: c for c in containers if c.container_id}
     by_pid = {c.pid: c for c in containers if c.pid}
-
-    exclude = {int(agent_port), 8800, 8810}
+    smi_pid_map = collect_smi_pid_device_map(vendor=vendor, runner=runner)
     entries = process_entries if process_entries is not None else _scan_listening_processes(
-        exclude_ports=exclude, watch_ports=resolved_watch
+        exclude_ports={int(agent_port), 8800, 8810}, watch_ports=resolved_watch,
     )
-
-    def _group_entries_by_pid(
-        raw_entries: list[tuple[int, int, str, list[str]]],
-    ) -> list[tuple[int, tuple[int, ...], int, str, list[str]]]:
-        """Collapse multi-port listeners sharing the same PID into one service entry."""
-        grouped: dict[int, list[tuple[int, str, list[str]]]] = {}
-        unkeyed: list[tuple[int, tuple[int, ...], int, str, list[str]]] = []
-        for port, pid, name, cmd in raw_entries:
-            if pid and pid > 0:
-                grouped.setdefault(int(pid), []).append((int(port), name, cmd))
-            else:
-                unkeyed.append((int(port), (), pid, name, cmd))
-
-        collapsed: list[tuple[int, tuple[int, ...], int, str, list[str]]] = list(unkeyed)
-        for pid, items in sorted(grouped.items()):
-            ports_all = sorted({p for p, _n, _c in items})
-            _p0, name, cmd = items[0]
-            flags, _multi = _parse_flag_values(redact_cmdline(cmd))
-            flag_port = _parse_int(flags.get("--port"))
-            aux_ports = {
-                ap
-                for ap in (
-                    _parse_int(flags.get("--disaggregation-bootstrap-port")),
-                    _parse_int(flags.get("--prometheus-port")),
-                )
-                if ap
-            }
-            if flag_port and flag_port in ports_all:
-                primary = flag_port
-            else:
-                candidates = [p for p in ports_all if p not in aux_ports]
-                primary = candidates[0] if candidates else ports_all[0]
-            extra = tuple(p for p in ports_all if p != primary)
-            collapsed.append((primary, extra, pid, name, cmd))
-        return sorted(collapsed, key=lambda row: (row[0], row[2]))
+    grouped_entries = _group_entries_by_pid(entries)
+    port_bind_counts: dict[int, set[str]] = {}
+    for bip, port, _ep, _pid, _n, _c in grouped_entries:
+        if bip:
+            port_bind_counts.setdefault(port, set()).add(bip)
 
     raw_pairs: list[tuple[InferenceServiceInstance, ContainerWorkload | None]] = []
-    for port, extra_ports, pid, name, cmd in _group_entries_by_pid(entries):
+    matched_cids: set[str] = set()
+    matched_pids: set[int] = set()
+    for bind_ip, port, extra_ports, pid, name, cmd in grouped_entries:
+        if pid:
+            matched_pids.add(pid)
         container = by_pid.get(pid)
         if container is None and pid:
             try:
@@ -781,30 +702,52 @@ def collect_node_topology(
                     container = by_cid.get(cid)
             except OSError:
                 pass
+        if container and container.container_id:
+            matched_cids.add(container.container_id)
+        proc_env = read_proc_safe_env(pid, fs_root=fs_root)
+        phys_devs, attr_src = attribute_instance_devices(
+            pid=pid, container=container, env_vars=proc_env, smi_pid_map=smi_pid_map, fs_root=fs_root,
+        )
+        id_override = ""
+        if container is None and bind_ip and len(port_bind_counts.get(port, ())) > 1:
+            eng, _r = _detect_engine_and_role(" ".join(redact_cmdline(cmd)), name)
+            id_override = f"{node_id}:{eng}:{port}:{bind_ip}"
         inst = analyze_inference_process(
-            node_id=node_id,
-            host_ip=host_ip,
-            port=port,
-            pid=pid,
-            process_name=name,
-            raw_cmdline=cmd,
-            container=container,
-            extra_ports=extra_ports,
+            node_id=node_id, host_ip=host_ip, port=port, pid=pid, process_name=name, raw_cmdline=cmd,
+            container=container, env_vars=proc_env, extra_ports=extra_ports, instance_id_override=id_override,
+            physical_device_indices=phys_devs, device_attribution_source=attr_src, bind_host_override=bind_ip,
         )
         raw_pairs.append((inst, container))
 
+    for cand in discover_unmatched_container_instances(
+        node_id=node_id, containers=containers, matched_container_ids=matched_cids,
+        matched_pids=matched_pids, watch_ports=resolved_watch,
+    ):
+        phys_devs, attr_src = attribute_instance_devices(
+            pid=cand.container.pid, container=cand.container, smi_pid_map=smi_pid_map, fs_root=fs_root,
+        )
+        inst = analyze_inference_process(
+            node_id=node_id, host_ip=host_ip, port=cand.primary_port, pid=cand.container.pid,
+            process_name=cand.container.name, raw_cmdline=cand.cmdline, container=cand.container,
+            extra_ports=cand.extra_ports, instance_id_override=cand.instance_id,
+            physical_device_indices=phys_devs, device_attribution_source=attr_src,
+        )
+        raw_pairs.append((inst, cand.container))
+
     if k8s_disc is not None:
         for workload in k8s_disc.workloads:
-            inst = analyze_inference_process(**workload.analyze_kwargs(node_id=node_id, host_ip=host_ip))
+            phys_devs, attr_src = attribute_instance_devices(
+                pid=None, container=workload.container, smi_pid_map=smi_pid_map, fs_root=fs_root,
+            )
+            inst = analyze_inference_process(
+                **workload.analyze_kwargs(node_id=node_id, host_ip=host_ip),
+                physical_device_indices=phys_devs, device_attribution_source=attr_src,
+            )
             raw_pairs.append((inst, workload.container))
         merged: dict[tuple[str, str, str, int], tuple[InferenceServiceInstance, ContainerWorkload | None]] = {}
         for pair in raw_pairs:
             inst, ctr = pair
-            if ctr is not None and inst.k8s_pod_name:
-                port = inst.listen_ports[0] if inst.listen_ports else 0
-                key = (inst.k8s_namespace, inst.k8s_pod_name, inst.engine, port)
-            else:
-                key = ("", inst.instance_id, "", 0)
+            key = (inst.k8s_namespace, inst.k8s_pod_name, inst.engine, inst.listen_ports[0] if inst.listen_ports else 0) if (ctr is not None and inst.k8s_pod_name) else ("", inst.instance_id, "", 0)
             prev = merged.get(key)
             if prev is None or (prev[0].pid is None and inst.pid is not None):
                 merged[key] = pair
@@ -820,18 +763,9 @@ def collect_node_topology(
     collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
     draft = NodeTopologySnapshot(
-        schema_version=TOPOLOGY_SCHEMA_VERSION,
-        node_id=node_id,
-        hostname=eff_host,
-        host_ip=host_ip,
-        collected_at=collected_at,
-        probe_duration_ms=dur_ms,
-        fingerprint="",
-        hardware=fabric,
-        k8s=k8s_ctx,
-        containers=containers,
-        services=tuple(probed),
-        warnings=tuple(warnings),
+        schema_version=TOPOLOGY_SCHEMA_VERSION, node_id=node_id, hostname=eff_host, host_ip=host_ip,
+        collected_at=collected_at, probe_duration_ms=dur_ms, fingerprint="", hardware=fabric,
+        k8s=k8s_ctx, containers=containers, services=tuple(probed), warnings=tuple(warnings),
     )
     fp = canonical_topology_fingerprint(draft.to_dict())[:24]
     return NodeTopologySnapshot(**{**draft.__dict__, "fingerprint": fp})

@@ -690,6 +690,123 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
                 kept = [r["event_id"] for r in prune_repo.list_topology_change_events(node_id="N-LOOP", limit=20)]
             self.assertEqual(kept, [f"ev_{i:02d}" for i in range(14, 4, -1)])
 
+    def test_phase1_precision_nnodes_rendezvous_pd_cluster_id_and_runtime_config(self) -> None:
+        # A1: Single-node WORLD_SIZE=4 must NOT be misclassified as multi-node
+        single_4gpu = analyze_inference_process(
+            node_id="n1",
+            host_ip="203.0.113.11",
+            port=30000,
+            pid=101,
+            process_name="python3",
+            raw_cmdline=["python3", "-m", "sglang.launch_server", "--tp-size", "4", "--dp-size", "2"],
+            env_vars={"WORLD_SIZE": "4"},
+        )
+        self.assertEqual(single_4gpu.parallelism.nnodes, 1)
+        self.assertEqual(single_4gpu.deployment_pattern, "standalone")
+
+        # A1: WORLD_SIZE=16 + LOCAL_WORLD_SIZE=8 -> nnodes=2
+        two_node = analyze_inference_process(
+            node_id="n1",
+            host_ip="203.0.113.11",
+            port=30000,
+            pid=102,
+            process_name="python3",
+            raw_cmdline=["python3", "-m", "sglang.launch_server", "--tp-size", "8"],
+            env_vars={"WORLD_SIZE": "16", "LOCAL_WORLD_SIZE": "8"},
+        )
+        self.assertEqual(two_node.parallelism.nnodes, 2)
+        self.assertEqual(two_node.deployment_pattern, "multi_node_tp")
+
+        # A3: Dual-IP same-port dedup + non-K8s Docker bridge container discovery
+        docker_id = "c" * 64
+        docker_ps = json.dumps({"ID": docker_id}) + "\n"
+        docker_insp = json.dumps([
+            {
+                "Id": docker_id,
+                "Name": "/sglang-bridge-arm",
+                "Config": {
+                    "Image": "lmsysorg/sglang:v0.4.6",
+                    "Cmd": ["python3", "-m", "sglang.launch_server", "--model-path", "/models/DS", "--port", "30001"],
+                    "Env": ["HIP_VISIBLE_DEVICES=4,5,6,7"],
+                },
+                "State": {"Status": "running", "Pid": 9001},
+                "HostConfig": {"NetworkMode": "bridge", "Devices": []},
+                "NetworkSettings": {
+                    "IPAddress": "172.17.0.5",
+                    "Ports": {"30001/tcp": [{"HostPort": "30001"}]},
+                },
+            }
+        ])
+        runner = _FakeRunner({
+            ("docker", "ps", "--no-trunc", "--format", "{{json .}}"): docker_ps,
+            ("docker", "inspect", docker_id): docker_insp,
+        })
+        snap = collect_node_topology(
+            node_id="N-A3",
+            host_ip="203.0.113.20",
+            runner=runner,
+            process_entries=[
+                ("203.0.113.20", 30000, 501, "python3", ["python3", "-m", "sglang.launch_server", "--port", "30000"]),
+                ("203.0.113.21", 30000, 502, "python3", ["python3", "-m", "sglang.launch_server", "--port", "30000"]),
+            ],
+            http_get=lambda url, _t: (
+                (200, json.dumps({"version": "0.4.7", "enable_dp_attention": True, "schedule_policy": "lpm", "cuda_graph_max_bs": 64}))
+                if url.endswith("/get_server_info")
+                else (_ for _ in ()).throw(ConnectionRefusedError(url))
+            ),
+            fs_root=Path("/nonexistent-fs-root"),
+        )
+        ids = {s.instance_id for s in snap.services}
+        self.assertIn("N-A3:sglang:30000:203.0.113.20", ids)
+        self.assertIn("N-A3:sglang:30000:203.0.113.21", ids)
+        self.assertIn(f"N-A3:{docker_id[:12]}:30001", ids)
+        # A7: runtime_config extracted from /get_server_info
+        s0 = next(s for s in snap.services if s.instance_id == "N-A3:sglang:30000:203.0.113.20")
+        self.assertEqual(s0.runtime_config.get("enable_dp_attention"), True)
+        self.assertEqual(s0.runtime_config.get("schedule_policy"), "lpm")
+        self.assertEqual(s0.runtime_config.get("cuda_graph_max_bs"), 64)
+
+        # A2 + A5: Loopback/wildcard rendezvous never merges; unhinted same-model PD emits inferred edge without union; cluster_id stays stable
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="tok_p1")
+            for nid, ip in (("N1", "127.0.0.1"), ("N2", "127.0.0.1"), ("P1", "203.0.113.31"), ("D1", "203.0.113.32")):
+                svc.register_node({"node_id": nid, "host_ip": ip, "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.ingest_node_topology("N1", {
+                "node_id": "N1", "host_ip": "127.0.0.1",
+                "services": [{"instance_id": "N1:sglang:30000", "node_id": "N1", "engine": "sglang", "role": "unified", "models": ["M1"], "listen_ports": [30000], "parallelism": {"dist_init_addr": "0.0.0.0:29500"}}],
+            })
+            svc.ingest_node_topology("N2", {
+                "node_id": "N2", "host_ip": "127.0.0.1",
+                "services": [{"instance_id": "N2:sglang:30000", "node_id": "N2", "engine": "sglang", "role": "unified", "models": ["M1"], "listen_ports": [30000], "parallelism": {"dist_init_addr": "0.0.0.0:29500"}}],
+            })
+            svc.ingest_node_topology("P1", {
+                "node_id": "P1", "host_ip": "203.0.113.31",
+                "services": [{"instance_id": "P1:sglang:30000", "node_id": "P1", "engine": "sglang", "role": "prefill", "models": ["SharedModel"], "listen_ports": [30000], "parallelism": {"disaggregation_mode": "prefill", "disaggregation_transfer_backend": "mooncake"}}],
+            })
+            svc.ingest_node_topology("D1", {
+                "node_id": "D1", "host_ip": "203.0.113.32",
+                "services": [{"instance_id": "D1:sglang:30000", "node_id": "D1", "engine": "sglang", "role": "decode", "models": ["SharedModel"], "listen_ports": [30000], "parallelism": {"disaggregation_mode": "decode", "disaggregation_transfer_backend": "mooncake"}}],
+            })
+            g1 = svc.topology.build_global_topology()
+            # All 4 remain separate clusters (no false union on 0.0.0.0 or unhinted PD)
+            self.assertEqual(g1["summary"]["cluster_count"], 4)
+            kv_edges = [e for e in g1["edges"] if e["kind"] == "kv_transfer"]
+            self.assertEqual(len(kv_edges), 1)
+            self.assertTrue(kv_edges[0]["inferred"])
+            self.assertFalse(kv_edges[0]["verified"])
+            p1_cid_before = next(c["cluster_id"] for c in g1["clusters"] if "P1" in c["node_ids"])
+            self.assertRegex(p1_cid_before, r"^cls_[0-9a-f]{12}$")
+
+            # Add an unrelated cluster and verify P1's cluster_id does NOT drift
+            svc.register_node({"node_id": "N3", "host_ip": "203.0.113.33", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.ingest_node_topology("N3", {
+                "node_id": "N3", "host_ip": "203.0.113.33",
+                "services": [{"instance_id": "N3:vllm:8000", "node_id": "N3", "engine": "vllm", "role": "unified", "models": ["Other"], "listen_ports": [8000]}],
+            })
+            g2 = svc.topology.build_global_topology()
+            p1_cid_after = next(c["cluster_id"] for c in g2["clusters"] if "P1" in c["node_ids"])
+            self.assertEqual(p1_cid_before, p1_cid_after)
+
 
 if __name__ == "__main__":
     unittest.main()

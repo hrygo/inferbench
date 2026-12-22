@@ -68,6 +68,7 @@ class NodeExecutionTransportPort(Protocol):
         run_id: str,
         idempotency_key: str,
         ttl_sec: int,
+        device_scope: tuple[int, ...] | None = None,
     ) -> Lease: ...
 
     def renew_lease(self, node: Node, *, run_id: str, ttl_sec: int) -> Lease: ...
