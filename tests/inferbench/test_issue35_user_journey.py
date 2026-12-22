@@ -256,6 +256,8 @@ def test_deploy_scripts_and_webui_journey_contracts() -> None:
     assert "INFERBENCH_IS_CONTROL_HOST=1" in bootstrap
     assert 'chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"' in bootstrap
     assert 'if [[ ! -f "${ENV_DIR}/control.env" || ! -f "$CLIENT_ENV_FILE" ]]' in bootstrap
+    assert 'INFERBENCH_HEALTH_TOKEN="$CLUSTER_TOKEN" "$RUNTIME_PYTHON"' in bootstrap
+    assert 'token = os.environ["INFERBENCH_HEALTH_TOKEN"]' in bootstrap
 
     assert "app-users.js" in index_html
     assert 'id="users-dialog"' in index_html

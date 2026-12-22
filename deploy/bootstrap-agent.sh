@@ -603,10 +603,10 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
       && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
         --port "$AGENT_PORT" --service agent --install-root "$INSTALL_ROOT" \
         --pid "$CURRENT_PID" --require-owner >/dev/null 2>&1 \
-      && printf '%s\n' "$CLUSTER_TOKEN" | "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" <<'PY' >/dev/null 2>&1
-import json, sys, urllib.request
+      && INFERBENCH_HEALTH_TOKEN="$CLUSTER_TOKEN" "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" <<'PY' >/dev/null 2>&1
+import json, os, sys, urllib.request
 url = sys.argv[1]
-token = sys.stdin.readline().strip()
+token = os.environ["INFERBENCH_HEALTH_TOKEN"]
 req = urllib.request.Request(
     url,
     headers={"X-Cluster-Token": token, "X-Protocol-Version": "1.0"},
