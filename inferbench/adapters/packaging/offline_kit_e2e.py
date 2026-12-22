@@ -148,6 +148,16 @@ class ControlledOpenAIServer:
                     ).encode("utf-8")
                     self._send_json(200, body)
                     return
+                if self.path.rstrip("/") == "/get_model_info":
+                    body = json.dumps(
+                        {
+                            "model_path": outer.model_id,
+                            "tokenizer_path": outer.model_id,
+                            "is_generation": True,
+                        }
+                    ).encode("utf-8")
+                    self._send_json(200, body)
+                    return
                 self._send_json(404, json.dumps({"error": "not found"}).encode("utf-8"))
 
             def do_POST(self) -> None:  # noqa: N802
@@ -417,6 +427,54 @@ def _make_adapter(
     raise ValueError(f"Unsupported portable E2E engine: {engine.value}")
 
 
+def _write_offline_mock_tokenizer(tok_dir: Path, *, vocab_size: int = 1024) -> Path:
+    """Create a minimal stdlib-only HuggingFace WordLevel tokenizer directory for offline E2E."""
+    tok_dir.mkdir(parents=True, exist_ok=True)
+    special_tokens = ["<unk>", "<s>", "</s>", "<pad>"]
+    vocab: dict[str, int] = {tok: idx for idx, tok in enumerate(special_tokens)}
+    for i in range(len(special_tokens), max(len(special_tokens), int(vocab_size))):
+        vocab[f"tok_{i}"] = i
+
+    tokenizer_json = {
+        "version": "1.0",
+        "truncation": None,
+        "padding": None,
+        "added_tokens": [
+            {
+                "id": idx,
+                "content": tok,
+                "single_word": False,
+                "lstrip": False,
+                "rstrip": False,
+                "normalized": False,
+                "special": True,
+            }
+            for idx, tok in enumerate(special_tokens)
+        ],
+        "normalizer": None,
+        "pre_tokenizer": {"type": "Whitespace"},
+        "post_processor": None,
+        "decoder": None,
+        "model": {
+            "type": "WordLevel",
+            "vocab": vocab,
+            "unk_token": "<unk>",
+        },
+    }
+    tokenizer_config = {
+        "tokenizer_class": "PreTrainedTokenizerFast",
+        "unk_token": "<unk>",
+        "bos_token": "<s>",
+        "eos_token": "</s>",
+        "pad_token": "<pad>",
+        "model_max_length": 4096,
+        "chat_template": "{% for message in messages %}{{ message['role'] }}: {{ message['content'] }}\n{% endfor %}assistant: ",
+    }
+    (tok_dir / "tokenizer.json").write_text(json.dumps(tokenizer_json, ensure_ascii=False), encoding="utf-8")
+    (tok_dir / "tokenizer_config.json").write_text(json.dumps(tokenizer_config, ensure_ascii=False, indent=2), encoding="utf-8")
+    return tok_dir
+
+
 def _build_stage_spec(
     engine: LoadGenEngine,
     *,
@@ -571,6 +629,13 @@ def run_offline_kit_e2e(
                     continue
 
                 eng_extra = dict((extra_params_by_engine or {}).get(engine.value, {}))
+                if (
+                    engine == LoadGenEngine.SGLANG_BENCH
+                    and not eng_extra.get("tokenizer_path")
+                    and not eng_extra.get("tokenizer")
+                ):
+                    mock_tok_dir = _write_offline_mock_tokenizer(root_work / "mock_tokenizer")
+                    eng_extra["tokenizer_path"] = str(mock_tok_dir)
 
                 # 1. Happy-path SSE execution
                 server.set_mode("ok")

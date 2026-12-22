@@ -12,6 +12,8 @@ from pathlib import Path
 
 from inferbench.adapters.loadgen.external.toolchain import EXTERNAL_TOOL_SPECS, PORTABLE_TOOL_ENGINES
 from inferbench.adapters.packaging.offline_kit_e2e import (
+    ControlledOpenAIServer,
+    _write_offline_mock_tokenizer,
     run_offline_kit_e2e,
     validate_normalized_schema,
     verify_cancellation_zero_orphans,
@@ -260,6 +262,27 @@ class OfflineKitE2EHarnessTest(unittest.TestCase):
         res = runner.run([sys.executable, "-c", "import time; time.sleep(30)"], timeout_sec=0.4)
         self.assertTrue(res.timed_out)
         self.assertFalse(res.ok)
+
+    def test_offline_mock_tokenizer_and_get_model_info(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tok_dir = _write_offline_mock_tokenizer(Path(td) / "mock_tokenizer")
+            tok_data = json.loads((tok_dir / "tokenizer.json").read_text(encoding="utf-8"))
+            cfg_data = json.loads((tok_dir / "tokenizer_config.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(tok_data["model"]["vocab"]), 1024)
+            self.assertEqual(cfg_data["tokenizer_class"], "PreTrainedTokenizerFast")
+
+        if _can_bind_loopback():
+            import urllib.request
+
+            srv = ControlledOpenAIServer(mode="ok")
+            try:
+                with urllib.request.urlopen(f"{srv.base_url}/get_model_info", timeout=5) as resp:
+                    self.assertEqual(resp.status, 200)
+                    body = json.loads(resp.read().decode("utf-8"))
+                    self.assertEqual(body["model_path"], "e2e-test-model")
+                    self.assertTrue(body["is_generation"])
+            finally:
+                srv.close()
 
     @unittest.skipUnless(_can_bind_loopback(), "loopback TCP socket bind is blocked in sandbox")
     def test_full_e2e_harness_against_controlled_sse_server(self) -> None:

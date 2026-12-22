@@ -20,6 +20,12 @@ from pathlib import Path
 from typing import Any, Callable
 
 from inferbench.adapters.loadgen.client_scaling import EventLoopLagMonitor
+from inferbench.adapters.loadgen.dp_routing import (
+    DPRoutingPolicy,
+    apply_dp_routing,
+    is_dp_routing_rejection,
+    resolve_dp_routing,
+)
 from inferbench.adapters.loadgen.resilience import (
     BoundedReservoir,
     CircuitBreaker,
@@ -277,6 +283,14 @@ def _request_body_with_flags(
             body = dict(payload)
             body["stream_options"] = {"include_usage": True}
             injected_stream_options = True
+    if "ignore_eos" not in payload:
+        ignore_eos_val = extra.get("ignore_eos")
+        if ignore_eos_val is True or (
+            ignore_eos_val is not None and str(ignore_eos_val).strip().lower() in ("1", "true", "yes", "on")
+        ):
+            if body is None:
+                body = dict(payload)
+            body["ignore_eos"] = True
     extra_kwargs = extra.get("chat_template_kwargs")
     if isinstance(extra_kwargs, dict) and extra_kwargs:
         if body is None:
@@ -806,6 +820,14 @@ class HttpxAsyncLoadGen:
             "last_req_id": prior_last_req_id,
         }
         stream_options_state: dict[str, Any] = {"disabled": False, "fallback_count": 0}
+        has_session_key = any(str(r.user_id or "").strip() for r in planned)
+        explicit_dp_cfg = any(k in extra for k in ("dp_size", "dp_rank_mode", "is_gateway", "dp_rank_wire_mode"))
+        dp_policy = (
+            resolve_dp_routing(spec.target_urls, {"dp_rank_mode": "off"})
+            if (spec.profile == "env_probe" or (not has_session_key and not explicit_dp_cfg))
+            else resolve_dp_routing(spec.target_urls, extra, api_key=api_key)
+        )
+        dp_rank_state: dict[str, Any] = {"disabled": False, "injected_count": 0, "fallback_count": 0}
         idx_box = [start_seq]
         already_completed = resumed_from_checkpoint and duration_sec > 0 and prior_elapsed_sec >= duration_sec
         remaining_duration = max(0.0, duration_sec - prior_elapsed_sec) if resumed_from_checkpoint else duration_sec
@@ -863,6 +885,8 @@ class HttpxAsyncLoadGen:
                                 max_retry=0,
                                 extra_params=extra,
                                 stream_options_state=stream_options_state,
+                                dp_policy=dp_policy,
+                                dp_rank_state=dp_rank_state,
                             )
                             for w in w_reqs
                         )
@@ -906,6 +930,8 @@ class HttpxAsyncLoadGen:
                                 max_retry=max_retry,
                                 extra_params=extra,
                                 stream_options_state=stream_options_state,
+                                dp_policy=dp_policy,
+                                dp_rank_state=dp_rank_state,
                             )
                         finally:
                             with acc.lock:
@@ -946,6 +972,11 @@ class HttpxAsyncLoadGen:
             "transport": "httpx_async",
             "circuit_breaker_tripped": bool(cb and cb.tripped),
             "warmup_requests": min(warmup_n, len(planned)) if spec.profile not in ("env_probe", "intel") else 0,
+            "dp_rank_routing": dp_policy.to_metadata(
+                injected_count=int(dp_rank_state["injected_count"]),
+                fallback_count=int(dp_rank_state["fallback_count"]),
+                disabled=bool(dp_rank_state["disabled"]),
+            ),
         }
         if lag_summary is not None:
             meta["event_loop_lag"] = lag_summary
@@ -991,19 +1022,35 @@ class HttpxAsyncLoadGen:
         max_retry: int = 0,
         extra_params: dict[str, Any] | None = None,
         stream_options_state: dict[str, Any] | None = None,
+        dp_policy: DPRoutingPolicy | None = None,
+        dp_rank_state: dict[str, Any] | None = None,
     ) -> tuple[RequestTraceRecord, int]:
         url = _normalize_chat_url(req.worker_url)
         psha = _prompt_sha256(req.payload)
         so_state = stream_options_state if stream_options_state is not None else {"disabled": False, "fallback_count": 0}
+        dp_state = dp_rank_state if dp_rank_state is not None else {"disabled": False, "injected_count": 0, "fallback_count": 0}
         last_res: tuple[RequestTraceRecord, int] | None = None
         for attempt in range(max_retry + 1):
             retried_without_stream_options = False
+            retried_without_dp = False
             while True:
                 body, injected_so = _request_body_with_flags(
                     req.payload,
                     extra_params,
                     disable_stream_options=bool(so_state.get("disabled", False)),
                 )
+                req_headers = dict(headers)
+                injected_dp = False
+                if dp_policy is not None:
+                    body, req_headers, injected_dp = apply_dp_routing(
+                        body,
+                        headers,
+                        policy=dp_policy,
+                        session_key=str(req.user_id or "").strip(),
+                        disabled=bool(dp_state.get("disabled", False)),
+                    )
+                    if injected_dp:
+                        dp_state["injected_count"] = int(dp_state.get("injected_count", 0)) + 1
                 ts_start = time.time_ns()
                 t_start = time.monotonic()
                 first_token_t: float | None = None
@@ -1016,11 +1063,13 @@ class HttpxAsyncLoadGen:
                 err_code = ""
                 err_body = ""
                 try:
-                    async with client.stream("POST", url, json=body, headers=headers) as resp:
+                    async with client.stream("POST", url, json=body, headers=req_headers) as resp:
                         http_status = resp.status_code
                         if http_status >= 400:
                             err_code = f"HTTP_{http_status}"
-                            if injected_so and http_status in (400, 422):
+                            if (injected_so and http_status in (400, 422)) or (
+                                injected_dp and http_status in (400, 409, 422, 503)
+                            ):
                                 aread = getattr(resp, "aread", None)
                                 if callable(aread):
                                     try:
@@ -1069,6 +1118,16 @@ class HttpxAsyncLoadGen:
                     so_state["disabled"] = True
                     so_state["fallback_count"] = int(so_state.get("fallback_count", 0)) + 1
                     retried_without_stream_options = True
+                    continue
+                if (
+                    injected_dp
+                    and not retried_without_dp
+                    and not stop_ev.is_set()
+                    and is_dp_routing_rejection(http_status, err_body)
+                ):
+                    dp_state["disabled"] = True
+                    dp_state["fallback_count"] = int(dp_state.get("fallback_count", 0)) + 1
+                    retried_without_dp = True
                     continue
                 break
 
@@ -1158,7 +1217,22 @@ class HttpxAsyncLoadGen:
             else:
                 checkpoint_store.clear()
         totals_lock = threading.Lock()
-        totals = {"comp": 0, "reasoning": 0, "so_disabled": False, "so_fallback_count": 0}
+        has_session_key = any(str(r.user_id or "").strip() for r in planned)
+        explicit_dp_cfg = any(k in extra for k in ("dp_size", "dp_rank_mode", "is_gateway", "dp_rank_wire_mode"))
+        dp_policy = (
+            resolve_dp_routing(spec.target_urls, {"dp_rank_mode": "off"})
+            if (spec.profile == "env_probe" or (not has_session_key and not explicit_dp_cfg))
+            else resolve_dp_routing(spec.target_urls, extra, api_key=api_key)
+        )
+        totals = {
+            "comp": 0,
+            "reasoning": 0,
+            "so_disabled": False,
+            "so_fallback_count": 0,
+            "dp_disabled": False,
+            "dp_injected_count": 0,
+            "dp_fallback_count": 0,
+        }
 
         def _send_one(req: PlannedRequest, *, record_trace: bool = True) -> RequestTraceRecord:
             if stop_ev.is_set():
@@ -1178,12 +1252,24 @@ class HttpxAsyncLoadGen:
             last_tr: RequestTraceRecord | None = None
             for attempt in range(max_retry + 1):
                 retried_without_so = False
+                retried_without_dp = False
                 while True:
                     with totals_lock:
                         disable_so = bool(totals["so_disabled"])
+                        disable_dp = bool(totals["dp_disabled"])
                     req_body_dict, injected_so = _request_body_with_flags(
                         req.payload, extra, disable_stream_options=disable_so
                     )
+                    req_body_dict, req_headers, injected_dp = apply_dp_routing(
+                        req_body_dict,
+                        headers,
+                        policy=dp_policy,
+                        session_key=str(req.user_id or "").strip(),
+                        disabled=disable_dp,
+                    )
+                    if injected_dp:
+                        with totals_lock:
+                            totals["dp_injected_count"] = int(totals["dp_injected_count"]) + 1
                     body = json.dumps(req_body_dict).encode("utf-8")
                     ts_start, t_start = time.time_ns(), time.monotonic()
                     first_token_t: float | None = None
@@ -1192,7 +1278,7 @@ class HttpxAsyncLoadGen:
                     reasoning_deltas = 0
                     usage: dict[str, Any] | None = None
                     finish_reason, http_status, err_code, err_body = "", 200, "", ""
-                    http_req = urllib.request.Request(url, data=body, headers=headers, method="POST")
+                    http_req = urllib.request.Request(url, data=body, headers=req_headers, method="POST")
                     try:
                         with urllib.request.urlopen(http_req, timeout=timeout_sec) as resp:  # noqa: S310
                             http_status = getattr(resp, "status", 200)
@@ -1223,7 +1309,9 @@ class HttpxAsyncLoadGen:
                                 err_code = err_code or "ABORTED"
                     except urllib.error.HTTPError as exc:
                         http_status, err_code = exc.code, f"HTTP_{exc.code}"
-                        if injected_so and http_status in (400, 422):
+                        if (injected_so and http_status in (400, 422)) or (
+                            injected_dp and http_status in (400, 409, 422, 503)
+                        ):
                             try:
                                 raw_err = exc.read(2048)
                                 err_body = raw_err.decode("utf-8", errors="replace") if isinstance(raw_err, (bytes, bytearray)) else str(raw_err)
@@ -1241,6 +1329,17 @@ class HttpxAsyncLoadGen:
                             totals["so_disabled"] = True
                             totals["so_fallback_count"] = int(totals["so_fallback_count"]) + 1
                         retried_without_so = True
+                        continue
+                    if (
+                        injected_dp
+                        and not retried_without_dp
+                        and not stop_ev.is_set()
+                        and is_dp_routing_rejection(http_status, err_body)
+                    ):
+                        with totals_lock:
+                            totals["dp_disabled"] = True
+                            totals["dp_fallback_count"] = int(totals["dp_fallback_count"]) + 1
+                        retried_without_dp = True
                         continue
                     break
                 last_tr = self._finalize_trace(
@@ -1357,7 +1456,14 @@ class HttpxAsyncLoadGen:
             else:
                 with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
                     traces = list(pool.map(_send_one, planned))
-        meta: dict[str, Any] = {"transport": "urllib_threadpool"}
+        meta: dict[str, Any] = {
+            "transport": "urllib_threadpool",
+            "dp_rank_routing": dp_policy.to_metadata(
+                injected_count=int(totals["dp_injected_count"]),
+                fallback_count=int(totals["dp_fallback_count"]),
+                disabled=bool(totals["dp_disabled"]),
+            ),
+        }
         if warmup_reqs:
             meta["warmup_requests"] = len(warmup_reqs)
         if totals["so_fallback_count"] > 0:

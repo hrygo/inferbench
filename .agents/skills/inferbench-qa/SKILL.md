@@ -60,20 +60,24 @@ inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-run
 - 逐个执行 `bash inferbench-*.run --verify-only` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
 - GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证 all-in-one / SSH 部署 / 独立 Agent 加入与 `doctor --strict` PASS；`offline-kit-arm64-e2e` job 在 `ubuntu-24.04-arm` 原生 ARM64 runner 上构建 `aarch64` 离线包，并通过 `deploy/verify-offline-kit-arm64.sh` 在 `--network=none` 容器内完成 `evalscope`（1.16.0）与 `sglang_bench`（1.0.1）端到端及故障/取消零孤儿进程验收。
+- **重型校验先询问**：全量打包默认只执行构建、静态/单测、manifest、SHA-256 与 `--verify-only` 门禁。Docker、K8s 或虚拟机内的运行态安装验收属于重型校验；执行前必须询问用户是否运行，用户未明确要求时跳过，并在交付中注明未执行运行态容器验收。
+- 用户明确要求并实际执行重型校验后，向被 Git 忽略的本地状态文件 `var/verification-state/inferbench-qa.jsonl` 追加一行 JSON，至少记录 `timestamp`（带时区的 ISO-8601）、`commit`、`package_version`、`artifact`、`check` 与 `result`；该文件不得提交。
 
 ```bash
-# 本地复现安装器 Docker 冒烟（替换为本机架构产物；不会操作 kubectl context）
+# 仅在用户明确要求后运行：安装器 Docker 冒烟（替换为本机架构产物；不会操作 kubectl context）
 INFERBENCH_RUN_INSTALLER="$PWD/var/dist/inferbench-installer-aarch64-<date>.run" \
 INFERBENCH_AGENT_RUN_INSTALLER="$PWD/var/dist/inferbench-agent-aarch64-<date>.run" \
   bash .github/scripts/verify_installer_docker.sh
 
-# 本地复现 Linux ARM64 离线包工具链端到端验收（--network=none）
+# 仅在用户明确要求后运行：Linux ARM64 离线包工具链端到端验收（--network=none）
 bash deploy/verify-offline-kit-arm64.sh \
   --kit-tar "$PWD/var/dist/inferbench-offline-kit-aarch64-<date>.tar.gz" \
   --output-json /tmp/offline_kit_e2e_report.json
 ```
 
-## 4. 本地 K8s 多容器仿真验收
+## 4. 本地 K8s 多容器仿真验收（仅在用户明确要求后）
+
+以下命令会启动多容器或操作当前 K8s 集群，必须先获得用户对本次重型校验的明确要求；执行后按第 3 节约定写入本地状态文件。
 
 ```bash
 # 1) 1 Control + 8 Agent + Mock LLM 端到端回归
