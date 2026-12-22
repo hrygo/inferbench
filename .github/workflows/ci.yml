@@ -228,7 +228,7 @@ jobs:
           console = Path(sys.executable).with_name("inferbench")
           result = subprocess.run([str(console), "--version"], cwd=tempfile.gettempdir(), capture_output=True, text=True)
           assert result.returncode == 0, result.stderr
-          assert "inferbench 1.0.0" in (result.stdout + result.stderr)
+          assert f"inferbench {inferbench.__version__}" in (result.stdout + result.stderr)
           PY
 
       - name: InferBench regression tests
