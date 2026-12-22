@@ -24,7 +24,10 @@ from inferbench.adapters.loadgen.resilience import (
     CircuitBreaker,
     PoissonPacer,
     RollingSoakTracker,
+    SoakCheckpointStore,
     StreamingTraceWriter,
+    capture_process_resource_snapshot,
+    diff_process_resource_snapshots,
     is_retryable_failure,
     retry_backoff_sec,
 )
@@ -307,8 +310,17 @@ def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
 class _LiveAccumulator:
     """Thread-safe bounded streaming accumulator for 24h runs."""
 
-    def __init__(self, *, total_est: int, duration_sec: float, window_sec: float, progress_cb: ProgressCallback | None) -> None:
+    def __init__(
+        self,
+        *,
+        total_est: int,
+        duration_sec: float,
+        window_sec: float,
+        progress_cb: ProgressCallback | None,
+        prior_elapsed_sec: float = 0.0,
+    ) -> None:
         self.t0 = time.monotonic()
+        self.prior_elapsed_sec = max(0.0, float(prior_elapsed_sec))
         self.total_est = max(0, int(total_est))
         self.duration_sec = max(0.0, float(duration_sec))
         self.progress_cb = progress_cb
@@ -332,7 +344,15 @@ class _LiveAccumulator:
         self.e2es = BoundedReservoir(capacity=10_000)
         self.cold_ttfts = BoundedReservoir(capacity=5_000)
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
-        self.soak = RollingSoakTracker(window_sec=window_sec) if self.duration_sec > 0 else None
+        self.soak = (
+            RollingSoakTracker(
+                window_sec=window_sec,
+                planned_duration_sec=self.duration_sec,
+                prior_elapsed_sec=self.prior_elapsed_sec,
+            )
+            if self.duration_sec > 0
+            else None
+        )
         self.win_sec = 15.0
         self._win_events: deque[tuple[float, bool, int, float | None, float | None, float | None]] = deque()
         self.last_emit = 0.0
@@ -488,9 +508,15 @@ class HttpxAsyncLoadGen:
             captured_responses: dict[str, str] | None = {} if capture_eval else None
             duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
             writer: StreamingTraceWriter | None = None
+            checkpoint_store: SoakCheckpointStore | None = None
+            res_before: dict[str, Any] | None = None
             if duration_sec > 0:
                 safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in (job_id or spec.stage_name))[:48]
                 writer = StreamingTraceWriter(work_dir / f"soak_traces_{safe}.jsonl.gz")
+                cp_raw = str(spec.extra_params.get("checkpoint_path") or "").strip()
+                cp_path = Path(cp_raw) if cp_raw else (work_dir / f"soak_checkpoint_{safe}.json")
+                checkpoint_store = SoakCheckpointStore(cp_path)
+                res_before = capture_process_resource_snapshot(work_dir)
 
             t0 = time.monotonic()
             traces, meta = self._execute_requests(
@@ -501,6 +527,7 @@ class HttpxAsyncLoadGen:
                 job_id=job_id,
                 progress_cb=progress_cb,
                 trace_writer=writer,
+                checkpoint_store=checkpoint_store,
             )
             wall_sec = max(0.001, time.monotonic() - t0)
             stream_meta = meta.pop("_stream_stats", None)
@@ -508,6 +535,9 @@ class HttpxAsyncLoadGen:
                 traces, dropped = writer.close()
                 meta["streamed_traces_file"] = str(writer._path)
                 meta["traces_dropped_from_ram"] = dropped
+            if res_before is not None:
+                res_after = capture_process_resource_snapshot(work_dir)
+                meta["soak_resource_audit"] = diff_process_resource_snapshots(res_before, res_after)
 
             normalized = self._aggregate(
                 spec=spec,
@@ -546,6 +576,7 @@ class HttpxAsyncLoadGen:
         captured_responses: dict[str, str] | None = None,
         progress_cb: ProgressCallback | None = None,
         trace_writer: StreamingTraceWriter | None = None,
+        checkpoint_store: SoakCheckpointStore | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         if httpx2 is not None:
             return asyncio.run(
@@ -556,6 +587,7 @@ class HttpxAsyncLoadGen:
                     captured_responses=captured_responses,
                     progress_cb=progress_cb,
                     trace_writer=trace_writer,
+                    checkpoint_store=checkpoint_store,
                 )
             )
         return self._execute_urllib(
@@ -577,6 +609,7 @@ class HttpxAsyncLoadGen:
         job_id: str = "",
         progress_cb: ProgressCallback | None = None,
         trace_writer: StreamingTraceWriter | None = None,
+        checkpoint_store: SoakCheckpointStore | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
         duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
@@ -613,7 +646,13 @@ class HttpxAsyncLoadGen:
                 return traces, {"transport": transport, "worker_processes": len(chunks)}
             except (PermissionError, OSError) as exc:
                 traces, meta = self._execute_single_process(
-                    planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, progress_cb=progress_cb, trace_writer=trace_writer
+                    planned,
+                    spec=spec,
+                    stop_ev=stop_ev,
+                    captured_responses=captured_responses,
+                    progress_cb=progress_cb,
+                    trace_writer=trace_writer,
+                    checkpoint_store=checkpoint_store,
                 )
                 meta = dict(meta)
                 meta["worker_processes"] = 1
@@ -628,7 +667,13 @@ class HttpxAsyncLoadGen:
                     with self._stop_lock:
                         self._active_pools.pop(job_id, None)
         traces, meta = self._execute_single_process(
-            planned, spec=spec, stop_ev=stop_ev, captured_responses=captured_responses, progress_cb=progress_cb, trace_writer=trace_writer
+            planned,
+            spec=spec,
+            stop_ev=stop_ev,
+            captured_responses=captured_responses,
+            progress_cb=progress_cb,
+            trace_writer=trace_writer,
+            checkpoint_store=checkpoint_store,
         )
         meta = dict(meta)
         meta.setdefault("worker_processes", 1)
@@ -654,6 +699,7 @@ class HttpxAsyncLoadGen:
         captured_responses: dict[str, str] | None = None,
         progress_cb: ProgressCallback | None = None,
         trace_writer: StreamingTraceWriter | None = None,
+        checkpoint_store: SoakCheckpointStore | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         conc = max(1, spec.concurrency)
         extra = spec.extra_params
@@ -666,6 +712,22 @@ class HttpxAsyncLoadGen:
         cb = CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15)) if extra.get("circuit_breaker_threshold") else None
         pacer = self._build_pacer(spec)
 
+        resume_mode = str(extra.get("resume_mode", "fresh") or "fresh").strip().lower()
+        checkpoint_every_requests = max(1, int(extra.get("checkpoint_every_requests", 25) or 25))
+        checkpoint_every_sec = max(0.5, float(extra.get("checkpoint_every_sec", 15.0) or 15.0))
+        start_seq = 0
+        prior_elapsed_sec = 0.0
+        resumed_from_checkpoint = False
+        if duration_sec > 0 and checkpoint_store is not None:
+            if resume_mode == "resume":
+                prior_cp = checkpoint_store.load()
+                if prior_cp is not None:
+                    start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
+                    prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
+                    resumed_from_checkpoint = True
+            else:
+                checkpoint_store.clear()
+
         headers = {"Content-Type": "application/json"}
         api_key = str(extra.get("api_key") or "").strip()
         if api_key:
@@ -673,15 +735,54 @@ class HttpxAsyncLoadGen:
 
         timeout = httpx2.Timeout(connect=15.0, read=read_timeout, write=30.0, pool=30.0)
         limits = httpx2.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
-        acc = _LiveAccumulator(total_est=len(planned), duration_sec=duration_sec, window_sec=window_sec, progress_cb=progress_cb)
+        acc = _LiveAccumulator(
+            total_est=len(planned),
+            duration_sec=duration_sec,
+            window_sec=window_sec,
+            progress_cb=progress_cb,
+            prior_elapsed_sec=prior_elapsed_sec,
+        )
         collected: list[RequestTraceRecord] = []
         reasoning_toks = 0
         total_comp_toks = 0
         token_lock = threading.Lock()
+        cp_lock = threading.Lock()
+        cp_state: dict[str, Any] = {"saves": 0, "last_save_t": time.monotonic(), "last_req_id": ""}
         stream_options_state: dict[str, Any] = {"disabled": False, "fallback_count": 0}
-        idx_box = [0]
-        deadline = (time.monotonic() + duration_sec) if duration_sec > 0 else 0.0
+        idx_box = [start_seq]
+        remaining_duration = max(0.0, duration_sec - prior_elapsed_sec) if resumed_from_checkpoint else duration_sec
+        deadline = (time.monotonic() + remaining_duration) if duration_sec > 0 else 0.0
         local_stop = threading.Event()
+
+        def _maybe_save_checkpoint(*, force: bool = False, last_req_id: str = "") -> None:
+            if duration_sec <= 0 or checkpoint_store is None:
+                return
+            now_cp = time.monotonic()
+            with cp_lock:
+                if last_req_id:
+                    cp_state["last_req_id"] = last_req_id
+                if not force:
+                    due_count = acc.count > 0 and (acc.count % checkpoint_every_requests == 0)
+                    due_time = (now_cp - float(cp_state["last_save_t"])) >= checkpoint_every_sec
+                    if not (due_count or due_time):
+                        return
+                elapsed_total = round(prior_elapsed_sec + max(0.0, now_cp - acc.t0), 2)
+                checkpoint_store.save(
+                    {
+                        "stage_name": spec.stage_name,
+                        "profile": spec.profile,
+                        "resume_mode": resume_mode,
+                        "next_seq": idx_box[0],
+                        "elapsed_sec": elapsed_total,
+                        "completed_count": acc.count,
+                        "ok_count": acc.ok_count,
+                        "error_count": acc.error_count,
+                        "total_out_tokens": acc.total_out_tokens,
+                        "last_req_id": cp_state["last_req_id"],
+                    }
+                )
+                cp_state["saves"] = int(cp_state["saves"]) + 1
+                cp_state["last_save_t"] = now_cp
 
         async with httpx2.AsyncClient(timeout=timeout, limits=limits) as client:
             if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned:
@@ -752,6 +853,7 @@ class HttpxAsyncLoadGen:
                         trace_writer.append(tr)
                     else:
                         collected.append(tr)
+                    _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
                     if cb is not None:
                         if not tr.error_code and 200 <= tr.http_status < 300:
                             cb.record_success()
@@ -763,6 +865,7 @@ class HttpxAsyncLoadGen:
             worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
             await asyncio.gather(*(_worker() for _ in range(worker_n)))
 
+        _maybe_save_checkpoint(force=True)
         meta: dict[str, Any] = {
             "transport": "httpx_async",
             "circuit_breaker_tripped": bool(cb and cb.tripped),
@@ -778,6 +881,16 @@ class HttpxAsyncLoadGen:
             meta["soak_windows"] = windows
             meta["soak_drift"] = drift
             meta["_stream_stats"] = acc
+            if checkpoint_store is not None:
+                meta["soak_checkpoint"] = {
+                    "path": str(checkpoint_store.path),
+                    "resume_mode": resume_mode,
+                    "resumed": resumed_from_checkpoint,
+                    "start_seq": start_seq,
+                    "next_seq": idx_box[0],
+                    "prior_elapsed_sec": round(prior_elapsed_sec, 2),
+                    "saved_count": int(cp_state["saves"]),
+                }
         if stop_ev.is_set() and not (cb and cb.tripped) and duration_sec <= 0:
             seen_ids = {t.req_id for t in collected}
             for r in planned:
