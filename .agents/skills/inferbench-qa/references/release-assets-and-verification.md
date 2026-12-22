@@ -29,6 +29,8 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 11 �
 
 ## 3. 发布前终检命令
 
+以下第 1–2 项是默认必跑门禁；第 3–4 项属于 Docker / 运行态重型校验，仅在用户明确要求后执行，执行后按 `SKILL.md` 约定向 `var/verification-state/inferbench-qa.jsonl` 追加记录。
+
 ```bash
 # 1) 资产集合与完整性
 (cd release-assets && sha256sum --check SHA256SUMS)
@@ -41,12 +43,12 @@ pytest -q tests/inferbench/test_release_workflow.py \
   tests/inferbench/test_offline_kit_builder.py \
   tests/inferbench/test_dsh_closed_loop.py
 
-# 3) 干净环境冒烟（Linux）：wheel / kit / .run
+# 3) 仅在用户明确要求后：干净环境冒烟（Linux）：wheel / kit / .run
 #    - wheel: venv 安装后 inferbench --version 与 import metadata 校验
 #    - offline kit / .run: --mode all 后 inferbench doctor --strict（6/6 PASS）
 #    - macOS 分析包: ./bin/inferbench --version + analyze + warehouse migrate/ingest/inspect
 
-# 4) Docker 隔离验收：all-in-one + 逐节点 Agent 纳管（CI 的 offline-install-smoke job 执行）
+# 4) 仅在用户明确要求后：Docker 隔离验收（CI 的 offline-install-smoke job 执行）
 INFERBENCH_RUN_INSTALLER="$PWD/release-assets/inferbench-installer-x86_64-<date>.run" \
 INFERBENCH_AGENT_RUN_INSTALLER="$PWD/release-assets/inferbench-agent-x86_64-<date>.run" \
   bash .github/scripts/verify_installer_docker.sh

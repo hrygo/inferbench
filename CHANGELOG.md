@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.1.0 — 2026-12-22
+
+- Release and CI hardening: split Python builds from isolated-extra tests, pin all Actions by commit SHA, apply least-privilege workflow permissions and reproducible build timestamps, add native ARM64 offline-kit E2E gates, and generate per-asset platform/purpose release notes from the actual published files.
+- HTTP and offline packaging: migrate control, agent, and dev extras to `httpx2` while preserving the public `httpx` engine ID; add a pinned-version air-gapped ARM64 acceptance harness covering success, faults, timeout, cancellation, and zero-orphan cleanup.
+- Multi-user control plane and benchmark coverage: add per-user tokens, shared experiment planning, owner-aware exclusive leases and lock-safe agent calls; expand the built-in intelligence suite to 500 cases while tightening atomic experiment profiles, warmups, structured-output gates, and the 19×4 engine semantic capability matrix with generic-verdict guards.
+- Load generation fidelity and routing: prefer server SSE usage over chunk counts, fall back when `stream_options.include_usage` is rejected, separate reasoning content from scored output, and add gateway-aware automatic DP-rank routing with deterministic fallback and `ignore_eos` passthrough.
+- Web UI, Skills, and documentation: compact node cards and telemetry, refine the observability drawer, eliminate card-switch jitter with diff-based rendering, close the all-environment Agent Skills installation loop, decouple remote agents from a local CLI, and streamline README/deployment guidance including the PR-merge cleanup rule.
+
 ## 1.0.1 — 2026-12-22
 
 - Release distributions: add a `release.published` GitHub Actions workflow that validates the release tag against `inferbench.__version__`, builds the sdist/wheel, both self-contained offline kits with their `.run` installers, and the macOS ARM64 analysis bundle, attaches checksums and provenance attestations from a least-privilege publish job, and never overwrites existing release assets.

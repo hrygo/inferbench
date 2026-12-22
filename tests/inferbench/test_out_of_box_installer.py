@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import importlib.util
+import io
 import shutil
 import stat
 import subprocess
+import tarfile
 import tempfile
 import unittest
 from pathlib import Path
@@ -81,6 +83,61 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn("wait_for_node", text)
         self.assertIn("--service-manager", text)
         self.assertIn("control_plane", text)
+
+    def test_unified_installer_reports_progress_around_extract_and_delegate(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            kit = root / "kit.tar.gz"
+            child = b"#!/usr/bin/env bash\necho FAKE_CONTROL_CHILD\n"
+            with tarfile.open(kit, "w:gz") as tar:
+                for name in (
+                    "deploy/install-control.sh",
+                    "deploy/bootstrap-agent.sh",
+                    "deploy/inferbench-service.sh",
+                    "deploy/release_port_guard.py",
+                ):
+                    info = tarfile.TarInfo(name=name)
+                    info.size = len(child)
+                    info.mode = 0o755
+                    tar.addfile(info, io.BytesIO(child))
+            result = self._run_unified(
+                "--kit-tar",
+                str(kit),
+                "--mode",
+                "control",
+                "--install-root",
+                str(root / "install"),
+                "--env-dir",
+                str(root / "env"),
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("InferBench installer (mode=control", result.stdout)
+            self.assertIn("Extracting installer support files", result.stdout)
+            self.assertIn("OK: installer support files extracted", result.stdout)
+            self.assertIn("Installing control plane", result.stdout)
+            self.assertIn("FAKE_CONTROL_CHILD", result.stdout)
+            self.assertLess(
+                result.stdout.index("Extracting installer support files"),
+                result.stdout.index("FAKE_CONTROL_CHILD"),
+            )
+
+    def test_role_installers_report_extract_validation_start_and_health_wait(self) -> None:
+        control = _CONTROL.read_text(encoding="utf-8")
+        agent = _AGENT.read_text(encoding="utf-8")
+        for text, role, service in (
+            (control, "control", "control plane"),
+            (agent, "agent", "agent"),
+        ):
+            self.assertIn(f"==> [{role}] Extracting runtime and application files", text)
+            self.assertIn(f"OK: [{role}] release files extracted", text)
+            self.assertIn("Verifying Python runtime, dependencies, and toolchains", text)
+            self.assertIn(f"OK: [{role}] runtime and dependencies verified", text)
+            self.assertIn("Waiting up to 60s", text)
+            self.assertIn(f"still waiting for {service} health", text)
+            # Bash's `_` special variable is overwritten by command arguments, so
+            # arithmetic progress checks must use a dedicated loop variable.
+            self.assertIn("for attempt in $(seq 1 30); do", text)
+            self.assertNotIn("(( _ %", text)
 
     def test_role_installers_have_process_fallback_and_full_rollback_state(self) -> None:
         for path in (_CONTROL, _AGENT):

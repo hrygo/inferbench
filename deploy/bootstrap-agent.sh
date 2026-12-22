@@ -274,8 +274,13 @@ fi
 mkdir -p "$RELEASES_DIR" "$WORK_DIR" "$BIN_DIR" "$ENV_DIR" "$RUN_DIR" "${INSTALL_ROOT}/logs"
 STAGE_DIR="$(mktemp -d "${RELEASES_DIR}/.${VERSION}.stage.XXXXXX")"
 REL_DIR="$STAGE_DIR"
+echo "==> InferBench agent installer (node=${NODE_ID}, port=${AGENT_PORT}, arch=${ARCH}, manager=${SERVICE_MANAGER})"
+echo "    install_root=${INSTALL_ROOT} env_dir=${ENV_DIR}"
+echo "==> [agent] Extracting runtime and application files..."
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
+echo "OK: [agent] release files extracted"
 
+echo "==> [agent] Verifying Python runtime, dependencies, and toolchains..."
 if [[ -n "$PYTHON_BIN" ]]; then
   if [[ ! -x "$PYTHON_BIN" ]]; then
     rm -rf "$REL_DIR"
@@ -334,6 +339,7 @@ if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
     fi
   fi
 fi
+echo "OK: [agent] runtime and dependencies verified (arch=${ARCH})"
 
 systemd_available() {
   [[ "${EUID:-$(id -u)}" -eq 0 ]] \
@@ -357,6 +363,7 @@ if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
     fi
   done
 fi
+echo "==> [agent] Service manager: ${SERVICE_MANAGER}"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   OWNER_ARGS=()
@@ -375,6 +382,7 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   fi
 fi
 
+echo "==> [agent] Publishing release and writing environment files..."
 mv -T "$REL_DIR" "$FINAL_REL_DIR"
 REL_DIR="$FINAL_REL_DIR"
 STAGE_DIR=""
@@ -503,6 +511,11 @@ elif [[ "$PREV_MANAGER" == "systemd" && "$SERVICE_MANAGER" != "systemd" ]]; then
   fi
 fi
 
+if [[ "$SERVICE_MANAGER" == "none" ]]; then
+  echo "==> [agent] Staging static installation (--service-manager none)..."
+else
+  echo "==> [agent] Starting agent service (${SERVICE_MANAGER})..."
+fi
 if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
   "$RUNTIME_PYTHON" - "${CUR_LINK}/deploy/systemd/inferbench-agent.service.tmpl" "$UNIT_FILE" \
     "$INSTALL_ROOT" "$NODE_ID" "$VENDOR" "$AGENT_PORT" "$CONTROL_URL" "$WORK_DIR" "$RUNTIME_PYTHON_EXEC" "$ENV_FILE" <<'PY'
@@ -554,7 +567,8 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   }
   HEALTH_OK=0
   HEALTH_ENDPOINT="${SCHEME}://127.0.0.1:${AGENT_PORT}/v1/health"
-  for _ in $(seq 1 30); do
+  echo "==> [agent] Waiting up to 60s for agent health at ${HEALTH_ENDPOINT}..."
+  for attempt in $(seq 1 30); do
     CURRENT_PID="$(current_agent_pid)"
     if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
       && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
@@ -574,7 +588,11 @@ with urllib.request.urlopen(req, timeout=2.0) as resp:
 PY
     then
       HEALTH_OK=1
+      echo "OK: [agent] healthy (pid=${CURRENT_PID}, port=${AGENT_PORT})"
       break
+    fi
+    if (( attempt % 5 == 0 )); then
+      echo "    ... still waiting for agent health (attempt ${attempt}/30)"
     fi
     sleep 2
   done

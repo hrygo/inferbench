@@ -50,6 +50,7 @@ fi
 STAGING_DIR="$(mktemp -d "${{TMPDIR:-/tmp}}/inferbench-sfx.XXXXXX")"
 trap 'rm -rf "$STAGING_DIR"' EXIT
 PAYLOAD_TAR="${{STAGING_DIR}}/${{KIT_NAME}}"
+echo "==> Preparing embedded offline payload (${{KIT_NAME}})..."
 tail -n +"$PAYLOAD_LINE" "$0" > "$PAYLOAD_TAR"
 
 compute_sha256() {{
@@ -63,20 +64,24 @@ compute_sha256() {{
   fi
 }}
 
+echo "==> Verifying embedded payload SHA-256..."
 ACTUAL_SHA256="$(compute_sha256 "$PAYLOAD_TAR")"
 if [[ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]]; then
   echo "ERROR: SHA-256 mismatch (expected=${{EXPECTED_SHA256}}, actual=${{ACTUAL_SHA256}})" >&2
   exit 1
 fi
+echo "OK: payload SHA-256 verified (${{ACTUAL_SHA256}})"
 
 if [[ "$VERIFY_ONLY" -eq 1 ]]; then
-  echo "OK: payload SHA-256 verified (${{ACTUAL_SHA256}})"
   exit 0
 fi
 
+echo "==> Extracting embedded installer..."
 tar -xzf "$PAYLOAD_TAR" -C "$STAGING_DIR" "$INSTALLER_REL"
+echo "OK: embedded installer extracted"
 # Run the installer as a child, not via exec, so the EXIT trap removes the
 # staged payload after both success and failure.
+echo "==> Running embedded installer..."
 INSTALL_STATUS=0
 bash "${{STAGING_DIR}}/${{INSTALLER_REL}}" --kit-tar "$PAYLOAD_TAR" "${{PASS_ARGS[@]+"${{PASS_ARGS[@]}}"}}" || INSTALL_STATUS=$?
 exit "$INSTALL_STATUS"
