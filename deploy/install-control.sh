@@ -424,12 +424,8 @@ export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
 fi
-if [[ -z "\${INFERBENCH_ENV_FILE:-}" ]]; then
-  if [[ -r "\${HOME:-}/.config/inferbench/client.env" ]]; then
-    export INFERBENCH_ENV_FILE="\${HOME}/.config/inferbench/client.env"
-  else
-    export INFERBENCH_ENV_FILE="${CLIENT_ENV_FILE}"
-  fi
+if [[ -z "\${INFERBENCH_SYSTEM_ENV_FILE:-}" ]]; then
+  export INFERBENCH_SYSTEM_ENV_FILE="${CLIENT_ENV_FILE}"
 fi
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
@@ -454,14 +450,9 @@ elif [[ "$PREV_MANAGER" == "systemd" && "$SERVICE_MANAGER" != "systemd" ]]; then
   fi
 fi
 
-{
-  printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
-  printf 'INFERBENCH_STATE_DIR="%s"\n' "${STATE_DIR//\"/\\\"}"
-  printf 'INFERBENCH_CONTROL_PORT=%s\n' "$CONTROL_PORT"
-  printf 'INFERBENCH_ADVERTISED_CONTROL_URL="%s"\n' "http://${URL_HOST:-${ADVERTISE_HOST:-localhost}}:${CONTROL_PORT}"
-} > "${ENV_FILE}.tmp.$$"
-chmod 600 "${ENV_FILE}.tmp.$$"
-mv -f "${ENV_FILE}.tmp.$$" "$ENV_FILE"
+if [[ -z "$INSTALL_USER" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  INSTALL_USER="${SUDO_USER}"
+fi
 
 if [[ -z "$ADVERTISE_HOST" ]]; then
   ADVERTISE_HOST="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
@@ -472,13 +463,51 @@ URL_HOST="$ADVERTISE_HOST"
 if [[ "$URL_HOST" == *:* && "$URL_HOST" != \[* ]]; then URL_HOST="[${URL_HOST}]"; fi
 CONTROL_URL="http://${URL_HOST}:${CONTROL_PORT}"
 
+USERS_FILE="${ENV_DIR}/users.json"
+NEW_ADMIN_TOKEN=""
+if [[ ! -f "$USERS_FILE" ]]; then
+  ADMIN_LABEL="${INSTALL_USER:-admin}"
+  NEW_ADMIN_TOKEN="$("$RUNTIME_PYTHON" -c 'import secrets; print("ib_" + secrets.token_urlsafe(24))')"
+  "$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEW_ADMIN_TOKEN" <<'PY'
+import datetime, hashlib, json, os, pathlib, secrets, sys
+path, name, token = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+rec = [
+    {
+        "id": f"usr_{secrets.token_hex(6)}",
+        "name": name,
+        "role": "admin",
+        "status": "active",
+        "token_hash": f"sha256:{digest}",
+        "note": "Initial install admin",
+        "created_at": now,
+        "last_used_at": "",
+    }
+]
+tmp = path.with_suffix(".json.tmp")
+tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+fi
+
+{
+  printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
+  printf 'INFERBENCH_STATE_DIR="%s"\n' "${STATE_DIR//\"/\\\"}"
+  printf 'INFERBENCH_CONTROL_PORT=%s\n' "$CONTROL_PORT"
+  printf 'INFERBENCH_ADVERTISED_CONTROL_URL="%s"\n' "$CONTROL_URL"
+  printf 'INFERBENCH_USER_TOKENS_FILE="%s"\n' "${USERS_FILE//\"/\\\"}"
+} > "${ENV_FILE}.tmp.$$"
+chmod 600 "${ENV_FILE}.tmp.$$"
+mv -f "${ENV_FILE}.tmp.$$" "$ENV_FILE"
+
 {
   printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
   printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
   printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
-  printf '# Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or user env file.\n'
+  printf '# Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or ~/.config/inferbench/client.env.\n'
   printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
-  printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
 } > "${CLIENT_ENV_FILE}.tmp.$$"
 if [[ -n "$DSH_GROUP" ]] && ! chgrp "$DSH_GROUP" "${CLIENT_ENV_FILE}.tmp.$$"; then
   rm -f "${CLIENT_ENV_FILE}.tmp.$$"
@@ -571,47 +600,10 @@ PY
   fi
 fi
 
-if [[ -z "$INSTALL_USER" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-  INSTALL_USER="${SUDO_USER}"
-fi
-
 # Seed current-arch kit into ${INSTALL_ROOT}/kits/ so Web UI / SSH deploy can locate it out of the box.
 mkdir -p "${INSTALL_ROOT}/kits"
 if [[ -f "$KIT_TAR" ]]; then
   cp -f "$KIT_TAR" "${INSTALL_ROOT}/kits/$(basename "$KIT_TAR")" 2>/dev/null || true
-fi
-
-# Initialize/preserve personal admin token in users.json (0600) and ~INSTALL_USER/.config/inferbench/client.env (0600).
-USERS_FILE="${ENV_DIR}/users.json"
-NEW_ADMIN_TOKEN=""
-if [[ ! -f "$USERS_FILE" ]]; then
-  ADMIN_LABEL="${INSTALL_USER:-admin}"
-  NEW_ADMIN_TOKEN="$("$RUNTIME_PYTHON" -c 'import secrets; print("ib_" + secrets.token_urlsafe(24))')"
-  "$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEW_ADMIN_TOKEN" <<'PY'
-import datetime, hashlib, json, os, pathlib, sys, uuid
-path, name, token = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-rec = {
-    "version": 2,
-    "users": [
-        {
-            "id": str(uuid.uuid4()),
-            "name": name,
-            "role": "admin",
-            "status": "active",
-            "token_hash": f"sha256:{digest}",
-            "note": "Initial install admin",
-            "created_at": now,
-            "last_used_at": None,
-        }
-    ],
-}
-tmp = path.with_suffix(".json.tmp")
-tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
-PY
 fi
 
 if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" ]]; then

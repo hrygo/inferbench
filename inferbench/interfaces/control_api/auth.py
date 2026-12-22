@@ -191,6 +191,9 @@ def parse_user_records(raw: Any) -> list[UserRecord]:
     if raw in (None, ""):
         return []
 
+    if isinstance(raw, Mapping) and isinstance(raw.get("users"), list):
+        raw = raw["users"]
+
     records: list[UserRecord] = []
     seen_tokens: dict[str, str] = {}
     seen_hashes: dict[str, str] = {}

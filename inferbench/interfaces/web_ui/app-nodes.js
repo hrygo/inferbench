@@ -238,8 +238,9 @@ function renderNodeCard(node) {
         '<div class="node-actions-secondary">' +
           '<button class="btn btn--ghost btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
           '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
-          '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>' +
+          (typeof isAdmin === "function" && !isAdmin() ? "" :
+            '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
+            '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>') +
         '</div>' +
       '</div>' +
     '</details>' +
@@ -279,9 +280,12 @@ function renderFleet() {
   if (!filtered.length) {
     const acts = $("node-empty-actions");
     if (acts) {
+      const admin = typeof isAdmin === "function" ? isAdmin() : true;
       acts.innerHTML = nodes.length
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-node-filter">查看全部节点</button>'
-        : '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>';
+        : (admin
+          ? '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>'
+          : '<span class="field-hint">请联系管理员部署算力节点。</span>');
       const rf = $("btn-reset-node-filter"); if (rf) rf.addEventListener("click", () => { state.nodeFilter = "all"; renderFleet(); });
       const es = $("btn-empty-add-ssh"); if (es) es.addEventListener("click", () => openAddNodeDialog(null, "ssh"));
       const eb = $("btn-empty-add-bs"); if (eb) eb.addEventListener("click", () => openAddNodeDialog(null, "bootstrap"));
@@ -613,7 +617,7 @@ async function handleAddNodeSubmit(ev) {
   setBtnLabel(ui.btnAddNodeSubmit, deployEnabled ? "部署中…" : "注册中…");
   try {
     if (!deployEnabled) {
-      await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(basePayload) });
+      await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(Object.assign({}, basePayload, { allow_recreate: true })) });
       addNodeBusy = false;
       await closeDialogSmooth(ui.addNodeDialog);
       setFeedback(ui.nodeActionStatus, "已注册节点 " + nodeId + "（" + hostIp + ":" + agentPort + "）。", "ok");

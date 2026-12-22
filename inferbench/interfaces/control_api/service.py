@@ -690,6 +690,7 @@ class ControlPlaneService:
             "vendor": vendor.value,
             "card_count": card_count,
             "capabilities": payload.get("capabilities"),
+            "allow_recreate": True,
         }
         deploy_req = SshDeployRequest(
             node_id=node_id,

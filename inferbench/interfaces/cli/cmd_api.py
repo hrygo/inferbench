@@ -90,6 +90,8 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.list_nodes())
         elif action == "register-node":
             payload = json.loads(Path(args.node_json).read_text(encoding="utf-8"))
+            if getattr(args, "allow_recreate", False):
+                payload["allow_recreate"] = True
             _print_json(client.register_node(payload))
         elif action == "models":
             ports = tuple(int(p.strip()) for p in (args.ports or "").split(",") if p.strip().isdigit())
@@ -378,6 +380,7 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
 
     p_api_reg = api_sub.add_parser("register-node", help="POST /v1/nodes/register (manual fallback)")
     p_api_reg.add_argument("--node-json", required=True)
+    p_api_reg.add_argument("--allow-recreate", action="store_true", help="Re-add a previously deleted node")
     p_api_reg.set_defaults(func=cmd_api)
 
     p_api_models = api_sub.add_parser("models", help="GET /v1/nodes/{node_id}/models (live /v1/models probe)")

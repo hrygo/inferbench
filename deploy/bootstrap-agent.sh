@@ -20,6 +20,8 @@ DSH_GROUP=""
 KEEP_RELEASES="3"
 MIN_FREE_MIB="2048"
 ALLOW_NON_ROOT="0"
+IS_CONTROL_HOST="0"
+NODE_ROLES=""
 PYTHON_BIN=""
 VERSION="$(date +%Y%m%d_%H%M%S)_$$"
 SCHEME="http"
@@ -43,6 +45,8 @@ Options:
   --keep-releases <N>           Number of releases to retain (default: 3)
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
   --version <ID>                Release directory identifier
+  --is-control-host             Mark this agent node as co-located with the control plane
+  --node-roles <ROLES>          Comma-separated node roles (e.g. control,agent)
   --allow-non-root              Permit custom non-root install paths
 EOF
 }
@@ -88,6 +92,8 @@ while [[ $# -gt 0 ]]; do
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
+    --is-control-host) IS_CONTROL_HOST="1"; shift 1 ;;
+    --node-roles) require_arg "$1" "${2:-}"; NODE_ROLES="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -403,12 +409,8 @@ export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
 fi
-if [[ -z "\${INFERBENCH_ENV_FILE:-}" ]]; then
-  if [[ -r "\${HOME:-}/.config/inferbench/client.env" ]]; then
-    export INFERBENCH_ENV_FILE="\${HOME}/.config/inferbench/client.env"
-  else
-    export INFERBENCH_ENV_FILE="${ENV_DIR}/dsh-client.env"
-  fi
+if [[ -z "\${INFERBENCH_SYSTEM_ENV_FILE:-}" ]]; then
+  export INFERBENCH_SYSTEM_ENV_FILE="${CLIENT_ENV_FILE}"
 fi
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
@@ -471,6 +473,13 @@ rollback() {
   exit 1
 }
 
+if [[ "$IS_CONTROL_HOST" != "1" && -f "${ENV_DIR}/control.env" ]]; then
+  IS_CONTROL_HOST="1"
+fi
+if [[ "$IS_CONTROL_HOST" == "1" && -z "$NODE_ROLES" ]]; then
+  NODE_ROLES="control,agent"
+fi
+
 (
   umask 077
   ENV_TMP="${ENV_FILE}.tmp.$$"
@@ -484,29 +493,37 @@ rollback() {
     if [[ -n "$HOST_IP" ]]; then
       printf 'INFERBENCH_HOST_IP="%s"\n' "$HOST_IP"
     fi
+    if [[ "$IS_CONTROL_HOST" == "1" ]]; then
+      printf 'INFERBENCH_IS_CONTROL_HOST=1\n'
+    fi
+    if [[ -n "$NODE_ROLES" ]]; then
+      printf 'INFERBENCH_NODE_ROLES="%s"\n' "$NODE_ROLES"
+    fi
     printf 'INFERBENCH_LISTEN_HOST="0.0.0.0"\n'
   } > "$ENV_TMP"
   chmod 600 "$ENV_TMP"
   mv -f "$ENV_TMP" "$ENV_FILE"
 )
 
-(
-  umask 027
-  CLIENT_ENV_TMP="${CLIENT_ENV_FILE}.tmp.$$"
-  {
-    printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
-    printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
-    printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
-    printf '# Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or user env file.\n'
-    printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
-    printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
-  } > "$CLIENT_ENV_TMP"
-  if [[ -n "$DSH_GROUP" ]]; then
-    chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP" || { rm -f "$CLIENT_ENV_TMP"; exit 1; }
-  fi
-  chmod 644 "$CLIENT_ENV_TMP"
-  mv -f "$CLIENT_ENV_TMP" "$CLIENT_ENV_FILE"
-) || rollback
+if [[ ! -f "${ENV_DIR}/control.env" || ! -f "$CLIENT_ENV_FILE" ]]; then
+  (
+    umask 027
+    CLIENT_ENV_TMP="${CLIENT_ENV_FILE}.tmp.$$"
+    {
+      printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
+      printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
+      printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
+      printf '# Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or ~/.config/inferbench/client.env.\n'
+      printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
+      printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
+    } > "$CLIENT_ENV_TMP"
+    if [[ -n "$DSH_GROUP" ]]; then
+      chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP" || { rm -f "$CLIENT_ENV_TMP"; exit 1; }
+    fi
+    chmod 644 "$CLIENT_ENV_TMP"
+    mv -f "$CLIENT_ENV_TMP" "$CLIENT_ENV_FILE"
+  ) || rollback
+fi
 
 if [[ "$PREV_MANAGER" == "process" && "$SERVICE_MANAGER" != "process" ]]; then
   if [[ -x "${BIN_DIR}/inferbench-service" ]]; then "${BIN_DIR}/inferbench-service" agent stop >/dev/null 2>&1 || true; fi

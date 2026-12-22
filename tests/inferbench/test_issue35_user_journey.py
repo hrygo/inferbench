@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import stat
@@ -11,10 +12,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
+from fastapi.testclient import TestClient
 
 from inferbench.adapters.transport.ssh_deployer import SshAgentDeployer
 from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar
 from inferbench.interfaces.cli.control_client import load_client_env
+from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.auth import (
     Principal,
     TokenAuthenticator,
@@ -145,3 +148,114 @@ def test_load_client_env_user_overlay(tmp_path: Path) -> None:
         loaded = load_client_env()
     assert loaded["INFERBENCH_CONTROL_URL"] == "http://control-sys.local:8800"
     assert loaded["INFERBENCH_TOKEN"] == "user-tok"
+
+
+def test_parse_user_records_supports_v2_envelope(tmp_path: Path) -> None:
+    from inferbench.interfaces.control_api.auth import parse_user_records
+
+    tok = "ib_test_admin_v2_token"
+    digest = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+    users_file = tmp_path / "users.json"
+    users_file.write_text(
+        json.dumps(
+            {
+                "version": 2,
+                "users": [
+                    {
+                        "id": "usr_v2_1",
+                        "name": "ops-admin",
+                        "role": "admin",
+                        "status": "active",
+                        "token_hash": f"sha256:{digest}",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    records = parse_user_records(json.loads(users_file.read_text(encoding="utf-8")))
+    assert len(records) == 1
+    assert records[0].name == "ops-admin"
+    assert records[0].role == "admin"
+
+    from inferbench.interfaces.control_api.auth import TokenAuthenticator
+
+    auth = TokenAuthenticator(users_file=users_file)
+    principal = auth.authenticate(tok)
+    assert principal is not None
+    assert principal.name == "ops-admin"
+    assert principal.is_admin is True
+
+
+def test_load_client_env_respects_system_env_override_with_partial_user_env(tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    user_env = fake_home / ".config" / "inferbench" / "client.env"
+    user_env.parent.mkdir(parents=True)
+    user_env.write_text("INFERBENCH_TOKEN=personal-tok\n", encoding="utf-8")
+    custom_sys_env = tmp_path / "custom-dsh-client.env"
+    custom_sys_env.write_text("INFERBENCH_CONTROL_URL=http://custom-ctrl.local:8800\n", encoding="utf-8")
+
+    with (
+        patch.dict(os.environ, {"INFERBENCH_SYSTEM_ENV_FILE": str(custom_sys_env)}, clear=True),
+        patch("pathlib.Path.home", return_value=fake_home),
+    ):
+        loaded = load_client_env()
+    assert loaded["INFERBENCH_CONTROL_URL"] == "http://custom-ctrl.local:8800"
+    assert loaded["INFERBENCH_TOKEN"] == "personal-tok"
+
+
+def test_http_node_register_allow_recreate_after_delete(tmp_path: Path) -> None:
+    token = "cluster-recreate-tok"
+    svc = ControlPlaneService(
+        state_dir=tmp_path,
+        cluster_token=token,
+        auto_start_fleet_observer=False,
+    )
+    app = create_control_fastapi_app(svc)
+    client = TestClient(app)
+    headers = {"X-Cluster-Token": token}
+    base = {
+        "node_id": "n-recreate",
+        "host_ip": "127.0.0.1",
+        "agent_port": 8810,
+        "arch": "x86_64",
+        "vendor": "hygon",
+    }
+    assert client.post("/v1/nodes/register", json=base, headers=headers).status_code == 200
+    assert client.delete("/v1/nodes/n-recreate", headers=headers).status_code == 200
+    # Regular re-registration blocked by tombstone
+    blocked = client.post("/v1/nodes/register", json=base, headers=headers)
+    assert blocked.status_code in (400, 409)
+    # Explicit allow_recreate clears tombstone and succeeds
+    r = client.post(
+        "/v1/nodes/register",
+        json={**base, "allow_recreate": True},
+        headers=headers,
+    )
+    assert r.status_code == 200
+    assert r.json()["node_id"] == "n-recreate"
+
+
+def test_deploy_scripts_and_webui_journey_contracts() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    install_ctrl = (repo_root / "deploy" / "install-control.sh").read_text(encoding="utf-8")
+    bootstrap = (repo_root / "deploy" / "bootstrap-agent.sh").read_text(encoding="utf-8")
+    index_html = (repo_root / "inferbench" / "interfaces" / "web_ui" / "index.html").read_text(encoding="utf-8")
+    app_js = (repo_root / "inferbench" / "interfaces" / "web_ui" / "app.js").read_text(encoding="utf-8")
+    workspace_js = (repo_root / "inferbench" / "interfaces" / "web_ui" / "app-workspace.js").read_text(encoding="utf-8")
+
+    assert "INFERBENCH_USER_TOKENS_FILE=" in install_ctrl
+    assert "INFERBENCH_SYSTEM_ENV_FILE" in install_ctrl
+    assert install_ctrl.index("CONTROL_URL=") < install_ctrl.index("INFERBENCH_ADVERTISED_CONTROL_URL=")
+
+    assert "--is-control-host" in bootstrap
+    assert "INFERBENCH_IS_CONTROL_HOST=1" in bootstrap
+    assert 'if [[ ! -f "${ENV_DIR}/control.env" || ! -f "$CLIENT_ENV_FILE" ]]' in bootstrap
+
+    assert "app-users.js" in index_html
+    assert 'id="users-dialog"' in index_html
+    assert "openConnectScreen" in app_js
+    assert "showConnectView" not in app_js
+    assert 'fetchJson("/v1/me"' in workspace_js
+    assert "isAdmin()" in workspace_js
+

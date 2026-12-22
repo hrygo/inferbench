@@ -90,15 +90,18 @@ function resolveInitialView() {
 }
 
 function syncHeaderControls(target) {
+  const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
   if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
-  if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes";
-  if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services";
-  if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services";
+  if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
+  if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
+  if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
   if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology";
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
   if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
   if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
+  const composeAddNode = $("btn-compose-add-node");
+  if (composeAddNode) composeAddNode.hidden = !admin;
 }
 
 function setView(viewName, options) {
@@ -262,13 +265,17 @@ function renderOverview() {
   const draftExp = exps.find((e) => String(e.status || "").toUpperCase() === "DRAFT");
 
   if (!nodes.length) {
+    const admin = typeof isAdmin === "function" ? isAdmin() : true;
     ui.overviewHero.setAttribute("data-mood", "empty");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-alert", "ui-icon--xs") + "<span>待接入</span>";
-    ui.overviewHeroTitle.textContent = "接入首台算力节点";
-    ui.overviewHeroSub.textContent = "支持 SSH 一键部署或生成离线自举命令，上线即可开始评测。";
-    ui.overviewHeroActions.innerHTML =
-      '<button class="btn btn--primary" type="button" data-hero-action="add-ssh">' + iconSvg("ic-terminal", "ui-icon--xs") + '<span class="btn-label">SSH 一键部署</span></button>' +
-      '<button class="btn btn--secondary" type="button" data-hero-action="add-bootstrap">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">离线自举命令</span></button>';
+    ui.overviewHeroTitle.textContent = admin ? "接入首台算力节点" : "等待管理员接入算力节点";
+    ui.overviewHeroSub.textContent = admin
+      ? "支持 SSH 一键部署或生成离线自举命令，上线即可开始评测。"
+      : "当前集群尚未接入在线算力节点，请联系管理员部署节点后再发起实验。";
+    ui.overviewHeroActions.innerHTML = admin
+      ? '<button class="btn btn--primary" type="button" data-hero-action="add-ssh">' + iconSvg("ic-terminal", "ui-icon--xs") + '<span class="btn-label">SSH 一键部署</span></button>' +
+        '<button class="btn btn--secondary" type="button" data-hero-action="add-bootstrap">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">离线自举命令</span></button>'
+      : '';
   } else if (runningExp) {
     ui.overviewHero.setAttribute("data-mood", "running");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-bolt", "ui-icon--xs") + "<span>正在运行</span>";
@@ -436,10 +443,15 @@ async function attemptConnect(rawToken, auto) {
   ui.connectProgress.textContent = auto ? "正在恢复会话…" : "正在验证令牌…";
   ui.connectProgressDot.className = "connect-progress-dot is-busy";
   try {
-    const [health] = await Promise.all([fetchJson("/v1/health", {}, token), fetchJson("/v1/nodes", {}, token)]);
+    const [health, , me] = await Promise.all([
+      fetchJson("/v1/health", {}, token),
+      fetchJson("/v1/nodes", {}, token),
+      fetchJson("/v1/me", {}, token).catch(() => null)
+    ]);
     setToken(token);
     state.connected = true;
     state.health = health;
+    if (typeof setCurrentPrincipal === "function") setCurrentPrincipal(me || { name: state.currentUser || "user", role: "user", is_admin: false });
     ui.btnRefresh.disabled = false;
     ui.connectScreen.hidden = true;
     ui.mainContent.hidden = false;

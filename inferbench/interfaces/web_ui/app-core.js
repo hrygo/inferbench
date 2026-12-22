@@ -12,6 +12,7 @@ const state = {
   connected: false,
   currentUser: "",
   currentRole: "",
+  isAdmin: false,
   view: "overview",
   health: null,
   nodes: [],
@@ -105,7 +106,11 @@ function setToken(token) {
     if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
     else window.sessionStorage.removeItem(TOKEN_KEY);
   } catch (err) { /* session storage blocked */ }
-  if (!token) setCurrentUser("");
+  if (!token) setCurrentPrincipal(null);
+}
+
+function isAdmin() {
+  return Boolean(state.isAdmin);
 }
 
 function setCurrentUser(name) {
@@ -121,6 +126,31 @@ function setCurrentUser(name) {
   }
   if (avatarNode) avatarNode.textContent = value ? Array.from(value)[0] : "";
   box.hidden = !value;
+}
+
+function setCurrentPrincipal(me) {
+  if (!me || typeof me !== "object") {
+    state.currentRole = "";
+    state.isAdmin = false;
+    setCurrentUser("");
+    const roleNode = $("sidebar-user-role");
+    if (roleNode) roleNode.textContent = "当前用户";
+    const usersBtn = $("btn-open-users");
+    if (usersBtn) usersBtn.hidden = true;
+    return;
+  }
+  const role = String(me.role || "user").toLowerCase();
+  state.currentRole = role;
+  state.isAdmin = Boolean(me.is_admin || role === "admin");
+  if (me.name) setCurrentUser(me.name);
+  const roleNode = $("sidebar-user-role");
+  if (roleNode) roleNode.textContent = state.isAdmin ? "管理员" : "普通用户";
+  const usersBtn = $("btn-open-users");
+  if (usersBtn) {
+    usersBtn.hidden = false;
+    const lbl = usersBtn.querySelector(".btn-label");
+    if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与 CLI 配置";
+  }
 }
 
 function getLastTargetsText() {

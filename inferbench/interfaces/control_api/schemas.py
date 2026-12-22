@@ -30,6 +30,7 @@ if BaseModel is not None:
         capabilities: dict[str, Any] | None = None
         protocol_version: str = "1.0"
         agent_version: str = __version__
+        allow_recreate: bool = False
 
     class NodeHeartbeatRequest(BaseModel):
         peer_wall_clock_ns: int | None = None
@@ -60,6 +61,7 @@ if BaseModel is not None:
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
         kit_tar: str = "inferbench-offline-kit-x86_64.tar.gz"
+        token_file: str | None = None
         cluster_token: str | None = None
         node_id: str | None = None
         host_ip: str | None = None

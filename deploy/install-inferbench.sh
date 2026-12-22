@@ -393,6 +393,8 @@ install_agent() {
   local agent_version="$1"
   local target_control_url="$2"
   local token_path="$3"
+  local control_host_flag="${4:-}"
+  local node_roles_val="${5:-}"
   local args=(
     --kit-tar "$KIT_TAR"
     --control-url "$target_control_url"
@@ -411,6 +413,8 @@ install_agent() {
   [[ -n "$VENDOR" ]] && args+=(--vendor "$VENDOR")
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
   [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
+  [[ "$control_host_flag" == "--is-control-host" ]] && args+=(--is-control-host)
+  [[ -n "$node_roles_val" ]] && args+=(--node-roles "$node_roles_val")
   bash "${SCRATCH_DIR}/deploy/bootstrap-agent.sh" "${args[@]}"
 }
 
@@ -516,17 +520,18 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   fi
 fi
 echo "==> [2/3] Installing local agent..."
-install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE"
+install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE" "--is-control-host" "control,agent"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   echo "==> [3/3] Verifying node registration and readiness..."
   wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
-    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]] && command -v su >/dev/null 2>&1; then
-      if ! DOCTOR_OUT="$(su - "$SUDO_USER" -c "${INSTALL_ROOT}/bin/inferbench doctor" 2>&1)"; then
+    DOCTOR_USER="${INSTALL_USER:-${SUDO_USER:-}}"
+    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" ]] && command -v su >/dev/null 2>&1; then
+      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "${INSTALL_ROOT}/bin/inferbench doctor" 2>&1)"; then
         printf '%s\n' "$DOCTOR_OUT" >&2
-        echo "ERROR: installed services failed readiness checks as ${SUDO_USER}" >&2
+        echo "ERROR: installed services failed readiness checks as ${DOCTOR_USER}" >&2
         exit 1
       fi
     elif ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor --token-file "$TOKEN_SOURCE")"; then

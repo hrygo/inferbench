@@ -32,6 +32,9 @@ def resolve_default_client_env_path() -> Path:
     user_path = Path.home() / ".config" / "inferbench" / "client.env"
     if user_path.is_file():
         return user_path
+    sys_override = os.environ.get("INFERBENCH_SYSTEM_ENV_FILE", "").strip()
+    if sys_override:
+        return Path(sys_override).expanduser()
     return DEFAULT_CLIENT_ENV_PATH
 
 
@@ -62,14 +65,21 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     """Parse KEY=VALUE pairs from client env files (never raises on missing file).
 
     When no explicit ``env_file`` or ``INFERBENCH_ENV_FILE`` is given, reads
-    ``/etc/inferbench/dsh-client.env`` as shared defaults and overlays
+    the system ``dsh-client.env`` as shared defaults and overlays
     ``~/.config/inferbench/client.env`` for personal overrides (including token).
     """
+    sys_override = os.environ.get("INFERBENCH_SYSTEM_ENV_FILE", "").strip()
+    sys_path = Path(sys_override).expanduser() if sys_override else DEFAULT_CLIENT_ENV_PATH
+    user_path = Path.home() / ".config" / "inferbench" / "client.env"
     explicit = str(env_file or "").strip() or os.environ.get("INFERBENCH_ENV_FILE", "").strip()
     if explicit:
-        return _parse_env_file(Path(explicit).expanduser())
-    merged = _parse_env_file(DEFAULT_CLIENT_ENV_PATH)
-    user_path = Path.home() / ".config" / "inferbench" / "client.env"
+        explicit_path = Path(explicit).expanduser()
+        if explicit_path == user_path:
+            merged = _parse_env_file(sys_path)
+            merged.update(_parse_env_file(user_path))
+            return merged
+        return _parse_env_file(explicit_path)
+    merged = _parse_env_file(sys_path)
     if user_path.is_file():
         merged.update(_parse_env_file(user_path))
     return merged

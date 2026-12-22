@@ -105,6 +105,7 @@ function init() {
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
   if (typeof wireServicesEvents === "function") wireServicesEvents();
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
+  if (typeof wireUsersEvents === "function") wireUsersEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
   window.addEventListener("inferbench:auth-expired", () => {
@@ -118,7 +119,8 @@ function init() {
       eventSource = null;
     }
     setSseStatus("idle");
-    if (typeof showConnectView === "function") showConnectView("会话已失效，请重新输入访问 Token。");
+    if (typeof openConnectScreen === "function") openConnectScreen();
+    if (typeof showConnectError === "function") showConnectError("会话已失效，请重新输入访问 Token。");
   });
 
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });

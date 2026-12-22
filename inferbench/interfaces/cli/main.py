@@ -78,15 +78,16 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
     if not token_file and Path("/etc/inferbench/users.json").is_file():
         token_file = "/etc/inferbench/users.json"
     try:
-        user_tokens = load_user_tokens(token_file) if token_file else {}
+        user_tokens = load_user_tokens(token_file) if (token_file and Path(token_file).is_file()) else {}
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    users_file_path = Path(token_file) if token_file else (Path(args.state_dir) / "users.json")
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
         user_tokens=user_tokens,
-        users_file=Path(token_file) if token_file else None,
+        users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
@@ -259,9 +260,7 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
     dependency_dirs = _parse_arch_paths(args.pydeps_dir, arches)
     tool_runtime_dirs = _parse_arch_paths(args.tool_runtime_dir, arches)
     toolchain_dirs = _parse_arch_paths(args.toolchain_dir, arches)
-    wh_dirs = {
-        a: Path(args.wheelhouse_dir).resolve() for a in arches
-    } if args.wheelhouse_dir else None
+    wh_dirs = {a: Path(args.wheelhouse_dir).resolve() for a in arches} if args.wheelhouse_dir else None
 
     if args.self_contained:
         with tempfile.TemporaryDirectory(prefix="inferbench-kit-") as td:
@@ -504,7 +503,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     env_path = Path(args.env_file) if args.env_file else resolve_default_client_env_path()
     env_exists = env_path.exists()
     env_readable = bool(env_exists and os.access(env_path, os.R_OK))
-    file_env = load_client_env(env_path) if env_readable else {}
+    file_env = load_client_env(args.env_file or None) if env_readable else load_client_env()
     resolved_url = (args.control_url or os.environ.get("INFERBENCH_CONTROL_URL") or file_env.get("INFERBENCH_CONTROL_URL") or "").strip()
     resolved_token = (
         explicit_token
@@ -523,7 +522,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "token_configured": bool(resolved_token),
     }
     if env_exists and not env_readable:
-        env_detail["remediation"] = f"sudo chgrp $(id -gn) {env_path}"
+        env_detail["remediation"] = f"chmod 600 {env_path}" if str(env_path).startswith(str(Path.home())) else f"sudo chmod 644 {env_path}"
+    elif resolved_url and not resolved_token:
+        env_detail["remediation"] = f"inferbench setup --control-url {resolved_url}"
     add_check(
         "client_env",
         "PASS" if resolved_url else ("FAIL" if (env_exists and not env_readable) else "WARN"),
