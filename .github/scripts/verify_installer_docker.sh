@@ -134,13 +134,29 @@ docker exec "$SSH_NODE" sh -c \
 docker cp "$WORK_DIR/ssh-password" "$CONTROL:/tmp/inferbench-smoke-ssh.pw"
 docker exec "$CONTROL" chmod 600 /tmp/inferbench-smoke-ssh.pw
 
+UPLOADED_UNIFIED_PATH="$(
+  docker exec "$CONTROL" sh -c '
+set -eu
+. /etc/inferbench/dsh-client.env
+inferbench api upload-agent-package --file /tmp/agent-unified.run --filename "$1"
+' sh "$INSTALLER_NAME" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+path = data.get("path", "")
+assert isinstance(path, str) and path, data
+print(path)
+'
+)"
+[[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "upload-agent-package returned empty path"
+
 docker exec "$CONTROL" sh -c '
 set -eu
 . /etc/inferbench/dsh-client.env
-inferbench api upload-agent-package --file /tmp/agent-unified.run --filename "$1" >/dev/null
-inferbench api upload-agent-package --file /tmp/agent-standalone.run --filename "$2" >/dev/null
-inferbench api agent-packages --arch "$3"
-' sh "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
+inferbench api upload-agent-package --file /tmp/agent-standalone.run --filename "$1" >/dev/null
+inferbench api agent-packages --arch "$2"
+' sh "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
 import json
 import sys
 
@@ -187,10 +203,10 @@ inferbench api deploy-agent \
   --arch "$2" \
   --vendor "$3" \
   --target-control-url "http://$4:8800" \
-  --package-path "/var/lib/inferbench/kits/$5" \
+  --package-path "$5" \
   --ssh-password-file /tmp/inferbench-smoke-ssh.pw \
   --wait --max-wait 90
-' sh "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$INSTALLER_NAME" | python3 -c '
+' sh "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" | python3 -c '
 import json
 import sys
 
