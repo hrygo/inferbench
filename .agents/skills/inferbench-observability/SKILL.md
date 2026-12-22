@@ -5,11 +5,13 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 
 # InferBench 全栈可观测性与压测护航
 
-对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP 与 `inferbench api` 完成**，无需打开浏览器。
+对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），无需打开浏览器。
+
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
 
 ## 1. 核心接口与 CLI 映射
 
-| 动作 | HTTP 端点 | CLI（`inferbench api`） |
+| 动作 | HTTP 端点 | CLI（`inferbench api`，可选） |
 |---|---|---|
 | 集群可观测总览 | `GET /v1/observability/overview` | `inferbench api obs-overview` |
 | 单节点实时观测快照 | `GET /v1/nodes/{node_id}/observability` | `inferbench api node-obs --node-id <id>` |
@@ -29,6 +31,7 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 ## 3. 标准无 UI 诊断 SOP
 
 ```bash
+# 本机 CLI（可选）：
 # 1) 集群健康与活跃告警扫描
 inferbench api obs-overview
 inferbench api obs-events --severity critical --limit 50
@@ -43,6 +46,11 @@ inferbench api run-telemetry --run-id <run_id> --pad-sec 60 --stage-seq 1
 
 # 4) 动态调整节点后台采样间隔（0.2..60.0s）
 inferbench api sampler-start --node-id <id> --interval-sec 2.0
+
+# 任意 Agent 远程 HTTP 等价写法（个人 Token）：
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/overview"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/observability"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/runs/<run_id>/telemetry?pad_sec=60"
 ```
 
 ## 4. 强制红线

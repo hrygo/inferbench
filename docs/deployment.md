@@ -58,7 +58,8 @@ set -a; source .env; set +a
 | 变量 | 组件 | 说明 |
 |---|---|---|
 | `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL（`http://<control-host>:8800`） |
-| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 管理员/集群服务 Token；控制面、Agent 与管理员客户端必须一致 |
+| `INFERBENCH_TOKEN` | CLI / 远程 Agent | **使用者个人 Token**；优先于 `INFERBENCH_CLUSTER_TOKEN`，用于 Agent Skills、`inferbench api` 与远程 HTTP |
+| `INFERBENCH_CLUSTER_TOKEN` | 管理员 / Agent 服务 | 管理员与 Control Plane → Node Agent 服务 Token；控制面与 Agent 必须一致，普通使用者不要复用 |
 | `INFERBENCH_USER_TOKENS_FILE` | Control Plane | 可选：多用户 Token JSON 文件；`token -> 显示名`，未设置时尝试 `/etc/inferbench/users.json` |
 | `INFERBENCH_ADMIN_NAME` | Control Plane | 管理员集群 Token 的显示名，默认 `admin` |
 | `INFERBENCH_ENV_FILE` | CLI | 客户端 env 文件路径，默认 `/etc/inferbench/dsh-client.env` |
@@ -112,7 +113,7 @@ inferbench serve-control --user-tokens-file /etc/inferbench/users.json
 
 也可以设置 `INFERBENCH_USER_TOKENS_FILE`。文件同时接受 `[{"token":"...","name":"..."}]` 形式。用户 Token 必须与集群 Token 不同；Token 值不会进入日志或 API 响应，响应头 `X-InferBench-User` 只携带 URL 编码后的显示名。
 
-CLI/Web UI 继续使用现有的 `X-Cluster-Token` 请求头和客户端 `INFERBENCH_CLUSTER_TOKEN` 环境变量传递当前用户 Token，控制面按 Token 值解析显示名；无需新增客户端参数。
+Web UI 在页面输入个人 Token（存 `sessionStorage`）；CLI 与远程 Agent 使用 `INFERBENCH_TOKEN`（显式 `--token`/`--cluster-token` 优先，`INFERBENCH_CLUSTER_TOKEN` 仅作兼容回退）。控制面统一按 Token 值解析显示名，并回写 `X-InferBench-User` 响应头。
 
 多人共享节点时的最小互斥语义：
 
@@ -120,6 +121,27 @@ CLI/Web UI 继续使用现有的 `X-Cluster-Token` 请求头和客户端 `INFERB
 - 多个用户可以为同一节点创建草稿，规划阶段是共享占用，不互相阻塞。
 - 确认执行时，控制面一次性独占实验计划涉及的全部节点；任一节点正在运行他人实验时直接返回冲突，原草稿保持不变。
 - 运行期间持续续期全部目标节点租约；结束、失败、中止或放弃草稿后释放。
+
+### 远程 Agent 接入（任意 Agent，个人 Token）
+
+Agent Skills 以 Control Plane HTTP API 为第一等传输：任何具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**，无需本机安装 `inferbench` CLI 或 `dsh-client.env`。
+
+```bash
+export INFERBENCH_CONTROL_URL="http://<control-host>:8800"
+export INFERBENCH_TOKEN="<alice-personal-token>"
+
+# 发现 skills、工具契约与 OpenAPI 地址
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/manifest"
+
+# 获取单个 skill（SKILL.md + references），或一次性下载全部 8 个 skills
+curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/skills/inferbench-operator"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o inferbench-agent-skills.zip "$INFERBENCH_CONTROL_URL/v1/agent/bundle"
+```
+
+- 认证头：`X-Cluster-Token: <personal-token>` 或 `Authorization: Bearer <personal-token>`；`X-Actor` 仍表示 `human` / `dsh_agent` / `scheduler`。
+- 远程分发端点（均需个人 Token）：`GET /v1/agent/manifest`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract`、`GET /v1/agent/bundle`；`/openapi.json` 仍可直接读取。
+- 控制面按 `--skills-dir` → `INFERBENCH_SKILLS_DIR` → 安装根 `.agents/skills` 顺序发现技能目录；离线安装器已包含 `.agents/skills`。若使用无技能目录的 pip 安装，请显式设置 `INFERBENCH_SKILLS_DIR`。
+- 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体，明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
 
 ## 本地 loopback 启动
 

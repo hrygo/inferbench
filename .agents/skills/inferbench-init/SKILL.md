@@ -11,6 +11,14 @@ description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、
 
 ## 0. 先做场景判定（不要跳过）
 
+### 只使用远程 Control Plane（无需本机安装）
+
+如果 Control Plane 已由他人部署，你只是通过 Agent Skills 操作实验，**不要执行本技能的安装步骤**：
+
+- 配置 `INFERBENCH_CONTROL_URL`（例如 `http://<control-host>:8800`）与**自己的个人 Token** `INFERBENCH_TOKEN`（控制面 `users.json` 中映射到你显示名的那一条）。
+- 任意 HTTP 能力的 Agent 直接调用 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest`（带 `X-Cluster-Token: $INFERBENCH_TOKEN` 或 `Authorization: Bearer $INFERBENCH_TOKEN`）获取 skills、`/v1/agent/tool-contract` 与 `/openapi.json`，无需本机 CLI 或 `dsh-client.env`。
+- 只有部署/升级 Control Plane 或节点 Agent 时才需要 `INFERBENCH_CLUSTER_TOKEN`（管理员与 Control Plane → Node Agent 服务 Token）；普通使用者不要复用它。
+
 按顺序回答四问：
 
 1. **目标环境**：Linux 裸机/VM（`x86_64`/`aarch64`）、Linux 容器或无 systemd 主机、K8s、非 root 自定义目录、Apple Silicon macOS（仅分析/仿真）、开发工作站（源码/wheel）。
@@ -145,6 +153,7 @@ SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:88
 - 配置文件优先级：**显式 CLI 参数 → 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）**。
 - `control`、`all` 与独立 `agent` 三条安装路径都会生成 `<env-dir>/dsh-client.env`（`0640`），写入 `PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE`；`--dsh-group <GROUP>` 授权读取组，写入或 `chgrp` 失败触发回滚。
 - `control.env` / `agent.env` 为 `chmod 600`；禁止提交 env 文件或把 Token 写进命令行历史、日志与工单。
+- 每位使用者配置自己的个人 Token：`INFERBENCH_TOKEN`（优先于 `INFERBENCH_CLUSTER_TOKEN`）；`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Agent 服务身份。
 - 本地开发请复制 `.env.example` 为 `.env`（`chmod 600`），严禁将真实 IP/主机/Token 提交进仓库。
 - 轻量多人使用时，把个人 Token 与显示名的 JSON 映射写入权限 `600` 的 `/etc/inferbench/users.json`，或通过 `--user-tokens-file` / `INFERBENCH_USER_TOKENS_FILE` 指定；`INFERBENCH_CLUSTER_TOKEN` 继续作为管理员与 Agent 服务 Token。
 
@@ -177,6 +186,8 @@ inferbench-service control restart
 | macOS 分析包 | `./bin/inferbench --version`、`analyze`、`warehouse migrate/ingest/inspect` 冒烟；**不跑 `--strict` 6/6** |
 
 `inferbench doctor --strict` 的六项为：`python_runtime`、`core_dependencies`、`client_env`、`skills_and_contract`、`external_toolchains`、`control_plane`；任一 WARN 返回非零。
+
+远程使用者无需本地 CLI：用个人 Token 调 `GET /v1/health` 与 `GET /v1/nodes` 即可确认控制面与节点状态。
 
 ## 5. 强制红线
 

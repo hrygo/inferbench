@@ -24,6 +24,8 @@ inferbench/
 5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
 6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并支持导出脱敏分析包（`handback_v2`）交由他人独立分析。`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
 
+**远程 Agent 接入**：Control Plane 通过 `GET /v1/agent/manifest`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract` 与 `GET /v1/agent/bundle` 分发 Agent Skills 与工具契约。任意具备 HTTP 能力的 Agent 只需 Control Plane 地址与使用者自己的个人 Token（`INFERBENCH_TOKEN`，请求头 `X-Cluster-Token` 或 `Authorization: Bearer`）即可执行，无需本机安装 `inferbench` CLI；控制面按 Token 解析显示名并归属实验创建人、规划占用与租约。管理员与 Control Plane → Node Agent 服务认证继续使用 `INFERBENCH_CLUSTER_TOKEN`。
+
 ## 实验状态机
 
 ```text

@@ -1,0 +1,86 @@
+# 远程 Agent API 与个人 Token 接入
+
+任意具备 HTTP 能力的 Agent（Claude Code、Codex、Cursor、云端 Agent 或脚本）都可以直接操作 InferBench Control Plane，**无需在本机安装 `inferbench` CLI 或配置 `dsh-client.env`**。
+
+## 1. 配置（每位使用者一份）
+
+| 配置 | 说明 |
+|---|---|
+| `INFERBENCH_CONTROL_URL` | Control Plane 基础地址，例如 `http://<control-host>:8800` |
+| `INFERBENCH_TOKEN` | **使用者自己的个人 Token**；控制面按 Token 解析显示名，归属实验创建人、规划占用与租约 |
+| `X-Actor` | 调用方类型：`human` / `dsh_agent` / `scheduler`；不负责身份 |
+
+认证请求头二选一（同时出现时 `X-Cluster-Token` 优先）：
+
+```http
+X-Cluster-Token: $INFERBENCH_TOKEN
+Authorization: Bearer $INFERBENCH_TOKEN
+```
+
+> `INFERBENCH_CLUSTER_TOKEN` 是管理员与 Control Plane → Node Agent 服务 Token；普通使用者使用 skills 时不要复用它。多人 Token 由控制面的 `users.json`（`token -> 显示名`）配置，详见 `docs/deployment.md`。
+
+## 2. 远程发现入口
+
+```bash
+BASE="$INFERBENCH_CONTROL_URL"
+AUTH="X-Cluster-Token: $INFERBENCH_TOKEN"
+
+# 控制面能力、skills 索引、工具契约与 OpenAPI 地址
+curl -sS -H "$AUTH" "$BASE/v1/agent/manifest"
+
+# 单个 skill 的 SKILL.md 与 references（JSON files[]）
+curl -sS -H "$AUTH" "$BASE/v1/agent/skills/inferbench-operator"
+
+# 完整工具契约 / OpenAPI
+curl -sS -H "$AUTH" "$BASE/v1/agent/tool-contract"
+curl -sS "$BASE/openapi.json"
+
+# 一次性下载全部 8 个 skills（zip，可解压到任意 Agent 的 skills 目录）
+curl -sS -H "$AUTH" -o inferbench-agent-skills.zip "$BASE/v1/agent/bundle"
+```
+
+`GET /v1/agent/manifest` 响应头 `X-InferBench-User` 为当前 Token 对应的显示名（URL 编码），可用于确认身份。
+
+## 3. 远程执行闭环（纯 HTTP）
+
+```bash
+# 1) 体检与拓扑核验
+curl -sS -H "$AUTH" "$BASE/v1/health"
+curl -sS -H "$AUTH" "$BASE/v1/nodes"
+curl -sS -H "$AUTH" "$BASE/v1/topology/global"
+curl -sS -H "$AUTH" "$BASE/v1/nodes/<node_id>/models"
+
+# 2) 规划（compose 预览不落库；去掉 create_draft:false 即创建 DRAFT）
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" -H "Content-Type: application/json" \
+  -d '{"node_id":"<node_id>","recipe_id":"coding_agent_full_suite","model":"<model>","engine":"auto","create_draft":false}' \
+  "$BASE/v1/experiments/compose"
+
+# 3) 人工确认后执行（If-Match = 当前 resource_version；Idempotency-Key 全局唯一）
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
+  -H "If-Match: <resource_version>" -H "Idempotency-Key: <unique-key>" \
+  "$BASE/v1/experiments/<exp_id>/confirm"
+
+# 4) 防黑洞等待（单次 <=95s；单回合累计轮询 <=100s）
+curl -sS -H "$AUTH" "$BASE/v1/jobs/<job_id>/wait?max_wait=90"
+
+# 5) 异步导出并下载 handback_v2 脱敏分析包
+curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"experiment_ids":["<exp_id>"]}' "$BASE/v1/exports?async=true"
+curl -sS -H "$AUTH" "$BASE/v1/exports/<export_id>"
+curl -sS -H "$AUTH" -OJ "$BASE/v1/exports/<export_id>/download"
+```
+
+异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`；实时事件流：`GET $BASE/v1/events?token=$INFERBENCH_TOKEN`（SSE）。
+
+## 4. 冲突与错误语义
+
+- `401`：Token 缺失或无效；检查 `INFERBENCH_TOKEN` 是否与控制面 `users.json` 一致。
+- `404` 且提示 skills directory unavailable：控制面未找到 `.agents/skills`，在控制面设置 `INFERBENCH_SKILLS_DIR` 或使用离线安装包部署。
+- `409` + `LeaseConflictError`：目标节点被他人实验占用；响应/错误中包含占用者显示名、实验 ID 与到期时间，等待或改选节点，禁止强抢。
+- 确认执行是原子的：任一目标节点被占，实验保持 `DRAFT`，可稍后重试。
+
+## 5. 安全边界
+
+- 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码。
+- `/v1/nodes/ssh-test` 与 `/v1/nodes/deploy-agent` 的 `ssh_password` 位于请求体；明文 HTTP 仅限受信本机/内网使用。
+- 本地已安装 CLI 时，`inferbench api ...` 仍是等价快捷方式（优先级：`--token`/`--cluster-token` → `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（环境变量 → env 文件））。

@@ -94,7 +94,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 
 ## 安全与合规
 
-- **轻量多人协作**：控制面支持一个管理员集群 Token 和多个用户 Token；用户 Token 映射为显示名，所有实验与节点占用互相可见，规划阶段共享目标占用、执行阶段独占全部目标节点。SSH 密码不通过命令行明文参数传递、不写入磁盘或日志。
+- **轻量多人协作**：控制面支持一个管理员集群 Token 和多个用户 Token；用户 Token 映射为显示名，所有实验与节点占用互相可见，规划阶段共享目标占用、执行阶段独占全部目标节点。Agent Skills 以 Control Plane HTTP API 为第一等传输，任意 Agent 只需 Control Plane 地址与使用者自己的 `INFERBENCH_TOKEN` 即可通过 `/v1/agent/manifest` 获取技能并执行，无需本机 CLI。SSH 密码不通过命令行明文参数传递、不写入磁盘或日志。
 - **不留存原始正文**：逐请求追踪严禁记录 prompt / response 正文；导出前执行密钥扫描，检出未脱敏内容自动拒导。
 - **生产防误触**：压测执行须经人工确认并持有独占租约，显存占用达 95% 时自动停止；已保存的测试记录不可篡改。
 

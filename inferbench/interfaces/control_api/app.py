@@ -13,6 +13,7 @@ except ImportError:  # pragma: no cover
     Request = Any
 
 from inferbench import __version__
+from inferbench.interfaces.control_api.routes_agent import build_agent_router
 from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
 from inferbench.interfaces.control_api.routes_exports import build_exports_router
 from inferbench.interfaces.control_api.routes_nodes import build_nodes_router
@@ -25,6 +26,7 @@ def create_control_fastapi_app(
     service: ControlPlaneService,
     *,
     web_ui_dir: Path | None = None,
+    skills_dir: Path | None = None,
 ) -> Any:
     try:
         from fastapi import Depends, FastAPI, Header, HTTPException
@@ -55,13 +57,21 @@ def create_control_fastapi_app(
     def _verify_token(
         request: Request,
         x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
+        authorization: str | None = Header(default=None),
     ) -> None:
         candidate = x_cluster_token or ""
+        if not candidate and authorization:
+            scheme, _, value = authorization.partition(" ")
+            if scheme.lower() == "bearer":
+                candidate = value.strip()
         if not candidate and request.url.path == "/v1/events":
             candidate = request.query_params.get("token") or ""
         principal = service.authenticate_token(candidate)
         if principal is None:
-            raise HTTPException(status_code=401, detail="Invalid or missing X-Cluster-Token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing access token (X-Cluster-Token or Authorization: Bearer)",
+            )
         request.state.principal = principal
 
     auth_deps = [Depends(_verify_token)]
@@ -75,6 +85,7 @@ def create_control_fastapi_app(
     app.include_router(build_topology_router(service, auth_dependencies=auth_deps))
     app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
     app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_agent_router(auth_dependencies=auth_deps, skills_dir=skills_dir))
 
     if ui_dir.is_dir():
         class _RevalidatingStaticFiles(StaticFiles):

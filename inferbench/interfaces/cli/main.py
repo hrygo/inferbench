@@ -97,7 +97,8 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
             f"{len(reconciled_exports)} export(s) after restart",
             file=sys.stderr,
         )
-    app = create_control_fastapi_app(svc)
+    skills_dir = str(getattr(args, "skills_dir", "") or "").strip()
+    app = create_control_fastapi_app(svc, skills_dir=Path(skills_dir) if skills_dir else None)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -493,7 +494,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     resolved_token = (
         args.cluster_token
         if args.cluster_token is not None
-        else (os.environ.get("INFERBENCH_CLUSTER_TOKEN") or file_env.get("INFERBENCH_CLUSTER_TOKEN", ""))
+        else (
+            os.environ.get("INFERBENCH_TOKEN")
+            or file_env.get("INFERBENCH_TOKEN", "")
+            or os.environ.get("INFERBENCH_CLUSTER_TOKEN")
+            or file_env.get("INFERBENCH_CLUSTER_TOKEN", "")
+        )
     )
     env_detail: dict[str, object] = {
         "env_file": str(env_path),
@@ -586,6 +592,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--admin-name",
         default=os.environ.get("INFERBENCH_ADMIN_NAME", "admin"),
         help="Display name for the cluster/admin token",
+    )
+    p_ctrl.add_argument(
+        "--skills-dir",
+        default=os.environ.get("INFERBENCH_SKILLS_DIR", ""),
+        help="Directory containing inferbench-* Agent Skills served by /v1/agent/*",
     )
     p_ctrl.add_argument(
         "--telemetry-sync-interval",
@@ -729,7 +740,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_doc = sub.add_parser("doctor", help="Run one-shot out-of-the-box readiness & connectivity self-check")
     p_doc.add_argument("--control-url", default="")
-    p_doc.add_argument("--cluster-token", default=None)
+    p_doc.add_argument("--cluster-token", "--token", dest="cluster_token", default=None)
     p_doc.add_argument("--env-file", default="")
     p_doc.add_argument("--strict", action="store_true", help="Exit non-zero on WARN as well as FAIL")
     p_doc.set_defaults(func=_cmd_doctor)

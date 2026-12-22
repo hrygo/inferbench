@@ -78,8 +78,11 @@ class ControlPlaneHttpClient:
         if cluster_token is not None:
             self.cluster_token = cluster_token
         else:
-            self.cluster_token = os.environ.get("INFERBENCH_CLUSTER_TOKEN") or file_env.get(
-                "INFERBENCH_CLUSTER_TOKEN", ""
+            self.cluster_token = (
+                os.environ.get("INFERBENCH_TOKEN")
+                or file_env.get("INFERBENCH_TOKEN", "")
+                or os.environ.get("INFERBENCH_CLUSTER_TOKEN")
+                or file_env.get("INFERBENCH_CLUSTER_TOKEN", "")
             )
         self.actor = actor
         self.timeout_sec = timeout_sec

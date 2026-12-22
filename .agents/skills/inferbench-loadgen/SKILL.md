@@ -5,7 +5,9 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 # InferBench 双模 × 四引擎发压路由指南
 
-指导 Agent 在调用 `inferbench api compose` 或 `plan` 前正确组合 `load_mode × engine × profile`，避免因网络拓扑、离线依赖缺失或 GIL 瓶颈导致口径失真。
+指导 Agent 在调用 `compose` 或 `plan`（Control Plane HTTP API，或本机 `inferbench api` 快捷方式）前正确组合 `load_mode × engine × profile`，避免因网络拓扑、离线依赖缺失或 GIL 瓶颈导致口径失真。
+
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
 
 ## 1. 发压模式（`load_mode`）与四引擎（`engine`）
 
@@ -27,17 +29,24 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 - **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
-# 查看目录与复用优先组合（--engine auto 优先外部引擎，缺失自动回退 httpx）
+# 本机 CLI（可选）：查看目录与复用优先组合（--engine auto 优先外部引擎，缺失自动回退 httpx）
 inferbench api atoms --category kv_cache
 inferbench atoms show prefix_cold_warm_pair
 inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto --preview-only
+
+# 任意 Agent 远程 HTTP 等价写法：
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms?category=kv_cache"
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d '{"node_id":"<id>","recipe_id":"reasoning_model_eval","model":"<m>","engine":"auto","create_draft":false}' \
+  "$INFERBENCH_CONTROL_URL/v1/experiments/compose"
 ```
 
 ## 3. 规划前检查清单
 
 1. **外部工具就绪度**：
-   - `remote`：`inferbench toolchain status --require evalscope --require sglang_bench`（按需追加 `--require vllm_bench`）。
-   - `local_agent`：`inferbench api nodes` 核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
+   - `remote`：外部压测器运行在 Control Plane 主机，`plan` 阶段由控制面 fail-closed 校验；不可用时返回错误与 detail。若本机就是控制机，可用 `inferbench toolchain status --require evalscope --require sglang_bench`（按需追加 `--require vllm_bench`）自检；远程 Agent 无需本地 toolchain 检查。
+   - `local_agent`：`GET /v1/nodes`（CLI：`inferbench api nodes`）核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
 2. **离线输入边界**：
    - 外部适配器默认离线合成/随机负载并设置 HF 离线环境变量。
    - 精确 token 计数用目标机本地目录 `extra_params.tokenizer_path`；EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。

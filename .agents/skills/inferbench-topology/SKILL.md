@@ -5,11 +5,13 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 # InferBench 自动推理拓扑发现与变更治理
 
-对应 Web UI 的 `topology` 视图，**全部动作均可通过 `inferbench api` 完成**，作为实验规划前核验“服务器真实部署形态”的事实依据。
+对应 Web UI 的 `topology` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），作为实验规划前核验“服务器真实部署形态”的事实依据。
+
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
 
 ## 1. 核心接口与 CLI 映射
 
-| 动作 | HTTP 端点 | CLI（`inferbench api`） |
+| 动作 | HTTP 端点 | CLI（`inferbench api`，可选） |
 |---|---|---|
 | 全局集群推理拓扑图 | `GET /v1/topology/global` | `inferbench api topology-global` |
 | 拓扑变更事件历史 | `GET /v1/topology/changes` | `inferbench api topology-changes [--node-id <id>] [--limit 50]` |
@@ -28,6 +30,7 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 ## 3. 实验前拓扑审计 SOP
 
 ```bash
+# 本机 CLI（可选）：
 # 1) 刷新并获取全局集群拓扑（避免依据过期角色做实验规划）
 inferbench api topology-refresh-all
 inferbench api topology-global
@@ -37,6 +40,11 @@ inferbench api node-topology --node-id <id>
 
 # 3) 检查近期是否发生服务重启、TP/EP 变更或端点漂移
 inferbench api topology-changes --node-id <id> --limit 20
+
+# 任意 Agent 远程 HTTP 等价写法（个人 Token）：
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/refresh-all"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/topology"
 ```
 
 规划阶段（`compose` / `plan`）必须以 `topology-global` 与 `inferbench api models --node-id <id>` 返回的实际服务端口与模型为准。

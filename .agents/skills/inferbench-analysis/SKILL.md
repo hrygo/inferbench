@@ -9,6 +9,10 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 ## 0. 安装形态与初始化
 
+> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`（或本机已装 CLI 时 `inferbench api download-export --export-id <id> --output <path>`）。
+
+> **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 `.run` 安装器；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
+
 | 形态 | 初始化 | 边界 |
 |---|---|---|
 | 完整 Linux 安装（`.run` / offline kit，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；全部 8 个 Skills 与完整离线分析、证据仓模块随包分发 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |

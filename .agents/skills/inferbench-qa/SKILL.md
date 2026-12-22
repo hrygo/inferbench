@@ -7,6 +7,8 @@ description: 执行 InferBench 离线发行包构建校验、回归门禁、Agen
 
 保障 `inferbench/`、`deploy/`、`.agents/skills/` 与 `tests/inferbench/` 回归常绿，守护完整离线包完整性、Clean Architecture 边界与 Agent-First 全量契约一致性。
 
+> **适用范围**：本技能面向仓库/构建机上的质量门禁与故障分诊；仅通过远程 Control Plane 使用 Agent Skills 的普通用户无需执行本技能，直接按 `$inferbench-operator` 使用自己的 `INFERBENCH_TOKEN` 即可。
+
 ## 1. 标准回归门禁
 
 改动代码、部署脚本、技能或 `tool_contract.json` 后按顺序执行：
@@ -35,6 +37,7 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 ## 2. 核心专项回归清单
 
 - `tests/inferbench/test_agent_skills_sync.py`：8 个 Skill 的 frontmatter / `openai.yaml` / `references/`、38 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
 - `tests/inferbench/test_release_workflow.py`：CI/Release 工作流、Release Note 逐包平台与用途清单、安装器 Docker 冒烟接线与发布资产完整性。

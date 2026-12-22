@@ -50,6 +50,7 @@
 | 变量 | 组件 | 说明 |
 |---|---|---|
 | `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL |
+| `INFERBENCH_TOKEN` | CLI / 远程 Agent | 使用者个人 Token（优先于 `INFERBENCH_CLUSTER_TOKEN`，用于 Agent Skills 与远程 HTTP） |
 | `INFERBENCH_CLUSTER_TOKEN` | 全部 | 管理员与 Control Plane → Agent 服务 Token（恒定时间比对） |
 | `INFERBENCH_USER_TOKENS_FILE` / `INFERBENCH_ADMIN_NAME` | Control | 轻量多用户 Token 映射文件与管理员显示名 |
 | `INFERBENCH_ENV_FILE` | CLI | 覆盖默认 `/etc/inferbench/dsh-client.env` |

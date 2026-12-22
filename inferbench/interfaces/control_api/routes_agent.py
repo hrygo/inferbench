@@ -1,0 +1,203 @@
+"""Remote Agent bootstrap routes: manifest, skills, tool contract and bundle.
+
+These endpoints let any HTTP-capable agent discover and use InferBench skills
+with its own personal token, without installing the ``inferbench`` CLI or a
+local ``dsh-client.env`` file.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from inferbench import PROTOCOL_VERSION, __version__
+
+_SKILL_PREFIX = "inferbench-"
+_SKILL_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+
+
+def _resolve_skills_root(explicit: Path | str | None = None) -> Path | None:
+    candidates: list[Path] = []
+    if explicit:
+        candidates.append(Path(explicit))
+    env_dir = str(os.environ.get("INFERBENCH_SKILLS_DIR") or "").strip()
+    if env_dir:
+        candidates.append(Path(env_dir))
+    # Repo / offline-kit layout: <root>/.agents/skills
+    candidates.append(Path(__file__).resolve().parents[3] / ".agents" / "skills")
+    # Optional packaged copy (inferbench/interfaces/dsh_skills/skills)
+    candidates.append(Path(__file__).resolve().parents[1] / "dsh_skills" / "skills")
+    for candidate in candidates:
+        try:
+            if candidate.is_dir() and any(candidate.glob(f"{_SKILL_PREFIX}*/SKILL.md")):
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
+def _read_frontmatter(text: str) -> dict[str, str]:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return {}
+    data: dict[str, str] = {}
+    for line in lines[1:]:
+        if line.strip() == "---":
+            break
+        if ":" in line:
+            key, _, value = line.partition(":")
+            data[key.strip()] = value.strip().strip('"').strip("'")
+    return data
+
+
+def _skill_files(skill_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    for path in sorted(skill_dir.rglob("*")):
+        if not path.is_file():
+            continue
+        rel_parts = path.relative_to(skill_dir).parts
+        if any(part.startswith(".") or part == "__pycache__" for part in rel_parts):
+            continue
+        files.append(path)
+    return files
+
+
+def _skill_entry(skill_dir: Path) -> dict[str, Any]:
+    skill_md = skill_dir / "SKILL.md"
+    text = skill_md.read_text(encoding="utf-8")
+    meta = _read_frontmatter(text)
+    return {
+        "name": meta.get("name") or skill_dir.name,
+        "description": meta.get("description", ""),
+        "path": f"/v1/agent/skills/{skill_dir.name}",
+        "files": [path.relative_to(skill_dir).as_posix() for path in _skill_files(skill_dir)],
+    }
+
+
+def _list_skills(root: Path) -> list[dict[str, Any]]:
+    entries: list[dict[str, Any]] = []
+    for skill_dir in sorted(root.glob(f"{_SKILL_PREFIX}*")):
+        if (skill_dir / "SKILL.md").is_file():
+            entries.append(_skill_entry(skill_dir))
+    return entries
+
+
+def _safe_skill_dir(root: Path, name: str) -> Path | None:
+    if not name.startswith(_SKILL_PREFIX) or any(ch not in _SKILL_NAME_CHARS for ch in name):
+        return None
+    if ".." in name:
+        return None
+    base = root.resolve()
+    skill_dir = (root / name).resolve()
+    if not skill_dir.is_relative_to(base) or not (skill_dir / "SKILL.md").is_file():
+        return None
+    return skill_dir
+
+
+def _skill_payload(skill_dir: Path) -> dict[str, Any]:
+    skill_md = (skill_dir / "SKILL.md").read_text(encoding="utf-8")
+    meta = _read_frontmatter(skill_md)
+    files = [
+        {"path": path.relative_to(skill_dir).as_posix(), "content": path.read_text(encoding="utf-8")}
+        for path in _skill_files(skill_dir)
+    ]
+    return {
+        "name": meta.get("name") or skill_dir.name,
+        "description": meta.get("description", ""),
+        "files": files,
+    }
+
+
+def _skill_bundle(root: Path) -> bytes:
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for skill_dir in sorted(root.glob(f"{_SKILL_PREFIX}*")):
+            if not (skill_dir / "SKILL.md").is_file():
+                continue
+            for path in _skill_files(skill_dir):
+                archive.write(path, arcname=path.relative_to(root).as_posix())
+    return buffer.getvalue()
+
+
+def _manifest(root: Path | None) -> dict[str, Any]:
+    skills = _list_skills(root) if root is not None else []
+    return {
+        "service": "inferbench-control-plane",
+        "version": __version__,
+        "protocol_version": PROTOCOL_VERSION,
+        "transport": "http",
+        "auth": {
+            "header": "X-Cluster-Token",
+            "bearer": True,
+            "token_env": "INFERBENCH_TOKEN",
+            "note": "Use your own personal token; the control plane resolves it to your display name for experiments, planning claims and leases.",
+        },
+        "actor_header": "X-Actor",
+        "actor_values": ["human", "dsh_agent", "scheduler"],
+        "skills_available": root is not None,
+        "skills": skills,
+        "endpoints": {
+            "manifest": "/v1/agent/manifest",
+            "skill": "/v1/agent/skills/{name}",
+            "tool_contract": "/v1/agent/tool-contract",
+            "bundle": "/v1/agent/bundle",
+            "openapi": "/openapi.json",
+        },
+        "usage": [
+            "Send your personal token as X-Cluster-Token or Authorization: Bearer.",
+            "Read skills[].path for SKILL.md and references, or download /v1/agent/bundle as zip.",
+            "Call the Control Plane using /v1/agent/tool-contract or /openapi.json.",
+        ],
+    }
+
+
+def build_agent_router(*, auth_dependencies: list[Any], skills_dir: Path | str | None = None) -> Any:
+    from fastapi import APIRouter, HTTPException
+    from fastapi.responses import Response
+
+    router = APIRouter(dependencies=auth_dependencies)
+
+    @router.get("/v1/agent/manifest")
+    def agent_manifest() -> dict[str, Any]:
+        return _manifest(_resolve_skills_root(skills_dir))
+
+    @router.get("/v1/agent/skills/{name}")
+    def agent_skill(name: str) -> dict[str, Any]:
+        root = _resolve_skills_root(skills_dir)
+        if root is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Agent skills directory is not available on this Control Plane; set INFERBENCH_SKILLS_DIR",
+            )
+        skill_dir = _safe_skill_dir(root, name)
+        if skill_dir is None:
+            raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+        return _skill_payload(skill_dir)
+
+    @router.get("/v1/agent/tool-contract")
+    def agent_tool_contract() -> dict[str, Any]:
+        path = Path(__file__).resolve().parents[1] / "dsh_skills" / "tool_contract.json"
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(status_code=500, detail="tool_contract.json is unavailable") from exc
+
+    @router.get("/v1/agent/bundle")
+    def agent_bundle() -> Any:
+        root = _resolve_skills_root(skills_dir)
+        if root is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Agent skills directory is not available on this Control Plane; set INFERBENCH_SKILLS_DIR",
+            )
+        return Response(
+            content=_skill_bundle(root),
+            media_type="application/zip",
+            headers={"Content-Disposition": 'attachment; filename="inferbench-agent-skills.zip"'},
+        )
+
+    return router
