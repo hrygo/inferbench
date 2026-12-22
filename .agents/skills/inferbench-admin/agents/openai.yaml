@@ -1,0 +1,4 @@
+interface:
+  display_name: "InferBench Admin"
+  short_description: "Manage users, roles, and personal tokens"
+  default_prompt: "Check my admin identity and manage InferBench users and personal tokens."

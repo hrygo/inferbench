@@ -105,8 +105,23 @@ function init() {
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
   if (typeof wireServicesEvents === "function") wireServicesEvents();
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
+  if (typeof wireUsersEvents === "function") wireUsersEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
+  window.addEventListener("inferbench:auth-expired", () => {
+    sseGeneration += 1;
+    if (sseRetryTimer) {
+      window.clearTimeout(sseRetryTimer);
+      sseRetryTimer = 0;
+    }
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    setSseStatus("idle");
+    if (typeof openConnectScreen === "function") openConnectScreen();
+    if (typeof showConnectError === "function") showConnectError("会话已失效，请重新输入访问 Token。");
+  });
 
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
   ui.tokenInput.value = getToken();

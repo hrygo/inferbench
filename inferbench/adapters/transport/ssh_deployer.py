@@ -195,16 +195,22 @@ def build_remote_install_command(
     remote_pkg_path: str,
     remote_dir: str,
     control_url: str,
-    cluster_token: str,
+    cluster_token: str = "",
+    token_file_path: str = "",
     node_id: str,
     host_ip: str,
     vendor: str,
     agent_port: int,
     include_sudo_for_display: bool = False,
 ) -> tuple[str, str]:
-    """Return (executable_command, redacted_display_command) for remote agent installation."""
+    """Return (executable_command, redacted_display_command) for remote agent installation.
+
+    Never embeds ``cluster_token`` in argv; always uses ``--token-file``.
+    """
+    del cluster_token  # Intentionally never placed into shell argv.
     q_pkg = shlex.quote(remote_pkg_path)
     q_dir = shlex.quote(remote_dir)
+    q_tok = shlex.quote(token_file_path or f"{remote_dir.rstrip('/')}/inferbench.token")
     common_flags = [
         "--control-url",
         shlex.quote(control_url),
@@ -217,8 +223,8 @@ def build_remote_install_command(
         "--port",
         str(int(agent_port)),
     ]
-    exec_flags = ["--token", shlex.quote(cluster_token), *common_flags]
-    disp_flags = ["--token", shlex.quote("<CLUSTER_TOKEN>"), *common_flags]
+    exec_flags = ["--token-file", q_tok, *common_flags]
+    disp_flags = ["--token-file", shlex.quote("<TOKEN_FILE_0600>"), *common_flags]
 
     prefix = "sudo " if include_sudo_for_display else ""
     if remote_pkg_path.lower().endswith(".run"):
@@ -343,6 +349,7 @@ class SshAgentDeployer:
         *,
         password: str,
         timeout_sec: int,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         if password:
@@ -354,11 +361,11 @@ class SshAgentDeployer:
                 env["SSH_ASKPASS"] = str(askpass)
                 env["SSH_ASKPASS_REQUIRE"] = "force"
                 env["DISPLAY"] = env.get("DISPLAY") or "inferbench:0"
-                return self._exec(cmd, env=env, timeout_sec=timeout_sec)
+                return self._exec(cmd, env=env, timeout_sec=timeout_sec, stdin_text=stdin_text)
         env.pop("_INFERBENCH_SSH_PW", None)
         env.pop("SSH_ASKPASS", None)
         env.pop("SSH_ASKPASS_REQUIRE", None)
-        return self._exec(cmd, env=env, timeout_sec=timeout_sec)
+        return self._exec(cmd, env=env, timeout_sec=timeout_sec, stdin_text=stdin_text)
 
     @staticmethod
     def _exec(
@@ -366,11 +373,13 @@ class SshAgentDeployer:
         *,
         env: dict[str, str],
         timeout_sec: int,
+        stdin_text: str | None = None,
     ) -> subprocess.CompletedProcess[str]:
         try:
             return subprocess.run(
                 list(cmd),
-                stdin=subprocess.DEVNULL,
+                input=stdin_text if stdin_text is not None else None,
+                stdin=None if stdin_text is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 text=True,
@@ -483,13 +492,14 @@ class SshAgentDeployer:
         )
         remote_dir = req.remote_dir.rstrip("/") or "/tmp/inferbench-deploy"
         remote_pkg = f"{remote_dir}/{local_pkg.name}"
+        remote_token_file = f"{remote_dir}/.inferbench-token-{os.getpid()}"
         is_root = req.ssh_user.strip() == "root"
 
         exec_cmd, display_cmd = build_remote_install_command(
             remote_pkg_path=remote_pkg,
             remote_dir=remote_dir,
             control_url=req.control_url,
-            cluster_token=req.cluster_token,
+            token_file_path=remote_token_file,
             node_id=req.node_id,
             host_ip=req.host_ip,
             vendor=req.vendor,
@@ -562,10 +572,18 @@ class SshAgentDeployer:
             )
 
         _phase("installing_agent")
+        q_tok = shlex.quote(remote_token_file)
+        wrapped_cmd = (
+            f"umask 077 && cat > {q_tok} && "
+            f"chmod 600 {q_tok} && "
+            f"trap 'rm -f {q_tok}' EXIT && "
+            f"{exec_cmd}"
+        )
         install_proc = self._run_with_password(
-            ["ssh", *ssh_common, "-p", str(int(req.ssh_port)), target, exec_cmd],
+            ["ssh", *ssh_common, "-p", str(int(req.ssh_port)), target, wrapped_cmd],
             password=req.ssh_password,
             timeout_sec=req.install_timeout_sec,
+            stdin_text=f"{req.cluster_token}\n",
         )
         out_tail = _clean_ssh_output(install_proc.stdout or "", secrets=secrets)
         if install_proc.returncode != 0:

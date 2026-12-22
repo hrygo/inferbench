@@ -201,7 +201,7 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             'rm -f "$CLIENT_ENV_FILE"',
             "INFERBENCH_SKILLS_DIR=",
             "INFERBENCH_ENV_FILE=",
-            'chmod 640 "$CLIENT_ENV_TMP"',
+            'chmod 644 "$CLIENT_ENV_TMP"',
             'chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP"',
             "--dsh-group) require_arg",
         ):

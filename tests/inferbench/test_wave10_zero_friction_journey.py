@@ -80,7 +80,7 @@ class TestWave10ZeroFrictionJourney(unittest.TestCase):
                         self.assertEqual(rc, 1)
                         self.assertEqual(env_chk["status"], "FAIL")
                         self.assertFalse(env_chk["detail"]["env_file_readable"])
-                        self.assertIn("chgrp", env_chk["detail"]["remediation"])
+                        self.assertIn("chmod 644", env_chk["detail"]["remediation"])
                 finally:
                     if old_url is not None:
                         os.environ["INFERBENCH_CONTROL_URL"] = old_url

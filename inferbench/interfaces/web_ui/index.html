@@ -459,8 +459,11 @@
           <div class="sidebar-card-user" id="sidebar-user" hidden>
             <span class="sidebar-user-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
             <span class="sidebar-user-name" id="sidebar-user-name"></span>
-            <span class="sidebar-user-role">当前用户</span>
+            <span class="sidebar-user-role" id="sidebar-user-role">当前用户</span>
           </div>
+        </button>
+        <button class="btn btn--ghost btn--small" id="btn-open-users" type="button" hidden style="width:100%;margin-top:8px;justify-content:center;">
+          <span class="btn-label">账号与 CLI 配置</span>
         </button>
       </div>
     </aside>
@@ -1514,18 +1517,71 @@
     </div>
   </dialog>
 
+  <dialog class="action-dialog" id="users-dialog" aria-labelledby="users-dialog-title">
+    <div class="action-card" style="max-width:680px;">
+      <div class="action-head">
+        <div>
+          <h2 id="users-dialog-title">账号、CLI 配置与用户管理</h2>
+          <p class="field-hint">查看当前身份、一键配置本机 CLI，管理员可签发/轮换/停用个人访问令牌。</p>
+        </div>
+        <button class="btn btn--ghost btn--small" id="btn-users-close-x" type="button" aria-label="关闭">✕</button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:14px;padding:4px 0 12px;">
+        <div style="padding:10px 12px;border:1px solid var(--border-subtle,rgba(128,128,128,.2));border-radius:10px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong id="users-me-name">当前用户</strong>
+              <div class="field-hint" id="users-me-role">—</div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn--secondary btn--small" id="btn-users-copy-cli" type="button">复制 CLI 配置命令</button>
+              <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">下载 Agent Skills (.zip)</button>
+            </div>
+          </div>
+          <pre id="users-cli-cmd" style="margin:8px 0 0;padding:8px 10px;border-radius:8px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
+        </div>
+
+        <div id="users-admin-panel" hidden>
+          <div id="users-issued-box" hidden style="padding:10px 12px;border:1px solid var(--accent,#2563eb);border-radius:10px;margin-bottom:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+              <strong id="users-issued-title">新签发令牌（仅显示一次）</strong>
+              <div style="display:flex;gap:6px;">
+                <button class="btn btn--primary btn--small" id="btn-users-copy-token" type="button">复制令牌</button>
+                <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-cmd" type="button">复制完整 setup 命令</button>
+              </div>
+            </div>
+            <pre id="users-issued-token" style="margin:8px 0 4px;padding:6px 8px;border-radius:6px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
+            <pre id="users-issued-cmd" style="margin:4px 0 0;padding:6px 8px;border-radius:6px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
+          </div>
+
+          <form id="users-create-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+            <input class="input" id="users-create-name" type="text" placeholder="新用户名（如 alice）" required style="flex:1;min-width:140px;">
+            <input class="input" id="users-create-note" type="text" placeholder="备注（可选，如 评测团队）" style="flex:1;min-width:160px;">
+            <button class="btn btn--primary" id="btn-users-create" type="submit"><span class="btn-label">创建用户</span></button>
+          </form>
+          <div class="feedback" id="users-status" aria-live="polite"></div>
+          <div id="users-list" style="max-height:280px;overflow:auto;margin-top:8px;"></div>
+        </div>
+      </div>
+      <div class="action-actions">
+        <button class="btn btn--ghost" id="btn-users-close" type="button">关闭</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r21"></script>
+  <script src="./app-core.js?v=20261222r27"></script>
   <script src="./app-compose.js?v=20261222r22"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
-  <script src="./app-node-observe.js?v=20261222r21"></script>
+  <script src="./app-node-observe.js?v=20261222r27"></script>
   <script src="./app-runs.js?v=20261222r11"></script>
-  <script src="./app-nodes.js?v=20261222r23"></script>
-  <script src="./app-services.js?v=20261222r26"></script>
+  <script src="./app-nodes.js?v=20261222r27"></script>
+  <script src="./app-services.js?v=20261222r27"></script>
   <script src="./app-topology.js?v=20261222r24"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-workspace.js?v=20261222r11"></script>
-  <script src="./app.js?v=20261222r11"></script>
+  <script src="./app-users.js?v=20261222r27"></script>
+  <script src="./app-workspace.js?v=20261222r27"></script>
+  <script src="./app.js?v=20261222r27"></script>
 </body>
 </html>

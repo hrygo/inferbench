@@ -104,9 +104,10 @@ def test_build_remote_install_command_run_and_tar_redacts_token() -> None:
         agent_port=8810,
         include_sudo_for_display=True,
     )
-    assert "super-secret-tok" in exec_run
+    assert "super-secret-tok" not in exec_run
+    assert "--token-file" in exec_run
     assert "super-secret-tok" not in disp_run
-    assert "<CLUSTER_TOKEN>" in disp_run
+    assert "<TOKEN_FILE_0600>" in disp_run
     assert disp_run.startswith("sudo bash ")
     assert "--mode agent" in exec_run and "--mode agent" in disp_run
 
@@ -145,7 +146,7 @@ def test_ssh_deployer_root_pushes_and_installs_with_redaction(tmp_path: Path) ->
     calls: list[list[str]] = []
     phases: list[str] = []
 
-    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         calls.append(list(cmd))
         out = f"ok password={password} token=tok-999"
         return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
@@ -190,7 +191,7 @@ def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Pa
     deployer = SshAgentDeployer([tmp_path])
     calls: list[list[str]] = []
 
-    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         calls.append(list(cmd))
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
@@ -222,7 +223,7 @@ def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Pa
     assert calls[0][0] == "ssh"
     assert calls[1][0] == "scp" and "-P" in calls[1] and "2222" in calls[1]
     assert res.manual_install_command.startswith("sudo bash ")
-    assert "<CLUSTER_TOKEN>" in res.manual_install_command
+    assert "<TOKEN_FILE_0600>" in res.manual_install_command
     assert "tok-888" not in res.manual_install_command
 
 
@@ -349,7 +350,7 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
     assert pkg_resp.status_code == 200
     assert pkg_resp.json()["packages"][0]["filename"] == "inferbench-agent-x86_64.run"
 
-    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout=f"installed ok {password}", stderr="")
 
     with (
@@ -422,10 +423,11 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         assert ops_done["manual_install_command"].startswith("sudo bash ")
         assert "very-secret-password-2" not in str(ops_done)
 
-    # 5. Both nodes registered, verified node has updated capabilities & secrets never leaked
+    # 5. Only installed node registered (pushed-only non-root deploy does not create a ghost node)
     nodes = client.get("/v1/nodes", headers=auth_headers).json()
     by_id = {n["node_id"]: n for n in nodes}
-    assert {"NODE-AUTO-ROOT", "NODE-PUSH-OPS"} <= set(by_id)
+    assert "NODE-AUTO-ROOT" in by_id
+    assert "NODE-PUSH-OPS" not in by_id
     assert by_id["NODE-AUTO-ROOT"]["agent_version"] == "0.1.0-verified"
     assert by_id["NODE-AUTO-ROOT"]["capabilities"]["listening_ports"] == [30000]
     events_blob = str(service.recent_events(limit=50))
@@ -472,7 +474,7 @@ def test_root_deploy_handles_unreachable_agent_verification_gracefully(tmp_path:
     client = TestClient(create_control_fastapi_app(service))
     headers = {"X-Cluster-Token": "tok-unreach"}
 
-    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
     with (

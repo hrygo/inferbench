@@ -400,7 +400,7 @@ function renderTopoSubpanel() {
       ) : '<p class="empty-note">未探测到容器工作负载。</p>';
       return '<article class="panel topo-node-detail"><div class="topo-cluster-head"><div><h3>' + esc(n.node_id) + ' <span class="badge badge--' + (n.freshness === "fresh" ? "completed" : (n.freshness === "aging" ? "draft" : "offline")) + '">' + esc(FRESH_LABELS[n.freshness] || n.freshness) + '</span></h3>' +
         '<p class="topo-cluster-sub">' + esc(n.host_ip) + ' · ' + esc(k8s.in_kubernetes ? ("K8s / " + k8s.runtime_name) : (k8s.runtime_name || "裸金属")) + ' · ' + esc((hw.interconnect || "").toUpperCase()) + ((hw.rdma_interfaces && hw.rdma_interfaces.length) ? (" · RDMA " + hw.rdma_interfaces.join(",")) : "") + ' · rev ' + esc(n.revision_no || 0) + '</p></div>' +
-        '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-node="' + esc(n.node_id) + '">重探节点</button></div>' + cRows + '</article>';
+        (typeof isAdmin === "function" && !isAdmin() ? "" : '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-node="' + esc(n.node_id) + '">重探节点</button>') + '</div>' + cRows + '</article>';
     }).join("") || '<p class="empty-note">暂无节点数据。</p>';
     return;
   }

@@ -152,7 +152,9 @@ function renderServices() {
     const leaseHtml = leases.length
       ? leases.map((l) => '<span class="meta-chip meta-chip--accent">租约: ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
       : '<span class="meta-chip">空闲</span>';
-    const delBtn = '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">移除</button>';
+    const delBtn = (typeof isAdmin === "function" && !isAdmin())
+      ? ""
+      : '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">移除</button>';
     return '<article class="node-card service-card" role="listitem" data-service-id="' + esc(sid) + '">' +
       '<div class="node-card-head">' +
         '<div class="node-card-title">' +

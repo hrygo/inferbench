@@ -35,7 +35,13 @@
     "stop_node_sampler",
     "refresh_node_topology",
     "refresh_all_topologies",
-    "sync_services"
+    "sync_services",
+    "list_users",
+    "create_user",
+    "rotate_user_token",
+    "disable_user",
+    "enable_user",
+    "delete_user"
   ],
   "owner_or_admin_tools": [
     "confirm_experiment",
@@ -178,6 +184,62 @@
       "cli_subcommand": "health",
       "skill": "inferbench-init",
       "description": "Check control plane liveness, version, protocol_version, registered node count, and experiment count."
+    },
+    {
+      "name": "get_me",
+      "method": "GET",
+      "path": "/v1/me",
+      "cli_subcommand": "me",
+      "skill": "inferbench-onboarding",
+      "description": "Return the authenticated caller's public identity, role, and account status."
+    },
+    {
+      "name": "list_users",
+      "method": "GET",
+      "path": "/v1/users",
+      "cli_subcommand": "users",
+      "skill": "inferbench-admin",
+      "description": "List registered users (metadata only, no tokens or hashes). Requires the admin token."
+    },
+    {
+      "name": "create_user",
+      "method": "POST",
+      "path": "/v1/users",
+      "cli_subcommand": "create-user",
+      "skill": "inferbench-admin",
+      "description": "Create a user account and issue a one-time personal token (inline or 0600 file delivery). Requires the admin token."
+    },
+    {
+      "name": "rotate_user_token",
+      "method": "POST",
+      "path": "/v1/users/{user_id}/rotate-token",
+      "cli_subcommand": "rotate-user-token",
+      "skill": "inferbench-admin",
+      "description": "Rotate a user's personal token and return the new plaintext token once. Requires the admin token."
+    },
+    {
+      "name": "disable_user",
+      "method": "POST",
+      "path": "/v1/users/{user_id}/disable",
+      "cli_subcommand": "disable-user",
+      "skill": "inferbench-admin",
+      "description": "Disable a user account immediately (guardrails block self-disable or last active admin). Requires the admin token."
+    },
+    {
+      "name": "enable_user",
+      "method": "POST",
+      "path": "/v1/users/{user_id}/enable",
+      "cli_subcommand": "enable-user",
+      "skill": "inferbench-admin",
+      "description": "Re-enable a disabled user account. Requires the admin token."
+    },
+    {
+      "name": "delete_user",
+      "method": "DELETE",
+      "path": "/v1/users/{user_id}",
+      "cli_subcommand": "delete-user",
+      "skill": "inferbench-admin",
+      "description": "Delete a user account (guardrails block self-delete or last active admin). Requires the admin token."
     },
     {
       "name": "list_nodes",

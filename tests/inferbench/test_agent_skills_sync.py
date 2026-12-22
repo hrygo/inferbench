@@ -28,6 +28,8 @@ SKILL_NAMES = {
     "inferbench-topology",
     "inferbench-analysis",
     "inferbench-qa",
+    "inferbench-admin",
+    "inferbench-onboarding",
 }
 
 INTERNAL_OR_STREAM_ROUTES = {
@@ -71,6 +73,7 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_topology.py",
         "routes_services.py",
         "routes_agent.py",
+        "routes_users.py",
     ):
         txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
         for method, path in pattern.findall(txt):
@@ -272,7 +275,7 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 38)
+        self.assertEqual(len(contract["tools"]), 45)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
@@ -296,7 +299,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("44 个 Control Plane 工具", overview)
+        self.assertIn("51 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
