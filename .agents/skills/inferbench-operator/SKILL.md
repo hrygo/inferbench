@@ -1,88 +1,79 @@
 ---
 name: inferbench-operator
-description: 操作 InferBench 分布式压测控制面（Zone A）与离线分析（Zone B）。在规划 Hygon BW1100 / Ascend 910B3 多节点推理压测、执行人机确认后的无人值守闭环、导出脱敏 handback 快照包或触发离线分析时使用；不负责节点扩容排障、细粒度引擎路由或回归测试（分别交由 $inferbench-fleet / $inferbench-loadgen / $inferbench-qa）。
+description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行）。在完全脱离 UI 执行多节点 LLM 推理压测规划、两阶段人工确认后无人值守闭环、任务续接、脱敏 handback 导出及跨技能路由时使用；初始化、节点部署、发压路由、实时观测、拓扑图、离线分析与质量门禁分别委托给对应专家技能。
 ---
 
-# InferBench 操作员技能（控制面 + 离线分析）
+# InferBench 主控编排（Agent-First 入口）
 
-## 0. 控制面客户端
+`inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有执行面动作均通过 Control Plane HTTP/CLI（`inferbench api ...`）发起；CLI 自动加载 `/etc/inferbench/dsh-client.env`（优先级：显式 CLI 参数 → 进程环境变量 → env 文件）。
 
-`inferbench api` 与 `inferbench doctor` 会自动加载 `deploy/install-control.sh` 安装的 `/etc/inferbench/dsh-client.env`（`INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR`），无需手动 `source`；显式环境变量或 `--control-url` 优先级更高。控制面服务运行期间不要直接打开状态库 SQLite：
+## 1. 1+7 技能路由表
 
-```bash
-inferbench doctor
-inferbench api nodes
-```
+| 用户意图 | 路由技能 | 所属区 |
+|---|---|---|
+| 控制面/执行面初始化、`.run` 安装、环境配置、`doctor --strict`、服务启停与回滚 | `$inferbench-init` | Day-0 初始化 |
+| 节点列表、包上传、SSH 预检、一键部署 Agent、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | 舰队与租约 |
+| `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 发压与配方 |
+| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 可观测性 |
+| 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | 拓扑发现 |
+| 回归门禁、`build-kit` 离线包、`ErrorEnvelope` 分诊、防黑洞等待与本地 K8s 仿真 | `$inferbench-qa` | 质量门禁 |
+| `handback_v2` 解包、Vault/Warehouse 入库、S0/5D/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | 离线分析 |
 
-`inferbench doctor --strict` 在任一 WARN 也非零退出；六项检查 `python_runtime`、`core_dependencies`、`client_env`、`skills_and_contract`、`external_toolchains`、`control_plane` 全部 PASS 才算就绪（`external_toolchains` 走实时探测，`control_plane` 识别 `/v1/health` 的 `status: ok`；未配 `INFERBENCH_CONTROL_URL` 时该项为 WARN/跳过）。
+## 2. 两阶段执行契约（无 UI 全闭环）
 
-源码环境按需安装独立发行包：`python -m pip install -e ".[control]"`（控制面）、`".[analysis]"`（离线分析）或 `".[dev]"`（完整工具链）。
+### 阶段一：确认前（体检 → 拓扑核验 → 组合规划）
 
-## 1. 两阶段执行契约（人工确认 → 无人值守闭环）
+1. **环境就绪体检**（未初始化先转 `$inferbench-init`）：
+   ```bash
+   inferbench doctor --strict
+   inferbench api health
+   inferbench api nodes
+   ```
+   核验目标节点 `status == "online"`、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --wait` 或 `inferbench api bootstrap`）。
+2. **实时拓扑与模型探活**（严禁靠静态角色假设）：
+   ```bash
+   inferbench api topology-global
+   inferbench api models --node-id <node_id>
+   ```
+3. **复用优先规划**（19 个内置原子实验 / 10 大类 / 7 套场景配方 / 5 套 `init-spec` 预设）：
+   ```bash
+   inferbench api atoms
+   inferbench api compose --recipe coding_agent_full_suite --node-id <node_id> --model <model> --engine auto
+   # 或预览不落库：追加 --preview-only
+   # 或使用预设模板（ab | s1_acceptance | intel | tp_quality_probe | long_context）：
+   inferbench init-spec --preset s1_acceptance --node-id <node_id> --model <model> --output plan.json
+   inferbench api plan --spec-json plan.json
+   ```
+   7 套场景配方：`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`、`reasoning_model_eval`、`soak_24h_unattended`。
+4. **硬门禁**：向用户完整展示阶段矩阵（`node_id`、`load_mode`、`engine`、`profile`、`model`、`concurrency`、`num_requests`、预估耗时）与 `warnings`，**等待明确人工确认后再执行**。
 
-1. **确认前（前置校验与原子组合规划）**：
-   - 运行 `inferbench doctor` 与 `inferbench api nodes`（`GET /v1/nodes`；心跳超 90s 自动标为 `offline`），核验目标节点为 `online`，确认 `clock_skew_ms < 100`、`capabilities.external_runners` 与 `capabilities.listening_ports`。
-   - 尚未纳管的新节点，先走 `$inferbench-fleet` 的 `bootstrap` 或 Web UI SSH 一键部署（上传 Agent 安装包 → `ssh-test` → `deploy-agent` → 轮询至 `agent_verified`），再回到本流程。
-   - 运行 `inferbench api models --node-id <node_id>`（`GET /v1/nodes/{node_id}/models`，经 Node Agent 代理，兼容仅监听回环的 `local_agent` 服务）核验实时服务模型名，不依赖静态节点角色假设。
-   - 优先从 13 个内置原子实验与 5 套场景配方（`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`）组合规划，使用复用优先的 `--engine auto`（无外部引擎时自动使用 `httpx`）：
-     ```bash
-     inferbench api atoms
-     inferbench atoms show prefix_cold_warm_pair
-     inferbench api compose --recipe coding_agent_full_suite --node-id <node_id> --model <model> --engine auto
-     ```
-     （`inferbench api compose ... --preview-only` 只预览 DRAFT 规格，不落库。）
-   - 或使用预设实验模板（`ab`、`s1_acceptance`、`intel`、`tp_quality_probe`、`long_context`）：
-     ```bash
-     inferbench init-spec --preset s1_acceptance --node-id <node_id> --model <model> --output plan.json
-     inferbench api plan --spec-json plan.json
-     ```
-   - 向用户展示阶段矩阵（`node_id`、`load_mode`、`engine`、`profile`、`model`、`concurrency`、`num_requests`、预计耗时）与 `warnings`，**等待明确确认后再执行**。
+### 阶段二：确认后（无人值守闭环 → 观测 → 异步导出）
 
-2. **确认后（单命令闭环与网关安全续接）**：
-   - 交互式回合（≤90s 网关安全窗口）传入 `--total-timeout 90`；若超时未完会以 `status: "in_progress"` 退出并输出 `resume_cmd`（`--resume-job-id <job_id>`），下一回合直接续接，无需二次确认。后台或定时无人值守任务可省略或设为 `--total-timeout 3600`：
-     ```bash
-     inferbench api run-e2e \
-       --experiment-id <exp_id> \
-       --expected-version <ver> \
-       --idempotency-key <key> \
-       --preflight-node <node_id> \
-       --output-dir var/handback \
-       --total-timeout 90
-     ```
-   - 下一回合续接（当 `status == "in_progress"`）：
-     ```bash
-     inferbench api run-e2e --experiment-id <exp_id> --resume-job-id <job_id> --output-dir var/handback --total-timeout 90
-     ```
-   - 分步控制命令：`inferbench api confirm ... --wait --max-wait 90`、`inferbench api wait --job-id <job_id> --max-wait 90`（或 `inferbench api abort --experiment-id <exp_id>`），以及 `inferbench api export --experiment-id <exp_id> --async`、`get-export`、`download-export`。
-   - 交付 `var/handback/` 路径或下载链接 `${INFERBENCH_CONTROL_URL}/v1/exports/<export_id>/download`。
-
-## 2. 双模 × 四引擎选型要点
-
-- **`load_mode=remote` + `engine=httpx`**：跨机压测与 A/B、Coding、Zipf、Parity、Intel 门禁默认组合。
-- **`load_mode=local_agent` + `engine=httpx|evalscope|sglang_bench|vllm_bench`**：用于消除网络跳数抖动或在算力机本地执行外部基准套件（由租约看门狗托管）。
-- **外部引擎就绪度**：`remote` 模式在控制机执行 `inferbench toolchain status --require evalscope --require sglang_bench`；`local_agent` 模式核对 `inferbench api nodes` 的 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。`bundle_kind=portable` 为免 Torch 客户端层，`bundle_kind=native`（vLLM）需节点具备匹配的 Torch/GPU 环境；缺失或版本不匹配在 `plan` 阶段拦截。
-- **离线输入边界**：外部适配器默认使用离线合成/随机负载并设置 Hugging Face 离线环境变量；精确 token 计数传入目标机本地 `extra_params.tokenizer_path`，本地 EvalScope 数据集传入 `extra_params.dataset` + `extra_params.dataset_path`。仅在显式批准时启用 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
-- **便携包边界**：便携 SGLang 客户端支持 `dataset_name=random-ids`（ShareGPT/自定义/trace 需原生安装）；便携 EvalScope 客户端支持合成 prompt 与本地 tokenizer（复杂评测集需原生依赖）。
-
-## 3. 离线分析与离线包构建
-
-- 构建离线包：
+- **交互式回合（网关安全窗口 ≤90s）**：使用 `--total-timeout 90`；若返回 `status: "in_progress"`，按输出的 `resume_cmd` 续接，无需二次确认。无人值守后台任务可设 `--total-timeout 3600`：
   ```bash
-  inferbench build-kit --repo-root . --output-dir var/dist --arch multi
-  ```
-  默认 `--external-tools portable` 打包免 Torch 的 EvalScope/SGLang 客户端层；`--external-tools none` 生成最小核心包；`--external-tools all` 显式打包原生 vLLM（需匹配编译/运行栈）。
-  - 追加 `--emit-run` 可为自包含包额外产出 `inferbench-control-*.run` 与 `inferbench-agent-*.run`，现场直接 `sudo bash ...` 一键安装；`--source-only` 或缺少自带运行时禁止生成，必要时用 `--python-bin /path/to/python3.14` 覆盖现场解释器。
-- 在 Zone B 摄入 `handback_v2_*.tar.gz`、做兼容离线分析，并从封存修订发布 v2 摘要：
-  ```bash
-  inferbench analyze --archive var/inputs/handback_v2_<id>.tar.gz --output-dir var/output/inferbench_analysis
-  inferbench warehouse ingest --db var/inferbench_warehouse.db --archive var/inputs/handback_v2_<id>.tar.gz --work-dir var/tmp/extract --batch-id <BATCH_ID> --campaign-id <CAMPAIGN_ID> --week-code <YYYY-Www> --resource-id <RESOURCE_ID>
-  inferbench publication export --db var/inferbench_warehouse.db --revision <REVISION_ID> --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> --stage <STAGE> --week-code <YYYY-Www> --out var/output/publication-v2.json --dry-run
-  ```
+  inferbench api run-e2e \
+    --experiment-id <exp_id> \
+    --expected-version <ver> \
+    --idempotency-key <key> \
+    --preflight-node <node_id> \
+    --output-dir var/handback \
+    --total-timeout 90
 
-## 4. InferBench 技能家族分工
+  # 续接示例：
+  inferbench api run-e2e --experiment-id <exp_id> --resume-job-id <job_id> --output-dir var/handback --total-timeout 90
+  ```
+- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`export --async`、`get-export`、`download-export`。
+- **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
 
-- 节点纳管、心跳、时钟漂移、S0 预检与独占租约 → `$inferbench-fleet`
-- `load_mode × engine × profile`、离线 tokenizer/dataset 与 `worker_processes` → `$inferbench-loadgen`
-- 证据入库/Vault 净化、离线分析、S0/AST/5D 判分、TP4 分诊与 v2 发布 → `$inferbench-analysis`
-- 离线包构建、回归门禁、`ErrorEnvelope` 排障与本地 K8s 冒烟 → `$inferbench-qa`
-- 完整架构与 `tool_contract.json` 映射 → `docs/architecture/inference-optimization/inferbench-agent-skills.md`
+## 3. 体系级强制红线
+
+1. **先确认后执行**：未获人工显式确认前严禁调用 `confirm` 或 `run-e2e`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。
+2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 为准。
+3. **防黑洞等待**：`wait_job` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`。
+4. **凭据零明文**：严禁在命令参数、日志、汇报中出现 Token、SSH 密码或私钥。
+5. **写入主权单向流动**：Control Plane 是原始实验事实唯一 SSOT，离线分析与证据仓仅只读导出包并写派生结果。
+
+## 4. 渐进披露参考
+
+- 端到端无 UI 场景剧本与 6 视图 Web UI ↔ Agent CLI 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
+- 完整架构与 38 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

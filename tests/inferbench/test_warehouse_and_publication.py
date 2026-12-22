@@ -626,7 +626,7 @@ def test_publication_v2_builds_valid_digest_and_never_contains_paths(tmp_path: P
     document = build_revision_publication(
         warehouse,
         str(revision["revision_id"]),
-        producer_instance_id="zoneb-mac-01",
+        producer_instance_id="analysis-workstation-01",
         resource_id="svc:gen-studio:ds-v4",
         stage="S1_topology",
         week_code="2026-W51",
@@ -637,7 +637,7 @@ def test_publication_v2_builds_valid_digest_and_never_contains_paths(tmp_path: P
     assert document["document_sha256"] == publication_document_sha256(document)
     assert len(canonical_json_bytes(document)) <= 16_384
     assert "/var/" not in json.dumps(document, ensure_ascii=False)
-    assert document["producer"]["instance_id"] == "zoneb-mac-01"
+    assert document["producer"]["instance_id"] == "analysis-workstation-01"
     assert len(document["comparisons"]) == 3
 
     output = tmp_path / "publication.json"
@@ -669,12 +669,12 @@ def test_canonical_hash_is_domain_separated_and_compatible_with_contract_example
     assert domain_separated_sha256("round-v1", value) != domain_separated_sha256("config-v1", value)
     doc = {
         "contract_version": "tuning-evidence-publication/v2",
-        "producer": {"instance_id": "zoneb-mac-01", "warehouse_schema_version": "002_benchmark_warehouse", "generated_at": "2026-12-21T13:00:00Z"},
-        "publication_id": "zoneb-mac-01:EXP-2026W51-011:rev1",
+        "producer": {"instance_id": "analysis-workstation-01", "warehouse_schema_version": "002_benchmark_warehouse", "generated_at": "2026-12-21T13:00:00Z"},
+        "publication_id": "analysis-workstation-01:EXP-2026W51-011:rev1",
         "campaign_id": "EXP-2026W51-011",
         "summary_revision": 1,
         "supersedes_summary_sha256": "",
-        "dedupe_key": "inferbench:zoneb-mac-01:EXP-2026W51-011",
+        "dedupe_key": "inferbench:analysis-workstation-01:EXP-2026W51-011",
         "week_code": "2026-W51",
         "resource_id": "svc:gen-studio:ds-v4",
         "stage": "S1_topology",

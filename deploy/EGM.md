@@ -54,6 +54,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 ### 业务仿真 Kubernetes
 
+- 清单包含专用 `ServiceAccount/inferbench-topology-reader` 与仅授予同 namespace `pods` / `services` / `endpoints` `list` 权限的 `Role` / `RoleBinding`；8 个 Agent Pod 显式挂载该 ServiceAccount。`mock-llm` 以 `inferbench.io/inference` / `engine` / `role` / `model` / `cluster` 与 `discovery-node-id: NODE-0` 显式声明推理能力，由 NODE-0 Agent 经 Kubernetes API 发现并探活，不依赖节点名或端口猜测角色。
 - `verify-k8s.sh` 在执行 `kubectl apply` 前把清单中的字面占位镜像 `inferbench-local:dev` 替换为本次镜像 tag；harness、`Secret/inferbench-secret` 与 Agent readiness probe 必须使用同一个 cluster token。
 - Control Plane 固定 `replicas: 1` 且 `strategy.type: Recreate`，避免同一 SQLite PVC 被两个 Pod 同时挂载；Agent 拓扑固定为 `NODE-0..NODE-5`（Hygon）与 `NODE-6`/`NODE-7`（Ascend）。
 - K8s 镜像故意不携带外部工具链，规划 `evalscope` 阶段必须 fail-closed 返回 HTTP 400 且 detail 含 `unavailable`。
@@ -62,6 +63,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - Mock LLM 的 `cache_hit_rate` 固定为 `0.91`；`mock-error` 注入 503，`mock-retract` 增加 `sglang:num_retracted_reqs`；运行请求计数与 retraction 只在 `_STATE_LOCK` 下修改，活动请求在 `finally` 中递减以免断连泄漏。
 - Agent `/v1/health` 需要 Token 与兼容的 `X-Protocol-Version`；harness 的所有 Agent 调用都发送这两个头。
 - `verify-k8s.sh` 通过 `EXIT` trap 在 `node1` 缩容后恢复 `replicas=1`；验证覆盖租约冲突、TTL 续租、过期租约中止本地压测、Control 重启孤儿 job/export 失败、节点故障 fail-closed 与恢复后重跑成功。
+- `verify-k8s.sh` 在业务阶段调用 `/v1/topology/refresh-all` 并断言 `/v1/topology/global` 出现唯一的 `mock-llm` 实例、`engine=mock` / `role=unified`、healthy 与可发压端点，防止拓扑页再次退化为仅有节点而无实例。
 
 ## Side Effects
 

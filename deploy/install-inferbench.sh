@@ -10,6 +10,7 @@ INSTALL_ROOT="/opt/inferbench"
 ENV_DIR=""
 CONTROL_PORT="8800"
 AGENT_PORT="8810"
+PORT_ALIAS=""
 CONTROL_URL=""
 ADVERTISE_HOST=""
 CLUSTER_TOKEN=""
@@ -87,7 +88,7 @@ while [[ $# -gt 0 ]]; do
     --agent-port) require_arg "$1" "${2:-}"; AGENT_PORT="$2"; shift 2 ;;
     --port)
       require_arg "$1" "${2:-}"
-      if [[ "$MODE" == "agent" ]]; then AGENT_PORT="$2"; else CONTROL_PORT="$2"; fi
+      PORT_ALIAS="$2"
       shift 2
       ;;
     --control-url) require_arg "$1" "${2:-}"; CONTROL_URL="$2"; shift 2 ;;
@@ -114,6 +115,9 @@ case "$MODE" in
   join) MODE="agent" ;;
   *) echo "ERROR: --mode must be all, control, or agent" >&2; exit 2 ;;
 esac
+if [[ -n "$PORT_ALIAS" ]]; then
+  if [[ "$MODE" == "agent" ]]; then AGENT_PORT="$PORT_ALIAS"; else CONTROL_PORT="$PORT_ALIAS"; fi
+fi
 case "$SERVICE_MANAGER" in
   auto|systemd|process|none) ;;
   *) echo "ERROR: --service-manager must be auto, systemd, process, or none" >&2; exit 2 ;;
@@ -179,28 +183,6 @@ if [[ -n "$PYTHON_BIN" ]] && [[ -x "$PYTHON_BIN" ]]; then
   PYTHON_BIN="$(readlink -f "$PYTHON_BIN" 2>/dev/null || printf '%s' "$PYTHON_BIN")"
 fi
 
-# In all-in-one mode, fail before changing the control plane if the agent port
-# belongs to an unrelated process. An existing InferBench process may be
-# upgraded in place.
-if [[ "$MODE" == "all" ]] && (exec 3<>"/dev/tcp/127.0.0.1/${AGENT_PORT}") 2>/dev/null; then
-  AGENT_OWNED=0
-  AGENT_PID_FILE="${INSTALL_ROOT}/run/inferbench-agent.pid"
-  if [[ -f "$AGENT_PID_FILE" ]]; then
-    AGENT_PID="$(head -n 1 "$AGENT_PID_FILE" 2>/dev/null || true)"
-    if [[ "$AGENT_PID" =~ ^[0-9]+$ ]] && kill -0 "$AGENT_PID" 2>/dev/null; then AGENT_OWNED=1; fi
-  fi
-  if [[ "$AGENT_OWNED" -ne 1 && -f /etc/systemd/system/inferbench-agent.service ]] \
-    && command -v systemctl >/dev/null 2>&1 \
-    && systemctl is-active --quiet inferbench-agent.service 2>/dev/null \
-    && grep -Eq -- "--port[= ]+${AGENT_PORT}([[:space:]]|$)" /etc/systemd/system/inferbench-agent.service; then
-    AGENT_OWNED=1
-  fi
-  if [[ "$AGENT_OWNED" -ne 1 ]]; then
-    echo "ERROR: agent port ${AGENT_PORT} is already in use by another process" >&2
-    exit 1
-  fi
-fi
-
 if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
   ALLOW_NON_ROOT="1"
   if [[ "$INSTALL_ROOT" == "/opt/inferbench" ]]; then
@@ -231,11 +213,36 @@ cleanup() {
 }
 trap cleanup EXIT
 tar -xzf "$KIT_TAR" -C "$SCRATCH_DIR" \
-  deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
+  deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh \
+  deploy/release_port_guard.py
 
 RUNTIME_PYTHON="$PYTHON_BIN"
 if [[ -z "$RUNTIME_PYTHON" ]]; then
   RUNTIME_PYTHON="${INSTALL_ROOT}/current/runtime/bin/python3"
+fi
+
+# In all-in-one mode, fail before the control installer mutates anything if the
+# agent port belongs to an unrelated process. The guard verifies socket owner,
+# process command line, and this installation root rather than trusting a PID file.
+if [[ "$MODE" == "all" && "$SERVICE_MANAGER" != "none" ]]; then
+  if [[ -x "$RUNTIME_PYTHON" ]]; then
+    OWNER_ARGS=()
+    PID_FILE="${INSTALL_ROOT}/run/inferbench-agent.pid"
+    [[ -f "$PID_FILE" ]] && OWNER_ARGS+=(--pid-file "$PID_FILE")
+    if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet inferbench-agent.service 2>/dev/null; then
+      SYSTEMD_PID="$(systemctl show -p MainPID --value inferbench-agent.service 2>/dev/null || true)"
+      if [[ "$SYSTEMD_PID" =~ ^[0-9]+$ ]] && (( SYSTEMD_PID > 0 )); then OWNER_ARGS+=(--pid "$SYSTEMD_PID"); fi
+    fi
+    if ! "$RUNTIME_PYTHON" "${SCRATCH_DIR}/deploy/release_port_guard.py" \
+      --port "$AGENT_PORT" --service agent --install-root "$INSTALL_ROOT" \
+      ${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"}; then
+      echo "ERROR: agent port ${AGENT_PORT} is occupied by a process not verified as this installation" >&2
+      exit 1
+    fi
+  elif (exec 3<>"/dev/tcp/127.0.0.1/${AGENT_PORT}") 2>/dev/null; then
+    echo "ERROR: agent port ${AGENT_PORT} is in use and no existing runtime is available to verify its owner" >&2
+    exit 1
+  fi
 fi
 
 CHILD_FLAGS=()
@@ -255,27 +262,80 @@ wait_for_node() {
   local node_id="$2"
   local token_path="$3"
   local python_bin="$4"
-  "$python_bin" - "$url" "$node_id" "$token_path" <<'PY'
+  local baseline_json="${5:-}"
+  "$python_bin" - "$url" "$node_id" "$token_path" "$baseline_json" <<'PY'
 import json, pathlib, sys, time, urllib.request
-base, node_id, token_path = sys.argv[1:4]
+base, node_id, token_path, baseline_raw = sys.argv[1:5]
 token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
 headers = {"Accept": "application/json", "X-Cluster-Token": token}
 last_error = "node not present yet"
+baseline = {}
+try:
+    parsed_baseline = json.loads(baseline_raw) if baseline_raw else {}
+    if isinstance(parsed_baseline, dict):
+        baseline = parsed_baseline
+except ValueError:
+    baseline = {}
+baseline_seen = str(baseline.get("last_seen_at") or "")
+first_live_seen = ""
 for _ in range(45):
     try:
         req = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
         with urllib.request.urlopen(req, timeout=2.0) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
-        if any(str(item.get("node_id")) == node_id for item in nodes if isinstance(item, dict)):
-            print(node_id)
-            sys.exit(0)
-        last_error = f"node {node_id} not present ({len(nodes)} registered)"
+        node = next((item for item in nodes if isinstance(item, dict) and str(item.get("node_id")) == node_id), None)
+        if node is not None:
+            status = str(node.get("status") or "").lower()
+            seen = str(node.get("last_seen_at") or "")
+            same_observation = bool(baseline_seen and seen and baseline_seen == seen)
+            if status == "online" and seen:
+                if baseline_seen and not same_observation:
+                    print(node_id)
+                    sys.exit(0)
+                if not baseline_seen:
+                    if first_live_seen and seen != first_live_seen:
+                        print(node_id)
+                        sys.exit(0)
+                    if not first_live_seen:
+                        first_live_seen = seen
+            last_error = f"node {node_id} status={status or 'missing'} last_seen_at={seen or 'missing'}"
+        else:
+            last_error = f"node {node_id} not present ({len(nodes)} registered)"
     except Exception as exc:
         last_error = str(exc)
     time.sleep(1)
 print(f"ERROR: agent registration was not observed: {last_error}", file=sys.stderr)
 sys.exit(1)
+PY
+}
+
+capture_node_observation() {
+  local url="$1"
+  local node_id="$2"
+  local token_path="$3"
+  local python_bin="$4"
+  "$python_bin" - "$url" "$node_id" "$token_path" <<'PY'
+import json, pathlib, sys, urllib.request
+base, node_id, token_path = sys.argv[1:4]
+token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
+req = urllib.request.Request(
+    base.rstrip("/") + "/v1/nodes",
+    headers={"Accept": "application/json", "X-Cluster-Token": token},
+    method="GET",
+)
+try:
+    with urllib.request.urlopen(req, timeout=5.0) as resp:
+        payload = json.loads(resp.read().decode("utf-8"))
+    nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
+    node = next((item for item in nodes if isinstance(item, dict) and str(item.get("node_id")) == node_id), None)
+    print(json.dumps({
+        "status": node.get("status") if node else None,
+        "last_seen_at": node.get("last_seen_at") if node else None,
+    }))
+except Exception as exc:
+    print(f"cannot read node baseline: {exc}", file=sys.stderr)
+    sys.exit(1)
 PY
 }
 
@@ -396,9 +456,16 @@ if [[ "$MODE" == "agent" ]]; then
     echo "ERROR: cluster token is required" >&2
     exit 2
   fi
+  NODE_BASELINE=""
+  if [[ "$SERVICE_MANAGER" != "none" ]]; then
+    if [[ -x "$RUNTIME_PYTHON" ]] && ! NODE_BASELINE="$(capture_node_observation "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"; then
+      echo "ERROR: unable to capture existing node state before agent installation" >&2
+      exit 1
+    fi
+  fi
   install_agent "${VERSION}-agent" "$CONTROL_URL" "$TOKEN_SOURCE"
   if [[ "$SERVICE_MANAGER" != "none" ]]; then
-    wait_for_node "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+    wait_for_node "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
     show_association "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
   fi
   echo "OK: agent ${NODE_ID} joined ${CONTROL_URL}"
@@ -424,10 +491,17 @@ fi
 AGENT_ADVERTISE_IP="$HOST_IP"
 if [[ -z "$AGENT_ADVERTISE_IP" ]]; then AGENT_ADVERTISE_IP="$ADVERTISE_HOST"; fi
 HOST_IP="$AGENT_ADVERTISE_IP"
+NODE_BASELINE=""
+if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  if ! NODE_BASELINE="$(capture_node_observation "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"; then
+    echo "ERROR: unable to capture existing node state before agent installation" >&2
+    exit 1
+  fi
+fi
 install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
-  wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+  wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
     if ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor)"; then

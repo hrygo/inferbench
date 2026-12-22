@@ -98,7 +98,14 @@ read_pid() {
 is_running() {
   local pid
   pid="$(read_pid)"
-  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null
+  [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null || return 1
+  local state=""
+  if [[ -r "/proc/${pid}/stat" ]]; then
+    state="$(awk '{print $3}' "/proc/${pid}/stat" 2>/dev/null || true)"
+  elif command -v ps >/dev/null 2>&1; then
+    state="$(ps -o stat= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)"
+  fi
+  [[ -z "$state" || "$state" != Z* ]]
 }
 
 stop_process() {
@@ -135,6 +142,7 @@ start_process() {
     mv -f "$LOG_FILE" "${LOG_FILE}.1"
   fi
   (
+    cd "${INSTALL_ROOT}/current"
     set -a
     # shellcheck disable=SC1090 - installer-generated KEY="VALUE" file.
     source "$ENV_FILE"

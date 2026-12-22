@@ -1,4 +1,4 @@
-"""SQLite WAL implementation of the Zone B evidence warehouse."""
+"""SQLite WAL implementation of the evidence warehouse."""
 
 from __future__ import annotations
 

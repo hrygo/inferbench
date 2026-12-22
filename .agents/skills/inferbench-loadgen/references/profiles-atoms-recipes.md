@@ -1,0 +1,49 @@
+# Profile、原子实验、场景配方与预设速查
+
+## 1. 24 个内置 Profile（+ 零压测 `env_probe`）
+
+| 分类 | Profile | 典型用途 |
+|---|---|---|
+| 探活/冒烟 | `env_probe`（非 `BUILTIN_PROFILES`）、`smoke` | 零压测探活 `/v1/models` 与基线遥测；低并发首字与非空正文冒烟 |
+| 拓扑/A-B | `ab` | 多 Worker `session-affinity` / `round-robin` 对照，支撑 S1 `2×TP4 vs 1×TP8` 六门禁 |
+| KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`prefix_cache_zipf`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa` | 冷热对拍、0%/50%/85% 矩阵、Zipf 访问、工作集驱逐抖动、RAG 70% 共享文档问答 |
+| 长程编码 | `coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit` | 多轮编码与 `tool_pause_ms`、树形分支复用、投机解码 diff 阶梯 |
+| 长上下文/干扰 | `long_context`、`prefill_decode_interference` | 4K→64K 上下文阶梯、背景 decode 与突发 prefill 双流干扰 |
+| 流量回放 | `heavy_tail_replay`、`conversation_replay`、`poisson_burst_arrival` | 重尾回放、确定性多轮与 OTel GenAI trace 回放、开环泊松 3× 突发 |
+| 深度推理 | `reasoning_cot_asymmetric` | 短输入长 CoT 思考链非对称负载（`reasoning_tokens_ratio` / ITL） |
+| 质量/结构化 | `tool_call_gate`、`structured_json_constrained`、`tp_quality_probe`、`parity`、`intel` | 工具调用 Schema、嵌套 JSON 约束、TP 探针、DSpark Parity、5 维智能评测 |
+| 向量/稳定性 | `embedding_rerank`、`soak`、`soak_endurance` | 向量/重排吞吐、长稳压测、5 分钟~24h 滚动窗口漂移与熔断浸泡 |
+
+## 2. 10 大类与 19 个原子实验
+
+- `preflight_health`：`env_probe_and_liveness`、`baseline_smoke`
+- `kv_cache`：`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`
+- `long_horizon_coding`：`coding_multiturn_session`、`coding_branching_tree`
+- `decode_accel`：`spec_decode_code_edit`
+- `long_context`：`prefill_decode_interference`、`context_length_ladder`
+- `slo_capacity`：`goodput_concurrency_sweep`
+- `quality_gate`：`tool_call_structured_gate`、`intel_5d_eval`、`structured_json_constrained`
+- `trace_replay`：`heavy_tail_trace_replay`、`poisson_burst_arrival`
+- `reasoning_agent`：`reasoning_cot_asymmetric`
+- `stability_soak`：`soak_endurance_stability`
+
+## 3. 7 套场景配方（`--recipe`）
+
+| `recipe_id` | 适用场景 |
+|---|---|
+| `quick_onboarding_check` | 新节点快速接入验收 |
+| `coding_agent_full_suite` | 长程编码 Agent 全套基准 |
+| `speculative_rollout_gate` | 投机解码上线前加速与拐点门禁 |
+| `long_ctx_chunked_tuning` | 长上下文与 chunked prefill 调优 |
+| `production_goodput_sizing` | 生产 SLO Goodput 容量摸高 |
+| `reasoning_model_eval` | 深度推理长 CoT 模型专项评测 |
+| `soak_24h_unattended` | 24h 无人值守稳态与漂移验收 |
+
+## 4. 5 个 `init-spec` 预设（`--preset`）
+
+`ab`、`s1_acceptance`、`intel`、`tp_quality_probe`、`long_context`。
+
+## 5. `conversation_replay` 关键 `extra_params`
+
+- 默认合成：`sessions`（8）、`turns_per_session`（4）、`seed`（42）、`system_prompt`。
+- trace 回放：`trace_path`（本地 JSONL / OTel GenAI trace）或 `trace_records`，以及 `repeat`（是否循环）。

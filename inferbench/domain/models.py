@@ -1,4 +1,4 @@
-"""Pure immutable domain models shared across Zone A (control/agent) and Zone B (offline analysis).
+"""Pure immutable domain models shared across control plane, node agents, and offline analysis.
 
 Zero I/O and zero external framework dependencies; compatible with Pydantic v2 / FastAPI serialization.
 """
@@ -9,6 +9,8 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from typing import Any
+
+from inferbench import __version__
 
 
 def _known_dataclass_values(
@@ -198,7 +200,7 @@ class Node:
     card_count: int = 8
     capabilities: NodeCapabilities | None = None
     protocol_version: str = "1.0"
-    agent_version: str = "0.1.0"
+    agent_version: str = __version__
     clock_skew_ms: float = 0.0
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE

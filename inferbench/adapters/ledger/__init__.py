@@ -1,4 +1,4 @@
-"""Zone B immutable evidence-publication exporter."""
+"""Immutable evidence-publication exporter."""
 
 from inferbench.adapters.ledger.publication_bridge import (
     CONTRACT_VERSION,

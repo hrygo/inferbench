@@ -633,7 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.set_defaults(func=_cmd_export)
 
     if importlib.util.find_spec("inferbench.adapters.analysis") is not None:
-        p_an = sub.add_parser("analyze", help="Zone B offline analysis of a handback tar.gz bundle")
+        p_an = sub.add_parser("analyze", help="Analyze an exported sanitized offline analysis bundle copy (tar.gz)")
         p_an.add_argument("--archive", required=True)
         p_an.add_argument("--output-dir", required=True)
         p_an.set_defaults(func=_cmd_analyze)
@@ -646,7 +646,7 @@ def build_parser() -> argparse.ArgumentParser:
     if register_evidence_subparsers is not None:
         register_evidence_subparsers(sub)
 
-    p_kit = sub.add_parser("build-kit", help="Build offline inferbench-kit tar.gz for air-gapped Zone A")
+    p_kit = sub.add_parser("build-kit", help="Build full-capability offline inferbench-kit tar.gz for air-gapped hosts")
     p_kit.add_argument("--repo-root", default=".")
     p_kit.add_argument("--output-dir", default=default_component_dir("dist"))
     p_kit.add_argument("--wheelhouse-dir", default="")

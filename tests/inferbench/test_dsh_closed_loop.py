@@ -1,4 +1,4 @@
-"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, `inferbench api` HTTP client, and Zone A skill bundling."""
+"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, `inferbench api` HTTP client, and full skill bundling."""
 
 from __future__ import annotations
 
@@ -134,16 +134,27 @@ class TestDshClosedLoop(unittest.TestCase):
         self.assertEqual(seen_requests[0][2]["x-cluster-token"], "tok-123")
         self.assertEqual(seen_requests[0][2]["x-actor"], "dsh_agent")
 
-    def test_offline_kit_bundles_zone_a_skills_only(self) -> None:
+    def test_offline_kit_bundles_all_eight_skills(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as td:
             artifacts = OfflineKitBuilder(repo_root).build(arches=("x86_64",), output_dir=Path(td))
             with tarfile.open(artifacts[0].archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
-            for skill in ("inferbench-operator", "inferbench-fleet", "inferbench-loadgen", "inferbench-qa"):
+            for skill in (
+                "inferbench-operator",
+                "inferbench-init",
+                "inferbench-fleet",
+                "inferbench-loadgen",
+                "inferbench-observability",
+                "inferbench-topology",
+                "inferbench-qa",
+            ):
                 self.assertIn(f".agents/skills/{skill}/SKILL.md", names)
+                self.assertTrue(any(n.startswith(f".agents/skills/{skill}/references/") for n in names), skill)
+            self.assertIn("AGENTS.md", names)
             self.assertIn("docs/architecture/inference-optimization/inferbench-agent-skills.md", names)
-            self.assertNotIn(".agents/skills/inferbench-analysis/SKILL.md", names)
+            self.assertIn(".agents/skills/inferbench-analysis/SKILL.md", names)
+            self.assertTrue(any(n.startswith(".agents/skills/inferbench-analysis/references/") for n in names))
 
     def test_agent_registrar_registers_heartbeats_and_recovers_from_404(self) -> None:
         from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar

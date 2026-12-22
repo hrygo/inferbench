@@ -39,6 +39,7 @@ let topoSubView = "graph"; // graph | nodes | changes
 let topoClusterId = "all";
 let topoSelectedInstanceId = "";
 let topoRefreshBusy = false;
+let topoLoadError = "";
 
 function initTopologyUi() {
   ui.topoSummary = $("topo-summary");
@@ -55,6 +56,7 @@ async function loadGlobalTopology() {
   if (!state.connected) return null;
   try {
     const data = await fetchJson("/v1/topology/global");
+    topoLoadError = "";
     topoData = data;
     if (ui.navTopoBadge) {
       const cnt = (data && data.summary && data.summary.cluster_count) || 0;
@@ -64,7 +66,10 @@ async function loadGlobalTopology() {
     if (typeof renderFleet === "function" && state.view === "nodes") renderFleet();
     renderTopologyView();
     return data;
-  } catch (_err) {
+  } catch (err) {
+    topoLoadError = friendlyError(err);
+    if (state.view === "topology") renderTopologyView();
+    showToast("拓扑加载失败：" + topoLoadError, "error");
     return null;
   }
 }
@@ -76,6 +81,11 @@ function getNodeTopologySummary(nodeId) {
 
 function renderTopoSummary() {
   if (!ui.topoSummary) return;
+  if (topoLoadError) {
+    ui.topoSummary.innerHTML = '<div class="empty-state" role="alert"><strong>拓扑数据不可用</strong><span>' +
+      esc(topoLoadError) + '</span></div>';
+    return;
+  }
   const s = (topoData && topoData.summary) || {};
   const cells = [
     ["推理集群", s.cluster_count || 0, (s.router_count || 0) + " 网关"],
@@ -247,7 +257,7 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
     const hasLg = (inst.endpoints || []).some((ep) => ep.is_loadgen_target);
     const hasMet = (inst.endpoints || []).some((ep) => ep.is_metrics_target);
     const dotCls = inst.health_status === "healthy" ? "is-ok" : (inst.health_status === "degraded" ? "is-warn" : "is-idle");
-    return '<g class="topo-node topo-node--' + esc(inst.role) + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(iid) + '" tabindex="0" role="button" aria-label="' + esc(inst.engine + " " + inst.role + " " + inst.node_id) + '">' +
+    return '<g class="topo-node topo-node--' + esc(inst.role) + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(iid) + '" tabindex="0" role="button" aria-pressed="' + (selected ? "true" : "false") + '" aria-label="' + esc(inst.engine + " " + inst.role + " " + inst.node_id) + '">' +
       '<rect class="topo-node-card" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="10" />' +
       '<rect class="topo-node-stripe" x="' + box.x + '" y="' + box.y + '" width="5" height="' + box.h + '" rx="2.5" />' +
       '<circle class="topo-node-dot ' + dotCls + '" cx="' + (box.x + box.w - 14) + '" cy="' + (box.y + 18) + '" r="4.2" />' +
@@ -277,7 +287,7 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
       (rec ? '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || (cluster.models && cluster.models[0]) || "") + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">用推荐入口压测</span></button>' : "") +
     '</header>' +
     '<div class="topo-svg-wrap">' +
-      '<svg class="topo-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="img" aria-label="' + esc(cluster.name + " 拓扑关系图") + '">' +
+      '<svg class="topo-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="group" aria-roledescription="交互式拓扑图" aria-label="' + esc(cluster.name + " 拓扑关系图") + '">' +
         '<defs>' +
           '<marker id="' + markerPrefix + '-route" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-route" /></marker>' +
           '<marker id="' + markerPrefix + '-kv" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M1 1.5L8.5 5 1 8.5Z" class="topo-arrow-kv" /></marker>' +
@@ -407,9 +417,18 @@ async function handleRefreshAllTopologies() {
   topoRefreshBusy = true;
   if (ui.btnRefreshTopology) { ui.btnRefreshTopology.disabled = true; setBtnLabel(ui.btnRefreshTopology, "探测中…"); }
   try {
-    await fetchJson("/v1/topology/refresh-all", { method: "POST", headers: { "X-Actor": "human" } });
-    await loadGlobalTopology();
-    showToast("全网拓扑探测已完成", "ok");
+    const result = await fetchJson("/v1/topology/refresh-all", { method: "POST", headers: { "X-Actor": "human" } });
+    const refreshed = result && Array.isArray(result.refreshed) ? result.refreshed : [];
+    const failed = refreshed.filter((item) => !item || item.ok === false);
+    const loaded = await loadGlobalTopology();
+    if (!loaded) return;
+    if (!refreshed.length) {
+      showToast("没有在线节点可重探", "error");
+    } else if (failed.length) {
+      showToast("全网重探完成：" + (refreshed.length - failed.length) + " 成功，" + failed.length + " 失败", "error");
+    } else {
+      showToast("全网拓扑探测已完成：" + refreshed.length + " 个节点", "ok");
+    }
   } catch (err) {
     showToast("全网重探失败：" + friendlyError(err), "error");
   } finally {

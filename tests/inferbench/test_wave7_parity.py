@@ -1,4 +1,4 @@
-"""Wave 7 tests: upgraded Zone B parity (IntelSandboxScorer, S0Auditor AST/ab-plan, TPQualityTriage archive)."""
+"""Wave 7 tests: offline analysis parity (IntelSandboxScorer, S0Auditor AST/ab-plan, TPQualityTriage archive)."""
 
 from __future__ import annotations
 

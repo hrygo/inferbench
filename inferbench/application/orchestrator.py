@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import threading
 import time
 from dataclasses import replace
@@ -44,6 +45,7 @@ from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort, Tele
 from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 EventCallback = Callable[[dict[str, Any]], None]
+logger = logging.getLogger(__name__)
 
 
 def _make_run_obs_id(run_id: str, event_type: str, ts_ns: int) -> str:
@@ -83,7 +85,47 @@ class AutonomousRunUseCase:
         self._obs_lock = threading.Lock()
         self._last_obs_sample: dict[tuple[str, str], TelemetrySample] = {}
         self._last_obs_alert_mono: dict[tuple[str, str, str], float] = {}
+        self._last_storage_warning_mono: dict[tuple[str, str], float] = {}
         self._live_observer = LiveRunTracker()
+
+    def _report_storage_failure(
+        self,
+        *,
+        component: str,
+        run_id: str,
+        experiment_id: str = "",
+        stage_id: str = "",
+        node_id: str = "",
+        exc: Exception,
+    ) -> None:
+        logger.warning(
+            "Control telemetry persistence failed (%s) for run=%s node=%s: %s",
+            component,
+            run_id,
+            node_id,
+            exc,
+        )
+        now = time.monotonic()
+        key = (run_id or experiment_id, component)
+        with self._obs_lock:
+            previous = self._last_storage_warning_mono.get(key)
+            if previous is not None and now - previous < self._alert_cooldown_sec:
+                return
+            self._last_storage_warning_mono[key] = now
+        try:
+            self._emit(
+                {
+                    "type": "telemetry_persistence_warning",
+                    "component": component,
+                    "experiment_id": experiment_id,
+                    "run_id": run_id,
+                    "stage_id": stage_id,
+                    "node_id": node_id,
+                    "error": str(exc)[:200],
+                }
+            )
+        except Exception:
+            logger.exception("Failed to publish telemetry persistence warning for run=%s", run_id)
 
     def get_live_snapshot(self, run_id: str) -> dict[str, Any] | None:
         return self._live_observer.snapshot(run_id)
@@ -120,8 +162,8 @@ class AutonomousRunUseCase:
         )
         try:
             self._telemetry_store.append_observability_events([ev])
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Lifecycle event persistence failed for run=%s: %s", run_id, exc)
 
     def _persist_telemetry_sample(
         self,
@@ -206,8 +248,15 @@ class AutonomousRunUseCase:
                     "engine_queue_depth": sample.engine_queue_depth,
                 },
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            self._report_storage_failure(
+                component="telemetry_samples",
+                run_id=run_id,
+                experiment_id=experiment_id,
+                stage_id=stage_id,
+                node_id=node_id,
+                exc=exc,
+            )
 
     def _persist_progress_sample(
         self,
@@ -253,8 +302,15 @@ class AutonomousRunUseCase:
                     phase=str(prog.get("phase") or "running"),
                 )
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            self._report_storage_failure(
+                component="run_progress",
+                run_id=run_id,
+                experiment_id=experiment_id,
+                stage_id=stage_id,
+                node_id=spec.node_id,
+                exc=exc,
+            )
 
     def request_abort(self, experiment_id: str) -> None:
         with self._abort_lock:
@@ -398,8 +454,16 @@ class AutonomousRunUseCase:
                             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         },
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.warning("Run monitor tick failed for run=%s node=%s: %s", run_id, node.node_id, exc)
+                    self._report_storage_failure(
+                        component="run_monitor",
+                        run_id=run_id,
+                        experiment_id=experiment_id,
+                        stage_id=st_spec.stage_id,
+                        node_id=node.node_id,
+                        exc=exc,
+                    )
                 if self._is_aborted(experiment_id):
                     aborted = True
                     overall_ok = False
@@ -576,8 +640,15 @@ class AutonomousRunUseCase:
                     ):
                         _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
                         break
-                except Exception:
-                    pass
+                except Exception as exc:
+                    self._report_storage_failure(
+                        component="run_monitor",
+                        run_id=run_id,
+                        experiment_id=experiment_id,
+                        stage_id=stage_id,
+                        node_id=node.node_id,
+                        exc=exc,
+                    )
                 now_m = time.monotonic()
                 if now_m - last_renew >= renew_interval:
                     renewed_ok = False

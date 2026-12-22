@@ -1,0 +1,31 @@
+# SSH 部署状态机、安装包规范与租约机制
+
+## 1. 鉴权与协议头
+
+- 统一集群鉴权：`X-Cluster-Token: ${INFERBENCH_CLUSTER_TOKEN}`（恒定时间比对）。
+- Node Agent 额外要求：`X-Protocol-Version: 1.0`；不暴露通用 Shell 执行端点，仅白名单路由。
+- 操作来源标识：`X-Actor: dsh_agent | human | scheduler`。
+
+## 2. 安装包发现与上传规则
+
+- 控制面按顺序扫描：`INFERBENCH_AGENT_PACKAGES_DIR` → `<state_dir>/kits` → `/opt/inferbench/kits` → `dist/kits`。
+- `POST /v1/nodes/agent-packages/upload` 接收 raw body，上限 **512 MiB**，支持 `.run` 或 `.tar.gz`，落盘至第一个搜索目录。
+- 文件名需含 `inferbench` 且区分 `x86_64` / `aarch64`（缺失时自动补前缀）。
+
+## 3. SSH 部署任务状态机
+
+| 字段 | 取值 / 含义 |
+|---|---|
+| `status` | `running` / `pushed` / `installed` / `failed` |
+| `phase` | 当前子阶段（如连接、推送、安装、注册探测） |
+| `mode` | `push_and_install`（root 且自动安装）或 `push_only`（非 root 或 `--no-auto-install`） |
+| `installed` | 远端安装脚本是否执行完成 |
+| `agent_verified` | 控制面是否成功探测到 Agent 健康响应 |
+| `manual_install_command` | `push_only` 模式下返回带 `sudo` 的手工安装命令 |
+
+## 4. 独占租约与看门狗
+
+- 租约以 `node_id` 唯一：同一算力节点同时只允许一个实验阶段持有租约（冲突返回 HTTP `409 LeaseConflictError`）。
+- 节点代理路由：`POST /v1/lease/{acquire|renew|release}`。
+- 实验运行期间控制面按 `ttl_sec / 3` 周期续租；控制面失联或租约过期时，Agent `lease_watchdog` 自动终止孤儿压测进程组并释放锁。
+- 租约未释放期间调用 `DELETE /v1/nodes/{node_id}` 会被 409 拒绝。

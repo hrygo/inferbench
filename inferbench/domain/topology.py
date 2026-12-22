@@ -1,6 +1,6 @@
 """Pure immutable domain models for volatile node environment and global inference topology.
 
-Zero I/O and zero external framework dependencies; safe for Zone A node agents
+Zero I/O and zero external framework dependencies; safe for node agents
 and control-plane persistence/serialization.
 """
 

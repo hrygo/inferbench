@@ -1,4 +1,4 @@
-"""Zone B offline analysis, v2 publication guidance and retired CLI contracts."""
+"""Offline analysis bundles, v2 publication guidance and retired CLI contracts."""
 
 from __future__ import annotations
 
@@ -25,14 +25,14 @@ from inferbench.interfaces.cli.main import main as cli_main
 from inferbench.interfaces.composition import build_analyze_bundle_use_case
 
 
-class TestZoneBAnalysisAndLedger(unittest.TestCase):
+class TestOfflineAnalysisAndLedger(unittest.TestCase):
     def _build_sample_export(self, root: Path) -> Path:
         repo = SqliteExperimentRepo(root / "state.db")
         arts = LocalArtifactStore(root / "artifacts")
-        exp = Experiment(experiment_id="exp_zb", name="Zone B Test", created_at="2026-12-19T12:00:00Z")
+        exp = Experiment(experiment_id="exp_offline", name="Offline Analysis Test", created_at="2026-12-19T12:00:00Z")
         plan = ExperimentPlan(
-            plan_id="plan_zb",
-            experiment_id="exp_zb",
+            plan_id="plan_offline",
+            experiment_id="exp_offline",
             plan_version=1,
             stages=(StageSpec(seq_no=1, stage_name="ab", node_id="node-4", profile="ab"),),
             estimated_duration_sec=60,
@@ -40,7 +40,7 @@ class TestZoneBAnalysisAndLedger(unittest.TestCase):
             created_at="2026-12-19T12:00:00Z",
         )
         repo.create_experiment(exp, plan)
-        rdir = arts.init_run_dir("exp_zb", "run_zb_1")
+        rdir = arts.init_run_dir("exp_offline", "run_offline_1")
 
         # Create a nested preflight_raw.tar.gz inside run artifacts
         buf = io.BytesIO()
@@ -53,8 +53,8 @@ class TestZoneBAnalysisAndLedger(unittest.TestCase):
 
         run = Run(
             run_id="run_zb_1",
-            experiment_id="exp_zb",
-            plan_id="plan_zb",
+            experiment_id="exp_offline",
+            plan_id="plan_offline",
             idempotency_key="idem_zb_1",
             load_mode=LoadMode.REMOTE,
             engine=LoadGenEngine.HTTPX,
@@ -74,7 +74,7 @@ class TestZoneBAnalysisAndLedger(unittest.TestCase):
         )
         repo.create_run(run)
         archive, _ = HandbackV2Exporter(repo, arts).export_to_tar(
-            ExportScope(experiment_ids=("exp_zb",)), output_dir=root / "exports"
+            ExportScope(experiment_ids=("exp_offline",)), output_dir=root / "exports"
         )
         return archive
 

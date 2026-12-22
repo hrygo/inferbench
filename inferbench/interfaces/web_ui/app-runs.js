@@ -133,8 +133,10 @@ function renderLedger() {
   ui.expEmpty.hidden = !empty;
   ui.ledgerTable.hidden = empty;
   if (empty) {
-    ui.expEmpty.querySelector("strong").textContent = total ? "没有匹配的实验" : "暂无实验记录";
-    ui.expEmpty.querySelector("span").textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
+    const emptyTitle = ui.expEmpty.querySelector("[data-empty-title]");
+    const emptyMessage = ui.expEmpty.querySelector("[data-empty-message]");
+    if (emptyTitle) emptyTitle.textContent = total ? "没有匹配的实验" : "暂无实验记录";
+    if (emptyMessage) emptyMessage.textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
     const actBox = $("exp-empty-actions");
     if (actBox) {
       actBox.innerHTML = total
@@ -258,6 +260,7 @@ function renderDetail(data) {
   const stages = Array.isArray(summary.stages) && summary.stages.length ? summary.stages : liveStages;
   const liveSnap = data.live || null;
   const planStages = Array.isArray(plan.stages) ? plan.stages : [];
+  const stageCount = planStages.length || stages.length;
   const expId = String(exp.experiment_id || "");
   const statusUp = String(exp.status || "").toUpperCase();
   const verdict = String(summary.overall_verdict || "").toUpperCase();
@@ -272,7 +275,7 @@ function renderDetail(data) {
   const metaBits = [];
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
-  metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + (stages.length || planStages.length) + ' 阶段</span>');
+  metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>操作者 ' + esc(actorLabel(exp.created_by)) + '</span>');
   ui.detailMeta.innerHTML = metaBits.join("");
 

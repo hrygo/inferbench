@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from inferbench.application.fleet import reconcile_stale_node_statuses
 from inferbench.domain.models import Node, NodeStatus, TelemetrySample
 from inferbench.domain.observability import (
     ObservabilityEvent,
@@ -104,7 +105,9 @@ class FleetObservabilityService:
         self._thread: threading.Thread | None = None
         self._last_samples: dict[str, TelemetrySample] = {}
         self._last_alert_mono: dict[tuple[str, str], float] = {}
-        self._last_node_status: dict[str, NodeStatus] = {}
+        self._last_node_status: dict[str, NodeStatus] = {
+            node.node_id: node.status for node in node_repo.list_nodes()
+        }
         self._last_metadata_mono: dict[str, float] = {}
         self._last_maintenance_mono: float = 0.0
 
@@ -206,8 +209,14 @@ class FleetObservabilityService:
 
     # --- Incremental Cursor Pull Sync ---
 
+    def _reconciled_nodes(self) -> list[Node]:
+        nodes = reconcile_stale_node_statuses(self._node_repo)
+        for node in nodes:
+            self._record_status_transition(node)
+        return nodes
+
     def sync_once(self) -> dict[str, Any]:
-        nodes = self._node_repo.list_nodes()
+        nodes = self._reconciled_nodes()
         now_mono = time.monotonic()
         synced_nodes = 0
         ingested_samples = 0
@@ -346,7 +355,7 @@ class FleetObservabilityService:
     # --- Queries & Sampler Proxy ---
 
     def get_cluster_overview(self) -> dict[str, Any]:
-        nodes = self._node_repo.list_nodes()
+        nodes = self._reconciled_nodes()
         snapshots = {s["node_id"]: s for s in self._telemetry_repo.list_node_snapshots()}
         online = sum(1 for n in nodes if n.status == NodeStatus.ONLINE)
         degraded = sum(1 for n in nodes if n.status == NodeStatus.DEGRADED)
@@ -440,7 +449,7 @@ class FleetObservabilityService:
         }
 
     def get_node_observability(self, node_id: str) -> dict[str, Any]:
-        node = self._node_repo.get_node(node_id)
+        node = next((item for item in self._reconciled_nodes() if item.node_id == node_id), None)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
         snap = self._telemetry_repo.get_node_snapshot(node_id) or {}

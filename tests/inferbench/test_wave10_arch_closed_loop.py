@@ -1,4 +1,4 @@
-"""Wave 10 closed-loop architecture tests: core control-plane, local-agent, and Zone B flows (offline)."""
+"""Wave 10 closed-loop architecture tests: control-plane, local-agent, and offline analysis flows."""
 
 from __future__ import annotations
 
@@ -83,7 +83,7 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
             self.assertTrue(blocker.stopped_job_ids)
             self.assertTrue(any(e.get("type") == "safety_gate_tripped" and "HBM_REDLINE" in e.get("reason", "") for e in events))
 
-    def test_local_agent_traces_and_multistage_summary_flow_to_zone_b(self) -> None:
+    def test_local_agent_traces_and_multistage_summary_flow_to_offline_analysis(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             transport = _TripTransport(trip_hbm=False)
@@ -127,7 +127,7 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
             self.assertEqual(ev["ttft_p95_ms"], 210.0)
             self.assertEqual(ev["agg_output_tps"], 80.0)
 
-    def test_intel_and_tp_probe_archives_flow_to_zone_b_scoring_and_triage(self) -> None:
+    def test_intel_and_tp_probe_archives_flow_to_offline_scoring_and_triage(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             spec_intel = StageSpec(seq_no=1, stage_name="s_intel", node_id="node-4", profile="intel", num_requests=5)

@@ -2,18 +2,24 @@
 
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from fastapi.testclient import TestClient
 
 from inferbench.adapters.collectors.ascend import AscendCollector
 from inferbench.adapters.collectors.hygon import HygonCollector
+from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.adapters.storage.telemetry_sqlite import SqliteTelemetryStore
+from inferbench.application.orchestrator import AutonomousRunUseCase
 from inferbench.domain.models import (
+    Arch,
     CardTelemetry,
     ExperimentStatus,
     Lease,
@@ -21,6 +27,7 @@ from inferbench.domain.models import (
     LoadMode,
     Node,
     NodeCapabilities,
+    NodeStatus,
     NormalizedBenchResult,
     StageSpec,
     TelemetrySample,
@@ -53,6 +60,7 @@ class _FakeObservabilityTransport:
         self.sampler_running = True
         self.local_poll_count = 0
         self.metric_calls = 0
+        self._telemetry_base_ts_ns = time.time_ns()
 
     def health(self, node: Node) -> dict[str, Any]:
         return {"ok": True, "node_id": node.node_id}
@@ -88,7 +96,7 @@ class _FakeObservabilityTransport:
         _ = metrics_urls
         self.metric_calls += 1
         return TelemetrySample(
-            ts_ns=(5000 + self.metric_calls) * _NS_PER_SEC,
+            ts_ns=self._telemetry_base_ts_ns + self.metric_calls * _NS_PER_SEC,
             node_id=node.node_id,
             vendor=node.vendor,
             hbm_used_gib=100.0,
@@ -334,6 +342,227 @@ class TestControlPlaneObservability(unittest.TestCase):
             self.assertIn("cpu_util_pct", res_1m["samples"][0])
             self.assertNotIn("host_cpu_pct", res_1m["samples"][0])
 
+    def test_telemetry_conflict_guards_filters_rollup_fallback_and_snapshot_order(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            store = SqliteTelemetryStore(Path(td) / "telemetry.db")
+            base = 1_800_000_000 * _NS_PER_SEC
+            t0 = base
+            t1 = base + 10 * _NS_PER_SEC
+            t2 = base + 20 * _NS_PER_SEC
+
+            experiment = TelemetrySample(
+                ts_ns=t0,
+                node_id="n1",
+                vendor=Vendor.HYGON,
+                hbm_peak_pct=42.0,
+            )
+            store.insert_node_samples(
+                [(experiment, {"node_id": "n1", "source_mode": "experiment", "run_id": "r1"})]
+            )
+            idle = TelemetrySample(
+                ts_ns=t0,
+                node_id="n1",
+                vendor=Vendor.HYGON,
+                hbm_peak_pct=99.0,
+            )
+            store.insert_node_samples([(idle, {"node_id": "n1", "source_mode": "idle"})])
+            update = TelemetrySample(
+                ts_ns=t0,
+                node_id="n1",
+                vendor=Vendor.HYGON,
+                hbm_peak_pct=55.0,
+            )
+            store.insert_node_samples(
+                [(update, {"node_id": "n1", "source_mode": "experiment", "run_id": "r1"})]
+            )
+            other_run = TelemetrySample(
+                ts_ns=t0,
+                node_id="n1",
+                vendor=Vendor.HYGON,
+                hbm_peak_pct=77.0,
+            )
+            store.insert_node_samples(
+                [(other_run, {"node_id": "n1", "source_mode": "experiment", "run_id": "r2"})]
+            )
+            self.assertEqual(
+                store.query_run_telemetry("r1")[0]["hbm_peak_pct"],
+                55.0,
+            )
+            self.assertEqual(store.query_run_telemetry("r2"), [])
+
+            store.insert_node_samples(
+                [
+                    (
+                        TelemetrySample(ts_ns=t1, node_id="n1", vendor=Vendor.HYGON),
+                        {"node_id": "n1", "source_mode": "experiment", "run_id": "r1"},
+                    ),
+                    (
+                        TelemetrySample(ts_ns=t1, node_id="n2", vendor=Vendor.HYGON),
+                        {"node_id": "n2", "source_mode": "experiment", "run_id": "r1"},
+                    ),
+                ]
+            )
+            filtered = store.query_run_telemetry(
+                "r1",
+                node_ids=("n1",),
+                since_ts_ns=t1,
+                until_ts_ns=t1,
+            )
+            self.assertEqual([(row["node_id"], row["ts_ns"]) for row in filtered], [("n1", t1)])
+
+            minute_base = (base // _NS_PER_SEC // 60) * 60 * _NS_PER_SEC
+            for offset in (0, 20, 40, 55):
+                store.insert_node_samples(
+                    [
+                        (
+                            TelemetrySample(
+                                ts_ns=minute_base + offset * _NS_PER_SEC,
+                                node_id="nroll",
+                                vendor=Vendor.HYGON,
+                                hbm_peak_pct=50.0 + offset,
+                            ),
+                            {"node_id": "nroll", "source_mode": "idle"},
+                        )
+                    ]
+                )
+            rollup_now = minute_base + 70 * _NS_PER_SEC
+            store.run_rollup_and_retention(
+                now_ns=rollup_now,
+                raw_idle_ttl_sec=1000,
+                rollup_1m_ttl_sec=86400,
+            )
+            store.run_rollup_and_retention(
+                now_ns=rollup_now,
+                raw_idle_ttl_sec=55,
+                rollup_1m_ttl_sec=86400,
+            )
+            store.run_rollup_and_retention(
+                now_ns=rollup_now,
+                raw_idle_ttl_sec=55,
+                rollup_1m_ttl_sec=86400,
+            )
+            with store._connect() as conn:
+                conn.execute("DELETE FROM node_telemetry_raw WHERE node_id = 'nroll'")
+            fallback = store.query_node_telemetry(
+                "nroll",
+                since_ts_ns=minute_base - 300 * _NS_PER_SEC,
+                until_ts_ns=minute_base + 600 * _NS_PER_SEC,
+                granularity="auto",
+            )
+            self.assertEqual(fallback["granularity"], "1m")
+            self.assertGreater(fallback["count"], 0)
+            self.assertEqual(fallback["samples"][0]["sample_count"], 4)
+
+            store.upsert_node_snapshot(
+                "snap-node",
+                ts_ns=t2,
+                source_mode="experiment",
+                active_run_id="r1",
+                sample={"hbm_peak_pct": 88.0},
+                health_summary={"level": "warn"},
+            )
+            store.upsert_node_snapshot(
+                "snap-node",
+                ts_ns=t1,
+                source_mode="idle",
+                active_run_id="",
+                sample={"hbm_peak_pct": 10.0},
+                processes=[{"pid": 42}],
+                sampler_status={"running": True},
+                last_synced_ts_ns=t1,
+                health_summary={"level": "ok"},
+            )
+            snap = store.get_node_snapshot("snap-node")
+            self.assertEqual(snap["ts_ns"], t2)
+            self.assertEqual(snap["source_mode"], "experiment")
+            self.assertEqual(snap["active_run_id"], "r1")
+            self.assertEqual(snap["sample"]["hbm_peak_pct"], 88.0)
+            self.assertEqual(snap["health_summary"]["level"], "warn")
+            self.assertEqual(snap["processes"], [{"pid": 42}])
+            self.assertEqual(snap["sampler_status"], {"running": True})
+            self.assertEqual(snap["last_synced_ts_ns"], t1)
+
+    def test_fleet_observer_auto_reconciles_stale_status_without_duplicate_events(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            state_dir = Path(td)
+            repo = SqliteExperimentRepo(state_dir / "inferbench.db")
+            stale_ts = (datetime.now(timezone.utc) - timedelta(seconds=180)).isoformat(timespec="seconds")
+            repo.upsert_node(
+                Node(
+                    node_id="n-stale",
+                    hostname="n-stale",
+                    host_ip="203.0.113.11",
+                    arch=Arch.X86_64,
+                    vendor=Vendor.HYGON,
+                    last_seen_at=stale_ts,
+                    status=NodeStatus.ONLINE,
+                )
+            )
+            svc = ControlPlaneService(
+                state_dir=state_dir,
+                cluster_token="tok",
+                transport=_FakeObservabilityTransport(),
+            )
+            try:
+                overview = svc.get_observability_overview()
+                self.assertEqual(overview["node_counts"]["offline"], 1)
+                status_events = [
+                    ev
+                    for ev in svc.telemetry_store.query_observability_events(node_id="n-stale", limit=20)
+                    if ev["event_type"] == "node_status_changed"
+                ]
+                self.assertEqual(len(status_events), 1)
+                self.assertEqual(status_events[0]["detail"]["previous"], "online")
+                self.assertEqual(status_events[0]["detail"]["current"], "offline")
+
+                svc.get_observability_overview()
+                svc.fleet_observer.sync_once()
+                status_events = [
+                    ev
+                    for ev in svc.telemetry_store.query_observability_events(node_id="n-stale", limit=20)
+                    if ev["event_type"] == "node_status_changed"
+                ]
+                self.assertEqual(len(status_events), 1)
+                self.assertEqual(svc.repo.get_node("n-stale").status, NodeStatus.OFFLINE)
+            finally:
+                svc.shutdown()
+
+    def test_persistence_failure_is_visible_and_cooldown_bounded(self) -> None:
+        class _BrokenTelemetryStore:
+            def insert_node_samples(self, _samples: Any) -> int:
+                raise OSError("disk full")
+
+        events: list[dict[str, Any]] = []
+        use_case = AutonomousRunUseCase(
+            repo=object(),
+            artifacts=object(),
+            transport=object(),
+            loadgen_router=object(),
+            telemetry_store=_BrokenTelemetryStore(),  # type: ignore[arg-type]
+            alert_cooldown_sec=60.0,
+            event_callback=events.append,
+        )
+        sample = TelemetrySample(
+            ts_ns=time.time_ns(),
+            node_id="n1",
+            vendor=Vendor.HYGON,
+            hbm_peak_pct=90.0,
+        )
+        for _ in range(2):
+            use_case._persist_telemetry_sample(
+                run_id="run-1",
+                experiment_id="exp-1",
+                stage_id="stage-1",
+                seq_no=1,
+                node_id="n1",
+                sample=sample,
+            )
+        warnings = [ev for ev in events if ev.get("type") == "telemetry_persistence_warning"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["component"], "telemetry_samples")
+        self.assertEqual(warnings[0]["stage_id"], "stage-1")
+        self.assertIn("disk full", warnings[0]["error"])
+
     def test_fleet_observer_sync_heartbeat_and_http_routes(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             transport = _FakeObservabilityTransport()
@@ -464,6 +693,31 @@ class TestControlPlaneObservability(unittest.TestCase):
             self.assertEqual(tel["progress_series"][0]["win_tps"], 135.0)
             self.assertEqual(len(tel["stage_bands"]), 1)
             self.assertGreaterEqual(len(tel["annotations"]), 2)
+            self.assertEqual(tel["telemetry_source"], "sqlite")
+
+            # SQLite raw corruption/cleanup must fall back to the immutable run artifact.
+            with sqlite3.connect(svc2.telemetry_db_path) as conn:
+                conn.execute("DELETE FROM node_telemetry_raw WHERE run_id = ?", (run.run_id,))
+            fallback = svc2.get_run_telemetry(run.run_id, include_progress=True, pad_sec=60)
+            self.assertEqual(fallback["telemetry_source"], "artifact")
+            self.assertGreaterEqual(len(fallback["samples"]), 2)
+
+            # Complete SQLite + artifact failure is surfaced rather than disguised as empty SQLite data.
+            with (
+                mock.patch.object(
+                    svc2.telemetry_store,
+                    "query_run_telemetry",
+                    side_effect=RuntimeError("db unavailable"),
+                ),
+                mock.patch.object(
+                    svc2.artifacts,
+                    "read_telemetry",
+                    side_effect=OSError("artifact unavailable"),
+                ),
+            ):
+                failed = svc2.get_run_telemetry(run.run_id, include_progress=True, pad_sec=60)
+            self.assertEqual(failed["telemetry_source"], "sqlite_error")
+            self.assertEqual(failed["samples"], [])
 
             # Verify handback_v2 artifact still written cleanly
             run_dir = Path(run.artifact_dir)

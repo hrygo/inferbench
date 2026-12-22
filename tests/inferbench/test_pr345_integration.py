@@ -246,7 +246,7 @@ class TestTopologyObservabilityJointContract(unittest.TestCase):
         api = next(ep for ep in probed.endpoints if ep.kind == "openai_api")
         self.assertEqual(api.url, "http://10.0.0.30:18000")
 
-    def test_zone_a_kit_unions_topology_observability_and_installer_assets(self) -> None:
+    def test_offline_kit_unions_topology_observability_analysis_and_installer_assets(self) -> None:
         builder = OfflineKitBuilder(_REPO_ROOT)
         with tempfile.TemporaryDirectory() as td:
             kit = builder.build(
@@ -278,7 +278,7 @@ class TestTopologyObservabilityJointContract(unittest.TestCase):
             "deploy/k8s/verify-installer-k8s.sh",
         }
         self.assertTrue(required <= names, sorted(required - names))
-        self.assertNotIn("inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql", names)
+        self.assertIn("inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql", names)
 
 
 if __name__ == "__main__":

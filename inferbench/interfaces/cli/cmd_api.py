@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -12,6 +13,28 @@ from inferbench.interfaces.cli.runtime_paths import default_component_dir
 
 def _print_json(data: object) -> None:
     print(json.dumps(data, ensure_ascii=False, indent=2))
+
+
+def _resolve_ssh_password(args: argparse.Namespace) -> str:
+    """Resolve SSH password from file, stdin, or env var (never plain argv)."""
+    if args.ssh_password_file:
+        pw = Path(args.ssh_password_file).read_text(encoding="utf-8").rstrip("\r\n")
+    elif args.ssh_password_stdin:
+        pw = sys.stdin.read().rstrip("\r\n")
+    else:
+        pw = os.environ.get(args.ssh_password_env or "INFERBENCH_SSH_PASSWORD", "")
+    if not pw:
+        raise ValueError(
+            "SSH password required via --ssh-password-env (default INFERBENCH_SSH_PASSWORD), "
+            "--ssh-password-file, or --ssh-password-stdin; plain CLI password flags are intentionally unsupported."
+        )
+    return pw
+
+
+def _add_ssh_password_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--ssh-password-env", default="INFERBENCH_SSH_PASSWORD")
+    parser.add_argument("--ssh-password-file", default="")
+    parser.add_argument("--ssh-password-stdin", action="store_true")
 
 
 def cmd_api(args: argparse.Namespace) -> int:
@@ -49,6 +72,45 @@ def cmd_api(args: argparse.Namespace) -> int:
             if args.port:
                 payload["port"] = int(args.port)
             _print_json(client.bootstrap_command(payload))
+        elif action == "agent-packages":
+            _print_json(client.list_agent_packages(arch=args.arch or None))
+        elif action == "upload-agent-package":
+            _print_json(client.upload_agent_package(Path(args.file), filename=args.filename or None))
+        elif action == "ssh-test":
+            payload = {
+                "ssh_host": args.ssh_host,
+                "ssh_port": int(args.ssh_port),
+                "ssh_user": args.ssh_user,
+                "ssh_password": _resolve_ssh_password(args),
+            }
+            _print_json(client.test_node_ssh(payload))
+        elif action == "deploy-agent":
+            payload = {
+                "node_id": args.node_id,
+                "host_ip": args.host_ip,
+                "ssh_host": args.ssh_host or args.host_ip,
+                "ssh_port": int(args.ssh_port),
+                "ssh_user": args.ssh_user,
+                "ssh_password": _resolve_ssh_password(args),
+                "agent_port": int(args.agent_port),
+                "arch": args.arch,
+                "vendor": args.vendor,
+                "card_count": int(args.card_count),
+                "control_url": args.target_control_url or client.base_url,
+                "remote_dir": args.remote_dir,
+                "auto_install": not bool(args.no_auto_install),
+            }
+            if args.package_path:
+                payload["package_path"] = args.package_path
+            res = client.deploy_node_agent(payload)
+            if args.wait and res.get("deploy_id"):
+                res = client.wait_node_agent_deploy(str(res["deploy_id"]), max_wait=float(args.max_wait))
+            _print_json(res)
+            return 0 if str(res.get("status") or "").lower() != "failed" else 1
+        elif action == "deploy-status":
+            _print_json(client.get_node_agent_deploy(args.deploy_id))
+        elif action == "delete-node":
+            _print_json(client.delete_node(args.node_id))
         elif action == "experiments":
             _print_json(client.list_experiments())
         elif action == "atoms":
@@ -122,6 +184,21 @@ def cmd_api(args: argparse.Namespace) -> int:
                     limit=int(args.limit),
                 )
             )
+        elif action == "sampler-start":
+            urls = tuple(args.metrics_url) if args.metrics_url else None
+            _print_json(client.start_node_sampler(args.node_id, interval_sec=args.interval_sec, metrics_urls=urls))
+        elif action == "sampler-stop":
+            _print_json(client.stop_node_sampler(args.node_id))
+        elif action == "node-topology":
+            _print_json(client.get_node_topology(args.node_id))
+        elif action == "node-topology-refresh":
+            _print_json(client.refresh_node_topology(args.node_id))
+        elif action == "topology-global":
+            _print_json(client.get_global_topology())
+        elif action == "topology-changes":
+            _print_json(client.list_topology_changes(node_id=args.node_id or None, limit=int(args.limit)))
+        elif action == "topology-refresh-all":
+            _print_json(client.refresh_all_topologies())
         elif action == "job":
             _print_json(client.get_job(args.job_id))
         elif action == "wait":
@@ -160,6 +237,9 @@ def cmd_api(args: argparse.Namespace) -> int:
         else:
             print(f"Unsupported api action: {action}", file=sys.stderr)
             return 2
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     except ControlApiError as exc:
         print(str(exc), file=sys.stderr)
         return 1
@@ -215,6 +295,49 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_bs.add_argument("--vendor", default="")
     p_api_bs.add_argument("--port", type=int, default=0)
     p_api_bs.set_defaults(func=cmd_api)
+
+    p_api_pkgs = api_sub.add_parser("agent-packages", help="GET /v1/nodes/agent-packages")
+    p_api_pkgs.add_argument("--arch", default="")
+    p_api_pkgs.set_defaults(func=cmd_api)
+
+    p_api_up = api_sub.add_parser("upload-agent-package", help="POST /v1/nodes/agent-packages/upload")
+    p_api_up.add_argument("--file", required=True)
+    p_api_up.add_argument("--filename", default="")
+    p_api_up.set_defaults(func=cmd_api)
+
+    p_api_ssh = api_sub.add_parser("ssh-test", help="POST /v1/nodes/ssh-test (password via env/file/stdin)")
+    p_api_ssh.add_argument("--ssh-host", required=True)
+    p_api_ssh.add_argument("--ssh-port", type=int, default=22)
+    p_api_ssh.add_argument("--ssh-user", required=True)
+    _add_ssh_password_args(p_api_ssh)
+    p_api_ssh.set_defaults(func=cmd_api)
+
+    p_api_dep = api_sub.add_parser("deploy-agent", help="POST /v1/nodes/deploy-agent (password via env/file/stdin)")
+    p_api_dep.add_argument("--node-id", required=True)
+    p_api_dep.add_argument("--host-ip", required=True)
+    p_api_dep.add_argument("--ssh-user", required=True)
+    p_api_dep.add_argument("--ssh-host", default="")
+    p_api_dep.add_argument("--ssh-port", type=int, default=22)
+    p_api_dep.add_argument("--agent-port", type=int, default=8810)
+    p_api_dep.add_argument("--arch", default="x86_64")
+    p_api_dep.add_argument("--vendor", default="hygon")
+    p_api_dep.add_argument("--card-count", type=int, default=8)
+    p_api_dep.add_argument("--target-control-url", default="")
+    p_api_dep.add_argument("--package-path", default="")
+    p_api_dep.add_argument("--remote-dir", default="/tmp/inferbench-deploy")
+    p_api_dep.add_argument("--no-auto-install", action="store_true")
+    p_api_dep.add_argument("--wait", action="store_true")
+    p_api_dep.add_argument("--max-wait", type=float, default=90.0)
+    _add_ssh_password_args(p_api_dep)
+    p_api_dep.set_defaults(func=cmd_api)
+
+    p_api_ds = api_sub.add_parser("deploy-status", help="GET /v1/nodes/deploy-agent/{deploy_id}")
+    p_api_ds.add_argument("--deploy-id", required=True)
+    p_api_ds.set_defaults(func=cmd_api)
+
+    p_api_del = api_sub.add_parser("delete-node", help="DELETE /v1/nodes/{node_id}")
+    p_api_del.add_argument("--node-id", required=True)
+    p_api_del.set_defaults(func=cmd_api)
 
     p_api_plan = api_sub.add_parser("plan", help="POST /v1/experiments/plan")
     p_api_plan.add_argument("--spec-json", required=True)
@@ -273,6 +396,33 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_oev.add_argument("--severity", default="")
     p_api_oev.add_argument("--limit", type=int, default=100)
     p_api_oev.set_defaults(func=cmd_api)
+
+    p_api_sstart = api_sub.add_parser("sampler-start", help="POST /v1/nodes/{node_id}/telemetry/sampler/start")
+    p_api_sstart.add_argument("--node-id", required=True)
+    p_api_sstart.add_argument("--interval-sec", type=float, default=None)
+    p_api_sstart.add_argument("--metrics-url", action="append", default=[])
+    p_api_sstart.set_defaults(func=cmd_api)
+
+    p_api_sstop = api_sub.add_parser("sampler-stop", help="POST /v1/nodes/{node_id}/telemetry/sampler/stop")
+    p_api_sstop.add_argument("--node-id", required=True)
+    p_api_sstop.set_defaults(func=cmd_api)
+
+    p_api_ntopo = api_sub.add_parser("node-topology", help="GET /v1/nodes/{node_id}/topology")
+    p_api_ntopo.add_argument("--node-id", required=True)
+    p_api_ntopo.set_defaults(func=cmd_api)
+
+    p_api_ntref = api_sub.add_parser("node-topology-refresh", help="POST /v1/nodes/{node_id}/topology/refresh")
+    p_api_ntref.add_argument("--node-id", required=True)
+    p_api_ntref.set_defaults(func=cmd_api)
+
+    api_sub.add_parser("topology-global", help="GET /v1/topology/global").set_defaults(func=cmd_api)
+
+    p_api_tchg = api_sub.add_parser("topology-changes", help="GET /v1/topology/changes")
+    p_api_tchg.add_argument("--node-id", default="")
+    p_api_tchg.add_argument("--limit", type=int, default=50)
+    p_api_tchg.set_defaults(func=cmd_api)
+
+    api_sub.add_parser("topology-refresh-all", help="POST /v1/topology/refresh-all").set_defaults(func=cmd_api)
 
     p_api_job = api_sub.add_parser("job", help="GET /v1/jobs/{job_id}")
     p_api_job.add_argument("--job-id", required=True)

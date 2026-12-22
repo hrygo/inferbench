@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import threading
 import time
@@ -49,6 +50,18 @@ from inferbench.interfaces.control_api.reconciler import (
     release_agent_leases_async,
 )
 from inferbench.ports.transport import NodeTransportPort
+
+logger = logging.getLogger(__name__)
+
+
+def _downsample_records(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    cap = max(1, int(limit))
+    if len(rows) <= cap:
+        return rows
+    if cap == 1:
+        return [rows[-1]]
+    step = (len(rows) - 1) / (cap - 1)
+    return [rows[int(round(i * step))] for i in range(cap)]
 
 
 class ControlPlaneService:
@@ -909,13 +922,46 @@ class ControlPlaneService:
             since_ns = start_ns
             until_ns = end_ns
 
-        samples = self.telemetry_store.query_run_telemetry(
-            run_id,
-            node_ids=node_ids,
-            since_ts_ns=since_ns,
-            until_ts_ns=until_ns,
-            limit=cap,
-        )
+        telemetry_source = "sqlite"
+        sqlite_failed = False
+        try:
+            samples = self.telemetry_store.query_run_telemetry(
+                run_id,
+                node_ids=node_ids,
+                since_ts_ns=since_ns,
+                until_ts_ns=until_ns,
+                limit=cap,
+            )
+        except Exception as exc:
+            logger.warning("Run telemetry SQLite query failed for %s: %s", run_id, exc)
+            samples = []
+            sqlite_failed = True
+        if not samples:
+            try:
+                run_dir = self.artifacts_dir / run.experiment_id / run.run_id
+                artifact_samples = self.artifacts.read_telemetry(run_dir)
+            except Exception as exc:
+                logger.warning("Run telemetry artifact fallback failed for %s: %s", run_id, exc)
+                artifact_samples = []
+            fallback_rows: list[dict[str, Any]] = []
+            for sample in artifact_samples:
+                ts_ns = int(sample.ts_ns or 0)
+                if node_ids and sample.node_id not in node_ids:
+                    continue
+                if since_ns is not None and ts_ns < since_ns:
+                    continue
+                if until_ns is not None and ts_ns > until_ns:
+                    continue
+                row = sample.to_dict()
+                if since_ns is not None:
+                    row["elapsed_sec"] = round(max(0.0, (ts_ns - since_ns) / 1_000_000_000), 1)
+                fallback_rows.append(row)
+            fallback_rows.sort(key=lambda row: int(row.get("ts_ns") or 0))
+            if fallback_rows:
+                samples = _downsample_records(fallback_rows, cap)
+                telemetry_source = "artifact"
+            elif sqlite_failed:
+                telemetry_source = "sqlite_error"
         progress_series: list[dict[str, Any]] = []
         if include_progress:
             progress_series = self.telemetry_store.query_run_progress(
@@ -952,6 +998,7 @@ class ControlPlaneService:
             "status": run.status.value,
             "granularity": "raw",
             "pad_sec": pad,
+            "telemetry_source": telemetry_source,
             "samples": samples,
             "progress_series": progress_series,
             "stage_bands": stage_bands,
@@ -1196,15 +1243,15 @@ class ControlPlaneService:
     def build_bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         control_url = str(payload.get("control_url") or "")
         kit_tar = str(payload.get("kit_tar") or "inferbench-offline-kit-x86_64.tar.gz")
-        token = str(payload.get("cluster_token") or self.cluster_token or "<CLUSTER_TOKEN>")
+        token_file = str(payload.get("token_file") or "/root/inferbench.token")
         node_id = str(payload["node_id"]) if payload.get("node_id") else None
         host_ip = str(payload["host_ip"]) if payload.get("host_ip") else None
         vendor = str(payload["vendor"]) if payload.get("vendor") else None
         port = int(payload["port"]) if payload.get("port") else None
         cmd = self.fleet.build_bootstrap_command(
             control_url=control_url,
-            cluster_token=token,
             kit_tar=kit_tar,
+            token_file=token_file,
             node_id=node_id,
             host_ip=host_ip,
             vendor=vendor,
@@ -1214,6 +1261,12 @@ class ControlPlaneService:
             "command": cmd,
             "control_url": control_url,
             "kit_tar": kit_tar,
+            "token_file": token_file,
+            "token_transfer_required": True,
+            "token_setup_hint": (
+                f"先在目标机创建权限 600 的 {token_file}，再执行命令；"
+                "Token 来源为控制面 control.env，严禁写入命令行、历史或日志。"
+            ),
             "node_id": node_id,
             "host_ip": host_ip,
             "vendor": vendor,

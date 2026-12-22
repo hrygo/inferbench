@@ -1,4 +1,4 @@
-"""Zone B offline analysis exports."""
+"""Offline analysis exports."""
 
 from inferbench.adapters.analysis.bundle_ingestor import BundleIngestor
 from inferbench.adapters.analysis.intel_scorer import IntelSandboxScorer

@@ -47,9 +47,25 @@ class TestWave10SecurityAuditHardening(unittest.TestCase):
                     "node_id": "node-4;whoami",
                 }
             )
-            self.assertIn("'tok; rm -rf /'", bs["command"])
+            self.assertNotIn("tok; rm -rf /", bs["command"])
+            self.assertIn("--token-file /root/inferbench.token", bs["command"])
+            self.assertTrue(bs["token_transfer_required"])
+            self.assertEqual(bs["token_file"], "/root/inferbench.token")
             self.assertIn("'kit $(id).tar.gz'", bs["command"])
             self.assertIn("'node-4;whoami'", bs["command"])
+
+            bs_run = svc.build_bootstrap_command(
+                {
+                    "control_url": f"http://{ctrl_host}:8800",
+                    "cluster_token": "must-not-leak",
+                    "kit_tar": "inferbench-installer-x86_64.run",
+                    "token_file": "/root/tokens/cluster token",
+                }
+            )
+            self.assertNotIn("must-not-leak", bs_run["command"])
+            self.assertIn("--mode agent", bs_run["command"])
+            self.assertIn("--token-file '/root/tokens/cluster token'", bs_run["command"])
+            self.assertTrue(bs_run["token_transfer_required"])
 
             # SEC-1: confirm_experiment_async deduplicates same (experiment_id, idempotency_key)
             svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon"})

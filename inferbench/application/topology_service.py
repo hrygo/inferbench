@@ -44,8 +44,30 @@ def _rewrite_loopback_url(url: str, replacement_host: str) -> str:
         return url
 
 
+def _rewrite_loopback_target(raw: str, replacement_host: str) -> str:
+    """Rewrite a tagged host:port, URL, or rendezvous address on loopback."""
+    value = str(raw or "").strip()
+    if not value or not replacement_host:
+        return value
+    tag, address = _strip_target_tag(value)
+    main, hash_sep, boot = address.partition("#")
+    if "://" in main:
+        rewritten = _rewrite_loopback_url(main, replacement_host)
+    else:
+        host, port, _ = _parse_host_port(main)
+        if not host or host not in _LOOPBACK_HOSTS:
+            rewritten = main
+        elif port is not None:
+            rewritten = f"{replacement_host}:{port}"
+        else:
+            rewritten = replacement_host
+    suffix = f"{hash_sep}{boot}" if hash_sep else ""
+    rebuilt = f"{rewritten}{suffix}"
+    return f"{tag}:{rebuilt}" if tag else rebuilt
+
+
 def _normalize_snapshot_hosts(snap: NodeTopologySnapshot, node_host_ip: str) -> NodeTopologySnapshot:
-    """Replace loopback endpoint/bootstrap hosts with the registered node IP when known."""
+    """Replace all loopback topology hosts with the registered node IP when known."""
     target_ip = str(node_host_ip or "").strip()
     if not target_ip or target_ip.lower() in _LOOPBACK_HOSTS:
         return snap
@@ -63,9 +85,26 @@ def _normalize_snapshot_hosts(snap: NodeTopologySnapshot, node_host_ip: str) -> 
             for ep in svc.endpoints
         )
         par = svc.parallelism
-        if par.bootstrap_port and par.bootstrap_host.lower() in _LOOPBACK_HOSTS:
-            par = ParallelismSpec(**{**par.__dict__, "bootstrap_host": target_ip})
-        updated = InferenceServiceInstance(**{**svc.__dict__, "endpoints": new_eps, "parallelism": par, "fingerprint": ""})
+        par_updates: dict[str, Any] = {}
+        if par.bootstrap_host and par.bootstrap_host.lower() in _LOOPBACK_HOSTS:
+            par_updates["bootstrap_host"] = target_ip
+        for field_name in ("dist_init_addr", "head_addr"):
+            current = getattr(par, field_name)
+            rewritten = _rewrite_loopback_target(current, target_ip)
+            if rewritten != current:
+                par_updates[field_name] = rewritten
+        if par_updates:
+            par = ParallelismSpec(**{**par.__dict__, **par_updates})
+        upstream = tuple(_rewrite_loopback_target(item, target_ip) for item in svc.upstream_targets)
+        updated = InferenceServiceInstance(
+            **{
+                **svc.__dict__,
+                "endpoints": new_eps,
+                "parallelism": par,
+                "upstream_targets": upstream,
+                "fingerprint": "",
+            }
+        )
         new_services.append(InferenceServiceInstance(**{**updated.__dict__, "fingerprint": canonical_topology_fingerprint(updated.to_dict())[:16]}))
     return NodeTopologySnapshot(**{**snap.__dict__, "host_ip": eff_host_ip, "services": tuple(new_services)})
 

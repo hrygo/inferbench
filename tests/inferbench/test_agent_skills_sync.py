@@ -1,25 +1,40 @@
-"""Guards that the Agent Skills, skills overview, and tool_contract stay in sync with code."""
+"""Guards that the Agent Skills, skills overview, README, and tool_contract stay in sync with code."""
 
 from __future__ import annotations
 
+import argparse
 import json
+import re
 import unittest
 from pathlib import Path
 
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
+from inferbench.application.atom_catalog import ATOM_CATALOG, ATOM_CATEGORIES, SCENARIO_RECIPES
+from inferbench.interfaces.cli.main import build_parser
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILLS_ROOT = REPO_ROOT / ".agents" / "skills"
 CONTRACT_PATH = REPO_ROOT / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
 OVERVIEW_PATH = REPO_ROOT / "docs" / "architecture" / "inference-optimization" / "inferbench-agent-skills.md"
-ROUTES_NODES_PATH = REPO_ROOT / "inferbench" / "interfaces" / "control_api" / "routes_nodes.py"
+README_PATH = REPO_ROOT / "README.md"
+CONTROL_API_DIR = REPO_ROOT / "inferbench" / "interfaces" / "control_api"
 
 SKILL_NAMES = {
     "inferbench-operator",
+    "inferbench-init",
     "inferbench-fleet",
     "inferbench-loadgen",
+    "inferbench-observability",
+    "inferbench-topology",
     "inferbench-analysis",
     "inferbench-qa",
+}
+
+INTERNAL_OR_STREAM_ROUTES = {
+    ("POST", "/v1/nodes/{node_id}/heartbeat"),
+    ("POST", "/v1/nodes/{node_id}/topology"),
+    ("GET", "/v1/events"),
+    ("POST", "/v1/jobs/{job_id}/wait"),
 }
 
 
@@ -27,19 +42,59 @@ def _skill_text(name: str) -> str:
     return (SKILLS_ROOT / name / "SKILL.md").read_text(encoding="utf-8")
 
 
+def _api_subcommand_names() -> set[str]:
+    parser = build_parser()
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction) and "api" in action.choices:
+            api_parser = action.choices["api"]
+            for sub_action in api_parser._actions:
+                if isinstance(sub_action, argparse._SubParsersAction):
+                    return set(sub_action.choices.keys())
+    return set()
+
+
+def _control_api_routes() -> set[tuple[str, str]]:
+    routes: set[tuple[str, str]] = set()
+    pattern = re.compile(r'@(?:router|app)\.(get|post|put|delete|patch)\("([^"]+)"')
+    for fname in (
+        "app.py",
+        "routes_nodes.py",
+        "routes_experiments.py",
+        "routes_exports.py",
+        "routes_observability.py",
+        "routes_topology.py",
+    ):
+        txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
+        for method, path in pattern.findall(txt):
+            routes.add((method.upper(), path))
+    return routes
+
+
 class TestAgentSkillsSync(unittest.TestCase):
-    def test_five_skills_have_valid_frontmatter(self) -> None:
+    def test_eight_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
         for name in sorted(SKILL_NAMES):
+            skill_dir = SKILLS_ROOT / name
             text = _skill_text(name)
             self.assertTrue(text.startswith("---\n"), name)
             frontmatter = text.split("---", 2)[1]
             self.assertIn(f"name: {name}", frontmatter)
             self.assertIn("description:", frontmatter)
+            openai_yaml = skill_dir / "agents" / "openai.yaml"
+            self.assertTrue(openai_yaml.is_file(), f"missing {openai_yaml}")
+            refs = [p for p in (skill_dir / "references").glob("*.md") if p.read_text(encoding="utf-8").strip()]
+            self.assertTrue(refs, f"expected at least one non-empty reference doc in {name}/references/")
 
     def test_skills_cover_current_feature_surface(self) -> None:
         self.assertIn("inferbench doctor --strict", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-init", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-observability", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
+
+        init_skill = _skill_text("inferbench-init")
+        for token in ("inferbench-installer", "doctor --strict", "inferbench-service", "dsh-client.env"):
+            self.assertIn(token, init_skill)
 
         fleet = _skill_text("inferbench-fleet")
         for token in (
@@ -48,50 +103,100 @@ class TestAgentSkillsSync(unittest.TestCase):
             "/v1/nodes/deploy-agent",
             "agent_verified",
             "DELETE /v1/nodes/{node_id}",
+            "INFERBENCH_SSH_PASSWORD",
+            "ssh-password-file",
+            "deploy-agent",
         ):
             self.assertIn(token, fleet)
 
         loadgen = _skill_text("inferbench-loadgen")
         self.assertIn("conversation_replay", loadgen)
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个", loadgen)
+        self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", loadgen)
+        self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", loadgen)
+
+        obs = _skill_text("inferbench-observability")
+        for token in ("obs-overview", "node-obs", "node-telemetry", "run-telemetry", "sampler-start", "sampler-stop"):
+            self.assertIn(token, obs)
+
+        topo = _skill_text("inferbench-topology")
+        for token in ("topology-global", "topology-changes", "topology-refresh-all", "node-topology", "node-topology-refresh"):
+            self.assertIn(token, topo)
 
         analysis = _skill_text("inferbench-analysis")
         for token in ("warehouse inspect", "warehouse backup", "evidence verify"):
             self.assertIn(token, analysis)
 
         qa = _skill_text("inferbench-qa")
-        for token in ("run-1221-ab-k8s.sh", "test_doctor_readiness_contract.py", "test_ssh_node_deployer.py"):
+        for token in (
+            "run-1221-ab-k8s.sh",
+            "verify-installer-k8s.sh",
+            "test_doctor_readiness_contract.py",
+            "test_ssh_node_deployer.py",
+            "test_topology_discovery_and_graph.py",
+            "test_control_plane_observability.py",
+            "test_self_extracting_installer.py",
+            "test_out_of_box_installer.py",
+        ):
             self.assertIn(token, qa)
 
-    def test_tool_contract_profile_enum_covers_builtin_profiles(self) -> None:
+    def test_tool_contract_enums_cover_profiles_recipes_and_categories(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         plan_tool = next(t for t in contract["tools"] if t["name"] == "plan_experiment")
         enum = plan_tool["input_schema"]["properties"]["stages"]["items"]["properties"]["profile"]["enum"]
         self.assertEqual(set(enum), set(BUILTIN_PROFILES) | {"env_probe"})
 
-    def test_node_deploy_tools_match_nodes_routes(self) -> None:
-        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
-        tools = contract.get("node_deploy_tools", [])
-        self.assertEqual(
-            {tool["name"] for tool in tools},
-            {
-                "list_agent_packages",
-                "upload_agent_package",
-                "test_node_ssh",
-                "deploy_node_agent",
-                "get_node_agent_deploy",
-                "delete_node",
-            },
-        )
-        routes_source = ROUTES_NODES_PATH.read_text(encoding="utf-8")
-        for tool in tools:
-            self.assertIn(tool["path"], routes_source, tool["name"])
+        compose_tool = next(t for t in contract["tools"] if t["name"] == "compose_experiment")
+        recipe_enum = compose_tool["input_schema"]["properties"]["recipe_id"]["enum"]
+        self.assertEqual(set(recipe_enum), set(SCENARIO_RECIPES))
 
-    def test_overview_documents_deploy_tools_and_profile_count(self) -> None:
+        atoms_tool = next(t for t in contract["tools"] if t["name"] == "list_atoms")
+        cat_desc = atoms_tool["query_params"]["category"]
+        for cat in ATOM_CATEGORIES:
+            self.assertIn(cat, cat_desc)
+
+    def test_agent_first_full_route_and_cli_parity(self) -> None:
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
+        self.assertEqual(len(contract["tools"]), 32)
+        self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
+
+        contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
+        expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
+        self.assertEqual(
+            contract_routes,
+            expected_routes,
+            f"Missing in contract: {sorted(expected_routes - contract_routes)}; "
+            f"Extra in contract: {sorted(contract_routes - expected_routes)}",
+        )
+
+        api_cmds = _api_subcommand_names()
+        for tool in all_tools:
+            self.assertIn(tool["skill"], SKILL_NAMES, tool["name"])
+            self.assertIn(tool["cli_subcommand"], api_cmds, f"{tool['name']} -> {tool['cli_subcommand']}")
+
+    def test_overview_and_readme_counts_and_svg_assets(self) -> None:
         overview = OVERVIEW_PATH.read_text(encoding="utf-8")
         self.assertIn("node_deploy_tools", overview)
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个内置 profile", overview)
+        self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
+        self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
+        self.assertIn("38 个 Control Plane 工具", overview)
+
+        readme = README_PATH.read_text(encoding="utf-8")
+        self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
+        self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", readme)
+        self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", readme)
+        for svg in re.findall(r"docs/assets/[A-Za-z0-9_.-]+\.svg", readme):
+            self.assertTrue((REPO_ROOT / svg).is_file(), f"missing README asset: {svg}")
+
+        agents_md_path = REPO_ROOT / "AGENTS.md"
+        self.assertTrue(agents_md_path.is_file(), "missing root AGENTS.md")
+        agents_md = agents_md_path.read_text(encoding="utf-8")
+        for name in sorted(SKILL_NAMES):
+            self.assertIn(name, agents_md)
+        self.assertIn("tool_contract.json", agents_md)
 
 
 if __name__ == "__main__":

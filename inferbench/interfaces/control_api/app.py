@@ -12,6 +12,7 @@ try:
 except ImportError:  # pragma: no cover
     Request = Any
 
+from inferbench import __version__
 from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
 from inferbench.interfaces.control_api.routes_exports import build_exports_router
 from inferbench.interfaces.control_api.routes_nodes import build_nodes_router
@@ -40,7 +41,7 @@ def create_control_fastapi_app(
         finally:
             service.shutdown()
 
-    app = FastAPI(title="InferBench Control Plane", version="0.1.0", lifespan=_lifespan)
+    app = FastAPI(title="InferBench Control Plane", version=__version__, lifespan=_lifespan)
     ui_dir = web_ui_dir or (Path(__file__).resolve().parents[1] / "web_ui")
 
     def _verify_token(

@@ -31,71 +31,30 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
     "jinja2>=3.1.4",
 )
 
-# Zone A1/A2 distribution allowlist. Zone B warehouse, evidence parsers,
-# scoring, SQL migrations beyond the control DB, and publication bridges must
-# never ship to compute nodes or the Windows helper.
-ZONE_A_ALLOWLIST: tuple[str, ...] = (
+# Unified offline distribution allowlist: ships complete control plane,
+# node agent, topology, observability, offline analysis, evidence warehouse,
+# publication exporter, and all 8 Agent Skills in one consistent package.
+OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
+    "AGENTS.md",
     "pyproject.toml",
     "inferbench/__init__.py",
-    "inferbench/domain/__init__.py",
-    "inferbench/domain/calculators.py",
-    "inferbench/domain/models.py",
-    "inferbench/domain/observability.py",
-    "inferbench/domain/policies.py",
-    "inferbench/domain/protocol.py",
-    "inferbench/domain/topology.py",
+    "inferbench/domain",
     "inferbench/ports",
-    "inferbench/application/__init__.py",
-    "inferbench/application/atom_catalog.py",
-    "inferbench/application/atom_catalog_extended.py",
-    "inferbench/application/export_uc.py",
-    "inferbench/application/fleet.py",
-    "inferbench/application/fleet_observer.py",
-    "inferbench/application/live_observer.py",
-    "inferbench/application/orchestrator.py",
-    "inferbench/application/planning.py",
-    "inferbench/application/presets.py",
-    "inferbench/application/topology_service.py",
-    "inferbench/adapters/__init__.py",
-    "inferbench/adapters/collectors",
-    "inferbench/adapters/export",
-    "inferbench/adapters/loadgen",
-    "inferbench/adapters/packaging",
-    "inferbench/adapters/runner",
-    "inferbench/adapters/storage/__init__.py",
-    "inferbench/adapters/storage/artifact_store.py",
-    "inferbench/adapters/storage/sqlite_repo.py",
-    "inferbench/adapters/storage/telemetry_sqlite.py",
-    "inferbench/adapters/storage/migrations/001_init.sql",
-    "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
-    "inferbench/adapters/transport",
-    "inferbench/interfaces/__init__.py",
-    "inferbench/interfaces/agent_api",
-    "inferbench/interfaces/composition.py",
-    "inferbench/interfaces/control_api",
-    "inferbench/interfaces/dsh_skills/tool_contract.json",
-    "inferbench/interfaces/web_ui",
-    "inferbench/interfaces/cli/__init__.py",
-    "inferbench/interfaces/cli/cmd_api.py",
-    "inferbench/interfaces/cli/cmd_atoms.py",
-    "inferbench/interfaces/cli/control_client.py",
-    "inferbench/interfaces/cli/main.py",
-    "inferbench/interfaces/cli/runtime_paths.py",
+    "inferbench/application",
+    "inferbench/adapters",
+    "inferbench/interfaces",
     "deploy",
     ".agents/skills/inferbench-operator",
+    ".agents/skills/inferbench-init",
     ".agents/skills/inferbench-fleet",
     ".agents/skills/inferbench-loadgen",
+    ".agents/skills/inferbench-observability",
+    ".agents/skills/inferbench-topology",
+    ".agents/skills/inferbench-analysis",
     ".agents/skills/inferbench-qa",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
 )
-ZONE_A_EXCLUDES = frozenset(
-    {
-        "inferbench/interfaces/cli/ledger_sync.py",
-        "inferbench/interfaces/cli/cmd_evidence.py",
-        "inferbench/domain/evidence.py",
-        "inferbench/application/analysis_uc.py",
-    }
-)
+OFFLINE_KIT_EXCLUDES: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -364,7 +323,7 @@ class OfflineKitBuilder:
         wheelhouse_dir: Path | None,
         requested_tools: tuple[str, ...],
     ) -> tuple[int, list[str]]:
-        include_paths = [self._root / relative for relative in ZONE_A_ALLOWLIST]
+        include_paths = [self._root / relative for relative in OFFLINE_KIT_ALLOWLIST]
         file_count = 0
         manifest_files: list[str] = []
 
@@ -384,7 +343,7 @@ class OfflineKitBuilder:
                         if (
                             not p.is_file()
                             or p.suffix == ".pyc"
-                            or p.relative_to(self._root).as_posix() in ZONE_A_EXCLUDES
+                            or p.relative_to(self._root).as_posix() in OFFLINE_KIT_EXCLUDES
                             or any(
                                 part == "__pycache__"
                                 or part.endswith(".egg-info")
@@ -571,7 +530,7 @@ python3 -m inferbench.interfaces.cli.main warehouse ingest --db ./var/inferbench
 python3 -m inferbench.interfaces.cli.main publication export --db ./var/inferbench_warehouse.db --revision <REVISION_ID> --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> --stage <STAGE> --week-code <YYYY-Www> --out ./publication.json
 ```
 
-The Zone A kit does not include the Zone B warehouse, evidence parsers or publication bridge. `publication export` runs only on the analysis workstation and emits `tuning-evidence-publication/v2` for dry-run validation and idempotent ingestion by the weekly ledger.
+This offline kit ships the full platform including offline analysis, evidence warehouse, and publication export. Sanitized `handback_v2` offline analysis bundle copies can be analyzed locally or shared with another workstation/colleague for independent analysis and `tuning-evidence-publication/v2` publication.
 """
 
 
