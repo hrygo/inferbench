@@ -136,6 +136,23 @@ class _PreflightTransport(_FakeTransport):
         return f"preflight-payload-{n}-".encode("utf-8") * 64
 
 
+class _BlockingLeaseTransport(_FakeTransport):
+    """Transport whose agent lease call blocks until released (simulates slow HTTP)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.entered = threading.Event()
+        self.release = threading.Event()
+        self.fail = False
+
+    def acquire_lease(self, node: Any, *, run_id: str, idempotency_key: str, ttl_sec: int) -> Any:
+        self.entered.set()
+        self.release.wait(timeout=5.0)
+        if self.fail:
+            raise LeaseConflictError(f"Node {node.node_id} is leased by 李四 on the node agent")
+        return super().acquire_lease(node, run_id=run_id, idempotency_key=idempotency_key, ttl_sec=ttl_sec)
+
+
 class TestMinimalMultiUserLocking(unittest.TestCase):
     def test_user_token_file_supports_mapping_and_entry_list(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -686,6 +703,87 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
             self.assertTrue(started.wait(timeout=5.0))
             release.set()
             waited = svc.wait_job(winner["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+
+    def test_duplicate_confirm_reuses_inflight_job_without_blocking_other_users(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            loadgen = _BlockingLoadGen(threading.Event(), threading.Event())
+            transport = _BlockingLeaseTransport()
+            svc = self._service(Path(td), loadgen=loadgen, transport=transport)
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            exp_id = svc.plan_experiment(self._plan(("node-a",), "alice-exp"), owner_name="张三")["experiment"][
+                "experiment_id"
+            ]
+            first: dict[str, Any] = {}
+            errors: list[Exception] = []
+
+            def _confirm() -> None:
+                try:
+                    first.update(
+                        svc.confirm_experiment_async(exp_id, expected_version=1, idempotency_key="same-idem")
+                    )
+                except Exception as exc:  # noqa: BLE001 - asserted below
+                    errors.append(exc)
+
+            thread = threading.Thread(target=_confirm)
+            thread.start()
+            self.assertTrue(transport.entered.wait(timeout=5.0))
+
+            # While the agent HTTP call is in flight the service lock stays free, so
+            # other users can keep reading job/experiment state without waiting.
+            probe_started = time.monotonic()
+            svc.list_experiments()
+            self.assertLess(time.monotonic() - probe_started, 1.0)
+
+            # A concurrent duplicate with the same idempotency key returns the in-flight
+            # job instead of failing with 409 on the lease the first request just reserved.
+            duplicate = svc.confirm_experiment_async(exp_id, expected_version=1, idempotency_key="same-idem")
+            self.assertEqual(duplicate["status"], "running")
+            self.assertTrue(duplicate["job_id"])
+            polled_started = time.monotonic()
+            polled = svc.get_job(duplicate["job_id"])
+            self.assertLess(time.monotonic() - polled_started, 1.0)
+            self.assertEqual(polled["status"], "running")
+
+            transport.release.set()
+            thread.join(timeout=5.0)
+            self.assertEqual(errors, [])
+            self.assertEqual(duplicate["job_id"], first["job_id"])
+
+            # The winner still owns the target; a different experiment must be rejected.
+            other_id = svc.plan_experiment(self._plan(("node-a",), "bob-exp"), owner_name="李四")["experiment"][
+                "experiment_id"
+            ]
+            with self.assertRaises(LeaseConflictError):
+                svc.confirm_experiment_async(other_id, expected_version=1, idempotency_key="other-idem")
+
+            loadgen.release.set()
+            waited = svc.wait_job(first["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+
+    def test_agent_lease_failure_drops_inflight_job_so_same_key_can_retry(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            transport = _BlockingLeaseTransport()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release), transport=transport)
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            exp_id = svc.plan_experiment(self._plan(("node-a",), "retry-exp"), owner_name="张三")["experiment"][
+                "experiment_id"
+            ]
+            transport.release.set()
+            transport.fail = True
+
+            with self.assertRaises(LeaseConflictError):
+                svc.confirm_experiment_async(exp_id, expected_version=1, idempotency_key="retry-idem")
+            self.assertEqual(svc.repo.list_jobs(), [])
+            self.assertIsNone(svc.repo.get_lease("node-a"))
+
+            transport.fail = False
+            job = svc.confirm_experiment_async(exp_id, expected_version=1, idempotency_key="retry-idem")
+            self.assertEqual(job["status"], "running")
+            self.assertTrue(started.wait(timeout=5.0))
+            release.set()
+            waited = svc.wait_job(job["job_id"], max_wait_sec=10.0)
             self.assertEqual(waited["status"], "completed")
 
     def test_lease_renewal_failure_is_fatal_even_with_continue_on_failure(self) -> None:

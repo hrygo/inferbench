@@ -1210,6 +1210,22 @@ class ControlPlaneService:
                         pass
                 raise
 
+            job_id = generate_id("job")
+            rec: dict[str, Any] = {
+                "job_id": job_id,
+                "experiment_id": experiment_id,
+                "idempotency_key": idempotency_key,
+                "status": "running",
+                "run_id": run_id,
+                "run": None,
+                "error": None,
+            }
+            # Expose the in-flight reservation in memory so a concurrent duplicate with the
+            # same idempotency key returns this job instead of hitting the lease we just took.
+            # It is persisted only after every node agent has confirmed its lease.
+            self._jobs[job_id] = rec
+            self._prune_cache_locked(self._jobs, self._max_cached_jobs)
+
         # Agent HTTP calls can take seconds; keep them outside the service lock so other
         # users' job polling and event reads stay responsive.
         acquired_agent_nodes: list[Any] = []
@@ -1233,6 +1249,10 @@ class ControlPlaneService:
                     self.repo.release_lease(node_id, run_id=run_id)
                 except Exception:
                     pass
+            with self._lock:
+                # Drop the placeholder so a retry with the same idempotency key can run
+                # again instead of replaying a job that never started.
+                self._jobs.pop(job_id, None)
             raise
 
         reservation = RunReservation(
@@ -1242,19 +1262,7 @@ class ControlPlaneService:
             lease_ttl_sec=lease_ttl_sec,
             target_node_ids=tuple(node.node_id for node in target_nodes),
         )
-        job_id = generate_id("job")
-        rec: dict[str, Any] = {
-            "job_id": job_id,
-            "experiment_id": experiment_id,
-            "idempotency_key": idempotency_key,
-            "status": "running",
-            "run_id": run_id,
-            "run": None,
-            "error": None,
-        }
         with self._lock:
-            self._jobs[job_id] = rec
-            self._prune_cache_locked(self._jobs, self._max_cached_jobs)
             self._persist_job(job_id, rec)
 
         def _release_reservation() -> None:
