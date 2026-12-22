@@ -325,9 +325,181 @@ class TestLoadGenHttpx(unittest.TestCase):
             res = engine.run(spec, work_dir=Path(td), job_id="job_tool_gate")
         self.assertEqual(res.normalized.total_requests, 1)
         self.assertEqual(res.traces[0].completion_tokens, 10)
+        self.assertEqual(res.traces[0].token_count_source, "usage")
+        self.assertEqual(res.traces[0].tpot_basis, "usage_duration")
+        self.assertEqual(res.traces[0].itl_basis, "unavailable_multi_token_chunks")
+        self.assertEqual(res.traces[0].reasoning_tokens, 4)
+        self.assertEqual(res.normalized.extra["token_count_source"], "usage")
         self.assertAlmostEqual(res.traces[0].tpot_ms or 0.0, 100.0, places=0)
         self.assertEqual(res.normalized.extra["tool_call_validation"]["tool_call_valid_rate"], 1.0)
         self.assertEqual(res.normalized.extra["reasoning_tokens_ratio"], 0.4)
+
+    def test_multi_token_chunk_without_generation_duration_uses_usage_and_marks_chunk_approx(self) -> None:
+        req = PlannedRequest(
+            req_id="r_multi", template_id="smoke", worker_url=_local_url(30000), payload={}, prompt_tokens_est=32
+        )
+        base = time.monotonic()
+        trace = HttpxAsyncLoadGen._finalize_trace(
+            req=req,
+            prompt_sha="sha",
+            ts_start=1,
+            t_start=base,
+            first_token_t=base + 0.04,
+            token_times=[base + 0.04, base + 0.22],
+            content_chunks=["hello world foo", "bar baz qux"],
+            finish_reason="stop",
+            http_status=200,
+            err_code="",
+            usage={"completion_tokens": 10},
+        )
+        self.assertEqual(trace.completion_tokens, 10)
+        self.assertEqual(trace.token_count_source, "usage")
+        self.assertEqual(trace.tpot_basis, "chunk_approx")
+        self.assertAlmostEqual(trace.tpot_ms or 0.0, 20.0, places=1)
+        self.assertIsNone(trace.itl_ms)
+        self.assertEqual(trace.itl_basis, "unavailable_multi_token_chunks")
+
+    def test_missing_usage_marks_chunk_fallback_and_approx_basis(self) -> None:
+        lines = [
+            _sse_frame({"choices": [{"delta": {"content": "one "}}]}),
+            _sse_frame({"choices": [{"delta": {"content": "two "}}]}),
+            _sse_frame({"choices": [{"delta": {"content": "three"}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+        client = _FakeAsyncClient(lines)
+        req = PlannedRequest(
+            req_id="r_no_usage",
+            template_id="smoke",
+            worker_url=_local_url(30000),
+            payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            prompt_tokens_est=12,
+        )
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        trace, _ = asyncio.run(
+            engine._send_one_httpx(
+                client, req, {"Content-Type": "application/json"}, stop_ev=threading.Event()
+            )
+        )
+        self.assertEqual(trace.completion_tokens, 3)
+        self.assertEqual(trace.token_count_source, "chunk_fallback")
+        self.assertEqual(trace.tpot_basis, "chunk_approx")
+        self.assertEqual(trace.itl_basis, "chunk_approx")
+        spec = StageSpec(seq_no=1, stage_name="s", node_id="n1", profile="smoke", concurrency=1, num_requests=1)
+        norm = engine._aggregate(spec=spec, traces=[trace], wall_sec=1.0, meta={})
+        self.assertEqual(norm.extra["token_count_source"], "chunk_fallback")
+        self.assertEqual(norm.extra["token_count_source_breakdown"], {"usage": 0, "chunk_fallback": 1})
+        self.assertEqual(norm.extra["timing_basis"]["tpot"], "chunk_approx")
+        self.assertEqual(norm.extra["timing_basis"]["itl"], "chunk_approx")
+
+    def test_httpx_falls_back_when_server_rejects_stream_options(self) -> None:
+        if httpx_engine.httpx is None:  # pragma: no cover
+            self.skipTest("httpx not installed")
+        ok_lines = [
+            _sse_frame({"choices": [{"delta": {"content": "hello"}}]}),
+            _sse_frame({"choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+
+        class _RejectStreamOptionsStream(_FakeAsyncSSEStream):
+            def __init__(self, status_code: int, lines: list[str], error_body: bytes = b"") -> None:
+                super().__init__(lines, status_code=status_code)
+                self._error_body = error_body
+
+            async def aread(self) -> bytes:
+                return self._error_body
+
+        class _RejectingClient:
+            def __init__(self) -> None:
+                self.payloads: list[dict[str, object]] = []
+
+            async def __aenter__(self) -> _RejectingClient:
+                return self
+
+            async def __aexit__(self, *args: object) -> bool:
+                return False
+
+            def stream(self, method: str, url: str, *, json: dict[str, object], headers: dict[str, str]):
+                self.payloads.append(json)
+                if "stream_options" in json:
+                    return _RejectStreamOptionsStream(
+                        422,
+                        [],
+                        b'{"detail":[{"msg":"Extra inputs are not permitted","loc":["body","stream_options"]}]}',
+                    )
+                return _RejectStreamOptionsStream(200, ok_lines)
+
+        client = _RejectingClient()
+        planned = [
+            PlannedRequest(
+                req_id=f"req_{i}",
+                template_id="smoke",
+                worker_url=_local_url(30000),
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                prompt_tokens_est=16,
+            )
+            for i in range(2)
+        ]
+        spec = StageSpec(seq_no=1, stage_name="so_fb", node_id="n1", profile="smoke", concurrency=1, num_requests=2)
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        with mock.patch.object(httpx_engine.httpx, "AsyncClient", return_value=client):
+            traces, meta = asyncio.run(engine._execute_httpx(planned, spec=spec, stop_ev=threading.Event()))
+        self.assertEqual(len(traces), 2)
+        self.assertTrue(all(t.http_status == 200 and not t.error_code for t in traces))
+        self.assertTrue(all(t.token_count_source == "chunk_fallback" for t in traces))
+        self.assertTrue(meta["stream_options_rejected"])
+        self.assertEqual(meta["stream_options_fallback_count"], 1)
+        self.assertEqual(len(client.payloads), 3)
+        self.assertIn("stream_options", client.payloads[0])
+        self.assertNotIn("stream_options", client.payloads[1])
+        self.assertNotIn("stream_options", client.payloads[2])
+
+    def test_urllib_falls_back_when_server_rejects_stream_options(self) -> None:
+        import urllib.error
+
+        seen_payloads: list[dict[str, object]] = []
+        ok_body = (
+            _sse_frame({"choices": [{"delta": {"content": "ok"}}]})
+            + "\n\n"
+            + _sse_frame({"choices": [{"delta": {"content": "!"}, "finish_reason": "stop"}]})
+            + "\n\ndata: [DONE]\n\n"
+        ).encode("utf-8")
+
+        def _urlopen(req: object, timeout: float = 10.0) -> _FakeSSEResponse:
+            data = json.loads(getattr(req, "data").decode("utf-8"))
+            seen_payloads.append(data)
+            if "stream_options" in data:
+                raise urllib.error.HTTPError(
+                    url="http://127.0.0.1:30000/v1/chat/completions",
+                    code=400,
+                    msg="Bad Request",
+                    hdrs=None,  # type: ignore[arg-type]
+                    fp=io.BytesIO(b'{"error":"unrecognized field: stream_options"}'),
+                )
+            return _FakeSSEResponse(ok_body)
+
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="so_urllib",
+            node_id="n1",
+            profile="smoke",
+            target_urls=(_local_url(30000),),
+            concurrency=1,
+            num_requests=2,
+            prompt_tokens=32,
+            max_tokens=16,
+        )
+        with (
+            mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx", None),
+            mock.patch("urllib.request.urlopen", side_effect=_urlopen),
+            tempfile.TemporaryDirectory() as td,
+        ):
+            res = engine.run(spec, work_dir=Path(td), job_id="job_so_urllib")
+        self.assertEqual(res.normalized.ok_count, 2)
+        self.assertEqual(res.normalized.error_count, 0)
+        self.assertTrue(res.normalized.extra["stream_options_rejected"])
+        self.assertEqual(res.normalized.extra["token_count_source"], "chunk_fallback")
+        self.assertEqual(len(seen_payloads), 3)
 
 
 if __name__ == "__main__":
