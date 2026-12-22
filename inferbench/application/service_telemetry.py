@@ -1,0 +1,236 @@
+"""Fan-out multi-node telemetry collection and dual-caliber (service-scoped + whole-node) attribution."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from typing import Any
+
+from inferbench.domain.models import Node, TelemetrySample
+from inferbench.domain.policies import HBM_LIVE_ABORT_PCT
+from inferbench.ports.transport import NodeTelemetryTransportPort
+
+
+@dataclass(frozen=True)
+class MemberTelemetryRecord:
+    """Single member node telemetry snapshot with both service-scoped and whole-node audit views."""
+
+    node_id: str
+    role: str
+    sample: TelemetrySample
+    scoped_device_indices: tuple[int, ...] = ()
+    scoped_hbm_peak_pct: float | None = None
+    scoped_card_util_avg_pct: float | None = None
+    audit_cards: tuple[dict[str, Any], ...] = ()
+    error: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "node_id": self.node_id,
+            "role": self.role,
+            "scoped_device_indices": list(self.scoped_device_indices),
+            "scoped_hbm_peak_pct": self.scoped_hbm_peak_pct,
+            "scoped_card_util_avg_pct": self.scoped_card_util_avg_pct,
+            "engine_retracted_total": self.sample.engine_retracted_total,
+            "engine_kv_cache_usage_pct": self.sample.engine_kv_cache_usage_pct,
+            "engine_cache_hit_rate": self.sample.engine_cache_hit_rate,
+            "engine_running_requests": self.sample.engine_running_requests,
+            "engine_queue_depth": self.sample.engine_queue_depth,
+            "audit_cards": list(self.audit_cards),
+            "error": self.error,
+        }
+
+
+@dataclass(frozen=True)
+class ServiceTelemetryAggregate:
+    """Aggregated telemetry across all member nodes of a logical InferenceService."""
+
+    service_id: str
+    records: tuple[MemberTelemetryRecord, ...] = ()
+    hbm_peak_pct: float | None = None
+    hbm_peak_node_id: str = ""
+    card_util_avg_pct: float | None = None
+    engine_retracted_total: int | None = None
+    role_breakdown: dict[str, dict[str, Any]] = field(default_factory=dict)
+    errors: dict[str, str] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "service_id": self.service_id,
+            "hbm_peak_pct": self.hbm_peak_pct,
+            "hbm_peak_node_id": self.hbm_peak_node_id,
+            "card_util_avg_pct": self.card_util_avg_pct,
+            "engine_retracted_total": self.engine_retracted_total,
+            "role_breakdown": dict(self.role_breakdown),
+            "errors": dict(self.errors),
+            "members": [r.to_dict() for r in self.records],
+        }
+
+
+def slice_sample_for_devices(
+    sample: TelemetrySample,
+    *,
+    device_indices: tuple[int, ...] = (),
+) -> tuple[float | None, float | None, tuple[dict[str, Any], ...]]:
+    """Compute service-scoped HBM peak / util avg while annotating all cards for whole-node audit."""
+    scope_set = set(device_indices)
+    audit_cards: list[dict[str, Any]] = []
+    scoped_hbms: list[float] = []
+    scoped_utils: list[float] = []
+
+    for card in sample.cards:
+        in_scope = (not scope_set) or (card.card_index in scope_set)
+        card_dict = card.to_dict()
+        card_dict["in_service_scope"] = in_scope
+        audit_cards.append(card_dict)
+        if in_scope:
+            if card.hbm_pct is not None:
+                scoped_hbms.append(float(card.hbm_pct))
+            if card.util_pct is not None:
+                scoped_utils.append(float(card.util_pct))
+
+    if scoped_hbms:
+        scoped_hbm_peak: float | None = round(max(scoped_hbms), 2)
+    elif not scope_set:
+        scoped_hbm_peak = float(sample.hbm_peak_pct) if sample.hbm_peak_pct is not None else None
+    else:
+        # Never substitute the whole-node peak for an explicit device scope: other
+        # tenants may be driving cards outside this service's scope.
+        scoped_hbm_peak = None
+
+    if scoped_utils:
+        scoped_util_avg: float | None = round(sum(scoped_utils) / len(scoped_utils), 2)
+    elif not scope_set:
+        scoped_util_avg = float(sample.card_util_avg_pct) if sample.card_util_avg_pct is not None else None
+    else:
+        scoped_util_avg = None
+
+    return scoped_hbm_peak, scoped_util_avg, tuple(audit_cards)
+
+
+def aggregate_member_samples(
+    *,
+    service_id: str,
+    samples_by_node: Mapping[str, TelemetrySample],
+    member_devices: Mapping[str, tuple[int, ...]] | None = None,
+    member_roles: Mapping[str, str] | None = None,
+    errors_by_node: Mapping[str, str] | None = None,
+) -> ServiceTelemetryAggregate:
+    """Aggregate per-node TelemetrySamples into dual-caliber service telemetry."""
+    dev_map = member_devices or {}
+    role_map = member_roles or {}
+    err_map = errors_by_node or {}
+
+    records: list[MemberTelemetryRecord] = []
+    peak_hbm: float | None = None
+    peak_node = ""
+    util_vals: list[float] = []
+    retracted_sum = 0
+    has_retracted = False
+    by_role: dict[str, list[MemberTelemetryRecord]] = {}
+
+    for node_id in sorted(samples_by_node):
+        sample = samples_by_node[node_id]
+        devs = tuple(sorted({int(x) for x in dev_map.get(node_id, ())}))
+        role = str(role_map.get(node_id) or "unified").strip().lower()
+        s_hbm, s_util, audit_cards = slice_sample_for_devices(sample, device_indices=devs)
+        rec = MemberTelemetryRecord(
+            node_id=node_id,
+            role=role,
+            sample=sample,
+            scoped_device_indices=devs,
+            scoped_hbm_peak_pct=s_hbm,
+            scoped_card_util_avg_pct=s_util,
+            audit_cards=audit_cards,
+            error=str(err_map.get(node_id) or ""),
+        )
+        records.append(rec)
+        by_role.setdefault(role, []).append(rec)
+        if s_hbm is not None and (peak_hbm is None or s_hbm > peak_hbm):
+            peak_hbm = s_hbm
+            peak_node = node_id
+        if s_util is not None:
+            util_vals.append(s_util)
+        if sample.engine_retracted_total is not None:
+            retracted_sum += int(sample.engine_retracted_total)
+            has_retracted = True
+
+    role_breakdown: dict[str, dict[str, Any]] = {}
+    for role, role_recs in sorted(by_role.items()):
+        r_hbms = [r.scoped_hbm_peak_pct for r in role_recs if r.scoped_hbm_peak_pct is not None]
+        r_utils = [r.scoped_card_util_avg_pct for r in role_recs if r.scoped_card_util_avg_pct is not None]
+        r_retr = [int(r.sample.engine_retracted_total) for r in role_recs if r.sample.engine_retracted_total is not None]
+        role_breakdown[role] = {
+            "node_ids": [r.node_id for r in role_recs],
+            "hbm_peak_pct": round(max(r_hbms), 2) if r_hbms else None,
+            "card_util_avg_pct": round(sum(r_utils) / len(r_utils), 2) if r_utils else None,
+            "engine_retracted_total": sum(r_retr) if r_retr else None,
+        }
+
+    return ServiceTelemetryAggregate(
+        service_id=service_id,
+        records=tuple(records),
+        hbm_peak_pct=round(peak_hbm, 2) if peak_hbm is not None else None,
+        hbm_peak_node_id=peak_node,
+        card_util_avg_pct=round(sum(util_vals) / len(util_vals), 2) if util_vals else None,
+        engine_retracted_total=retracted_sum if has_retracted else None,
+        role_breakdown=role_breakdown,
+        errors=dict(err_map),
+    )
+
+
+def collect_service_telemetry(
+    nodes: Sequence[Node],
+    *,
+    service_id: str,
+    transport: NodeTelemetryTransportPort,
+    member_devices: Mapping[str, tuple[int, ...]] | None = None,
+    member_metrics_urls: Mapping[str, tuple[str, ...]] | None = None,
+    member_roles: Mapping[str, str] | None = None,
+) -> ServiceTelemetryAggregate:
+    """Concurrently collect telemetry across all member nodes of a logical service."""
+    if not nodes:
+        return ServiceTelemetryAggregate(service_id=service_id)
+    urls_map = member_metrics_urls or {}
+
+    def _collect_one(node: Node) -> tuple[str, TelemetrySample | None, str]:
+        try:
+            sample = transport.collect_metrics(node, metrics_urls=tuple(urls_map.get(node.node_id, ())))
+            return node.node_id, sample, ""
+        except Exception as exc:
+            return node.node_id, None, str(exc)
+
+    if len(nodes) == 1:
+        results = [_collect_one(nodes[0])]
+    else:
+        with ThreadPoolExecutor(max_workers=min(8, len(nodes))) as pool:
+            results = list(pool.map(_collect_one, nodes))
+
+    samples_by_node: dict[str, TelemetrySample] = {}
+    errors_by_node: dict[str, str] = {}
+    for nid, sample, err in results:
+        if sample is not None:
+            samples_by_node[nid] = sample
+        if err:
+            errors_by_node[nid] = err
+
+    return aggregate_member_samples(
+        service_id=service_id,
+        samples_by_node=samples_by_node,
+        member_devices=member_devices,
+        member_roles=member_roles,
+        errors_by_node=errors_by_node,
+    )
+
+
+def check_service_hbm_abort(
+    aggregate: ServiceTelemetryAggregate,
+    *,
+    threshold_pct: float = HBM_LIVE_ABORT_PCT,
+) -> tuple[bool, str]:
+    """Return ``(should_abort, reason)`` if any member's service-scoped HBM exceeds threshold."""
+    if aggregate.hbm_peak_pct is not None and float(aggregate.hbm_peak_pct) >= float(threshold_pct):
+        node_tag = f"@{aggregate.hbm_peak_node_id}" if aggregate.hbm_peak_node_id else ""
+        return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"
+    return False, ""

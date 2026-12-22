@@ -93,7 +93,9 @@ if BaseModel is not None:
     class StagePlanItem(BaseModel):
         seq_no: int | None = None
         stage_name: str
-        node_id: str
+        node_id: str = ""
+        service_id: str | None = None
+        isolation_policy: str | None = None
         profile: str = "ab"
         load_mode: str = "remote"
         engine: str = "httpx"
@@ -114,7 +116,9 @@ if BaseModel is not None:
         stages: list[StagePlanItem] = Field(default_factory=list)
 
     class ExperimentComposeRequest(BaseModel):
-        node_id: str
+        node_id: str = ""
+        service_id: str = ""
+        isolation_policy: str = ""
         recipe_id: str | None = None
         atom_ids: list[str] = Field(default_factory=list)
         model: str = "DeepSeek-V4-Flash"

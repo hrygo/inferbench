@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -33,6 +34,7 @@ from inferbench.domain.models import (
 from inferbench.domain.protocol import assert_experiment_transition
 
 _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
+_MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 
 
 class OptimisticLockError(RuntimeError):
@@ -67,8 +69,11 @@ class SqliteExperimentRepo:
 
     def _init_schema(self) -> None:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
+        ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
+            if ddl_004:
+                conn.executescript(ddl_004)
             # Existing single-file control-plane databases predate the lightweight
             # owner/lock metadata. Additive ALTERs keep upgrades in place.
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
@@ -531,6 +536,19 @@ class SqliteExperimentRepo:
 
     def acquire_lease(self, lease: Lease) -> Lease:
         with self._write_lock, self._connect() as conn:
+            scope_conflict = conn.execute(
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? AND run_id != ? "
+                "ORDER BY expires_at DESC LIMIT 1",
+                (lease.node_id, lease.acquired_at, lease.run_id),
+            ).fetchone()
+            if scope_conflict is not None:
+                owner = str(scope_conflict["owner_name"] or scope_conflict["holder"] or "unknown")
+                exp_txt = str(scope_conflict["experiment_id"] or "unknown")
+                raise LeaseConflictError(
+                    f"Node {lease.node_id} is leased by {owner} "
+                    f"(run={scope_conflict['run_id']}, experiment={exp_txt}) "
+                    f"until {scope_conflict['expires_at']}"
+                )
             existing = conn.execute(
                 "SELECT * FROM leases WHERE node_id = ?", (lease.node_id,)
             ).fetchone()
@@ -587,11 +605,29 @@ class SqliteExperimentRepo:
         )
 
     def get_lease(self, node_id: str) -> Lease | None:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM leases WHERE node_id = ?", (node_id,)).fetchone()
-        if not row:
-            return None
-        return Lease.from_dict(dict(row))
+            legacy = Lease.from_dict(dict(row)) if row else None
+            if legacy is not None and legacy.expires_at > now_iso:
+                return legacy
+            active_scope = conn.execute(
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? "
+                "ORDER BY expires_at DESC, acquired_at ASC LIMIT 1",
+                (node_id, now_iso),
+            ).fetchone()
+        if active_scope is not None:
+            return Lease(
+                node_id=node_id,
+                run_id=str(active_scope["run_id"]),
+                idempotency_key=str(active_scope["idempotency_key"]),
+                holder=str(active_scope["holder"] or ""),
+                acquired_at=str(active_scope["acquired_at"] or ""),
+                expires_at=str(active_scope["expires_at"] or ""),
+                owner_name=str(active_scope["owner_name"] or ""),
+                experiment_id=str(active_scope["experiment_id"] or ""),
+            )
+        return legacy
 
     def release_lease(self, node_id: str, *, run_id: str) -> bool:
         with self._write_lock, self._connect() as conn:

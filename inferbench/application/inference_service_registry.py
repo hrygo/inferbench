@@ -1,0 +1,472 @@
+"""Application registry for logical InferenceService materialization, overrides, and CRUD."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from datetime import datetime, timezone
+from typing import Any, Mapping
+
+from inferbench.application.topology_service import TopologyService
+from inferbench.domain.inference_service import (
+    VALID_SERVICE_STATUSES,
+    InferenceService,
+    IsolationPolicy,
+    ServiceMember,
+    ServiceSource,
+    TargetKind,
+    canonical_service_id,
+)
+from inferbench.domain.targeting import normalize_endpoint_origin
+from inferbench.ports.services import InferenceServiceRepoPort, ServiceConflictError
+from inferbench.ports.storage import ExperimentRepoPort
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _parse_iso_ts(raw: str | None) -> float | None:
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _validate_urls(raw_urls: Any) -> tuple[str, ...]:
+    if not isinstance(raw_urls, (list, tuple)):
+        raise ValueError("entry_urls must be a list of http/https URLs")
+    out: list[str] = []
+    for item in raw_urls:
+        url = str(item or "").strip()
+        if not url:
+            continue
+        if normalize_endpoint_origin(url) is None:
+            raise ValueError(f"Invalid http/https entry URL: {url!r}")
+        if url not in out:
+            out.append(url)
+    return tuple(out)
+
+
+def _derive_fingerprint(payload: Mapping[str, Any]) -> str:
+    blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+class InferenceServiceRegistry:
+    """Materializes logical services from global topology and handles manual CRUD/overrides."""
+
+    def __init__(
+        self,
+        service_repo: InferenceServiceRepoPort,
+        node_repo: ExperimentRepoPort,
+        topology_service: TopologyService,
+        *,
+        stale_archive_ttl_sec: int = 86400,
+    ) -> None:
+        self._service_repo = service_repo
+        self._node_repo = node_repo
+        self._topology = topology_service
+        self._stale_archive_ttl_sec = max(60, int(stale_archive_ttl_sec))
+
+    def _active_leases_for_service(self, service: InferenceService, now_iso: str) -> list[dict[str, Any]]:
+        leases: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for sc in self._service_repo.list_lease_scopes_for_service(service.service_id, now_iso=now_iso):
+            leases.append(sc.to_dict())
+            seen.add((sc.node_id, sc.run_id))
+        for nid in service.member_node_ids():
+            legacy = self._node_repo.get_lease(nid)
+            if legacy is not None and legacy.expires_at > now_iso and (nid, legacy.run_id) not in seen:
+                leases.append(
+                    {
+                        "scope_id": "",
+                        "node_id": legacy.node_id,
+                        "service_id": "",
+                        "run_id": legacy.run_id,
+                        "experiment_id": legacy.experiment_id,
+                        "idempotency_key": legacy.idempotency_key,
+                        "holder": legacy.holder,
+                        "owner_name": legacy.owner_name,
+                        "device_scope": None,
+                        "acquired_at": legacy.acquired_at,
+                        "expires_at": legacy.expires_at,
+                    }
+                )
+        return leases
+
+    def _serialize_service(
+        self,
+        service: InferenceService,
+        *,
+        now_iso: str,
+        include_node_status: bool = False,
+    ) -> dict[str, Any]:
+        d = service.to_dict()
+        d["effective_entry_urls"] = list(service.effective_entry_urls())
+        d["active_leases"] = self._active_leases_for_service(service, now_iso)
+        if include_node_status:
+            node_states: dict[str, str] = {}
+            for nid in service.member_node_ids():
+                node = self._node_repo.get_node(nid)
+                node_states[nid] = node.status.value if node is not None else "missing"
+            d["member_node_status"] = node_states
+        return d
+
+    def sync_from_global_topology(self) -> dict[str, int]:
+        """Materialize discovered InferenceServices from the global topology graph.
+
+        Preserves ``user_overrides`` verbatim and never physically deletes absent
+        discovered services (transitions ``active -> stale -> archived``).
+        """
+        now_iso = _utc_now_iso()
+        now_ts = _parse_iso_ts(now_iso) or 0.0
+        graph = self._topology.build_global_topology()
+        clusters = list(graph.get("clusters") or ())
+        instances_by_id: dict[str, Mapping[str, Any]] = {}
+        for inst in (graph.get("instances") or graph.get("services") or ()):
+            if isinstance(inst, Mapping) and inst.get("instance_id"):
+                instances_by_id[str(inst["instance_id"])] = inst
+
+        seen_ids: set[str] = set()
+        created = 0
+        updated = 0
+
+        for cluster in clusters:
+            if not isinstance(cluster, Mapping):
+                continue
+            cluster_id = str(cluster.get("cluster_id") or "").strip()
+            if not cluster_id:
+                continue
+            service_id = canonical_service_id(ServiceSource.DISCOVERED, cluster_id)
+            seen_ids.add(service_id)
+            existing = self._service_repo.get_service(service_id)
+
+            raw_member_ids: list[str] = []
+            for key in ("member_instance_ids", "router_ids", "prefill_ids", "decode_ids", "unified_ids"):
+                raw_member_ids.extend(str(x) for x in (cluster.get(key) or ()) if str(x).strip())
+            member_ids = list(dict.fromkeys(raw_member_ids))
+            members: list[ServiceMember] = []
+            entry_urls: list[str] = []
+            models: list[str] = list(dict.fromkeys(str(m) for m in (cluster.get("models") or ()) if str(m).strip()))
+            has_router = bool(cluster.get("router_ids"))
+            dp_size = 1
+
+            for iid in sorted(member_ids):
+                inst = instances_by_id.get(iid) or {}
+                node_id = str(inst.get("node_id") or "").strip()
+                role = str(inst.get("role") or "unified").strip().lower()
+                if role in ("router", "coordinator"):
+                    has_router = True
+                par = inst.get("parallelism") or {}
+                if isinstance(par, Mapping):
+                    try:
+                        dp_size = max(dp_size, int(par.get("dp_size") or 1))
+                    except (TypeError, ValueError):
+                        pass
+                raw_devs = inst.get("physical_device_indices") or ()
+                phys_devs = tuple(sorted({int(x) for x in raw_devs if str(x).strip().isdigit()}))
+                attr_src = str(inst.get("device_attribution_source") or "unknown").strip().lower()
+                metrics_urls: list[str] = []
+                for ep in (inst.get("endpoints") or ()):
+                    if not isinstance(ep, Mapping):
+                        continue
+                    url = str(ep.get("url") or "").strip()
+                    if not url:
+                        continue
+                    if ep.get("is_loadgen_target") and bool(ep.get("reachable", True)) and url not in entry_urls:
+                        entry_urls.append(url)
+                    if ep.get("is_metrics_target") and bool(ep.get("reachable", True)) and url not in metrics_urls:
+                        metrics_urls.append(url)
+                if node_id:
+                    members.append(
+                        ServiceMember(
+                            node_id=node_id,
+                            instance_id=iid,
+                            role=role,
+                            physical_device_indices=phys_devs,
+                            device_attribution_source=attr_src,
+                            metrics_urls=tuple(metrics_urls),
+                        )
+                    )
+
+            for ep_url in (cluster.get("entry_urls") or ()):
+                u = str(ep_url or "").strip()
+                if u and u not in entry_urls:
+                    entry_urls.append(u)
+            for rec in (cluster.get("recommended_loadgen_endpoints") or ()):
+                u = str(rec.get("url") if isinstance(rec, Mapping) else rec or "").strip()
+                if u and u not in entry_urls:
+                    entry_urls.append(u)
+
+            architecture = str(cluster.get("deployment_pattern") or cluster.get("architecture") or "standalone")
+            default_kind = TargetKind.ROUTER if has_router else TargetKind.DIRECT
+            default_name = str(cluster.get("name") or cluster.get("display_name") or "").strip() or (
+                f"{models[0]} ({cluster_id})" if models else cluster_id
+            )
+            discovered_snapshot = {
+                "cluster_id": cluster_id,
+                "display_name": default_name,
+                "target_kind": default_kind.value,
+                "architecture": architecture,
+                "dp_size": dp_size,
+                "entry_urls": entry_urls,
+                "models": models,
+                "members": [m.to_dict() for m in members],
+            }
+            fp = _derive_fingerprint(discovered_snapshot)
+
+            overrides = dict(existing.user_overrides) if existing else {}
+            display_name = str(overrides.get("display_name") or default_name).strip() or default_name
+            eff_kind_raw = str(overrides.get("target_kind") or default_kind.value).strip()
+            eff_kind = TargetKind(eff_kind_raw) if eff_kind_raw in {k.value for k in TargetKind} else default_kind
+            eff_policy_raw = str(
+                overrides.get("isolation_policy")
+                or (existing.isolation_policy.value if existing else IsolationPolicy.EXCLUSIVE_NODES.value)
+            ).strip()
+            eff_policy = (
+                IsolationPolicy(eff_policy_raw)
+                if eff_policy_raw in {p.value for p in IsolationPolicy}
+                else IsolationPolicy.EXCLUSIVE_NODES
+            )
+            try:
+                eff_dp = max(1, int(overrides.get("dp_size") or dp_size))
+            except (TypeError, ValueError):
+                eff_dp = dp_size
+
+            merged_urls = tuple(
+                dict.fromkeys(
+                    [*entry_urls, *(str(u).strip() for u in (overrides.get("entry_urls") or ()) if str(u).strip())]
+                )
+            )
+            override_members = overrides.get("members")
+            effective_members = tuple(members)
+            if isinstance(override_members, list):
+                override_parsed = tuple(
+                    ServiceMember.from_dict(m) for m in override_members if isinstance(m, Mapping)
+                )
+                if override_parsed:
+                    effective_members = override_parsed
+            effective_status = "archived" if existing is not None and existing.status == "archived" else "active"
+            svc = InferenceService(
+                service_id=service_id,
+                display_name=display_name,
+                source=ServiceSource.DISCOVERED,
+                target_kind=eff_kind,
+                entry_urls=merged_urls,
+                models=tuple(models),
+                architecture=architecture,
+                dp_size=eff_dp,
+                members=effective_members,
+                isolation_policy=eff_policy,
+                topology_fingerprint=fp,
+                status=effective_status,
+                user_overrides=overrides,
+                discovered_snapshot=discovered_snapshot,
+                created_at=existing.created_at if existing else now_iso,
+                updated_at=now_iso,
+                last_seen_at=now_iso,
+            )
+            self._service_repo.upsert_service(svc)
+            if existing is None:
+                created += 1
+            else:
+                updated += 1
+
+        marked_stale = 0
+        archived = 0
+        for svc in self._service_repo.list_services(source=ServiceSource.DISCOVERED.value):
+            if svc.service_id in seen_ids or svc.status == "archived":
+                continue
+            last_seen_ts = _parse_iso_ts(svc.last_seen_at) or _parse_iso_ts(svc.updated_at) or now_ts
+            if svc.status == "active":
+                self._service_repo.upsert_service(
+                    InferenceService(**{**svc.__dict__, "status": "stale", "updated_at": now_iso})
+                )
+                marked_stale += 1
+            elif svc.status == "stale" and (now_ts - last_seen_ts) >= self._stale_archive_ttl_sec:
+                self._service_repo.upsert_service(
+                    InferenceService(**{**svc.__dict__, "status": "archived", "updated_at": now_iso})
+                )
+                archived += 1
+
+        return {"created": created, "updated": updated, "marked_stale": marked_stale, "archived": archived}
+
+    def list_services(
+        self,
+        *,
+        source: str | None = None,
+        target_kind: str | None = None,
+        status: str | None = None,
+        node_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        now_iso = _utc_now_iso()
+        items = self._service_repo.list_services(
+            source=source,
+            target_kind=target_kind,
+            status=status,
+            node_id=node_id,
+        )
+        return [self._serialize_service(svc, now_iso=now_iso) for svc in items]
+
+    def get_service(self, service_id: str) -> dict[str, Any]:
+        svc = self._service_repo.get_service(service_id)
+        if svc is None:
+            raise KeyError(f"Service not found: {service_id}")
+        return self._serialize_service(svc, now_iso=_utc_now_iso(), include_node_status=True)
+
+    def create_service(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        now_iso = _utc_now_iso()
+        display_name = str(payload.get("display_name") or "").strip()
+        if not display_name:
+            raise ValueError("display_name is required")
+        src_raw = str(payload.get("source") or ServiceSource.EXTERNAL_GATEWAY.value).strip()
+        source = ServiceSource(src_raw)
+        if source == ServiceSource.DISCOVERED:
+            raise ValueError("Cannot manually create a discovered service; use composite or external_gateway")
+        default_kind = (
+            TargetKind.GATEWAY if source == ServiceSource.EXTERNAL_GATEWAY else TargetKind.DIRECT
+        )
+        target_kind = TargetKind(str(payload.get("target_kind") or default_kind.value).strip())
+        entry_urls = _validate_urls(payload.get("entry_urls") or ())
+        if not entry_urls:
+            raise ValueError("At least one valid http/https entry_url is required")
+        raw_members = payload.get("members") or ()
+        members = tuple(ServiceMember.from_dict(m) for m in raw_members if isinstance(m, Mapping))
+        if source == ServiceSource.COMPOSITE and not members:
+            raise ValueError("composite service requires at least one member")
+        policy = IsolationPolicy(
+            str(payload.get("isolation_policy") or IsolationPolicy.EXCLUSIVE_NODES.value).strip()
+        )
+        models = tuple(dict.fromkeys(str(m).strip() for m in (payload.get("models") or ()) if str(m).strip()))
+        architecture = str(
+            payload.get("architecture")
+            or ("gateway" if source == ServiceSource.EXTERNAL_GATEWAY else "composite")
+        ).strip()
+        dp_size = max(1, int(payload.get("dp_size") or 1))
+
+        explicit_id = str(payload.get("service_id") or "").strip()
+        if explicit_id:
+            service_id = explicit_id
+        else:
+            key = f"{display_name}|{','.join(sorted(entry_urls))}|{','.join(sorted(m.node_id for m in members))}"
+            service_id = canonical_service_id(source, key)
+        if self._service_repo.get_service(service_id) is not None:
+            raise ServiceConflictError(f"Service already exists: {service_id}")
+
+        svc = InferenceService(
+            service_id=service_id,
+            display_name=display_name,
+            source=source,
+            target_kind=target_kind,
+            entry_urls=entry_urls,
+            models=models,
+            architecture=architecture,
+            dp_size=dp_size,
+            members=members,
+            isolation_policy=policy,
+            topology_fingerprint=_derive_fingerprint(
+                {"entry_urls": entry_urls, "members": [m.to_dict() for m in members], "dp_size": dp_size}
+            ),
+            status="active",
+            user_overrides={},
+            discovered_snapshot={},
+            created_at=now_iso,
+            updated_at=now_iso,
+            last_seen_at=now_iso,
+        )
+        self._service_repo.upsert_service(svc)
+        return self._serialize_service(svc, now_iso=now_iso, include_node_status=True)
+
+    def update_service(self, service_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        svc = self._service_repo.get_service(service_id)
+        if svc is None:
+            raise KeyError(f"Service not found: {service_id}")
+        now_iso = _utc_now_iso()
+        overrides = dict(svc.user_overrides)
+
+        display_name = svc.display_name
+        if "display_name" in payload and payload["display_name"] is not None:
+            display_name = str(payload["display_name"]).strip()
+            if not display_name:
+                raise ValueError("display_name cannot be empty")
+            overrides["display_name"] = display_name
+
+        target_kind = svc.target_kind
+        if "target_kind" in payload and payload["target_kind"] is not None:
+            target_kind = TargetKind(str(payload["target_kind"]).strip())
+            overrides["target_kind"] = target_kind.value
+
+        policy = svc.isolation_policy
+        if "isolation_policy" in payload and payload["isolation_policy"] is not None:
+            policy = IsolationPolicy(str(payload["isolation_policy"]).strip())
+            overrides["isolation_policy"] = policy.value
+
+        dp_size = svc.dp_size
+        if "dp_size" in payload and payload["dp_size"] is not None:
+            dp_size = max(1, int(payload["dp_size"]))
+            overrides["dp_size"] = dp_size
+
+        entry_urls = svc.entry_urls
+        if "entry_urls" in payload and payload["entry_urls"] is not None:
+            validated = _validate_urls(payload["entry_urls"])
+            if not validated:
+                raise ValueError("entry_urls cannot be empty")
+            entry_urls = validated
+            overrides["entry_urls"] = list(validated)
+
+        members = svc.members
+        if "members" in payload and payload["members"] is not None:
+            raw_members = payload["members"]
+            if not isinstance(raw_members, list):
+                raise ValueError("members must be a list")
+            members = tuple(ServiceMember.from_dict(m) for m in raw_members if isinstance(m, Mapping))
+            if svc.source == ServiceSource.DISCOVERED:
+                overrides["members"] = [m.to_dict() for m in members]
+
+        status = svc.status
+        if "status" in payload and payload["status"] is not None:
+            cand = str(payload["status"]).strip().lower()
+            if cand not in VALID_SERVICE_STATUSES:
+                raise ValueError(f"Unsupported status: {cand!r}")
+            status = cand
+
+        updated = InferenceService(
+            **{
+                **svc.__dict__,
+                "display_name": display_name,
+                "target_kind": target_kind,
+                "isolation_policy": policy,
+                "dp_size": dp_size,
+                "entry_urls": entry_urls,
+                "members": members,
+                "status": status,
+                "user_overrides": overrides,
+                "updated_at": now_iso,
+            }
+        )
+        self._service_repo.upsert_service(updated)
+        return self._serialize_service(updated, now_iso=now_iso, include_node_status=True)
+
+    def delete_service(self, service_id: str) -> dict[str, Any]:
+        svc = self._service_repo.get_service(service_id)
+        if svc is None:
+            raise KeyError(f"Service not found: {service_id}")
+        now_iso = _utc_now_iso()
+        active_leases = self._active_leases_for_service(svc, now_iso)
+        if active_leases:
+            raise ServiceConflictError(
+                f"Service {service_id} has {len(active_leases)} active lease(s); release or wait before deleting"
+            )
+        if svc.source == ServiceSource.DISCOVERED:
+            self._service_repo.upsert_service(
+                InferenceService(**{**svc.__dict__, "status": "archived", "updated_at": now_iso})
+            )
+            return {"service_id": service_id, "archived": True, "deleted": False}
+        self._service_repo.delete_service(service_id)
+        return {"service_id": service_id, "archived": False, "deleted": True}

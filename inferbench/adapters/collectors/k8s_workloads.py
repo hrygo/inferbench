@@ -99,7 +99,12 @@ class K8sInferenceWorkload:
     cluster_hint: str = ""
 
     def analyze_kwargs(self, *, node_id: str, host_ip: str) -> dict[str, Any]:
-        instance_key = f"{node_id}:{self.container.k8s_pod_name}:{self.container.name}:{self.primary_port}"
+        pod_ref = (
+            f"{self.container.k8s_namespace}/{self.container.k8s_pod_name}"
+            if self.container.k8s_namespace
+            else self.container.k8s_pod_name
+        )
+        instance_key = f"{node_id}:{pod_ref}:{self.container.name}:{self.primary_port}"
         return {
             "node_id": node_id,
             "host_ip": host_ip,
@@ -286,6 +291,21 @@ def _resolve_namespace(explicit: str, env: Mapping[str, str], root: Path) -> str
     return _safe_read_text(root / _SERVICE_ACCOUNT_DIR / "namespace")
 
 
+def _resolve_target_namespaces(explicit: str, env: Mapping[str, str], root: Path) -> tuple[list[str], str]:
+    """Return (target_namespaces, own_namespace). ['*'] requests cluster-wide listing."""
+    own = _resolve_namespace(explicit, env, root)
+    if explicit:
+        return [explicit.strip()], own
+    raw_multi = str(env.get("INFERBENCH_K8S_NAMESPACES") or "").strip()
+    if not raw_multi:
+        return ([own] if own else []), own
+    if raw_multi == "*":
+        return ["*"], own
+    parsed = [ns.strip() for ns in raw_multi.split(",") if ns.strip()]
+    deduped = list(dict.fromkeys(parsed))
+    return (deduped if deduped else ([own] if own else [])), own
+
+
 def _in_cluster_getter(
     root: Path,
     env: Mapping[str, str],
@@ -325,28 +345,32 @@ def _in_cluster_getter(
     return _get
 
 
-def _list_resource(
+def _list_resource_with_status(
     getter: K8sApiGetFn,
     namespace: str,
     resource: str,
     warnings: list[str],
     timeout_sec: float,
-) -> list[Any]:
-    path = f"/api/v1/namespaces/{urllib.parse.quote(namespace, safe='')}/{resource}"
+) -> tuple[list[Any], int]:
+    if namespace == "*":
+        path = f"/api/v1/{resource}"
+    else:
+        path = f"/api/v1/namespaces/{urllib.parse.quote(namespace, safe='')}/{resource}"
     try:
         status, body = getter(path, max(0.5, min(timeout_sec, 3.0)))
     except Exception as exc:  # noqa: BLE001 - network boundary; report type only
         warnings.append(f"k8s_{resource}_list_failed: {type(exc).__name__}")
-        return []
-    if not 200 <= int(status) < 300:
-        warnings.append(f"k8s_{resource}_list_http_{int(status)}")
-        return []
+        return [], 0
+    code = int(status)
+    if not 200 <= code < 300:
+        warnings.append(f"k8s_{resource}_list_http_{code}")
+        return [], code
     try:
         payload = json.loads(body)
     except (TypeError, ValueError) as exc:
         warnings.append(f"k8s_{resource}_list_parse_failed: {type(exc).__name__}")
-        return []
-    return _items(_mapping(payload).get("items"))
+        return [], code
+    return _items(_mapping(payload).get("items")), code
 
 
 def _service_records(
@@ -491,9 +515,10 @@ def discover_k8s_inference_workloads(
     """
     root = Path(fs_root)
     environ = env if env is not None else os.environ
-    eff_namespace = _resolve_namespace(namespace, environ, root)
-    if not eff_namespace:
+    target_namespaces, own_namespace = _resolve_target_namespaces(namespace, environ, root)
+    if not target_namespaces:
         return K8sDiscoveryResult(summary={"enabled": False, "reason": "namespace_unavailable"})
+    eff_namespace = own_namespace or (target_namespaces[0] if target_namespaces[0] != "*" else "default")
 
     warnings: list[str] = []
     getter = api_get
@@ -503,9 +528,31 @@ def discover_k8s_inference_workloads(
         summary = {"enabled": False, "reason": "in_cluster_api_unavailable"}
         return K8sDiscoveryResult(summary=summary, warnings=tuple(warnings))
 
-    pods = _list_resource(getter, eff_namespace, "pods", warnings, timeout_sec)
-    services = _list_resource(getter, eff_namespace, "services", warnings, timeout_sec)
-    endpoints = _list_resource(getter, eff_namespace, "endpoints", warnings, timeout_sec)
+    pods: list[Any] = []
+    services: list[Any] = []
+    endpoints: list[Any] = []
+    if target_namespaces == ["*"]:
+        p_items, p_code = _list_resource_with_status(getter, "*", "pods", warnings, timeout_sec)
+        if p_code == 403 and own_namespace:
+            warnings.append(f"k8s_cluster_wide_403_fallback:{own_namespace}")
+            target_namespaces = [own_namespace]
+        else:
+            pods.extend(p_items)
+            s_items, _ = _list_resource_with_status(getter, "*", "services", warnings, timeout_sec)
+            e_items, _ = _list_resource_with_status(getter, "*", "endpoints", warnings, timeout_sec)
+            services.extend(s_items)
+            endpoints.extend(e_items)
+            target_namespaces = []
+    for ns in target_namespaces:
+        p_items, p_code = _list_resource_with_status(getter, ns, "pods", warnings, timeout_sec)
+        if p_code == 403 and own_namespace and ns != own_namespace:
+            warnings.append(f"k8s_namespace_403_skipped:{ns}")
+            continue
+        pods.extend(p_items)
+        s_items, _ = _list_resource_with_status(getter, ns, "services", warnings, timeout_sec)
+        e_items, _ = _list_resource_with_status(getter, ns, "endpoints", warnings, timeout_sec)
+        services.extend(s_items)
+        endpoints.extend(e_items)
     service_records, endpoint_count = _service_records(services, endpoints, eff_namespace)
     effective_node_name = k8s_node_name
     if not effective_node_name:
@@ -587,9 +634,12 @@ def discover_k8s_inference_workloads(
             if not primary_port:
                 continue
             process_name = container_name
-            cluster_hint = cluster_override or labels.get("app.kubernetes.io/instance") or labels.get("app") or workload_name
-            if not cluster_hint and matched:
-                cluster_hint = matched[0]
+            cluster_hint = (
+                cluster_override
+                or labels.get("leaderworkerset.sigs.k8s.io/name")
+                or labels.get("app.kubernetes.io/instance")
+                or ""
+            )
             safe_ext: dict[str, Any] = {
                 "k8s": {
                     "node_name": str(spec.get("nodeName") or "")[:128],

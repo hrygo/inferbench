@@ -6,11 +6,20 @@ import hashlib
 import logging
 import threading
 import time
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 from inferbench.application.live_observer import LiveRunTracker
+from inferbench.application.service_leases import (
+    acquire_agent_leases_ordered,
+    build_plan_lease_scopes,
+    release_agent_leases_reverse,
+)
+from inferbench.application.service_telemetry import (
+    check_service_hbm_abort,
+    collect_service_telemetry,
+)
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -41,8 +50,9 @@ from inferbench.domain.policies import (
     evaluate_safety_gates,
 )
 from inferbench.domain.protocol import generate_id
-from inferbench.domain.targeting import validate_stage_target_urls
+from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
 from inferbench.ports.loadgen import LoadGenRouterPort
+from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort, TelemetryStorePort
 from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
@@ -59,6 +69,7 @@ class RunReservation:
     idempotency_key: str
     lease_ttl_sec: int
     target_node_ids: tuple[str, ...]
+    device_scopes: dict[str, tuple[int, ...] | None] = field(default_factory=dict)
 
 
 class _LeaseRenewalGuard:
@@ -116,6 +127,7 @@ class AutonomousRunUseCase:
         transport: NodeTransportPort,
         loadgen_router: LoadGenRouterPort,
         telemetry_store: TelemetryStorePort | None = None,
+        service_repo: InferenceServiceRepoPort | None = None,
         max_retries: int = DEFAULT_MAX_STAGE_RETRIES,
         retry_sleep_sec: float = 0.0,
         telemetry_interval_sec: float = 1.0,
@@ -127,6 +139,7 @@ class AutonomousRunUseCase:
         self._transport = transport
         self._router = loadgen_router
         self._telemetry_store = telemetry_store
+        self._service_repo = service_repo
         self._max_retries = max_retries
         self._retry_sleep_sec = retry_sleep_sec
         self._telemetry_interval_sec = max(0.05, float(telemetry_interval_sec))
@@ -373,9 +386,10 @@ class AutonomousRunUseCase:
             return experiment_id in self._aborted_experiments
 
     def _release_run_leases(self, run_id: str, target_nodes: list[Any]) -> None:
-        for node in reversed(target_nodes):
+        release_agent_leases_reverse(self._transport, target_nodes, run_id=run_id)
+        if self._service_repo is not None:
             try:
-                self._transport.release_lease(node, run_id=run_id)
+                self._service_repo.release_lease_scopes(run_id)
             except Exception:
                 pass
         for node in reversed(target_nodes):
@@ -392,8 +406,24 @@ class AutonomousRunUseCase:
                 nodes.append(node)
         self._release_run_leases(reservation.run_id, nodes)
 
-    def _verify_run_leases(self, target_nodes: list[Any], run_id: str) -> None:
+    def _verify_run_leases(
+        self,
+        target_nodes: list[Any],
+        run_id: str,
+        *,
+        device_scopes: dict[str, tuple[int, ...] | None] | None = None,
+    ) -> None:
+        scopes_map = device_scopes or {}
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         for node in target_nodes:
+            if self._service_repo is not None:
+                active_scopes = self._service_repo.list_lease_scopes_for_node(node.node_id, now_iso=now_iso)
+                if any(sc.run_id == run_id for sc in active_scopes):
+                    continue
+                if scopes_map.get(node.node_id) is not None:
+                    raise RuntimeError(
+                        f"Scoped lease for node {node.node_id} is no longer held by run {run_id}"
+                    )
             lease = self._repo.get_lease(node.node_id)
             if lease is None or lease.run_id != run_id:
                 owner = (lease.owner_name or lease.holder or lease.run_id) if lease is not None else "none"
@@ -410,7 +440,9 @@ class AutonomousRunUseCase:
         idempotency_key: str,
         lease_holder: str,
         guard: _LeaseRenewalGuard,
+        device_scopes: dict[str, tuple[int, ...] | None] | None = None,
     ) -> threading.Thread:
+
         def _loop() -> None:
             had_warning = False
             while not guard.stop_event.wait(timeout=guard.interval_sec):
@@ -420,23 +452,28 @@ class AutonomousRunUseCase:
                     if guard.stop_event.is_set():
                         return
                     now_utc = datetime.now(timezone.utc)
+                    new_exp = (now_utc + timedelta(seconds=guard.ttl_sec)).isoformat(timespec="seconds")
                     try:
                         for node in target_nodes:
                             self._transport.renew_lease(node, run_id=run_id, ttl_sec=guard.ttl_sec)
-                            self._repo.acquire_lease(
-                                Lease(
-                                    node_id=node.node_id,
-                                    run_id=run_id,
-                                    idempotency_key=idempotency_key,
-                                    holder=lease_holder,
-                                    acquired_at=now_utc.isoformat(timespec="seconds"),
-                                    expires_at=(now_utc + timedelta(seconds=guard.ttl_sec)).isoformat(
-                                        timespec="seconds"
-                                    ),
-                                    owner_name=lease_holder,
-                                    experiment_id=experiment_id,
+                        if self._service_repo is not None:
+                            updated = self._service_repo.renew_lease_scopes(run_id, new_expires_at=new_exp)
+                            if updated <= 0:
+                                raise RuntimeError(f"Scoped lease for run {run_id} is no longer held")
+                        else:
+                            for node in target_nodes:
+                                self._repo.acquire_lease(
+                                    Lease(
+                                        node_id=node.node_id,
+                                        run_id=run_id,
+                                        idempotency_key=idempotency_key,
+                                        holder=lease_holder,
+                                        acquired_at=now_utc.isoformat(timespec="seconds"),
+                                        expires_at=new_exp,
+                                        owner_name=lease_holder,
+                                        experiment_id=experiment_id,
+                                    )
                                 )
-                            )
                         renewed = True
                         break
                     except Exception as exc:
@@ -537,7 +574,7 @@ class AutonomousRunUseCase:
             )
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
+        target_node_ids = sorted({nid for stage in plan.stages for nid in stage.effective_node_ids()})
         target_nodes = []
         nodes_by_id: dict[str, Any] = {}
         for node_id in target_node_ids:
@@ -551,12 +588,23 @@ class AutonomousRunUseCase:
 
         try:
             for stage in plan.stages:
-                validate_stage_target_urls(
-                    node=nodes_by_id[stage.node_id],
-                    load_mode=stage.load_mode,
-                    target_urls=stage.target_urls,
-                    stage_name=stage.stage_name,
-                )
+                if stage.service_id and self._service_repo is not None:
+                    svc = self._service_repo.get_service(stage.service_id)
+                    if svc is None:
+                        raise RuntimeError(f"Service missing during run: {stage.service_id}")
+                    validate_service_stage_target(
+                        service=svc,
+                        locked_node_ids=set(target_node_ids),
+                        target_urls=stage.target_urls,
+                        stage_name=stage.stage_name,
+                    )
+                elif stage.node_id:
+                    validate_stage_target_urls(
+                        node=nodes_by_id[stage.node_id],
+                        load_mode=stage.load_mode,
+                        target_urls=stage.target_urls,
+                        stage_name=stage.stage_name,
+                    )
         except Exception:
             if reservation is not None:
                 self._release_reservation(reservation)
@@ -572,17 +620,34 @@ class AutonomousRunUseCase:
             )
             lease_ttl_sec = int(reservation.lease_ttl_sec)
             idempotency_key = reservation.idempotency_key
+            device_scopes: dict[str, tuple[int, ...] | None] = dict(reservation.device_scopes)
         else:
             run_id = generate_id("run")
             lease_holder = str(lease_holder or exp_snapshot.owner_name or actor.value or "control_plane")
+            device_scopes = {}
+
+        expires_iso = (datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(timespec="seconds")
+        plan_scopes = build_plan_lease_scopes(
+            plan.stages,
+            run_id=run_id,
+            experiment_id=experiment_id,
+            idempotency_key=idempotency_key,
+            holder=lease_holder,
+            owner_name=lease_holder,
+            acquired_at=now_iso,
+            expires_at=expires_iso,
+        )
+        if not device_scopes:
+            device_scopes = {sc.node_id: sc.device_scope for sc in plan_scopes}
 
         acquired_nodes: list[str] = []
         acquired_agent_nodes: list[Any] = []
 
         def _release_preflight_leases() -> None:
-            for acquired_node in reversed(acquired_agent_nodes):
+            release_agent_leases_reverse(self._transport, acquired_agent_nodes, run_id=run_id)
+            if self._service_repo is not None:
                 try:
-                    self._transport.release_lease(acquired_node, run_id=run_id)
+                    self._service_repo.release_lease_scopes(run_id)
                 except Exception:
                     pass
             for acquired_node_id in reversed(acquired_nodes):
@@ -595,30 +660,32 @@ class AutonomousRunUseCase:
         # node is busy, the draft stays intact and the caller can retry later.
         if reservation is None:
             try:
-                for node in target_nodes:
-                    self._repo.acquire_lease(
-                        Lease(
-                            node_id=node.node_id,
-                            run_id=run_id,
-                            idempotency_key=idempotency_key,
-                            holder=lease_holder,
-                            acquired_at=now_iso,
-                            expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                timespec="seconds"
-                            ),
-                            owner_name=lease_holder,
-                            experiment_id=experiment_id,
+                if self._service_repo is not None and plan_scopes:
+                    self._service_repo.acquire_lease_scopes(plan_scopes, now_iso=now_iso)
+                    acquired_nodes = [sc.node_id for sc in plan_scopes]
+                else:
+                    for node in target_nodes:
+                        self._repo.acquire_lease(
+                            Lease(
+                                node_id=node.node_id,
+                                run_id=run_id,
+                                idempotency_key=idempotency_key,
+                                holder=lease_holder,
+                                acquired_at=now_iso,
+                                expires_at=expires_iso,
+                                owner_name=lease_holder,
+                                experiment_id=experiment_id,
+                            )
                         )
-                    )
-                    acquired_nodes.append(node.node_id)
-                for node in target_nodes:
-                    self._transport.acquire_lease(
-                        node,
-                        run_id=run_id,
-                        idempotency_key=idempotency_key,
-                        ttl_sec=lease_ttl_sec,
-                    )
-                    acquired_agent_nodes.append(node)
+                        acquired_nodes.append(node.node_id)
+                acquired_agent_nodes = acquire_agent_leases_ordered(
+                    self._transport,
+                    target_nodes,
+                    run_id=run_id,
+                    idempotency_key=idempotency_key,
+                    ttl_sec=lease_ttl_sec,
+                    device_scopes=device_scopes,
+                )
             except Exception:
                 _release_preflight_leases()
                 raise
@@ -628,7 +695,7 @@ class AutonomousRunUseCase:
             acquired_nodes = list(target_node_ids)
             acquired_agent_nodes = list(target_nodes)
             try:
-                self._verify_run_leases(target_nodes, run_id)
+                self._verify_run_leases(target_nodes, run_id, device_scopes=device_scopes)
             except Exception:
                 _release_preflight_leases()
                 raise
@@ -717,6 +784,7 @@ class AutonomousRunUseCase:
             idempotency_key=idempotency_key,
             lease_holder=lease_holder,
             guard=lease_guard,
+            device_scopes=device_scopes,
         )
         lease_error = ""
         try:
@@ -729,18 +797,24 @@ class AutonomousRunUseCase:
                     lease_error = lease_guard.error or f"Lease lost before stage {st_spec.stage_name}"
                     overall_ok = False
                     break
-                self._verify_run_leases(target_nodes, run_id)
+                self._verify_run_leases(target_nodes, run_id, device_scopes=device_scopes)
 
-                node = nodes_by_id.get(st_spec.node_id)
-                if node is None:
-                    raise RuntimeError(f"Node missing during run: {st_spec.node_id}")
+                eff_nids = st_spec.effective_node_ids()
+                stage_nodes = []
+                for nid in eff_nids:
+                    n_obj = nodes_by_id.get(nid)
+                    if n_obj is None:
+                        raise RuntimeError(f"Node missing during run: {nid}")
+                    stage_nodes.append(n_obj)
+                primary_nid = stage_nodes[0].node_id if stage_nodes else ""
 
                 stage_rec = self._execute_stage_with_retry(
                     experiment_id=experiment_id,
                     run_id=run_id,
                     run_dir=run_dir,
                     spec=st_spec,
-                    node_id=node.node_id,
+                    node_id=primary_nid,
+                    stage_nodes=stage_nodes,
                     lease_guard=lease_guard,
                 )
                 stage_summaries.append(stage_rec.to_dict())
@@ -848,6 +922,11 @@ class AutonomousRunUseCase:
         seq_no: int,
         run_dir: Any,
         metrics_urls: tuple[str, ...],
+        stage_nodes: list[Any] | None = None,
+        service_id: str = "",
+        member_devices: dict[str, tuple[int, ...]] | None = None,
+        member_metrics_urls: dict[str, tuple[str, ...]] | None = None,
+        member_roles: dict[str, str] | None = None,
         baseline_retracted: int | None = None,
         hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
         sample_interval_sec: float | None = None,
@@ -856,6 +935,9 @@ class AutonomousRunUseCase:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
         eff_interval = max(0.05, float(sample_interval_sec if sample_interval_sec is not None else self._telemetry_interval_sec))
+        eff_nodes = list(stage_nodes) if stage_nodes is not None else ([node] if node is not None else [])
+        use_fanout = len(eff_nodes) > 1 or bool(member_devices)
+        primary_node_id = node.node_id if node is not None else (eff_nodes[0].node_id if eff_nodes else "")
 
         def _trip(reason: str) -> None:
             if not tripped_reasons:
@@ -864,7 +946,7 @@ class AutonomousRunUseCase:
                     severity=ObservabilitySeverity.CRITICAL,
                     event_type="safety_gate_tripped",
                     title=f"安全红线熔断: {reason}",
-                    node_id=node.node_id,
+                    node_id=primary_node_id,
                     experiment_id=experiment_id,
                     run_id=run_id,
                     stage_id=stage_id,
@@ -876,7 +958,7 @@ class AutonomousRunUseCase:
                         "type": "safety_gate_tripped",
                         "experiment_id": experiment_id,
                         "run_id": run_id,
-                        "node_id": node.node_id,
+                        "node_id": primary_node_id,
                         "reason": reason,
                     }
                 )
@@ -893,7 +975,80 @@ class AutonomousRunUseCase:
                 if experiment_id and self._is_aborted(experiment_id):
                     _trip("ABORTED_BY_ACTOR")
                     break
+                if not eff_nodes:
+                    continue
                 try:
+                    if use_fanout:
+                        agg = collect_service_telemetry(
+                            eff_nodes,
+                            service_id=service_id or primary_node_id,
+                            transport=self._transport,
+                            member_devices=member_devices,
+                            member_metrics_urls=member_metrics_urls,
+                            member_roles=member_roles,
+                        )
+                        if agg.errors:
+                            for failed_nid, err in sorted(agg.errors.items()):
+                                self._report_storage_failure(
+                                    component="run_monitor",
+                                    run_id=run_id,
+                                    experiment_id=experiment_id,
+                                    stage_id=stage_id,
+                                    node_id=failed_nid,
+                                    exc=RuntimeError(err),
+                                )
+                            _trip("TELEMETRY_COLLECTION_FAILED:" + ",".join(sorted(agg.errors)))
+                            break
+                        for rec in agg.records:
+                            self._artifacts.append_telemetry(run_dir, [rec.sample])
+                            self._persist_telemetry_sample(
+                                run_id=run_id,
+                                experiment_id=experiment_id,
+                                stage_id=stage_id,
+                                seq_no=seq_no,
+                                node_id=rec.node_id,
+                                sample=rec.sample,
+                            )
+                        should_abort, abort_reason = check_service_hbm_abort(agg, threshold_pct=hbm_abort_pct)
+                        if should_abort:
+                            _trip(abort_reason)
+                            break
+                        cur_retracted = agg.engine_retracted_total
+                        if (
+                            baseline_retracted is not None
+                            and cur_retracted is not None
+                            and int(cur_retracted) > int(baseline_retracted)
+                        ):
+                            _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
+                            break
+                        now_emit = time.monotonic()
+                        if now_emit - last_tel_emit >= 2.0:
+                            last_tel_emit = now_emit
+                            for rec in agg.records:
+                                sample = rec.sample
+                                self._emit(
+                                    {
+                                        "type": "telemetry_sample",
+                                        "experiment_id": experiment_id,
+                                        "run_id": run_id,
+                                        "stage_id": stage_id,
+                                        "seq_no": seq_no,
+                                        "node_id": rec.node_id,
+                                        "ts_ns": sample.ts_ns,
+                                        "hbm_peak_pct": sample.hbm_peak_pct,
+                                        "scoped_hbm_peak_pct": rec.scoped_hbm_peak_pct,
+                                        "card_util_avg_pct": sample.card_util_avg_pct,
+                                        "scoped_card_util_avg_pct": rec.scoped_card_util_avg_pct,
+                                        "host_ram_pct": sample.host_ram_pct,
+                                        "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
+                                        "engine_cache_hit_rate": sample.engine_cache_hit_rate,
+                                        "engine_running_requests": sample.engine_running_requests,
+                                        "engine_queue_depth": sample.engine_queue_depth,
+                                        "engine_retracted_total": sample.engine_retracted_total,
+                                    }
+                                )
+                        continue
+
                     sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                     self._artifacts.append_telemetry(run_dir, [sample])
                     self._persist_telemetry_sample(
@@ -948,7 +1103,7 @@ class AutonomousRunUseCase:
                         run_id=run_id,
                         experiment_id=experiment_id,
                         stage_id=stage_id,
-                        node_id=node.node_id,
+                        node_id=primary_node_id,
                         exc=exc,
                     )
 
@@ -964,12 +1119,28 @@ class AutonomousRunUseCase:
         run_dir: Any,
         spec: StageSpec,
         node_id: str,
+        stage_nodes: list[Any] | None = None,
         lease_guard: _LeaseRenewalGuard | None = None,
     ) -> RunStage:
         stage_id = generate_id("stg")
-        node = self._repo.get_node(node_id)
-        assert node is not None
+        node = self._repo.get_node(node_id) if node_id else None
+        eff_nodes = list(stage_nodes) if stage_nodes is not None else ([node] if node is not None else [])
+        if node is None and eff_nodes:
+            node = eff_nodes[0]
         metrics_urls = self._metrics_urls(spec)
+        member_devices = dict(spec.member_devices or {})
+        raw_roles = spec.extra_params.get("service_member_roles")
+        member_roles = {str(k): str(v) for k, v in raw_roles.items()} if isinstance(raw_roles, dict) else {}
+        raw_murls = spec.extra_params.get("service_member_metrics_urls")
+        member_metrics_urls: dict[str, tuple[str, ...]] = {}
+        if isinstance(raw_murls, dict):
+            for k, v in raw_murls.items():
+                if isinstance(v, (list, tuple)):
+                    member_metrics_urls[str(k)] = tuple(str(u) for u in v if str(u).strip())
+        if metrics_urls:
+            for n_obj in eff_nodes:
+                member_metrics_urls.setdefault(n_obj.node_id, metrics_urls)
+        use_fanout = len(eff_nodes) > 1 or bool(member_devices)
 
         stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
         max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
@@ -1027,20 +1198,51 @@ class AutonomousRunUseCase:
                 else f"{run_id}_{spec.seq_no}"
             )
             try:
-                sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                self._artifacts.append_telemetry(run_dir, [sample_before])
-                self._persist_telemetry_sample(
-                    run_id=run_id,
-                    experiment_id=experiment_id,
-                    stage_id=stage_id,
-                    seq_no=spec.seq_no,
-                    node_id=node_id,
-                    sample=sample_before,
-                )
-                baseline_retracted = sample_before.engine_retracted_total
+                sample_before: Any = None
+                agg_before: Any = None
+                baseline_retracted: int | None = None
+                if use_fanout and eff_nodes:
+                    agg_before = collect_service_telemetry(
+                        eff_nodes,
+                        service_id=spec.service_id or node_id,
+                        transport=self._transport,
+                        member_devices=member_devices,
+                        member_metrics_urls=member_metrics_urls,
+                        member_roles=member_roles,
+                    )
+                    if agg_before.errors:
+                        raise RuntimeError(
+                            "Telemetry collection failed for member(s): "
+                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_before.errors.items()))
+                        )
+                    for rec in agg_before.records:
+                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=rec.node_id,
+                            sample=rec.sample,
+                        )
+                    baseline_retracted = agg_before.engine_retracted_total
+                    if agg_before.records:
+                        sample_before = agg_before.records[0].sample
+                elif node is not None:
+                    sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    self._artifacts.append_telemetry(run_dir, [sample_before])
+                    self._persist_telemetry_sample(
+                        run_id=run_id,
+                        experiment_id=experiment_id,
+                        stage_id=stage_id,
+                        seq_no=spec.seq_no,
+                        node_id=node_id,
+                        sample=sample_before,
+                    )
+                    baseline_retracted = sample_before.engine_retracted_total
 
                 def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
-                    if spec.load_mode == LoadMode.LOCAL_AGENT:
+                    if spec.load_mode == LoadMode.LOCAL_AGENT and node is not None:
                         self._transport.stop_local_bench(node, job_id=_job_id)
                     else:
                         self._router.stop(spec.engine, _job_id)
@@ -1105,6 +1307,11 @@ class AutonomousRunUseCase:
                     seq_no=spec.seq_no,
                     run_dir=run_dir,
                     metrics_urls=metrics_urls,
+                    stage_nodes=eff_nodes,
+                    service_id=spec.service_id,
+                    member_devices=member_devices,
+                    member_metrics_urls=member_metrics_urls,
+                    member_roles=member_roles,
                     baseline_retracted=baseline_retracted,
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,
@@ -1136,12 +1343,16 @@ class AutonomousRunUseCase:
                         break
 
                 if spec.profile == "env_probe":
+                    if node is None:
+                        raise RuntimeError("env_probe requires at least one registered member node")
                     normalized, traces = self._run_env_probe_stage(
                         node=node,
                         spec=spec,
                         sample_before=sample_before,
                     )
                 elif spec.load_mode == LoadMode.LOCAL_AGENT:
+                    if node is None:
+                        raise RuntimeError("local_agent mode requires a registered member node")
                     self._transport.start_local_bench(node, job_id=stage_job_id, run_id=run_id, spec=spec)
                     normalized, traces = self._poll_local_bench(
                         node,
@@ -1155,17 +1366,57 @@ class AutonomousRunUseCase:
                     normalized = res.normalized
                     traces = res.traces
 
-                sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                self._artifacts.append_telemetry(run_dir, [sample_after])
-                self._persist_telemetry_sample(
-                    run_id=run_id,
-                    experiment_id=experiment_id,
-                    stage_id=stage_id,
-                    seq_no=spec.seq_no,
-                    node_id=node_id,
-                    sample=sample_after,
-                )
-                normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
+                sample_after: Any = None
+                agg_after: Any = None
+                if use_fanout and eff_nodes:
+                    agg_after = collect_service_telemetry(
+                        eff_nodes,
+                        service_id=spec.service_id or node_id,
+                        transport=self._transport,
+                        member_devices=member_devices,
+                        member_metrics_urls=member_metrics_urls,
+                        member_roles=member_roles,
+                    )
+                    if agg_after.errors:
+                        raise RuntimeError(
+                            "Telemetry collection failed for member(s): "
+                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_after.errors.items()))
+                        )
+                    for rec in agg_after.records:
+                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=rec.node_id,
+                            sample=rec.sample,
+                        )
+                    if agg_after.records:
+                        sample_after = agg_after.records[0].sample
+                elif node is not None:
+                    sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    self._artifacts.append_telemetry(run_dir, [sample_after])
+                    self._persist_telemetry_sample(
+                        run_id=run_id,
+                        experiment_id=experiment_id,
+                        stage_id=stage_id,
+                        seq_no=spec.seq_no,
+                        node_id=node_id,
+                        sample=sample_after,
+                    )
+                if agg_after is not None:
+                    svc_updates: dict[str, Any] = {}
+                    if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
+                        delta = max(0, int(agg_after.engine_retracted_total) - int(agg_before.engine_retracted_total))
+                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta), delta)
+                    if agg_after.hbm_peak_pct is not None:
+                        cur_hbm = normalized.hbm_peak_pct
+                        svc_updates["hbm_peak_pct"] = max(float(cur_hbm), float(agg_after.hbm_peak_pct)) if cur_hbm is not None else float(agg_after.hbm_peak_pct)
+                    svc_updates["extra"] = {**normalized.extra, "service_telemetry": agg_after.to_dict()}
+                    normalized = replace(normalized, **svc_updates)
+                elif sample_before is not None and sample_after is not None:
+                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
                 stage_extra_meta = {}
                 for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
                     if meta_key in spec.extra_params and meta_key not in normalized.extra:

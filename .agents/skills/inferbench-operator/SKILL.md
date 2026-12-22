@@ -120,4 +120,4 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 - 端到端无 UI 场景剧本与 6 视图 Web UI ↔ Agent CLI 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 38 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 44 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

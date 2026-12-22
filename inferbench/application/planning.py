@@ -1,4 +1,4 @@
-"""PlanExperimentUseCase: pre-confirmation validation of nodes, leases, engines & matrix."""
+"""PlanExperimentUseCase: pre-confirmation validation of nodes, services, leases, engines & matrix."""
 
 from __future__ import annotations
 
@@ -7,6 +7,12 @@ from datetime import datetime, timezone
 from typing import Callable, Protocol, Sequence
 
 from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
+from inferbench.domain.inference_service import (
+    AUTHORITATIVE_DEVICE_SOURCES,
+    InferenceService,
+    IsolationPolicy,
+    TargetKind,
+)
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -15,11 +21,13 @@ from inferbench.domain.models import (
     ExperimentStatus,
     LoadGenEngine,
     LoadMode,
+    Node,
     NodeStatus,
     StageSpec,
 )
 from inferbench.domain.protocol import canonical_json_sha256, generate_id
-from inferbench.domain.targeting import validate_stage_target_urls
+from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
+from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import (
     AuditRepoPort,
     ExperimentPlanRepoPort,
@@ -40,18 +48,191 @@ class PlanValidationResult:
 
 
 class PlanExperimentUseCase:
-    """Validates target topology/leases/engines and persists an immutable DRAFT plan."""
+    """Validates target topology/services/leases/engines and persists an immutable DRAFT plan."""
 
     def __init__(
         self,
         repo: PlanRepoPort,
         *,
+        service_repo: InferenceServiceRepoPort | None = None,
         control_engine_checker: Callable[[LoadGenEngine], tuple[bool, str]] | None = None,
         known_profiles: frozenset[str] | None = None,
     ) -> None:
         self._repo = repo
+        self._service_repo = service_repo
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
+
+    def _validate_engine(self, st: StageSpec, *, local_node: Node | None) -> None:
+        if (
+            st.engine == LoadGenEngine.HTTPX
+            and st.profile != "env_probe"
+            and self._known_profiles is not None
+            and st.profile not in self._known_profiles
+        ):
+            raise ValueError(
+                f"Unsupported httpx profile {st.profile!r} in stage {st.stage_name!r}; "
+                f"supported={sorted(self._known_profiles)}"
+            )
+        if st.engine == LoadGenEngine.HTTPX:
+            return
+        if st.load_mode == LoadMode.LOCAL_AGENT:
+            if local_node is None:
+                raise ValueError(
+                    f"Stage {st.stage_name!r} uses load_mode='local_agent' which requires exactly one target node"
+                )
+            if local_node.capabilities is None:
+                raise ValueError(
+                    f"Node {local_node.node_id} has not reported capabilities; "
+                    f"cannot verify external runner {st.engine.value!r}"
+                )
+            if st.engine.value not in local_node.capabilities.external_runners:
+                versions = local_node.capabilities.external_runner_versions or {}
+                available = sorted(versions) if versions else sorted(local_node.capabilities.external_runners)
+                raise ValueError(
+                    f"External runner {st.engine.value!r} is not bundled or installed on {local_node.node_id}; "
+                    f"available={available or ['httpx']}. Use engine='httpx' or install the offline toolchain."
+                )
+        elif self._control_engine_checker is not None:
+            available, detail = self._control_engine_checker(st.engine)
+            if not available:
+                raise ValueError(
+                    f"External runner {st.engine.value!r} is unavailable on the Control Plane: "
+                    f"{detail or 'toolchain probe failed'}"
+                )
+
+    def _warn_active_leases(self, node_id: str, now_iso: str, warnings: list[str]) -> None:
+        active_lease = self._repo.get_lease(node_id)
+        if active_lease is not None:
+            owner = active_lease.owner_name or active_lease.holder or "unknown"
+            warnings.append(
+                f"Node {node_id} is currently running {owner}'s experiment "
+                f"({active_lease.experiment_id or active_lease.run_id}); planning is allowed and execution can retry later"
+            )
+            return
+        if self._service_repo is not None:
+            scopes = self._service_repo.list_lease_scopes_for_node(node_id, now_iso=now_iso)
+            if scopes:
+                first = scopes[0]
+                owner = first.owner_name or first.holder or "unknown"
+                warnings.append(
+                    f"Node {node_id} has {len(scopes)} active scoped lease(s) (e.g. {owner}, "
+                    f"experiment={first.experiment_id or first.run_id}); planning is allowed and execution will validate isolation"
+                )
+
+    def _resolve_service_stage(
+        self,
+        st: StageSpec,
+        *,
+        now_iso: str,
+        warnings: list[str],
+    ) -> tuple[StageSpec, Node | None]:
+        if self._service_repo is None:
+            raise ValueError("Service repository is not configured; cannot plan against service_id")
+        svc: InferenceService | None = self._service_repo.get_service(st.service_id)
+        if svc is None:
+            raise ValueError(f"Inference service not found: {st.service_id}")
+        if svc.status == "archived":
+            raise ValueError(f"Inference service is archived: {st.service_id}")
+
+        member_node_ids = svc.member_node_ids()
+        member_nodes: list[Node] = []
+        for nid in member_node_ids:
+            node = self._repo.get_node(nid)
+            if node is None:
+                raise ValueError(f"Member node not registered for service {svc.service_id}: {nid}")
+            if node.status == NodeStatus.OFFLINE:
+                raise ValueError(f"Member node is offline for service {svc.service_id}: {nid}")
+            if node.status == NodeStatus.DEGRADED:
+                warnings.append(f"Node {nid} is degraded (clock_skew_ms={node.clock_skew_ms})")
+            self._warn_active_leases(nid, now_iso, warnings)
+            member_nodes.append(node)
+
+        eff_urls = st.target_urls or svc.effective_entry_urls()
+        validate_service_stage_target(
+            service=svc,
+            locked_node_ids=set(member_node_ids),
+            target_urls=eff_urls,
+            stage_name=st.stage_name,
+        )
+
+        if st.load_mode == LoadMode.LOCAL_AGENT and len(member_nodes) != 1:
+            raise ValueError(
+                f"Stage {st.stage_name!r} uses load_mode='local_agent' on service {svc.service_id!r}, "
+                f"which requires exactly 1 member node (found {len(member_nodes)})"
+            )
+
+        # Build per-node physical device map, roles, and metrics URLs from service members.
+        member_devices_sets: dict[str, set[int]] = {}
+        member_roles: dict[str, str] = {}
+        member_metrics_urls: dict[str, list[str]] = {}
+        for m in svc.members:
+            if not m.node_id:
+                continue
+            member_devices_sets.setdefault(m.node_id, set()).update(m.physical_device_indices)
+            if m.node_id not in member_roles or member_roles[m.node_id] == "unified":
+                member_roles[m.node_id] = m.role or "unified"
+            if m.metrics_urls:
+                bucket = member_metrics_urls.setdefault(m.node_id, [])
+                for url in m.metrics_urls:
+                    if url not in bucket:
+                        bucket.append(url)
+        member_devices = {nid: tuple(sorted(devs)) for nid, devs in sorted(member_devices_sets.items())}
+
+        # Fail-closed isolation policy check: device_scoped requires authoritative attribution on every member.
+        requested_policy = (
+            st.isolation_policy or svc.isolation_policy.value or IsolationPolicy.EXCLUSIVE_NODES.value
+        ).strip().lower()
+        if requested_policy not in (
+            IsolationPolicy.EXCLUSIVE_NODES.value,
+            IsolationPolicy.DEVICE_SCOPED.value,
+        ):
+            raise ValueError(f"Unsupported isolation_policy: {requested_policy!r}")
+
+        eff_policy = requested_policy
+        if requested_policy == IsolationPolicy.DEVICE_SCOPED.value:
+            unqualified: list[str] = []
+            if not svc.members:
+                unqualified.append("no_members")
+            else:
+                for m in svc.members:
+                    src = (m.device_attribution_source or "unknown").strip().lower()
+                    if not m.physical_device_indices or src not in AUTHORITATIVE_DEVICE_SOURCES:
+                        unqualified.append(f"{m.node_id}(source={src},devices={list(m.physical_device_indices)})")
+            if unqualified:
+                eff_policy = IsolationPolicy.EXCLUSIVE_NODES.value
+                warnings.append(
+                    f"Stage {st.stage_name!r} downgraded isolation_policy from device_scoped to exclusive_nodes "
+                    f"(fail-closed: non-authoritative device attribution on {', '.join(unqualified)})"
+                )
+
+        # Auto-inject PR #29 dp_routing.py flat extra_params unless explicitly overridden.
+        enriched_extra = dict(st.extra_params)
+        if svc.target_kind == TargetKind.DIRECT and svc.dp_size > 1:
+            enriched_extra.setdefault("dp_rank_mode", "auto")
+            enriched_extra.setdefault("dp_size", int(svc.dp_size))
+        elif svc.target_kind in (TargetKind.GATEWAY, TargetKind.ROUTER):
+            enriched_extra.setdefault("dp_rank_mode", "gateway")
+            enriched_extra.setdefault("is_gateway", True)
+        if member_roles:
+            enriched_extra.setdefault("service_member_roles", member_roles)
+        if member_metrics_urls:
+            enriched_extra.setdefault("service_member_metrics_urls", member_metrics_urls)
+
+        primary_node = member_nodes[0] if member_nodes else None
+        resolved_stage = replace(
+            st,
+            node_id=primary_node.node_id if primary_node is not None else "",
+            target_urls=eff_urls,
+            service_id=svc.service_id,
+            target_kind=svc.target_kind.value,
+            member_node_ids=member_node_ids,
+            member_devices=member_devices,
+            isolation_policy=eff_policy,
+            service_topology_fingerprint=svc.topology_fingerprint,
+            extra_params=enriched_extra,
+        )
+        return resolved_stage, primary_node
 
     def execute(
         self,
@@ -71,75 +252,55 @@ class PlanExperimentUseCase:
         normalized_stages: list[StageSpec] = []
 
         self._repo.purge_expired_leases(now_iso)
+        if self._service_repo is not None:
+            self._service_repo.purge_expired_lease_scopes(now_iso)
 
         for st in stages:
-            node = self._repo.get_node(st.node_id)
-            if node is None:
-                raise ValueError(f"Target node not registered: {st.node_id}")
-            if node.status == NodeStatus.OFFLINE:
-                raise ValueError(f"Target node is offline: {st.node_id}")
-            validate_stage_target_urls(
-                node=node,
-                load_mode=st.load_mode,
-                target_urls=st.target_urls,
-                stage_name=st.stage_name,
-            )
-            if node.status == NodeStatus.DEGRADED:
-                warnings.append(f"Node {st.node_id} is degraded (clock_skew_ms={node.clock_skew_ms})")
-            active_lease = self._repo.get_lease(st.node_id)
-            if active_lease is not None:
-                owner = active_lease.owner_name or active_lease.holder or "unknown"
-                warnings.append(
-                    f"Node {st.node_id} is currently running {owner}'s experiment "
-                    f"({active_lease.experiment_id or active_lease.run_id}); planning is allowed and execution can retry later"
+            if st.service_id:
+                st_resolved, local_node = self._resolve_service_stage(st, now_iso=now_iso, warnings=warnings)
+                self._validate_engine(st_resolved, local_node=local_node)
+                enriched_extra = dict(st_resolved.extra_params)
+            else:
+                node = self._repo.get_node(st.node_id)
+                if node is None:
+                    raise ValueError(f"Target node not registered: {st.node_id}")
+                if node.status == NodeStatus.OFFLINE:
+                    raise ValueError(f"Target node is offline: {st.node_id}")
+                validate_stage_target_urls(
+                    node=node,
+                    load_mode=st.load_mode,
+                    target_urls=st.target_urls,
+                    stage_name=st.stage_name,
                 )
-            if (
-                st.engine == LoadGenEngine.HTTPX
-                and st.profile != "env_probe"
-                and self._known_profiles is not None
-                and st.profile not in self._known_profiles
-            ):
-                raise ValueError(
-                    f"Unsupported httpx profile {st.profile!r} in stage {st.stage_name!r}; "
-                    f"supported={sorted(self._known_profiles)}"
-                )
-            if st.engine != LoadGenEngine.HTTPX:
-                if st.load_mode == LoadMode.LOCAL_AGENT:
-                    if node.capabilities is None:
-                        raise ValueError(
-                            f"Node {st.node_id} has not reported capabilities; "
-                            f"cannot verify external runner {st.engine.value!r}"
-                        )
-                    if st.engine.value not in node.capabilities.external_runners:
-                        versions = node.capabilities.external_runner_versions or {}
-                        available = sorted(versions) if versions else sorted(node.capabilities.external_runners)
-                        raise ValueError(
-                            f"External runner {st.engine.value!r} is not bundled or installed on {st.node_id}; "
-                            f"available={available or ['httpx']}. Use engine='httpx' or install the offline toolchain."
-                        )
-                elif self._control_engine_checker is not None:
-                    available, detail = self._control_engine_checker(st.engine)
-                    if not available:
-                        raise ValueError(
-                            f"External runner {st.engine.value!r} is unavailable on the Control Plane: "
-                            f"{detail or 'toolchain probe failed'}"
-                        )
+                if node.status == NodeStatus.DEGRADED:
+                    warnings.append(f"Node {st.node_id} is degraded (clock_skew_ms={node.clock_skew_ms})")
+                self._warn_active_leases(st.node_id, now_iso, warnings)
+                self._validate_engine(st, local_node=node)
+                st_resolved = st
+                enriched_extra = dict(st.extra_params)
 
             cap = evaluate_profile_engine_capability(
-                st.profile,
-                st.engine.value,
-                atom_id=str(st.extra_params.get("atom_id") or "") or None,
+                st_resolved.profile,
+                st_resolved.engine.value,
+                atom_id=str(enriched_extra.get("atom_id") or "") or None,
             )
-            enriched_extra = dict(st.extra_params)
+            if (
+                st_resolved.load_mode == LoadMode.LOCAL_AGENT
+                and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value
+            ):
+                raise ValueError(
+                    f"Stage {st_resolved.stage_name!r} uses load_mode='local_agent' with device_scoped isolation; "
+                    "the local agent currently supports one exclusive node job at a time"
+                )
             enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
             enriched_extra["telemetry_level"] = cap.telemetry_level
             if enriched_extra["semantic_scope"] == "generic":
                 warnings.append(
-                    f"Stage {st.stage_name!r} uses {st.engine.value!r} in generic semantic_scope "
+                    f"Stage {st_resolved.stage_name!r} uses {st_resolved.engine.value!r} in generic semantic_scope "
                     f"({enriched_extra['engine_selection_reason']}); it will not pass atomic semantic gates."
                 )
-            normalized_stages.append(replace(st, extra_params=enriched_extra))
+            normalized_stages.append(replace(st_resolved, extra_params=enriched_extra))
 
         exp_id = generate_id("exp")
         plan_id = generate_id("plan")
@@ -168,6 +329,7 @@ class PlanExperimentUseCase:
             notes=notes,
         )
         self._repo.create_experiment(exp, plan)
+        target_nodes = sorted({nid for stage in stage_tuple for nid in stage.effective_node_ids()})
         self._repo.append_audit_event(
             AuditEvent(
                 event_id=generate_id("ev"),
@@ -179,7 +341,8 @@ class PlanExperimentUseCase:
                 detail={
                     "plan_id": plan_id,
                     "stage_count": len(stage_tuple),
-                    "target_nodes": sorted({stage.node_id for stage in stage_tuple}),
+                    "target_nodes": target_nodes,
+                    "service_ids": sorted({s.service_id for s in stage_tuple if s.service_id}),
                     "owner_name": exp.owner_name,
                     "warnings": warnings,
                 },

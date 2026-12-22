@@ -585,8 +585,9 @@ async function handleProbeModelsClick() {
 }
 
 function buildComposePayload(createDraft) {
-  return {
-    node_id: ui.qpNode.value.trim(),
+  const serviceId = String(state.selectedServiceId || "").trim();
+  const payload = {
+    node_id: serviceId ? "" : ui.qpNode.value.trim(),
     recipe_id: ui.qpRecipe.value.trim() || null,
     atom_ids: getCheckedAtomIds(),
     model: ui.qpModel.value.trim(),
@@ -599,11 +600,18 @@ function buildComposePayload(createDraft) {
     execution_policy: readExecutionPolicy(),
     create_draft: Boolean(createDraft)
   };
+  if (serviceId) payload.service_id = serviceId;
+  return payload;
 }
 
 function validateComposeInputs(p) {
+  if (p.service_id) {
+    const svc = (Array.isArray(SVC_STATE.items) ? SVC_STATE.items : []).find((s) => String(s.service_id) === String(p.service_id));
+    if (!svc || String(svc.status || "").toLowerCase() === "archived") return { msg: "所选逻辑服务已不存在或已归档，请重新选择。", focus: ui.qpNode };
+  } else {
   const node = state.nodes.find((n) => String(n.node_id) === p.node_id);
   if (!p.node_id || !node || String(node.status || "").toLowerCase() !== "online") return { msg: "请选择一个在线节点。", focus: ui.qpNode };
+  }
   if (!p.recipe_id && !p.atom_ids.length) return { msg: "请选择场景模板或勾选原子实验。", focus: ui.recipeCardsGrid };
   if (!p.model) return { msg: "请填写待测模型名。", focus: ui.qpModel };
   const bad = invalidTargetUrl(p.target_urls);
@@ -645,7 +653,7 @@ async function handleComposeSubmit(ev) {
     setLastTargetsText(ui.qpTarget.value.trim());
     ui.draftCalloutId.textContent = exp.experiment_id;
     ui.draftCalloutTitle.textContent = exp.name || "未命名草稿";
-    ui.draftCalloutDetail.textContent = (plan && plan.stages ? plan.stages.length : 0) + " 阶段 · 预计 " + formatDuration(plan ? plan.estimated_duration_sec : null) + " · " + payload.node_id;
+    ui.draftCalloutDetail.textContent = (plan && plan.stages ? plan.stages.length : 0) + " 阶段 · 预计 " + formatDuration(plan ? plan.estimated_duration_sec : null) + " · " + (payload.service_id || payload.node_id);
     ui.draftCallout.hidden = false;
     setFeedback(ui.composeStatus, "草稿已生成，复核后可启动。", "ok");
     showToast("草稿已生成", "ok");
@@ -683,7 +691,7 @@ function wireComposeEvents() {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-pick-node]") : null;
     if (btn) selectNode(btn.getAttribute("data-pick-node"), { stayInView: true });
   });
-  ui.qpNode.addEventListener("change", () => { if (ui.qpNode.value) selectNode(ui.qpNode.value, { stayInView: true }); });
+  ui.qpNode.addEventListener("change", () => { state.selectedServiceId = ""; if (ui.qpNode.value) selectNode(ui.qpNode.value, { stayInView: true }); });
   ui.scenarioModeTabs.addEventListener("click", (ev) => {
     const tab = ev.target instanceof Element ? ev.target.closest("[data-scenario-mode]") : null;
     if (tab) setScenarioMode(tab.getAttribute("data-scenario-mode"));
