@@ -77,6 +77,21 @@ function initAddNodeUi() {
 
 let expandedNodeCards = new Set();
 
+function collapseOtherNodeCards(keepNodeId) {
+  const keep = keepNodeId === undefined || keepNodeId === null ? "" : String(keepNodeId);
+  for (const id of Array.from(expandedNodeCards)) {
+    if (String(id) !== keep) expandedNodeCards.delete(id);
+  }
+  if (!ui.nodesTbody) return;
+  ui.nodesTbody.querySelectorAll("details[data-node-more][open]").forEach((el) => {
+    const id = el.getAttribute("data-node-more") || "";
+    if (id !== keep) {
+      el.open = false;
+      el.classList.remove("is-just-opened");
+    }
+  });
+}
+
 function renderNodeCompactMetrics(node) {
   const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
     ? node.telemetry_summary
@@ -690,6 +705,7 @@ function wireAddNodeEvents() {
     const nid = details.getAttribute("data-node-more");
     if (!nid) return;
     if (details.open) {
+      collapseOtherNodeCards(nid);
       expandedNodeCards.add(nid);
       details.classList.add("is-just-opened");
       window.setTimeout(() => { details.classList.remove("is-just-opened"); }, 220);

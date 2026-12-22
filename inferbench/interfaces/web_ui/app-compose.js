@@ -506,6 +506,7 @@ function selectNode(nodeId, options) {
     state.selectedNode = node.node_id;
     probeCache = { models: [], endpoints: [] };
     ui.probeChips.hidden = true;
+    if (typeof collapseOtherNodeCards === "function") collapseOtherNodeCards(node.node_id);
     renderComposeNodeCards();
     if (typeof renderFleet === "function") renderFleet();
     syncJourney();
