@@ -115,6 +115,13 @@ vm.runInContext(
         self.assertIn("读取失败：", node_observe_js)
         self.assertIn("token_setup_hint", nodes_js)
 
+    def test_cluster_telemetry_strip_preserves_bottom_spacing(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        self.assertIn(
+            "gap: var(--space-2); margin: var(--space-3) 0 var(--space-4);",
+            css,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

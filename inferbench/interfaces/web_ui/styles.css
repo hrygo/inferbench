@@ -1754,7 +1754,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 /* Cluster & Node Real-Time Observability */
 .cluster-obs-strip {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: var(--space-2); margin-top: var(--space-3);
+  gap: var(--space-2); margin: var(--space-3) 0 var(--space-4);
 }
 .cluster-obs-item {
   display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2);
