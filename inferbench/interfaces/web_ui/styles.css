@@ -1466,16 +1466,22 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .insight-section { display: grid; gap: var(--space-2-5); }
 .insight-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: var(--space-2); }
 .insight-chip {
-  padding: var(--space-2-5) var(--space-3); border-radius: var(--radius-md);
+  min-width: 0; padding: var(--space-2-5) var(--space-3); border-radius: var(--radius-md);
   background: var(--accent-soft); border: 1px solid var(--accent-border);
 }
-.insight-chip span { display: block; font-size: var(--text-2xs); color: var(--ink-secondary); margin-bottom: 2px; }
-.insight-chip strong { font-size: var(--text-md); font-weight: var(--weight-bold); color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.insight-chip span {
+  display: block; margin-bottom: 2px; font-size: var(--text-2xs); color: var(--ink-secondary);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.insight-chip strong {
+  display: block; font-size: var(--text-md); font-weight: var(--weight-bold);
+  color: var(--accent-text); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .insight-empty { font-size: var(--text-xs); color: var(--ink-tertiary); }
 
 .goodput-table-wrap { overflow-x: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); }
 .goodput-table { width: 100%; border-collapse: collapse; font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
-.goodput-table th, .goodput-table td { padding: var(--space-2) var(--space-2-5); border-bottom: 1px solid var(--border-default); text-align: left; }
+.goodput-table th, .goodput-table td { padding: var(--space-2) var(--space-2-5); border-bottom: 1px solid var(--border-default); text-align: left; white-space: nowrap; }
 .goodput-table th { background: var(--surface-subtle); font-size: var(--text-2xs); font-weight: var(--weight-semibold); color: var(--ink-tertiary); }
 .goodput-table tr:last-child td { border-bottom: 0; }
 
@@ -1793,6 +1799,8 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .cluster-obs-item.is-warn strong { color: var(--warn-solid); }
 .cluster-obs-item.is-danger strong { color: var(--danger-solid); }
+.cluster-obs-item[role="alert"] { grid-column: 1 / -1; }
+.cluster-obs-item[role="alert"] strong { white-space: normal; overflow-wrap: anywhere; }
 
 .node-tel-strip {
   display: grid; gap: var(--space-1-5);
@@ -1903,7 +1911,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .topo-chip-row { display: flex; flex-wrap: wrap; gap: var(--space-1-5); }
 .topo-chip {
-  display: inline-flex; align-items: center; gap: var(--space-1-5);
+  display: inline-flex; align-items: center; gap: var(--space-1-5); flex-shrink: 0; white-space: nowrap;
   min-height: var(--control-h-sm); padding: 0 var(--space-3); border-radius: var(--radius-pill);
   border: 1px solid var(--border-default); background: var(--surface-subtle);
   color: var(--ink-secondary); font-size: var(--text-xs); font-weight: var(--weight-medium);
@@ -1923,7 +1931,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .topo-cluster-title-row h3 { font-size: var(--text-md); font-weight: var(--weight-bold); color: var(--ink-primary); }
 .topo-cluster-sub { font-size: var(--text-xs); color: var(--ink-secondary); margin-top: 2px; }
 .topo-cluster-foot { display: flex; align-items: center; gap: var(--space-1-5); flex-wrap: wrap; font-size: var(--text-2xs); color: var(--ink-tertiary); }
-.topo-host-chip { padding: 2px var(--space-2); border-radius: var(--radius-pill); background: var(--surface-subtle); border: 1px solid var(--border-default); color: var(--ink-secondary); font-family: var(--font-mono); }
+.topo-host-chip { padding: 2px var(--space-2); border-radius: var(--radius-pill); background: var(--surface-subtle); border: 1px solid var(--border-default); color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-2xs); white-space: nowrap; }
 
 .topo-svg-wrap {
   width: 100%; overflow-x: auto; border-radius: var(--radius-lg);

@@ -8,6 +8,7 @@ const LIVE_TELEMETRY_CACHE = new Map();
 const LIVE_PROGRESS_CACHE = new Map();
 const LIVE_TELEMETRY_CONTEXT_CACHE = new Map();
 let runObsPadSec = 0;
+let sparklineGradientSeq = 0;
 
 function renderLiveRunTelemetry(containerEl, runId, expId, extraContext) {
   if (!containerEl || !runId) return;
@@ -168,7 +169,7 @@ function renderSparklineCard(title, valueText, points, opts) {
     threshSvg = '<line class="sparkline-threshold" x1="0" y1="' + ty + '" x2="' + w + '" y2="' + ty + '" />';
   }
   const fmt = o.unit ? ((x) => formatNumber(x, o.decimals !== undefined ? o.decimals : 1) + o.unit) : ((x) => formatNumber(x, 1));
-  const gid = "sg_" + title.replace(/[^a-zA-Z0-9]/g, "") + "_" + tone + "_" + Math.floor(Math.random() * 1e4);
+  const gid = "sg_" + (++sparklineGradientSeq);
   return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
     '<div class="sparkline-head"><span>' + esc(title) + '</span><strong>' + esc(valueText) + '</strong></div>' +
     '<svg class="sparkline-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
