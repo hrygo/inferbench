@@ -15,7 +15,10 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.collectors.container_net import read_proc_cmdline, read_proc_local_ip
-from inferbench.adapters.collectors.device_attribution import probe_device_numa_nodes
+from inferbench.adapters.collectors.device_attribution import (
+    filter_safe_env,
+    probe_device_numa_nodes,
+)
 from inferbench.adapters.collectors.host_psutil import redact_cmdline
 from inferbench.adapters.collectors.smi_resolver import (
     resolve_hy_smi_bin,
@@ -24,26 +27,6 @@ from inferbench.adapters.collectors.smi_resolver import (
 )
 from inferbench.domain.topology import AcceleratorDevice, ContainerWorkload, HardwareFabric, K8sContext
 from inferbench.ports.runner import CommandRunnerPort
-
-_SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|KEY|PASS|AUTH|CRED|COOKIE)", re.IGNORECASE)
-_ENV_ALLOW_EXACT = frozenset(
-    {
-        "CUDA_VISIBLE_DEVICES",
-        "HIP_VISIBLE_DEVICES",
-        "ROCR_VISIBLE_DEVICES",
-        "ASCEND_RT_VISIBLE_DEVICES",
-        "MASTER_ADDR",
-        "MASTER_PORT",
-        "RANK",
-        "WORLD_SIZE",
-        "LOCAL_WORLD_SIZE",
-        "LOCAL_RANK",
-        "POD_IP",
-        "NODE_NAME",
-        "HOST_IP",
-    }
-)
-_ENV_ALLOW_PREFIXES = ("VLLM_DP_", "SGLANG_", "MINDIE_", "HCCL_", "LWS_")
 
 _CRI_SOCKETS: tuple[tuple[str, str], ...] = (
     ("containerd", "/run/containerd/containerd.sock"),
@@ -59,7 +42,8 @@ _CGROUP_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("docker", re.compile(r"/docker/([0-9a-f]{64})(?:$|\s)", re.IGNORECASE)),
 )
 
-_DEVICE_PREFIXES = ("/dev/davinci", "/dev/nvidia", "/dev/kfd", "/dev/dri/renderD")
+_DEVICE_PREFIXES = ("/dev/davinci", "/dev/nvidia", "/dev/dcu", "/dev/hcu", "/dev/kfd", "/dev/dri/renderD")
+_NVLINK_TOKEN_RE = re.compile(r"\bNV(?:\d+|L)\b")
 
 
 def _safe_read_text(path: Path) -> str:
@@ -99,30 +83,6 @@ def parse_cgroup_container_id(cgroup_text: str) -> tuple[str, str]:
     return "", ""
 
 
-def filter_safe_env(raw_env: Any) -> dict[str, str]:
-    """Keep only whitelisted non-secret topology environment variables."""
-    pairs: list[tuple[str, str]] = []
-    if isinstance(raw_env, Mapping):
-        pairs = [(str(k), str(v)) for k, v in raw_env.items()]
-    elif isinstance(raw_env, (list, tuple)):
-        for item in raw_env:
-            if isinstance(item, Mapping):
-                if "key" in item:
-                    pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
-                elif "name" in item and "value" in item and item.get("value") is not None:
-                    pairs.append((str(item.get("name", "")), str(item.get("value", ""))))
-            elif isinstance(item, str) and "=" in item:
-                k, _, v = item.partition("=")
-                pairs.append((k.strip(), v))
-    out: dict[str, str] = {}
-    for k, v in pairs:
-        if not k or _SECRET_ENV_RE.search(k):
-            continue
-        if k in _ENV_ALLOW_EXACT or any(k.startswith(p) for p in _ENV_ALLOW_PREFIXES):
-            out[k] = v[:256]
-    return out
-
-
 def _detect_local_ips() -> tuple[str, ...]:
     ips: set[str] = set()
     try:
@@ -136,26 +96,31 @@ def _detect_local_ips() -> tuple[str, ...]:
     return tuple(sorted(ips))
 
 
+def _topo_matrix_section(stdout: str) -> str:
+    """Return the topology matrix portion before any trailing ``Legend:`` block."""
+    return re.split(r"(?im)^\s*legend\s*:", stdout, maxsplit=1)[0].upper()
+
+
 def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings: list[str]) -> str:
     low_vendor = vendor.lower()
     if runner is not None:
         if low_vendor == "ascend":
             res = runner.run([resolve_npu_smi_bin(), "info", "-t", "topo"], timeout_sec=3.0)
             if res.ok and res.stdout:
-                txt = res.stdout.upper()
+                txt = _topo_matrix_section(res.stdout)
                 return "hccs" if "HCCS" in txt else ("roce" if "ROCE" in txt else "pcie")
         elif low_vendor == "hygon":
             res = runner.run([resolve_hy_smi_bin(), "--showtopo"], timeout_sec=3.0)
             if res.ok and res.stdout:
-                txt = res.stdout.upper()
+                txt = _topo_matrix_section(res.stdout)
                 if "XGMI" in txt or "HSL" in txt:
                     return "xgmi"
                 return "pcie"
         elif low_vendor == "nvidia":
             res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
             if res.ok and res.stdout:
-                txt = res.stdout.upper()
-                return "nvlink" if "NV" in txt else "pcie"
+                txt = _topo_matrix_section(res.stdout)
+                return "nvlink" if _NVLINK_TOKEN_RE.search(txt) else "pcie"
     if low_vendor == "ascend":
         return "hccs"
     if low_vendor == "hygon":

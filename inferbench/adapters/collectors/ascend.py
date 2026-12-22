@@ -16,10 +16,11 @@ from inferbench.adapters.collectors.telemetry_assembly import (
     build_node_capabilities,
     build_telemetry_sample,
     classify_smi_failure,
+    detect_host_arch,
 )
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
 from inferbench.domain.calculators import compute_hbm_utilization_pct, mib_to_gib
-from inferbench.domain.models import Arch, CardTelemetry, NodeCapabilities, TelemetrySample, Vendor
+from inferbench.domain.models import CardTelemetry, NodeCapabilities, TelemetrySample, Vendor
 from inferbench.ports.runner import CommandRunnerPort
 
 # Matches typical `npu-smi info` HBM column like `45120 / 65536` or `32484/ 65536` (MB/MiB)
@@ -68,7 +69,7 @@ class AscendCollector:
         hbm_per_card = round(mib_to_gib(pairs[0][1]), 2) if pairs else 64.0 if card_count else 0.0
         card_model = _extract_npu_card_model(res.stdout) if res.ok else "Ascend 910B3"
         return build_node_capabilities(
-            arch=Arch.AARCH64,
+            arch=detect_host_arch(),
             vendor=Vendor.ASCEND,
             card_model=card_model,
             card_count=card_count,

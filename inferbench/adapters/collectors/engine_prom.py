@@ -212,7 +212,10 @@ def fetch_engine_metrics(
         # from host loopback; scrape from that namespace first and fall back to
         # plain host HTTP when setns is unavailable.
         try:
-            status, raw = netns_http_get(int(netns_pid), metrics_url, timeout_sec, max_bytes=limit)
+            try:
+                status, raw = netns_http_get(int(netns_pid), metrics_url, timeout_sec, max_bytes=limit)
+            except TypeError:
+                status, raw = netns_http_get(int(netns_pid), metrics_url, timeout_sec)
         except Exception:
             status, raw = 0, ""
         if status == 200 and raw:
@@ -223,6 +226,12 @@ def fetch_engine_metrics(
         with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
             body = resp.read(limit).decode("utf-8", errors="replace")
     return parse_prometheus_text(body)
+
+
+def _add_opt(acc: int | None, val: int | None) -> int | None:
+    if val is None:
+        return acc
+    return (acc or 0) + val
 
 
 def aggregate_engine_metrics(
@@ -262,20 +271,13 @@ def aggregate_engine_metrics(
         if em.raw_metrics:
             for k, v in em.raw_metrics.items():
                 combined_raw[k] = combined_raw.get(k, 0.0) + v
-        if em.retracted_total is not None:
-            retracted_total = (retracted_total or 0) + em.retracted_total
-        if em.queue_depth is not None:
-            queue_depth = (queue_depth or 0) + em.queue_depth
-        if em.running_requests is not None:
-            running_requests = (running_requests or 0) + em.running_requests
-        if em.prompt_tokens_total is not None:
-            prompt_tokens_total = (prompt_tokens_total or 0) + em.prompt_tokens_total
-        if em.cached_tokens_total is not None:
-            cached_tokens_total = (cached_tokens_total or 0) + em.cached_tokens_total
-        if em.hicache_host_used_tokens is not None:
-            hicache_host_used = (hicache_host_used or 0) + em.hicache_host_used_tokens
-        if em.hicache_load_back_tokens_total is not None:
-            hicache_load_back = (hicache_load_back or 0) + em.hicache_load_back_tokens_total
+        retracted_total = _add_opt(retracted_total, em.retracted_total)
+        queue_depth = _add_opt(queue_depth, em.queue_depth)
+        running_requests = _add_opt(running_requests, em.running_requests)
+        prompt_tokens_total = _add_opt(prompt_tokens_total, em.prompt_tokens_total)
+        cached_tokens_total = _add_opt(cached_tokens_total, em.cached_tokens_total)
+        hicache_host_used = _add_opt(hicache_host_used, em.hicache_host_used_tokens)
+        hicache_load_back = _add_opt(hicache_load_back, em.hicache_load_back_tokens_total)
         if em.cache_hit_rate is not None:
             cache_hits.append(em.cache_hit_rate)
         if em.kv_cache_usage_pct is not None:
@@ -292,8 +294,12 @@ def aggregate_engine_metrics(
     weighted_decode_ms = _pick_avg_duration_ms(combined_raw, _DECODE_TIME_BASES)
 
     agg_cache_hit: float | None = None
+    prefix_hits = combined_raw.get("vllm:prefix_cache_hits_total")
+    prefix_queries = combined_raw.get("vllm:prefix_cache_queries_total")
     if prompt_tokens_total and cached_tokens_total is not None and prompt_tokens_total > 0:
         agg_cache_hit = _normalize_ratio(cached_tokens_total / prompt_tokens_total)
+    elif prefix_hits is not None and prefix_queries is not None and prefix_queries > 0:
+        agg_cache_hit = _normalize_ratio(prefix_hits / prefix_queries)
     elif cache_hits:
         agg_cache_hit = round(sum(cache_hits) / len(cache_hits), 4)
 
