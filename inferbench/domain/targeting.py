@@ -1,10 +1,11 @@
-"""Target-URL validation: a planned stage may only send load to its own locked node."""
+"""Target-URL validation: a planned stage may only send load to its own locked node or service."""
 
 from __future__ import annotations
 
 import ipaddress
 from urllib.parse import urlsplit
 
+from inferbench.domain.inference_service import InferenceService
 from inferbench.domain.models import LoadMode, Node
 
 _LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
@@ -21,6 +22,25 @@ def normalize_target_host(value: str) -> str:
         return str(ipaddress.ip_address(raw))
     except ValueError:
         return raw
+
+
+def normalize_endpoint_origin(url: str) -> tuple[str, str, int] | None:
+    """Parse an http(s) URL into canonical ``(scheme, host, port)``."""
+    raw = str(url or "").strip()
+    if not raw:
+        return None
+    parts = urlsplit(raw)
+    scheme = parts.scheme.lower()
+    if scheme not in _ALLOWED_SCHEMES:
+        return None
+    host = normalize_target_host(parts.hostname or "")
+    if not host:
+        return None
+    try:
+        port = parts.port if parts.port is not None else (443 if scheme == "https" else 80)
+    except ValueError:
+        return None
+    return (scheme, host, int(port))
 
 
 def allowed_target_hosts(node: Node, load_mode: LoadMode) -> frozenset[str]:
@@ -74,4 +94,43 @@ def validate_stage_target_urls(
                 f"Stage {label!r} target URL host {parts.hostname!r} does not belong to planned node "
                 f"{node.node_id!r} (host_ip={node.host_ip!r}, allowed hosts: {allowed_text}). "
                 "Each stage may only target its own locked node; split multi-node targets into separate stages."
+            )
+
+
+def validate_service_stage_target(
+    *,
+    service: InferenceService,
+    locked_node_ids: set[str],
+    target_urls: tuple[str, ...],
+    stage_name: str = "",
+) -> None:
+    """Validate stage targets against a logical InferenceService and its locked members."""
+    label = stage_name or service.service_id
+    member_nodes = set(service.member_node_ids())
+    unlocked = sorted(member_nodes - set(locked_node_ids))
+    if unlocked:
+        raise ValueError(
+            f"Stage {label!r} targets service {service.service_id!r} whose member nodes are not all locked: "
+            f"missing {unlocked}"
+        )
+
+    allowed_origins: set[tuple[str, str, int]] = set()
+    for candidate in (*service.entry_urls, *service.effective_entry_urls()):
+        origin = normalize_endpoint_origin(candidate)
+        if origin is not None:
+            allowed_origins.add(origin)
+
+    if not allowed_origins:
+        raise ValueError(f"Service {service.service_id!r} has no valid http/https entry_urls")
+
+    for raw_url in target_urls:
+        url = str(raw_url or "").strip()
+        if not url:
+            continue
+        origin = normalize_endpoint_origin(url)
+        if origin is None:
+            raise ValueError(f"Stage {label!r} target URL must be a valid http/https URL: {url!r}")
+        if origin not in allowed_origins:
+            raise ValueError(
+                f"Stage {label!r} target URL {url!r} is not registered on service {service.service_id!r}"
             )

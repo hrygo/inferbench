@@ -18,6 +18,7 @@ from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_rou
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
+from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError, SqliteExperimentRepo
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
@@ -26,6 +27,7 @@ from inferbench.adapters.transport.ssh_deployer import (
     resolve_agent_package,
 )
 from inferbench.application.fleet import FleetService
+from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
 from inferbench.application.planning import PlanExperimentUseCase
 from inferbench.application.topology_service import TopologyService
@@ -117,6 +119,12 @@ class ControlPlaneService:
 
         self.fleet = FleetService(self.repo)
         self.topology = TopologyService(self.repo)
+        self.service_repo = SqliteServiceRepo(self.db_path)
+        self.service_registry = InferenceServiceRegistry(
+            self.service_repo,
+            self.repo,
+            self.topology,
+        )
         self.planner = PlanExperimentUseCase(
             self.repo,
             control_engine_checker=self._check_control_engine,
@@ -287,6 +295,45 @@ class ControlPlaneService:
 
     def get_global_topology(self) -> dict[str, Any]:
         return self.topology.build_global_topology()
+
+    def list_services(
+        self,
+        *,
+        source: str | None = None,
+        target_kind: str | None = None,
+        status: str | None = None,
+        node_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        return self.service_registry.list_services(
+            source=source,
+            target_kind=target_kind,
+            status=status,
+            node_id=node_id,
+        )
+
+    def get_service(self, service_id: str) -> dict[str, Any]:
+        return self.service_registry.get_service(service_id)
+
+    def create_service(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        res = self.service_registry.create_service(payload)
+        self._publish_event({"type": "service_created", "service_id": res["service_id"]})
+        return res
+
+    def update_service(self, service_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        res = self.service_registry.update_service(service_id, payload)
+        self._publish_event({"type": "service_updated", "service_id": service_id})
+        return res
+
+    def delete_service(self, service_id: str) -> dict[str, Any]:
+        res = self.service_registry.delete_service(service_id)
+        self._publish_event({"type": "service_deleted", "service_id": service_id, "archived": res["archived"]})
+        return res
+
+    def sync_services_from_topology(self) -> dict[str, Any]:
+        res = self.service_registry.sync_from_global_topology()
+        if res.get("created") or res.get("updated") or res.get("marked_stale") or res.get("archived"):
+            self._publish_event({"type": "services_synced", **res})
+        return res
 
     def list_topology_changes(self, *, node_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         return self.topology.list_changes(node_id=node_id, limit=limit)
