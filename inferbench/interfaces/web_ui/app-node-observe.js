@@ -83,7 +83,7 @@ function renderCardHardwareMatrix(cards) {
     return '<p class="empty-note">当前采样暂未返回单卡明细（待采集器推送）。</p>';
   }
   return '<div class="card-matrix-grid">' + list.map((c) => {
-    const idx = c.card_index !== undefined ? c.card_index : "?";
+    const idx = c.card_index !== undefined ? c.card_index : "—";
     const hbm = Number.isFinite(Number(c.hbm_pct)) ? Number(c.hbm_pct) : null;
     const util = Number.isFinite(Number(c.util_pct)) ? Number(c.util_pct) : null;
     const temp = Number.isFinite(Number(c.temp_c)) ? Number(c.temp_c) : null;
@@ -119,7 +119,7 @@ function renderNodeProcessesPanel(processes, models) {
       ? Object.entries(p.key_flags).map(([k, v]) => '<span class="obs-flag-chip">' + esc(k) + '=' + esc(v) + '</span>').join("")
       : "";
     return '<article class="obs-proc-card">' +
-      '<div class="obs-proc-head"><strong>' + esc(p.engine_hint || "unknown") + ' · :' + esc(p.port) + '</strong><span>PID ' + esc(p.pid) + ' · ' + esc(p.process_name || "") + '</span></div>' +
+      '<div class="obs-proc-head"><strong>' + esc(p.engine_hint || "未知引擎") + ' · :' + esc(p.port) + '</strong><span>PID ' + esc(p.pid) + ' · ' + esc(p.process_name || "") + '</span></div>' +
       (flags ? '<div class="obs-flag-row">' + flags + '</div>' : "") +
     '</article>';
   }).join("");
@@ -199,7 +199,7 @@ function renderNodeObserveDrawer(obs, tel) {
   if (titleEl) titleEl.textContent = (node.node_id || NODE_OBS_STATE.openNodeId) + " · 节点实时观测";
   if (metaEl) {
     const modeTag = lease ? ("实验中 · " + lease.run_id) : "非实验常驻态";
-    const samplerTag = sampler.running ? ("采样中 " + (sampler.interval_sec || "?") + "s") : "采样未启动";
+    const samplerTag = sampler.running ? ("采样中 " + (sampler.interval_sec || "—") + "s") : "采样未启动";
     metaEl.innerHTML = nodeBadge(node.status || "online") +
       '<span class="badge badge--neutral">' + esc(modeTag) + '</span>' +
       '<span class="badge badge--neutral">粒度 ' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span>' +
