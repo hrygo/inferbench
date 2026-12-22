@@ -52,6 +52,7 @@
 5. **运行态写入主权**：控制面运行期间禁止直接打开 `inferbench.db` 或 `telemetry.db` 写入；所有操作必须经 `inferbench api` 或 `inferbench-service`。
 6. **代码与文本规范**：受控模块（`cmd_api.py`、`main.py`、`atom_catalog.py`、`app*.js` 等）不得超过 `800` LOC；全部文本文件保持纯 UTF-8 LF（无 BOM、无 CRLF），防止 `OfflineKitBuilder` 校验失败。
 7. **Git 与协作卫生**：保留工作区无关未提交改动；禁止使用破坏性 git 命令（如未获授权的 `reset --hard`、`clean -fd`、强制覆盖他人分支）。
+8. **PR 合并清理**：PR 合并后必须删除对应远端分支（若平台未自动删除），并同步清理对应本地 worktree 和本地分支：先确认 PR 已合并、目标分支已同步且工作树无未提交或未合入改动，再用 `wt remove --foreground <分支>`；无法确认或清理失败时保留现场并报告原因，不得用 `-f`/`-D` 丢弃改动。
 
 ## 4. 变更同步矩阵
 
