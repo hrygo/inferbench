@@ -1,10 +1,10 @@
 # AGENTS.md — InferBench
 
-本文件面向在 InferBench 仓库与气隙控制面环境工作的 AI Agent，仅记录当前生效的架构边界、路由约定、安全红线、同步矩阵与验收命令。
+本文件面向在 InferBench 仓库及内网离线控制面环境工作的 AI Agent，仅记录当前生效的架构边界、路由约定、安全红线、同步矩阵与验收命令。
 
 ## 1. 仓库定位与架构边界
 
-- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.0.1`；Python `>=3.12`，零强制第三方依赖），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
+- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.0.1`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
 - **Clean Architecture 四层**（依赖严格单向向内，由 `tests/inferbench/test_clean_architecture_boundaries.py` 静态守护）：
   - `inferbench/domain/` — 纯领域模型、状态机、策略阈值、拓扑与计算器（零框架、零 I/O）
   - `inferbench/ports/` — 结构性 `Protocol` 接口
@@ -13,7 +13,7 @@
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
   - **不区分部署区域**：离线包与自解压 `.run` 统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 8 个 Skills（含 `inferbench-analysis`）。
-  - **脱敏待分析包副本导出**：支持导出脱敏离线待分析包副本（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
+  - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
 |---|---|
