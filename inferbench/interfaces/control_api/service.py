@@ -1175,13 +1175,12 @@ class ControlPlaneService:
                     f"until {active.expires_at}; wait or choose another target"
                 )
 
-            # Acquire every target lease synchronously inside the confirm request so a
-            # concurrent confirmation gets 409 here instead of a 200 job that fails later.
+            # Acquire every control-plane lease synchronously inside the confirm request
+            # so a concurrent confirmation gets 409 here instead of a 200 job that fails later.
             run_id = generate_id("run")
             lease_holder = executor_name or str(exp.owner_name or actor.value or "control_plane")
             target_nodes: list[Any] = []
             acquired_nodes: list[str] = []
-            acquired_agent_nodes: list[Any] = []
             try:
                 for node_id in target_node_ids:
                     node = self.repo.get_node(node_id)
@@ -1203,20 +1202,7 @@ class ControlPlaneService:
                         )
                     )
                     acquired_nodes.append(node.node_id)
-                for node in target_nodes:
-                    self.transport.acquire_lease(
-                        node,
-                        run_id=run_id,
-                        idempotency_key=idempotency_key,
-                        ttl_sec=lease_ttl_sec,
-                    )
-                    acquired_agent_nodes.append(node)
             except Exception:
-                for node in reversed(acquired_agent_nodes):
-                    try:
-                        self.transport.release_lease(node, run_id=run_id)
-                    except Exception:
-                        pass
                 for node_id in reversed(acquired_nodes):
                     try:
                         self.repo.release_lease(node_id, run_id=run_id)
@@ -1224,23 +1210,49 @@ class ControlPlaneService:
                         pass
                 raise
 
-            reservation = RunReservation(
-                run_id=run_id,
-                lease_holder=lease_holder,
-                idempotency_key=idempotency_key,
-                lease_ttl_sec=lease_ttl_sec,
-                target_node_ids=tuple(node.node_id for node in target_nodes),
-            )
-            job_id = generate_id("job")
-            rec: dict[str, Any] = {
-                "job_id": job_id,
-                "experiment_id": experiment_id,
-                "idempotency_key": idempotency_key,
-                "status": "running",
-                "run_id": run_id,
-                "run": None,
-                "error": None,
-            }
+        # Agent HTTP calls can take seconds; keep them outside the service lock so other
+        # users' job polling and event reads stay responsive.
+        acquired_agent_nodes: list[Any] = []
+        try:
+            for node in target_nodes:
+                self.transport.acquire_lease(
+                    node,
+                    run_id=run_id,
+                    idempotency_key=idempotency_key,
+                    ttl_sec=lease_ttl_sec,
+                )
+                acquired_agent_nodes.append(node)
+        except Exception:
+            for node in reversed(acquired_agent_nodes):
+                try:
+                    self.transport.release_lease(node, run_id=run_id)
+                except Exception:
+                    pass
+            for node_id in reversed(acquired_nodes):
+                try:
+                    self.repo.release_lease(node_id, run_id=run_id)
+                except Exception:
+                    pass
+            raise
+
+        reservation = RunReservation(
+            run_id=run_id,
+            lease_holder=lease_holder,
+            idempotency_key=idempotency_key,
+            lease_ttl_sec=lease_ttl_sec,
+            target_node_ids=tuple(node.node_id for node in target_nodes),
+        )
+        job_id = generate_id("job")
+        rec: dict[str, Any] = {
+            "job_id": job_id,
+            "experiment_id": experiment_id,
+            "idempotency_key": idempotency_key,
+            "status": "running",
+            "run_id": run_id,
+            "run": None,
+            "error": None,
+        }
+        with self._lock:
             self._jobs[job_id] = rec
             self._prune_cache_locked(self._jobs, self._max_cached_jobs)
             self._persist_job(job_id, rec)
