@@ -116,7 +116,9 @@ function renderClusterTabs() {
       '</button>'
     );
   });
-  ui.topoClusterTabs.innerHTML = btns.join("");
+  const tabsHtml = btns.join("");
+  if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.topoClusterTabs, tabsHtml);
+  else ui.topoClusterTabs.innerHTML = tabsHtml;
 }
 
 function _parLabel(par) {
@@ -247,26 +249,31 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
     '</g>';
   }).join("");
 
-  const nodesSvg = Array.from(pos.entries()).map(([iid, box]) => {
+  const nodesSvg = Array.from(pos.entries()).map(([iid, box], idx) => {
     const inst = instMap.get(iid);
     const selected = topoSelectedInstanceId === iid;
     const isStale = inst.lifecycle_state === "stale";
     const par = inst.parallelism || {};
     const pod = inst.k8s_pod_name ? _shorten(inst.k8s_pod_name, 22) : ("PID " + (inst.pid || "—"));
     const portTxt = (inst.listen_ports && inst.listen_ports[0]) ? (":" + inst.listen_ports[0]) : "";
-    const hasLg = (inst.endpoints || []).some((ep) => ep.is_loadgen_target);
+    const hasLg = (inst.endpoints || []).some((ep) => ep.is_loadgen_target) && (inst.role === "router" || inst.role === "coordinator" || !routers.length);
     const hasMet = (inst.endpoints || []).some((ep) => ep.is_metrics_target);
     const dotCls = inst.health_status === "healthy" ? "is-ok" : (inst.health_status === "degraded" ? "is-warn" : "is-idle");
+    const clipId = "topo-clip-" + String(cluster.cluster_id || "c").replace(/[^a-zA-Z0-9_-]/g, "_") + "-" + idx;
+    const r = 10;
+    const metX = box.x + (hasLg ? 66 : 15);
     return '<g class="topo-node topo-node--' + esc(inst.role) + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(iid) + '" tabindex="0" role="button" aria-pressed="' + (selected ? "true" : "false") + '" aria-label="' + esc(inst.engine + " " + inst.role + " " + inst.node_id) + '">' +
-      '<rect class="topo-node-card" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="10" />' +
-      '<rect class="topo-node-stripe" x="' + box.x + '" y="' + box.y + '" width="5" height="' + box.h + '" rx="2.5" />' +
-      '<circle class="topo-node-dot ' + dotCls + '" cx="' + (box.x + box.w - 14) + '" cy="' + (box.y + 18) + '" r="4.2" />' +
-      '<text class="topo-node-title" x="' + (box.x + 14) + '" y="' + (box.y + 22) + '">' + esc(_shorten((ROLE_LABELS[inst.role] || inst.role) + " · " + inst.engine, 20)) + '</text>' +
-      '<text class="topo-node-meta" x="' + (box.x + 14) + '" y="' + (box.y + 41) + '">' + esc(inst.node_id + portTxt + " · " + _parLabel(par)) + '</text>' +
-      '<text class="topo-node-sub" x="' + (box.x + 14) + '" y="' + (box.y + 58) + '">' + esc(pod) + '</text>' +
+      '<defs><clipPath id="' + esc(clipId) + '"><rect x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" /></clipPath></defs>' +
+      '<rect class="topo-node-bg" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" />' +
+      '<rect class="topo-node-stripe" x="' + box.x + '" y="' + box.y + '" width="5" height="' + box.h + '" clip-path="url(#' + esc(clipId) + ')" />' +
+      '<rect class="topo-node-card" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" fill="none" />' +
+      '<circle class="topo-node-dot ' + dotCls + '" cx="' + (box.x + box.w - 15) + '" cy="' + (box.y + 19) + '" r="4" />' +
+      '<text class="topo-node-title" x="' + (box.x + 15) + '" y="' + (box.y + 23) + '">' + esc(_shorten((ROLE_LABELS[inst.role] || inst.role) + " · " + inst.engine, 20)) + '</text>' +
+      '<text class="topo-node-meta" x="' + (box.x + 15) + '" y="' + (box.y + 41) + '">' + esc(inst.node_id + portTxt + " · " + _parLabel(par)) + '</text>' +
+      '<text class="topo-node-sub" x="' + (box.x + 15) + '" y="' + (box.y + 57) + '">' + esc(pod) + '</text>' +
       '<g class="topo-node-tags">' +
-        (hasLg && (inst.role === "router" || inst.role === "coordinator" || !routers.length) ? '<rect x="' + (box.x + 14) + '" y="' + (box.y + 64) + '" width="44" height="14" rx="7" class="topo-tag-lg" /><text x="' + (box.x + 36) + '" y="' + (box.y + 74) + '" text-anchor="middle">压测入口</text>' : "") +
-        (hasMet ? '<rect x="' + (box.x + (hasLg && (inst.role === "router" || inst.role === "coordinator" || !routers.length) ? 62 : 14)) + '" y="' + (box.y + 64) + '" width="42" height="14" rx="7" class="topo-tag-met" /><text x="' + (box.x + (hasLg && (inst.role === "router" || inst.role === "coordinator" || !routers.length) ? 83 : 35)) + '" y="' + (box.y + 74) + '" text-anchor="middle">Metrics</text>' : "") +
+        (hasLg ? '<rect x="' + (box.x + 15) + '" y="' + (box.y + 64) + '" width="46" height="16" rx="8" class="topo-tag-lg" /><text x="' + (box.x + 38) + '" y="' + (box.y + 72) + '" text-anchor="middle" dominant-baseline="central">压测入口</text>' : "") +
+        (hasMet ? '<rect x="' + metX + '" y="' + (box.y + 64) + '" width="44" height="16" rx="8" class="topo-tag-met" /><text x="' + (metX + 22) + '" y="' + (box.y + 72) + '" text-anchor="middle" dominant-baseline="central">Metrics</text>' : "") +
       '</g>' +
     '</g>';
   }).join("");
@@ -331,37 +338,50 @@ function renderTopoInspector() {
   const lgEps = eps.filter((e) => e.is_loadgen_target);
   const metEps = eps.filter((e) => e.is_metrics_target);
   const flagRows = Object.entries(inst.key_flags || {}).slice(0, 10);
+  const HEALTH_LABELS = { healthy: "健康", degraded: "降级", unhealthy: "异常", unknown: "未知" };
+  const freshTxt = FRESH_LABELS[inst.freshness] || inst.freshness || "";
+  const freshPill = freshTxt && inst.freshness !== "fresh"
+    ? ' <span class="topo-fresh-pill is-' + esc(inst.freshness === "stale" ? "stale" : "aging") + '">' + esc(freshTxt) + '</span>'
+    : (freshTxt ? ' <span class="topo-fresh-pill is-fresh">' + esc(freshTxt) + '</span>' : "");
+  const podFull = inst.k8s_pod_name ? ((inst.k8s_namespace ? inst.k8s_namespace + "/" : "") + inst.k8s_pod_name) : "";
   const facts = [
-    ["引擎 / 版本", inst.engine + (inst.engine_version ? " v" + inst.engine_version : "")],
-    ["角色 / 模式", (ROLE_LABELS[inst.role] || inst.role) + " · " + (ARCH_LABELS[inst.deployment_pattern] || inst.deployment_pattern)],
-    ["并行拓扑", _parLabel(par) + (par.nnodes > 1 ? (" · " + par.node_rank + "/" + par.nnodes + " 节点") : "")],
-    ["KV 传输", par.disaggregation_transfer_backend ? par.disaggregation_transfer_backend.toUpperCase() : "—"],
-    ["Bootstrap 端口", par.bootstrap_port ? String(par.bootstrap_port) : "—"],
-    ["会合地址", par.dist_init_addr || "—"],
-    ["承载节点", inst.node_id + " (" + (FRESH_LABELS[inst.freshness] || inst.freshness || "—") + ")"],
-    ["K8s Pod", inst.k8s_pod_name ? ((inst.k8s_namespace ? inst.k8s_namespace + "/" : "") + inst.k8s_pod_name) : "宿主机 / 裸金属"],
-    ["分配卡数", (inst.allocated_devices && inst.allocated_devices.length) ? inst.allocated_devices.join(", ") : "—"]
+    ["引擎 / 版本", inst.engine + (inst.engine_version ? " v" + inst.engine_version : ""), ""],
+    ["角色 / 模式", (ROLE_LABELS[inst.role] || inst.role) + " · " + (ARCH_LABELS[inst.deployment_pattern] || inst.deployment_pattern), ""],
+    ["并行拓扑", _parLabel(par) + (par.nnodes > 1 ? (" · " + par.node_rank + "/" + par.nnodes + " 节点") : ""), ""],
+    ["KV 传输", par.disaggregation_transfer_backend ? par.disaggregation_transfer_backend.toUpperCase() : "—", ""],
+    ["Bootstrap 端口", par.bootstrap_port ? String(par.bootstrap_port) : "—", "is-mono"],
+    ["会合地址", par.dist_init_addr || "—", "is-mono"],
+    ["承载节点", inst.node_id, "", freshPill],
+    ["K8s Pod", podFull || "宿主机 / 裸金属", podFull ? "is-mono is-pod" : ""],
+    ["分配卡数", (inst.allocated_devices && inst.allocated_devices.length) ? inst.allocated_devices.join(", ") : "—", "is-mono"]
   ];
 
   const lgHtml = lgEps.map((ep) =>
-    '<div class="topo-ep-row"><div><span class="badge badge--running">发压</span><code>' + esc(ep.url) + '</code></div>' +
-    '<div class="topo-ep-btns">' +
+    '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--running">发压</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
+    '<div class="topo-ep-btns topo-ep-btns--pair">' +
       '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc((inst.models && inst.models[0]) || "") + '">带入新建实验</button>' +
-      '<button class="btn btn--ghost btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
     '</div></div>'
   ).join("");
   const metHtml = metEps.map((ep) =>
-    '<div class="topo-ep-row"><div><span class="badge badge--completed">' + esc(ep.metrics_format || "Metrics") + '</span><code>' + esc(ep.url) + '</code></div>' +
-    '<div class="topo-ep-btns"><button class="btn btn--ghost btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button></div></div>'
+    '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--completed">' + esc(ep.metrics_format || "Metrics") + '</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
+    '<div class="topo-ep-btns"><button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制地址</button></div></div>'
   ).join("");
 
-  ui.topoInspector.innerHTML =
+  const healthLbl = HEALTH_LABELS[inst.health_status] || inst.health_status || "未知";
+  const inspHtml =
     '<div class="topo-insp-head"><div><span class="dialog-kicker">' + esc(ROLE_LABELS[inst.role] || inst.role) + '</span><h3>' + esc(inst.engine + " · " + inst.node_id) + '</h3></div>' +
-    '<span class="badge badge--' + (inst.health_status === "healthy" ? "completed" : (inst.health_status === "degraded" ? "draft" : "neutral")) + '">' + esc(inst.health_status) + '</span></div>' +
-    '<dl class="topo-insp-dl">' + facts.map(([k, v]) => '<div><dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd></div>').join("") + '</dl>' +
+    '<span class="badge badge--' + (inst.health_status === "healthy" ? "completed" : (inst.health_status === "degraded" ? "draft" : "neutral")) + '" title="' + esc(inst.health_status || "") + '">' + esc(healthLbl) + '</span></div>' +
+    '<dl class="topo-insp-dl">' + facts.map(([k, v, cls, extra]) => {
+      const emptyCls = v === "—" ? " is-empty" : "";
+      const titleAttr = (cls || "").includes("is-pod") ? (' title="' + esc(v) + '"') : "";
+      return '<div><dt>' + esc(k) + '</dt><dd class="' + esc((cls || "") + emptyCls).trim() + '"' + titleAttr + '>' + esc(v) + (extra || "") + '</dd></div>';
+    }).join("") + '</dl>' +
     (lgHtml ? '<div class="topo-insp-sec"><h4>发压端点</h4>' + lgHtml + '</div>' : "") +
     (metHtml ? '<div class="topo-insp-sec"><h4>Metrics 端点</h4>' + metHtml + '</div>' : "") +
     (flagRows.length ? '<div class="topo-insp-sec"><h4>关键启动参数（已脱敏）</h4><div class="topo-flag-list">' + flagRows.map(([k, v]) => '<code>' + esc(k) + '=' + esc(v) + '</code>').join("") + '</div></div>' : "");
+  if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.topoInspector, inspHtml);
+  else ui.topoInspector.innerHTML = inspHtml;
 }
 
 function renderTopoSubpanel() {

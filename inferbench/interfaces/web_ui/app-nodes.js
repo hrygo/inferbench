@@ -75,11 +75,89 @@ function initAddNodeUi() {
   ui.btnNodeDeleteSubmit = $("btn-node-delete-submit");
 }
 
+let expandedNodeCards = new Set();
+
+function syncNodeCardSelectionInPlace(selectedNodeId) {
+  const sel = selectedNodeId === undefined || selectedNodeId === null ? "" : String(selectedNodeId);
+  if (!ui.nodesTbody) return;
+  ui.nodesTbody.querySelectorAll("[data-node-card]").forEach((card) => {
+    const nid = card.getAttribute("data-node-card") || "";
+    const isOnline = !card.classList.contains("is-offline");
+    const isSel = Boolean(sel) && nid === sel && isOnline;
+    card.classList.toggle("is-selected", isSel);
+    const useBtn = card.querySelector("[data-use-node]");
+    if (useBtn) useBtn.textContent = isSel ? "已选编排" : "用于编排";
+    // Keep cached HTML key aligned with the new state so next renderFleet() does not replaceWith()
+    if (card.dataset.renderedHtml) {
+      const node = state.nodes.find((n) => String(n.node_id) === nid);
+      if (node) card.dataset.renderedHtml = renderNodeCard(node);
+    }
+  });
+}
+
+function collapseOtherNodeCards(keepNodeId) {
+  const keep = keepNodeId === undefined || keepNodeId === null ? "" : String(keepNodeId);
+  for (const id of Array.from(expandedNodeCards)) {
+    if (String(id) !== keep) expandedNodeCards.delete(id);
+  }
+  if (!ui.nodesTbody) return;
+  ui.nodesTbody.querySelectorAll("details[data-node-more][open]").forEach((el) => {
+    const id = el.getAttribute("data-node-more") || "";
+    if (id !== keep) {
+      el.open = false;
+      el.classList.remove("is-just-opened");
+      const card = el.closest("[data-node-card]");
+      if (card && card.dataset.renderedHtml) {
+        const node = state.nodes.find((n) => String(n.node_id) === id);
+        if (node) card.dataset.renderedHtml = renderNodeCard(node);
+      }
+    }
+  });
+}
+
+function renderNodeCompactMetrics(node) {
+  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
+    ? node.telemetry_summary
+    : null;
+  if (!s || !s.ts_ns) return "";
+  const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
+  const mk = (k, fmt, pct, cls) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls });
+  const gpuItems = [
+    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, s.hbm_peak_pct >= 92 ? "is-danger" : (s.hbm_peak_pct >= 85 ? "is-warn" : "")) : null,
+    isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan") : null,
+    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : null,
+    isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")) : null
+  ].filter(Boolean);
+  const ramHigh = isNum(s.host_ram_pct) && Number(s.host_ram_pct) >= 85;
+  if (!gpuItems.length) {
+    const hostParts = [
+      isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "",
+      isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""
+    ].filter(Boolean);
+    return '<div class="node-tel-fallback' + (ramHigh ? " is-warn" : "") + '" aria-label="等待加速卡遥测">' +
+      '<span class="node-tel-fallback-label">待加速卡遥测</span>' +
+      (hostParts.length ? '<span class="node-tel-fallback-host">' + esc(hostParts.join(" · ")) + '</span>' : "") +
+    '</div>';
+  }
+  const items = ramHigh
+    ? gpuItems.concat([mk("RAM", formatNumber(s.host_ram_pct, 0) + "%", s.host_ram_pct, "is-warn")])
+    : gpuItems;
+  return '<div class="node-tel-inline" style="--metric-cols:' + Math.min(items.length, 4) + '" aria-label="加速卡关键指标">' +
+    items.map((it) =>
+      '<span class="node-tel-kv ' + it.cls + '">' +
+        '<span class="node-tel-kv-top"><small>' + esc(it.k) + '</small><strong>' + esc(it.v) + '</strong></span>' +
+        (it.pct !== null ? '<span class="node-tel-bar" aria-hidden="true"><i style="width:' + it.pct + '%"></i></span>' : '') +
+      '</span>'
+    ).join("") +
+  '</div>';
+}
+
 function renderNodeCard(node) {
   const nid = String(node.node_id || "");
   const st = String(node.status || "unknown").toLowerCase();
   const isOnline = st === "online";
-  const selected = state.selectedNode === nid && isOnline;
+  const selected = String(state.selectedNode) === nid && isOnline;
+  const isOpen = expandedNodeCards.has(nid);
   const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
   const endPoint = (node.host_ip || "—") + (node.agent_port !== null && node.agent_port !== undefined ? ":" + node.agent_port : "");
   const modelText = caps.card_model ? " · " + caps.card_model : "";
@@ -87,8 +165,14 @@ function renderNodeCard(node) {
   const skewNum = Number(node.clock_skew_ms);
   const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 200 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
 
+  const telSummary = node && node.telemetry_summary && typeof node.telemetry_summary === "object" ? node.telemetry_summary : null;
+  const alertCount = telSummary ? Number(telSummary.alert_count || 0) : 0;
+  const healthLvl = telSummary ? String(telSummary.health_level || "ok").toLowerCase() : "ok";
+  const alertPill = (alertCount > 0 || healthLvl === "critical" || healthLvl === "warn")
+    ? '<span class="node-tel-pill ' + (healthLvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>'
+    : "";
+
   const chips = [];
-  if (node.agent_version) chips.push('<span class="cap-chip">Agent v' + esc(node.agent_version) + '</span>');
   if (caps.hbm_per_card_gib) chips.push('<span class="cap-chip">' + esc(formatNumber(caps.hbm_per_card_gib, 0)) + ' GiB HBM</span>');
   if (Array.isArray(caps.listening_ports) && caps.listening_ports.length) {
     chips.push('<span class="cap-chip">端口 ' + esc(caps.listening_ports.join(",")) + '</span>');
@@ -97,35 +181,65 @@ function renderNodeCard(node) {
     caps.external_runners.forEach((r) => chips.push('<span class="cap-chip cap-chip--engine">' + esc(r) + '</span>'));
   }
   const topoInfo = typeof getNodeTopologySummary === "function" ? getNodeTopologySummary(nid) : null;
-  if (topoInfo && (topoInfo.container_count || topoInfo.service_count)) {
-    chips.push('<span class="cap-chip cap-chip--topo">' + esc(topoInfo.container_count || 0) + ' 容器 · ' + esc(topoInfo.service_count || 0) + ' 服务</span>');
-  }
+  const topoText = (topoInfo && (topoInfo.container_count || topoInfo.service_count))
+    ? ((topoInfo.container_count || 0) + ' 容器 · ' + (topoInfo.service_count || 0) + ' 服务')
+    : "";
+
   const lease = node.active_lease || null;
   const leaseOwner = node.lease_holder || (lease && (lease.owner_name || lease.holder)) || "";
   const plannedBy = Array.isArray(node.planned_by) ? node.planned_by.filter(Boolean) : [];
-  const lockFacts = (lease ? '<div><dt>实验占用</dt><dd>' + esc(leaseOwner || lease.run_id || "实验中") + (lease.expires_at ? ' · 至 ' + esc(formatFullTime(lease.expires_at)) : '') + '</dd></div>' : '') +
-    (plannedBy.length ? '<div><dt>规划中</dt><dd>' + esc(plannedBy.join("、")) + '</dd></div>' : '');
+  const lockBadges = (lease ? '<span class="node-tel-pill is-running">实验中 · ' + esc(leaseOwner || lease.run_id || "占用") + '</span>' : "") +
+    (plannedBy.length ? '<span class="node-tel-pill">规划中 · ' + esc(plannedBy.join("、")) + '</span>' : "") +
+    (topoText ? '<span class="node-tel-pill node-tel-pill--topo">' + esc(topoText) + '</span>' : "");
+
+  const metaPills = [
+    node.agent_version ? '<span class="node-more-pill" title="节点 Agent 版本">Agent v' + esc(node.agent_version) + '</span>' : "",
+    (lease && lease.expires_at) ? '<span class="node-more-pill node-more-pill--lease" title="实验占用到期时间">至 ' + esc(formatDateTime(lease.expires_at)) + '</span>' : ""
+  ].filter(Boolean).join("");
 
   return '<article class="node-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '">' +
-    '<div class="node-head"><span class="node-id">' + esc(nid) + '</span>' + nodeBadge(st) + '</div>' +
-    '<p class="node-spec">' + esc(spec) + '</p>' +
-    '<dl class="node-facts">' +
-      '<div><dt>地址</dt><dd><button class="node-copy-addr" type="button" data-copy-addr="' + esc(endPoint) + '" title="点击复制地址"><span>' + esc(endPoint) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") + '</button></dd></div>' +
-      '<div><dt>时钟漂移</dt><dd class="' + skewCls + '">' + esc(formatSkew(node.clock_skew_ms)) + '</dd></div>' +
-      '<div><dt>最后心跳</dt><dd title="' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</dd></div>' +
-      lockFacts +
-    '</dl>' +
-    (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node) : "") +
-    (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
+    '<div class="node-head-block">' +
+      '<div class="node-head">' +
+        '<span class="node-id" title="' + esc(nid) + '">' + esc(nid) + '</span>' +
+        '<span class="node-head-right">' + alertPill + nodeBadge(st) + '</span>' +
+      '</div>' +
+      '<p class="node-spec" title="' + esc(spec) + '">' + esc(spec) + '</p>' +
+    '</div>' +
+    '<div class="node-meta-row">' +
+      '<button class="node-copy-addr" type="button" data-copy-addr="' + esc(endPoint) + '" title="点击复制地址"><span>' + esc(endPoint) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") + '</button>' +
+      '<span class="node-meta-right">' +
+        '<span class="node-meta-val ' + skewCls + '" title="时钟漂移">' + esc(formatSkew(node.clock_skew_ms)) + '</span>' +
+        '<span class="node-meta-sep" aria-hidden="true">·</span>' +
+        '<span class="node-meta-val" title="最后心跳：' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</span>' +
+      '</span>' +
+    '</div>' +
+    renderNodeCompactMetrics(node) +
+    (lockBadges ? '<div class="node-inline-tags">' + lockBadges + '</div>' : "") +
+    '<details class="node-more" data-node-more="' + esc(nid) + '"' + (isOpen ? " open" : "") + '>' +
+      '<summary class="node-more-summary">' +
+        '<span class="node-more-label">' +
+          '<span class="node-more-label-closed">更多详情</span>' +
+          '<span class="node-more-label-open">收起详情</span>' +
+        '</span>' +
+        '<span class="node-more-meta">' +
+          metaPills +
+          '<span class="node-more-chevron-wrap" aria-hidden="true">' + iconSvg("ic-chevron-right", "ui-icon--xs node-more-chevron") + '</span>' +
+        '</span>' +
+      '</summary>' +
+      '<div class="node-more-body">' +
+        (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node, { hideAlerts: true }) : "") +
+        (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
+        '<div class="node-actions-secondary">' +
+          '<button class="btn btn--ghost btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
+          '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
+          '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
+          '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>' +
+        '</div>' +
+      '</div>' +
+    '</details>' +
     '<div class="node-actions">' +
       '<button class="btn btn--primary btn--small" type="button" data-use-node="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + (selected ? "已选编排" : "用于编排") + '</button>' +
-      '<div class="node-actions-secondary">' +
-        '<button class="btn btn--secondary btn--small" type="button" data-observe-node="' + esc(nid) + '">' + iconSvg("ic-chart", "ui-icon--xs") + '<span class="btn-label">实时观测</span></button>' +
-        '<button class="btn btn--secondary btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
-        '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
-        '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
-      '</div>' +
-      '<button class="btn btn--danger-ghost btn--small node-actions-danger" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-observe-node="' + esc(nid) + '">' + iconSvg("ic-chart", "ui-icon--xs") + '<span class="btn-label">实时观测</span></button>' +
     '</div>' +
   '</article>';
 }
@@ -167,7 +281,32 @@ function renderFleet() {
       const eb = $("btn-empty-add-bs"); if (eb) eb.addEventListener("click", () => openAddNodeDialog(null, "bootstrap"));
     }
   }
-  ui.nodesTbody.innerHTML = filtered.map(renderNodeCard).join("");
+  const nextIds = filtered.map((n) => String(n.node_id || ""));
+  const existingCards = Array.from(ui.nodesTbody.children);
+  const canPatchInPlace = existingCards.length === nextIds.length &&
+    existingCards.every((el, i) => el.getAttribute("data-node-card") === nextIds[i]);
+
+  if (!canPatchInPlace) {
+    const htmlList = filtered.map(renderNodeCard);
+    ui.nodesTbody.innerHTML = htmlList.join("");
+    Array.from(ui.nodesTbody.children).forEach((el, i) => {
+      el.dataset.renderedHtml = htmlList[i];
+    });
+    return;
+  }
+
+  for (let i = 0; i < filtered.length; i += 1) {
+    const html = renderNodeCard(filtered[i]);
+    const oldEl = existingCards[i];
+    if (oldEl.dataset.renderedHtml === html) continue;
+    const tpl = document.createElement("template");
+    tpl.innerHTML = html;
+    const newEl = tpl.content.firstElementChild;
+    if (newEl) {
+      newEl.dataset.renderedHtml = html;
+      oldEl.replaceWith(newEl);
+    }
+  }
 }
 
 function highlightNode(nodeId) {
@@ -583,6 +722,36 @@ function wireAddNodeEvents() {
     state.nodeFilter = btn.getAttribute("data-node-filter") || "all";
     renderFleet();
   });
+  ui.nodesTbody.addEventListener("toggle", (ev) => {
+    const details = ev.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.hasAttribute("data-node-more")) return;
+    const nid = details.getAttribute("data-node-more");
+    if (!nid) return;
+    if (details.open) {
+      collapseOtherNodeCards(nid);
+      expandedNodeCards.add(nid);
+      details.classList.add("is-just-opened");
+      window.setTimeout(() => { details.classList.remove("is-just-opened"); }, 220);
+    } else {
+      expandedNodeCards.delete(nid);
+      details.classList.remove("is-just-opened");
+    }
+    const card = details.closest("[data-node-card]");
+    if (card && card.dataset.renderedHtml) {
+      const node = state.nodes.find((n) => String(n.node_id) === nid);
+      if (node) card.dataset.renderedHtml = renderNodeCard(node);
+    }
+  }, true);
+  ui.nodesTbody.addEventListener("pointerdown", () => { window.__fleetPointerDown = true; });
+  window.addEventListener("pointerup", () => {
+    if (!window.__fleetPointerDown) return;
+    window.__fleetPointerDown = false;
+    if (window.__fleetRefreshPending) {
+      window.__fleetRefreshPending = false;
+      window.setTimeout(() => { if (state.view === "nodes" && !window.__fleetPointerDown) renderFleet(); }, 80);
+    }
+  });
+  window.addEventListener("pointercancel", () => { window.__fleetPointerDown = false; });
   ui.nodesTbody.addEventListener("click", (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;
@@ -608,7 +777,13 @@ function wireAddNodeEvents() {
     const d = el.closest("[data-deploy-node]");
     if (d) { openAddNodeDialog(state.nodes.find((n) => n.node_id === d.getAttribute("data-deploy-node")) || null, "ssh"); return; }
     const del = el.closest("[data-delete-node]");
-    if (del) openDeleteNodeDialog(del.getAttribute("data-delete-node"));
+    if (del) { openDeleteNodeDialog(del.getAttribute("data-delete-node")); return; }
+    if (!el.closest("button, a, input, select, textarea, summary, details")) {
+      const card = el.closest("[data-node-card]");
+      if (card && !card.classList.contains("is-offline")) {
+        selectNode(card.getAttribute("data-node-card"), { stayInView: true });
+      }
+    }
   });
   ui.nodeVendorSeg.addEventListener("change", (ev) => {
     if (ev.target && ev.target.name === "vendor_seg") {

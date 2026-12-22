@@ -48,7 +48,8 @@ function fmtMetricUnit(val, unit, digits) {
     : "—";
 }
 
-function renderNodeTelemetryStrip(node) {
+function renderNodeTelemetryStrip(node, options) {
+  const opts = options || {};
   const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
     ? node.telemetry_summary
     : null;
@@ -64,9 +65,9 @@ function renderNodeTelemetryStrip(node) {
     ["CPU", fmtMetricPct(s.cpu_util_pct, 0), ""]
   ];
   const badges = [];
-  if (s.active_run_id) badges.push('<span class="node-tel-pill is-running">实验中</span>');
+  if (!opts.hideAlerts && s.active_run_id) badges.push('<span class="node-tel-pill is-running">实验中</span>');
   if (s.model_endpoint_count > 0) badges.push('<span class="node-tel-pill">' + esc(s.model_endpoint_count) + ' 模型</span>');
-  if (alertCount > 0 || lvl === "critical" || lvl === "warn") {
+  if (!opts.hideAlerts && (alertCount > 0 || lvl === "critical" || lvl === "warn")) {
     badges.push('<span class="node-tel-pill ' + (lvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>');
   }
   return '<div class="node-tel-strip" aria-label="节点实时指标">' +
@@ -210,18 +211,23 @@ function renderNodeObserveDrawer(obs, tel) {
     setBtnLabel(samplerBtn, sampler.running ? "停止采样" : "启动采样");
   }
 
+  const cards = Array.isArray(obs && obs.cards) ? obs.cards : [];
+  const healthyCards = cards.filter((c) => c.health_ok !== false).length;
+  const cardMeta = cards.length ? (healthyCards + " / " + cards.length + " 健康") : "待采集";
+  const eventMeta = events.length ? (events.length + " 条") : "无异常";
+
   bodyEl.innerHTML =
     '<section class="obs-section">' +
-      '<h3 class="panel-mini-title">硬件与推理引擎趋势</h3>' +
+      '<div class="obs-section-head"><h3 class="panel-mini-title">硬件与推理引擎趋势</h3><span class="obs-section-meta">' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span></div>' +
       '<div data-node-obs-charts="1">' + renderNodeObserveCharts(samples) + '</div>' +
     '</section>' +
     '<section class="obs-section">' +
-      '<h3 class="panel-mini-title">单卡硬件矩阵</h3>' +
-      renderCardHardwareMatrix(obs ? obs.cards : []) +
+      '<div class="obs-section-head"><h3 class="panel-mini-title">单卡硬件矩阵</h3><span class="obs-section-meta' + (cards.length && healthyCards < cards.length ? ' is-danger' : '') + '">' + esc(cardMeta) + '</span></div>' +
+      renderCardHardwareMatrix(cards) +
     '</section>' +
     '<div class="obs-two-col">' +
       renderNodeProcessesPanel(obs ? obs.processes : [], obs ? obs.models : []) +
-      '<div class="obs-subpanel"><h3 class="panel-mini-title">节点事件与告警</h3>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
+      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (events.length ? ' is-warn' : '') + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
     '</div>';
 }
 
@@ -257,6 +263,23 @@ async function refreshNodeObserveDialog() {
   }
 }
 
+let fleetLiveRefreshTimer = 0;
+function scheduleFleetLiveRefresh() {
+  if (window.__fleetPointerDown) {
+    window.__fleetRefreshPending = true;
+    return;
+  }
+  if (fleetLiveRefreshTimer) return;
+  fleetLiveRefreshTimer = window.setTimeout(() => {
+    fleetLiveRefreshTimer = 0;
+    if (window.__fleetPointerDown) {
+      window.__fleetRefreshPending = true;
+      return;
+    }
+    if (state.view === "nodes" && typeof renderFleet === "function") renderFleet();
+  }, 1200);
+}
+
 function ingestNodeTelemetryEvent(ev) {
   if (!ev || !ev.node_id) return;
   const nid = String(ev.node_id);
@@ -264,7 +287,7 @@ function ingestNodeTelemetryEvent(ev) {
   if (target) {
     target.telemetry_summary = Object.assign({}, target.telemetry_summary || {}, ev);
     if (state.view === "nodes" && typeof renderFleet === "function") {
-      renderFleet();
+      scheduleFleetLiveRefresh();
     }
   }
   const dlg = $("node-observe-dialog");
@@ -274,7 +297,11 @@ function ingestNodeTelemetryEvent(ev) {
     if (samples.length > 240) samples.splice(0, samples.length - 240);
     NODE_OBS_STATE.lastTelemetry.samples = samples;
     const slot = dlg.querySelector("[data-node-obs-charts]");
-    if (slot) slot.innerHTML = renderNodeObserveCharts(samples);
+    if (slot) {
+      const chartsHtml = renderNodeObserveCharts(samples);
+      if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(slot, chartsHtml);
+      else slot.innerHTML = chartsHtml;
+    }
   }
   if (dlg && dlg.open && NODE_OBS_STATE.openNodeId === nid) scheduleNodeObserveLiveRefresh();
   scheduleClusterOverviewStripRefresh();
@@ -292,11 +319,13 @@ async function fetchAndRenderClusterOverviewStrip() {
     const alertTotal = data.alerts_1h ? Number(data.alerts_1h.total || 0) : 0;
     const alertTone = data.alerts_1h && data.alerts_1h.critical > 0 ? "is-danger" : (alertTotal > 0 ? "is-warn" : "is-ok");
     host.hidden = false;
-    host.innerHTML =
+    const stripHtml =
       '<div class="cluster-obs-item"><span>集群 HBM 已用</span><strong>' + esc(hbmText) + '</strong></div>' +
       '<div class="cluster-obs-item"><span>平均算力利用</span><strong>' + esc(fmtMetricPct(data.card_util_avg_pct, 1)) + '</strong></div>' +
       '<div class="cluster-obs-item"><span>平均 KV 水位</span><strong>' + esc(fmtMetricPct(data.engine_kv_cache_usage_pct_avg, 1)) + '</strong></div>' +
       '<div class="cluster-obs-item ' + alertTone + '"><span>1h 告警</span><strong>' + esc(alertTotal) + '</strong></div>';
+    if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(host, stripHtml);
+    else host.innerHTML = stripHtml;
   } catch (err) {
     host.hidden = false;
     host.innerHTML = '<div class="cluster-obs-item is-danger" role="alert"><span>集群实时遥测</span><strong>' +

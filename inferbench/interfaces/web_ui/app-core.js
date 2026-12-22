@@ -630,3 +630,12 @@ function wireThemeToggle() {
     if (ev.key === THEME_KEY) applyTheme(ev.newValue || "system");
   });
 }
+
+function setHtmlIfChanged(el, html) {
+  if (!el) return false;
+  const next = String(html === undefined || html === null ? "" : html);
+  if (el.dataset.lastHtml === next) return false;
+  el.innerHTML = next;
+  el.dataset.lastHtml = next;
+  return true;
+}
