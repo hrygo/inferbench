@@ -268,18 +268,21 @@
       <span class="brand-context" id="topbar-view-crumb">概览</span>
     </a>
     <div class="topbar-actions">
-      <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="查看连接诊断">
+      <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="查看连接状态与诊断">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text" id="health-pill-text">未连接</span>
       </button>
-      <button class="btn btn--toolbar btn--theme" id="btn-theme-toggle" type="button" aria-label="切换主题（当前：跟随系统）" title="切换主题（当前：跟随系统）">
-        <span class="theme-icon" id="theme-toggle-icon" aria-hidden="true"></span>
-        <span class="theme-label" id="theme-toggle-label">自动</span>
-      </button>
-      <button class="btn btn--toolbar btn--refresh" id="btn-refresh" type="button" aria-label="刷新数据" title="刷新节点、实验与场景目录">
-        <svg class="ui-icon ui-icon--xs refresh-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
-        <span class="refresh-label">刷新</span>
-      </button>
+      <span class="topbar-divider" aria-hidden="true"></span>
+      <div class="topbar-utility-group" role="group" aria-label="界面工具">
+        <button class="btn btn--toolbar-ghost btn--theme" id="btn-theme-toggle" type="button" aria-label="切换主题（当前：跟随系统）" title="切换主题（当前：跟随系统）">
+          <span class="theme-icon" id="theme-toggle-icon" aria-hidden="true"></span>
+          <span class="theme-label" id="theme-toggle-label">自动</span>
+        </button>
+        <button class="btn btn--toolbar-ghost btn--refresh" id="btn-refresh" type="button" aria-label="刷新数据" title="刷新节点、实验与场景目录">
+          <svg class="ui-icon ui-icon--xs refresh-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+          <span class="refresh-label">刷新</span>
+        </button>
+      </div>
       <button class="btn btn--toolbar btn--connect" id="btn-open-connect" type="button">
         <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
         <span class="btn-label">连接</span>
@@ -437,14 +440,17 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="sidebar-health" id="sidebar-health" data-state="idle">
+        <button class="sidebar-health" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
           <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
-          <div>
+          <div class="sidebar-health-copy">
             <strong id="sidebar-health-title">等待连接</strong>
-            <span id="sidebar-health-copy">Cluster Token</span>
+            <span id="sidebar-health-copy">访问令牌</span>
           </div>
+        </button>
+        <div class="sidebar-meta-row">
+          <span class="sidebar-version" id="sidebar-version" title="控制面版本">v—</span>
+          <p class="sidebar-updated" id="last-updated">—</p>
         </div>
-        <p class="sidebar-updated" id="last-updated">—</p>
       </div>
     </aside>
 

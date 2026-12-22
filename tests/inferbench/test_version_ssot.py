@@ -49,6 +49,11 @@ def test_web_ui_reads_version_from_health_instead_of_hardcoding() -> None:
     workspace_js = (
         REPO_ROOT / "inferbench" / "interfaces" / "web_ui" / "app-workspace.js"
     ).read_text(encoding="utf-8")
+    index_html = (
+        REPO_ROOT / "inferbench" / "interfaces" / "web_ui" / "index.html"
+    ).read_text(encoding="utf-8")
     assert "h.version" in workspace_js
+    assert "ui.sidebarVersion.textContent = verLabel" in workspace_js
+    assert 'id="sidebar-version"' in index_html
     assert '"v1.0.0"' not in workspace_js
     assert '"0.1.0"' not in workspace_js

@@ -299,6 +299,35 @@ code, kbd, pre { font-family: var(--font-mono); }
 }
 
 .topbar-actions { display: flex; align-items: center; gap: var(--space-2); }
+.topbar-divider { width: 1px; height: 18px; background: var(--border-default); flex: none; }
+.topbar-utility-group {
+  display: inline-flex; align-items: center; gap: 2px; padding: 2px;
+  border-radius: var(--radius-pill); border: 1px solid var(--border-default);
+  background: var(--surface-subtle);
+}
+.btn--toolbar-ghost {
+  min-height: calc(var(--control-h-sm) - 6px); padding: 0 var(--space-2-5);
+  border-radius: var(--radius-pill); border-color: transparent;
+  background: transparent; color: var(--ink-secondary);
+  font-size: var(--text-xs); font-weight: var(--weight-medium);
+  white-space: nowrap;
+}
+.btn--toolbar-ghost:hover:not(:disabled) {
+  color: var(--ink-primary); background: var(--surface-card);
+  box-shadow: var(--shadow-xs);
+}
+.btn--connect {
+  border-color: var(--accent-border); background: var(--accent-soft);
+  color: var(--accent-text); font-weight: var(--weight-semibold);
+}
+.btn--connect:hover:not(:disabled) {
+  background: var(--accent); border-color: var(--accent); color: var(--ink-inverse);
+}
+@media (max-width: 640px) {
+  .topbar-utility-group .theme-label,
+  .topbar-utility-group .refresh-label { display: none; }
+  .btn--toolbar-ghost { padding: 0 var(--space-2); }
+}
 
 .status-pill {
   display: inline-flex; align-items: center; gap: var(--space-1-5);
@@ -366,20 +395,45 @@ code, kbd, pre { font-family: var(--font-mono); }
 
 .sidebar-footer {
   padding-top: var(--space-3); border-top: 1px solid var(--border-default);
-  display: grid; gap: var(--space-1-5);
+  display: grid; gap: var(--space-2);
 }
 .sidebar-health {
-  display: flex; align-items: center; gap: var(--space-2);
-  padding: var(--space-2) var(--space-2-5);
+  display: flex; align-items: center; gap: var(--space-2); width: 100%;
+  padding: var(--space-2) var(--space-2-5); text-align: left;
   border-radius: var(--radius-md);
   background: var(--surface-subtle); border: 1px solid var(--border-default);
+  transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease;
 }
+.sidebar-health:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.sidebar-health-copy { min-width: 0; flex: 1; }
 .sidebar-health-dot { width: 8px; height: 8px; border-radius: var(--radius-pill); background: var(--ink-tertiary); flex: none; }
-.sidebar-health[data-state="ok"] .sidebar-health-dot { background: var(--success-solid); }
+.sidebar-health[data-state="ok"] .sidebar-health-dot { background: var(--success-solid); box-shadow: 0 0 0 3px var(--success-border); }
 .sidebar-health[data-state="fail"] .sidebar-health-dot { background: var(--danger-solid); }
-.sidebar-health strong { display: block; font-size: var(--text-xs); font-weight: var(--weight-semibold); color: var(--ink-primary); line-height: var(--leading-snug); }
-.sidebar-health span { display: block; font-size: var(--text-2xs); color: var(--ink-tertiary); line-height: var(--leading-snug); }
-.sidebar-updated { padding: 0 var(--space-2); font-size: var(--text-2xs); color: var(--ink-tertiary); font-variant-numeric: tabular-nums; }
+.sidebar-health strong {
+  display: block; font-size: var(--text-xs); font-weight: var(--weight-semibold);
+  color: var(--ink-primary); line-height: var(--leading-snug);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sidebar-health span {
+  display: block; font-size: var(--text-2xs); color: var(--ink-tertiary);
+  line-height: var(--leading-snug); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.sidebar-meta-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--space-2); padding: 0 var(--space-0-5);
+}
+.sidebar-version {
+  display: inline-flex; align-items: center; flex: none;
+  padding: 1px 6px; border-radius: var(--radius-xs);
+  border: 1px solid var(--border-default); background: var(--surface-subtle);
+  font-family: var(--font-mono); font-size: var(--text-2xs); font-weight: var(--weight-semibold);
+  font-variant-numeric: tabular-nums; color: var(--ink-secondary); white-space: nowrap;
+}
+.sidebar-updated {
+  font-size: var(--text-2xs); color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; margin-left: auto;
+}
 
 .content-area { width: 100%; min-width: 0; padding: var(--space-6) clamp(var(--space-4), 3vw, var(--space-10)) var(--space-8); }
 .page-header, .app-view { width: 100%; max-width: var(--container-max); margin-inline: auto; }
