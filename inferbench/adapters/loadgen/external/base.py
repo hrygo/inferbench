@@ -166,8 +166,9 @@ class BaseExternalRunnerAdapter(ABC):
         stderr_file.write_text(res.stderr or "", encoding="utf-8")
 
         if not res.ok:
+            stderr_tail = (res.stderr or "").strip()[-600:]
             raise RuntimeError(
-                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {res.error or res.stderr[:300]}"
+                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {res.error or stderr_tail}"
             )
 
         normalized = self.parse_output(spec, stdout=res.stdout, out_dir=out_dir, wall_sec=wall_sec)
