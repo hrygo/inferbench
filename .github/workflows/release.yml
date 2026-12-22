@@ -280,9 +280,217 @@ jobs:
           retention-days: 7
           compression-level: 0
 
+  macos-analysis:
+    name: macOS ARM64 offline-analysis bundle
+    needs: validate
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+
+      - name: Build macOS ARM64 offline-analysis bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+          PYTHONPATH="$GITHUB_WORKSPACE" python -m inferbench.interfaces.cli.main build-analysis-bundle \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --output-dir "$GITHUB_WORKSPACE/release-assets"
+
+      - name: Verify bundle manifest and contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          COUNT="$(find release-assets -maxdepth 1 -name 'inferbench-analysis-macos-arm64-*.tar.gz' -type f | wc -l | tr -d ' ')"
+          test "$COUNT" -eq 1
+          ARCHIVE="$(find release-assets -maxdepth 1 -name 'inferbench-analysis-macos-arm64-*.tar.gz' -type f -print -quit)"
+          echo "MACOS_ANALYSIS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
+          python - "$ARCHIVE" <<'PY'
+          import json
+          import re
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          archive = Path(sys.argv[1])
+          assert re.fullmatch(r"inferbench-analysis-macos-arm64-\d{8}\.tar\.gz", archive.name), archive
+          with tarfile.open(archive, "r:gz") as bundle:
+              members = {member.name: member for member in bundle.getmembers()}
+              manifest = json.loads(bundle.extractfile("bundle_manifest.json").read().decode("utf-8"))
+          required = {
+              "ANALYSIS_QUICKSTART.md",
+              "bundle_manifest.json",
+              ".dockerignore",
+              "bin/inferbench",
+              "runtime/bin/python3",
+              "pydeps/jinja2/__init__.py",
+              "inferbench/adapters/analysis/warehouse_bundle.py",
+              "inferbench/adapters/ledger/publication_bridge.py",
+              "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
+              "inferbench/interfaces/cli/cmd_evidence.py",
+              "deploy/k8s/Dockerfile",
+              "deploy/k8s/verify-k8s.sh",
+              "deploy/k8s/run-1221-ab-k8s.sh",
+              "deploy/k8s/inferbench-local-k8s.yaml",
+              "docs/architecture/inference-optimization/specs/1221/baseline_b_eval.json",
+              ".agents/skills/inferbench-analysis/SKILL.md",
+              ".agents/skills/inferbench-qa/SKILL.md",
+          }
+          missing = sorted(required - set(members))
+          assert not missing, f"macOS analysis bundle is missing required files: {missing}"
+          assert manifest["schema"] == "inferbench.analysis-bundle.v1"
+          assert manifest["target"] == "macos-arm64"
+          assert manifest["platform"] == "macos"
+          assert manifest["arch"] == "arm64"
+          assert manifest["python_platform"] == "aarch64-apple-darwin"
+          assert manifest["python_runtime_version"].startswith("3.14.")
+          assert manifest["has_bundled_runtime"] is True
+          assert manifest["has_pydeps"] is True
+          assert manifest["launcher"] == "bin/inferbench"
+          assert manifest["k8s_simulation"] == "deploy/k8s/verify-k8s.sh"
+          assert len(manifest["files"]) == len(set(manifest["files"]))
+          assert set(manifest["files"]) <= set(members)
+          assert manifest["file_count"] == len(members)
+          assert members["bin/inferbench"].mode & 0o777 == 0o755
+          payload = {name for name in members if not name.startswith(("runtime/", "pydeps/"))}
+          assert not [name for name in payload if name.endswith((".run", ".pyc"))]
+          assert not [name for name in payload if "__pycache__" in name or ".egg-info" in name]
+          assert "deploy/install-inferbench.sh" not in members
+          assert "deploy/systemd/inferbench-control.service.tmpl" not in members
+          print(f"bundle {archive.name}: {len(members)} files, sha256-ready")
+          PY
+
+      - name: Smoke-test exact bundle on Apple Silicon
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$RUNNER_TEMP/inferbench-macos-analysis"
+          mkdir -p "$BUNDLE_DIR"
+          tar -xzf "$MACOS_ANALYSIS_ARCHIVE" -C "$BUNDLE_DIR"
+          cd "$BUNDLE_DIR"
+          test -x ./bin/inferbench
+          ./bin/inferbench --help | grep -q 'warehouse'
+          VERSION_OUTPUT="$(./bin/inferbench --version)"
+          printf '%s\n' "$VERSION_OUTPUT"
+          [[ "$VERSION_OUTPUT" == "inferbench $RELEASE_VERSION" || "$VERSION_OUTPUT" == "inferbench $RELEASE_VERSION "* ]]
+          PYTHONPATH="$BUNDLE_DIR:$BUNDLE_DIR/pydeps" ./runtime/bin/python3 - <<'PY'
+          import platform
+
+          import jinja2
+          import pydantic
+
+          assert platform.system() == "Darwin", platform.system()
+          assert platform.machine() == "arm64", platform.machine()
+          assert platform.python_version().startswith("3.14."), platform.python_version()
+          print("runtime", platform.python_version(), "jinja2", jinja2.__version__, "pydantic", pydantic.__version__)
+          PY
+          for script in deploy/k8s/verify-k8s.sh deploy/k8s/run-1221-ab-k8s.sh; do
+            bash -n "$script"
+          done
+          python - <<'PY'
+          import hashlib
+          import io
+          import json
+          import tarfile
+          from pathlib import Path
+
+          rel = "rounds/A/R1/perf_metrics.json"
+          payload = {
+              "suite_name": "coding",
+              "stage_name": "warm",
+              "concurrency": 8,
+              "ok_count": 96,
+              "error_count": 0,
+              "wall_tps": 100.0,
+              "ttft_p95_ms": 800.0,
+              "tpot_p95_ms": 20.0,
+              "token_events_zero_count": 0,
+              "config": {"served_model_name": "model-a", "tp_size": 4, "dp_size": 1, "ep_size": 1, "pp_size": 1},
+              "stack": {"engine_name": "sglang", "engine_version": "0.5.18", "version_status": "verified", "model_name": "model-a", "model_path": "/models/model-a", "python_version": "3.12"},
+              "hw_observation": {"server_code": "HG-230", "observed_vendor": "hygon", "observed_model": "BW1100", "card_count": 4},
+          }
+          data = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8")
+          manifest = {
+              "schema_version": "inferbench.export.v1",
+              "generated_at": "2026-12-21T13:00:00Z",
+              "files": [{"path": rel, "sha256": hashlib.sha256(data).hexdigest()}],
+              "rounds": [
+                  {
+                      "campaign_id": "EXP-2026W51-011",
+                      "arm_code": "A",
+                      "round_code": "R1",
+                      "round_scope": "full",
+                      "declared_variations_json": [],
+                      "spec_decode_counters_json": {},
+                      "files": [{"path": rel, "role": "perf_source"}],
+                  }
+              ],
+          }
+          manifest_bytes = json.dumps(manifest, ensure_ascii=False, indent=2).encode("utf-8")
+          with tarfile.open("sample-handback.tar.gz", "w:gz") as tar:
+              info = tarfile.TarInfo(rel)
+              info.size = len(data)
+              tar.addfile(info, io.BytesIO(data))
+              info = tarfile.TarInfo("manifest.json")
+              info.size = len(manifest_bytes)
+              tar.addfile(info, io.BytesIO(manifest_bytes))
+          PY
+          mkdir -p out
+          ./bin/inferbench analyze --archive sample-handback.tar.gz --output-dir out/report > out/analyze.json
+          ./bin/inferbench warehouse migrate --db var/smoke.db > out/migrate.json
+          ./bin/inferbench warehouse ingest --db var/smoke.db --archive sample-handback.tar.gz \
+            --work-dir var/tmp/extract --evidence-root var/evidence \
+            --batch-id B1 --campaign-id EXP-2026W51-011 --week-code 2026-W51 \
+            --resource-id res-1 > out/ingest.json
+          ./bin/inferbench warehouse inspect --db var/smoke.db --evidence-root var/evidence > out/inspect.json
+          test -f out/report/closed_loop_report.md
+          test -f out/report/closed_loop_report.html
+          test -f out/report/closed_loop_report.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          analyze = json.loads(Path("out/analyze.json").read_text(encoding="utf-8"))
+          ingest = json.loads(Path("out/ingest.json").read_text(encoding="utf-8"))
+          inspect = json.loads(Path("out/inspect.json").read_text(encoding="utf-8"))
+          assert analyze["overall_verdict"] == "PASS", analyze
+          assert analyze["summary"]["perf_count"] == 1, analyze
+          assert ingest["ok"] is True, ingest
+          assert ingest["disposition"] == "CREATED", ingest
+          assert inspect["counts"]["bench_campaigns"] == 1, inspect
+          assert inspect["counts"]["bench_rounds"] == 1, inspect
+          assert inspect["counts"]["evidence_artifacts"] >= 2, inspect
+          print("offline analysis and warehouse ingest smoke passed")
+          PY
+
+      - name: Upload macOS analysis bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-macos-analysis
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
   publish:
     name: Publish GitHub Release assets
-    needs: [validate, python-distributions, offline-kits]
+    needs: [validate, python-distributions, offline-kits, macos-analysis]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -314,7 +522,9 @@ jobs:
           sdists = sorted(
               name
               for name in files
-              if name.endswith(".tar.gz") and not name.startswith("inferbench-offline-kit-")
+              if name.endswith(".tar.gz")
+              and not name.startswith("inferbench-offline-kit-")
+              and not name.startswith("inferbench-analysis-macos-arm64-")
           )
           assert len(wheels) == 1, wheels
           assert len(sdists) == 1, sdists
@@ -336,6 +546,13 @@ jobs:
                   ]
                   assert len(run) == 1, (arch, role, run)
                   remaining.remove(run[0])
+          macos = [
+              name
+              for name in remaining
+              if re.fullmatch(r"inferbench-analysis-macos-arm64-\d{8}\.tar\.gz", name)
+          ]
+          assert len(macos) == 1, macos
+          remaining.remove(macos[0])
           assert not remaining, sorted(remaining)
           PY
 

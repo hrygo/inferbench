@@ -1,6 +1,6 @@
 # 部署与环境配置
 
-InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP / SSE 服务）与 **Node Agent**（每个算力节点一个）。本文覆盖源码安装、离线工具包、systemd 安装、本地 K8s 仿真和本地环境配置。
+InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP / SSE 服务）与 **Node Agent**（每个算力节点一个）。本文覆盖源码安装、离线工具包、systemd 安装、macOS ARM64 离线分析包、本地 K8s 仿真和本地环境配置。
 
 ## 本地开发安装
 
@@ -149,6 +149,48 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
 
 `--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`control.env` 中的 token 可直接作为 `--token-file` 来源；token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
 
+## macOS ARM64 离线分析包
+
+Apple Silicon macOS 工作站只做离线分析（`analyze` / `warehouse` / `publication export` / `evidence verify`）与本机 K8s 仿真宿主，**不运行原生 macOS 控制面**：真实 Control Plane 与 Node Agent 始终是 Linux 进程，在 Docker Desktop Kubernetes 中表现为 Linux arm64 容器。
+
+GitHub Release 会附带在 `macos-15` ARM64 runner 上构建并冒烟验证的 `inferbench-analysis-macos-arm64-<date>.tar.gz`：
+
+```bash
+mkdir -p "$HOME/inferbench-analysis"
+tar -xzf inferbench-analysis-macos-arm64-<date>.tar.gz -C "$HOME/inferbench-analysis"
+cd "$HOME/inferbench-analysis"
+./bin/inferbench --version
+./bin/inferbench analyze --archive handback_v2_<id>.tar.gz --output-dir out/report
+./bin/inferbench warehouse migrate --db ./var/inferbench_warehouse.db
+```
+
+- **自包含**：包内 `runtime/` 为 macOS ARM64 的 Python 3.14 运行时，`pydeps/` 为 `pydantic` / `jinja2` 分析依赖，`bin/inferbench` 启动器自动设置 `PYTHONPATH` 并转发参数；目标机不需要宿主 Python、pip、外网或管理员权限。
+- **仅分析面**：包含 `inferbench` 包、`deploy/k8s/` 仿真脚本与 `docs/architecture/inference-optimization/specs/1221/` 规格，以及 `inferbench-analysis` / `inferbench-qa` 两个 Skills；刻意不包含 `deploy/install-inferbench.sh`、systemd 模板与 `.run` 安装器，不写系统目录，也不注册 launchd/systemd 后台服务。
+- **清单与校验**：`bundle_manifest.json` 记录 `schema=inferbench.analysis-bundle.v1`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、依赖列表与归档文件清单；构建后自动解包自检，Release 工作流再校验内容并跑通真实离线分析与证据仓摄入。
+- **重新构建**（需要 `uv` 下载运行时与 wheel，产物可重复生成）：
+
+  ```bash
+  inferbench build-analysis-bundle --repo-root . --output-dir ./var/dist
+  # 复用已有运行时 / 依赖目录（离线或缓存场景）
+  inferbench build-analysis-bundle --repo-root . --output-dir ./dist \
+    --runtime-dir /path/to/cpython-3.14.10-macos-aarch64-none --pydeps-dir ./pydeps
+  ```
+
+  CLI 输出 JSON：`target`、`archive`、`sha256`、`file_count`。构建器位于 `inferbench/adapters/packaging/macos_analysis_builder.py`（`MacOSAnalysisBundleBuilder`）。
+
+在 macOS 上运行本地 K8s 仿真时，用包内运行时提供 `python3` 给脚本，且脚本会读取当前 kube context：
+
+```bash
+export PATH="$PWD/runtime/bin:$PATH"
+kubectl config use-context docker-desktop
+bash deploy/k8s/verify-k8s.sh
+bash deploy/k8s/run-1221-ab-k8s.sh --quick
+```
+
+包内 `.dockerignore` 已排除 `runtime/`、`pydeps/` 与文档，避免仿真镜像构建时把运行时上传进 Docker 上下文。Docker Desktop Kubernetes 与首次拉取基础镜像所需的网络是前置条件；`run-1221-ab-k8s.sh` 需要宿主 `docker`、`kubectl` 与 `python3`。
+
+`deploy/k8s/verify-installer-k8s.sh` 虽然随包分发，但它需要 Linux 侧 `build-kit --emit-run` 产出的 `.run`，macOS 分析包不附带该安装器，因此该脚本应在 Linux 构建产物或源码仓库中配合 `.run` 运行。
+
 ## 端口与网络
 
 - Control Plane：`8800/tcp`（HTTP + SSE + Web UI + API）。
@@ -166,6 +208,8 @@ kubectl delete namespace inferbench-lab
 ```
 
 该脚本会构建本地镜像、对当前 kubectl context 的 `inferbench-lab` namespace 做 apply/scale/exec，并写删 `verify_state.json`；不是单元测试，请在确认集群归属后运行。可用 `INFERBENCH_SKIP_BUILD=1` 复用上一镜像。
+
+Apple Silicon macOS 工作站同样可以作为该仿真的宿主：解压 `inferbench-analysis-macos-arm64-<date>.tar.gz` 后按其 `ANALYSIS_QUICKSTART.md` 将 `runtime/bin` 加入 `PATH`，再运行上述脚本；控制面与 Agent 始终运行在 Docker Desktop 提供的 Linux arm64 容器内。
 
 安装包本身也有一键 Kubernetes 验收，覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
 

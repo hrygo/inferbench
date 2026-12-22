@@ -7,6 +7,8 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 > **部署与分发说明**：本技能随 InferBench 离线发行包一并分发，既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
 
+> **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 `.run` 安装器；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
+
 最小依赖：`python -m pip install -e ".[analysis]"`（不依赖外部台账代码或数据库驱动）。
 
 ## 1. 核心 CLI 工作流

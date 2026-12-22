@@ -23,6 +23,7 @@ from inferbench.adapters.loadgen.external.toolchain import (
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
+from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
@@ -691,6 +692,8 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_kit.set_defaults(func=_cmd_build_kit)
+
+    register_build_analysis_bundle_subparser(sub)
 
     p_tc = sub.add_parser("toolchain", help="Inspect bundled or system external benchmark tools")
     tc_sub = p_tc.add_subparsers(dest="toolchain_command", required=True)

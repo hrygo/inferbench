@@ -7,6 +7,8 @@ description: 执行 InferBench 控制面与执行面 Day-0 初始化、自解压
 
 覆盖从零部署 Control Plane 与本机执行面的完整无 UI 路径，确保安装完成后 Agent 与 CLI 立即可用。
 
+> **macOS 边界**：Apple Silicon macOS 不在本技能的安装路径内，只做离线分析与本机 K8s 仿真宿主，使用 Release 附带的 `inferbench-analysis-macos-arm64-<date>.tar.gz`（解压后 `./bin/inferbench`，详见 `$inferbench-analysis`）。不存在 macOS 原生 Control Plane、systemd/launchd 托管或 macOS `.run` 安装器；本技能路径 A/B/D 的 `.run` 与 `inferbench-offline-kit-*.tar.gz` 仅面向 Linux `x86_64` / `aarch64`。
+
 ## 1. 四种初始化路径
 
 ### 路径 A：气隙自解压 `.run` 安装器（生产推荐）
