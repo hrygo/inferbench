@@ -300,6 +300,62 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             finally:
                 child.wait(timeout=5)
 
+    def test_control_installer_seeds_agent_kits_and_persists_env(self) -> None:
+        import os
+        import re
+
+        control = _CONTROL.read_text(encoding="utf-8")
+        self.assertIn(
+            'printf \'INFERBENCH_AGENT_PACKAGES_DIR="%s"\\n\' "$AGENT_KITS_DIR"',
+            control,
+        )
+        self.assertIn('AGENT_KITS_DIR="${INSTALL_ROOT}/kits"', control)
+        self.assertIn('seed_agent_kits "$AGENT_KITS_DIR"', control)
+        match = re.search(
+            r"^# >>> agent-kits-seeding\n(.*?)^# <<< agent-kits-seeding\n",
+            control,
+            re.MULTILINE | re.DOTALL,
+        )
+        self.assertIsNotNone(match)
+        assert match is not None
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            kits = root / "kits"
+            src.mkdir()
+            x86 = src / "inferbench-installer-x86_64-20261222_230452.run"
+            arm_old = src / "inferbench-installer-aarch64-20261221_000000.run"
+            arm = src / "inferbench-installer-aarch64-20261222_230452.run"
+            agent_arm = src / "inferbench-agent-aarch64-20261222_230452.run"
+            control_arm = src / "inferbench-control-aarch64-20261222_230452.run"
+            for path in (x86, arm_old, arm, agent_arm, control_arm):
+                path.write_bytes(path.name.encode("utf-8"))
+            os.utime(arm_old, (1_700_000_000, 1_700_000_000))
+            os.utime(arm, (1_700_000_100, 1_700_000_100))
+            os.utime(agent_arm, (1_700_000_200, 1_700_000_200))
+            helper = root / "seed.sh"
+            helper.write_text(
+                "#!/usr/bin/env bash\nset -euo pipefail\n"
+                + match.group(1)
+                + '\nseed_agent_kits "$1" "$2" "$3"\n',
+                encoding="utf-8",
+            )
+            for _ in range(2):
+                result = subprocess.run(
+                    ["bash", str(helper), str(kits), str(src), str(x86)],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(path.name for path in kits.iterdir()),
+                sorted([x86.name, arm.name]),
+            )
+            self.assertEqual((kits / x86.name).read_bytes(), x86.read_bytes())
+            self.assertEqual((kits / arm.name).read_bytes(), arm.read_bytes())
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -349,21 +349,32 @@ function renderDeploySteps(activePhase) {
 }
 
 function renderAgentPackageOptions(arch, selectPath) {
-  const selectedArch = String(arch || "").toLowerCase();
+  const selectedArch = String(arch || "x86_64").toLowerCase();
   const sorted = cachedAgentPackages.slice().sort((a, b) => {
-    const diff = (b.arch === selectedArch ? 1 : 0) - (a.arch === selectedArch ? 1 : 0);
+    const aMatch = String(a.arch || "").toLowerCase() === selectedArch ? 1 : 0;
+    const bMatch = String(b.arch || "").toLowerCase() === selectedArch ? 1 : 0;
+    const diff = bMatch - aMatch;
     return diff !== 0 ? diff : ((b.kind === "run" ? 1 : 0) - (a.kind === "run" ? 1 : 0));
   });
+  const archMatched = sorted.filter((pkg) => String(pkg.arch || "").toLowerCase() === selectedArch);
+  const otherArches = Array.from(new Set(sorted
+    .map((pkg) => String(pkg.arch || "unknown").toLowerCase())
+    .filter((value) => value && value !== "unknown" && value !== selectedArch)));
   let html = '<option value="">自动匹配当前架构安装包（优先 .run）</option>';
   for (const pkg of sorted) {
-    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes)].filter(Boolean).join(" · ");
+    const mismatch = String(pkg.arch || "").toLowerCase() !== selectedArch;
+    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes), mismatch ? "架构不匹配" : ""].filter(Boolean).join(" · ");
     html += '<option value="' + esc(pkg.path) + '">' + esc(pkg.filename) + '（' + esc(meta) + '）</option>';
   }
   ui.nodePackageSelect.innerHTML = html;
   if (selectPath) ui.nodePackageSelect.value = selectPath;
-  ui.nodePackageHint.textContent = sorted.length
-    ? "已在控制面检测到 " + sorted.length + " 个安装包，优先匹配当前架构 .run。"
-    : "控制面暂未检测到预置安装包；可点击右上角「上传安装包」。";
+  if (!sorted.length) {
+    ui.nodePackageHint.textContent = "控制面暂未检测到预置安装包；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+  } else if (!archMatched.length) {
+    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " 安装包（当前仅有 " + (otherArches.join(" / ") || "未标注架构") + "）；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+  } else {
+    ui.nodePackageHint.textContent = "已在控制面检测到 " + archMatched.length + " 个 " + selectedArch + " 安装包（共 " + sorted.length + " 个），优先匹配 .run。";
+  }
 }
 
 async function loadAgentPackages(selectPath) {
@@ -444,7 +455,7 @@ async function handleTestSshClick() {
       ui.nodeArchInput.value = res.arch;
       addNodeArchTouched = true;
       syncVendorArchSegs();
-      renderAgentPackageOptions(res.arch);
+      void loadAgentPackages();
     }
     if (res.hostname && !ui.nodeHostnameInput.value.trim()) ui.nodeHostnameInput.value = res.hostname;
     syncSshInstallState();

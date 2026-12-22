@@ -75,6 +75,13 @@ if [[ "$VERIFY_ONLY" -eq 1 ]]; then
 fi
 
 tar -xzf "$PAYLOAD_TAR" -C "$STAGING_DIR" "$INSTALLER_REL"
+# Export the original installer location so the control-plane installer can
+# seed sibling architecture installers into the agent package (kits) directory.
+INSTALLER_DIR="$(cd -- "$(dirname -- "$0")" 2>/dev/null && pwd -P || true)"
+if [[ -n "$INSTALLER_DIR" ]]; then
+  export INFERBENCH_INSTALLER_DIR="$INSTALLER_DIR"
+  export INFERBENCH_INSTALLER_PATH="${{INSTALLER_DIR}}/$(basename -- "$0")"
+fi
 # Run the installer as a child, not via exec, so the EXIT trap removes the
 # staged payload after both success and failure.
 INSTALL_STATUS=0

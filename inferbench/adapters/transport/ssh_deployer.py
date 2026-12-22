@@ -159,6 +159,13 @@ def resolve_agent_package(
             raise FileNotFoundError(f"Agent package not found: {candidate}")
         if not any(candidate.name.lower().endswith(ext) for ext in _VALID_EXTS):
             raise ValueError(f"Unsupported agent package extension (expected .run or .tar.gz): {candidate.name}")
+        explicit_arch = _infer_package_arch(candidate.name)
+        want = arch.strip().lower()
+        if explicit_arch != "unknown" and want and explicit_arch != want:
+            raise ValueError(
+                f"所选安装包架构（{explicit_arch}）与目标节点架构（{want}）不一致：{candidate.name}；"
+                f"请改选或上传 {want} 安装包"
+            )
         return candidate.resolve()
 
     discovered = discover_agent_packages(search_dirs, arch=arch)
@@ -166,10 +173,20 @@ def resolve_agent_package(
     matching = [item for item in discovered if item["arch"] in (want_arch, "unknown")]
     if matching:
         return Path(matching[0]["path"])
-    dirs_text = ", ".join(str(d) for d in search_dirs)
+    other_arches = sorted(
+        {str(item["arch"]) for item in discovered if item["arch"] not in (want_arch, "unknown")}
+    )
+    if other_arches:
+        detail = f"当前仅有 {'/'.join(other_arches)} 安装包"
+    elif discovered:
+        detail = "当前仅有未标注架构的安装包，无法匹配目标架构"
+    else:
+        detail = "控制面尚未检测到任何预置安装包"
+    dirs_text = ", ".join(str(d) for d in search_dirs[:3])
+    hint_name = f"inferbench-installer-{want_arch}-*.run"
     raise FileNotFoundError(
-        f"No InferBench agent package (.run or .tar.gz) found for arch={arch}. "
-        f"Searched: {dirs_text}. Place a kit under one of these directories or specify package_path."
+        f"未找到 {want_arch} 架构的 Agent 安装包（.run / .tar.gz）：{detail}。"
+        f"请在 Web UI 点击「上传安装包」上传 {hint_name}，或放入：{dirs_text}"
     )
 
 

@@ -9,9 +9,11 @@
 
 ## 2. 安装包发现与上传规则
 
-- 控制面按顺序扫描：`INFERBENCH_AGENT_PACKAGES_DIR` → `<state_dir>/kits` → `/opt/inferbench/kits` → `dist/kits`。
+- 控制面按顺序扫描：`INFERBENCH_AGENT_PACKAGES_DIR`（支持 `:` 分隔多个目录；控制面安装器默认写入 `<install-root>/kits`）→ `<state_dir>/kits` → `/opt/inferbench/kits` → `dist/kits`；重复目录自动去重。
 - `POST /v1/nodes/agent-packages/upload` 接收 raw body，上限 **512 MiB**，支持 `.run` 或 `.tar.gz`，落盘至第一个搜索目录。
 - 文件名需含 `inferbench` 且区分 `x86_64` / `aarch64`（缺失时自动补前缀）。
+- 用 `.run` 安装控制面时，安装器把同一目录每架构最新的 `inferbench-installer-<arch>-*.run`（缺失时回退 `inferbench-agent-<arch>-*.run`）与当前安装器登记到 kits 目录：混合架构集群把两个架构的 `.run` 放在同一目录安装后即可直接部署，无需手工上传。
+- 目标架构缺包时，`deploy-agent` 的错误信息会列出已检测到的架构并提示上传 `inferbench-installer-<arch>-*.run`；显式 `package_path` 架构与目标节点不一致会被直接拒绝。
 
 ## 3. SSH 部署任务状态机
 

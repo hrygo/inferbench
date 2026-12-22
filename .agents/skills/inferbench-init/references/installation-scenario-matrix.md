@@ -22,6 +22,8 @@
 > 控制面 `agent-packages` / `upload-agent-package` / `deploy-agent` 只接受 `.run` 或 `.tar.gz`、文件名含 `inferbench`、大小 <= 512 MiB 的包；`control` 单角色包会被自动发现逻辑排除。主安装器与 offline kit 也可以作为节点安装包上传，`deploy-agent` 对 `.run` 统一追加 `--mode agent`。
 >
 > **控制面不是“一次安装覆盖所有节点”**：`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点必须按架构单独上传并安装一次 Agent，逐个节点验收为 `online`。
+>
+> 混合架构集群可把两个架构的 `inferbench-installer-*.run` 放在同一目录执行控制面安装器：控制面会自动登记到 `<install-root>/kits`（并写入 `control.env` 的 `INFERBENCH_AGENT_PACKAGES_DIR`），随后直接 SSH 部署即可；仍缺目标架构包时，Web UI 与 API 报错会列出已检测到的架构并提示上传 `inferbench-installer-<arch>-*.run`。
 
 ## 2. 场景决策矩阵（Linux 安装与纳管）
 
@@ -51,7 +53,7 @@
 | 17 | macOS 本机 K8s 仿真宿主 | macOS `arm64` + Docker Desktop | 同 #16 的 macOS 分析包 | Linux 容器内 Control + Agent | `export PATH="$PWD/runtime/bin:$PATH"` → 确认 `kubectl config current-context` → `bash deploy/k8s/verify-k8s.sh` | 同 #15；控制面与 Agent 始终是 Linux `arm64` 容器 | 需要 Docker Desktop Kubernetes 与首次拉取基础镜像的网络；不写系统目录、不注册 launchd |
 | 18 | 升级（保留状态） | Linux，已有 install root | 新版本 `.run` / offline kit，与旧版同 `--install-root` | 对应角色 | 重跑同一安装命令（`--mode all|control|agent`） | 安装器 60s 健康检查 + 注册校验；随后 `inferbench doctor --strict` | 解压到 `releases/<timestamp>_<pid>` 并原子切换 `current`；SQLite `--state-dir` 与 Agent `--work-dir` 不覆盖；旧 release 默认保留 `--keep-releases 3` |
 | 19 | 失败自动回滚 / 手工诊断 | Linux，升级失败 | 同上 | 对应角色 | 自动：健康检查失败回滚 release、`control.env`/`agent.env`、`dsh-client.env`、unit / manager 元数据并重启旧服务；手工：`inferbench-service <control|agent> status` / `logs 100` | 回滚后旧服务 `status` 正常、`inferbench api health` 恢复 | 不要手工编辑 `state_dir/inferbench.db`；升级前用 `inferbench api health` 记录基线 |
-| 20 | 混合架构集群（如 Hygon x86_64 控制面 + Ascend aarch64 节点） | Linux 混合架构 | 控制面：本机架构 `.run`（x86_64 或 aarch64）；节点：目标架构 `inferbench-agent-<arch>-<date>.run` 或 offline kit | `control` + `agent` | 控制面按本机架构安装；分别上传 x86_64 / aarch64 包 → 对每个节点执行 `inferbench api deploy-agent --arch <目标架构> --target-control-url http://<CONTROL_REACHABLE_IP>:8800 ...`（或目标机手工 `--mode agent`） | `inferbench api agent-packages --arch <arch>` 将匹配架构包排在首位；`inferbench api nodes` 中控制面本机 Agent 与所有远程节点均 `online` 且 `protocol_version` 一致 | 每个远程节点单独安装；`deploy-agent` 只解析与目标架构匹配（或架构未知）的包；控制面与 Agent 通过 HTTP/JSON 通信，协议不依赖宿主 CPU 架构 |
+| 20 | 混合架构集群（如 Hygon x86_64 控制面 + Ascend aarch64 节点） | Linux 混合架构 | 控制面：本机架构 `.run`（x86_64 或 aarch64）；节点：目标架构 `inferbench-installer-<arch>-<date>.run` 或 `inferbench-agent-<arch>-<date>.run` / offline kit | `control` + `agent` | 两架构 `.run` 与 offline kit 放同一目录 → 按控制面架构执行 `.run`（自动登记到 `<install-root>/kits`，缺包按 Web UI 提示「上传安装包」）→ 对每个节点执行 `inferbench api deploy-agent --arch <目标架构> --target-control-url http://<CONTROL_REACHABLE_IP>:8800 ...`（或目标机手工 `--mode agent`） | `inferbench api agent-packages --arch <arch>` 将匹配架构包排在首位；`inferbench api nodes` 中控制面本机 Agent 与所有远程节点均 `online` 且 `protocol_version` 一致 | 每个远程节点单独安装；`deploy-agent` 只解析与目标架构匹配（或架构未知）的包，显式 `package_path` 架构不一致会被拒绝；控制面与 Agent 通过 HTTP/JSON 通信，协议不依赖宿主 CPU 架构 |
 
 ## 4. 统一初始化检查单
 

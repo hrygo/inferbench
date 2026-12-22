@@ -56,6 +56,42 @@ def test_discover_and_resolve_agent_packages_prioritizes_run_and_arch(tmp_path: 
         resolve_agent_package([tmp_path / "empty"], arch="x86_64")
 
 
+def test_resolve_agent_package_errors_name_missing_arch_and_upload_action(tmp_path: Path) -> None:
+    x86_run = _touch_kit(tmp_path, "inferbench-installer-x86_64-20261222.run")
+
+    with pytest.raises(FileNotFoundError) as excinfo:
+        resolve_agent_package([tmp_path], arch="aarch64")
+    message = str(excinfo.value)
+    assert "aarch64" in message
+    assert "x86_64" in message
+    assert "上传安装包" in message
+    assert "inferbench-installer-aarch64-*.run" in message
+
+    with pytest.raises(FileNotFoundError, match="尚未检测到任何预置安装包"):
+        resolve_agent_package([tmp_path / "empty"], arch="aarch64")
+
+    with pytest.raises(ValueError, match="架构"):
+        resolve_agent_package([tmp_path], arch="aarch64", explicit_path=str(x86_run))
+
+
+def test_default_agent_package_dirs_split_env_and_dedupe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+
+    state_dir = tmp_path / "state"
+    first = tmp_path / "kits-a"
+    second = tmp_path / "kits-b"
+    monkeypatch.setenv(
+        "INFERBENCH_AGENT_PACKAGES_DIR",
+        os.pathsep.join([str(first), str(second), str(state_dir / "kits"), str(first)]),
+    )
+    service = ControlPlaneService(state_dir=state_dir, cluster_token="tok-dirs")
+    dirs = [str(path) for path in service.ssh_deployer.search_dirs]
+    assert dirs[:3] == [str(first), str(second), str(state_dir / "kits")]
+    assert len(dirs) == len({Path(d).resolve() for d in dirs})
+
+
 def test_build_remote_install_command_run_and_tar_redacts_token() -> None:
     exec_run, disp_run = build_remote_install_command(
         remote_pkg_path="/tmp/inferbench-deploy/inferbench-agent-x86_64.run",
@@ -412,6 +448,8 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         },
     )
     assert missing_pkg.status_code == 400
+    assert "aarch64" in missing_pkg.json()["detail"]
+    assert "上传安装包" in missing_pkg.json()["detail"]
     assert client.get("/v1/nodes/deploy-agent/dep-nonexistent", headers=auth_headers).status_code == 404
 
 
