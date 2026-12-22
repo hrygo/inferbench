@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.1 — 2026-12-22
+
+- Release distributions: add a `release.published` GitHub Actions workflow that validates the release tag against `inferbench.__version__`, builds the sdist/wheel, both self-contained offline kits with their `.run` installers, and the macOS ARM64 analysis bundle, attaches checksums and provenance attestations from a least-privilege publish job, and never overwrites existing release assets.
+- macOS ARM64 offline-analysis bundle: add `inferbench build-analysis-bundle` and `MacOSAnalysisBundleBuilder`, producing a self-contained `inferbench-analysis-macos-arm64-<date>.tar.gz` with a pinned macOS ARM64 Python 3.14 runtime, analysis dependencies, a relocatable `bin/inferbench` launcher, `deploy/k8s/` simulation assets and the `inferbench-analysis` / `inferbench-qa` skills. macOS remains an offline-analysis and local K8s simulation host only — no native macOS control plane, launchd/systemd units, or `.run` installer.
+- Web UI polish: move the control-plane version badge from the sidebar footer into the topbar brand, turn the sidebar footer into a status card with protocol and last-sync metadata, restyle the node real-time observability dialog with an icon close button and an independently scrolling body, and refresh cache-busting asset versions.
+- Kubernetes simulation: derive catalog assertions in `deploy/k8s/verify-k8s.sh` from `ATOM_CATALOG` / `SCENARIO_RECIPES` instead of stale hard-coded counts.
+
 ## 1.0.0 — 2026-12-22
 
 - Version SSOT: package metadata derives from `inferbench.__version__`; CLI, Control API/OpenAPI, node defaults and the Web UI health version now expose `1.0.0` from that single source.
