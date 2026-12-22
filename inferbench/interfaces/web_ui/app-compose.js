@@ -508,7 +508,8 @@ function selectNode(nodeId, options) {
     ui.probeChips.hidden = true;
     if (typeof collapseOtherNodeCards === "function") collapseOtherNodeCards(node.node_id);
     renderComposeNodeCards();
-    if (typeof renderFleet === "function") renderFleet();
+    if (typeof syncNodeCardSelectionInPlace === "function") syncNodeCardSelectionInPlace(node.node_id);
+    else if (typeof renderFleet === "function") renderFleet();
     syncJourney();
   }
   ui.qpNode.value = state.selectedNode;

@@ -1365,8 +1365,8 @@ th[aria-sort="descending"] .sort-ind::after { content: "↓"; opacity: 1; color:
 
 .node-card:not(.is-offline) .node-head-block { cursor: pointer; }
 @keyframes nodeMoreReveal {
-  from { opacity: 0; transform: translateY(-4px); }
-  to { opacity: 1; transform: translateY(0); }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .node-more {
   border-radius: var(--radius-sm);

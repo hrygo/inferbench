@@ -77,6 +77,24 @@ function initAddNodeUi() {
 
 let expandedNodeCards = new Set();
 
+function syncNodeCardSelectionInPlace(selectedNodeId) {
+  const sel = selectedNodeId === undefined || selectedNodeId === null ? "" : String(selectedNodeId);
+  if (!ui.nodesTbody) return;
+  ui.nodesTbody.querySelectorAll("[data-node-card]").forEach((card) => {
+    const nid = card.getAttribute("data-node-card") || "";
+    const isOnline = !card.classList.contains("is-offline");
+    const isSel = Boolean(sel) && nid === sel && isOnline;
+    card.classList.toggle("is-selected", isSel);
+    const useBtn = card.querySelector("[data-use-node]");
+    if (useBtn) useBtn.textContent = isSel ? "已选编排" : "用于编排";
+    // Keep cached HTML key aligned with the new state so next renderFleet() does not replaceWith()
+    if (card.dataset.renderedHtml) {
+      const node = state.nodes.find((n) => String(n.node_id) === nid);
+      if (node) card.dataset.renderedHtml = renderNodeCard(node);
+    }
+  });
+}
+
 function collapseOtherNodeCards(keepNodeId) {
   const keep = keepNodeId === undefined || keepNodeId === null ? "" : String(keepNodeId);
   for (const id of Array.from(expandedNodeCards)) {
@@ -88,6 +106,11 @@ function collapseOtherNodeCards(keepNodeId) {
     if (id !== keep) {
       el.open = false;
       el.classList.remove("is-just-opened");
+      const card = el.closest("[data-node-card]");
+      if (card && card.dataset.renderedHtml) {
+        const node = state.nodes.find((n) => String(n.node_id) === id);
+        if (node) card.dataset.renderedHtml = renderNodeCard(node);
+      }
     }
   });
 }
@@ -712,6 +735,11 @@ function wireAddNodeEvents() {
     } else {
       expandedNodeCards.delete(nid);
       details.classList.remove("is-just-opened");
+    }
+    const card = details.closest("[data-node-card]");
+    if (card && card.dataset.renderedHtml) {
+      const node = state.nodes.find((n) => String(n.node_id) === nid);
+      if (node) card.dataset.renderedHtml = renderNodeCard(node);
     }
   }, true);
   ui.nodesTbody.addEventListener("pointerdown", () => { window.__fleetPointerDown = true; });
