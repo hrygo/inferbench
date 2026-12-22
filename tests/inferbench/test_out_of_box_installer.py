@@ -117,6 +117,7 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn("baseline_seen", text)
         self.assertIn("first_live_seen", text)
         self.assertIn("--token-file", text)
+        self.assertIn('doctor --token-file "$TOKEN_SOURCE"', text)
 
     def test_bootstrap_accepts_unified_mode_flag_only_for_agent(self) -> None:
         text = _AGENT.read_text(encoding="utf-8")
