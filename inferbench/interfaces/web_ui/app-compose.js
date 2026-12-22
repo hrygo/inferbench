@@ -564,8 +564,11 @@ async function handleProbeModelsClick() {
   try {
     const res = await fetchJson("/v1/nodes/" + encodeURIComponent(nodeId) + "/models");
     const urls = []; const models = [];
+    const nodeObj = state.nodes.find((n) => String(n.node_id) === String(nodeId));
+    const epHost = (state.loadMode || "remote") === "local_agent" ? "127.0.0.1" : ((nodeObj && nodeObj.host_ip) || "127.0.0.1");
     for (const ep of (Array.isArray(res && res.endpoints) ? res.endpoints : [])) {
-      if (ep && ep.base_url && !urls.includes(String(ep.base_url))) urls.push(String(ep.base_url));
+      const resolvedUrl = (ep && ep.ok && ep.port) ? ("http://" + epHost + ":" + ep.port + "/v1") : (ep && ep.base_url ? String(ep.base_url) : "");
+      if (resolvedUrl && !urls.includes(resolvedUrl)) urls.push(resolvedUrl);
       for (const m of (Array.isArray(ep && ep.models) ? ep.models : [])) {
         const mid = typeof m === "string" ? m : (m && (m.id || m.model || m.name));
         if (mid && !models.includes(String(mid))) models.push(String(mid));

@@ -1531,7 +1531,10 @@
               <strong id="users-me-name">当前用户</strong>
               <div class="field-hint" id="users-me-role">—</div>
             </div>
-            <button class="btn btn--secondary btn--small" id="btn-users-copy-cli" type="button">复制 CLI 配置命令</button>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="btn btn--secondary btn--small" id="btn-users-copy-cli" type="button">复制 CLI 配置命令</button>
+              <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">下载 Agent Skills (.zip)</button>
+            </div>
           </div>
           <pre id="users-cli-cmd" style="margin:8px 0 0;padding:8px 10px;border-radius:8px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
         </div>

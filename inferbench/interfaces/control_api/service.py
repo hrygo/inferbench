@@ -1115,6 +1115,13 @@ class ControlPlaneService:
         load_mode_str = str(payload.get("load_mode") or "remote")
         load_mode = LoadMode(load_mode_str)
         available_engines = self._detect_available_engines(node_id=node_id, load_mode=load_mode)
+        inferred_port = 8000
+        if payload.get("target_port"):
+            inferred_port = int(payload["target_port"])
+        elif node_id:
+            target_node = self.repo.get_node(node_id)
+            if target_node and target_node.capabilities and target_node.capabilities.listening_ports:
+                inferred_port = int(target_node.capabilities.listening_ports[0])
         spec = compose_experiment_spec(
             node_id=node_id,
             service_id=service_id,
@@ -1124,7 +1131,7 @@ class ControlPlaneService:
             model=str(payload.get("model") or "DeepSeek-V4-Flash"),
             load_mode=load_mode.value,
             engine=str(payload.get("engine") or "auto"),
-            target_port=int(payload.get("target_port") or 8000),
+            target_port=inferred_port,
             target_urls=tuple(payload.get("target_urls") or ()),
             name=payload.get("name") or None,
             description=str(payload.get("description") or ""),

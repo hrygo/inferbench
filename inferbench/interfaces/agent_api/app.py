@@ -348,7 +348,12 @@ class NodeAgentService:
                     for item in (payload.get("data") or ())
                     if isinstance(item, dict) and item.get("id")
                 ]
-                return {"port": port, "ok": True, "models": models}
+                return {
+                    "port": port,
+                    "ok": True,
+                    "base_url": f"http://{loopback}:{port}/v1",
+                    "models": models,
+                }
             except Exception as exc:
                 return {"port": port, "ok": False, "models": [], "error": str(exc)}
 

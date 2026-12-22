@@ -405,6 +405,8 @@ rollback_control() {
   exit 1
 }
 
+chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"
+chmod -R a+rX "$REL_DIR"
 mv -T "$REL_DIR" "$FINAL_REL_DIR"
 REL_DIR="$FINAL_REL_DIR"
 STAGE_DIR=""

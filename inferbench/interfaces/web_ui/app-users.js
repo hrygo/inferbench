@@ -221,6 +221,7 @@ function wireUsersEvents() {
   const createForm = $("users-create-form");
   const listEl = $("users-list");
   const copyCliBtn = $("btn-users-copy-cli");
+  const dlSkillsBtn = $("btn-users-download-skills");
   const copyTokBtn = $("btn-users-copy-token");
   const copyIssuedCmdBtn = $("btn-users-copy-issued-cmd");
 
@@ -233,6 +234,29 @@ function wireUsersEvents() {
     copyCliBtn.addEventListener("click", () => {
       const cmd = $("users-cli-cmd");
       if (cmd && cmd.textContent) void _copyUserText(cmd.textContent, "CLI 配置命令");
+    });
+  }
+  if (dlSkillsBtn) {
+    dlSkillsBtn.addEventListener("click", async () => {
+      dlSkillsBtn.disabled = true;
+      try {
+        const resp = await fetch("/v1/agent/bundle", { headers: authHeaders() });
+        if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
+        const blob = await resp.blob();
+        const url = window.URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = "inferbench-agent-skills.zip";
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        window.URL.revokeObjectURL(url);
+        showToast("已开始下载 Agent Skills 包", "ok");
+      } catch (err) {
+        showToast("下载 Skills 失败：" + friendlyError(err), "error");
+      } finally {
+        dlSkillsBtn.disabled = false;
+      }
     });
   }
   if (copyTokBtn) {

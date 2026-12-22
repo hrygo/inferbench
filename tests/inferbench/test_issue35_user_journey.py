@@ -246,16 +246,52 @@ def test_deploy_scripts_and_webui_journey_contracts() -> None:
 
     assert "INFERBENCH_USER_TOKENS_FILE=" in install_ctrl
     assert "INFERBENCH_SYSTEM_ENV_FILE" in install_ctrl
+    assert 'chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"' in install_ctrl
     assert install_ctrl.index("CONTROL_URL=") < install_ctrl.index("INFERBENCH_ADVERTISED_CONTROL_URL=")
 
     assert "--is-control-host" in bootstrap
     assert "INFERBENCH_IS_CONTROL_HOST=1" in bootstrap
+    assert 'chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"' in bootstrap
     assert 'if [[ ! -f "${ENV_DIR}/control.env" || ! -f "$CLIENT_ENV_FILE" ]]' in bootstrap
 
     assert "app-users.js" in index_html
     assert 'id="users-dialog"' in index_html
+    assert 'id="btn-users-download-skills"' in index_html
     assert "openConnectScreen" in app_js
     assert "showConnectView" not in app_js
     assert 'fetchJson("/v1/me"' in workspace_js
     assert "isAdmin()" in workspace_js
+    assert "btnRefreshTopology.hidden = target !== \"topology\" || !admin" in workspace_js
+
+
+def test_compose_experiment_uses_node_listening_port_when_target_port_omitted(tmp_path: Path) -> None:
+    svc = ControlPlaneService(
+        state_dir=tmp_path,
+        cluster_token="cluster-port-tok",
+        auto_start_fleet_observer=False,
+    )
+    svc.register_node(
+        {
+            "node_id": "n-30000",
+            "host_ip": "127.0.0.1",
+            "agent_port": 8810,
+            "arch": "x86_64",
+            "vendor": "hygon",
+            "capabilities": {"listening_ports": [30000]},
+        }
+    )
+    res = svc.compose_experiment(
+        {
+            "node_id": "n-30000",
+            "recipe_id": "quick_onboarding_check",
+            "model": "TestModel",
+            "load_mode": "remote",
+            "create_draft": False,
+        }
+    )
+    spec = res["composed_spec"]
+    stages = spec.get("stages") or []
+    assert stages
+    assert any("30000" in str(st) for st in stages)
+
 

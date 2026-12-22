@@ -96,7 +96,7 @@ function syncHeaderControls(target) {
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
   if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
   if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
-  if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology";
+  if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology" || !admin;
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
   if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
   if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
