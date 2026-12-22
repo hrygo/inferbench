@@ -135,6 +135,33 @@ class ControlPlaneHttpClient:
         except urllib.error.URLError as exc:
             raise ControlApiError(0, str(exc.reason)) from exc
 
+    def upload_bytes(
+        self,
+        path: str,
+        raw_bytes: bytes,
+        *,
+        content_type: str = "application/octet-stream",
+        extra_headers: dict[str, str] | None = None,
+        timeout_sec: float = 300.0,
+    ) -> Any:
+        headers = self._headers(extra_headers)
+        headers["Content-Type"] = content_type
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=raw_bytes,
+            headers=headers,
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", errors="replace").strip()
+            raise ControlApiError(exc.code, detail or exc.reason) from exc
+        except urllib.error.URLError as exc:
+            raise ControlApiError(0, str(exc.reason)) from exc
+
     def health(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/health")
 
@@ -153,6 +180,93 @@ class ControlPlaneHttpClient:
 
     def bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request_json("POST", "/v1/nodes/bootstrap-command", body=payload)
+
+    def list_agent_packages(self, *, arch: str | None = None) -> dict[str, Any]:
+        suffix = f"?arch={urllib.parse.quote(arch)}" if arch else ""
+        return self.request_json("GET", f"/v1/nodes/agent-packages{suffix}")
+
+    def upload_agent_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
+        target_name = (filename or file_path.name).strip()
+        qs = urllib.parse.quote(target_name)
+        return self.upload_bytes(
+            f"/v1/nodes/agent-packages/upload?filename={qs}",
+            file_path.read_bytes(),
+            extra_headers={"X-Filename": target_name},
+        )
+
+    def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/ssh-test", body=payload)
+
+    def deploy_node_agent(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/deploy-agent", body=payload)
+
+    def get_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/nodes/deploy-agent/{urllib.parse.quote(deploy_id)}")
+
+    def wait_node_agent_deploy(
+        self,
+        deploy_id: str,
+        *,
+        max_wait: float = 90.0,
+        poll_interval_sec: float = 1.0,
+    ) -> dict[str, Any]:
+        import time
+
+        clamped = min(95.0, max(0.5, float(max_wait)))
+        deadline = time.monotonic() + clamped
+        state = self.get_node_agent_deploy(deploy_id)
+        while str(state.get("status") or "").lower() == "running":
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(max(0.05, float(poll_interval_sec)), remaining))
+            state = self.get_node_agent_deploy(deploy_id)
+        return state
+
+    def delete_node(self, node_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/v1/nodes/{urllib.parse.quote(node_id)}")
+
+    def start_node_sampler(
+        self,
+        node_id: str,
+        *,
+        interval_sec: float | None = None,
+        metrics_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        body: dict[str, Any] = {}
+        if interval_sec is not None:
+            body["interval_sec"] = float(interval_sec)
+        if metrics_urls is not None:
+            body["metrics_urls"] = list(metrics_urls)
+        return self.request_json(
+            "POST",
+            f"/v1/nodes/{urllib.parse.quote(node_id)}/telemetry/sampler/start",
+            body=body,
+        )
+
+    def stop_node_sampler(self, node_id: str) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/v1/nodes/{urllib.parse.quote(node_id)}/telemetry/sampler/stop",
+        )
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/topology")
+
+    def refresh_node_topology(self, node_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/nodes/{urllib.parse.quote(node_id)}/topology/refresh")
+
+    def get_global_topology(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/topology/global")
+
+    def list_topology_changes(self, *, node_id: str | None = None, limit: int = 50) -> dict[str, Any]:
+        params = [f"limit={int(limit)}"]
+        if node_id:
+            params.append(f"node_id={urllib.parse.quote(node_id)}")
+        return self.request_json("GET", f"/v1/topology/changes?{'&'.join(params)}")
+
+    def refresh_all_topologies(self) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/topology/refresh-all")
 
     def list_experiments(self) -> list[dict[str, Any]]:
         return self.request_json("GET", "/v1/experiments")
@@ -396,7 +510,7 @@ class ControlPlaneHttpClient:
                 f"--resume-job-id {job_id}{out_arg} --total-timeout {int(total_timeout_sec)}"
             )
         if bundle_path:
-            result["zone_b_analyze_cmd"] = (
+            result["offline_analyze_cmd"] = (
                 f"python3 -m inferbench.interfaces.cli.main analyze --archive {bundle_path} "
                 "--output-dir out/report"
             )

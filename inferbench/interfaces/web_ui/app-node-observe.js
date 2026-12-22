@@ -10,6 +10,31 @@ const NODE_OBS_STATE = {
   lastTelemetry: null,
   lastObs: null
 };
+let nodeObsLiveRefreshTimer = 0;
+let nodeObsLiveRefreshDue = 0;
+let clusterOverviewRefreshTimer = 0;
+let clusterOverviewRefreshDue = 0;
+
+function scheduleNodeObserveLiveRefresh() {
+  if (nodeObsLiveRefreshTimer) return;
+  const delay = Math.max(0, nodeObsLiveRefreshDue - Date.now());
+  nodeObsLiveRefreshDue = Date.now() + 1500;
+  nodeObsLiveRefreshTimer = window.setTimeout(() => {
+    nodeObsLiveRefreshTimer = 0;
+    const dlg = $("node-observe-dialog");
+    if (dlg && dlg.open && NODE_OBS_STATE.openNodeId) void refreshNodeObserveDialog();
+  }, delay);
+}
+
+function scheduleClusterOverviewStripRefresh() {
+  if (clusterOverviewRefreshTimer) return;
+  const delay = Math.max(0, clusterOverviewRefreshDue - Date.now());
+  clusterOverviewRefreshDue = Date.now() + 1000;
+  clusterOverviewRefreshTimer = window.setTimeout(() => {
+    clusterOverviewRefreshTimer = 0;
+    void fetchAndRenderClusterOverviewStrip();
+  }, delay);
+}
 
 function fmtMetricPct(val, digits) {
   return val !== null && val !== undefined && Number.isFinite(Number(val))
@@ -251,6 +276,8 @@ function ingestNodeTelemetryEvent(ev) {
     const slot = dlg.querySelector("[data-node-obs-charts]");
     if (slot) slot.innerHTML = renderNodeObserveCharts(samples);
   }
+  if (dlg && dlg.open && NODE_OBS_STATE.openNodeId === nid) scheduleNodeObserveLiveRefresh();
+  scheduleClusterOverviewStripRefresh();
 }
 
 async function fetchAndRenderClusterOverviewStrip() {
@@ -270,8 +297,10 @@ async function fetchAndRenderClusterOverviewStrip() {
       '<div class="cluster-obs-item"><span>平均算力利用</span><strong>' + esc(fmtMetricPct(data.card_util_avg_pct, 1)) + '</strong></div>' +
       '<div class="cluster-obs-item"><span>平均 KV 水位</span><strong>' + esc(fmtMetricPct(data.engine_kv_cache_usage_pct_avg, 1)) + '</strong></div>' +
       '<div class="cluster-obs-item ' + alertTone + '"><span>1h 告警</span><strong>' + esc(alertTotal) + '</strong></div>';
-  } catch (_err) {
-    host.hidden = true;
+  } catch (err) {
+    host.hidden = false;
+    host.innerHTML = '<div class="cluster-obs-item is-danger" role="alert"><span>集群实时遥测</span><strong>' +
+      esc("读取失败：" + friendlyError(err)) + '</strong></div>';
   }
 }
 

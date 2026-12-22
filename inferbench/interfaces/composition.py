@@ -67,7 +67,7 @@ def build_export_scoped_bundle_use_case(
 
 
 def build_analyze_bundle_use_case() -> AnalyzeBundleUseCase:
-    """Wire default Zone B analysis adapters into AnalyzeBundleUseCase."""
+    """Wire default offline analysis adapters into AnalyzeBundleUseCase."""
     from inferbench.adapters.analysis import (
         BundleIngestor,
         IntelSandboxScorer,

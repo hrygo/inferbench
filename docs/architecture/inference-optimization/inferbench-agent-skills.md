@@ -1,77 +1,114 @@
-# InferBench Agent Skills 体系总览
+# InferBench Agent Skills 体系总览（1 + 7 Agent-First）
 
-InferBench 用 **1 个主控编排 Skill + 4 个职责正交的专业 Skill** 覆盖 **控制面 → 双模双轨发压 → 异步导出 → 离线分析 → 质量门禁与本地 K8s 仿真** 全链路。技能位于 `.agents/skills/`，可被任何支持 Agent Skills 的客户端加载。
-当前代码面：24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验、7 套场景配方、5 个 `init-spec` 预设；`tool_contract.json` 的 `tools` 为 18 个 `inferbench api` 工具，`node_deploy_tools` 为 6 个节点 SSH 部署 HTTP 工具。
+InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**（全部 8 个技能均随发行包统一分发），与 6 视图 Web UI **100% 并行**。所有控制面与执行面操作均经由 Control Plane HTTP / `inferbench api` 发起，支持完全脱离 UI 完成 Day-0 初始化、节点纳管、拓扑审计、发压规划、确认执行、实时观测、脱敏导出、离线分析与质量门禁全链路。
+
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **38 个 Control Plane 工具**（`tools` 32 个 + `node_deploy_tools` 6 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
 
-| Skill | 路径 | 核心职责 | 显式边界（不负责） |
-| --- | --- | --- | --- |
-| **`inferbench-operator`** | `.agents/skills/inferbench-operator/SKILL.md` | **主控编排**：两阶段“人工确认前规划 → 确认后无人值守执行”、作业等待与异步导出 | 节点扩容细则、代码回归门禁 |
-| **`inferbench-fleet`** | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点注册、心跳、时钟漂移（`< 100 ms`）、`bootstrap-agent.sh`、Web UI SSH 一键部署（安装包上传 / ssh-test / deploy-agent / agent_verified / 节点删除）、协议版本与互斥租约 | 实验矩阵设计、离线判分 |
-| **`inferbench-loadgen`** | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote` / `local_agent` × `httpx` / `evalscope` / `sglang_bench` / `vllm_bench`、24 个 profile 选型（含 `conversation_replay`、`soak_endurance` 等）、`portable` 与 `native` 离线边界 | 节点部署、离线报告渲染 |
-| **`inferbench-analysis`** | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：隔离/净化、逐轮证据入库、S0 审计与硬件/运行时元数据抽取、5 维智力沙箱与真实 intel 套件判分、TP4 H1–H6 分诊、`warehouse inspect` / `backup`、`evidence verify` 与 `tuning-evidence-publication/v2` 发布 | 在线发起压测、节点管理、周报台账直写 |
-| **`inferbench-qa`** | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`build-kit`、`ruff` + 回归单测、`ErrorEnvelope` 分层分诊、防黑洞等待（`<= 95s`）、本地 K8s 仿真 | 替代人工确认实验计划 |
+| Skill | 区域 | 入口路径 | 核心职责 | 显式边界（不负责） |
+|---|---|---|---|---|
+| **`inferbench-operator`** | 主控编排 | `.agents/skills/inferbench-operator/SKILL.md` | **主控编排**：Agent-First 统一入口、两阶段人工确认 → 无人值守闭环、任务续接、异步导出与跨技能路由 | 具体安装细则、SSH 扩容、底层代码门禁 |
+| **`inferbench-init`** | Day-0 初始化 | `.agents/skills/inferbench-init/SKILL.md` | **Day-0 初始化与交付**：`.run` / `tar.gz` / 源码 loopback 四种安装、`dsh-client.env` 配置、`inferbench-service`、60s 回滚与 `doctor --strict` 6/6 门禁 | 批量 SSH 扩节点、实验矩阵规划 |
+| **`inferbench-fleet`** | 舰队与租约 | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点列表/注册/删除、安装包发现上传、SSH 预检、一键部署（零明文密码）、自举命令、心跳/时钟漂移（`< 100 ms`）、S0 预检与独占租约 | 实时曲线分析、实验矩阵设计、离线判分 |
+| **`inferbench-loadgen`** | 发压与配方 | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote`/`local_agent` × `httpx`/`evalscope`/`sglang_bench`/`vllm_bench`、24 个内置 profile（+ `env_probe`）、19 原子 / 7 配方 / 5 预设与离线输入边界 | 节点部署、离线报告渲染 |
+| **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性**：集群总览、单卡矩阵、历史降采样遥测（`raw`/`1m`/`15m`）、15s 滑动窗口进度、脱敏进程指纹、采样器远程启停与统一告警事件 | 拓扑拼接、离线归档入库 |
+| **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、Union-Find 全局图与 revision 变更审计 | SSH 部署、实时遥测曲线 |
+| **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、`build-kit --emit-run`、全量离线包完整性校验、`ErrorEnvelope` 三层分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划 |
+| **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、5D 智力判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
 
-## 2. 端到端协作流
+每个 Skill 均采用渐进披露结构：`SKILL.md`（精简操作手册）+ `agents/openai.yaml`（界面元信息）+ `references/*.md`（深度参数、契约与排障速查）。
+
+## 2. Web UI 6 视图 ↔ Agent-First 并行对照
+
+| Web UI 视图 | 主责 Skills | 等价 `inferbench api` 子命令 |
+|---|---|---|
+| `overview`（概览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events` |
+| `compose`（编排） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan` |
+| `runs`（运行） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
+| `nodes`（节点） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
+| `topology`（拓扑） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
+| `activity`（活动） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
+
+## 3. 端到端协作流
 
 ```text
-用户自然语言请求
+用户自然语言请求（完全脱离 Web UI）
   │
   ▼
-inferbench-operator（主控编排）
-  ├─ 0. 节点纳管（bootstrap 或 Web UI SSH 一键部署）──► inferbench-fleet
-  ├─ 1. 节点体检 / 租约检查 ───────► inferbench-fleet（GET /v1/nodes、bootstrap-command）
-  ├─ 2. 选型双模发压与离线输入 ───► inferbench-loadgen（toolchain status、plan_experiment）
-  ├─ 3. [硬门禁] 展示阶段矩阵与 warnings，等待人工显式确认
-  ├─ 4. 确认后无人值守执行 ───────► confirm_experiment + wait_job (<=95s) + abort_experiment
-  ├─ 5. 按范围异步导出脱敏快照 ───► create_export (?async=true) + get_export
-  ├─ 6. 证据入库 / 离线分析 / v2 发布 ─► inferbench-analysis
-  └─ 7. 异常分诊 / 构建 / 回归 ───► inferbench-qa（ErrorEnvelope、build-kit、verify-k8s.sh）
+inferbench-operator（Agent-First 主控编排）
+  ├─ 0. Day-0 初始化与体检 ─────────► inferbench-init（.run 安装 / inferbench-service / doctor --strict）
+  ├─ 1. 节点入网与健康治理 ─────────► inferbench-fleet（agent-packages / ssh-test / deploy-agent / bootstrap）
+  ├─ 2. 拓扑与变更审计 ─────────────► inferbench-topology（topology-refresh-all / topology-global / changes）
+  ├─ 3. 双模四引擎选型与规划 ───────► inferbench-loadgen（atoms / compose --engine auto / plan）
+  ├─ 4. [硬门禁] 展示阶段矩阵与 warnings，等待人工显式确认
+  ├─ 5. 确认后无人值守执行 ─────────► confirm / run-e2e + wait (<=95s) + abort
+  ├─ 6. 实时观测与压测护航 ─────────► inferbench-observability（obs-overview / run-telemetry / node-obs / events）
+  ├─ 7. 按范围异步导出脱敏归档 ─────► export --async + get-export + download-export
+  ├─ 8. 离线入库、分析与 v2 发布 ► inferbench-analysis（支持本机分析或导出副本独立分析）
+  └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 3. 工具契约
+## 4. 工具契约（38 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 描述 18 个 REST 工具、鉴权头（`X-Cluster-Token`、`X-Protocol-Version`）、`X-Actor` 与确认门禁；与 `inferbench api <action>` 子命令一一映射：
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 32 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
+
+### 4.1 `tools`（32 个）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
-| --- | --- | --- | --- |
-| `health` | `GET /v1/health` | `inferbench api health` | `inferbench-fleet` / `inferbench-operator` |
-| `list_nodes` | `GET /v1/nodes` | `inferbench api nodes` | `inferbench-fleet` / `inferbench-operator` |
-| `probe_node_models` | `GET /v1/nodes/{node_id}/models` | `inferbench api models --node-id <id>` | `inferbench-fleet` / `inferbench-operator` |
-| `collect_preflight` | `POST /v1/nodes/{node_id}/preflight` | `inferbench api preflight --node-id <id>` | `inferbench-fleet` / `inferbench-operator` |
-| `get_bootstrap_command` | `POST /v1/nodes/bootstrap-command` | `inferbench api bootstrap` | `inferbench-fleet` |
-| `list_atoms` | `GET /v1/catalog/atoms` | `inferbench api atoms` | `inferbench-loadgen` / `inferbench-operator` |
-| `compose_experiment` | `POST /v1/experiments/compose` | `inferbench api compose ...` | `inferbench-loadgen` / `inferbench-operator` |
-| `list_experiments` | `GET /v1/experiments` | `inferbench api experiments` | `inferbench-operator` |
-| `plan_experiment` | `POST /v1/experiments/plan` | `inferbench api plan --spec-json <file>` | `inferbench-operator` / `inferbench-loadgen` |
-| `get_experiment` | `GET /v1/experiments/{experiment_id}` | `inferbench api get-experiment --experiment-id <id>` | `inferbench-operator` |
-| `confirm_experiment` | `POST /v1/experiments/{experiment_id}/confirm` | `inferbench api confirm --experiment-id <id> --expected-version <v> --idempotency-key <k> --wait` | `inferbench-operator` |
-| `abort_experiment` | `POST /v1/experiments/{experiment_id}/abort` | `inferbench api abort --experiment-id <id>` | `inferbench-operator` / `inferbench-qa` |
-| `get_run` | `GET /v1/runs/{run_id}` | `inferbench api run --run-id <id>` | `inferbench-operator` / `inferbench-analysis` |
-| `get_job` | `GET /v1/jobs/{job_id}` | `inferbench api job --job-id <id>` | `inferbench-operator` / `inferbench-qa` |
-| `wait_job` | `GET /v1/jobs/{job_id}/wait` | `inferbench api wait --job-id <id> --max-wait 90` | `inferbench-operator` / `inferbench-qa` |
-| `create_export` | `POST /v1/exports` | `inferbench api export --experiment-id <id> --async` | `inferbench-operator` / `inferbench-analysis` |
-| `get_export` | `GET /v1/exports/{export_id}` | `inferbench api get-export --export-id <id>` | `inferbench-operator` / `inferbench-analysis` |
-| `download_export` | `GET /v1/exports/{export_id}/download` | `inferbench api download-export --export-id <id> --output var/handback/<file>.tar.gz` | `inferbench-operator` |
+|---|---|---|---|
+| `health` | `GET /v1/health` | `health` | `inferbench-init` |
+| `list_nodes` | `GET /v1/nodes` | `nodes` | `inferbench-fleet` |
+| `register_node` | `POST /v1/nodes/register` | `register-node` | `inferbench-fleet` |
+| `probe_node_models` | `GET /v1/nodes/{node_id}/models` | `models` | `inferbench-fleet` |
+| `collect_preflight` | `POST /v1/nodes/{node_id}/preflight` | `preflight` | `inferbench-fleet` |
+| `get_bootstrap_command` | `POST /v1/nodes/bootstrap-command` | `bootstrap` | `inferbench-fleet` |
+| `list_atoms` | `GET /v1/catalog/atoms` | `atoms` | `inferbench-loadgen` |
+| `compose_experiment` | `POST /v1/experiments/compose` | `compose` | `inferbench-loadgen` |
+| `list_experiments` | `GET /v1/experiments` | `experiments` | `inferbench-operator` |
+| `plan_experiment` | `POST /v1/experiments/plan` | `plan` | `inferbench-operator` |
+| `get_experiment` | `GET /v1/experiments/{experiment_id}` | `get-experiment` | `inferbench-operator` |
+| `confirm_experiment` | `POST /v1/experiments/{experiment_id}/confirm` | `confirm` | `inferbench-operator` |
+| `abort_experiment` | `POST /v1/experiments/{experiment_id}/abort` | `abort` | `inferbench-operator` |
+| `get_run` | `GET /v1/runs/{run_id}` | `run` | `inferbench-operator` |
+| `get_run_telemetry` | `GET /v1/runs/{run_id}/telemetry` | `run-telemetry` | `inferbench-observability` |
+| `get_observability_overview` | `GET /v1/observability/overview` | `obs-overview` | `inferbench-observability` |
+| `get_node_observability` | `GET /v1/nodes/{node_id}/observability` | `node-obs` | `inferbench-observability` |
+| `get_node_telemetry` | `GET /v1/nodes/{node_id}/telemetry` | `node-telemetry` | `inferbench-observability` |
+| `probe_node_processes` | `GET /v1/nodes/{node_id}/processes` | `node-processes` | `inferbench-observability` |
+| `list_observability_events` | `GET /v1/observability/events` | `obs-events` | `inferbench-observability` |
+| `start_node_sampler` | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `sampler-start` | `inferbench-observability` |
+| `stop_node_sampler` | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `sampler-stop` | `inferbench-observability` |
+| `get_node_topology` | `GET /v1/nodes/{node_id}/topology` | `node-topology` | `inferbench-topology` |
+| `refresh_node_topology` | `POST /v1/nodes/{node_id}/topology/refresh` | `node-topology-refresh` | `inferbench-topology` |
+| `get_global_topology` | `GET /v1/topology/global` | `topology-global` | `inferbench-topology` |
+| `list_topology_changes` | `GET /v1/topology/changes` | `topology-changes` | `inferbench-topology` |
+| `refresh_all_topologies` | `POST /v1/topology/refresh-all` | `topology-refresh-all` | `inferbench-topology` |
+| `get_job` | `GET /v1/jobs/{job_id}` | `job` | `inferbench-operator` |
+| `wait_job` | `GET /v1/jobs/{job_id}/wait` | `wait` | `inferbench-operator` |
+| `create_export` | `POST /v1/exports` | `export` | `inferbench-operator` |
+| `get_export` | `GET /v1/exports/{export_id}` | `get-export` | `inferbench-operator` |
+| `download_export` | `GET /v1/exports/{export_id}/download` | `download-export` | `inferbench-operator` |
 
-同一文件的 `node_deploy_tools` 列出 6 个只走 Control Plane HTTP / Web UI 的节点部署接口（**没有** `inferbench api` 子命令，口令不会回显或落库）：
+### 4.2 `node_deploy_tools`（6 个，HTTP / Web UI / CLI 三轨可用）
 
-| 工具名 | HTTP | 入口 | 归属 Skill |
-| --- | --- | --- | --- |
-| `list_agent_packages` | `GET /v1/nodes/agent-packages?arch=<arch>` | Web UI 节点部署面板 | `inferbench-fleet` |
-| `upload_agent_package` | `POST /v1/nodes/agent-packages/upload?filename=<name>`（raw body，≤512 MiB） | Web UI | `inferbench-fleet` |
-| `test_node_ssh` | `POST /v1/nodes/ssh-test` | Web UI | `inferbench-fleet` |
-| `deploy_node_agent` | `POST /v1/nodes/deploy-agent` | Web UI | `inferbench-fleet` |
-| `get_node_agent_deploy` | `GET /v1/nodes/deploy-agent/{deploy_id}` | Web UI | `inferbench-fleet` |
-| `delete_node` | `DELETE /v1/nodes/{node_id}`（有活跃租约时 409） | HTTP / Web UI | `inferbench-fleet` |
+| 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
+|---|---|---|---|
+| `list_agent_packages` | `GET /v1/nodes/agent-packages` | `agent-packages` | `inferbench-fleet` |
+| `upload_agent_package` | `POST /v1/nodes/agent-packages/upload` | `upload-agent-package` | `inferbench-fleet` |
+| `test_node_ssh` | `POST /v1/nodes/ssh-test` | `ssh-test` | `inferbench-fleet` |
+| `deploy_node_agent` | `POST /v1/nodes/deploy-agent` | `deploy-agent` | `inferbench-fleet` |
+| `get_node_agent_deploy` | `GET /v1/nodes/deploy-agent/{deploy_id}` | `deploy-status` | `inferbench-fleet` |
+| `delete_node` | `DELETE /v1/nodes/{node_id}` | `delete-node` | `inferbench-fleet` |
 
-> **开箱约定**：`OfflineKitBuilder` 把独立 `inferbench` 发行树（含仓库根 `pyproject.toml`）、控制面所需的 `inferbench-{operator,fleet,loadgen,qa}`、本总览文档与顶层 `QUICKSTART.md` 打入离线发行包（不打入离线分析用的 `inferbench-analysis`）。`deploy/install-inferbench.sh` 提供 `all` / `control` / `agent` 统一开箱安装，`deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 校验 release 内独立包元数据并支持 systemd/纯进程自动托管，安装 `/opt/inferbench/bin/inferbench` 并软链到 `/usr/local/bin/inferbench`，生成 `chmod 600` 的 `control.env` / `agent.env` 与 `chmod 640` 的 `/etc/inferbench/dsh-client.env`（CLI 自动加载），内置 60s 健康检查、注册关联确认与失败自动回滚。Node Agent 启动时读取 `INFERBENCH_CONTROL_URL` 自动注册并周期上报心跳；控制面在心跳超时 `>90s` 时将其收敛为 `offline` 并在规划阶段拦截。`inferbench doctor --strict` 的六项检查为 `python_runtime` / `core_dependencies` / `client_env` / `skills_and_contract` / `external_toolchains` / `control_plane`；`external_toolchains` 走实时 `detect()`，`control_plane` 识别 `/v1/health` 的 `status: ok`（不带 `ok` 字段），任一 WARN 也会非零退出。常用入口：`inferbench doctor --strict`、`inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context>`、`inferbench api run-e2e`。
+> **SSH 凭据安全约定**：CLI 不提供明文 `--ssh-password` 参数；仅从 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取，Control Plane 通过临时 `SSH_ASKPASS` 使用，不进入 argv、SQLite、SSE 或 HTTP 响应。
 
-## 4. 体系级共享红线
+> **开箱与统一打包约定**：`OfflineKitBuilder` 将全部 8 个技能（含 `inferbench-analysis`）、完整离线分析与证据仓模块、本总览、`tool_contract.json` 与 `QUICKSTART.md` 一并打入离线包，同时保留导出 `handback_v2` 离线原始待分析包副本的能力供独立分析或共享。`build-kit --emit-run` 产出 `inferbench-installer-<arch>-<date>.run` 自解压主安装器；`inferbench-service <control|agent> start|stop|restart|status|logs` 统一管理 systemd 与纯进程模式；`inferbench doctor --strict` 校验全部 6 项就绪指标（`python_runtime` / `core_dependencies` / `client_env` / `skills_and_contract` / `external_toolchains` / `control_plane`）。
 
-1. **先确认后执行**：任何实验在调用 `confirm_experiment` 前必须展示完整阶段矩阵、预估耗时与 `warnings` 并获人工确认。
-2. **服务器无固定角色**：角色、模型与端口一律以实时探测或最新 S0 采集为准。
-3. **防黑洞等待**：`wait_job` 单次硬上限 `95s`，单回合累计轮询不超过 `100s`。
-4. **隐私与凭据脱敏**：严禁存储 / 回显 Token、口令或私钥；逐请求追踪严禁落盘 256K 原始 prompt 正文。
-5. **写入主权单向流动**：Control Plane 是原始实验事实唯一 SSOT，离线分析只读取导出归档并写派生结果与契约。
+## 5. 体系级共享红线
+
+1. **先确认后执行**：任何实验调用 `confirm` / `run-e2e` 前必须展示完整阶段矩阵、预估耗时与 `warnings` 并获人工确认。
+2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 或最新 S0 采集为准。
+3. **防黑洞等待**：`wait_job` 与 `deploy-agent --wait` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`。
+4. **隐私与凭据脱敏**：严禁存储/回显 Token、SSH 口令或私钥；逐请求追踪严禁落盘 256K 原始 prompt 正文。
+5. **写入主权单向流动**：Control Plane 是原始实验事实唯一 SSOT，离线分析与证据仓仅只读导出归档并写派生结果与 `tuning-evidence-publication/v2`。

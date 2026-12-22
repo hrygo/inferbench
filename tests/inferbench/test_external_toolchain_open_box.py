@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
@@ -10,6 +11,7 @@ import time
 import unittest
 from pathlib import Path
 from typing import Mapping, Sequence
+from unittest import mock
 
 from inferbench.adapters.collectors import AscendCollector, HygonCollector
 from inferbench.adapters.loadgen import build_default_loadgen_router
@@ -207,6 +209,28 @@ result_dir.mkdir(parents=True, exist_ok=True)
 
 
 class TestBundledExternalToolchain(unittest.TestCase):
+    def test_default_root_finds_toolchains_next_to_release_metadata(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            release = Path(td) / "releases" / "20261222_000000"
+            toolchains = release / "toolchains"
+            toolchains.mkdir(parents=True)
+            (release / "pyproject.toml").write_text("[project]\nname = \"inferbench\"\n", encoding="utf-8")
+            fake_module = release / "inferbench" / "adapters" / "loadgen" / "external" / "toolchain.py"
+            fake_module.parent.mkdir(parents=True)
+            with (
+                mock.patch.dict(
+                    os.environ,
+                    {"INFERBENCH_TOOLCHAIN_ROOT": "", "INFERBENCH_TOOLCHAIN_PYTHON": ""},
+                    clear=False,
+                ),
+                mock.patch(
+                    "inferbench.adapters.loadgen.external.toolchain.__file__",
+                    str(fake_module),
+                ),
+            ):
+                chain = ExternalToolchain()
+            self.assertEqual(chain.root, toolchains.resolve())
+
     def test_bundled_tools_are_discovered_and_executed_end_to_end(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td) / "toolchains"

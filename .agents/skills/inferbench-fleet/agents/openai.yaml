@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 节点舰队"
-  short_description: "节点纳管、心跳、时钟漂移、协议版本与租约治理"
+  short_description: "CLI/UI 并行节点纳管、SSH 一键部署、心跳时钟治理、预检与独占租约"

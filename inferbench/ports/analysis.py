@@ -1,4 +1,4 @@
-"""Zone B offline analysis and sandbox scoring ports."""
+"""Offline analysis and sandbox scoring ports."""
 
 from __future__ import annotations
 

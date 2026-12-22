@@ -2,16 +2,29 @@
 
 from __future__ import annotations
 
+import importlib.util
+import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _UNIFIED = _REPO_ROOT / "deploy" / "install-inferbench.sh"
 _CONTROL = _REPO_ROOT / "deploy" / "install-control.sh"
 _AGENT = _REPO_ROOT / "deploy" / "bootstrap-agent.sh"
 _SERVICE = _REPO_ROOT / "deploy" / "inferbench-service.sh"
+_PORT_GUARD = _REPO_ROOT / "deploy" / "release_port_guard.py"
+
+
+def _load_port_guard():
+    spec = importlib.util.spec_from_file_location("inferbench_release_port_guard_test", _PORT_GUARD)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class TestUnifiedInstallerContract(unittest.TestCase):
@@ -79,6 +92,140 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn('printf \'%s\\n\' "systemd" > "${RUN_DIR}/inferbench-control.manager"', _CONTROL.read_text(encoding="utf-8"))
         self.assertIn('printf \'%s\\n\' "systemd" > "${RUN_DIR}/inferbench-agent.manager"', _AGENT.read_text(encoding="utf-8"))
 
+    def test_atomic_release_publish_and_rollback_preserve_previous_install(self) -> None:
+        control = _CONTROL.read_text(encoding="utf-8")
+        agent = _AGENT.read_text(encoding="utf-8")
+        for text in (control, agent):
+            self.assertIn('mktemp -d "${RELEASES_DIR}/.${VERSION}.stage.XXXXXX"', text)
+            self.assertIn('mv -T "$REL_DIR" "$FINAL_REL_DIR"', text)
+            self.assertIn('if [[ "$REL_DIR" != "$PREV_TARGET" ]]; then rm -rf "$REL_DIR"; fi', text)
+            self.assertIn('RUNTIME_PYTHON="$RUNTIME_PYTHON_EXEC"', text)
+            self.assertIn("release_port_guard.py", text)
+            self.assertIn("--require-owner", text)
+        self.assertIn('cp -p "${BACKUP_DIR}/control.env" "$ENV_FILE"', control)
+        self.assertIn('cp -p "${BACKUP_DIR}/dsh-client.env" "$CLIENT_ENV_FILE"', control)
+        self.assertIn('chgrp "$DSH_GROUP"', control)
+        self.assertNotIn('chgrp "$DSH_GROUP" "${CLIENT_ENV_FILE}.tmp.$$" 2>/dev/null || true', control)
+
+    def test_unified_installer_handles_mode_order_baseline_and_port_guard(self) -> None:
+        text = _UNIFIED.read_text(encoding="utf-8")
+        self.assertIn('PORT_ALIAS="$2"', text)
+        self.assertIn('if [[ "$MODE" == "agent" ]]; then AGENT_PORT="$PORT_ALIAS"', text)
+        self.assertIn("deploy/release_port_guard.py", text)
+        self.assertIn("capture_node_observation", text)
+        self.assertIn("baseline_seen", text)
+        self.assertIn("first_live_seen", text)
+        self.assertIn("--token-file", text)
+
+    def test_bootstrap_accepts_unified_mode_flag_only_for_agent(self) -> None:
+        text = _AGENT.read_text(encoding="utf-8")
+        self.assertIn("--mode)", text)
+        self.assertIn('bootstrap-agent.sh only supports --mode agent', text)
+        self.assertIn("--token-file", text)
+
+    def test_port_guard_requires_owned_socket_module_and_install_root(self) -> None:
+        guard = _load_port_guard()
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            release = root / "releases" / "v1"
+            release.mkdir(parents=True)
+            current = root / "current"
+            current.symlink_to(release)
+            argv = ["/opt/runtime/bin/python3", "-m", "inferbench.interfaces.cli.main", "control"]
+            env = {
+                "PYTHONPATH": f"{current}:{current / 'pydeps'}",
+                "INFERBENCH_CONTROL_PORT": "8800",
+            }
+            with (
+                mock.patch.object(guard, "_pid_owns_socket", return_value=True),
+                mock.patch.object(guard, "_cmdline", return_value=argv),
+                mock.patch.object(guard, "_parse_proc_env", return_value=env),
+            ):
+                self.assertTrue(
+                    guard._verify_managed_pid(
+                        1234,
+                        port=8800,
+                        service="control",
+                        install_root=str(root),
+                        inodes={"101"},
+                    )
+                )
+                self.assertFalse(
+                    guard._verify_managed_pid(
+                        1234,
+                        port=8801,
+                        service="control",
+                        install_root=str(root),
+                        inodes={"101"},
+                    )
+                )
+                self.assertFalse(
+                    guard._verify_managed_pid(
+                        1234,
+                        port=8800,
+                        service="agent",
+                        install_root=str(root),
+                        inodes={"101"},
+                    )
+                )
+            with (
+                mock.patch.object(guard, "_pid_owns_socket", return_value=True),
+                mock.patch.object(guard, "_cmdline", return_value=argv),
+                mock.patch.object(
+                    guard,
+                    "_parse_proc_env",
+                    return_value={"PYTHONPATH": str(root / "other")},
+                ),
+            ):
+                self.assertFalse(
+                    guard._verify_managed_pid(
+                        1234,
+                        port=8800,
+                        service="control",
+                        install_root=str(root),
+                        inodes={"101"},
+                    )
+                )
+
+    def test_port_guard_fails_closed_without_listener_and_accepts_verified_owner(self) -> None:
+        guard = _load_port_guard()
+        with mock.patch.object(guard, "_listener_inodes", return_value=set()):
+            self.assertEqual(
+                guard.main(
+                    [
+                        "--port",
+                        "8800",
+                        "--service",
+                        "control",
+                        "--install-root",
+                        "/tmp/inferbench",
+                        "--require-owner",
+                    ]
+                ),
+                1,
+            )
+        with (
+            mock.patch.object(guard, "_listener_inodes", return_value={"101"}),
+            mock.patch.object(guard, "_verify_managed_pid", return_value=True) as verify,
+        ):
+            self.assertEqual(
+                guard.main(
+                    [
+                        "--port",
+                        "8800",
+                        "--service",
+                        "control",
+                        "--install-root",
+                        "/tmp/inferbench",
+                        "--pid",
+                        "1234",
+                        "--require-owner",
+                    ]
+                ),
+                0,
+            )
+            verify.assert_called_once()
+
     def test_service_controller_has_systemd_and_detached_process_backends(self) -> None:
         text = _SERVICE.read_text(encoding="utf-8")
         self.assertIn("systemctl \"$ACTION\" \"$UNIT\"", text)
@@ -86,6 +233,34 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn("$PID_FILE", text)
         self.assertIn("journalctl", text)
         self.assertIn("logs", text)
+        self.assertIn('cd "${INSTALL_ROOT}/current"', text)
+
+    def test_service_controller_does_not_report_zombie_process_as_running(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            run_dir = root / "run"
+            bin_dir.mkdir()
+            run_dir.mkdir()
+            service = bin_dir / "inferbench-service"
+            shutil.copyfile(_SERVICE, service)
+            service.chmod(service.stat().st_mode | stat.S_IXUSR)
+            (run_dir / "inferbench-control.manager").write_text("process\n", encoding="utf-8")
+            (run_dir / "inferbench-control.env-path").write_text("/dev/null\n", encoding="utf-8")
+
+            child = subprocess.Popen(["/bin/sh", "-c", "exit 0"])
+            try:
+                (run_dir / "inferbench-control.pid").write_text(f"{child.pid}\n", encoding="utf-8")
+                proc = subprocess.run(
+                    [str(service), "control", "status"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 3, proc.stderr)
+                self.assertIn("stopped", proc.stdout)
+            finally:
+                child.wait(timeout=5)
 
 
 if __name__ == "__main__":

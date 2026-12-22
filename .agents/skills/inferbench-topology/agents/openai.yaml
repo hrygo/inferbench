@@ -1,0 +1,3 @@
+interface:
+  display_name: "InferBench 拓扑发现"
+  short_description: "节点与全局推理拓扑图、TP/PP/DP/EP 与 PD 角色解析及变更审计"

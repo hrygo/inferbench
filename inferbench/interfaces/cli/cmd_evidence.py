@@ -1,4 +1,4 @@
-"""Zone B evidence warehouse, publication and verification CLI commands."""
+"""Evidence warehouse, publication and verification CLI commands."""
 
 from __future__ import annotations
 
@@ -164,7 +164,7 @@ def cmd_evidence(args: argparse.Namespace) -> int:
 
 
 def register_evidence_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    p_wh = sub.add_parser("warehouse", help="Manage the isolated Zone B evidence Warehouse")
+    p_wh = sub.add_parser("warehouse", help="Manage the local evidence Warehouse")
     wh_sub = p_wh.add_subparsers(dest="warehouse_command", required=True)
     p_wh_migrate = wh_sub.add_parser("migrate", help="Apply the benchmark warehouse DDL")
     p_wh_migrate.add_argument(

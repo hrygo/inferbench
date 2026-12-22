@@ -1,4 +1,4 @@
-"""Pure immutable domain models shared across Zone A (control/agent) and Zone B (offline analysis).
+"""Pure immutable domain models shared across control plane, node agents, and offline analysis.
 
 Zero I/O and zero external framework dependencies; compatible with Pydantic v2 / FastAPI serialization.
 """

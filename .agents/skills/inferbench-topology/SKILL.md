@@ -1,0 +1,51 @@
+---
+name: inferbench-topology
+description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件互连/NUMA、K8s 容器、多端口 PID 聚合、SGLang/vLLM/MindIE 并行策略 TP/PP/DP/EP、PD 角色、KV 传输后端与 bootstrap 端口），并审计拓扑不可变 revision 变更事件。在实验规划前确认真实部署形态、排查角色/端点漂移或脱离 Web UI 操作拓扑视图时使用；不负责 SSH 部署节点（转 $inferbench-fleet）或实时曲线采样（转 $inferbench-observability）。
+---
+
+# InferBench 自动推理拓扑发现与变更治理
+
+对应 Web UI 的 `topology` 视图，**全部动作均可通过 `inferbench api` 完成**，作为实验规划前核验“服务器真实部署形态”的事实依据。
+
+## 1. 核心接口与 CLI 映射
+
+| 动作 | HTTP 端点 | CLI（`inferbench api`） |
+|---|---|---|
+| 全局集群推理拓扑图 | `GET /v1/topology/global` | `inferbench api topology-global` |
+| 拓扑变更事件历史 | `GET /v1/topology/changes` | `inferbench api topology-changes [--node-id <id>] [--limit 50]` |
+| 全集群即时刷新拓扑 | `POST /v1/topology/refresh-all` | `inferbench api topology-refresh-all` |
+| 单节点拓扑快照 | `GET /v1/nodes/{node_id}/topology` | `inferbench api node-topology --node-id <id>` |
+| 单节点即时拉取刷新 | `POST /v1/nodes/{node_id}/topology/refresh` | `inferbench api node-topology-refresh --node-id <id>` |
+
+（注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，常规操作使用上述 5 个只读/刷新命令。）
+
+## 2. 拓扑发现与一致性机制
+
+- **Node Agent 探测**：只读 `GET /v1/topology` 采集硬件互连/NUMA、K8s 容器与监听进程，按 PID 聚合多端口单进程，解析 SGLang / vLLM / MindIE 的 `TP`/`PP`/`DP`/`EP`、PD 分离角色、KV 传输后端、bootstrap 端口与模型端点。
+- **指纹驱动同步**：注册时强制推送一次拓扑；后续心跳携带稳定排序计算的 SHA-256 `topology_fingerprint`（忽略时间戳与探测耗时），控制面在缺少基线或指纹变化时要求重推，并规范化 loopback 端点为节点注册地址。
+- **全局图拼接**：Control Plane `TopologyService` 持久化最新快照、不可变 revision 与有界变更事件，并以 **Union-Find** 按 PD/DP 目标、共享网络与集群提示拼接全局 `InferenceClusterTopology`。
+
+## 3. 实验前拓扑审计 SOP
+
+```bash
+# 1) 刷新并获取全局集群拓扑（避免依据过期角色做实验规划）
+inferbench api topology-refresh-all
+inferbench api topology-global
+
+# 2) 下钻检查目标节点的硬件互连、并行配置与暴露端口
+inferbench api node-topology --node-id <id>
+
+# 3) 检查近期是否发生服务重启、TP/EP 变更或端点漂移
+inferbench api topology-changes --node-id <id> --limit 20
+```
+
+规划阶段（`compose` / `plan`）必须以 `topology-global` 与 `inferbench api models --node-id <id>` 返回的实际服务端口与模型为准。
+
+## 4. 强制红线
+
+- **服务器无固定角色**：严禁凭节点名或历史记录假设某台机器是 Prefill/Decode/TP4/TP8，先看 `topology-global`。
+- **变更必审计**：A/B 对比前若 `topology-changes` 显示目标服务在实验窗口内发生过 revision 变更，必须告知用户并重新确认基准一致性。
+
+## 5. 参考速查
+
+- 拓扑快照字段、变更事件语义与规划防错对照表：[references/topology-schema-and-parsers.md](references/topology-schema-and-parsers.md)

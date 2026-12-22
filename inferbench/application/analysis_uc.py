@@ -1,4 +1,4 @@
-"""Zone B application use case for offline analysis reports."""
+"""Application use case for offline analysis reports."""
 
 from __future__ import annotations
 

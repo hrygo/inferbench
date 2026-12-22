@@ -6,7 +6,34 @@
 const LIVE_RUN_CACHE = new Map();
 const LIVE_TELEMETRY_CACHE = new Map();
 const LIVE_PROGRESS_CACHE = new Map();
+const LIVE_TELEMETRY_CONTEXT_CACHE = new Map();
 let runObsPadSec = 0;
+
+function renderLiveRunTelemetry(containerEl, runId, expId, extraContext) {
+  if (!containerEl || !runId) return;
+  const slot = containerEl.querySelector("[data-telemetry-slot]");
+  if (!slot) return;
+  const key = String(runId);
+  const context = Object.assign(
+    {},
+    LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || {},
+    extraContext || {}
+  );
+  context.padSec = runObsPadSec;
+  slot.innerHTML = renderTelemetryCharts(LIVE_TELEMETRY_CACHE.get(key) || [], context);
+  wireRunTelemetryControls(containerEl, runId, expId, context);
+}
+
+function wireRunTelemetryControls(containerEl, runId, expId, fallback) {
+  const slot = containerEl && containerEl.querySelector("[data-telemetry-slot]");
+  if (!slot) return;
+  slot.querySelectorAll("[data-run-pad]").forEach((btn) => {
+    btn.onclick = () => {
+      runObsPadSec = Number(btn.getAttribute("data-run-pad") || 0);
+      void fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback);
+    };
+  });
+}
 
 function formatCompactElapsed(sec) {
   const s = Math.max(0, Math.round(Number(sec) || 0));
@@ -48,16 +75,11 @@ function ingestLiveProgressEvent(ev) {
       );
     }
     const runId = String(ev.run_id || "");
-    const slot = ui.detailObserve.querySelector("[data-telemetry-slot]");
-    if (runId && slot) {
-      slot.innerHTML = renderTelemetryCharts(
-        LIVE_TELEMETRY_CACHE.get(runId) || [],
-        {
-          progressSeries: LIVE_PROGRESS_CACHE.get(runId) || [],
-          stages: lastDetailData ? lastDetailData.stages : [],
-          padSec: runObsPadSec
-        }
-      );
+    if (runId) {
+      renderLiveRunTelemetry(ui.detailObserve, runId, key, {
+        progressSeries: LIVE_PROGRESS_CACHE.get(runId) || [],
+        stages: lastDetailData ? lastDetailData.stages : []
+      });
     }
   }
 }
@@ -87,17 +109,10 @@ function ingestTelemetrySampleEvent(ev) {
   else LIVE_TELEMETRY_CACHE.set(key, arr);
 
   if (ui.detailPanel && ui.detailPanel.open && ev.experiment_id && state.activeDetailExpId === String(ev.experiment_id) && ui.detailObserve) {
-    const slot = ui.detailObserve.querySelector("[data-telemetry-slot]");
-    if (slot) {
-      slot.innerHTML = renderTelemetryCharts(
-        LIVE_TELEMETRY_CACHE.get(key) || [],
-        {
-          progressSeries: LIVE_PROGRESS_CACHE.get(key) || [],
-          stages: lastDetailData ? lastDetailData.stages : [],
-          padSec: runObsPadSec
-        }
-      );
-    }
+    renderLiveRunTelemetry(ui.detailObserve, key, ev.experiment_id, {
+      progressSeries: LIVE_PROGRESS_CACHE.get(key) || [],
+      stages: lastDetailData ? lastDetailData.stages : []
+    });
   }
 }
 
@@ -351,6 +366,11 @@ function renderSoakDriftSection(soakWindows, soakDrift) {
 
 async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
   if (!runId || !containerEl) return;
+  const key = String(runId);
+  LIVE_TELEMETRY_CONTEXT_CACHE.set(
+    key,
+    Object.assign({}, LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || {}, fallback || {})
+  );
   try {
     const res = await fetchJson(
       "/v1/runs/" + encodeURIComponent(runId) +
@@ -360,21 +380,15 @@ async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
     const samples = Array.isArray(res && res.samples) ? res.samples : [];
     const progressSeries = Array.isArray(res && res.progress_series) ? res.progress_series : [];
     const annotations = Array.isArray(res && res.annotations) ? res.annotations : [];
-    LIVE_TELEMETRY_CACHE.set(String(runId), samples.slice());
-    LIVE_PROGRESS_CACHE.set(String(runId), progressSeries.slice());
-    const target = containerEl.querySelector("[data-telemetry-slot]");
-    if (target) {
-      target.innerHTML = renderTelemetryCharts(
-        samples,
-        Object.assign({}, fallback || {}, { progressSeries, annotations, padSec: runObsPadSec })
-      );
-      target.querySelectorAll("[data-run-pad]").forEach((btn) => {
-        btn.addEventListener("click", () => {
-          runObsPadSec = Number(btn.getAttribute("data-run-pad") || 0);
-          void fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback);
-        });
-      });
-    }
+    LIVE_TELEMETRY_CACHE.set(key, samples.slice());
+    LIVE_PROGRESS_CACHE.set(key, progressSeries.slice());
+    const context = Object.assign(
+      {},
+      LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || fallback || {},
+      { progressSeries, annotations }
+    );
+    LIVE_TELEMETRY_CONTEXT_CACHE.set(key, context);
+    renderLiveRunTelemetry(containerEl, runId, expId, context);
   } catch (_err) {
     /* keep placeholder silently when run has no telemetry yet */
   }

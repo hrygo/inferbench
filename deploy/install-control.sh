@@ -146,9 +146,22 @@ for path_value in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR"; do
   esac
 done
 
+if [[ -z "$DSH_GROUP" ]]; then
+  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+    DSH_GROUP="$(id -gn "${SUDO_USER}" 2>/dev/null || true)"
+  elif [[ "${EUID:-$(id -u)}" -eq 0 ]] && getent group dsh >/dev/null 2>&1; then
+    DSH_GROUP="dsh"
+  fi
+fi
+if [[ -n "$DSH_GROUP" ]] && ! getent group "$DSH_GROUP" >/dev/null 2>&1; then
+  echo "ERROR: --dsh-group does not exist: ${DSH_GROUP}" >&2
+  exit 2
+fi
+
 ENV_FILE="${ENV_DIR}/control.env"
 CLIENT_ENV_FILE="${ENV_DIR}/dsh-client.env"
-REL_DIR="${INSTALL_ROOT}/releases/${VERSION}"
+RELEASES_DIR="${INSTALL_ROOT}/releases"
+REL_DIR="${RELEASES_DIR}/${VERSION}"
 CUR_LINK="${INSTALL_ROOT}/current"
 BIN_DIR="${INSTALL_ROOT}/bin"
 RUN_DIR="${INSTALL_ROOT}/run"
@@ -167,7 +180,19 @@ elif [[ -f "$UNIT_FILE" ]] && command -v systemctl >/dev/null 2>&1 && systemctl 
   PREV_MANAGER="systemd"
 fi
 
-mkdir -p "$REL_DIR" "$STATE_DIR"
+mkdir -p "$RELEASES_DIR" "$STATE_DIR"
+FINAL_REL_DIR="$REL_DIR"
+if [[ -e "$FINAL_REL_DIR" || -L "$FINAL_REL_DIR" ]]; then
+  FINAL_REL_DIR="${RELEASES_DIR}/${VERSION}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+fi
+STAGE_DIR="$(mktemp -d "${RELEASES_DIR}/.${VERSION}.stage.XXXXXX")"
+REL_DIR="$STAGE_DIR"
+BACKUP_DIR=""
+cleanup_control_install() {
+  if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then rm -rf "$STAGE_DIR"; fi
+  if [[ -n "$BACKUP_DIR" && -d "$BACKUP_DIR" ]]; then rm -rf "$BACKUP_DIR"; fi
+}
+trap cleanup_control_install EXIT
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
 
 if [[ -n "$PYTHON_BIN" ]]; then
@@ -194,6 +219,10 @@ else
   fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
+if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
+fi
 if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "pyproject.toml").is_file()' "$REL_DIR"; then
   rm -rf "$REL_DIR"
   echo "ERROR: kit is missing the standalone inferbench package metadata" >&2
@@ -272,24 +301,29 @@ elif [[ "$SERVICE_MANAGER" == "systemd" ]] && ! systemd_available; then
   echo "ERROR: systemd was requested but is not available; use --service-manager process" >&2
   exit 1
 fi
+if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+  for path_value in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR"; do
+    if [[ "$path_value" =~ [[:space:]] ]]; then
+      rm -rf "$REL_DIR"
+      echo "ERROR: systemd mode requires --install-root, --state-dir, and --env-dir without whitespace" >&2
+      exit 2
+    fi
+  done
+fi
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
-  if ! "$RUNTIME_PYTHON" - "$CONTROL_PORT" "$INSTALL_ROOT" <<'PY'
-import os, socket, sys
-port = int(sys.argv[1])
-try:
-    with socket.create_connection(("127.0.0.1", port), timeout=0.25):
-        pass
-except OSError:
-    sys.exit(0)
-root = sys.argv[2]
-if os.path.lexists(os.path.join(root, "current")) or os.path.lexists(os.path.join(root, "run", "inferbench-control.pid")):
-    sys.exit(0)
-sys.exit(1)
-PY
-  then
+  OWNER_ARGS=()
+  PID_FILE="${RUN_DIR}/inferbench-control.pid"
+  [[ -f "$PID_FILE" ]] && OWNER_ARGS+=(--pid-file "$PID_FILE")
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet inferbench-control.service 2>/dev/null; then
+    SYSTEMD_PID="$(systemctl show -p MainPID --value inferbench-control.service 2>/dev/null || true)"
+    if [[ "$SYSTEMD_PID" =~ ^[0-9]+$ ]] && (( SYSTEMD_PID > 0 )); then OWNER_ARGS+=(--pid "$SYSTEMD_PID"); fi
+  fi
+  if ! "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
+    --port "$CONTROL_PORT" --service control --install-root "$INSTALL_ROOT" \
+    ${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"}; then
     rm -rf "$REL_DIR"
-    echo "ERROR: control port ${CONTROL_PORT} is already in use by another process" >&2
+    echo "ERROR: control port ${CONTROL_PORT} is occupied by a process not verified as this installation" >&2
     exit 1
   fi
 fi
@@ -311,7 +345,6 @@ if [[ -f "${BIN_DIR}/inferbench" ]]; then cp -p "${BIN_DIR}/inferbench" "${BACKU
 if [[ -f "${BIN_DIR}/inferbench-service" ]]; then cp -p "${BIN_DIR}/inferbench-service" "${BACKUP_DIR}/inferbench-service"; HAD_SERVICE_HELPER=1; fi
 if [[ -f "${RUN_DIR}/inferbench-control.manager" ]]; then cp -p "${RUN_DIR}/inferbench-control.manager" "${BACKUP_DIR}/manager"; HAD_MANAGER_FILE=1; fi
 if [[ -f "${RUN_DIR}/inferbench-control.env-path" ]]; then cp -p "${RUN_DIR}/inferbench-control.env-path" "${BACKUP_DIR}/env-path"; HAD_ENV_PATH_FILE=1; fi
-trap 'rm -rf "$BACKUP_DIR"' EXIT
 
 rollback_control() {
   echo "WARN: Control plane health check failed; rolling back release, environment, and service..." >&2
@@ -320,8 +353,8 @@ rollback_control() {
   elif [[ "$SERVICE_MANAGER" == "systemd" ]]; then
     systemctl stop inferbench-control.service 2>/dev/null || true
   fi
-  if [[ "$HAD_ENV_FILE" -eq 1 ]]; then install -m 600 "${BACKUP_DIR}/control.env" "$ENV_FILE"; else rm -f "$ENV_FILE"; fi
-  if [[ "$HAD_CLIENT_ENV" -eq 1 ]]; then install -m 640 "${BACKUP_DIR}/dsh-client.env" "$CLIENT_ENV_FILE"; else rm -f "$CLIENT_ENV_FILE"; fi
+  if [[ "$HAD_ENV_FILE" -eq 1 ]]; then cp -p "${BACKUP_DIR}/control.env" "$ENV_FILE"; else rm -f "$ENV_FILE"; fi
+  if [[ "$HAD_CLIENT_ENV" -eq 1 ]]; then cp -p "${BACKUP_DIR}/dsh-client.env" "$CLIENT_ENV_FILE"; else rm -f "$CLIENT_ENV_FILE"; fi
   if [[ "$HAD_UNIT_FILE" -eq 1 ]]; then
     cp -p "${BACKUP_DIR}/inferbench-control.service" "$UNIT_FILE"
   else
@@ -335,6 +368,7 @@ rollback_control() {
   if [[ -n "$PREV_TARGET" && -d "$PREV_TARGET" ]]; then
     ln -sfn "$PREV_TARGET" "${CUR_LINK}.rollback"
     mv -Tf "${CUR_LINK}.rollback" "$CUR_LINK"
+    if [[ "$REL_DIR" != "$PREV_TARGET" ]]; then rm -rf "$REL_DIR"; fi
   else
     rm -f "$CUR_LINK"
     rm -rf "$REL_DIR"
@@ -352,14 +386,25 @@ rollback_control() {
   exit 1
 }
 
+mv -T "$REL_DIR" "$FINAL_REL_DIR"
+REL_DIR="$FINAL_REL_DIR"
+STAGE_DIR=""
 ln -sfn "$REL_DIR" "${CUR_LINK}.next"
 mv -Tf "${CUR_LINK}.next" "$CUR_LINK"
+if [[ -z "$PYTHON_BIN" ]]; then
+  # The staged runtime moved with the release; keep using the stable current link.
+  RUNTIME_PYTHON="$RUNTIME_PYTHON_EXEC"
+fi
 
 cat > "${BIN_DIR}/inferbench" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
+if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
+fi
 export INFERBENCH_ENV_FILE="${CLIENT_ENV_FILE}"
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
@@ -401,13 +446,6 @@ URL_HOST="$ADVERTISE_HOST"
 if [[ "$URL_HOST" == *:* && "$URL_HOST" != \[* ]]; then URL_HOST="[${URL_HOST}]"; fi
 CONTROL_URL="http://${URL_HOST}:${CONTROL_PORT}"
 
-if [[ -z "$DSH_GROUP" ]]; then
-  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-    DSH_GROUP="$(id -gn "${SUDO_USER}" 2>/dev/null || true)"
-  elif getent group dsh >/dev/null 2>&1; then
-    DSH_GROUP="dsh"
-  fi
-fi
 {
   printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
   printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
@@ -416,7 +454,10 @@ fi
   printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
   printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
 } > "${CLIENT_ENV_FILE}.tmp.$$"
-if [[ -n "$DSH_GROUP" ]]; then chgrp "$DSH_GROUP" "${CLIENT_ENV_FILE}.tmp.$$" 2>/dev/null || true; fi
+if [[ -n "$DSH_GROUP" ]] && ! chgrp "$DSH_GROUP" "${CLIENT_ENV_FILE}.tmp.$$"; then
+  rm -f "${CLIENT_ENV_FILE}.tmp.$$"
+  rollback_control
+fi
 chmod 640 "${CLIENT_ENV_FILE}.tmp.$$"
 mv -f "${CLIENT_ENV_FILE}.tmp.$$" "$CLIENT_ENV_FILE"
 
@@ -459,10 +500,22 @@ elif [[ "$EFFECTIVE_MANAGER" == "none" ]]; then
 fi
 
 if [[ "$EFFECTIVE_MANAGER" != "none" ]]; then
+  current_control_pid() {
+    if [[ "$EFFECTIVE_MANAGER" == "systemd" ]]; then
+      systemctl show -p MainPID --value inferbench-control.service 2>/dev/null || true
+    else
+      head -n 1 "${RUN_DIR}/inferbench-control.pid" 2>/dev/null || true
+    fi
+  }
   HEALTH_OK=0
   HEALTH_ENDPOINT="http://127.0.0.1:${CONTROL_PORT}/v1/health"
   for _ in $(seq 1 30); do
-    if "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" <<'PY' >/dev/null 2>&1
+    CURRENT_PID="$(current_control_pid)"
+    if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
+      && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
+        --port "$CONTROL_PORT" --service control --install-root "$INSTALL_ROOT" \
+        --pid "$CURRENT_PID" --require-owner >/dev/null 2>&1 \
+      && "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" <<'PY' >/dev/null 2>&1
 import json, sys, urllib.request
 with urllib.request.urlopen(sys.argv[1], timeout=2.0) as resp:
     data = json.loads(resp.read().decode("utf-8"))

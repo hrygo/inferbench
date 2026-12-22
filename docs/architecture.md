@@ -22,7 +22,7 @@ inferbench/
 3. **人工确认**：`POST /v1/experiments/{id}/confirm` 必须携带 `If-Match`（对应 `resource_version`）与 `Idempotency-Key`，并带 `X-Actor` 作者。确认动作将实验推进为 `CONFIRMED`/`RUNNING`，提交后台 job；同一幂等键重放不会重复执行。
 4. **无人值守执行**：`AutonomousRunUseCase` 按阶段推进：获取独占租约 → 预检 → 发压 → 采样遥测 → 归一化 → 门禁判定 → 重试/熔断/终止。租约到期由看门狗回收并释放遗留进程组。
 5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
-6. **离线证据与发布**：Zone B 先由 `warehouse ingest` 把原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
+6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，也支持导出 `handback_v2` 离线原始待分析包副本交由他人独立分析。`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
 
 ## 实验状态机
 
@@ -49,7 +49,7 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 
 - `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。
 - `httpx` 引擎支持异步 SSE 流式解析、连接池、并发与多进程 worker；结果统一归一化为 `NormalizedBenchResult`（TTFT / TPOT 分位、吞吐、错误计数、retracted 增量、HBM/RAM 峰值等）。
-- 18 个内置 profile 位于 `adapters/loadgen/profiles/`；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放；13 个原子实验与 5 套场景配方位于 `application/atom_catalog.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
+- 24 个内置 profile（另加零压测 `env_probe`）位于 `adapters/loadgen/profiles/`；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放；19 个原子实验（10 大类）与 7 套场景配方位于 `application/atom_catalog.py` 与 `application/atom_catalog_extended.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
 - 外部适配器在 `adapters/loadgen/external/`，默认离线（强制 HF 离线环境变量）；缺失的可执行文件 / 版本不匹配在 `plan` 阶段 fail-closed。
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
@@ -60,7 +60,7 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 - `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、支持按 `listening_ports` 自动发现本地 `/metrics` 端点），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
 - Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
 - `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
-- 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供 `handback_v2` 导出与 Zone B Warehouse）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
+- 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供 `handback_v2` 离线原始待分析包导出与 Warehouse 入库）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
 
 ## 节点与推理拓扑
 
@@ -106,7 +106,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 打包与部署边界
 
-- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过显式 Zone A allowlist 只携带控制面/节点代理所需模块、部署资产、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`。SQLite Evidence Warehouse、`002_benchmark_warehouse.sql`、证据解析器、Vault、`publication_bridge.py` 与 Zone B CLI helper 均不会进入内网发行包。`build-kit --emit-run` 仅对自包含 kit 额外生成主 `inferbench-installer-*.run` 与兼容 control/agent `.run` 自解压安装包。
+- `OfflineKitBuilder` 生成按架构区分的全功能 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过 `OFFLINE_KIT_ALLOWLIST` 统一携带控制面、节点代理、拓扑/可观测、离线分析、SQLite Evidence Warehouse（含 `002_benchmark_warehouse.sql`）、Vault、`publication_bridge.py`、全部 8 个 Agent Skills 与 `QUICKSTART.md`。`build-kit --emit-run` 仅对自包含 kit 额外生成主 `inferbench-installer-*.run` 与兼容 control/agent `.run` 自解压安装包。
 - `deploy/install-inferbench.sh` 统一编排 `all` / `control` / `agent` 安装并验证控制面与 Agent 注册关联；`deploy/install-control.sh`、`deploy/bootstrap-agent.sh` 与 `deploy/inferbench-service.sh` 支持 systemd/纯进程自动托管、自定义目录与非 root 安装，原子切换 `current`、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
 - 详见 [部署文档](deployment.md)。
 

@@ -241,8 +241,8 @@ class TestWave10OperationalReadiness(unittest.TestCase):
             self.assertEqual(res["overall_verdict"], "PASS")
             self.assertEqual(fake.wait_calls, 3)
             self.assertTrue(Path(res["bundle_path"]).is_file())
-            self.assertIn("analyze --archive", res["zone_b_analyze_cmd"])
-            self.assertNotIn("--ingest-ledger", res["zone_b_analyze_cmd"])
+            self.assertIn("analyze --archive", res["offline_analyze_cmd"])
+            self.assertNotIn("--ingest-ledger", res["offline_analyze_cmd"])
 
             # 4. Agent Skills & tool_contract.json closed-loop alignment
             contract = json.loads((repo_root / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json").read_text(encoding="utf-8"))

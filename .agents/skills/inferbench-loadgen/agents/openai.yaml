@@ -1,3 +1,3 @@
 interface:
-  display_name: "InferBench 发压选型"
-  short_description: "选择双模双轨引擎、Profile 与离线参数边界"
+  display_name: "InferBench 发压路由"
+  short_description: "双模 × 四引擎选型、24 Profile / 19 原子 / 7 配方矩阵与离线参数边界"

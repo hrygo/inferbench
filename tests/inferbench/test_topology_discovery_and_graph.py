@@ -97,6 +97,21 @@ class TestEnvTopologyProbing(unittest.TestCase):
                                 "io.kubernetes.pod.name": "ds-r1-prefill-0",
                                 "io.kubernetes.pod.uid": "uid-1",
                                 "leaderworkerset.sigs.k8s.io/name": "deepseek-r1-pd",
+                                "secret.example/label": "must-not-leak",
+                            },
+                            "annotations": {
+                                "io.kubernetes.cri.sandbox-port-mappings": json.dumps(
+                                    {
+                                        "portMappings": [
+                                            {
+                                                "containerPort": 8000,
+                                                "hostPort": 30080,
+                                                "protocol": "TCP",
+                                            }
+                                        ]
+                                    }
+                                ),
+                                "secret.example/annotation": "must-not-leak",
                             },
                         }
                     ]
@@ -121,7 +136,10 @@ class TestEnvTopologyProbing(unittest.TestCase):
                     },
                     "status": {
                         "startedAt": "2026-12-22T01:00:00Z",
-                        "annotations": {"cni.projectcalico.org/podIP": "10.244.1.10/32"},
+                        "annotations": {
+                            "cni.projectcalico.org/podIP": "10.244.1.10/32",
+                            "secret.example/status": "must-not-leak",
+                        },
                     },
                 }
             )
@@ -160,7 +178,14 @@ class TestEnvTopologyProbing(unittest.TestCase):
             self.assertEqual(c.k8s_workload_kind, "LeaderWorkerSet")
             self.assertEqual(c.k8s_pod_ip, "10.244.1.10")
             self.assertEqual(c.allocated_devices, ("/dev/davinci0", "/dev/davinci1"))
+            self.assertEqual(
+                c.ports,
+                ({"container_port": 8000, "host_port": 30080, "protocol": "tcp"},),
+            )
             self.assertNotIn("SGLANG_API_KEY", c.ext.get("env", {}))
+            self.assertNotIn("must-not-leak", json.dumps(c.to_dict()))
+            self.assertNotIn("secret.example", c.labels)
+            self.assertNotIn("secret.example", c.annotations)
 
 
 class TestInferenceDiscoveryAndEndpoints(unittest.TestCase):
@@ -576,7 +601,17 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
                         "engine": "sglang",
                         "role": "prefill",
                         "listen_ports": [30000],
-                        "parallelism": {"bootstrap_port": 8998, "bootstrap_host": "127.0.0.1"},
+                        "parallelism": {
+                            "bootstrap_port": 8998,
+                            "bootstrap_host": "127.0.0.1",
+                            "dist_init_addr": "127.0.0.1:29500",
+                            "head_addr": "127.0.0.1",
+                            "dp_size": 2,
+                        },
+                        "upstream_targets": [
+                            "prefill:http://localhost:30000#8998",
+                            "decode:http://0.0.0.0:30001",
+                        ],
                         "endpoints": [
                             {"endpoint_id": "ep1", "kind": "openai_api", "url": "http://127.0.0.1:30000", "host": "127.0.0.1", "port": 30000, "is_loadgen_target": True}
                         ],
@@ -587,6 +622,61 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
             self.assertEqual(topo["host_ip"], "10.30.0.55")
             self.assertEqual(topo["services"][0]["endpoints"][0]["url"], "http://10.30.0.55:30000")
             self.assertEqual(topo["services"][0]["parallelism"]["bootstrap_host"], "10.30.0.55")
+            self.assertEqual(topo["services"][0]["parallelism"]["dist_init_addr"], "10.30.0.55:29500")
+            self.assertEqual(topo["services"][0]["parallelism"]["head_addr"], "10.30.0.55")
+            self.assertEqual(
+                topo["services"][0]["upstream_targets"],
+                [
+                    "prefill:http://10.30.0.55:30000#8998",
+                    "decode:http://10.30.0.55:30001",
+                ],
+            )
+
+            # Two nodes using the same loopback rendezvous must remain distinct
+            # after each address is rewritten to its registered node IP.
+            svc.register_node(
+                {
+                    "node_id": "N-LOOP-2",
+                    "host_ip": "10.30.0.56",
+                    "vendor": "hygon",
+                    "arch": "x86_64",
+                    "card_count": 8,
+                }
+            )
+            svc.ingest_node_topology(
+                "N-LOOP-2",
+                {
+                    "node_id": "N-LOOP-2",
+                    "host_ip": "127.0.0.1",
+                    "services": [
+                        {
+                            "instance_id": "N-LOOP-2:sglang:30000",
+                            "node_id": "N-LOOP-2",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "listen_ports": [30000],
+                            "parallelism": {
+                                "dp_size": 2,
+                                "dp_rank": 1,
+                                "dist_init_addr": "127.0.0.1:29500",
+                                "head_addr": "127.0.0.1",
+                            },
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": "http://127.0.0.1:30000",
+                                    "host": "127.0.0.1",
+                                    "port": 30000,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                },
+            )
+            global_topo = svc.topology.build_global_topology()
+            self.assertEqual(global_topo["summary"]["cluster_count"], 2)
 
             # Deterministic same-second pruning (keeps highest event_id rows)
             same_ts = "2026-12-22T00:00:00+00:00"

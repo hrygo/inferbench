@@ -42,7 +42,7 @@ def _imported_inferbench_layers(py_file: Path) -> list[tuple[int, str, str]]:
 
 
 class TestCleanArchitectureBoundaries(unittest.TestCase):
-    def test_zone_a_kit_excludes_zone_b_warehouse_analysis_and_publication(self) -> None:
+    def test_offline_kit_includes_full_analysis_warehouse_and_publication(self) -> None:
         from inferbench.adapters.packaging import OfflineKitBuilder
 
         with tempfile.TemporaryDirectory() as td:
@@ -66,14 +66,14 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
                 check=False,
             )
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertNotIn("warehouse", proc.stdout)
-            self.assertNotIn("publication", proc.stdout)
+            self.assertIn("warehouse", proc.stdout)
+            self.assertIn("publication", proc.stdout)
+            self.assertIn("analyze", proc.stdout)
 
-        forbidden = {
+        required = {
             "inferbench/adapters/analysis/warehouse_bundle.py",
             "inferbench/adapters/analysis/bundle_ingestor.py",
             "inferbench/adapters/ledger/publication_bridge.py",
-            "inferbench/adapters/ledger/tuning_v2_bridge.py",
             "inferbench/adapters/storage/evidence_vault.py",
             "inferbench/adapters/storage/warehouse_sqlite.py",
             "inferbench/adapters/storage/warehouse_revision.py",
@@ -83,7 +83,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             "inferbench/domain/evidence.py",
             "inferbench/application/analysis_uc.py",
         }
-        self.assertTrue(forbidden.isdisjoint(names), sorted(forbidden & names))
+        self.assertTrue(required <= names, sorted(required - names))
 
     def test_layer_dependency_direction_invariants(self) -> None:
         violations: list[str] = []

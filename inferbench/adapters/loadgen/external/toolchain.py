@@ -231,18 +231,25 @@ class ExternalToolchain:
         explicit = os.environ.get("INFERBENCH_TOOLCHAIN_ROOT", "").strip()
         if explicit:
             return Path(explicit)
-        candidates: list[Path] = [Path.cwd() / "toolchains"]
+        candidates: list[Path] = []
+        here = Path(__file__).resolve()
+        for parent in here.parents:
+            packaged = parent / "toolchains"
+            if (parent / "pyproject.toml").is_file() and packaged.is_dir():
+                candidates.append(packaged)
+                break
         try:
             exe = Path(sys.executable).resolve()
             # .../releases/<ver>/runtime/bin/python3 -> .../releases/<ver>/toolchains
-            candidates.insert(0, exe.parents[2] / "toolchains")
+            candidates.append(exe.parents[2] / "toolchains")
         except (IndexError, OSError):
             pass
+        candidates.append(Path.cwd() / "toolchains")
         candidates.append(Path(sys.prefix).parent / "toolchains")
         for candidate in candidates:
             if candidate.is_dir():
                 return candidate
-        return candidates[0]
+        return candidates[0] if candidates else Path.cwd() / "toolchains"
 
     def _default_tool_python(self) -> str:
         explicit = os.environ.get("INFERBENCH_TOOLCHAIN_PYTHON", "").strip()

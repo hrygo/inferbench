@@ -1,4 +1,4 @@
-"""Application use cases for Zone A control plane and Zone B offline analysis."""
+"""Application use cases for control plane, node orchestration, and offline analysis."""
 
 from inferbench.application.export_uc import ExportScopedBundleUseCase
 from inferbench.application.fleet import FleetService

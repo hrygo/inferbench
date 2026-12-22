@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 质量门禁"
-  short_description: "离线包构建、全量回归、错误分诊与 K8s 仿真验收"
+  short_description: "构建校验、回归门禁、Agent-First 契约审计、ErrorEnvelope 分诊与 K8s 仿真"

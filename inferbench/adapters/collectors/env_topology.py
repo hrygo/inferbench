@@ -243,6 +243,107 @@ def _extract_k8s_workload(labels: Mapping[str, str], annotations: Mapping[str, s
     return "", ""
 
 
+_K8S_SAFE_LABEL_KEYS = frozenset(
+    {
+        "io.kubernetes.pod.namespace",
+        "io.kubernetes.pod.name",
+        "io.kubernetes.pod.uid",
+        "io.kubernetes.container.name",
+        "leaderworkerset.sigs.k8s.io/name",
+        "statefulset.kubernetes.io/pod-name",
+        "app.kubernetes.io/instance",
+        "app",
+        "job-name",
+    }
+)
+_K8S_SAFE_ANNOTATION_KEYS = frozenset(
+    {
+        "pod-ip",
+        "cni.projectcalico.org/podIP",
+        "cni.projectcalico.org/podIPs",
+        "leaderworkerset.sigs.k8s.io/name",
+        "statefulset.kubernetes.io/pod-name",
+        "app.kubernetes.io/instance",
+        "app",
+        "job-name",
+    }
+)
+
+
+def _sanitize_container_metadata(
+    labels: Mapping[str, str],
+    annotations: Mapping[str, str],
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Keep only topology/discovery metadata, dropping arbitrary runtime payloads."""
+    return (
+        {str(k): str(v) for k, v in labels.items() if str(k) in _K8S_SAFE_LABEL_KEYS},
+        {str(k): str(v) for k, v in annotations.items() if str(k) in _K8S_SAFE_ANNOTATION_KEYS},
+    )
+
+
+def _parse_port_mapping_items(raw: Any) -> list[dict[str, Any]]:
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except (TypeError, ValueError):
+            return []
+    if isinstance(raw, Mapping):
+        nested = raw.get("portMappings") or raw.get("port_mappings") or raw.get("ports")
+        if nested is not None:
+            return _parse_port_mapping_items(nested)
+        raw = [raw]
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw:
+        if not isinstance(item, Mapping):
+            continue
+        container_port = item.get("container_port", item.get("containerPort"))
+        host_port = item.get("host_port", item.get("hostPort"))
+        try:
+            cp = int(container_port)
+        except (TypeError, ValueError):
+            continue
+        if not 1 <= cp <= 65535:
+            continue
+        try:
+            hp = int(host_port) if host_port is not None else None
+        except (TypeError, ValueError):
+            hp = None
+        if hp is not None and not 1 <= hp <= 65535:
+            hp = None
+        out.append(
+            {
+                "container_port": cp,
+                "host_port": hp,
+                "protocol": str(item.get("protocol") or "tcp").lower(),
+            }
+        )
+    return out
+
+
+def _extract_cri_port_mappings(*sources: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Best-effort extraction of CRI/CNI port mappings from persisted runtime metadata."""
+    found: list[dict[str, Any]] = []
+    seen: set[tuple[int, int | None, str]] = set()
+    for source in sources:
+        candidates: list[Any] = [source]
+        for key in (
+            "io.kubernetes.cri.sandbox-port-mappings",
+            "io.kubernetes.cri.port-mappings",
+            "io.kubernetes.container.ports",
+        ):
+            if key in source:
+                candidates.append(source[key])
+        for candidate in candidates:
+            for parsed in _parse_port_mapping_items(candidate):
+                key = (int(parsed["container_port"]), parsed.get("host_port"), str(parsed.get("protocol")))
+                if key not in seen:
+                    seen.add(key)
+                    found.append(parsed)
+    return found
+
+
 def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> list[ContainerWorkload]:
     ps_res = runner.run(["crictl", "ps", "-o", "json"], timeout_sec=4.0)
     if not ps_res.ok or not ps_res.stdout.strip():
@@ -266,6 +367,7 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
             continue
         labels = {str(k): str(v) for k, v in (item.get("labels") or {}).items()} if isinstance(item.get("labels"), Mapping) else {}
         annotations = {str(k): str(v) for k, v in (item.get("annotations") or {}).items()} if isinstance(item.get("annotations"), Mapping) else {}
+        port_sources: list[Mapping[str, Any]] = [labels, annotations]
         meta = item.get("metadata") if isinstance(item.get("metadata"), Mapping) else {}
         img_obj = item.get("image") if isinstance(item.get("image"), Mapping) else {}
         state_str = str(item.get("state") or "running").replace("CONTAINER_", "").lower()
@@ -292,6 +394,9 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
                     rspec = info.get("runtimeSpec") if isinstance(info.get("runtimeSpec"), Mapping) else {}
                     proc = rspec.get("process") if isinstance(rspec.get("process"), Mapping) else {}
                     safe_env = filter_safe_env(proc.get("env"))
+                    rspec_annotations = rspec.get("annotations")
+                    if isinstance(rspec_annotations, Mapping):
+                        port_sources.append(rspec_annotations)
                     linux = rspec.get("linux") if isinstance(rspec.get("linux"), Mapping) else {}
                     for dev in linux.get("devices") or ():
                         if isinstance(dev, Mapping) and dev.get("path"):
@@ -306,6 +411,7 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
                     ):
                         host_net = True
                 if isinstance(status, Mapping):
+                    port_sources.append(status)
                     started_at = str(status.get("startedAt") or "")
                     if isinstance(status.get("labels"), Mapping):
                         labels.update({str(k): str(v) for k, v in status["labels"].items()})
@@ -320,10 +426,12 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
             except json.JSONDecodeError as exc:
                 warnings.append(f"crictl_inspect_{short_id}_failed: {exc}")
 
+        ports = _extract_cri_port_mappings(*port_sources)
         ns_name = labels.get("io.kubernetes.pod.namespace", "")
         pod_name = labels.get("io.kubernetes.pod.name", "")
         pod_uid = labels.get("io.kubernetes.pod.uid", "")
         wk_kind, wk_name = _extract_k8s_workload(labels, annotations)
+        safe_labels, safe_annotations = _sanitize_container_metadata(labels, annotations)
         ext_data: dict[str, Any] = {}
         if safe_env:
             ext_data["env"] = safe_env
@@ -341,8 +449,8 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
                 k8s_pod_ip=pod_ip,
                 k8s_workload_kind=wk_kind,
                 k8s_workload_name=wk_name,
-                labels=labels,
-                annotations=annotations,
+                labels=safe_labels,
+                annotations=safe_annotations,
                 host_network=host_net,
                 pid=pid,
                 allocated_devices=tuple(sorted(set(devices))),
@@ -418,6 +526,7 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
         pod_name = labels.get("io.kubernetes.pod.name", "")
         pod_uid = labels.get("io.kubernetes.pod.uid", "")
         wk_kind, wk_name = _extract_k8s_workload(labels, {})
+        safe_labels, safe_annotations = _sanitize_container_metadata(labels, {})
         ext_data: dict[str, Any] = {}
         if safe_env:
             ext_data["env"] = safe_env
@@ -434,8 +543,8 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
                 k8s_pod_ip=pod_ip,
                 k8s_workload_kind=wk_kind,
                 k8s_workload_name=wk_name,
-                labels=labels,
-                annotations={},
+                labels=safe_labels,
+                annotations=safe_annotations,
                 host_network=host_net,
                 pid=pid,
                 allocated_devices=tuple(sorted(set(devices))),

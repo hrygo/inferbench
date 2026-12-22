@@ -366,7 +366,9 @@ async function generateBootstrapCommand() {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload)
     });
-    ui.bsCmdPreview.textContent = (res && res.command) || "未能生成命令";
+    const command = (res && res.command) || "";
+    const hint = res && res.token_setup_hint ? ("\n\n# " + res.token_setup_hint) : "";
+    ui.bsCmdPreview.textContent = command ? (command + hint) : "未能生成命令";
   } catch (err) {
     ui.bsCmdPreview.textContent = "生成失败：" + friendlyError(err);
   }

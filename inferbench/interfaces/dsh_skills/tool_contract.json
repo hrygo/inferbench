@@ -8,33 +8,75 @@
   "actor_header": "X-Actor: dsh_agent",
   "cli_wrapper": "inferbench api <action>",
   "cli_ootb_helpers": [
-    "inferbench doctor",
+    "inferbench doctor --strict",
     "inferbench atoms list",
-    "inferbench compose --recipe <coding_agent_full_suite|quick_onboarding_check|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing> --node-id <id> --engine auto",
+    "inferbench compose --recipe <quick_onboarding_check|coding_agent_full_suite|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing|reasoning_model_eval|soak_24h_unattended> --node-id <id> --engine auto",
     "inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context> --node-id <id>",
+    "inferbench api obs-overview",
+    "inferbench api topology-global",
     "inferbench api run-e2e --experiment-id <id> --expected-version <ver> --idempotency-key <key> --output-dir handback"
   ],
   "confirmation_gate": {
     "description": "DSH Agent MUST present the planned experiment summary and obtain explicit human confirmation before calling confirm_experiment. Once confirmed, execution proceeds autonomously until completion or safety-gate trip.",
     "required_headers": ["If-Match", "Idempotency-Key", "X-Actor"]
   },
+  "agent_first_ui_parity": {
+    "overview": {
+      "skills": ["inferbench-operator", "inferbench-observability", "inferbench-init"],
+      "cli_actions": ["health", "obs-overview", "nodes", "experiments", "obs-events"]
+    },
+    "compose": {
+      "skills": ["inferbench-loadgen", "inferbench-operator"],
+      "cli_actions": ["atoms", "models", "compose", "plan"]
+    },
+    "runs": {
+      "skills": ["inferbench-operator", "inferbench-observability", "inferbench-qa"],
+      "cli_actions": ["experiments", "get-experiment", "confirm", "abort", "run", "run-telemetry", "job", "wait", "run-e2e", "export", "get-export", "download-export"]
+    },
+    "nodes": {
+      "skills": ["inferbench-fleet", "inferbench-observability", "inferbench-init"],
+      "cli_actions": ["nodes", "register-node", "models", "preflight", "bootstrap", "agent-packages", "upload-agent-package", "ssh-test", "deploy-agent", "deploy-status", "delete-node", "node-obs", "node-telemetry", "node-processes", "sampler-start", "sampler-stop"]
+    },
+    "topology": {
+      "skills": ["inferbench-topology"],
+      "cli_actions": ["topology-global", "topology-changes", "topology-refresh-all", "node-topology", "node-topology-refresh"]
+    },
+    "activity": {
+      "skills": ["inferbench-observability", "inferbench-topology", "inferbench-qa"],
+      "cli_actions": ["obs-events", "topology-changes", "job"]
+    }
+  },
   "tools": [
     {
       "name": "health",
       "method": "GET",
       "path": "/v1/health",
+      "cli_subcommand": "health",
+      "skill": "inferbench-init",
       "description": "Check control plane liveness, version, protocol_version, registered node count, and experiment count."
     },
     {
       "name": "list_nodes",
       "method": "GET",
       "path": "/v1/nodes",
+      "cli_subcommand": "nodes",
+      "skill": "inferbench-fleet",
       "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, and external runner capabilities."
+    },
+    {
+      "name": "register_node",
+      "method": "POST",
+      "path": "/v1/nodes/register",
+      "cli_subcommand": "register-node",
+      "skill": "inferbench-fleet",
+      "description": "Manually register or update a compute node record (fallback when agent auto-registration is unavailable)."
     },
     {
       "name": "probe_node_models",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/models",
+      "cli_subcommand": "models",
+      "skill": "inferbench-fleet",
       "query_params": {"ports": "optional comma-separated port list; defaults to node capabilities.listening_ports"},
       "description": "Query a compute node's live /v1/models endpoints via its Node Agent (works even for loopback-only local_agent deployments) to verify served model names before planning."
     },
@@ -42,32 +84,40 @@
       "name": "collect_preflight",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/preflight",
+      "cli_subcommand": "preflight",
+      "skill": "inferbench-fleet",
       "description": "Trigger read-only S0 preflight collection on a target node via its Node Agent and archive the sanitized *_raw.tar.gz for subsequent export."
     },
     {
       "name": "get_bootstrap_command",
       "method": "POST",
       "path": "/v1/nodes/bootstrap-command",
+      "cli_subcommand": "bootstrap",
+      "skill": "inferbench-fleet",
       "description": "Generate a self-extracting one-line bootstrap-agent.sh command to onboard a new compute node (supports optional node_id, host_ip, vendor, port)."
     },
     {
       "name": "list_atoms",
       "method": "GET",
       "path": "/v1/catalog/atoms",
-      "query_params": {"category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay)"},
-      "description": "List all 13 built-in atomic experiments, 5 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "cli_subcommand": "atoms",
+      "skill": "inferbench-loadgen",
+      "query_params": {"category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak)"},
+      "description": "List all 19 built-in atomic experiments across 10 categories, 7 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
       "method": "POST",
       "path": "/v1/experiments/compose",
+      "cli_subcommand": "compose",
+      "skill": "inferbench-loadgen",
       "description": "Compose a multi-stage experiment from atomic experiment IDs and/or a scenario recipe with reuse-first engine='auto' resolution, optionally persisting a DRAFT plan.",
       "input_schema": {
         "type": "object",
         "required": ["node_id"],
         "properties": {
           "node_id": {"type": "string"},
-          "recipe_id": {"type": "string", "enum": ["quick_onboarding_check", "coding_agent_full_suite", "speculative_rollout_gate", "long_ctx_chunked_tuning", "production_goodput_sizing"]},
+          "recipe_id": {"type": "string", "enum": ["quick_onboarding_check", "coding_agent_full_suite", "speculative_rollout_gate", "long_ctx_chunked_tuning", "production_goodput_sizing", "reasoning_model_eval", "soak_24h_unattended"]},
           "atom_ids": {"type": "array", "items": {"type": "string"}},
           "model": {"type": "string"},
           "load_mode": {"type": "string", "enum": ["remote", "local_agent"]},
@@ -83,12 +133,16 @@
       "name": "list_experiments",
       "method": "GET",
       "path": "/v1/experiments",
+      "cli_subcommand": "experiments",
+      "skill": "inferbench-operator",
       "description": "List experiments recorded in the control plane ledger."
     },
     {
       "name": "plan_experiment",
       "method": "POST",
       "path": "/v1/experiments/plan",
+      "cli_subcommand": "plan",
+      "skill": "inferbench-operator",
       "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan.",
       "input_schema": {
         "type": "object",
@@ -122,12 +176,16 @@
       "name": "get_experiment",
       "method": "GET",
       "path": "/v1/experiments/{experiment_id}",
+      "cli_subcommand": "get-experiment",
+      "skill": "inferbench-operator",
       "description": "Get experiment details, latest immutable plan, and associated run records."
     },
     {
       "name": "confirm_experiment",
       "method": "POST",
       "path": "/v1/experiments/{experiment_id}/confirm",
+      "cli_subcommand": "confirm",
+      "skill": "inferbench-operator",
       "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key) to launch unattended autonomous execution.",
       "headers": ["If-Match", "Idempotency-Key", "X-Actor"]
     },
@@ -135,18 +193,24 @@
       "name": "abort_experiment",
       "method": "POST",
       "path": "/v1/experiments/{experiment_id}/abort",
+      "cli_subcommand": "abort",
+      "skill": "inferbench-operator",
       "description": "Abort a running or confirmed experiment and trigger cooperative cleanup."
     },
     {
       "name": "get_run",
       "method": "GET",
       "path": "/v1/runs/{run_id}",
+      "cli_subcommand": "run",
+      "skill": "inferbench-operator",
       "description": "Get immutable run summary and per-stage execution records."
     },
     {
       "name": "get_run_telemetry",
       "method": "GET",
       "path": "/v1/runs/{run_id}/telemetry",
+      "cli_subcommand": "run-telemetry",
+      "skill": "inferbench-observability",
       "query_params": {"limit": "10..1000 (default 240)", "include_progress": "bool (default true)", "pad_sec": "0..3600 baseline/cooldown padding", "stage_seq": "optional stage seq_no filter"},
       "description": "Query persisted hardware/engine telemetry, sliding-window loadgen progress, stage bands, and alert annotations for a run."
     },
@@ -154,18 +218,24 @@
       "name": "get_observability_overview",
       "method": "GET",
       "path": "/v1/observability/overview",
+      "cli_subcommand": "obs-overview",
+      "skill": "inferbench-observability",
       "description": "Get cluster-wide real-time HBM, accelerator utilization, KV cache pressure, active runs, and recent alerts."
     },
     {
       "name": "get_node_observability",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/observability",
+      "cli_subcommand": "node-obs",
+      "skill": "inferbench-observability",
       "description": "Get a node's live telemetry snapshot, per-card hardware matrix, redacted inference processes, models, sampler status, and recent events."
     },
     {
       "name": "get_node_telemetry",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/telemetry",
+      "cli_subcommand": "node-telemetry",
+      "skill": "inferbench-observability",
       "query_params": {"window": "15m|1h|6h|24h|7d|30d", "granularity": "auto|raw|1m|15m", "limit": "10..1000"},
       "description": "Query multi-resolution historical hardware/engine telemetry and correlated event annotations for a node."
     },
@@ -173,6 +243,8 @@
       "name": "probe_node_processes",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/processes",
+      "cli_subcommand": "node-processes",
+      "skill": "inferbench-observability",
       "query_params": {"ports": "optional comma-separated port list"},
       "description": "Query redacted runtime fingerprints of inference processes bound to listening ports on a node."
     },
@@ -180,19 +252,82 @@
       "name": "list_observability_events",
       "method": "GET",
       "path": "/v1/observability/events",
+      "cli_subcommand": "obs-events",
+      "skill": "inferbench-observability",
       "query_params": {"node_id": "optional", "run_id": "optional", "experiment_id": "optional", "severity": "info|warn|critical", "limit": "1..500"},
       "description": "Query unified observability lifecycle annotations and threshold alerts."
+    },
+    {
+      "name": "start_node_sampler",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/telemetry/sampler/start",
+      "cli_subcommand": "sampler-start",
+      "skill": "inferbench-observability",
+      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane."
+    },
+    {
+      "name": "stop_node_sampler",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/telemetry/sampler/stop",
+      "cli_subcommand": "sampler-stop",
+      "skill": "inferbench-observability",
+      "description": "Stop the background telemetry sampler on a node via the Control Plane."
+    },
+    {
+      "name": "get_node_topology",
+      "method": "GET",
+      "path": "/v1/nodes/{node_id}/topology",
+      "cli_subcommand": "node-topology",
+      "skill": "inferbench-topology",
+      "description": "Fetch the latest persisted topology snapshot (hardware interconnect, NUMA, K8s containers, parsed SGLang/vLLM/MindIE services) for a node."
+    },
+    {
+      "name": "refresh_node_topology",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/topology/refresh",
+      "cli_subcommand": "node-topology-refresh",
+      "skill": "inferbench-topology",
+      "description": "Trigger an immediate pull-refresh of a node's topology snapshot via its Node Agent and record any revision change."
+    },
+    {
+      "name": "get_global_topology",
+      "method": "GET",
+      "path": "/v1/topology/global",
+      "cli_subcommand": "topology-global",
+      "skill": "inferbench-topology",
+      "description": "Retrieve the Union-Find stitched global InferenceClusterTopology graph across all registered nodes."
+    },
+    {
+      "name": "list_topology_changes",
+      "method": "GET",
+      "path": "/v1/topology/changes",
+      "cli_subcommand": "topology-changes",
+      "skill": "inferbench-topology",
+      "query_params": {"node_id": "optional", "limit": "1..200 (default 50)"},
+      "description": "List bounded immutable topology revision change events across the cluster or for a single node."
+    },
+    {
+      "name": "refresh_all_topologies",
+      "method": "POST",
+      "path": "/v1/topology/refresh-all",
+      "cli_subcommand": "topology-refresh-all",
+      "skill": "inferbench-topology",
+      "description": "Trigger topology refresh across all online compute nodes and rebuild the global cluster graph."
     },
     {
       "name": "get_job",
       "method": "GET",
       "path": "/v1/jobs/{job_id}",
+      "cli_subcommand": "job",
+      "skill": "inferbench-operator",
       "description": "Inspect current status of an asynchronous execution job without blocking."
     },
     {
       "name": "wait_job",
       "method": "GET",
       "path": "/v1/jobs/{job_id}/wait",
+      "cli_subcommand": "wait",
+      "skill": "inferbench-operator",
       "query_params": {"max_wait": "number (0.1..95.0, default 90)"},
       "description": "Block up to 95s until an autonomous execution job completes or fails."
     },
@@ -200,27 +335,35 @@
       "name": "create_export",
       "method": "POST",
       "path": "/v1/exports",
-      "description": "Create a sanitized handback v2 tar.gz bundle for offline transfer to Zone B analysis & Tuning Ledger (supports ?async=true)."
+      "cli_subcommand": "export",
+      "skill": "inferbench-operator",
+      "description": "Export a sanitized offline raw analysis bundle (handback v2 tar.gz) for local or independent offline analysis (supports ?async=true)."
     },
     {
       "name": "get_export",
       "method": "GET",
       "path": "/v1/exports/{export_id}",
+      "cli_subcommand": "get-export",
+      "skill": "inferbench-operator",
       "description": "Poll export job status and archive metadata before downloading."
     },
     {
       "name": "download_export",
       "method": "GET",
       "path": "/v1/exports/{export_id}/download",
-      "description": "Stream-download a completed handback v2 tar.gz archive for Zone A2/Zone B handoff."
+      "cli_subcommand": "download-export",
+      "skill": "inferbench-operator",
+      "description": "Stream-download a completed offline raw analysis bundle (handback v2 tar.gz) for independent analysis or sharing."
     }
   ],
-  "node_deploy_tools_note": "Control Plane HTTP endpoints for the Web UI node deployment panel; they have no inferbench api subcommand. SSH passwords are never stored in state, events or HTTP responses.",
+  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). SSH passwords are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
   "node_deploy_tools": [
     {
       "name": "list_agent_packages",
       "method": "GET",
       "path": "/v1/nodes/agent-packages",
+      "cli_subcommand": "agent-packages",
+      "skill": "inferbench-fleet",
       "query_params": {"arch": "optional x86_64 | aarch64 filter"},
       "description": "List locally discovered / uploaded InferBench agent installer packages and the directories searched by the Control Plane."
     },
@@ -228,6 +371,8 @@
       "name": "upload_agent_package",
       "method": "POST",
       "path": "/v1/nodes/agent-packages/upload",
+      "cli_subcommand": "upload-agent-package",
+      "skill": "inferbench-fleet",
       "query_params": {"filename": "required basename: *.run or *.tar.gz (<= 512 MiB raw body)"},
       "description": "Upload an agent installer saved into the first agent-package search dir for later SSH deployment."
     },
@@ -235,24 +380,32 @@
       "name": "test_node_ssh",
       "method": "POST",
       "path": "/v1/nodes/ssh-test",
+      "cli_subcommand": "ssh-test",
+      "skill": "inferbench-fleet",
       "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, ssh_password) and return remote user, root status, arch and hostname."
     },
     {
       "name": "deploy_node_agent",
       "method": "POST",
       "path": "/v1/nodes/deploy-agent",
+      "cli_subcommand": "deploy-agent",
+      "skill": "inferbench-fleet",
       "description": "Start an async SSH/SCP deployment: push the matching agent package, optionally auto-install as root, register the node and probe agent health; returns deploy_id."
     },
     {
       "name": "get_node_agent_deploy",
       "method": "GET",
       "path": "/v1/nodes/deploy-agent/{deploy_id}",
+      "cli_subcommand": "deploy-status",
+      "skill": "inferbench-fleet",
       "description": "Poll a deployment job: status (running|pushed|installed|failed), phase, installed, agent_verified, mode, manual_install_command."
     },
     {
       "name": "delete_node",
       "method": "DELETE",
       "path": "/v1/nodes/{node_id}",
+      "cli_subcommand": "delete-node",
+      "skill": "inferbench-fleet",
       "description": "Delete a node record when it has no active lease (409 otherwise)."
     }
   ]

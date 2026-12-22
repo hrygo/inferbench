@@ -1,4 +1,4 @@
-"""Zone B BundleIngestor: ingests inferbench.export.v1 and legacy handback_*.tar.gz with SHA256 verification."""
+"""BundleIngestor: ingests inferbench.export.v1 and legacy handback_*.tar.gz with SHA256 verification."""
 
 from __future__ import annotations
 
@@ -13,7 +13,7 @@ from inferbench.ports.analysis import IngestedBundle
 
 
 class BundleIngestor:
-    """Safely extracts and verifies Zone A export archives or legacy handback bundles."""
+    """Safely extracts and verifies exported offline analysis bundles or legacy handback archives."""
 
     def ingest(self, archive_path: Path, *, work_dir: Path) -> IngestedBundle:
         archive = Path(archive_path)

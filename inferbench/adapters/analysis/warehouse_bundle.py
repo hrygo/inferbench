@@ -1,4 +1,4 @@
-"""Zone B importer from manifest-driven bundles into sanitized evidence and SQLite warehouse."""
+"""Importer from manifest-driven offline analysis bundles into sanitized evidence and SQLite warehouse."""
 
 from __future__ import annotations
 

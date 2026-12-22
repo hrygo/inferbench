@@ -51,6 +51,21 @@ class LocalArtifactStore:
                 fh.write(json.dumps(sample.to_dict(), ensure_ascii=False) + "\n")
         return target
 
+    def read_telemetry(self, run_dir: Path) -> list[TelemetrySample]:
+        target = self._safe_child(run_dir, "telemetry.jsonl.gz")
+        if not target.is_file():
+            return []
+        samples: list[TelemetrySample] = []
+        with gzip.open(target, "rt", encoding="utf-8") as fh:
+            for line in fh:
+                raw = line.strip()
+                if not raw:
+                    continue
+                payload = json.loads(raw)
+                if isinstance(payload, dict):
+                    samples.append(TelemetrySample.from_dict(payload))
+        return samples
+
     def write_raw_bytes(self, run_dir: Path, relative_name: str, data: bytes) -> Path:
         target = self._safe_child(run_dir, relative_name)
         target.parent.mkdir(parents=True, exist_ok=True)

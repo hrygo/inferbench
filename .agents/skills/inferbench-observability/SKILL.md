@@ -1,0 +1,56 @@
+---
+name: inferbench-observability
+description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件，以及远程启停节点后台遥测采样器。在压测护航、异常排障、HBM/KV 压力诊断或脱离 Web UI 监控运行时使用；不负责拓扑图拼接（转 $inferbench-topology）或离线归档分析（转 $inferbench-analysis）。
+---
+
+# InferBench 全栈可观测性与压测护航
+
+对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP 与 `inferbench api` 完成**，无需打开浏览器。
+
+## 1. 核心接口与 CLI 映射
+
+| 动作 | HTTP 端点 | CLI（`inferbench api`） |
+|---|---|---|
+| 集群可观测总览 | `GET /v1/observability/overview` | `inferbench api obs-overview` |
+| 单节点实时观测快照 | `GET /v1/nodes/{node_id}/observability` | `inferbench api node-obs --node-id <id>` |
+| 单节点历史遥测查询 | `GET /v1/nodes/{node_id}/telemetry` | `inferbench api node-telemetry --node-id <id> --window 1h --granularity auto` |
+| 脱敏推理进程指纹 | `GET /v1/nodes/{node_id}/processes` | `inferbench api node-processes --node-id <id> [--ports 8000]` |
+| 统一告警与生命周期事件 | `GET /v1/observability/events` | `inferbench api obs-events [--node-id <id>] [--severity warn\|critical]` |
+| 实验/运行滑动窗口遥测 | `GET /v1/runs/{run_id}/telemetry` | `inferbench api run-telemetry --run-id <run_id> --pad-sec 60` |
+| 启动/重配节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `inferbench api sampler-start --node-id <id> --interval-sec 5` |
+| 停止节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `inferbench api sampler-stop --node-id <id>` |
+
+## 2. 数据架构与观测口径
+
+- **控制面持久化库**：独立 SQLite WAL 库 `state_dir/telemetry.db`（`auto_vacuum=INCREMENTAL`），含五张表：`node_runtime_snapshot`、`node_telemetry_raw`、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`。
+- **双模式运行进度**：`REMOTE` 与 `LOCAL_AGENT` 双模式下均持久化 15s 滑动窗口指标（`win_rps`、`win_tps`、`win_ttft_p95_ms`、`win_tpot_p95_ms`、`in_flight`），支持 `pad_sec`（`0..3600`）拉取压测前后基线与冷却窗口。
+- **单卡明细与脱敏指纹**：`cards` 暴露单卡 HBM/算力与卡间不均衡；`/processes` 只返回脱敏命令行与推理启动参数，绝不泄露 Token/密码。
+
+## 3. 标准无 UI 诊断 SOP
+
+```bash
+# 1) 集群健康与活跃告警扫描
+inferbench api obs-overview
+inferbench api obs-events --severity critical --limit 50
+
+# 2) 下钻目标节点单卡矩阵、进程与 6 小时趋势
+inferbench api node-obs --node-id <id>
+inferbench api node-processes --node-id <id>
+inferbench api node-telemetry --node-id <id> --window 6h --granularity auto --limit 240
+
+# 3) 压测复盘（前后各扩展 60s 基线/冷却，可按 stage_seq 过滤）
+inferbench api run-telemetry --run-id <run_id> --pad-sec 60 --stage-seq 1
+
+# 4) 动态调整节点后台采样间隔（0.2..60.0s）
+inferbench api sampler-start --node-id <id> --interval-sec 2.0
+```
+
+## 4. 强制红线
+
+- **实时安全熔断**：`HBM >= 95%`（`HBM_LIVE_ABORT_PCT`）会触发控制面自动中止实验；严禁在无人工核查的情况下盲目重跑。
+- **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
+- **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。
+
+## 5. 参考速查
+
+- 时间窗口/粒度参数、告警分级与 HBM/KV/retracted 排障决策树：[references/telemetry-and-alerts.md](references/telemetry-and-alerts.md)

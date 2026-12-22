@@ -1,4 +1,4 @@
-"""Canonical evidence identities used by the Zone B warehouse and publication contract."""
+"""Canonical evidence identities used by the evidence warehouse and publication contract."""
 
 from __future__ import annotations
 

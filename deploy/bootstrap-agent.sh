@@ -62,6 +62,14 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
     --control-url) require_arg "$1" "${2:-}"; CONTROL_URL="$2"; shift 2 ;;
+    --mode)
+      require_arg "$1" "${2:-}"
+      if [[ "$2" != "agent" ]]; then
+        echo "ERROR: bootstrap-agent.sh only supports --mode agent" >&2
+        exit 2
+      fi
+      shift 2
+      ;;
     --token) require_arg "$1" "${2:-}"; CLUSTER_TOKEN="$2"; shift 2 ;;
     --token-file) require_arg "$1" "${2:-}"; TOKEN_FILE="$2"; shift 2 ;;
     --kit-tar) require_arg "$1" "${2:-}"; KIT_TAR="$2"; shift 2 ;;
@@ -180,40 +188,6 @@ for path_value in "$INSTALL_ROOT" "$WORK_DIR" "$ENV_DIR"; do
   esac
 done
 
-# Port occupancy precheck (allow in-place upgrade when the active InferBench service owns this port).
-PORT_IN_USE=0
-EXISTING_AGENT_OWNER=0
-if command -v systemctl >/dev/null 2>&1 \
-  && systemctl is-active --quiet inferbench-agent.service 2>/dev/null \
-  && [[ -f /etc/systemd/system/inferbench-agent.service ]] \
-  && grep -Eq -- "--port[= ]+${AGENT_PORT}([[:space:]]|$)" /etc/systemd/system/inferbench-agent.service; then
-  EXISTING_AGENT_OWNER=1
-fi
-PID_FILE="${INSTALL_ROOT}/run/inferbench-agent.pid"
-if [[ -f "$PID_FILE" ]]; then
-  ACTIVE_PID="$(head -n 1 "$PID_FILE" 2>/dev/null || true)"
-  if [[ "$ACTIVE_PID" =~ ^[0-9]+$ ]] && kill -0 "$ACTIVE_PID" 2>/dev/null; then
-    EXISTING_AGENT_OWNER=1
-  fi
-fi
-if command -v ss >/dev/null 2>&1; then
-  if ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "[:.]${AGENT_PORT}$"; then
-    PORT_IN_USE=1
-  fi
-elif command -v netstat >/dev/null 2>&1; then
-  if netstat -ltn 2>/dev/null | awk 'NR>2 {print $4}' | grep -Eq "[:.]${AGENT_PORT}$"; then
-    PORT_IN_USE=1
-  fi
-elif command -v lsof >/dev/null 2>&1; then
-  if lsof -iTCP:"${AGENT_PORT}" -sTCP:LISTEN -P -n >/dev/null 2>&1; then
-    PORT_IN_USE=1
-  fi
-fi
-if [[ "$PORT_IN_USE" -eq 1 && "$EXISTING_AGENT_OWNER" -ne 1 ]]; then
-  echo "ERROR: port ${AGENT_PORT} is already in use by another process" >&2
-  exit 1
-fi
-
 ARCH="$(uname -m)"
 if [[ "$ARCH" == "arm64" ]]; then ARCH="aarch64"; fi
 if [[ -z "$VENDOR" ]]; then
@@ -240,7 +214,8 @@ if command -v df >/dev/null 2>&1; then
   fi
 fi
 
-REL_DIR="${INSTALL_ROOT}/releases/${VERSION}"
+RELEASES_DIR="${INSTALL_ROOT}/releases"
+REL_DIR="${RELEASES_DIR}/${VERSION}"
 CUR_LINK="${INSTALL_ROOT}/current"
 BIN_DIR="${INSTALL_ROOT}/bin"
 RUN_DIR="${INSTALL_ROOT}/run"
@@ -261,6 +236,7 @@ elif [[ -f "$UNIT_FILE" ]] && command -v systemctl >/dev/null 2>&1 && systemctl 
 fi
 
 BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-agent-backup.XXXXXX")"
+STAGE_DIR=""
 HAD_ENV_FILE=0
 HAD_UNIT_FILE=0
 HAD_BIN=0
@@ -270,6 +246,7 @@ HAD_ENV_PATH_FILE=0
 
 cleanup_backup() {
   rm -rf "$BACKUP_DIR" 2>/dev/null || true
+  if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then rm -rf "$STAGE_DIR"; fi
 }
 trap cleanup_backup EXIT
 
@@ -280,7 +257,13 @@ if [[ -f "${BIN_DIR}/inferbench-service" ]]; then cp -p "${BIN_DIR}/inferbench-s
 if [[ -f "${RUN_DIR}/inferbench-agent.manager" ]]; then cp -p "${RUN_DIR}/inferbench-agent.manager" "${BACKUP_DIR}/manager"; HAD_MANAGER_FILE=1; fi
 if [[ -f "${RUN_DIR}/inferbench-agent.env-path" ]]; then cp -p "${RUN_DIR}/inferbench-agent.env-path" "${BACKUP_DIR}/env-path"; HAD_ENV_PATH_FILE=1; fi
 
-mkdir -p "$REL_DIR" "$WORK_DIR" "$BIN_DIR" "$ENV_DIR" "$RUN_DIR" "${INSTALL_ROOT}/logs"
+FINAL_REL_DIR="$REL_DIR"
+if [[ -e "$FINAL_REL_DIR" || -L "$FINAL_REL_DIR" ]]; then
+  FINAL_REL_DIR="${RELEASES_DIR}/${VERSION}-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+fi
+mkdir -p "$RELEASES_DIR" "$WORK_DIR" "$BIN_DIR" "$ENV_DIR" "$RUN_DIR" "${INSTALL_ROOT}/logs"
+STAGE_DIR="$(mktemp -d "${RELEASES_DIR}/.${VERSION}.stage.XXXXXX")"
+REL_DIR="$STAGE_DIR"
 tar -xzf "$KIT_TAR" -C "$REL_DIR"
 
 if [[ -n "$PYTHON_BIN" ]]; then
@@ -307,6 +290,10 @@ else
   fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
+if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
+fi
 if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(sys.argv[1]).resolve(); pkg = pathlib.Path(inferbench.__file__).resolve(); assert rel in pkg.parents and (rel / "pyproject.toml").is_file()' "$REL_DIR"; then
   rm -rf "$REL_DIR"
   echo "ERROR: kit is missing the standalone inferbench package metadata" >&2
@@ -351,34 +338,52 @@ elif [[ "$SERVICE_MANAGER" == "systemd" ]] && ! systemd_available; then
   echo "ERROR: systemd was requested but is not available; use --service-manager process" >&2
   exit 1
 fi
+if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+  for path_value in "$INSTALL_ROOT" "$WORK_DIR" "$ENV_DIR"; do
+    if [[ "$path_value" =~ [[:space:]] ]]; then
+      rm -rf "$REL_DIR"
+      echo "ERROR: systemd mode requires --install-root, --work-dir, and --env-dir without whitespace" >&2
+      exit 2
+    fi
+  done
+fi
 
-# Authoritative zero-dependency port check after the bundled runtime is ready.
-# External ss/netstat/lsof may be absent in minimal containers.
-if [[ "$SERVICE_MANAGER" != "none" ]] && "$RUNTIME_PYTHON" - "$AGENT_PORT" <<'PY'
-import socket, sys
-try:
-    with socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=0.25):
-        pass
-except OSError:
-    sys.exit(1)
-sys.exit(0)
-PY
-then
-  if [[ "$EXISTING_AGENT_OWNER" -ne 1 ]]; then
+if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  OWNER_ARGS=()
+  PID_FILE="${RUN_DIR}/inferbench-agent.pid"
+  [[ -f "$PID_FILE" ]] && OWNER_ARGS+=(--pid-file "$PID_FILE")
+  if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet inferbench-agent.service 2>/dev/null; then
+    SYSTEMD_PID="$(systemctl show -p MainPID --value inferbench-agent.service 2>/dev/null || true)"
+    if [[ "$SYSTEMD_PID" =~ ^[0-9]+$ ]] && (( SYSTEMD_PID > 0 )); then OWNER_ARGS+=(--pid "$SYSTEMD_PID"); fi
+  fi
+  if ! "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
+    --port "$AGENT_PORT" --service agent --install-root "$INSTALL_ROOT" \
+    ${OWNER_ARGS[@]+"${OWNER_ARGS[@]}"}; then
     rm -rf "$REL_DIR"
-    echo "ERROR: port ${AGENT_PORT} is already in use by another process" >&2
+    echo "ERROR: port ${AGENT_PORT} is occupied by a process not verified as this installation" >&2
     exit 1
   fi
 fi
 
+mv -T "$REL_DIR" "$FINAL_REL_DIR"
+REL_DIR="$FINAL_REL_DIR"
+STAGE_DIR=""
 ln -sfn "$REL_DIR" "${CUR_LINK}.next"
 mv -Tf "${CUR_LINK}.next" "$CUR_LINK"
+if [[ -z "$PYTHON_BIN" ]]; then
+  # The staged runtime moved with the release; keep using the stable current link.
+  RUNTIME_PYTHON="$RUNTIME_PYTHON_EXEC"
+fi
 
 cat > "${BIN_DIR}/inferbench" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
+if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
+fi
 export INFERBENCH_ENV_FILE="${ENV_DIR}/dsh-client.env"
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
@@ -418,6 +423,7 @@ rollback() {
   if [[ -n "$PREV_TARGET" && -d "$PREV_TARGET" ]]; then
     ln -sfn "$PREV_TARGET" "${CUR_LINK}.rollback"
     mv -Tf "${CUR_LINK}.rollback" "$CUR_LINK"
+    if [[ "$REL_DIR" != "$PREV_TARGET" ]]; then rm -rf "$REL_DIR"; fi
   else
     rm -f "$CUR_LINK"
     rm -rf "$REL_DIR"
@@ -505,10 +511,22 @@ fi
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   # 60s health watchdog using bundled Python runtime (zero external curl dependency).
+  current_agent_pid() {
+    if [[ "$SERVICE_MANAGER" == "systemd" ]]; then
+      systemctl show -p MainPID --value inferbench-agent.service 2>/dev/null || true
+    else
+      head -n 1 "${RUN_DIR}/inferbench-agent.pid" 2>/dev/null || true
+    fi
+  }
   HEALTH_OK=0
   HEALTH_ENDPOINT="${SCHEME}://127.0.0.1:${AGENT_PORT}/v1/health"
   for _ in $(seq 1 30); do
-    if "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" "$CLUSTER_TOKEN" <<'PY' >/dev/null 2>&1
+    CURRENT_PID="$(current_agent_pid)"
+    if [[ "$CURRENT_PID" =~ ^[0-9]+$ ]] && (( CURRENT_PID > 0 )) \
+      && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
+        --port "$AGENT_PORT" --service agent --install-root "$INSTALL_ROOT" \
+        --pid "$CURRENT_PID" --require-owner >/dev/null 2>&1 \
+      && "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" "$CLUSTER_TOKEN" <<'PY' >/dev/null 2>&1
 import json, sys, urllib.request
 url, token = sys.argv[1], sys.argv[2]
 req = urllib.request.Request(

@@ -148,7 +148,7 @@ class SqliteTelemetryStore:
         with self._write_lock, self._connect() as conn:
             conn.executemany(
                 """
-                INSERT OR REPLACE INTO node_telemetry_raw (
+                INSERT INTO node_telemetry_raw (
                     node_id, ts_ns, vendor, source_mode, run_id, stage_id, seq_no,
                     hbm_used_gib, hbm_total_gib, hbm_peak_pct,
                     card_util_avg_pct, card_util_min_pct, card_util_max_pct, card_util_imbalance_pct,
@@ -175,6 +175,49 @@ class SqliteTelemetryStore:
                     ?, ?, ?,
                     ?, ?, ?
                 )
+                ON CONFLICT(node_id, ts_ns) DO UPDATE SET
+                    vendor = excluded.vendor,
+                    source_mode = excluded.source_mode,
+                    run_id = excluded.run_id,
+                    stage_id = excluded.stage_id,
+                    seq_no = excluded.seq_no,
+                    hbm_used_gib = excluded.hbm_used_gib,
+                    hbm_total_gib = excluded.hbm_total_gib,
+                    hbm_peak_pct = excluded.hbm_peak_pct,
+                    card_util_avg_pct = excluded.card_util_avg_pct,
+                    card_util_min_pct = excluded.card_util_min_pct,
+                    card_util_max_pct = excluded.card_util_max_pct,
+                    card_util_imbalance_pct = excluded.card_util_imbalance_pct,
+                    card_temp_max_c = excluded.card_temp_max_c,
+                    card_power_total_w = excluded.card_power_total_w,
+                    card_clock_avg_mhz = excluded.card_clock_avg_mhz,
+                    hw_health_ok = excluded.hw_health_ok,
+                    host_ram_used_gib = excluded.host_ram_used_gib,
+                    host_ram_total_gib = excluded.host_ram_total_gib,
+                    host_ram_pct = excluded.host_ram_pct,
+                    cpu_util_pct = excluded.cpu_util_pct,
+                    net_err_total = excluded.net_err_total,
+                    net_drop_total = excluded.net_drop_total,
+                    engine_retracted_total = excluded.engine_retracted_total,
+                    engine_cache_hit_rate = excluded.engine_cache_hit_rate,
+                    engine_queue_depth = excluded.engine_queue_depth,
+                    engine_running_requests = excluded.engine_running_requests,
+                    engine_kv_cache_usage_pct = excluded.engine_kv_cache_usage_pct,
+                    engine_prompt_tokens_total = excluded.engine_prompt_tokens_total,
+                    engine_cached_tokens_total = excluded.engine_cached_tokens_total,
+                    engine_hicache_host_used_tokens = excluded.engine_hicache_host_used_tokens,
+                    engine_hicache_load_back_tokens_total = excluded.engine_hicache_load_back_tokens_total,
+                    engine_queue_time_avg_ms = excluded.engine_queue_time_avg_ms,
+                    engine_prefill_time_avg_ms = excluded.engine_prefill_time_avg_ms,
+                    engine_decode_time_avg_ms = excluded.engine_decode_time_avg_ms,
+                    collector_status = excluded.collector_status,
+                    collector_error = excluded.collector_error,
+                    cards_json = excluded.cards_json
+                WHERE node_telemetry_raw.run_id IS NULL
+                   OR (
+                       excluded.run_id IS NOT NULL
+                       AND node_telemetry_raw.run_id = excluded.run_id
+                   )
                 """,
                 rows,
             )
@@ -300,10 +343,25 @@ class SqliteTelemetryStore:
             cur_synced = int(existing["last_synced_ts_ns"]) if existing else 0
             cur_health = str(existing["health_summary_json"]) if existing else "{}"
 
-            new_ts = max(cur_ts, int(ts_ns)) if ts_ns is not None else cur_ts
-            new_mode = str(source_mode) if source_mode is not None else cur_mode
-            new_run = str(active_run_id) if active_run_id is not None else cur_run
-            new_sample = json.dumps(dict(sample), ensure_ascii=False) if sample is not None else cur_sample
+            # Ignore only stale sample-bearing fields. Process/model/sampler
+            # metadata has its own freshness and must still be retained.
+            stale_sample = ts_ns is not None and int(ts_ns) < cur_ts
+            if stale_sample:
+                new_ts = cur_ts
+                new_mode = cur_mode
+                new_run = cur_run
+                new_sample = cur_sample
+                new_health = cur_health
+            else:
+                new_ts = max(cur_ts, int(ts_ns)) if ts_ns is not None else cur_ts
+                new_mode = str(source_mode) if source_mode is not None else cur_mode
+                new_run = str(active_run_id) if active_run_id is not None else cur_run
+                new_sample = json.dumps(dict(sample), ensure_ascii=False) if sample is not None else cur_sample
+                new_health = (
+                    json.dumps(dict(health_summary), ensure_ascii=False)
+                    if health_summary is not None
+                    else cur_health
+                )
             new_procs = (
                 json.dumps([dict(p) for p in processes], ensure_ascii=False)
                 if processes is not None
@@ -320,11 +378,6 @@ class SqliteTelemetryStore:
                 else cur_sampler
             )
             new_synced = max(cur_synced, int(last_synced_ts_ns)) if last_synced_ts_ns is not None else cur_synced
-            new_health = (
-                json.dumps(dict(health_summary), ensure_ascii=False)
-                if health_summary is not None
-                else cur_health
-            )
             conn.execute(
                 """
                 INSERT INTO node_runtime_snapshot (
@@ -409,9 +462,9 @@ class SqliteTelemetryStore:
         req_gran = str(granularity or "auto").strip().lower()
         if req_gran == "auto":
             if span <= _NS_PER_2H:
-                order = ("raw",)
+                order = ("raw", "1m", "15m")
             elif span <= _NS_PER_48H:
-                order = ("1m", "raw")
+                order = ("1m", "raw", "15m")
             else:
                 order = ("15m", "1m", "raw")
         elif req_gran in ("raw", "1m", "15m"):
@@ -552,28 +605,19 @@ class SqliteTelemetryStore:
         limit: int = 240,
     ) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            if since_ts_ns is not None and until_ts_ns is not None and node_ids:
+            clauses = ["run_id = ?"]
+            params: list[Any] = [run_id]
+            if node_ids:
                 placeholders = ",".join("?" for _ in node_ids)
-                sql = (
-                    f"SELECT * FROM node_telemetry_raw "
-                    f"WHERE (run_id = ? OR (node_id IN ({placeholders}) AND ts_ns >= ? AND ts_ns <= ?)) "
-                    f"ORDER BY ts_ns ASC"
-                )
-                params: list[Any] = [run_id, *node_ids, int(since_ts_ns), int(until_ts_ns)]
-            else:
-                clauses = ["run_id = ?"]
-                params = [run_id]
-                if node_ids:
-                    placeholders = ",".join("?" for _ in node_ids)
-                    clauses.append(f"node_id IN ({placeholders})")
-                    params.extend(node_ids)
-                if since_ts_ns is not None:
-                    clauses.append("ts_ns >= ?")
-                    params.append(int(since_ts_ns))
-                if until_ts_ns is not None:
-                    clauses.append("ts_ns <= ?")
-                    params.append(int(until_ts_ns))
-                sql = f"SELECT * FROM node_telemetry_raw WHERE {' AND '.join(clauses)} ORDER BY ts_ns ASC"
+                clauses.append(f"node_id IN ({placeholders})")
+                params.extend(node_ids)
+            if since_ts_ns is not None:
+                clauses.append("ts_ns >= ?")
+                params.append(int(since_ts_ns))
+            if until_ts_ns is not None:
+                clauses.append("ts_ns <= ?")
+                params.append(int(until_ts_ns))
+            sql = f"SELECT * FROM node_telemetry_raw WHERE {' AND '.join(clauses)} ORDER BY ts_ns ASC"
             rows = conn.execute(sql, tuple(params)).fetchall()
         if not rows:
             return []
@@ -692,7 +736,7 @@ class SqliteTelemetryStore:
             for gran, bucket_ns in (("1m", _NS_PER_MIN), ("15m", _NS_PER_15M)):
                 cur = conn.execute(
                     """
-                    INSERT OR REPLACE INTO node_telemetry_rollup (
+                    INSERT INTO node_telemetry_rollup (
                         granularity, node_id, bucket_ts_ns, sample_count,
                         hbm_peak_pct_avg, hbm_peak_pct_max, hbm_peak_pct_min,
                         hbm_used_gib_avg, hbm_used_gib_max,
@@ -727,6 +771,32 @@ class SqliteTelemetryStore:
                         SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END)
                     FROM node_telemetry_raw
                     GROUP BY node_id, bucket_ts_ns
+                    ON CONFLICT(granularity, node_id, bucket_ts_ns) DO UPDATE SET
+                        sample_count = excluded.sample_count,
+                        hbm_peak_pct_avg = excluded.hbm_peak_pct_avg,
+                        hbm_peak_pct_max = excluded.hbm_peak_pct_max,
+                        hbm_peak_pct_min = excluded.hbm_peak_pct_min,
+                        hbm_used_gib_avg = excluded.hbm_used_gib_avg,
+                        hbm_used_gib_max = excluded.hbm_used_gib_max,
+                        card_util_avg_pct_avg = excluded.card_util_avg_pct_avg,
+                        card_util_avg_pct_max = excluded.card_util_avg_pct_max,
+                        card_util_imbalance_pct_max = excluded.card_util_imbalance_pct_max,
+                        card_temp_max_c_max = excluded.card_temp_max_c_max,
+                        card_power_total_w_avg = excluded.card_power_total_w_avg,
+                        card_power_total_w_max = excluded.card_power_total_w_max,
+                        host_ram_pct_avg = excluded.host_ram_pct_avg,
+                        host_ram_pct_max = excluded.host_ram_pct_max,
+                        cpu_util_pct_avg = excluded.cpu_util_pct_avg,
+                        cpu_util_pct_max = excluded.cpu_util_pct_max,
+                        engine_kv_cache_usage_pct_avg = excluded.engine_kv_cache_usage_pct_avg,
+                        engine_kv_cache_usage_pct_max = excluded.engine_kv_cache_usage_pct_max,
+                        engine_cache_hit_rate_avg = excluded.engine_cache_hit_rate_avg,
+                        engine_queue_depth_max = excluded.engine_queue_depth_max,
+                        engine_running_requests_avg = excluded.engine_running_requests_avg,
+                        engine_running_requests_max = excluded.engine_running_requests_max,
+                        engine_retracted_delta = excluded.engine_retracted_delta,
+                        error_samples = excluded.error_samples
+                    WHERE excluded.sample_count >= node_telemetry_rollup.sample_count
                     """,
                     (gran, bucket_ns, bucket_ns),
                 )

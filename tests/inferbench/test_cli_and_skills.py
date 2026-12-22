@@ -31,6 +31,7 @@ class TestCliAndSkills(unittest.TestCase):
             {
                 "health",
                 "list_nodes",
+                "register_node",
                 "probe_node_models",
                 "collect_preflight",
                 "get_bootstrap_command",
@@ -48,6 +49,13 @@ class TestCliAndSkills(unittest.TestCase):
                 "get_node_telemetry",
                 "probe_node_processes",
                 "list_observability_events",
+                "start_node_sampler",
+                "stop_node_sampler",
+                "get_node_topology",
+                "refresh_node_topology",
+                "get_global_topology",
+                "list_topology_changes",
+                "refresh_all_topologies",
                 "get_job",
                 "wait_job",
                 "create_export",
@@ -56,6 +64,81 @@ class TestCliAndSkills(unittest.TestCase):
             },
         )
         self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")
+
+    def test_new_agent_first_api_subcommands_and_ssh_password_hygiene(self) -> None:
+        parser = build_parser()
+        # Plain --ssh-password must never exist in CLI argv surface.
+        with self.assertRaises(SystemExit):
+            parser.parse_args(
+                ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password", "leak"]
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            pkg = Path(td) / "inferbench-agent-x86_64.run"
+            pkg.write_bytes(b"fake-run")
+            pw_file = Path(td) / "ssh.pass"
+            pw_file.write_text("s3cr3t\n", encoding="utf-8")
+
+            fake = mock.MagicMock()
+            fake.base_url = "http://127.0.0.1:8800"
+            fake.list_agent_packages.return_value = {"packages": []}
+            fake.upload_agent_package.return_value = {"ok": True}
+            fake.test_node_ssh.return_value = {"ok": True, "is_root": True}
+            fake.deploy_node_agent.return_value = {"deploy_id": "dep-1", "status": "running"}
+            fake.wait_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed", "agent_verified": True}
+            fake.get_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed"}
+            fake.delete_node.return_value = {"deleted": True}
+            fake.start_node_sampler.return_value = {"running": True}
+            fake.stop_node_sampler.return_value = {"running": False}
+            fake.get_node_topology.return_value = {"node_id": "n1"}
+            fake.refresh_node_topology.return_value = {"node_id": "n1", "refreshed": True}
+            fake.get_global_topology.return_value = {"clusters": []}
+            fake.list_topology_changes.return_value = {"events": []}
+            fake.refresh_all_topologies.return_value = {"refreshed": 1}
+
+            with (
+                mock.patch("inferbench.interfaces.cli.control_client.ControlPlaneHttpClient", return_value=fake),
+                mock.patch.dict(os.environ, {"INFERBENCH_SSH_PASSWORD": ""}, clear=False),
+            ):
+                # Missing password must fail with exit code 2.
+                self.assertEqual(cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root"]), 2)
+                self.assertEqual(
+                    cli_main(["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root"]),
+                    2,
+                )
+
+                invocations = [
+                    ["api", "agent-packages", "--arch", "x86_64"],
+                    ["api", "upload-agent-package", "--file", str(pkg)],
+                    ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(pw_file)],
+                    ["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(pw_file), "--wait"],
+                    ["api", "deploy-status", "--deploy-id", "dep-1"],
+                    ["api", "delete-node", "--node-id", "n1"],
+                    ["api", "sampler-start", "--node-id", "n1", "--interval-sec", "2.5", "--metrics-url", "http://127.0.0.1:8000/metrics"],
+                    ["api", "sampler-stop", "--node-id", "n1"],
+                    ["api", "node-topology", "--node-id", "n1"],
+                    ["api", "node-topology-refresh", "--node-id", "n1"],
+                    ["api", "topology-global"],
+                    ["api", "topology-changes", "--node-id", "n1", "--limit", "10"],
+                    ["api", "topology-refresh-all"],
+                ]
+                for argv in invocations:
+                    with redirect_stdout(io.StringIO()):
+                        self.assertEqual(cli_main(argv), 0, argv)
+
+                with mock.patch("sys.stdin", io.StringIO("stdin-secret\n")), redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-stdin"]),
+                        0,
+                    )
+
+            fake.upload_agent_package.assert_called_once()
+            self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "s3cr3t")
+            self.assertEqual(fake.test_node_ssh.call_args_list[1].args[0]["ssh_password"], "stdin-secret")
+            fake.wait_node_agent_deploy.assert_called_once_with("dep-1", max_wait=90.0)
+            fake.start_node_sampler.assert_called_once_with("n1", interval_sec=2.5, metrics_urls=("http://127.0.0.1:8000/metrics",))
+            fake.stop_node_sampler.assert_called_once_with("n1")
+            fake.list_topology_changes.assert_called_once_with(node_id="n1", limit=10)
 
     def test_cli_nodes_plan_export_analyze_and_build_kit(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]

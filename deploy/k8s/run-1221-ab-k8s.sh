@@ -27,7 +27,7 @@ Options:
   --quick            Scale down requests/tokens/concurrency for fast mock-llm smoke run
   --skip-build       Skip docker build (reuse existing image tag)
   --skip-deploy      Skip docker build and kubectl apply (assume cluster is already running)
-  --export-dir DIR   Save exported bundle & Zone B report to DIR
+  --export-dir DIR   Save exported offline bundle & analysis report to DIR
   -h, --help         Show this help
 EOF
 }
@@ -298,7 +298,7 @@ for r in results:
 if not all_ok:
     raise SystemExit("One or more cohorts failed in K8s simulation.")
 
-# Export all 3 experiments together and run the Zone B offline analysis
+# Export all 3 experiments together and run the offline analysis
 export_job = req("POST", "/v1/exports", {"experiment_ids": exp_ids})
 assert export_job["status"] == "completed", export_job
 archive_bytes = req("GET", f"/v1/exports/{export_job['export_id']}/download", raw=True)
@@ -329,7 +329,7 @@ summary_path.write_text(
 assert report.overall_verdict == "PASS", report
 print(
     f"[OK] Exported 3 cohorts ({len(archive_bytes)} bytes), "
-    f"Zone B report={sorted(files.keys())}, summary={summary_path}"
+    f"Offline analysis report={sorted(files.keys())}, summary={summary_path}"
 )
 PY
 
