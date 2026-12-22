@@ -73,3 +73,14 @@ def test_publish_refuses_to_overwrite_different_asset(tmp_path: Path, monkeypatc
 
     with pytest.raises(RuntimeError, match="Refusing to overwrite release asset"):
         helper.publish("hrygo/inferbench", "v1.0.0", tmp_path)
+
+
+def test_release_workflow_checks_out_repository_before_uploading_assets() -> None:
+    workflow = (REPO_ROOT / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8")
+    publish_job = workflow.split("\n  publish:\n", 1)[1]
+    upload_at = publish_job.index("python .github/scripts/publish_release_assets.py")
+    checkout_at = publish_job.index("uses: actions/checkout@")
+    assert checkout_at < upload_at
+    checkout_block = publish_job[checkout_at:upload_at]
+    assert "ref: ${{ github.sha }}" in checkout_block
+    assert "persist-credentials: false" in checkout_block
