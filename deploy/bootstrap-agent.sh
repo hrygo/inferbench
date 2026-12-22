@@ -309,7 +309,7 @@ if ! "$RUNTIME_PYTHON" -c 'import pathlib, sys, inferbench; rel = pathlib.Path(s
   echo "ERROR: kit is missing the standalone inferbench package metadata" >&2
   exit 1
 fi
-if ! "$RUNTIME_PYTHON" -c 'import fastapi, httpx, inferbench, psutil, pydantic, uvicorn'; then
+if ! "$RUNTIME_PYTHON" -c 'import fastapi, httpx2, inferbench, psutil, pydantic, uvicorn'; then
   rm -rf "$REL_DIR"
   echo "ERROR: kit is missing required Python dependencies" >&2
   exit 1

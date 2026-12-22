@@ -254,15 +254,17 @@ jobs:
           capability_forbidden = {
               "control": ("psutil", "jinja2", "pytest"),
               "agent": ("jinja2", "pytest"),
-              "analysis": ("fastapi", "uvicorn", "httpx", "psutil", "pytest"),
+              "analysis": ("fastapi", "uvicorn", "httpx", "httpx2", "psutil", "pytest"),
               "dev": (),
           }
           for forbidden in capability_forbidden[extra]:
               assert importlib.util.find_spec(forbidden) is None, (extra, forbidden)
 
+          if extra in {"control", "agent", "dev"}:
+              import httpx2  # noqa: F401
+
           if extra in {"control", "dev"}:
               import fastapi  # noqa: F401
-              import httpx  # noqa: F401
               import pydantic  # noqa: F401
               import uvicorn  # noqa: F401
               from inferbench.interfaces.control_api.app import create_control_fastapi_app

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import io
 import json
 import tempfile
@@ -102,6 +103,11 @@ def _tool_call_lines(tool_json: str) -> list[str]:
 
 
 class TestLoadGenHttpx(unittest.TestCase):
+    def test_httpx2_client_is_loaded(self) -> None:
+        if importlib.util.find_spec("httpx2") is None:  # pragma: no cover - dev extra ships httpx2
+            self.skipTest("httpx2 not installed")
+        self.assertEqual(getattr(httpx_engine.httpx2, "__name__", None), "httpx2")
+
     def test_crc32_session_affinity_is_deterministic(self) -> None:
         urls = (_local_url(30001), _local_url(30002))
         first = crc32_session_route("user_007", urls)
@@ -113,7 +119,7 @@ class TestLoadGenHttpx(unittest.TestCase):
         router = LoadGenRouter({LoadGenEngine.HTTPX: engine})
         base_url = _local_url(30000)
 
-        with mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx", None), mock.patch(
+        with mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx2", None), mock.patch(
             "urllib.request.urlopen", side_effect=_fake_urlopen
         ):
             for profile in ("ab", "coding_long_horizon", "prefix_cache_zipf", "parity", "intel", "smoke"):
@@ -258,8 +264,8 @@ class TestLoadGenHttpx(unittest.TestCase):
         self.assertEqual(captured["r_empty"], "")
 
     def test_httpx_warmup_requests_are_excluded_from_metrics(self) -> None:
-        if httpx_engine.httpx is None:  # pragma: no cover - dev extra always ships httpx
-            self.skipTest("httpx not installed")
+        if httpx_engine.httpx2 is None:  # pragma: no cover - dev extra always ships httpx2
+            self.skipTest("httpx2 not installed")
         lines = [
             _sse_frame({"choices": [{"delta": {"content": "hi"}}]}),
             _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
@@ -287,7 +293,7 @@ class TestLoadGenHttpx(unittest.TestCase):
             extra_params={"phase": "warm", "warmup_requests": 1},
         )
         engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
-        with mock.patch.object(httpx_engine.httpx, "AsyncClient", return_value=client):
+        with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client):
             traces, meta = asyncio.run(engine._execute_httpx(planned, spec=spec, stop_ev=threading.Event()))
         self.assertEqual(len(client.payloads), 4)
         self.assertEqual([t.req_id for t in traces], ["w_0", "w_1", "w_2"])
@@ -312,7 +318,7 @@ class TestLoadGenHttpx(unittest.TestCase):
             max_tokens=64,
         )
         with (
-            mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx", None),
+            mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx2", None),
             mock.patch("urllib.request.urlopen", return_value=_FakeSSEResponse(body)),
             tempfile.TemporaryDirectory() as td,
         ):

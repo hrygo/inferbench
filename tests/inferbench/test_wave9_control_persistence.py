@@ -248,7 +248,8 @@ class TestWave9ControlPersistence(unittest.TestCase):
             self.assertEqual(ok_runner.commands[0][:3], ["uv", "pip", "install"])
             self.assertIn("--target", ok_runner.commands[0])
             self.assertIn("aarch64-manylinux2014", ok_runner.commands[0])
-            self.assertIn("fastapi>=0.115.0", ok_runner.commands[0])
+            self.assertIn("fastapi>=0.167.0", ok_runner.commands[0])
+            self.assertIn("httpx2>=2.0.0", ok_runner.commands[0])
 
             fail_runner = _FakeRunner(ok=False, stderr="network blocked")
             with self.assertRaises(RuntimeError):
