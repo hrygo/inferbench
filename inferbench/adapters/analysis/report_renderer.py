@@ -52,14 +52,13 @@ class ReportRenderer:
             if ai.get("tool_call_valid_rate") is not None:
                 extras.append(f"ToolCallValid={round(float(ai['tool_call_valid_rate']) * 100, 1)}%")
             unsup = p.get("unsupported_metrics") if isinstance(p.get("unsupported_metrics"), dict) else {}
-            if unsup:
-                extras.append(f"Unsupported={len(unsup)} ({p.get('telemetry_level', 'aggregate')}/{p.get('semantic_scope', 'generic')})")
             extra_str = f", Atomic Insights: {', '.join(extras)}" if extras else ""
+            unsup_str = f", Unsupported={len(unsup)}" if unsup else ""
             lines.append(
                 f"- `{p.get('run_id')}`: **{p.get('verdict')}** "
                 f"(scope={p.get('semantic_scope', 'full')}, telemetry={p.get('telemetry_level', 'per_request')}, "
                 f"TTFT P95={p.get('ttft_p95_ms')}ms, TPOT P95={p.get('tpot_p95_ms')}ms, "
-                f"TPS={p.get('agg_output_tps')}{extra_str})"
+                f"TPS={p.get('agg_output_tps')}{extra_str}{unsup_str})"
             )
         return "\n".join(lines) + "\n"
 

@@ -53,7 +53,11 @@ def _cmd_native_addon_check(args: argparse.Namespace) -> int:
     if not manifest_path.is_file():
         _print_json({"compatible": False, "status": "incompatible", "error": f"manifest not found: {manifest_path}"})
         return 1
-    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        _print_json({"compatible": False, "status": "incompatible", "error": f"invalid manifest: {exc}"})
+        return 1
     report = probe_native_addon_compatibility(raw, runner=SubprocessCommandRunner())
     _print_json(report)
     return 0 if report["compatible"] else 1

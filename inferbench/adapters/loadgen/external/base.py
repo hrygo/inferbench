@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -355,6 +356,24 @@ AGGREGATE_ONLY_UNSUPPORTED_METRICS: tuple[str, ...] = (
 )
 
 
+def _safe_finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    if isinstance(val, (int, float)):
+        f = float(val)
+        return f if math.isfinite(f) else None
+    try:
+        f = float(str(val).strip())
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _safe_nonneg_int(val: Any) -> int:
+    f = _safe_finite_float(val)
+    return max(0, int(round(f))) if f is not None else 0
+
+
 def _apply_external_evidence_lineage(
     normalized: NormalizedBenchResult,
     *,
@@ -366,18 +385,32 @@ def _apply_external_evidence_lineage(
 
     extra = dict(normalized.extra or {})
     if traces:
-        ttft_gt_120s = sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
+        has_ttft = any(t.ttft_ms is not None for t in traces)
+        ttft_gt_120s = (
+            sum(1 for t in traces if t.ttft_ms is not None and t.ttft_ms > TTFT_HARD_TIMEOUT_MS)
+            if has_ttft
+            else None
+        )
+        unobs_reason = f"{normalized.engine.value} per-request traces do not observe this metric"
+        per_req_unsup: dict[str, dict[str, str]] = {
+            k: {"status": "unsupported", "reason": unobs_reason}
+            for k in ("retracted_delta", "finish_length_count", "empty_content_count", "tag_leak_count")
+        }
+        if not has_ttft:
+            per_req_unsup["ttft_gt_120s_count"] = {"status": "unsupported", "reason": unobs_reason}
         extra["telemetry_level"] = "per_request"
         extra["trace_source"] = trace_source or f"{normalized.engine.value}_detailed"
         extra.setdefault("semantic_scope", str(spec.extra_params.get("semantic_scope") or "full"))
+        extra["unsupported_metrics"] = per_req_unsup
         extra["evidence_lineage"] = {
             "telemetry_level": "per_request",
             "trace_source": extra["trace_source"],
             "trace_count": len(traces),
-            "unsupported_metrics": {},
+            "unsupported_metrics": per_req_unsup,
         }
         return replace(
             normalized,
+            retracted_delta=None,
             ttft_gt_120s_count=ttft_gt_120s,
             finish_length_count=None,
             empty_content_count=None,
@@ -421,6 +454,9 @@ def build_traces_from_detailed_arrays(
 ) -> tuple[RequestTraceRecord, ...]:
     """Normalize per-request array fields (ttfts/itls/input_lens/output_lens/errors) into RequestTraceRecord."""
 
+    if not isinstance(raw, Mapping):
+        return ()
+
     ttfts = raw.get("ttfts") if isinstance(raw.get("ttfts"), list) else []
     input_lens = raw.get("input_lens") if isinstance(raw.get("input_lens"), list) else []
     output_lens = raw.get("output_lens") if isinstance(raw.get("output_lens"), list) else []
@@ -430,37 +466,40 @@ def build_traces_from_detailed_arrays(
     )
     errors = raw.get("errors") if isinstance(raw.get("errors"), list) else []
 
-    n = max(len(ttfts), len(output_lens), len(e2els))
+    n = max(len(ttfts), len(output_lens), len(e2els), len(errors))
     if n <= 0:
         return ()
 
     now_ns = time.time_ns()
     records: list[RequestTraceRecord] = []
     for idx in range(n):
-        ttft_s = ttfts[idx] if idx < len(ttfts) else None
-        e2e_s = e2els[idx] if idx < len(e2els) else None
-        p_tok = int(input_lens[idx]) if idx < len(input_lens) and input_lens[idx] is not None else 0
-        c_tok = int(output_lens[idx]) if idx < len(output_lens) and output_lens[idx] is not None else 0
+        ttft_s = _safe_finite_float(ttfts[idx]) if idx < len(ttfts) else None
+        e2e_s = _safe_finite_float(e2els[idx]) if idx < len(e2els) else None
+        p_tok = _safe_nonneg_int(input_lens[idx]) if idx < len(input_lens) else 0
+        c_tok = _safe_nonneg_int(output_lens[idx]) if idx < len(output_lens) else 0
         err_msg = str(errors[idx] or "").strip() if idx < len(errors) else ""
-        ttft_ms = round(float(ttft_s) * 1000.0, 2) if isinstance(ttft_s, (int, float)) and not isinstance(ttft_s, bool) else None
-        e2e_ms = round(float(e2e_s) * 1000.0, 2) if isinstance(e2e_s, (int, float)) and not isinstance(e2e_s, bool) else None
+        ttft_ms = round(ttft_s * 1000.0, 2) if ttft_s is not None else None
+        e2e_ms = round(e2e_s * 1000.0, 2) if e2e_s is not None else None
         itl_entry = itls[idx] if idx < len(itls) else None
         itl_ms: float | None = None
         tpot_ms: float | None = None
         if isinstance(itl_entry, list) and itl_entry:
-            vals = [float(x) * 1000.0 for x in itl_entry if isinstance(x, (int, float)) and not isinstance(x, bool)]
+            vals = [f * 1000.0 for x in itl_entry if (f := _safe_finite_float(x)) is not None]
             if vals:
                 itl_ms = round(max(vals), 2)
                 tpot_ms = round(sum(vals) / len(vals), 2)
-        elif isinstance(itl_entry, (int, float)) and not isinstance(itl_entry, bool):
-            itl_ms = round(float(itl_entry) * 1000.0, 2)
+        else:
+            itl_val = _safe_finite_float(itl_entry)
+            if itl_val is not None:
+                itl_ms = round(itl_val * 1000.0, 2)
         if tpot_ms is None and e2e_ms is not None and ttft_ms is not None and c_tok >= 2:
             tpot_ms = round(max(0.0, e2e_ms - ttft_ms) / (c_tok - 1), 2)
+        e2e_ns = int(max(0.0, e2e_ms or 0.0) * 1_000_000)
         records.append(
             RequestTraceRecord(
                 req_id=f"{engine_label}_req_{idx:05d}",
                 ts_start_ns=now_ns,
-                ts_end_ns=now_ns + int((e2e_ms or 0.0) * 1_000_000),
+                ts_end_ns=now_ns + e2e_ns,
                 template_id=profile or engine_label,
                 prompt_sha256="",
                 prompt_tokens=p_tok,

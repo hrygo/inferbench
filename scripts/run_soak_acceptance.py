@@ -96,6 +96,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     resource_audit = diff_process_resource_snapshots(before_res, after_res)
     soak_drift = dict(result.normalized.extra.get("soak_drift") or {})
     actual_dur = float(soak_drift.get("actual_duration_sec", result.normalized.wall_sec))
+    stability_ok = str(soak_drift.get("stability_verdict") or "STABLE").upper() != "DEGRADED"
     report = {
         "schema": "inferbench.soak_acceptance.v1",
         "mode": args.mode,
@@ -108,6 +109,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "tpot_p95_ms": result.normalized.tpot_p95_ms,
         "soak_drift": soak_drift,
         "soak_checkpoint": result.normalized.extra.get("soak_checkpoint"),
+        "engine_resource_audit": result.normalized.extra.get("soak_resource_audit"),
+        "runner_resource_audit": resource_audit,
         "resource_audit": resource_audit,
         "work_dir": str(work_dir),
     }
@@ -116,7 +119,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(text + "\n", encoding="utf-8")
     print(text)
-    return 0 if result.normalized.error_count == 0 and resource_audit["clean_exit"] else 1
+    return 0 if result.normalized.error_count == 0 and resource_audit["clean_exit"] and stability_ok else 1
 
 
 if __name__ == "__main__":

@@ -319,7 +319,7 @@ function renderDetail(data) {
   }
 
   let lineageBanner = "";
-  if (summary.semantic_scope === "generic" || summary.telemetry_level === "aggregate" || (summary.unsupported_metrics && Object.keys(summary.unsupported_metrics).length)) {
+  if (summary.semantic_scope === "generic" || summary.telemetry_level === "aggregate" || summary.telemetry_level === "mixed" || (summary.unsupported_metrics && Object.keys(summary.unsupported_metrics).length)) {
     const unsupKeys = summary.unsupported_metrics && typeof summary.unsupported_metrics === "object" ? Object.keys(summary.unsupported_metrics) : [];
     lineageBanner = '<div class="insight-chip" style="margin-bottom:8px;"><span>证据级别</span><strong>' +
       esc((summary.semantic_scope || "generic") + " · " + (summary.telemetry_level || "aggregate")) +

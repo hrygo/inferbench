@@ -362,6 +362,192 @@ class SoakAcceptanceResilienceTests(unittest.TestCase):
             self.assertTrue(cp_path.is_file())
             self.assertTrue(res.normalized.extra["soak_resource_audit"]["clean_exit"])
 
+    def test_checkpoint_validation_cumulative_counts_already_completed_and_extra_dirs(self) -> None:
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as cp_dir:
+            work_dir = Path(td)
+            ext_dir = Path(cp_dir)
+            cp_path = ext_dir / "ext_soak_cp.json"
+
+            # Stale PID tmp file cleaned by clear() and detected by capture_process_resource_snapshot(extra_dirs=...)
+            stale_tmp = ext_dir / ".ext_soak_cp.json.99999.tmp"
+            stale_tmp.write_text("partial", encoding="utf-8")
+            snap_with_tmp = capture_process_resource_snapshot(work_dir, extra_dirs=[ext_dir])
+            self.assertTrue(any(stale_tmp.name in p for p in snap_with_tmp["residual_tmp_files"]))
+            store = SoakCheckpointStore(cp_path)
+            store.clear()
+            self.assertFalse(stale_tmp.exists())
+
+            # Corrupt NaN numeric field rejected by load()
+            cp_path.write_text('{"next_seq": 4, "elapsed_sec": NaN}', encoding="utf-8")
+            self.assertIsNone(store.load())
+
+            # Cumulative counts preserved across resume + stage/profile mismatch ignored
+            store.save(
+                {
+                    "stage_name": "soak_cum",
+                    "profile": "soak_endurance",
+                    "resume_mode": "resume",
+                    "next_seq": 10,
+                    "elapsed_sec": 0.05,
+                    "completed_count": 10,
+                    "ok_count": 9,
+                    "error_count": 1,
+                    "total_out_tokens": 100,
+                    "last_req_id": "soak_0001_c2",
+                }
+            )
+            engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+            fake_mod = _FakeHttpxModule(lambda m, u, j, h: _FakeStreamResponse(status_code=200))
+
+            # Mismatched stage_name does not resume foreign checkpoint
+            spec_mismatch = StageSpec(
+                seq_no=1,
+                stage_name="other_stage",
+                node_id="n1",
+                profile="soak_endurance",
+                load_mode=LoadMode.REMOTE,
+                engine=LoadGenEngine.HTTPX,
+                model="mock-model",
+                target_urls=("http://127.0.0.1:8000",),
+                concurrency=1,
+                num_requests=4,
+                max_tokens=8,
+                extra_params={
+                    "duration_sec": 0.12,
+                    "window_sec": 5.0,
+                    "request_rate": 40.0,
+                    "warmup_requests": 0,
+                    "resume_mode": "resume",
+                    "checkpoint_path": str(cp_path),
+                },
+            )
+            with patch.object(httpx_mod, "httpx2", fake_mod):
+                res_mm = engine.run(spec_mismatch, work_dir=work_dir, job_id="soak_mm")
+            self.assertFalse(res_mm.normalized.extra["soak_checkpoint"]["resumed"])
+            self.assertIn("checkpoint_mismatch", res_mm.normalized.extra["soak_checkpoint"])
+
+            # Restore valid checkpoint for matching stage and verify cumulative persistence
+            store.save(
+                {
+                    "stage_name": "soak_cum",
+                    "profile": "soak_endurance",
+                    "resume_mode": "resume",
+                    "next_seq": 10,
+                    "elapsed_sec": 0.05,
+                    "completed_count": 10,
+                    "ok_count": 9,
+                    "error_count": 1,
+                    "total_out_tokens": 100,
+                    "last_req_id": "soak_0001_c2",
+                }
+            )
+            spec_match = StageSpec(
+                seq_no=2,
+                stage_name="soak_cum",
+                node_id="n1",
+                profile="soak_endurance",
+                load_mode=LoadMode.REMOTE,
+                engine=LoadGenEngine.HTTPX,
+                model="mock-model",
+                target_urls=("http://127.0.0.1:8000",),
+                concurrency=2,
+                num_requests=4,
+                max_tokens=8,
+                extra_params={
+                    "duration_sec": 0.15,
+                    "window_sec": 5.0,
+                    "request_rate": 40.0,
+                    "warmup_requests": 0,
+                    "resume_mode": "resume",
+                    "checkpoint_path": str(cp_path),
+                    "checkpoint_every_requests": 2,
+                },
+            )
+            with patch.object(httpx_mod, "httpx2", fake_mod):
+                res_ok = engine.run(spec_match, work_dir=work_dir, job_id="soak_cum")
+            saved = store.load()
+            assert saved is not None
+            self.assertEqual(saved["completed_count"], 10 + res_ok.normalized.total_requests)
+            self.assertEqual(saved["ok_count"], 9 + res_ok.normalized.ok_count)
+            self.assertEqual(saved["error_count"], 1 + res_ok.normalized.error_count)
+
+            # Already-completed checkpoint short-circuits without opening AsyncClient or overwriting file
+            store.save(
+                {
+                    "stage_name": "soak_cum",
+                    "profile": "soak_endurance",
+                    "resume_mode": "resume",
+                    "next_seq": 99,
+                    "elapsed_sec": 10.0,
+                    "completed_count": 99,
+                    "ok_count": 99,
+                    "error_count": 0,
+                    "total_out_tokens": 990,
+                    "last_req_id": "soak_done",
+                }
+            )
+            opened = {"client": False}
+
+            class _FailIfOpenedHttpx(_FakeHttpxModule):
+                def AsyncClient(self, **kwargs: Any) -> Any:
+                    opened["client"] = True
+                    raise AssertionError("AsyncClient should not open when already completed")
+
+            with patch.object(httpx_mod, "httpx2", _FailIfOpenedHttpx(lambda m, u, j, h: _FakeStreamResponse())):
+                res_done = engine.run(spec_match, work_dir=work_dir, job_id="soak_done")
+            self.assertFalse(opened["client"])
+            self.assertTrue(res_done.normalized.extra["soak_checkpoint"]["already_completed"])
+            self.assertEqual(res_done.normalized.extra["soak_checkpoint"]["saved_count"], 0)
+            after_done = store.load()
+            assert after_done is not None
+            self.assertEqual(after_done["next_seq"], 99)
+
+    def test_urllib_fallback_supports_soak_checkpoint_resume(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            work_dir = Path(td)
+            cp_path = work_dir / "urllib_cp.json"
+            store = SoakCheckpointStore(cp_path)
+            store.save(
+                {
+                    "stage_name": "soak_urllib",
+                    "profile": "soak_endurance",
+                    "resume_mode": "resume",
+                    "next_seq": 6,
+                    "elapsed_sec": 5.0,
+                    "completed_count": 6,
+                    "ok_count": 6,
+                    "error_count": 0,
+                    "total_out_tokens": 60,
+                    "last_req_id": "soak_0001_c1",
+                }
+            )
+            engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+            spec = StageSpec(
+                seq_no=1,
+                stage_name="soak_urllib",
+                node_id="n1",
+                profile="soak_endurance",
+                load_mode=LoadMode.REMOTE,
+                engine=LoadGenEngine.HTTPX,
+                model="mock-model",
+                target_urls=("http://127.0.0.1:8000",),
+                concurrency=1,
+                num_requests=4,
+                max_tokens=8,
+                extra_params={
+                    "duration_sec": 5.0,
+                    "window_sec": 5.0,
+                    "warmup_requests": 0,
+                    "resume_mode": "resume",
+                    "checkpoint_path": str(cp_path),
+                },
+            )
+            with patch.object(httpx_mod, "httpx2", None):
+                res = engine.run(spec, work_dir=work_dir, job_id="soak_urllib")
+            self.assertEqual(res.normalized.extra["transport"], "urllib_threadpool")
+            self.assertTrue(res.normalized.extra["soak_checkpoint"]["resumed"])
+            self.assertTrue(res.normalized.extra["soak_checkpoint"]["already_completed"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -173,6 +173,58 @@ class VllmNativeAddonTests(unittest.TestCase):
             self.assertFalse(avail.available)
             self.assertIn("verified", avail.detail.lower())
 
+            # Missing native_addon_manifest.json must fail closed
+            out_file.unlink()
+            tc_missing = ExternalToolchain(root=root, python_executable=str(py), cache_ttl_sec=0.0)
+            avail_missing = tc_missing.availability(LoadGenEngine.VLLM_BENCH, _FakeRunner(vllm_ok=True))
+            self.assertFalse(avail_missing.available)
+            self.assertIn("native_addon_manifest.json", avail_missing.detail)
+
+    def test_validate_rejects_downgraded_driver_floor_and_missing_verified_libs(self) -> None:
+        base = VERIFIED_VLLM_ADDON_MATRIX[0].to_dict()
+
+        bad_driver = dict(base, driver_min_version="510.0.0")
+        parsed, errs = validate_native_addon_manifest(bad_driver)
+        self.assertIsNone(parsed)
+        self.assertTrue(any("driver_min_version" in e for e in errs))
+
+        bad_libs = dict(base, required_shared_libs=["libcuda.so.1"])
+        parsed_libs, errs_libs = validate_native_addon_manifest(bad_libs)
+        self.assertIsNone(parsed_libs)
+        self.assertTrue(any("libcudart.so.12" in e for e in errs_libs))
+
+    def test_rocm_driver_probe_anchors_on_driver_version_line(self) -> None:
+        from inferbench.adapters.loadgen.external.native_addon import default_driver_version_probe
+
+        class _RocmRunner:
+            def run(self, argv, *, timeout_sec=10.0, **kwargs):
+                return CommandResult(
+                    argv=tuple(argv),
+                    returncode=0,
+                    stdout="ROCm SMI 2.0.0\nDriver version: 6.2.4\n",
+                    stderr="",
+                )
+
+        self.assertEqual(default_driver_version_probe("rocm", _RocmRunner()), "6.2.4")
+
+    def test_cli_native_check_handles_corrupt_json_gracefully(self) -> None:
+        import argparse
+        import io
+        from contextlib import redirect_stdout
+
+        from inferbench.interfaces.cli.cmd_native_addon import _cmd_native_addon_check
+
+        with tempfile.TemporaryDirectory() as td:
+            bad_file = Path(td) / NATIVE_ADDON_MANIFEST_FILENAME
+            bad_file.write_text("{not valid json", encoding="utf-8")
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = _cmd_native_addon_check(argparse.Namespace(manifest=str(bad_file)))
+            self.assertEqual(rc, 1)
+            out = json.loads(buf.getvalue())
+            self.assertFalse(out["compatible"])
+            self.assertIn("invalid manifest", out["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -17,13 +17,20 @@ class PerfComparator:
         ev = evaluate_safety_gates(norm)
         src = summary.get("summary") if isinstance(summary.get("summary"), dict) else summary
         atomic_insights = src.get("atomic_insights") if isinstance(src.get("atomic_insights"), dict) else {}
-        unsupported_metrics = src.get("unsupported_metrics") if isinstance(src.get("unsupported_metrics"), dict) else {}
+        unsupported_metrics = (
+            src.get("unsupported_metrics")
+            if isinstance(src.get("unsupported_metrics"), dict)
+            else (norm.extra.get("unsupported_metrics") if isinstance(norm.extra.get("unsupported_metrics"), dict) else {})
+        )
+        is_httpx = norm.engine == LoadGenEngine.HTTPX
+        default_scope = "full" if is_httpx else "generic"
+        default_telemetry = "per_request" if is_httpx else "aggregate"
         res: dict[str, Any] = {
             "run_id": run_id,
             "verdict": ev.verdict.value,
             "recommendation": ev.recommendation,
-            "semantic_scope": src.get("semantic_scope") or norm.extra.get("semantic_scope") or "full",
-            "telemetry_level": src.get("telemetry_level") or norm.extra.get("telemetry_level") or "per_request",
+            "semantic_scope": src.get("semantic_scope") or norm.extra.get("semantic_scope") or default_scope,
+            "telemetry_level": src.get("telemetry_level") or norm.extra.get("telemetry_level") or default_telemetry,
             "ttft_p95_ms": norm.ttft_p95_ms,
             "tpot_p95_ms": norm.tpot_p95_ms,
             "agg_output_tps": norm.agg_output_tps,
@@ -166,6 +173,30 @@ class PerfComparator:
                 ]
                 hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
                 ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+                stage_levels: set[str] = set()
+                stage_scopes: set[str] = set()
+                merged_unsup: dict[str, dict[str, str]] = {}
+                for m in stage_metrics:
+                    ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
+                    lvl = str(ex.get("telemetry_level") or "").strip().lower()
+                    if not lvl:
+                        eng = str(m.get("engine") or first.get("engine", "httpx")).strip().lower()
+                        lvl = "per_request" if eng == "httpx" else "aggregate"
+                    stage_levels.add(lvl)
+                    sc = str(ex.get("semantic_scope") or "").strip().lower()
+                    if sc:
+                        stage_scopes.add(sc)
+                    unsup = ex.get("unsupported_metrics")
+                    if isinstance(unsup, dict):
+                        for k, v in unsup.items():
+                            if isinstance(v, dict):
+                                merged_unsup.setdefault(str(k), {str(ik): str(iv) for ik, iv in v.items()})
+                derived_level = (
+                    next(iter(stage_levels)) if len(stage_levels) == 1 else ("mixed" if stage_levels else None)
+                )
+                derived_scope = "generic" if "generic" in stage_scopes else (next(iter(stage_scopes)) if stage_scopes else None)
+                all_retracted = all(m.get("retracted_delta") is not None for m in stage_metrics)
+                all_ttft120 = all(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
                 src = {
                     "engine": first.get("engine", "httpx"),
                     "profile": first.get("profile", "ab"),
@@ -182,27 +213,23 @@ class PerfComparator:
                     "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
                     "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
-                    "retracted_delta": (
-                        sum(int(m["retracted_delta"]) for m in stage_metrics if m.get("retracted_delta") is not None)
-                        if any(m.get("retracted_delta") is not None for m in stage_metrics)
-                        else None
-                    ),
-                    "ttft_gt_120s_count": (
-                        sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics if m.get("ttft_gt_120s_count") is not None)
-                        if any(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
-                        else None
-                    ),
-                    "semantic_scope": src.get("semantic_scope"),
-                    "telemetry_level": src.get("telemetry_level"),
+                    "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
+                    "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft120 else None,
+                    "semantic_scope": src.get("semantic_scope") or derived_scope,
+                    "telemetry_level": src.get("telemetry_level") or derived_level,
+                    "extra": {"unsupported_metrics": merged_unsup} if merged_unsup else {},
                 }
         extra_meta = dict(src.get("extra") or {}) if isinstance(src.get("extra"), dict) else {}
         if src.get("semantic_scope") and "semantic_scope" not in extra_meta:
             extra_meta["semantic_scope"] = src["semantic_scope"]
         if src.get("telemetry_level") and "telemetry_level" not in extra_meta:
             extra_meta["telemetry_level"] = src["telemetry_level"]
-        is_agg = str(extra_meta.get("telemetry_level") or "").strip().lower() == "aggregate"
-        raw_retracted = src["retracted_delta"] if "retracted_delta" in src else (None if is_agg else 0)
-        raw_ttft120 = src["ttft_gt_120s_count"] if "ttft_gt_120s_count" in src else (None if is_agg else 0)
+        if isinstance(src.get("unsupported_metrics"), dict) and "unsupported_metrics" not in extra_meta:
+            extra_meta["unsupported_metrics"] = dict(src["unsupported_metrics"])
+        tlevel = str(extra_meta.get("telemetry_level") or "").strip().lower()
+        is_non_per_request = tlevel in ("aggregate", "mixed")
+        raw_retracted = src["retracted_delta"] if "retracted_delta" in src else (None if is_non_per_request else 0)
+        raw_ttft120 = src["ttft_gt_120s_count"] if "ttft_gt_120s_count" in src else (None if is_non_per_request else 0)
         return NormalizedBenchResult(
             engine=LoadGenEngine(str(src.get("engine", "httpx"))),
             profile=str(src.get("profile", "ab")),

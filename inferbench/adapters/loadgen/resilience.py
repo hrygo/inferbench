@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import math
 import multiprocessing
 import os
 import random
@@ -12,7 +13,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from inferbench.domain.calculators import percentile
 from inferbench.domain.models import RequestTraceRecord
@@ -363,6 +364,14 @@ class SoakCheckpointStore:
     def path(self) -> Path:
         return self._path
 
+    @staticmethod
+    def _is_valid_numeric(val: Any) -> bool:
+        if isinstance(val, bool) or val is None:
+            return False
+        if isinstance(val, (int, float)):
+            return math.isfinite(float(val))
+        return False
+
     def load(self) -> dict[str, Any] | None:
         with self._lock:
             if not self._path.is_file():
@@ -373,6 +382,9 @@ class SoakCheckpointStore:
                 return None
             if not isinstance(data, dict) or data.get("schema") != self.SCHEMA:
                 return None
+            for key in ("next_seq", "elapsed_sec", "completed_count", "ok_count", "error_count", "total_out_tokens"):
+                if key in data and not self._is_valid_numeric(data[key]):
+                    return None
             return data
 
     def save(self, state: dict[str, Any]) -> dict[str, Any]:
@@ -401,7 +413,10 @@ class SoakCheckpointStore:
 
     def clear(self) -> None:
         with self._lock:
-            for candidate in (self._path, self._path.with_name(f".{self._path.name}.{os.getpid()}.tmp")):
+            candidates = [self._path]
+            if self._path.parent.is_dir():
+                candidates.extend(self._path.parent.glob(f".{self._path.name}.*.tmp"))
+            for candidate in candidates:
                 if candidate.exists():
                     try:
                         candidate.unlink()
@@ -430,11 +445,24 @@ def _current_max_rss_kb() -> int:
         return 0
 
 
-def capture_process_resource_snapshot(work_dir: Path | None = None) -> dict[str, Any]:
+def capture_process_resource_snapshot(
+    work_dir: Path | None = None,
+    *,
+    extra_dirs: Sequence[Path] | None = None,
+) -> dict[str, Any]:
     """Capture process-level resource metrics for post-soak leak audit."""
     residual_tmps: list[str] = []
-    if work_dir is not None and work_dir.is_dir():
-        residual_tmps = sorted(p.name for p in work_dir.glob("*.tmp"))
+    scan_dirs: list[Path] = []
+    seen_dirs: set[Path] = set()
+    for d in [work_dir, *(extra_dirs or ())]:
+        if d is not None and d.is_dir():
+            resolved = d.resolve()
+            if resolved not in seen_dirs:
+                seen_dirs.add(resolved)
+                scan_dirs.append(d)
+    for d in scan_dirs:
+        residual_tmps.extend(p.name for p in d.glob("*.tmp"))
+    residual_tmps = sorted(set(residual_tmps))
     return {
         "thread_count": threading.active_count(),
         "open_fd_count": _count_open_fds(),

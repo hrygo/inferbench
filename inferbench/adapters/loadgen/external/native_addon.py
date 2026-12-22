@@ -241,8 +241,12 @@ def default_driver_version_probe(accelerator: str, runner: CommandRunnerPort | N
         return (res.stdout.splitlines()[0].strip() if res.ok and res.stdout.strip() else "")
     if acc == "rocm":
         res = runner.run(("rocm-smi", "--showdriverversion"), timeout_sec=10.0)
-        m = _VERSION_TUPLE_RE.search(res.stdout or "") if res.ok else None
-        return m.group(1) if m else ""
+        if res.ok and res.stdout:
+            m = re.search(r"Driver\s+[Vv]ersion[:\s]+([0-9]+(?:\.[0-9]+)*)", res.stdout)
+            if not m:
+                m = _VERSION_TUPLE_RE.search(res.stdout)
+            return m.group(1) if m else ""
+        return ""
     if acc == "ascend":
         res = runner.run(("npu-smi", "info"), timeout_sec=10.0)
         m = re.search(r"Version:\s*([0-9]+(?:\.[0-9]+)*)", res.stdout or "") if res.ok else None
@@ -272,12 +276,26 @@ def validate_native_addon_manifest(
         errors.append(f"vllm_version {manifest.vllm_version!r} does not match pinned {PINNED_VLLM_VERSION!r}")
     if not manifest.verified:
         errors.append("manifest is marked verified=false")
-    if _matrix_key(manifest) not in _VERIFIED_INDEX:
+    verified_ref = _VERIFIED_INDEX.get(_matrix_key(manifest))
+    if verified_ref is None:
         errors.append(
             f"unverified native addon combination: os={manifest.os_name} arch={manifest.arch} "
             f"abi={manifest.python_abi} accelerator={manifest.accelerator} runtime={manifest.runtime_version} "
             f"torch={manifest.torch_version} vllm={manifest.vllm_version}"
         )
+    else:
+        if not _version_gte(manifest.driver_min_version, verified_ref.driver_min_version):
+            errors.append(
+                f"driver_min_version {manifest.driver_min_version!r} is below verified floor "
+                f"{verified_ref.driver_min_version!r}"
+            )
+        missing_ref_libs = [
+            lib for lib in verified_ref.required_shared_libs if lib not in set(manifest.required_shared_libs)
+        ]
+        if missing_ref_libs:
+            errors.append(
+                f"required_shared_libs missing verified libraries: {', '.join(missing_ref_libs)}"
+            )
     return (manifest if not errors else None), errors
 
 

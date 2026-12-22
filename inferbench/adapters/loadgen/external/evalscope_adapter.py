@@ -227,12 +227,15 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
                 if e2e is None:
                     e2e_s = pick_float(row, "latency", "e2e")
                     e2e = round(e2e_s * 1000.0, 2) if e2e_s is not None else None
+                if e2e is not None and not (e2e == e2e and abs(e2e) != float("inf")):
+                    e2e = None
                 err = str(row.get("error") or "").strip()
+                e2e_ns = int(max(0.0, e2e or 0.0) * 1_000_000)
                 records.append(
                     RequestTraceRecord(
                         req_id=str(row.get("request_id") or f"evalscope_req_{idx:05d}"),
                         ts_start_ns=now_ns,
-                        ts_end_ns=now_ns + int((e2e or 0.0) * 1_000_000),
+                        ts_end_ns=now_ns + e2e_ns,
                         template_id=spec.profile or "evalscope",
                         prompt_sha256="",
                         prompt_tokens=pick_int(row, "prompt_tokens", "input_tokens") or 0,

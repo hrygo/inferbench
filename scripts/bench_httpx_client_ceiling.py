@@ -13,7 +13,6 @@ warmup, and records:
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import os
 import resource
@@ -31,7 +30,6 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from inferbench.adapters.loadgen.client_scaling import (  # noqa: E402
-    EventLoopLagMonitor,
     analyze_scaling_plateau,
     build_ping_pong_schedule,
     recommend_client_execution_plan,
@@ -107,18 +105,14 @@ class FixedTimetableSSEServer:
         self._srv.server_close()
 
 
-def _measure_loop_lag_during(duration_sec: float = 0.2) -> dict[str, Any]:
-    async def _sample() -> dict[str, Any]:
-        mon = EventLoopLagMonitor(interval_sec=0.02)
-        mon.start()
-        await asyncio.sleep(max(0.05, duration_sec))
-        return await mon.stop()
-
-    return asyncio.run(_sample())
+def _total_cpu_time_sec() -> float:
+    self_ru = resource.getrusage(resource.RUSAGE_SELF)
+    child_ru = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return float(self_ru.ru_utime + self_ru.ru_stime + child_ru.ru_utime + child_ru.ru_stime)
 
 
-def _rss_mb() -> float:
-    rss = int(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+def _rss_mb(who: int = resource.RUSAGE_SELF) -> float:
+    rss = int(resource.getrusage(who).ru_maxrss)
     return round((rss / (1024 * 1024)) if sys.platform == "darwin" else (rss / 1024.0), 2)
 
 
@@ -164,7 +158,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
                 for run_idx, wp in enumerate(schedule):
                     server.reset_counter()
-                    cpu_t0 = time.process_time()
+                    cpu_t0 = _total_cpu_time_sec()
                     wall_t0 = time.monotonic()
                     spec = StageSpec(
                         seq_no=run_idx + 1,
@@ -178,14 +172,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                         concurrency=conc,
                         num_requests=args.requests_per_point,
                         max_tokens=args.tokens,
-                        extra_params={"worker_processes": wp, "warmup_requests": 0},
+                        extra_params={"worker_processes": wp, "warmup_requests": 0, "measure_event_loop_lag": True},
                     )
                     res = engine.run(spec, work_dir=work_dir, job_id=f"c{conc}_w{wp}_{run_idx}")
                     wall = max(0.001, time.monotonic() - wall_t0)
-                    cpu_used = max(0.0, time.process_time() - cpu_t0)
+                    cpu_used = max(0.0, _total_cpu_time_sec() - cpu_t0)
                     srv_count = server.reset_counter()
-                    lag = _measure_loop_lag_during(0.1)
                     norm = res.normalized
+                    lag = norm.extra.get("event_loop_lag") if isinstance(norm.extra.get("event_loop_lag"), dict) else {}
                     points.append(
                         {
                             "concurrency": conc,
@@ -204,10 +198,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                             "tpot_p95_ms": norm.tpot_p95_ms,
                             "tpot_p99_ms": norm.tpot_p99_ms,
                             "client_cpu_pct": round((cpu_used / wall) * 100.0, 1),
-                            "client_rss_mb": _rss_mb(),
-                            "event_loop_lag_p50_ms": lag["lag_p50_ms"],
-                            "event_loop_lag_p95_ms": lag["lag_p95_ms"],
-                            "event_loop_lag_max_ms": lag["lag_max_ms"],
+                            "client_rss_mb": _rss_mb(resource.RUSAGE_SELF),
+                            "children_rss_mb": _rss_mb(resource.RUSAGE_CHILDREN),
+                            "event_loop_lag_p50_ms": float(lag.get("lag_p50_ms", 0.0)),
+                            "event_loop_lag_p95_ms": float(lag.get("lag_p95_ms", 0.0)),
+                            "event_loop_lag_max_ms": float(lag.get("lag_max_ms", 0.0)),
                         }
                     )
     finally:

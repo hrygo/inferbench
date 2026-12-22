@@ -346,39 +346,51 @@ class ExternalToolchain:
         inv = self.invocation(engine)
         if spec.bundle_kind == "native" and inv.source == "bundled":
             addon_manifest_path = self.tool_dir(engine) / "native_addon_manifest.json"
-            if addon_manifest_path.is_file():
-                from inferbench.adapters.loadgen.external.native_addon import (
-                    probe_native_addon_compatibility,
+            if not addon_manifest_path.is_file():
+                return ToolAvailability(
+                    engine=engine,
+                    available=False,
+                    version="",
+                    source=inv.source,
+                    executable=inv.argv_prefix,
+                    detail=(
+                        f"missing required native_addon_manifest.json in {self.tool_dir(engine)}; "
+                        "bundled native addons must declare a verified compatibility manifest"
+                    ),
+                    bundle_kind=spec.bundle_kind,
                 )
+            from inferbench.adapters.loadgen.external.native_addon import (
+                probe_native_addon_compatibility,
+            )
 
-                try:
-                    raw_manifest = json.loads(addon_manifest_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError) as exc:
-                    return ToolAvailability(
-                        engine=engine,
-                        available=False,
-                        version="",
-                        source=inv.source,
-                        executable=inv.argv_prefix,
-                        detail=f"native addon manifest unreadable: {exc}",
-                        bundle_kind=spec.bundle_kind,
-                    )
-                preflight = probe_native_addon_compatibility(
-                    raw_manifest,
-                    runner=runner,
-                    vllm_argv_prefix=inv.argv_prefix,
-                    vllm_env=inv.env,
+            try:
+                raw_manifest = json.loads(addon_manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                return ToolAvailability(
+                    engine=engine,
+                    available=False,
+                    version="",
+                    source=inv.source,
+                    executable=inv.argv_prefix,
+                    detail=f"native addon manifest unreadable: {exc}",
+                    bundle_kind=spec.bundle_kind,
                 )
-                if not preflight["compatible"]:
-                    return ToolAvailability(
-                        engine=engine,
-                        available=False,
-                        version=str(raw_manifest.get("vllm_version") or ""),
-                        source=inv.source,
-                        executable=inv.argv_prefix,
-                        detail=str(preflight.get("remediation") or "; ".join(preflight.get("failed_checks") or ())),
-                        bundle_kind=spec.bundle_kind,
-                    )
+            preflight = probe_native_addon_compatibility(
+                raw_manifest,
+                runner=runner,
+                vllm_argv_prefix=inv.argv_prefix,
+                vllm_env=inv.env,
+            )
+            if not preflight["compatible"]:
+                return ToolAvailability(
+                    engine=engine,
+                    available=False,
+                    version=str(raw_manifest.get("vllm_version") or ""),
+                    source=inv.source,
+                    executable=inv.argv_prefix,
+                    detail=str(preflight.get("remediation") or "; ".join(preflight.get("failed_checks") or ())),
+                    bundle_kind=spec.bundle_kind,
+                )
         feature = runner.run(
             (*inv.argv_prefix, *spec.feature_args),
             timeout_sec=self.probe_timeout_sec,

@@ -260,6 +260,122 @@ class ExternalEvidenceLineageTest(unittest.TestCase):
         self.assertIn("generic", html_out)
         self.assertIn("aggregate", html_out)
 
+    def test_detailed_traces_guard_nan_inf_negative_e2e_and_preserve_unobserved_none(self) -> None:
+        def _write(out_dir: Path, _argv: list[str]) -> None:
+            (out_dir / "vllm_bench_result.json").write_text(
+                json.dumps(
+                    {
+                        "completed": 2,
+                        "failed": 1,
+                        "num_prompts": 3,
+                        "duration": 1.0,
+                        "output_throughput": 50.0,
+                        "ttfts": [None, float("nan"), None],
+                        "input_lens": [64, 64, 64],
+                        "output_lens": [8, 8, 0],
+                        "e2els": [-0.5, float("inf"), 0.2],
+                        "errors": ["", "", "timeout"],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+        adapter = VLLMBenchAdapter(runner=_ScriptedRunner(_write), toolchain=_FakeToolchain())
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="vllm_nan_guard",
+            node_id="n1",
+            profile="smoke",
+            engine=LoadGenEngine.VLLM_BENCH,
+            target_urls=("http://127.0.0.1:8000",),
+            concurrency=2,
+            num_requests=3,
+        )
+        with tempfile.TemporaryDirectory() as td:
+            res = adapter.run(spec, work_dir=Path(td), job_id="j-vllm-nan")
+        self.assertEqual(len(res.traces), 3)
+        self.assertGreaterEqual(res.traces[0].ts_end_ns, res.traces[0].ts_start_ns)
+        self.assertIsNone(res.normalized.retracted_delta)
+        self.assertIsNone(res.normalized.ttft_gt_120s_count)
+        self.assertIn("retracted_delta", res.normalized.extra["unsupported_metrics"])
+        self.assertIn("ttft_gt_120s_count", res.normalized.extra["unsupported_metrics"])
+
+    def test_mixed_stage_aggregation_and_report_rendering_do_not_fabricate_zero(self) -> None:
+        comp = PerfComparator()
+        evaluated = comp.evaluate_run_summary(
+            "run_mixed",
+            {
+                "stages": [
+                    {
+                        "metrics": {
+                            "engine": LoadGenEngine.HTTPX.value,
+                            "profile": "smoke",
+                            "load_mode": LoadMode.REMOTE.value,
+                            "model": "m",
+                            "concurrency": 2,
+                            "total_requests": 4,
+                            "ok_count": 4,
+                            "error_count": 0,
+                            "wall_sec": 1.0,
+                            "ttft_p95_ms": 40.0,
+                            "tpot_p95_ms": 12.0,
+                            "agg_output_tps": 100.0,
+                            "retracted_delta": 0,
+                            "ttft_gt_120s_count": 0,
+                            "extra": {
+                                "semantic_scope": "workload_faithful",
+                                "telemetry_level": "per_request",
+                            },
+                        }
+                    },
+                    {
+                        "metrics": {
+                            "engine": LoadGenEngine.SGLANG_BENCH.value,
+                            "profile": "smoke",
+                            "load_mode": LoadMode.REMOTE.value,
+                            "model": "m",
+                            "concurrency": 2,
+                            "total_requests": 4,
+                            "ok_count": 4,
+                            "error_count": 0,
+                            "wall_sec": 1.0,
+                            "ttft_p95_ms": 50.0,
+                            "tpot_p95_ms": 15.0,
+                            "agg_output_tps": 110.0,
+                            "retracted_delta": None,
+                            "ttft_gt_120s_count": None,
+                            "extra": {
+                                "semantic_scope": "generic",
+                                "telemetry_level": "aggregate",
+                                "unsupported_metrics": {
+                                    "retracted_delta": {"status": "unsupported", "reason": "not observed"},
+                                },
+                            },
+                        }
+                    },
+                ]
+            },
+        )
+        self.assertEqual(evaluated["telemetry_level"], "mixed")
+        self.assertEqual(evaluated["semantic_scope"], "generic")
+        self.assertIsNone(evaluated["retracted_delta"])
+        self.assertIn("retracted_delta", evaluated["unsupported_metrics"])
+
+        renderer = ReportRenderer()
+        report = AnalysisReport(
+            title="Mixed Test",
+            generated_at="2026-12-22T00:00:00Z",
+            bundle_format="v1",
+            overall_verdict="WARN",
+            perf_comparisons=(evaluated,),
+        )
+        md = renderer.render_markdown(report)
+        html_out = renderer.render_html(report)
+        self.assertIn("Unsupported=", md)
+        self.assertNotIn("Atomic Insights: Unsupported=", md)
+        self.assertIn("generic / mixed", html_out)
+        self.assertIn("Unsupported (1 metrics)", html_out)
+
 
 if __name__ == "__main__":
     unittest.main()

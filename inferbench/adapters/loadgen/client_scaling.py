@@ -182,8 +182,9 @@ def analyze_scaling_plateau(
                 best_global_wp = wp
 
         base_rps = tiers[0]["mean_rps"] if tiers else 0.0
-        plateau_wp = tiers[0]["worker_processes"] if tiers else 1
-        prev_rps = base_rps
+        clean_tiers = [t for t in tiers if t["total_errors"] == 0]
+        plateau_wp = clean_tiers[0]["worker_processes"] if clean_tiers else (tiers[0]["worker_processes"] if tiers else 1)
+        prev_rps = clean_tiers[0]["mean_rps"] if clean_tiers else base_rps
         for idx, tier in enumerate(tiers):
             tier["speedup_vs_base"] = round(tier["mean_rps"] / base_rps, 3) if base_rps > 0 else 1.0
             if idx == 0:
@@ -193,7 +194,8 @@ def analyze_scaling_plateau(
                 tier["marginal_gain_pct"] = round(gain, 2)
                 if gain >= min_gain_pct and tier["total_errors"] == 0:
                     plateau_wp = tier["worker_processes"]
-                prev_rps = max(prev_rps, tier["mean_rps"])
+                if tier["total_errors"] == 0:
+                    prev_rps = max(prev_rps, tier["mean_rps"])
 
         groups_out.append(
             {
