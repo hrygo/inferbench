@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.domain.calculators import percentile
+from inferbench.domain.intelligence import infer_intel_dimension, normalize_intel_source_suite
 from inferbench.domain.policies import redact_text
 
 PERF_SCALAR_FIELDS = frozenset({
@@ -48,7 +49,9 @@ INTEL_RECORD_FIELDS = frozenset({
     "suite", "dimension", "expected", "tests", "needles", "expected_needles", "answer", "output",
     "raw_response", "http_status", "ok", "error", "truncated", "finish_reason", "max_logprob_diff",
     "exact_match", "run1", "run2", "run_idx", "target_tokens", "case_id", "probe_id", "grader_type",
-    "category", "lang", "tool_calls", "reasoning_content", "completion_tokens", "problem",
+    "category", "difficulty", "suite_version", "source_suite", "source_version", "lang",
+    "tool_calls", "reasoning_content",
+    "completion_tokens", "problem",
 })
 _PROBLEM_ALLOW_FIELDS = frozenset({
     "question_id", "difficulty", "starter_code", "public_test_cases", "metadata",
@@ -392,7 +395,9 @@ def sanitize_intel_records(payload: Any) -> dict[str, Any]:
         else:
             record.pop("probe_id", None)
         if "dimension" not in record and "suite" in record:
-            record["dimension"] = str(record["suite"])
+            record["dimension"] = infer_intel_dimension(record)
+        if "source_suite" in record and record["source_suite"]:
+            record["source_suite"] = normalize_intel_source_suite(record["source_suite"])
         records.append(record)
     return {"suite_name": str(payload.get("suite_name") or "unknown"), "records": records}
 

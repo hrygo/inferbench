@@ -168,6 +168,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -260,6 +262,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -352,6 +356,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -444,6 +450,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -536,6 +544,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -628,6 +638,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -720,6 +732,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -812,6 +826,8 @@ spec:
                   key: cluster-token
             - name: INFERBENCH_ALLOW_REMOTE_METRICS_URLS
               value: "1"
+            - name: INFERBENCH_ALLOWED_TARGET_HOSTS
+              value: "mock-llm"
           ports:
             - containerPort: 8810
           readinessProbe:

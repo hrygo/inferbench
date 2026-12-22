@@ -15,9 +15,9 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 |---|---|---|
 | 全局集群推理拓扑图 | `GET /v1/topology/global` | `inferbench api topology-global` |
 | 拓扑变更事件历史 | `GET /v1/topology/changes` | `inferbench api topology-changes [--node-id <id>] [--limit 50]` |
-| 全集群即时刷新拓扑（管理员） | `POST /v1/topology/refresh-all` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" topology-refresh-all` |
+| 全集群即时刷新拓扑（管理员） | `POST /v1/topology/refresh-all` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api topology-refresh-all` |
 | 单节点拓扑快照 | `GET /v1/nodes/{node_id}/topology` | `inferbench api node-topology --node-id <id>` |
-| 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" node-topology-refresh --node-id <id>` |
+| 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api node-topology-refresh --node-id <id>` |
 
 （注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述 5 个只读/刷新命令。）
 
@@ -31,8 +31,8 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 ```bash
 # 本机 CLI（可选）：
-# 1) 刷新（管理员 Token）并获取全局集群拓扑（避免依据过期角色做实验规划）
-inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" topology-refresh-all
+# 1) 刷新（管理员 Token，经环境变量传递）并获取全局集群拓扑（避免依据过期角色做实验规划）
+INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api topology-refresh-all
 inferbench api topology-global
 
 # 2) 下钻检查目标节点的硬件互连、并行配置与暴露端口

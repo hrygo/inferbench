@@ -450,7 +450,7 @@ CONTROL_URL="http://${URL_HOST}:${CONTROL_PORT}"
   printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
   printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
   printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
-  printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
+  printf '# Personal token: set INFERBENCH_TOKEN=<your-token> in your own shell or user env file.\n'
   printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
   printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
 } > "${CLIENT_ENV_FILE}.tmp.$$"

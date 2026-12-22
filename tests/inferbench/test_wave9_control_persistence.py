@@ -101,7 +101,7 @@ class TestWave9ControlPersistence(unittest.TestCase):
                             "stage_name": "s1",
                             "node_id": "NODE-4",
                             "profile": "ab",
-                            "target_urls": ["http://mock-llm:30000"],
+                            "target_urls": ["http://inferbench-agent-node4:30000"],
                         }
                     ],
                 },
@@ -134,7 +134,7 @@ class TestWave9ControlPersistence(unittest.TestCase):
                             "stage_name": "s1",
                             "node_id": "NODE-4",
                             "profile": "ab",
-                            "target_urls": ["http://example.invalid:30000"],
+                            "target_urls": ["http://203.0.113.34:30000"],
                         }
                     ],
                 },

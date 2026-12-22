@@ -151,10 +151,18 @@ class TestAgentRemoteApi(unittest.TestCase):
             self.assertEqual(both.status_code, 200)
             self.assertEqual(unquote(both.headers["X-InferBench-User"]), "张三")
 
-    def test_cli_prefers_personal_token_and_supports_token_alias(self) -> None:
+    def test_cli_token_resolution_never_loads_admin_token_from_shared_env_file(self) -> None:
+        import contextlib
+        import json
+
+        from inferbench.interfaces.cli.cmd_api import _resolve_access_token
+        from inferbench.interfaces.cli.main import main as cli_main
+
         parser = build_parser()
-        self.assertEqual(parser.parse_args(["api", "--token", "tok-arg", "nodes"]).cluster_token, "tok-arg")
-        self.assertEqual(parser.parse_args(["doctor", "--token", "tok-doc"]).cluster_token, "tok-doc")
+        # The plaintext --token alias is gone; --token-file is the safe explicit entrypoint.
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            parser.parse_args(["api", "--token", "tok-arg", "nodes"])
+        self.assertEqual(parser.parse_args(["doctor", "--cluster-token", "tok-doc"]).cluster_token, "tok-doc")
 
         with tempfile.TemporaryDirectory() as td:
             env_file = Path(td) / "dsh-client.env"
@@ -164,9 +172,19 @@ class TestAgentRemoteApi(unittest.TestCase):
                 "INFERBENCH_TOKEN=file-personal\n",
                 encoding="utf-8",
             )
+            admin_only_file = Path(td) / "admin-only.env"
+            admin_only_file.write_text(
+                "INFERBENCH_CONTROL_URL=http://203.0.113.50:8800\n"
+                "INFERBENCH_CLUSTER_TOKEN=file-admin\n",
+                encoding="utf-8",
+            )
             with mock.patch.dict(os.environ, {}, clear=True):
+                # A shared 0640 client env file must never hand out the admin token.
+                self.assertEqual(ControlPlaneHttpClient(env_file=admin_only_file).cluster_token, "")
                 self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "file-personal")
                 with mock.patch.dict(os.environ, {"INFERBENCH_CLUSTER_TOKEN": "env-admin"}):
+                    # Admin token is honored only when explicitly exported by the admin shell.
+                    self.assertEqual(ControlPlaneHttpClient(env_file=admin_only_file).cluster_token, "env-admin")
                     self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "file-personal")
                 with mock.patch.dict(os.environ, {"INFERBENCH_TOKEN": "env-personal"}):
                     self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "env-personal")
@@ -174,6 +192,32 @@ class TestAgentRemoteApi(unittest.TestCase):
                     ControlPlaneHttpClient(env_file=env_file, cluster_token="explicit").cluster_token,
                     "explicit",
                 )
+
+            token_file = Path(td) / "personal.token"
+            token_file.write_text("file-token\n", encoding="utf-8")
+            parsed = parser.parse_args(["api", "--token-file", str(token_file), "nodes"])
+            self.assertEqual(_resolve_access_token(parsed), "file-token")
+            both = parser.parse_args(
+                ["api", "--token-file", str(token_file), "--cluster-token", "tok", "nodes"]
+            )
+            with self.assertRaises(ValueError):
+                _resolve_access_token(both)
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = cli_main(
+                    [
+                        "doctor",
+                        "--env-file",
+                        str(Path(td) / "missing.env"),
+                        "--token-file",
+                        str(token_file),
+                    ]
+                )
+            self.assertEqual(rc, 0)
+            checks = json.loads(buf.getvalue())["checks"]
+            client_env = next(c for c in checks if c["check"] == "client_env")
+            self.assertTrue(client_env["detail"]["token_configured"])
 
 
 if __name__ == "__main__":

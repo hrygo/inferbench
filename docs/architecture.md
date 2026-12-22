@@ -103,7 +103,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 ## 离线分析与契约
 
 - `BundleIngestor` 解包 `handback_v2`，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
-- `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`：五维智力判分；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
+- `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`（v2.4）：对内置统一 500 题智能题库按 8 个语义维度判分，输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`，并对代码题执行固定随机种子的隔离隐藏测试；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
 - `LocalEvidenceVault` 把原始归档与净化内容物理分离：原始字节只进 `quarantine/`，白名单解析、秘密扫描与脱敏后的对象按 SHA-256 进 `vault/`，并提供清单校验。隔离对象不能作为周报或发布引用。
 - `SqliteEvidenceWarehouse` 使用 WAL、外键与 schema 版本，保存摄入批次、逐轮文件身份、原始观测、派生分析、质量结果和不可变修订；同一基名位于不同轮次时不会被折叠。
 - `PublicationBridge` 从封存修订生成严格、不超过 16 KiB、无本地路径的 `tuning-evidence-publication/v2` 文档，带域分隔摘要与 CAS 修订语义。`--portal-url` 模式把文档 POST 到周报台账；周报 PostgreSQL 只保留计划、业务裁决、负责人、采纳/回滚和机器投影，不接收原始压测包或重明细。

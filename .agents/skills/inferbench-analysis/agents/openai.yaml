@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 离线分析"
-  short_description: "证据仓入库、Vault 净化、S0/5D/TP4 离线分析与 v2 摘要发布"
+  short_description: "证据仓入库、Vault 净化、S0/500 题智能判分/TP4 离线分析与 v2 摘要发布"

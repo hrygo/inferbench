@@ -19,8 +19,8 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 | 脱敏推理进程指纹 | `GET /v1/nodes/{node_id}/processes` | `inferbench api node-processes --node-id <id> [--ports 8000]` |
 | 统一告警与生命周期事件 | `GET /v1/observability/events` | `inferbench api obs-events [--node-id <id>] [--severity warn\|critical]` |
 | 实验/运行滑动窗口遥测 | `GET /v1/runs/{run_id}/telemetry` | `inferbench api run-telemetry --run-id <run_id> --pad-sec 60` |
-| 启动/重配节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-start --node-id <id> --interval-sec 5` |
-| 停止节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-stop --node-id <id>` |
+| 启动/重配节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-start --node-id <id> --interval-sec 5` |
+| 停止节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-stop --node-id <id>` |
 
 ## 2. 数据架构与观测口径
 
@@ -44,8 +44,8 @@ inferbench api node-telemetry --node-id <id> --window 6h --granularity auto --li
 # 3) 压测复盘（前后各扩展 60s 基线/冷却，可按 stage_seq 过滤）
 inferbench api run-telemetry --run-id <run_id> --pad-sec 60 --stage-seq 1
 
-# 4) 动态调整节点后台采样间隔（0.2..60.0s，管理员 Token）
-inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-start --node-id <id> --interval-sec 2.0
+# 4) 动态调整节点后台采样间隔（0.2..60.0s，管理员 Token 经环境变量传递）
+INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-start --node-id <id> --interval-sec 2.0
 
 # 任意 Agent 远程 HTTP 等价写法（个人 Token）：
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/overview"

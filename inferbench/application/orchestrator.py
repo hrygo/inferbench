@@ -6,7 +6,7 @@ import hashlib
 import logging
 import threading
 import time
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
@@ -16,6 +16,7 @@ from inferbench.domain.models import (
     AuditEvent,
     ErrorEnvelope,
     ErrorLayer,
+    Experiment,
     ExperimentStatus,
     GateVerdict,
     Lease,
@@ -40,12 +41,63 @@ from inferbench.domain.policies import (
     evaluate_safety_gates,
 )
 from inferbench.domain.protocol import generate_id
+from inferbench.domain.targeting import validate_stage_target_urls
 from inferbench.ports.loadgen import LoadGenRouterPort
 from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort, TelemetryStorePort
 from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 EventCallback = Callable[[dict[str, Any]], None]
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class RunReservation:
+    """Synchronously acquired target leases handed to the background run worker."""
+
+    run_id: str
+    lease_holder: str
+    idempotency_key: str
+    lease_ttl_sec: int
+    target_node_ids: tuple[str, ...]
+
+
+class _LeaseRenewalGuard:
+    """Run-level lease renewal state shared with the currently active stage."""
+
+    def __init__(self, *, ttl_sec: int) -> None:
+        self.ttl_sec = max(1, int(ttl_sec))
+        self.interval_sec = max(0.05, self.ttl_sec / 3.0)
+        self.stop_event = threading.Event()
+        self.lost_event = threading.Event()
+        self.error = ""
+        self._lock = threading.Lock()
+        self._abort_callback: Callable[[str], None] | None = None
+
+    def register_abort(self, callback: Callable[[str], None]) -> None:
+        with self._lock:
+            self._abort_callback = callback
+            lost = self.lost_event.is_set()
+            reason = self.error or "LEASE_RENEWAL_FAILED"
+        if lost:
+            callback(reason)
+
+    def clear_abort(self, callback: Callable[[str], None] | None = None) -> None:
+        with self._lock:
+            if callback is None or self._abort_callback is callback:
+                self._abort_callback = None
+
+    def mark_lost(self, reason: str) -> None:
+        with self._lock:
+            if self.lost_event.is_set():
+                return
+            self.error = reason
+            self.lost_event.set()
+            callback = self._abort_callback
+        if callback is not None:
+            try:
+                callback(reason)
+            except Exception:
+                logger.exception("Lease-lost abort callback failed")
 
 
 def _make_run_obs_id(run_id: str, event_type: str, ts_ns: int) -> str:
@@ -320,6 +372,128 @@ class AutonomousRunUseCase:
         with self._abort_lock:
             return experiment_id in self._aborted_experiments
 
+    def _release_run_leases(self, run_id: str, target_nodes: list[Any]) -> None:
+        for node in reversed(target_nodes):
+            try:
+                self._transport.release_lease(node, run_id=run_id)
+            except Exception:
+                pass
+        for node in reversed(target_nodes):
+            try:
+                self._repo.release_lease(node.node_id, run_id=run_id)
+            except Exception:
+                pass
+
+    def _release_reservation(self, reservation: RunReservation) -> None:
+        nodes = []
+        for node_id in reservation.target_node_ids:
+            node = self._repo.get_node(node_id)
+            if node is not None:
+                nodes.append(node)
+        self._release_run_leases(reservation.run_id, nodes)
+
+    def _verify_run_leases(self, target_nodes: list[Any], run_id: str) -> None:
+        for node in target_nodes:
+            lease = self._repo.get_lease(node.node_id)
+            if lease is None or lease.run_id != run_id:
+                owner = (lease.owner_name or lease.holder or lease.run_id) if lease is not None else "none"
+                raise RuntimeError(
+                    f"Lease for node {node.node_id} is no longer held by run {run_id} (current owner={owner})"
+                )
+
+    def _start_run_lease_renewer(
+        self,
+        *,
+        experiment_id: str,
+        run_id: str,
+        target_nodes: list[Any],
+        idempotency_key: str,
+        lease_holder: str,
+        guard: _LeaseRenewalGuard,
+    ) -> threading.Thread:
+        def _loop() -> None:
+            had_warning = False
+            while not guard.stop_event.wait(timeout=guard.interval_sec):
+                last_err = ""
+                renewed = False
+                for attempt in range(3):
+                    if guard.stop_event.is_set():
+                        return
+                    now_utc = datetime.now(timezone.utc)
+                    try:
+                        for node in target_nodes:
+                            self._transport.renew_lease(node, run_id=run_id, ttl_sec=guard.ttl_sec)
+                            self._repo.acquire_lease(
+                                Lease(
+                                    node_id=node.node_id,
+                                    run_id=run_id,
+                                    idempotency_key=idempotency_key,
+                                    holder=lease_holder,
+                                    acquired_at=now_utc.isoformat(timespec="seconds"),
+                                    expires_at=(now_utc + timedelta(seconds=guard.ttl_sec)).isoformat(
+                                        timespec="seconds"
+                                    ),
+                                    owner_name=lease_holder,
+                                    experiment_id=experiment_id,
+                                )
+                            )
+                        renewed = True
+                        break
+                    except Exception as exc:
+                        last_err = str(exc)
+                        if attempt < 2:
+                            retry_wait = min(1.5 * (attempt + 1), max(0.05, guard.interval_sec / 2.0))
+                            guard.stop_event.wait(timeout=retry_wait)
+                if guard.stop_event.is_set():
+                    return
+                node_id = target_nodes[0].node_id if target_nodes else ""
+                if renewed:
+                    if had_warning:
+                        had_warning = False
+                        self._emit(
+                            {
+                                "type": "lease_renewed",
+                                "experiment_id": experiment_id,
+                                "run_id": run_id,
+                                "node_id": node_id,
+                            }
+                        )
+                    continue
+                had_warning = True
+                self._emit(
+                    {
+                        "type": "lease_renew_warning",
+                        "experiment_id": experiment_id,
+                        "run_id": run_id,
+                        "node_id": node_id,
+                        "error": last_err,
+                    }
+                )
+                self._record_lifecycle_event(
+                    severity=ObservabilitySeverity.CRITICAL,
+                    event_type="safety_gate_tripped",
+                    title="安全红线熔断: LEASE_RENEWAL_FAILED",
+                    node_id=node_id,
+                    experiment_id=experiment_id,
+                    run_id=run_id,
+                    detail={"reason": "LEASE_RENEWAL_FAILED", "error": last_err[:200]},
+                )
+                self._emit(
+                    {
+                        "type": "safety_gate_tripped",
+                        "experiment_id": experiment_id,
+                        "run_id": run_id,
+                        "node_id": node_id,
+                        "reason": "LEASE_RENEWAL_FAILED",
+                    }
+                )
+                guard.mark_lost(f"Lease renewal failed for run {run_id}: {last_err}")
+                return
+
+        thread = threading.Thread(target=_loop, daemon=True, name=f"lease-{run_id[:8]}")
+        thread.start()
+        return thread
+
     def confirm_and_run(
         self,
         experiment_id: str,
@@ -329,38 +503,78 @@ class AutonomousRunUseCase:
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
         lease_holder: str = "",
+        reservation: RunReservation | None = None,
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
             if existing_run.experiment_id != experiment_id:
                 raise ValueError("Idempotency-Key already belongs to another experiment; use a unique key")
+            if reservation is not None:
+                self._release_reservation(reservation)
             return existing_run
 
         plan = self._repo.get_latest_plan(experiment_id)
         if plan is None:
+            if reservation is not None:
+                self._release_reservation(reservation)
             raise RuntimeError(f"No plan found for experiment {experiment_id}")
         exp_snapshot = self._repo.get_experiment(experiment_id)
         if exp_snapshot is None:
+            if reservation is not None:
+                self._release_reservation(reservation)
             raise KeyError(f"Experiment not found: {experiment_id}")
         if exp_snapshot.resource_version != expected_version:
+            if reservation is not None:
+                self._release_reservation(reservation)
             raise ValueError(
                 f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp_snapshot.resource_version}"
             )
         if exp_snapshot.status != ExperimentStatus.DRAFT:
+            if reservation is not None:
+                self._release_reservation(reservation)
             raise ValueError(
                 f"Experiment {experiment_id} is not DRAFT (current={exp_snapshot.status.value})"
             )
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        run_id = generate_id("run")
-        lease_holder = str(lease_holder or exp_snapshot.owner_name or actor.value or "control_plane")
         target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
         target_nodes = []
+        nodes_by_id: dict[str, Any] = {}
         for node_id in target_node_ids:
             node = self._repo.get_node(node_id)
             if node is None:
+                if reservation is not None:
+                    self._release_reservation(reservation)
                 raise RuntimeError(f"Node missing during run: {node_id}")
             target_nodes.append(node)
+            nodes_by_id[node.node_id] = node
+
+        try:
+            for stage in plan.stages:
+                validate_stage_target_urls(
+                    node=nodes_by_id[stage.node_id],
+                    load_mode=stage.load_mode,
+                    target_urls=stage.target_urls,
+                    stage_name=stage.stage_name,
+                )
+        except Exception:
+            if reservation is not None:
+                self._release_reservation(reservation)
+            raise
+
+        if reservation is not None:
+            if tuple(sorted(reservation.target_node_ids)) != tuple(target_node_ids):
+                self._release_reservation(reservation)
+                raise ValueError("Run reservation does not match the experiment plan target nodes")
+            run_id = reservation.run_id
+            lease_holder = reservation.lease_holder or str(
+                exp_snapshot.owner_name or actor.value or "control_plane"
+            )
+            lease_ttl_sec = int(reservation.lease_ttl_sec)
+            idempotency_key = reservation.idempotency_key
+        else:
+            run_id = generate_id("run")
+            lease_holder = str(lease_holder or exp_snapshot.owner_name or actor.value or "control_plane")
 
         acquired_nodes: list[str] = []
         acquired_agent_nodes: list[Any] = []
@@ -379,32 +593,49 @@ class AutonomousRunUseCase:
 
         # Lock every target object before changing the experiment to RUNNING. If any
         # node is busy, the draft stays intact and the caller can retry later.
-        try:
-            for node in target_nodes:
-                self._repo.acquire_lease(
-                    Lease(
-                        node_id=node.node_id,
+        if reservation is None:
+            try:
+                for node in target_nodes:
+                    self._repo.acquire_lease(
+                        Lease(
+                            node_id=node.node_id,
+                            run_id=run_id,
+                            idempotency_key=idempotency_key,
+                            holder=lease_holder,
+                            acquired_at=now_iso,
+                            expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
+                                timespec="seconds"
+                            ),
+                            owner_name=lease_holder,
+                            experiment_id=experiment_id,
+                        )
+                    )
+                    acquired_nodes.append(node.node_id)
+                for node in target_nodes:
+                    self._transport.acquire_lease(
+                        node,
                         run_id=run_id,
                         idempotency_key=idempotency_key,
-                        holder=lease_holder,
-                        acquired_at=now_iso,
-                        expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
-                            timespec="seconds"
-                        ),
-                        owner_name=lease_holder,
-                        experiment_id=experiment_id,
+                        ttl_sec=lease_ttl_sec,
                     )
-                )
-                acquired_nodes.append(node.node_id)
-            for node in target_nodes:
-                self._transport.acquire_lease(
-                    node,
-                    run_id=run_id,
-                    idempotency_key=idempotency_key,
-                    ttl_sec=lease_ttl_sec,
-                )
-                acquired_agent_nodes.append(node)
+                    acquired_agent_nodes.append(node)
+            except Exception:
+                _release_preflight_leases()
+                raise
+        else:
+            # Leases were synchronously acquired by the confirm request; verify they still
+            # belong to this run before touching experiment state.
+            acquired_nodes = list(target_node_ids)
+            acquired_agent_nodes = list(target_nodes)
+            try:
+                self._verify_run_leases(target_nodes, run_id)
+            except Exception:
+                _release_preflight_leases()
+                raise
 
+        primary_stage = plan.stages[0]
+        exp: Experiment | None = None
+        try:
             exp = self._repo.transition_experiment(
                 experiment_id,
                 expected_version=expected_version,
@@ -416,12 +647,6 @@ class AutonomousRunUseCase:
                 expected_version=exp.resource_version,
                 new_status=ExperimentStatus.RUNNING,
             )
-        except Exception:
-            _release_preflight_leases()
-            raise
-
-        primary_stage = plan.stages[0]
-        try:
             run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
             self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
             run = Run(
@@ -441,15 +666,16 @@ class AutonomousRunUseCase:
             release_plan_targets = getattr(self._repo, "release_plan_targets", None)
             if callable(release_plan_targets):
                 release_plan_targets(experiment_id)
-            try:
-                self._repo.transition_experiment(
-                    experiment_id,
-                    expected_version=exp.resource_version,
-                    new_status=ExperimentStatus.FAILED,
-                    finished_at=now_iso,
-                )
-            except Exception:
-                pass
+            if exp is not None:
+                try:
+                    self._repo.transition_experiment(
+                        experiment_id,
+                        expected_version=exp.resource_version,
+                        new_status=ExperimentStatus.FAILED,
+                        finished_at=now_iso,
+                    )
+                except Exception:
+                    pass
             raise
         self._live_observer.init_run(run_id, experiment_id, plan.stages)
         self._repo.append_audit_event(
@@ -482,14 +708,30 @@ class AutonomousRunUseCase:
 
         run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
+
+        lease_guard = _LeaseRenewalGuard(ttl_sec=lease_ttl_sec)
+        lease_thread = self._start_run_lease_renewer(
+            experiment_id=experiment_id,
+            run_id=run_id,
+            target_nodes=target_nodes,
+            idempotency_key=idempotency_key,
+            lease_holder=lease_holder,
+            guard=lease_guard,
+        )
+        lease_error = ""
         try:
             for st_spec in plan.stages:
                 if self._is_aborted(experiment_id):
                     aborted = True
                     overall_ok = False
                     break
+                if lease_guard.lost_event.is_set():
+                    lease_error = lease_guard.error or f"Lease lost before stage {st_spec.stage_name}"
+                    overall_ok = False
+                    break
+                self._verify_run_leases(target_nodes, run_id)
 
-                node = next((item for item in target_nodes if item.node_id == st_spec.node_id), None)
+                node = nodes_by_id.get(st_spec.node_id)
                 if node is None:
                     raise RuntimeError(f"Node missing during run: {st_spec.node_id}")
 
@@ -499,10 +741,7 @@ class AutonomousRunUseCase:
                     run_dir=run_dir,
                     spec=st_spec,
                     node_id=node.node_id,
-                    lease_ttl_sec=lease_ttl_sec,
-                    idempotency_key=idempotency_key,
-                    renew_nodes=tuple(target_nodes),
-                    lease_holder=lease_holder,
+                    lease_guard=lease_guard,
                 )
                 stage_summaries.append(stage_rec.to_dict())
                 try:
@@ -532,6 +771,10 @@ class AutonomousRunUseCase:
                     aborted = True
                     overall_ok = False
                     break
+                if lease_guard.lost_event.is_set():
+                    lease_error = lease_guard.error or "Lease renewal failed during run"
+                    overall_ok = False
+                    break
                 if stage_rec.status != StageStatus.COMPLETED or stage_rec.gate_verdict == GateVerdict.FAIL:
                     overall_ok = False
                     if failure_policy != "continue_on_failure":
@@ -540,6 +783,8 @@ class AutonomousRunUseCase:
             run_error = exc
             overall_ok = False
         finally:
+            lease_guard.stop_event.set()
+            lease_thread.join(timeout=3.0)
             _release_preflight_leases()
             release_plan_targets = getattr(self._repo, "release_plan_targets", None)
             if callable(release_plan_targets):
@@ -561,6 +806,8 @@ class AutonomousRunUseCase:
         )
         if run_error is not None:
             summary["error"] = {"type": type(run_error).__name__, "message": str(run_error)}
+        elif lease_error:
+            summary["error"] = {"type": "LeaseRenewalError", "message": lease_error}
         self._artifacts.write_json(run_dir, "result_summary.json", summary)
         finished_run = self._repo.finish_run(run_id, status=final_status, summary=summary, ended_at=end_iso)
         try:
@@ -600,11 +847,7 @@ class AutonomousRunUseCase:
         stage_id: str,
         seq_no: int,
         run_dir: Any,
-        lease_ttl_sec: int,
-        idempotency_key: str,
         metrics_urls: tuple[str, ...],
-        renew_nodes: tuple[Any, ...] = (),
-        lease_holder: str = "control_plane",
         baseline_retracted: int | None = None,
         hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
         sample_interval_sec: float | None = None,
@@ -612,7 +855,6 @@ class AutonomousRunUseCase:
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
-        renew_interval = max(0.05, float(lease_ttl_sec) / 3.0)
         eff_interval = max(0.05, float(sample_interval_sec if sample_interval_sec is not None else self._telemetry_interval_sec))
 
         def _trip(reason: str) -> None:
@@ -646,9 +888,7 @@ class AutonomousRunUseCase:
             stop_ev.set()
 
         def _monitor_loop() -> None:
-            last_renew = time.monotonic()
             last_tel_emit = 0.0
-            renew_had_failure = False
             while not stop_ev.wait(timeout=eff_interval):
                 if experiment_id and self._is_aborted(experiment_id):
                     _trip("ABORTED_BY_ACTOR")
@@ -711,47 +951,6 @@ class AutonomousRunUseCase:
                         node_id=node.node_id,
                         exc=exc,
                     )
-                now_m = time.monotonic()
-                if now_m - last_renew >= renew_interval:
-                    renewed_ok = False
-                    last_renew_err = ""
-                    renew_targets = renew_nodes or (node,)
-                    for r_idx in range(3):
-                        try:
-                            now_utc = datetime.now(timezone.utc)
-                            for renew_node in renew_targets:
-                                self._transport.renew_lease(
-                                    renew_node, run_id=run_id, ttl_sec=lease_ttl_sec
-                                )
-                                self._repo.acquire_lease(
-                                    Lease(
-                                        node_id=renew_node.node_id,
-                                        run_id=run_id,
-                                        idempotency_key=idempotency_key,
-                                        holder=lease_holder,
-                                        acquired_at=now_utc.isoformat(timespec="seconds"),
-                                        expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                            timespec="seconds"
-                                        ),
-                                        owner_name=lease_holder,
-                                        experiment_id=experiment_id,
-                                    )
-                                )
-                            renewed_ok = True
-                            break
-                        except Exception as exc:
-                            last_renew_err = str(exc)
-                            if r_idx < 2 and not stop_ev.is_set():
-                                time.sleep(1.5 * (r_idx + 1))
-                    if renewed_ok and renew_had_failure:
-                        renew_had_failure = False
-                        self._emit({"type": "lease_renewed", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id})
-                    elif not renewed_ok:
-                        renew_had_failure = True
-                        self._emit({"type": "lease_renew_warning", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id, "error": last_renew_err})
-                        _trip("LEASE_RENEWAL_FAILED")
-                        break
-                    last_renew = now_m
 
         t = threading.Thread(target=_monitor_loop, daemon=True, name=f"mon-{run_id[:8]}")
         t.start()
@@ -765,10 +964,7 @@ class AutonomousRunUseCase:
         run_dir: Any,
         spec: StageSpec,
         node_id: str,
-        lease_ttl_sec: int = 600,
-        idempotency_key: str = "",
-        renew_nodes: tuple[Any, ...] = (),
-        lease_holder: str = "control_plane",
+        lease_guard: _LeaseRenewalGuard | None = None,
     ) -> RunStage:
         stage_id = generate_id("stg")
         node = self._repo.get_node(node_id)
@@ -783,6 +979,14 @@ class AutonomousRunUseCase:
 
         last_err: ErrorEnvelope | None = None
         for attempt in range(max_retries + 1):
+            if lease_guard is not None and lease_guard.lost_event.is_set():
+                last_err = ErrorEnvelope(
+                    layer=ErrorLayer.CONTROL_PLANE,
+                    code="LEASE_RENEWAL_FAILED",
+                    message=lease_guard.error or "Lease lost before stage started",
+                    retryable=False,
+                )
+                break
             start_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             running_rec = RunStage(
                 stage_id=stage_id,
@@ -816,6 +1020,7 @@ class AutonomousRunUseCase:
             stop_mon: threading.Event | None = None
             mon_thread: threading.Thread | None = None
             tripped_reasons: list[str] = []
+            lease_abort_cb: Callable[[str], None] | None = None
             stage_job_id = (
                 f"{run_id}_{spec.seq_no}_{attempt}"
                 if spec.load_mode == LoadMode.LOCAL_AGENT
@@ -899,16 +1104,36 @@ class AutonomousRunUseCase:
                     stage_id=stage_id,
                     seq_no=spec.seq_no,
                     run_dir=run_dir,
-                    lease_ttl_sec=lease_ttl_sec,
-                    idempotency_key=idempotency_key,
                     metrics_urls=metrics_urls,
-                    renew_nodes=renew_nodes,
-                    lease_holder=lease_holder,
                     baseline_retracted=baseline_retracted,
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
                 )
+
+                if lease_guard is not None:
+                    def _on_lease_lost(
+                        _reason: str,
+                        _tripped: list[str] = tripped_reasons,
+                        _stop_mon: threading.Event | None = stop_mon,
+                        _stop_stage: Callable[[str], None] = _stop_active_stage,
+                    ) -> None:
+                        if "LEASE_RENEWAL_FAILED" not in _tripped:
+                            _tripped.append("LEASE_RENEWAL_FAILED")
+                        _stop_stage(_reason)
+                        if _stop_mon is not None:
+                            _stop_mon.set()
+
+                    lease_abort_cb = _on_lease_lost
+                    lease_guard.register_abort(lease_abort_cb)
+                    if lease_guard.lost_event.is_set():
+                        last_err = ErrorEnvelope(
+                            layer=ErrorLayer.CONTROL_PLANE,
+                            code="LEASE_RENEWAL_FAILED",
+                            message=lease_guard.error or "Lease lost before stage started",
+                            retryable=False,
+                        )
+                        break
 
                 if spec.profile == "env_probe":
                     normalized, traces = self._run_env_probe_stage(
@@ -1008,11 +1233,15 @@ class AutonomousRunUseCase:
                     retryable=False,
                 )
             finally:
+                if lease_guard is not None and lease_abort_cb is not None:
+                    lease_guard.clear_abort(lease_abort_cb)
                 if stop_mon is not None:
                     stop_mon.set()
                 if mon_thread is not None:
                     mon_thread.join(timeout=2.0)
 
+            if lease_guard is not None and lease_guard.lost_event.is_set():
+                break
             if last_err.retryable and attempt < max_retries:
                 if self._retry_sleep_sec > 0:
                     time.sleep(self._retry_sleep_sec)

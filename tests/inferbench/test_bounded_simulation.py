@@ -128,7 +128,7 @@ class TestBoundedSimulation(unittest.TestCase):
                             "stage_name": "metrics",
                             "node_id": "NODE-4",
                             "profile": "ab",
-                            "target_urls": ["http://mock-llm:30000"],
+                            "target_urls": ["http://inferbench-agent-node4:30000"],
                             "extra_params": {"metrics_urls": [metrics_url]},
                         }
                     ],
@@ -168,7 +168,7 @@ class TestBoundedSimulation(unittest.TestCase):
                             "node_id": "NODE-4",
                             "profile": "ab",
                             "load_mode": "local_agent",
-                            "target_urls": ["http://mock-llm:30000"],
+                            "target_urls": ["http://127.0.0.1:30000"],
                             "concurrency": 1,
                             "num_requests": 1,
                             "max_tokens": 8,

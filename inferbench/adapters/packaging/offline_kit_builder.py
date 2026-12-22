@@ -53,6 +53,11 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-analysis",
     ".agents/skills/inferbench-qa",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
+    "docs/architecture/inference-optimization/intel-question-bank-500.md",
+    "docs/architecture/inference-optimization/intel-question-bank-500.csv",
+    "docs/architecture/inference-optimization/intel-baseline.md",
+    "docs/architecture/inference-optimization/intel-baseline.json",
+    "docs/architecture/inference-optimization/intel-baseline-cases.csv",
 )
 OFFLINE_KIT_EXCLUDES: frozenset[str] = frozenset()
 

@@ -23,8 +23,14 @@ from inferbench.adapters.analysis.intel_graders import (
     grade_multineedle_map,
 )
 from inferbench.domain.evidence import calculation_key
+from inferbench.domain.intelligence import (
+    INTEL_DIMENSION_LABELS,
+    INTEL_SOURCE_SUITE_LABELS,
+    infer_intel_dimension,
+    infer_intel_source_suite,
+)
 
-SCORER_VERSION = "v2.1"
+SCORER_VERSION = "v2.4"
 THRESHOLD_POLICY_VERSION = "quality-policy-v1"
 THRESHOLD_POLICIES: dict[str, dict[str, float]] = {
     "quality-policy-v1": {
@@ -37,7 +43,7 @@ _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IG
 
 
 class IntelSandboxScorer:
-    """Scores intelligence records across coding, agentic, parity and QA dimensions."""
+    """Scores intelligence records across the canonical capability dimensions."""
 
     def __init__(self, *, code_timeout_sec: float = 3.0, enable_code_exec: bool = True) -> None:
         self._code_timeout_sec = float(code_timeout_sec)
@@ -117,20 +123,24 @@ class IntelSandboxScorer:
         empty_content_count = 0
         think_tag_leak_count = 0
         by_dim: dict[str, dict[str, int]] = {}
+        by_difficulty: dict[str, dict[str, int]] = {}
+        by_suite: dict[str, dict[str, int]] = {}
+        suite_versions: set[str] = set()
         parity_diffs: list[float] = []
         parity_mismatches = 0
         errors: list[dict[str, str]] = []
-        parity_groups: dict[str, list[tuple[int, bool, str, bool, bool]]] = {}
+        parity_groups: dict[str, list[tuple[int, bool, str, bool, bool, str, str]]] = {}
 
         for rec in records:
-            dim = str(rec.get("dimension") or rec.get("suite") or "general").lower()
+            dim = infer_intel_dimension(rec)
+            source_suite = infer_intel_source_suite(rec)
             has_real_target = (
                 "expected" in rec
                 or "expected_needles" in rec
                 or "tests" in rec
                 or "needles" in rec
                 or isinstance(rec.get("problem"), Mapping)
-                or dim == "parity"
+                or dim == "deterministic_execution"
             )
             if not has_real_target:
                 continue
@@ -138,19 +148,43 @@ class IntelSandboxScorer:
             http_ok = int(rec.get("http_status") or 200) == 200 and rec.get("ok") is not False
             answer = str(rec.get("answer") or rec.get("output") or "")
             tool_calls = rec.get("tool_calls") if isinstance(rec.get("tool_calls"), list) else []
-            is_empty = (not answer.strip()) and (not tool_calls)
+            is_parity_record = (
+                dim == "deterministic_execution" and not rec.get("grader_type")
+            )
+            # Legacy parity summaries decide pass/fail from exact_match and max_logprob_diff
+            # and legitimately carry no model answer; multi-row parity runs are checked in
+            # their group below, where empty answers still fail.
+            is_empty = (not is_parity_record) and (not answer.strip()) and (not tool_calls)
             is_leak = "</think>" in answer.lower()
             is_truncated = bool(rec.get("truncated")) or str(rec.get("finish_reason") or "").lower() in {
                 "length",
                 "max_tokens",
             }
+            difficulty = str(rec.get("difficulty") or "unknown").strip().lower() or "unknown"
+            suite_version = str(rec.get("suite_version") or "").strip()
+            if suite_version:
+                suite_versions.add(suite_version)
 
-            if dim == "parity" and "run_idx" in rec and "exact_match" not in rec and "run1" not in rec:
+            if (
+                dim == "deterministic_execution"
+                and not rec.get("grader_type")
+                and "run_idx" in rec
+                and "exact_match" not in rec
+                and "run1" not in rec
+            ):
                 case_key = str(rec.get("case_id") or rec.get("probe_id") or "")
                 if not case_key:
                     continue
                 parity_groups.setdefault(case_key, []).append(
-                    (int(rec.get("run_idx") or 0), http_ok, answer, is_leak, is_truncated)
+                    (
+                        int(rec.get("run_idx") or 0),
+                        http_ok,
+                        answer,
+                        is_leak,
+                        is_truncated,
+                        difficulty,
+                        source_suite,
+                    )
                 )
                 continue
 
@@ -164,6 +198,10 @@ class IntelSandboxScorer:
                 truncated_count += 1
             bucket = by_dim.setdefault(dim, {"total": 0, "passed": 0})
             bucket["total"] += 1
+            difficulty_bucket = by_difficulty.setdefault(difficulty, {"total": 0, "passed": 0})
+            difficulty_bucket["total"] += 1
+            suite_bucket = by_suite.setdefault(source_suite, {"total": 0, "passed": 0})
+            suite_bucket["total"] += 1
 
             ok = False
             reason = ""
@@ -171,7 +209,13 @@ class IntelSandboxScorer:
             if not http_ok:
                 ok = False
                 reason = "http_error"
-            elif dim == "parity":
+            elif is_empty:
+                ok = False
+                reason = "empty_content"
+            elif is_truncated:
+                ok = False
+                reason = "truncated"
+            elif dim == "deterministic_execution" and not rec.get("grader_type"):
                 diff = rec.get("max_logprob_diff")
                 if diff is not None:
                     parity_diffs.append(float(diff))
@@ -180,7 +224,7 @@ class IntelSandboxScorer:
                     ok = False
                 if not ok:
                     parity_mismatches += 1
-            elif dim == "coding" and isinstance(rec.get("problem"), Mapping):
+            elif dim == "code_generation" and isinstance(rec.get("problem"), Mapping):
                 is_coded = True
                 ok, reason = grade_lcb_item(
                     answer,
@@ -188,16 +232,18 @@ class IntelSandboxScorer:
                     enable_code_exec=self._enable_code_exec,
                     code_timeout_sec=self._code_timeout_sec,
                 )
-            elif dim == "coding" and rec.get("tests"):
+            elif dim == "code_generation" and rec.get("tests"):
                 is_coded = True
                 if self._enable_code_exec:
-                    ok = self._score_coding_sandbox(answer, str(rec["tests"]))
+                    raw_tests = rec["tests"]
+                    tests_code = "\n".join(str(item) for item in raw_tests) if isinstance(raw_tests, list) else str(raw_tests)
+                    ok = self._score_coding_sandbox(answer, tests_code)
                 else:
                     ok = False
                     reason = "CODE_EXEC_DISABLED"
-            elif dim == "multineedle" and isinstance(rec.get("expected_needles"), Mapping):
+            elif dim == "context_retrieval" and isinstance(rec.get("expected_needles"), Mapping):
                 ok, reason = grade_multineedle_map(answer, rec["expected_needles"])
-            elif dim == "agentic" and isinstance(rec.get("expected"), Mapping) and "mode" in rec["expected"]:
+            elif dim == "tool_planning" and isinstance(rec.get("expected"), Mapping) and "mode" in rec["expected"]:
                 ok, reason = grade_agentic_tool_calls(answer, tool_calls, rec["expected"])
             elif rec.get("grader_type"):
                 ok, reason, is_coded = grade_general_item(
@@ -218,13 +264,21 @@ class IntelSandboxScorer:
                 errors.append({"case": str(rec.get("case_id") or total), "code": "CODE_EXEC_DISABLED"})
             if ok:
                 bucket["passed"] += 1
+                difficulty_bucket["passed"] += 1
+                suite_bucket["passed"] += 1
                 passed += 1
 
         for case_key in sorted(parity_groups):
             runs = sorted(parity_groups[case_key], key=lambda item: item[0])
             total += 1
-            bucket = by_dim.setdefault("parity", {"total": 0, "passed": 0})
+            bucket = by_dim.setdefault("deterministic_execution", {"total": 0, "passed": 0})
             bucket["total"] += 1
+            difficulty = runs[0][5]
+            difficulty_bucket = by_difficulty.setdefault(difficulty, {"total": 0, "passed": 0})
+            difficulty_bucket["total"] += 1
+            source_suite = runs[0][6]
+            suite_bucket = by_suite.setdefault(source_suite, {"total": 0, "passed": 0})
+            suite_bucket["total"] += 1
             runs_http_ok = all(item[1] for item in runs)
             if runs_http_ok:
                 http_ok_count += 1
@@ -242,12 +296,30 @@ class IntelSandboxScorer:
             )
             if matched:
                 bucket["passed"] += 1
+                difficulty_bucket["passed"] += 1
+                suite_bucket["passed"] += 1
                 passed += 1
             else:
                 parity_mismatches += 1
 
         rate = round(passed / total, 4) if total else None
         coded_rate = round(coded_passed / coded_count, 4) if coded_count else None
+        difficulty_breakdown = {
+            name: {
+                "total": bucket["total"],
+                "passed": bucket["passed"],
+                "pass_rate": round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else None,
+            }
+            for name, bucket in sorted(by_difficulty.items())
+        }
+        suite_breakdown = {
+            name: {
+                "total": bucket["total"],
+                "passed": bucket["passed"],
+                "pass_rate": round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else None,
+            }
+            for name, bucket in sorted(by_suite.items())
+        }
         policy = THRESHOLD_POLICIES[self.threshold_policy_version]
         if total == 0 or http_ok_count == 0:
             verdict = "INCONCLUSIVE"
@@ -282,6 +354,15 @@ class IntelSandboxScorer:
             "empty_content_count": empty_content_count,
             "think_tag_leak_count": think_tag_leak_count,
             "dimensions": by_dim,
+            "dimension_labels": {
+                dim: INTEL_DIMENSION_LABELS.get(dim, dim) for dim in sorted(by_dim)
+            },
+            "difficulty_breakdown": difficulty_breakdown,
+            "suite_breakdown": suite_breakdown,
+            "suite_labels": {
+                name: INTEL_SOURCE_SUITE_LABELS.get(name, name) for name in sorted(by_suite)
+            },
+            "suite_versions": sorted(suite_versions),
             "parity_mismatches": parity_mismatches,
             "max_logprob_diff": round(max(parity_diffs), 6) if parity_diffs else None,
             "threshold_policy_version": self.threshold_policy_version,
@@ -292,13 +373,17 @@ class IntelSandboxScorer:
 
     def _score_record(self, dim: str, rec: dict[str, Any]) -> bool:
         ans = str(rec.get("answer") or rec.get("output") or "").strip()
-        if dim == "multineedle" and isinstance(rec.get("needles"), list):
+        if dim == "context_retrieval" and isinstance(rec.get("needles"), list):
             needles = [str(n).strip() for n in rec["needles"] if str(n).strip()]
             return bool(needles) and all(n.lower() in ans.lower() for n in needles)
-        if dim == "agentic":
+        if dim == "tool_planning":
             return self._score_agentic(ans, rec.get("expected"))
-        if dim == "coding" and rec.get("tests"):
-            return self._score_coding_sandbox(ans, str(rec["tests"])) if self._enable_code_exec else False
+        if dim == "code_generation" and rec.get("tests"):
+            if not self._enable_code_exec:
+                return False
+            raw_tests = rec["tests"]
+            tests_code = "\n".join(str(item) for item in raw_tests) if isinstance(raw_tests, list) else str(raw_tests)
+            return self._score_coding_sandbox(ans, tests_code)
         exp = str(rec.get("expected") or "").strip()
         return bool(exp) and exp.lower() in ans.lower()
 

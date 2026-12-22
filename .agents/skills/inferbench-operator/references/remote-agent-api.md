@@ -84,4 +84,4 @@ curl -sS -H "$AUTH" -OJ "$BASE/v1/exports/<export_id>/download"
 
 - 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码（SSE 只用短期票据）。
 - `/v1/nodes/ssh-test` 与 `/v1/nodes/deploy-agent` 的 `ssh_password` 位于请求体；明文 HTTP 仅限受信本机/内网使用。
-- 本地已安装 CLI 时，`inferbench api ...` 仍是等价快捷方式（优先级：`--token`/`--cluster-token` → `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（环境变量 → env 文件））。
+- 本地已安装 CLI 时，`inferbench api ...` 仍是等价快捷方式（优先级：`--token-file` / `--cluster-token`（兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量））。共享 `dsh-client.env` 不再包含管理员 Token；管理员调用建议 `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api ...` 或 `--token-file`。

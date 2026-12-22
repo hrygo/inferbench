@@ -140,6 +140,18 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             self.assertIn(token, agent)
         self.assertIn('args+=(--dsh-group "$DSH_GROUP")', unified)
 
+    def test_client_env_never_contains_admin_cluster_token(self) -> None:
+        for path in (_CONTROL, _AGENT):
+            text = path.read_text(encoding="utf-8")
+            start = text.find("printf 'PATH=%s:${PATH}\\n' \"$BIN_DIR\"")
+            self.assertNotEqual(start, -1, path)
+            end = text.find("} >", start)
+            self.assertNotEqual(end, -1, path)
+            block = text[start:end]
+            self.assertIn("INFERBENCH_CONTROL_URL=", block)
+            self.assertIn("INFERBENCH_SKILLS_DIR=", block)
+            self.assertNotIn("INFERBENCH_CLUSTER_TOKEN", block)
+
     def test_port_guard_requires_owned_socket_module_and_install_root(self) -> None:
         guard = _load_port_guard()
         with tempfile.TemporaryDirectory() as td:

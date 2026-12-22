@@ -35,7 +35,7 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 | `inferbench-installer-<arch>-<date>.run` | 统一主安装器直接作为节点包上传 | 远程 `.run` 固定追加 `--mode agent`，不会把节点误装成控制面 |
 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 需要离线 kit 解包后调用 `deploy/bootstrap-agent.sh` | 远程先解出 `deploy/bootstrap-agent.sh` 再安装；可用 `--kit-tar` 直接手工安装（转 `$inferbench-init`） |
 
-安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、Token、`INFERBENCH_SKILLS_DIR`）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
+安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、`INFERBENCH_SKILLS_DIR` 与个人 Token 提示，不含管理员 Token）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
 
 ## 3. SSH 一键纳管 SOP（无 UI，零明文密码）
 
@@ -52,7 +52,8 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 ```bash
 # 本机 CLI（可选）：
-# 管理操作需管理员 Token：`inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" <action> ...`
+# 管理操作需管理员 Token：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api <action> ...`
+# （或 `inferbench api --token-file <600文件> <action> ...`；不要把 Token 直接写在命令行）
 # 1) 检查控制面已发现的安装包，必要时上传 agent .run / 主 installer .run / offline kit .tar.gz（<= 512 MiB）
 inferbench api agent-packages
 inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.run
@@ -88,7 +89,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 
 ## 4. 离线自举纳管（无 SSH 直连场景）
 
-1. `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <kit> --node-id <id> --host-ip <ip>`（管理员 Token）
+1. `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <kit> --node-id <id> --host-ip <ip>`（管理员 Token，经环境变量）
 2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
 
 ## 5. 在线核验与租约保护
@@ -102,7 +103,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 
 节点本机再执行 `inferbench doctor --strict` 与 `inferbench-service agent status`，确认 `dsh-client.env` 已生成且 Agent 服务运行中。
 
-删除节点（管理员 Token）：`inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
+删除节点（管理员 Token）：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
 
 节点列表公开返回 `active_lease`、`lease_holder` 与 `planned_by`；多人可同时规划同一节点，进入执行后规划占用自动清除并转为独占租约，租约记录实际执行者显示名。冲突信息包含占用者显示名、实验 ID 与到期时间，便于直接沟通或改选节点。
 

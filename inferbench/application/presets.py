@@ -91,11 +91,11 @@ def build_preset_spec(
                 "stage_name": f"{node_id}_intel_5d",
                 "profile": "intel",
                 "concurrency": 4,
-                "num_requests": 10,
+                "num_requests": 30,
                 "max_tokens": 512,
             }
         ]
-        default_name = f"5D Offline Intelligence Eval ({node_id})"
+        default_name = f"Unified Offline Intelligence Eval ({node_id})"
     elif preset == "tp_quality_probe":
         stages = [
             {

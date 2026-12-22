@@ -11,8 +11,15 @@
 | 长上下文/干扰 | `long_context`、`prefill_decode_interference` | 4K→64K 上下文阶梯、背景 decode 与突发 prefill 双流干扰 |
 | 流量回放 | `heavy_tail_replay`、`conversation_replay`、`poisson_burst_arrival` | 重尾回放、确定性多轮与 OTel GenAI trace 回放、开环泊松 3× 突发 |
 | 深度推理 | `reasoning_cot_asymmetric` | 短输入长 CoT 思考链非对称负载（`reasoning_tokens_ratio` / ITL） |
-| 质量/结构化 | `tool_call_gate`、`structured_json_constrained`、`tp_quality_probe`、`parity`、`intel` | 工具调用 Schema、嵌套 JSON 约束、TP 探针、DSpark Parity、5 维智能评测 |
+| 质量/结构化 | `tool_call_gate`、`structured_json_constrained`、`tp_quality_probe`、`parity`、`intel` | 工具调用 Schema、嵌套 JSON 约束、TP 探针、DSpark Parity、统一 500 题智能评测（默认 30 题按 8 维分层抽样，支持全量） |
 | 向量/稳定性 | `embedding_rerank`、`soak`、`soak_endurance` | 向量/重排吞吐、长稳压测、5 分钟~24h 滚动窗口漂移与熔断浸泡 |
+
+`intel` 内置统一 500 题智能题库（`builtin_intelligence_500`，版本 `builtin-500-v1`），题目统一编号 `intel_001`–`intel_500`，按 8 个能力维度和 40 个类别归类，不区分来源批次：
+
+- `general_reasoning`（通用推理）6 题、`tool_planning`（工具规划）8 题、`context_retrieval`（上下文检索）8 题、`deterministic_execution`（确定性执行）8 题、`code_generation`（代码生成）170 题、`math_word_problems`（数学应用题）100 题、`chinese_subject_knowledge`（中文学科知识）100 题、`multidisciplinary_subject_knowledge`（多学科知识）100 题。
+- 默认按 `num_requests` 从统一题库做确定性、按维度分层的抽样，题目不重复；`num_requests=500` 运行全量题库。较小规模会覆盖全部 8 个维度，并兼顾难度层次。
+
+`extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。完整 500 题表见 [intel-question-bank-500.md](../../../../docs/architecture/inference-optimization/intel-question-bank-500.md)。
 
 ## 2. 10 大类与 19 个原子实验
 

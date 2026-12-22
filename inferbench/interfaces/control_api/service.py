@@ -5,9 +5,10 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import re
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -25,7 +26,7 @@ from inferbench.adapters.transport.ssh_deployer import (
     resolve_agent_package,
 )
 from inferbench.application.fleet import FleetService
-from inferbench.application.orchestrator import AutonomousRunUseCase
+from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
 from inferbench.application.planning import PlanExperimentUseCase
 from inferbench.application.topology_service import TopologyService
 from inferbench.domain.models import (
@@ -33,6 +34,7 @@ from inferbench.domain.models import (
     Arch,
     Experiment,
     ExperimentStatus,
+    Lease,
     LoadGenEngine,
     LoadMode,
     NodeCapabilities,
@@ -641,13 +643,24 @@ class ControlPlaneService:
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
         raw = self.transport.collect_preflight(node)
-        safe_node = node.node_id.replace("/", "_")
-        safe_ip = node.host_ip.replace("/", "_")
-        filename = f"{safe_node}_{safe_ip}_raw.tar.gz"
+        safe_node = re.sub(r"[^A-Za-z0-9_.-]+", "_", node.node_id).strip(".") or "node"
+        safe_ip = re.sub(r"[^A-Za-z0-9_.-]+", "_", node.host_ip).strip(".") or "host"
+        # Every request gets its own immutable artifact; concurrent preflights must
+        # never overwrite each other or expose a half-written archive to exporters.
+        filename = f"{safe_node}_{safe_ip}_{generate_id('pf')}_raw.tar.gz"
         preflight_dir = self.artifacts_dir / "_preflight"
         preflight_dir.mkdir(parents=True, exist_ok=True)
         out_path = preflight_dir / filename
-        out_path.write_bytes(raw)
+        tmp_path = preflight_dir / f".{filename}.tmp.{os.getpid()}.{threading.get_ident()}"
+        try:
+            with open(tmp_path, "wb") as fh:
+                fh.write(raw)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp_path, out_path)
+        finally:
+            if tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
         sha = hashlib.sha256(raw).hexdigest()
         self._publish_event(
             {
@@ -1147,9 +1160,12 @@ class ControlPlaneService:
                     f"Experiment {experiment_id} is not DRAFT (current={exp.status.value})"
                 )
             plan = self.repo.get_latest_plan(experiment_id)
+            if plan is None:
+                raise ValueError(f"No plan found for experiment {experiment_id}")
             now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
             self.repo.purge_expired_leases(now_iso)
-            for node_id in sorted({stage.node_id for stage in plan.stages}) if plan else []:
+            target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
+            for node_id in target_node_ids:
                 active = self.repo.get_lease(node_id)
                 if active is None:
                     continue
@@ -1159,18 +1175,87 @@ class ControlPlaneService:
                     f"until {active.expires_at}; wait or choose another target"
                 )
 
+            # Acquire every target lease synchronously inside the confirm request so a
+            # concurrent confirmation gets 409 here instead of a 200 job that fails later.
+            run_id = generate_id("run")
+            lease_holder = executor_name or str(exp.owner_name or actor.value or "control_plane")
+            target_nodes: list[Any] = []
+            acquired_nodes: list[str] = []
+            acquired_agent_nodes: list[Any] = []
+            try:
+                for node_id in target_node_ids:
+                    node = self.repo.get_node(node_id)
+                    if node is None:
+                        raise ValueError(f"Node missing during confirm: {node_id}")
+                    target_nodes.append(node)
+                    self.repo.acquire_lease(
+                        Lease(
+                            node_id=node.node_id,
+                            run_id=run_id,
+                            idempotency_key=idempotency_key,
+                            holder=lease_holder,
+                            acquired_at=now_iso,
+                            expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
+                                timespec="seconds"
+                            ),
+                            owner_name=lease_holder,
+                            experiment_id=experiment_id,
+                        )
+                    )
+                    acquired_nodes.append(node.node_id)
+                for node in target_nodes:
+                    self.transport.acquire_lease(
+                        node,
+                        run_id=run_id,
+                        idempotency_key=idempotency_key,
+                        ttl_sec=lease_ttl_sec,
+                    )
+                    acquired_agent_nodes.append(node)
+            except Exception:
+                for node in reversed(acquired_agent_nodes):
+                    try:
+                        self.transport.release_lease(node, run_id=run_id)
+                    except Exception:
+                        pass
+                for node_id in reversed(acquired_nodes):
+                    try:
+                        self.repo.release_lease(node_id, run_id=run_id)
+                    except Exception:
+                        pass
+                raise
+
+            reservation = RunReservation(
+                run_id=run_id,
+                lease_holder=lease_holder,
+                idempotency_key=idempotency_key,
+                lease_ttl_sec=lease_ttl_sec,
+                target_node_ids=tuple(node.node_id for node in target_nodes),
+            )
             job_id = generate_id("job")
             rec: dict[str, Any] = {
                 "job_id": job_id,
                 "experiment_id": experiment_id,
                 "idempotency_key": idempotency_key,
                 "status": "running",
+                "run_id": run_id,
                 "run": None,
                 "error": None,
             }
             self._jobs[job_id] = rec
             self._prune_cache_locked(self._jobs, self._max_cached_jobs)
             self._persist_job(job_id, rec)
+
+        def _release_reservation() -> None:
+            for node in reversed(target_nodes):
+                try:
+                    self.transport.release_lease(node, run_id=run_id)
+                except Exception:
+                    pass
+            for node_id in reversed(acquired_nodes):
+                try:
+                    self.repo.release_lease(node_id, run_id=run_id)
+                except Exception:
+                    pass
 
         def _worker() -> None:
             try:
@@ -1180,7 +1265,8 @@ class ControlPlaneService:
                     idempotency_key=idempotency_key,
                     actor=actor,
                     lease_ttl_sec=lease_ttl_sec,
-                    lease_holder=executor_name,
+                    lease_holder=lease_holder,
+                    reservation=reservation,
                 )
                 if run.status == ExperimentStatus.COMPLETED:
                     job_status = "completed"
@@ -1195,14 +1281,24 @@ class ControlPlaneService:
                     self._persist_job(job_id, rec)
                     self._prune_cache_locked(self._jobs, self._max_cached_jobs)
             except Exception as exc:
+                _release_reservation()
                 with self._lock:
                     rec["status"] = "failed"
                     rec["error"] = str(exc)
                     self._persist_job(job_id, rec)
                     self._prune_cache_locked(self._jobs, self._max_cached_jobs)
 
-        t = threading.Thread(target=_worker, daemon=True, name=f"ctrl-run-{job_id}")
-        t.start()
+        try:
+            t = threading.Thread(target=_worker, daemon=True, name=f"ctrl-run-{job_id}")
+            t.start()
+        except Exception as exc:
+            _release_reservation()
+            with self._lock:
+                rec["status"] = "failed"
+                rec["error"] = str(exc)
+                self._persist_job(job_id, rec)
+                self._prune_cache_locked(self._jobs, self._max_cached_jobs)
+            raise
         return dict(rec)
 
     def _persist_job(self, job_id: str, rec: dict[str, Any]) -> None:

@@ -14,7 +14,7 @@
 | `--control-port` / `--agent-port` | `8800` / `8810` | 监听端口（也兼容 K8s `tcp://host:port` 环境变量） |
 | `--port` | 无 | 兼容别名：`agent` 模式映射到 Agent 端口，其余映射到 Control 端口 |
 | `--advertise-host` | 自动探测 | 写入控制面 URL 与 `dsh-client.env` 的地址 |
-| `--token` / `--token-file` | 自动生成/复用 | 集群 Token；`agent` 模式必须提供其一或 `INFERBENCH_INSTALL_TOKEN`；文件权限应为 `600` |
+| `--token-file` / `--token`（兼容） | 自动生成/复用 | 集群 Token；`agent` 模式必须提供其一或 `INFERBENCH_INSTALL_TOKEN`；优先 `--token-file`（权限 `600`），避免明文进历史 |
 | `--state-dir` | `/var/lib/inferbench`（非 root 为 `<root>/state`） | 控制面 SQLite 与产物根目录 |
 | `--work-dir` | 节点默认工作目录 | Agent 作业工作目录 |
 | `--node-id` / `--host-ip` / `--vendor` | 主机名 / 自动探测 / `hygon` | Agent 身份与通告信息 |
@@ -35,7 +35,7 @@
 | 参数 | 说明 |
 |---|---|
 | `--control-url` | 必填；控制面 URL（`http://` 或 `https://`） |
-| `--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN` | 必填其一；`--token-file` 权限建议 `600` |
+| `--token-file` / `INFERBENCH_INSTALL_TOKEN` / `--token`（兼容） | 必填其一；优先 `--token-file`（权限 `600`）或环境变量，避免明文进历史 |
 | `--kit-tar` | 必填；offline kit `.tar.gz` |
 | `--mode agent` | 兼容统一入口参数，仅接受 `agent` |
 | `--node-id` / `--host-ip` / `--vendor` / `--port` | 节点身份、通告 IP、`hygon`/`ascend`、Agent 监听端口（默认 `8810`） |
@@ -43,7 +43,7 @@
 | `--dsh-group` | 可读 `dsh-client.env`（`640`）的用户组；与 `install-control.sh` 语义一致 |
 | `--service-manager` / `--python-bin` / `--version` / `--keep-releases` / `--allow-non-root` | 同统一安装器 |
 
-独立 Agent 安装同样会写入 `<env-dir>/dsh-client.env`（`PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE`），并在写入前备份旧文件、失败时回滚。节点本机的 `inferbench` wrapper 会导出 `INFERBENCH_ENV_FILE`，因此无需手工导出环境变量即可使用 `inferbench api` / `doctor`。
+独立 Agent 安装同样会写入 `<env-dir>/dsh-client.env`（`PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），并在写入前备份旧文件、失败时回滚。节点本机的 `inferbench` wrapper 会导出 `INFERBENCH_ENV_FILE`，因此无需手工导出控制面 URL 即可使用 `inferbench api` / `doctor`；个人 Token 由使用者通过 `INFERBENCH_TOKEN` 提供。
 
 ## 3. 环境变量速查
 

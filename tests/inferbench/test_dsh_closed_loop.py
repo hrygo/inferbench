@@ -53,14 +53,15 @@ class TestDshClosedLoop(unittest.TestCase):
             svc = ControlPlaneService(state_dir=Path(td), transport=_FakePreflightTransport(tar_bytes))
             svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon"})
             pf = svc.collect_node_preflight("node-4", actor=ActorKind.DSH_AGENT)
-            self.assertEqual(pf["filename"], "node-4_203.0.113.234_raw.tar.gz")
+            self.assertTrue(pf["filename"].startswith("node-4_203.0.113.234_"))
+            self.assertTrue(pf["filename"].endswith("_raw.tar.gz"))
             self.assertEqual(pf["size_bytes"], len(tar_bytes))
 
             exp_rec = svc.create_export({"node_ids": ["node-4"]}, actor=ActorKind.DSH_AGENT)
             with tarfile.open(exp_rec["archive_path"], "r:gz") as out_tar:
                 names = set(out_tar.getnames())
-            self.assertIn("preflight/node-4_203.0.113.234_raw.tar.gz", names)
-            self.assertIn("handback_compat/node-4_203.0.113.234_raw.tar.gz", names)
+            self.assertIn(f"preflight/{pf['filename']}", names)
+            self.assertIn(f"handback_compat/{pf['filename']}", names)
 
     def test_cli_api_http_client_headers_and_download(self) -> None:
         seen_requests: list[tuple[str, str, dict[str, str]]] = []
@@ -153,8 +154,14 @@ class TestDshClosedLoop(unittest.TestCase):
                 self.assertTrue(any(n.startswith(f".agents/skills/{skill}/references/") for n in names), skill)
             self.assertIn("AGENTS.md", names)
             self.assertIn("docs/architecture/inference-optimization/inferbench-agent-skills.md", names)
+            self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.md", names)
+            self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.csv", names)
+            self.assertIn("docs/architecture/inference-optimization/intel-baseline.md", names)
+            self.assertIn("docs/architecture/inference-optimization/intel-baseline.json", names)
+            self.assertIn("docs/architecture/inference-optimization/intel-baseline-cases.csv", names)
             self.assertIn(".agents/skills/inferbench-analysis/SKILL.md", names)
             self.assertTrue(any(n.startswith(".agents/skills/inferbench-analysis/references/") for n in names))
+        self.assertIn("inferbench/adapters/loadgen/profiles/data/builtin_intelligence_464.jsonl", names)
 
     def test_agent_registrar_registers_heartbeats_and_recovers_from_404(self) -> None:
         from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar

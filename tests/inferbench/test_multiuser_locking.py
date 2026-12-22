@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import tempfile
 import threading
 import time
@@ -12,13 +13,14 @@ from urllib.parse import unquote
 
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.storage.sqlite_repo import LeaseConflictError
-from inferbench.domain import ExperimentStatus, LoadGenEngine
+from inferbench.domain import ExperimentStatus, LoadGenEngine, NormalizedBenchResult
 from inferbench.interfaces.control_api import ControlPlaneService
 from inferbench.interfaces.control_api.auth import (
     TokenAuthenticator,
     load_user_tokens,
     normalize_user_tokens,
 )
+from inferbench.ports.loadgen import LoadGenExecutionResult
 from tests.inferbench.test_application_usecases import _BlockingLoadGen, _FakeTransport
 
 
@@ -53,6 +55,85 @@ class _AdminAwareTransport(_FakeTransport):
     def stop_telemetry_sampler(self, node: Any) -> dict[str, Any]:
         self.sampler_calls.append("stop")
         return {"running": False}
+
+
+class _StoppableLoadGen:
+    """Loadgen that blocks until released or stopped (mirrors a live benchmark)."""
+
+    engine_name = LoadGenEngine.HTTPX
+
+    def __init__(self, *, duration_sec: float = 0.0) -> None:
+        self.duration_sec = float(duration_sec)
+        self.started = threading.Event()
+        self.release = threading.Event()
+        self.stopped = threading.Event()
+        self.calls = 0
+
+    def supports(self, profile: str) -> bool:
+        return True
+
+    def run(
+        self,
+        spec: Any,
+        *,
+        work_dir: Path,
+        job_id: str = "",
+        progress_cb: Any = None,
+    ) -> LoadGenExecutionResult:
+        self.calls += 1
+        self.started.set()
+        self.release.wait(timeout=self.duration_sec if self.duration_sec > 0 else 5.0)
+        return LoadGenExecutionResult(
+            normalized=NormalizedBenchResult(
+                engine=LoadGenEngine.HTTPX,
+                profile=spec.profile,
+                load_mode=spec.load_mode,
+                model=spec.model,
+                concurrency=spec.concurrency,
+                total_requests=spec.num_requests,
+                ok_count=spec.num_requests,
+                error_count=0,
+                wall_sec=max(0.001, self.duration_sec or 0.1),
+                ttft_p95_ms=100.0,
+                tpot_p95_ms=10.0,
+                agg_output_tps=100.0,
+                hbm_peak_pct=50.0,
+                retracted_delta=0,
+            ),
+            traces=(),
+        )
+
+    def stop(self, job_id: str) -> bool:
+        self.stopped.set()
+        self.release.set()
+        return True
+
+
+class _FailingRenewTransport(_FakeTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self.fail_renew = False
+        self.renew_attempts = 0
+
+    def renew_lease(self, node: Any, *, run_id: str, ttl_sec: int) -> Any:
+        self.renew_attempts += 1
+        if self.fail_renew:
+            raise RuntimeError("node agent lease is gone")
+        return super().renew_lease(node, run_id=run_id, ttl_sec=ttl_sec)
+
+
+class _PreflightTransport(_FakeTransport):
+    def __init__(self) -> None:
+        super().__init__()
+        self._lock = threading.Lock()
+        self.counter = 0
+
+    def collect_preflight(self, node: Any) -> bytes:
+        with self._lock:
+            self.counter += 1
+            n = self.counter
+        time.sleep(0.02)
+        return f"preflight-payload-{n}-".encode("utf-8") * 64
 
 
 class TestMinimalMultiUserLocking(unittest.TestCase):
@@ -487,6 +568,216 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
             self.assertEqual(len(svc.repo.list_plan_targets(experiment_id=exp_id)), 2)
             # node-b failed before being recorded, so only node-a is released on the agent.
             self.assertEqual(transport.released, ["node-a"])
+
+    def test_target_urls_must_match_locked_node(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = self._service(Path(td))
+            svc.register_node({"node_id": "node-a", "hostname": "node-a", "host_ip": "203.0.113.10"})
+            svc.register_node({"node_id": "node-b", "hostname": "node-b", "host_ip": "203.0.113.11"})
+            svc.register_node(
+                {
+                    "node_id": "node-c",
+                    "hostname": "node-c",
+                    "host_ip": "203.0.113.12",
+                    "capabilities": {"allowed_target_hosts": ["mock-llm"]},
+                }
+            )
+
+            for target in (
+                "http://203.0.113.11:30000",  # another registered node
+                "http://198.51.100.9:30000",  # unregistered host
+                "http://127.0.0.1:30000",  # loopback is local_agent only
+            ):
+                with self.assertRaisesRegex(ValueError, "does not belong to planned node"):
+                    svc.plan_experiment(
+                        {
+                            "name": f"reject-{target}",
+                            "stages": [
+                                {
+                                    "stage_name": "s1",
+                                    "node_id": "node-a",
+                                    "profile": "ab",
+                                    "target_urls": [target],
+                                }
+                            ],
+                        },
+                        owner_name="张三",
+                    )
+
+            accepted = svc.plan_experiment(
+                {
+                    "name": "own-targets",
+                    "stages": [
+                        {
+                            "stage_name": "by-ip",
+                            "node_id": "node-a",
+                            "profile": "ab",
+                            "target_urls": ["http://203.0.113.10:30000"],
+                        },
+                        {
+                            "stage_name": "by-hostname",
+                            "node_id": "node-a",
+                            "profile": "ab",
+                            "target_urls": ["http://node-a:30000"],
+                        },
+                        {
+                            "stage_name": "local-loopback",
+                            "node_id": "node-b",
+                            "profile": "ab",
+                            "load_mode": "local_agent",
+                            "target_urls": ["http://127.0.0.1:30000"],
+                        },
+                        {
+                            "stage_name": "operator-shared-service",
+                            "node_id": "node-c",
+                            "profile": "ab",
+                            "target_urls": ["http://mock-llm:30000"],
+                        },
+                    ],
+                },
+                owner_name="张三",
+            )
+            self.assertEqual(len(accepted["plan"]["stages"]), 4)
+
+    def test_concurrent_confirm_serializes_on_target_lease(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            exp_ids = [
+                svc.plan_experiment(self._plan(("node-a",), name), owner_name="张三")["experiment"][
+                    "experiment_id"
+                ]
+                for name in ("alice-exp", "bob-exp")
+            ]
+            barrier = threading.Barrier(2)
+            results: list[dict[str, Any]] = []
+            errors: list[Exception] = []
+
+            def _confirm(exp_id: str, idem: str) -> None:
+                barrier.wait(timeout=5.0)
+                try:
+                    results.append(
+                        svc.confirm_experiment_async(
+                            exp_id,
+                            expected_version=1,
+                            idempotency_key=idem,
+                        )
+                    )
+                except Exception as exc:  # noqa: BLE001 - asserted below
+                    errors.append(exc)
+
+            threads = [
+                threading.Thread(target=_confirm, args=(exp_ids[0], "idem-a")),
+                threading.Thread(target=_confirm, args=(exp_ids[1], "idem-b")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5.0)
+
+            self.assertEqual(len(results), 1, f"expected exactly one 200 confirm, errors={errors}")
+            self.assertEqual(len(errors), 1)
+            self.assertIsInstance(errors[0], LeaseConflictError)
+            winner = results[0]
+            loser_id = exp_ids[1] if winner["experiment_id"] == exp_ids[0] else exp_ids[0]
+            self.assertEqual(svc.repo.get_experiment(loser_id).status, ExperimentStatus.DRAFT)
+            self.assertIsNone(svc.repo.get_run_by_idempotency_key("idem-b" if loser_id == exp_ids[1] else "idem-a"))
+            self.assertTrue(started.wait(timeout=5.0))
+            release.set()
+            waited = svc.wait_job(winner["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+
+    def test_lease_renewal_failure_is_fatal_even_with_continue_on_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            loadgen = _StoppableLoadGen()
+            transport = _FailingRenewTransport()
+            svc = self._service(Path(td), loadgen=loadgen, transport=transport)
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            svc.register_node({"node_id": "node-b", "host_ip": "203.0.113.11"})
+            planned = svc.plan_experiment(
+                {
+                    "name": "lease-loss",
+                    "stages": [
+                        {
+                            "stage_name": "stage-1",
+                            "node_id": "node-a",
+                            "profile": "ab",
+                            "extra_params": {"execution_policy": {"failure_policy": "continue_on_failure"}},
+                        },
+                        {"stage_name": "stage-2", "node_id": "node-b", "profile": "ab"},
+                    ],
+                },
+                owner_name="张三",
+            )
+            exp_id = planned["experiment"]["experiment_id"]
+            transport.fail_renew = True
+            job = svc.confirm_experiment_async(
+                exp_id,
+                expected_version=1,
+                idempotency_key="lease-loss-idem",
+                lease_ttl_sec=3,
+            )
+            self.assertTrue(loadgen.started.wait(timeout=3.0))
+            waited = svc.wait_job(job["job_id"], max_wait_sec=15.0)
+            self.assertEqual(waited["status"], "failed")
+            self.assertEqual(loadgen.calls, 1, "continue_on_failure must not run stage-2 after lease loss")
+            self.assertGreaterEqual(transport.renew_attempts, 1)
+            self.assertEqual(svc.repo.get_experiment(exp_id).status, ExperimentStatus.FAILED)
+            self.assertIsNone(svc.repo.get_lease("node-a"))
+            self.assertIsNone(svc.repo.get_lease("node-b"))
+
+    def test_run_level_renewal_covers_short_ttl_when_stage_monitor_is_slow(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            loadgen = _StoppableLoadGen(duration_sec=1.3)
+            transport = _FailingRenewTransport()
+            svc = self._service(Path(td), loadgen=loadgen, transport=transport)
+            svc.orchestrator._telemetry_interval_sec = 5.0
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            planned = svc.plan_experiment(self._plan(("node-a",), "short-ttl"), owner_name="张三")
+            exp_id = planned["experiment"]["experiment_id"]
+            job = svc.confirm_experiment_async(
+                exp_id,
+                expected_version=1,
+                idempotency_key="short-ttl-idem",
+                lease_ttl_sec=3,
+            )
+            waited = svc.wait_job(job["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+            self.assertTrue(transport.renewed, "run-level renewer must renew before the short TTL expires")
+
+    def test_concurrent_preflight_artifacts_are_unique_and_complete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = self._service(Path(td), transport=_PreflightTransport())
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            results: list[dict[str, Any]] = []
+            barrier = threading.Barrier(4)
+
+            def _collect() -> None:
+                barrier.wait(timeout=5.0)
+                results.append(svc.collect_node_preflight("node-a"))
+
+            threads = [threading.Thread(target=_collect) for _ in range(4)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=5.0)
+
+            self.assertEqual(len(results), 4)
+            self.assertEqual(len({item["filename"] for item in results}), 4)
+            preflight_dir = svc.artifacts_dir / "_preflight"
+            for item in results:
+                path = Path(item["path"])
+                self.assertEqual(path.parent, preflight_dir)
+                raw = path.read_bytes()
+                self.assertEqual(len(raw), item["size_bytes"])
+                self.assertEqual(hashlib.sha256(raw).hexdigest(), item["sha256"])
+            self.assertEqual([p.name for p in preflight_dir.iterdir() if ".tmp." in p.name], [])
+
+            # A hostile node_id cannot escape the preflight directory.
+            svc.register_node({"node_id": "../../escape", "host_ip": "203.0.113.13"})
+            escaped = svc.collect_node_preflight("../../escape")
+            self.assertEqual(Path(escaped["path"]).parent, preflight_dir)
 
     def test_abort_is_idempotent_for_aborted_and_rejects_finished(self) -> None:
         with tempfile.TemporaryDirectory() as td:

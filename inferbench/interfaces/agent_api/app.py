@@ -81,6 +81,7 @@ class NodeAgentService:
         max_concurrent_jobs: int = 1,
         capabilities_cache_ttl_sec: float = 5.0,
         allow_remote_metrics_urls: bool = False,
+        allowed_target_hosts: tuple[str, ...] | str = (),
         telemetry_buffer_capacity: int = 3600,
         telemetry_sample_interval_sec: float = 1.0,
         auto_start_sampler: bool = False,
@@ -106,6 +107,12 @@ class NodeAgentService:
         self._max_concurrent_jobs = max(1, int(max_concurrent_jobs))
         self._capabilities_cache_ttl_sec = max(0.0, float(capabilities_cache_ttl_sec))
         self._allow_remote_metrics_urls = bool(allow_remote_metrics_urls)
+        raw_target_hosts = (
+            allowed_target_hosts.split(",") if isinstance(allowed_target_hosts, str) else allowed_target_hosts
+        )
+        self._allowed_target_hosts = tuple(
+            str(host).strip() for host in (raw_target_hosts or ()) if str(host).strip()
+        )
         self._jobs: dict[str, dict[str, Any]] = {}
         self._job_stops: dict[str, Callable[[], bool]] = {}
         self._job_dirs: dict[str, Path] = {}
@@ -254,6 +261,8 @@ class NodeAgentService:
                 if self._caps_cache is not None and (now - self._caps_cache[0]) < self._capabilities_cache_ttl_sec:
                     return dict(self._caps_cache[1])
         caps = self._collector.capabilities().to_dict()
+        if self._allowed_target_hosts:
+            caps["allowed_target_hosts"] = list(self._allowed_target_hosts)
         if self._capabilities_cache_ttl_sec > 0:
             with self._caps_lock:
                 self._caps_cache = (time.monotonic(), dict(caps))

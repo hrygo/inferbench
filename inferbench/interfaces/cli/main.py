@@ -142,6 +142,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         host_ip=advertised_host_ip,
         agent_port=int(args.port),
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
+        allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
         auto_start_sampler=not bool(args.no_auto_sampler),
     )
@@ -465,6 +466,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     checks: list[dict[str, object]] = []
 
+    explicit_token = args.cluster_token
+    token_file = str(getattr(args, "token_file", "") or "").strip()
+    if token_file and explicit_token is not None:
+        print("--token-file and --cluster-token are mutually exclusive", file=sys.stderr)
+        return 2
+    if token_file:
+        try:
+            explicit_token = Path(token_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            print(f"Unable to read --token-file: {exc}", file=sys.stderr)
+            return 2
+
     def add_check(name: str, status: str, detail: object) -> None:
         checks.append({"check": name, "status": status, "detail": detail})
 
@@ -492,13 +505,12 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     file_env = load_client_env(env_path) if env_readable else {}
     resolved_url = (args.control_url or os.environ.get("INFERBENCH_CONTROL_URL") or file_env.get("INFERBENCH_CONTROL_URL") or "").strip()
     resolved_token = (
-        args.cluster_token
-        if args.cluster_token is not None
+        explicit_token
+        if explicit_token is not None
         else (
             os.environ.get("INFERBENCH_TOKEN")
             or file_env.get("INFERBENCH_TOKEN", "")
-            or os.environ.get("INFERBENCH_CLUSTER_TOKEN")
-            or file_env.get("INFERBENCH_CLUSTER_TOKEN", "")
+            or os.environ.get("INFERBENCH_CLUSTER_TOKEN", "")
         )
     )
     env_detail: dict[str, object] = {
@@ -629,6 +641,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     p_agent.add_argument(
+        "--allowed-target-hosts", default=os.environ.get("INFERBENCH_ALLOWED_TARGET_HOSTS", ""),
+        help="Comma-separated extra target hosts this node may benchmark (e.g. a shared mock service)",
+    )
+    p_agent.add_argument(
         "--telemetry-interval",
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_INTERVAL_SEC", "5.0")),
@@ -739,8 +755,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tc_status.set_defaults(func=_cmd_toolchain_status)
 
     p_doc = sub.add_parser("doctor", help="Run one-shot out-of-the-box readiness & connectivity self-check")
+    p_doc.allow_abbrev = False
     p_doc.add_argument("--control-url", default="")
-    p_doc.add_argument("--cluster-token", "--token", dest="cluster_token", default=None)
+    p_doc.add_argument("--cluster-token", dest="cluster_token", default=None,
+                       help="Access token (legacy plaintext flag; prefer INFERBENCH_TOKEN or --token-file)")
+    p_doc.add_argument("--token-file", default="", help="Read the access token from a 600-permission file")
     p_doc.add_argument("--env-file", default="")
     p_doc.add_argument("--strict", action="store_true", help="Exit non-zero on WARN as well as FAIL")
     p_doc.set_defaults(func=_cmd_doctor)

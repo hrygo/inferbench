@@ -138,6 +138,7 @@ class NodeCapabilities:
     external_runners: tuple[str, ...] = ()
     external_runner_versions: dict[str, str] = field(default_factory=dict)
     listening_ports: tuple[int, ...] = ()
+    allowed_target_hosts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -146,6 +147,7 @@ class NodeCapabilities:
         d["external_runners"] = list(self.external_runners)
         d["external_runner_versions"] = dict(self.external_runner_versions)
         d["listening_ports"] = list(self.listening_ports)
+        d["allowed_target_hosts"] = list(self.allowed_target_hosts)
         return d
 
     @classmethod
@@ -184,6 +186,10 @@ class NodeCapabilities:
             }
         if "listening_ports" in values:
             values["listening_ports"] = tuple(int(port) for port in (values["listening_ports"] or ()))
+        if "allowed_target_hosts" in values:
+            values["allowed_target_hosts"] = tuple(
+                str(host).strip() for host in (values["allowed_target_hosts"] or ()) if str(host).strip()
+            )
         return cls(**values)
 
 

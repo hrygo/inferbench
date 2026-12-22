@@ -10,7 +10,7 @@ GitHub Release 固定发布 11 个安装/分发包 + `SHA256SUMS`，按目标环
 |---|---|---|
 | `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
 | `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev` |
-| `inferbench-offline-kit-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | 气隙全功能离线包：便携 Python、工具链、全部 8 个 Skills、deploy 脚本、离线分析与证据仓 |
+| `inferbench-offline-kit-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | 气隙全功能离线包：便携 Python、工具链、全部 8 个 Skills、deploy 脚本、离线分析与证据仓、统一 500 题题库表与智力测试基线 |
 | `inferbench-installer-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | **首选主安装器**：`--mode all`（控制面 + 本机 Agent）/ `control` / `agent`，自动适配 systemd / process |
 | `inferbench-control-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容控制面单角色入口 |
 | `inferbench-agent-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容 Agent 单角色入口；也可作为 `agent-packages` 上传包 |
@@ -51,7 +51,7 @@ chmod 600 .env
 set -a; source .env; set +a
 ```
 
-也可以使用 `INFERBENCH_ENV_FILE` 指向任意本地文件；`inferbench doctor` 与 `inferbench api` 默认读取 `/etc/inferbench/dsh-client.env`。shell 导出的进程环境变量优先级高于 env 文件，显式 CLI 参数优先级最高。
+也可以使用 `INFERBENCH_ENV_FILE` 指向任意本地文件；`inferbench doctor` 与 `inferbench api` 默认读取 `/etc/inferbench/dsh-client.env`。shell 导出的进程环境变量优先级高于 env 文件，显式 `--token-file` 优先级最高。共享 `dsh-client.env` 只自动加载个人 `INFERBENCH_TOKEN`；管理员 `INFERBENCH_CLUSTER_TOKEN` 只从进程环境读取，不随共享文件分发。
 
 ### 变量参考
 
@@ -93,7 +93,7 @@ INFERBENCH_CLUSTER_TOKEN=<generated-on-host>
 INFERBENCH_SKILLS_DIR=/opt/inferbench/current/.agents/skills
 ```
 
-安装器把 `control.env` / `agent.env` 设置为权限 `600`，把 `/etc/inferbench/dsh-client.env` 设置为 `640`（并归属指定的 `--dsh-group`）。切勿提交这些文件或把 Token 写进命令行历史、日志与工单。
+安装器把 `control.env` / `agent.env` 设置为权限 `600`，把 `/etc/inferbench/dsh-client.env` 设置为 `640`（并归属指定的 `--dsh-group`）。`dsh-client.env` 仅含控制面地址、CLI 路径与个人 Token 提示，**不写入管理员 Token**；每位使用者在自己的环境或私有 env 文件中设置 `INFERBENCH_TOKEN`。切勿提交这些文件或把 Token 写进命令行历史、日志与工单。
 
 ### 轻量多人 Token 配置
 
@@ -113,7 +113,7 @@ inferbench serve-control --user-tokens-file /etc/inferbench/users.json
 
 也可以设置 `INFERBENCH_USER_TOKENS_FILE`。文件同时接受 `[{"token":"...","name":"..."}]` 形式。用户 Token 必须与集群 Token 不同，显示名需唯一且不能与管理员显示名（`--admin-name` / `INFERBENCH_ADMIN_NAME`，默认 `admin`）相同；Token 值不会进入日志或 API 响应，响应头 `X-InferBench-User` 只携带 URL 编码后的显示名。
 
-Web UI 在页面输入个人 Token（存 `sessionStorage`）；CLI 与远程 Agent 使用 `INFERBENCH_TOKEN`（显式 `--token`/`--cluster-token` 优先，`INFERBENCH_CLUSTER_TOKEN` 仅作兼容回退）。控制面统一按 Token 值解析显示名，并回写 `X-InferBench-User` 响应头。
+Web UI 在页面输入个人 Token（存 `sessionStorage`）；CLI 与远程 Agent 使用 `INFERBENCH_TOKEN`（显式 `--token-file` 优先；`--cluster-token` 仅作兼容且不推荐；`INFERBENCH_CLUSTER_TOKEN` 仅从进程环境作管理员回退）。控制面统一按 Token 值解析显示名，并回写 `X-InferBench-User` 响应头。
 
 多人共享节点时的最小互斥语义：
 
@@ -230,7 +230,7 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
 
 `--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`control.env` 中的 token 可直接作为 `--token-file` 来源；token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
 
-独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR` 与 `INFERBENCH_ENV_FILE`），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
+独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 
 通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。远程执行 `.run` 会统一附加 `--mode agent`；`inferbench-installer-*.run`、`inferbench-agent-*.run` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
 
@@ -250,7 +250,7 @@ cd "$HOME/inferbench-analysis"
 ```
 
 - **自包含**：包内 `runtime/` 为 macOS ARM64 的 Python 3.14 运行时，`pydeps/` 为 `pydantic` / `jinja2` 分析依赖，`bin/inferbench` 启动器自动设置 `PYTHONPATH` 并转发参数；目标机不需要宿主 Python、pip、外网或管理员权限。
-- **仅分析面**：包含 `inferbench` 包、`deploy/k8s/` 仿真脚本与 `docs/architecture/inference-optimization/specs/1221/` 规格，以及 `inferbench-analysis` / `inferbench-qa` 两个 Skills；刻意不包含 `deploy/install-inferbench.sh`、systemd 模板与 `.run` 安装器，不写系统目录，也不注册 launchd/systemd 后台服务。
+- **仅分析面**：包含 `inferbench` 包、`deploy/k8s/` 仿真脚本、`docs/architecture/inference-optimization/specs/1221/` 规格、统一 500 题题库表与当前智力测试基线，以及 `inferbench-analysis` / `inferbench-qa` 两个 Skills；刻意不包含 `deploy/install-inferbench.sh`、systemd 模板与 `.run` 安装器，不写系统目录，也不注册 launchd/systemd 后台服务。
 - **清单与校验**：`bundle_manifest.json` 记录 `schema=inferbench.analysis-bundle.v1`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、依赖列表与归档文件清单；构建后自动解包自检，Release 工作流再校验内容并跑通真实离线分析与证据仓摄入。
 - **重新构建**（需要 `uv` 下载运行时与 wheel，产物可重复生成）：
 
