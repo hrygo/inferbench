@@ -23,6 +23,7 @@ CREATE TABLE IF NOT EXISTS experiments (
     name TEXT NOT NULL,
     description TEXT NOT NULL DEFAULT '',
     created_by TEXT NOT NULL DEFAULT 'human',
+    owner_name TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'DRAFT',
     resource_version INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
@@ -40,6 +41,16 @@ CREATE TABLE IF NOT EXISTS experiment_plans (
     created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_experiment_plans_exp ON experiment_plans(experiment_id, plan_version);
+
+CREATE TABLE IF NOT EXISTS plan_targets (
+    experiment_id TEXT NOT NULL REFERENCES experiments(experiment_id) ON DELETE CASCADE,
+    plan_id TEXT NOT NULL REFERENCES experiment_plans(plan_id) ON DELETE CASCADE,
+    node_id TEXT NOT NULL,
+    owner_name TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (experiment_id, node_id)
+);
+CREATE INDEX IF NOT EXISTS idx_plan_targets_node ON plan_targets(node_id, created_at);
 
 CREATE TABLE IF NOT EXISTS runs (
     run_id TEXT PRIMARY KEY,
@@ -77,6 +88,8 @@ CREATE TABLE IF NOT EXISTS leases (
     run_id TEXT NOT NULL,
     idempotency_key TEXT NOT NULL,
     holder TEXT NOT NULL,
+    owner_name TEXT NOT NULL DEFAULT '',
+    experiment_id TEXT NOT NULL DEFAULT '',
     acquired_at TEXT NOT NULL,
     expires_at TEXT NOT NULL
 );

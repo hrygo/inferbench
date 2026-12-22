@@ -2,7 +2,8 @@
 
 ## 1. 鉴权与协议头
 
-- 统一集群鉴权：`X-Cluster-Token: ${INFERBENCH_CLUSTER_TOKEN}`（恒定时间比对）。
+- Control Plane 用户鉴权：`X-Cluster-Token: ${INFERBENCH_TOKEN}` 或 `Authorization: Bearer ${INFERBENCH_TOKEN}`（每位使用者配置自己的个人 Token，控制面按 Token 解析显示名并恒定时间比对）。
+- 管理员与 Control Plane → Node Agent 服务鉴权：`X-Cluster-Token: ${INFERBENCH_CLUSTER_TOKEN}`（不下发到普通用户）。
 - Node Agent 额外要求：`X-Protocol-Version: 1.0`；不暴露通用 Shell 执行端点，仅白名单路由。
 - 操作来源标识：`X-Actor: dsh_agent | human | scheduler`。
 

@@ -138,6 +138,7 @@ class NodeCapabilities:
     external_runners: tuple[str, ...] = ()
     external_runner_versions: dict[str, str] = field(default_factory=dict)
     listening_ports: tuple[int, ...] = ()
+    allowed_target_hosts: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -146,6 +147,7 @@ class NodeCapabilities:
         d["external_runners"] = list(self.external_runners)
         d["external_runner_versions"] = dict(self.external_runner_versions)
         d["listening_ports"] = list(self.listening_ports)
+        d["allowed_target_hosts"] = list(self.allowed_target_hosts)
         return d
 
     @classmethod
@@ -184,6 +186,10 @@ class NodeCapabilities:
             }
         if "listening_ports" in values:
             values["listening_ports"] = tuple(int(port) for port in (values["listening_ports"] or ()))
+        if "allowed_target_hosts" in values:
+            values["allowed_target_hosts"] = tuple(
+                str(host).strip() for host in (values["allowed_target_hosts"] or ()) if str(host).strip()
+            )
         return cls(**values)
 
 
@@ -233,6 +239,8 @@ class Lease:
     holder: str
     acquired_at: str
     expires_at: str
+    owner_name: str = ""
+    experiment_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -253,6 +261,8 @@ class Lease:
             "holder",
             "acquired_at",
             "expires_at",
+            "owner_name",
+            "experiment_id",
         ):
             if name in values:
                 values[name] = str(values[name])
@@ -434,6 +444,7 @@ class Experiment:
     created_at: str = ""
     confirmed_at: str | None = None
     finished_at: str | None = None
+    owner_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -446,6 +457,7 @@ class Experiment:
             "created_at": self.created_at,
             "confirmed_at": self.confirmed_at,
             "finished_at": self.finished_at,
+            "owner_name": self.owner_name,
         }
 
 

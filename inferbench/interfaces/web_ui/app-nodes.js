@@ -100,6 +100,11 @@ function renderNodeCard(node) {
   if (topoInfo && (topoInfo.container_count || topoInfo.service_count)) {
     chips.push('<span class="cap-chip cap-chip--topo">' + esc(topoInfo.container_count || 0) + ' 容器 · ' + esc(topoInfo.service_count || 0) + ' 服务</span>');
   }
+  const lease = node.active_lease || null;
+  const leaseOwner = node.lease_holder || (lease && (lease.owner_name || lease.holder)) || "";
+  const plannedBy = Array.isArray(node.planned_by) ? node.planned_by.filter(Boolean) : [];
+  const lockFacts = (lease ? '<div><dt>实验占用</dt><dd>' + esc(leaseOwner || lease.run_id || "实验中") + (lease.expires_at ? ' · 至 ' + esc(formatFullTime(lease.expires_at)) : '') + '</dd></div>' : '') +
+    (plannedBy.length ? '<div><dt>规划中</dt><dd>' + esc(plannedBy.join("、")) + '</dd></div>' : '');
 
   return '<article class="node-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '">' +
     '<div class="node-head"><span class="node-id">' + esc(nid) + '</span>' + nodeBadge(st) + '</div>' +
@@ -108,6 +113,7 @@ function renderNodeCard(node) {
       '<div><dt>地址</dt><dd><button class="node-copy-addr" type="button" data-copy-addr="' + esc(endPoint) + '" title="点击复制地址"><span>' + esc(endPoint) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") + '</button></dd></div>' +
       '<div><dt>时钟漂移</dt><dd class="' + skewCls + '">' + esc(formatSkew(node.clock_skew_ms)) + '</dd></div>' +
       '<div><dt>最后心跳</dt><dd title="' + esc(formatFullTime(node.last_seen_at)) + '">' + esc(formatRelative(node.last_seen_at)) + '</dd></div>' +
+      lockFacts +
     '</dl>' +
     (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node) : "") +
     (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +

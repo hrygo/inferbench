@@ -1,15 +1,17 @@
 ---
 name: inferbench-fleet
-description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 连通预检、一键部署、自举命令生成、心跳与时钟漂移治理、S0 预检、活体模型探活、独占租约与节点删除（Hygon BW1100 / Ascend 910B3）。支持 100% 脱离 Web UI 通过 `inferbench api` 完成全部节点操作；不负责实验矩阵设计、实时遥测曲线（转 $inferbench-observability）或离线分析。
+description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 连通预检、一键部署、自举命令生成、心跳与时钟漂移治理、S0 预检、活体模型探活、独占租约与节点删除（Hygon BW1100 / Ascend 910B3）。支持 100% 脱离 Web UI 通过 Control Plane HTTP API（`inferbench api` 可选）完成全部节点操作；不负责实验矩阵设计、实时遥测曲线（转 $inferbench-observability）或离线分析。
 ---
 
-# InferBench 节点舰队与租约治理（100% CLI 并行）
+# InferBench 节点舰队与租约治理（HTTP API 并行，CLI 可选）
 
-负责控制面与常驻 `inferbench-agent` 之间的包管理、SSH 部署、注册、心跳、能力上报、协议协商与互斥租约生命周期。全部动作既可在 Web UI 执行，也可**完全通过 `inferbench api` 经 Control Plane 执行**。
+负责控制面与常驻 `inferbench-agent` 之间的包管理、SSH 部署、注册、心跳、能力上报、协议协商与互斥租约生命周期。全部动作既可在 Web UI 执行，也可**完全通过 Control Plane HTTP API 执行**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式）。
+
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL`。查看节点、租约、S0 预检与模型探活使用**自己的个人 Token** `INFERBENCH_TOKEN`；节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报、自举命令和删除节点属于管理操作，必须使用**管理员 Token** `INFERBENCH_CLUSTER_TOKEN`（个人 Token 调用这些接口返回 `403`）。请求头带 `X-Cluster-Token: $TOKEN`（或 `Authorization: Bearer $TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
 
 ## 1. 核心接口与 CLI 完整映射
 
-| 动作 | HTTP 端点 | CLI（`inferbench api`） |
+| 动作 | HTTP 端点 | CLI（`inferbench api`，可选） |
 |---|---|---|
 | 查询节点目录 | `GET /v1/nodes` | `inferbench api nodes` |
 | 手动注册节点（兜底） | `POST /v1/nodes/register` | `inferbench api register-node --node-json <file>` |
@@ -33,7 +35,7 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 | `inferbench-installer-<arch>-<date>.run` | 统一主安装器直接作为节点包上传 | 远程 `.run` 固定追加 `--mode agent`，不会把节点误装成控制面 |
 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 需要离线 kit 解包后调用 `deploy/bootstrap-agent.sh` | 远程先解出 `deploy/bootstrap-agent.sh` 再安装；可用 `--kit-tar` 直接手工安装（转 `$inferbench-init`） |
 
-安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、Token、`INFERBENCH_SKILLS_DIR`）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
+安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、`INFERBENCH_SKILLS_DIR` 与个人 Token 提示，不含管理员 Token）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
 
 ## 3. SSH 一键纳管 SOP（无 UI，零明文密码）
 
@@ -44,9 +46,14 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 2. 权限 `600` 文件：`--ssh-password-file <path>`
 3. 标准输入：`--ssh-password-stdin`
 
+远程 Agent 直接调用 HTTP 时，`POST /v1/nodes/ssh-test` 与 `POST /v1/nodes/deploy-agent` 的请求体包含 `ssh_password` 字段；必须经 HTTPS 或受信内网发送，且不得回显、写入日志或技能输出。
+
 执行流程：
 
 ```bash
+# 本机 CLI（可选）：
+# 管理操作需管理员 Token：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api <action> ...`
+# （或 `inferbench api --token-file <600文件> <action> ...`；不要把 Token 直接写在命令行）
 # 1) 检查控制面已发现的安装包，必要时上传 agent .run / 主 installer .run / offline kit .tar.gz（<= 512 MiB）
 inferbench api agent-packages
 inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.run
@@ -68,6 +75,11 @@ inferbench api deploy-status --deploy-id <deploy_id>
 
 # 5) 最终以 /v1/nodes 为准核验上线
 inferbench api nodes
+
+# 任意 Agent 远程 HTTP 等价写法（管理操作带管理员 Token；下列只读 GET 可用个人 Token）：
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages?arch=x86_64"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/deploy-agent/<deploy_id>"
 ```
 
 - 仅当 SSH 用户为 `root` 且未传 `--no-auto-install` 时自动执行远端安装；非 root 仅推送安装包并返回 `manual_install_command`。
@@ -77,7 +89,7 @@ inferbench api nodes
 
 ## 4. 离线自举纳管（无 SSH 直连场景）
 
-1. `inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <kit> --node-id <id> --host-ip <ip>`
+1. `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <kit> --node-id <id> --host-ip <ip>`（管理员 Token，经环境变量）
 2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
 
 ## 5. 在线核验与租约保护
@@ -91,13 +103,15 @@ inferbench api nodes
 
 节点本机再执行 `inferbench doctor --strict` 与 `inferbench-service agent status`，确认 `dsh-client.env` 已生成且 Agent 服务运行中。
 
-删除节点：`inferbench api delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
+删除节点（管理员 Token）：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
+
+节点列表公开返回 `active_lease`、`lease_holder` 与 `planned_by`；多人可同时规划同一节点，进入执行后规划占用自动清除并转为独占租约，租约记录实际执行者显示名。冲突信息包含占用者显示名、实验 ID 与到期时间，便于直接沟通或改选节点。
 
 ## 6. 强制红线
 
 - **服务器无固定角色**：严禁根据节点名、历史注释或旧文档推断所承载模型，一律以实时 `nodes` / `models` / `topology-global` 为准。
-- **零明文凭据**：严禁回显 `INFERBENCH_CLUSTER_TOKEN`、SSH 口令或私钥；Control Plane 以临时 `SSH_ASKPASS` 执行，不落 SQLite/SSE/响应。
-- **租约冲突禁强抢**：遇 `409 LeaseConflictError` 先核查持锁 `run_id` 与实验状态。
+- **零明文凭据**：每位使用者配置自己的 `INFERBENCH_TOKEN`；`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证。严禁回显 Token、SSH 口令或私钥；Control Plane 以临时 `SSH_ASKPASS` 执行，不落 SQLite/SSE/响应。
+- **租约冲突禁强抢**：遇 `409 LeaseConflictError` 先核查持锁显示名、`experiment_id`、`run_id` 与到期时间。
 
 ## 7. 参考速查
 

@@ -8,10 +8,16 @@ from inferbench.interfaces.control_api.schemas import NodeSamplerStartRequest, m
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
-def build_observability_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
+def build_observability_router(
+    service: ControlPlaneService,
+    *,
+    auth_dependencies: list[Any],
+    admin_dependencies: list[Any] | None = None,
+) -> Any:
     from fastapi import APIRouter, HTTPException, Query
 
     router = APIRouter(dependencies=auth_dependencies)
+    admin_deps = list(admin_dependencies or [])
 
     @router.get("/v1/observability/overview")
     def get_observability_overview() -> dict[str, Any]:
@@ -71,7 +77,7 @@ def build_observability_router(service: ControlPlaneService, *, auth_dependencie
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/{node_id}/telemetry/sampler/start")
+    @router.post("/v1/nodes/{node_id}/telemetry/sampler/start", dependencies=admin_deps)
     def start_node_sampler(node_id: str, body: NodeSamplerStartRequest | None = None) -> dict[str, Any]:
         data = model_to_dict(body)
         urls_raw = data.get("metrics_urls")
@@ -84,7 +90,7 @@ def build_observability_router(service: ControlPlaneService, *, auth_dependencie
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/{node_id}/telemetry/sampler/stop")
+    @router.post("/v1/nodes/{node_id}/telemetry/sampler/stop", dependencies=admin_deps)
     def stop_node_sampler(node_id: str) -> dict[str, Any]:
         try:
             return service.stop_node_sampler(node_id)

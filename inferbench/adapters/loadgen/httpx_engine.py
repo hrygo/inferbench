@@ -29,6 +29,7 @@ from inferbench.adapters.loadgen.resilience import (
     retry_backoff_sec,
 )
 from inferbench.domain.calculators import percentile
+from inferbench.domain.intelligence import normalize_intel_dimension
 from inferbench.domain.models import (
     LoadGenEngine,
     NormalizedBenchResult,
@@ -944,18 +945,38 @@ class HttpxAsyncLoadGen:
             for req in planned:
                 tr = by_id.get(req.req_id)
                 resp_text = captured.get(req.req_id, "")
-                dim = str(req.extra.get("dimension") or "general")
+                dim = normalize_intel_dimension(req.extra.get("dimension"))
+                http_status = tr.http_status if tr else 0
+                finish_reason = tr.finish_reason if tr else ""
                 rec: dict[str, Any] = {
                     "req_id": req.req_id, "case_id": req.extra.get("case_id", req.req_id),
                     "dimension": dim, "response": resp_text, "output": resp_text,
-                    "http_status": tr.http_status if tr else 0, "error_code": tr.error_code if tr else "",
+                    "http_status": http_status, "error_code": tr.error_code if tr else "",
+                    "ok": bool(tr and http_status == 200 and not tr.error_code),
+                    "error": tr.error_code if tr else "missing_trace",
+                    "finish_reason": finish_reason,
+                    "truncated": finish_reason.lower() in {"length", "max_tokens"},
+                    "completion_tokens": tr.completion_tokens if tr else 0,
                     "content_empty": tr.content_empty if tr else True, "tag_leak_flag": tr.tag_leak_flag if tr else False,
                 }
-                for key in ("expected", "needles", "tests"):
+                for key in (
+                    "grader_type",
+                    "expected",
+                    "expected_needles",
+                    "needles",
+                    "tests",
+                    "difficulty",
+                    "category",
+                    "suite_version",
+                    "source_suite",
+                    "source_version",
+                    "lang",
+                ):
                     if key in req.extra:
                         rec[key] = req.extra[key]
-                if dim == "parity" and "expected" in req.extra:
-                    rec["exact_match"] = str(req.extra["expected"]).strip() in resp_text
+                if dim == "deterministic_execution" and "expected" in req.extra:
+                    expected_text = str(req.extra["expected"]).strip()
+                    rec["exact_match"] = resp_text.strip().strip("`").strip() == expected_text
                 lines.append(json.dumps(rec, ensure_ascii=False))
         else:
             archive_name, inner_name = f"tp_probe_{safe_id}.tar.gz", "tp_probe.jsonl"

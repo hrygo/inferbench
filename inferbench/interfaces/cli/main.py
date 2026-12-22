@@ -27,6 +27,7 @@ from inferbench.interfaces.cli.build_analysis_bundle import register_build_analy
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
+from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 try:
@@ -72,9 +73,19 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         return 2
     from inferbench.interfaces.control_api.app import create_control_fastapi_app
 
+    token_file = str(getattr(args, "user_tokens_file", "") or "").strip()
+    if not token_file and Path("/etc/inferbench/users.json").is_file():
+        token_file = "/etc/inferbench/users.json"
+    try:
+        user_tokens = load_user_tokens(token_file) if token_file else {}
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
+        user_tokens=user_tokens,
+        admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
@@ -86,7 +97,8 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
             f"{len(reconciled_exports)} export(s) after restart",
             file=sys.stderr,
         )
-    app = create_control_fastapi_app(svc)
+    skills_dir = str(getattr(args, "skills_dir", "") or "").strip()
+    app = create_control_fastapi_app(svc, skills_dir=Path(skills_dir) if skills_dir else None)
     uvicorn.run(app, host=args.host, port=args.port)
     return 0
 
@@ -130,6 +142,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         host_ip=advertised_host_ip,
         agent_port=int(args.port),
         allow_remote_metrics_urls=bool(args.allow_remote_metrics_urls),
+        allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
         auto_start_sampler=not bool(args.no_auto_sampler),
     )
@@ -453,6 +466,18 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     checks: list[dict[str, object]] = []
 
+    explicit_token = args.cluster_token
+    token_file = str(getattr(args, "token_file", "") or "").strip()
+    if token_file and explicit_token is not None:
+        print("--token-file and --cluster-token are mutually exclusive", file=sys.stderr)
+        return 2
+    if token_file:
+        try:
+            explicit_token = Path(token_file).read_text(encoding="utf-8").strip()
+        except OSError as exc:
+            print(f"Unable to read --token-file: {exc}", file=sys.stderr)
+            return 2
+
     def add_check(name: str, status: str, detail: object) -> None:
         checks.append({"check": name, "status": status, "detail": detail})
 
@@ -480,9 +505,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     file_env = load_client_env(env_path) if env_readable else {}
     resolved_url = (args.control_url or os.environ.get("INFERBENCH_CONTROL_URL") or file_env.get("INFERBENCH_CONTROL_URL") or "").strip()
     resolved_token = (
-        args.cluster_token
-        if args.cluster_token is not None
-        else (os.environ.get("INFERBENCH_CLUSTER_TOKEN") or file_env.get("INFERBENCH_CLUSTER_TOKEN", ""))
+        explicit_token
+        if explicit_token is not None
+        else (
+            os.environ.get("INFERBENCH_TOKEN")
+            or file_env.get("INFERBENCH_TOKEN", "")
+            or os.environ.get("INFERBENCH_CLUSTER_TOKEN", "")
+        )
     )
     env_detail: dict[str, object] = {
         "env_file": str(env_path),
@@ -567,6 +596,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctrl.add_argument("--state-dir", default=default_state_dir())
     p_ctrl.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
     p_ctrl.add_argument(
+        "--user-tokens-file",
+        default=os.environ.get("INFERBENCH_USER_TOKENS_FILE", ""),
+        help="JSON file mapping user tokens to display names (or /etc/inferbench/users.json when present)",
+    )
+    p_ctrl.add_argument(
+        "--admin-name",
+        default=os.environ.get("INFERBENCH_ADMIN_NAME", "admin"),
+        help="Display name for the cluster/admin token",
+    )
+    p_ctrl.add_argument(
+        "--skills-dir",
+        default=os.environ.get("INFERBENCH_SKILLS_DIR", ""),
+        help="Directory containing inferbench-* Agent Skills served by /v1/agent/*",
+    )
+    p_ctrl.add_argument(
         "--telemetry-sync-interval",
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_SYNC_INTERVAL_SEC", "15.0")),
@@ -595,6 +639,10 @@ def build_parser() -> argparse.ArgumentParser:
             "Opt in to collecting Prometheus metrics from non-local endpoints; "
             "default rejects remote metrics URLs"
         ),
+    )
+    p_agent.add_argument(
+        "--allowed-target-hosts", default=os.environ.get("INFERBENCH_ALLOWED_TARGET_HOSTS", ""),
+        help="Comma-separated extra target hosts this node may benchmark (e.g. a shared mock service)",
     )
     p_agent.add_argument(
         "--telemetry-interval",
@@ -707,8 +755,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_tc_status.set_defaults(func=_cmd_toolchain_status)
 
     p_doc = sub.add_parser("doctor", help="Run one-shot out-of-the-box readiness & connectivity self-check")
+    p_doc.allow_abbrev = False
     p_doc.add_argument("--control-url", default="")
-    p_doc.add_argument("--cluster-token", default=None)
+    p_doc.add_argument("--cluster-token", dest="cluster_token", default=None,
+                       help="Access token (legacy plaintext flag; prefer INFERBENCH_TOKEN or --token-file)")
+    p_doc.add_argument("--token-file", default="", help="Read the access token from a 600-permission file")
     p_doc.add_argument("--env-file", default="")
     p_doc.add_argument("--strict", action="store_true", help="Exit non-zero on WARN as well as FAIL")
     p_doc.set_defaults(func=_cmd_doctor)

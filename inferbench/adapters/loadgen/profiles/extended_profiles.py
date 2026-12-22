@@ -14,6 +14,7 @@ from inferbench.adapters.loadgen.profiles.atomic_profiles import (
     _build_repo_context,
     _chat_payload,
     _default_urls,
+    _pad_prompt_tokens,
 )
 from inferbench.domain.models import StageSpec
 
@@ -32,7 +33,7 @@ def build_reasoning_cot_asymmetric_requests(spec: StageSpec) -> list[PlannedRequ
         "A continuous-batching LLM server shows stable TTFT P50 but spiking ITL P99 every 90 seconds. "
         "Analyze 5 distinct root causes across prefill chunking, KV eviction, GC pauses, and thermal throttling.",
     )
-    ctx_tokens = max(64, int(spec.prompt_tokens) // 2)
+    ctx_tokens = max(64, int(spec.prompt_tokens) - 96)
     context = _build_repo_context(ctx_tokens, seed=313, salt="reasoning-ref")
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
@@ -79,7 +80,7 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
         is_cold = pool_idx not in seen_pools
         seen_pools.add(pool_idx)
         tail = _build_repo_context(suffix_tokens, seed=seed + i + 100, salt=f"evict-tail-{i}")
-        content = f"{pools[pool_idx]}\n\n# Query {i} (pool {pool_idx})\n{tail[: min(len(tail), 512)]}\nAudit memory lifecycle."
+        content = f"{pools[pool_idx]}\n\n# Query {i} (pool {pool_idx})\n{tail}\nAudit memory lifecycle."
         requests.append(
             PlannedRequest(
                 req_id=f"kve_p{pool_idx}_{i:03d}",
@@ -197,7 +198,13 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         prompt = f"Incident #{i + 1}: {topics[i % len(topics)]}\nEmit the structured triage report JSON."
-        payload = _chat_payload(model=spec.model, system=system, content=prompt, max_tokens=spec.max_tokens)
+        padded_prompt = _pad_prompt_tokens(
+            prompt,
+            max(128, spec.prompt_tokens - len(system) // 4),
+            seed=2000 + i,
+            salt="structured-json-context",
+        )
+        payload = _chat_payload(model=spec.model, system=system, content=padded_prompt, max_tokens=spec.max_tokens)
         payload = _apply_thinking_control(payload, spec)
         if use_rf:
             payload["response_format"] = {"type": "json_object"}

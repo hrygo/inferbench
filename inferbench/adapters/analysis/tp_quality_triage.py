@@ -7,6 +7,8 @@ import tarfile
 from pathlib import Path
 from typing import Any
 
+from inferbench.domain.intelligence import normalize_intel_dimension
+
 
 class TPQualityTriageEngine:
     """Diagnoses TP quality regression across 6 standard hypotheses."""
@@ -65,7 +67,8 @@ class TPQualityTriageEngine:
                         agg["tag_leak_count"] += 1
                     if rec.get("content_empty"):
                         agg["empty_content_count"] += 1
-                    if rec.get("suite") == "niah" or rec.get("dimension") == "multineedle":
+                    dimension = normalize_intel_dimension(rec.get("dimension"), default="")
+                    if rec.get("suite") == "niah" or dimension == "context_retrieval":
                         niah_total += 1
                         if rec.get("passed"):
                             niah_ok += 1

@@ -1,0 +1,367 @@
+{
+  "schema": "inferbench.intelligence-baseline.v1",
+  "baseline_id": "intel-500-qwen4-omlx-20261222",
+  "status": "active",
+  "recorded_at": "2026-12-22T10:58:10Z",
+  "model": "Qwen4-35B-A3B-oQ4e-mtp",
+  "runtime": {
+    "server": "oMLX 0.8.8",
+    "endpoint": "http://127.0.0.1:8000/v1/chat/completions",
+    "host": "Apple M5 Max / 128 GiB / macOS 27.0.1",
+    "max_context_window": 204800,
+    "speculative_decode": "DFlash2",
+    "a8_prefill_enabled": true
+  },
+  "question_bank": {
+    "id": "builtin_intelligence_500",
+    "version": "builtin-500-v1",
+    "count": 500,
+    "content_sha256": "53a43b6fff16f6e38c8aaffded3e640cb2de252095f81bd95d7b69dffd11f80e",
+    "request_set_sha256": "8fadf6f1c2a674eb5afb1fdec9c109a2afaa1c50c211494d37aa2be8c4e65f73",
+    "case_results": "intel-baseline-cases.csv"
+  },
+  "evaluation": {
+    "temperature": 0.0,
+    "seed": 42,
+    "thinking_budget": 256,
+    "max_tokens": 2048,
+    "concurrency": 1,
+    "stream": true,
+    "stream_options": {
+      "include_usage": true
+    },
+    "scorer": "IntelSandboxScorer",
+    "scorer_version": "v2.4",
+    "threshold_policy_version": "quality-policy-v1"
+  },
+  "result": {
+    "passed": 456,
+    "total": 500,
+    "pass_rate": 0.912,
+    "verdict": "WARN",
+    "http_ok_count": 500,
+    "truncated_count": 0,
+    "empty_content_count": 0,
+    "think_tag_leak_count": 0
+  },
+  "metrics": {
+    "avg_completion_tokens": 324.49,
+    "completion_tokens_sum": 162246,
+    "latency_sec_max": 39.63,
+    "latency_sec_p50": 2.58,
+    "latency_sec_p95": 5.7,
+    "prompt_tokens_sum": 85257,
+    "reasoning_tokens_sum": 59300,
+    "wall_sec": 1454.79
+  },
+  "dimensions": {
+    "chinese_subject_knowledge": {
+      "pass_rate": 0.94,
+      "passed": 94,
+      "total": 100
+    },
+    "code_generation": {
+      "pass_rate": 0.9294,
+      "passed": 158,
+      "total": 170
+    },
+    "context_retrieval": {
+      "pass_rate": 0.75,
+      "passed": 6,
+      "total": 8
+    },
+    "deterministic_execution": {
+      "pass_rate": 1.0,
+      "passed": 8,
+      "total": 8
+    },
+    "general_reasoning": {
+      "pass_rate": 0.8333,
+      "passed": 5,
+      "total": 6
+    },
+    "math_word_problems": {
+      "pass_rate": 0.96,
+      "passed": 96,
+      "total": 100
+    },
+    "multidisciplinary_subject_knowledge": {
+      "pass_rate": 0.81,
+      "passed": 81,
+      "total": 100
+    },
+    "tool_planning": {
+      "pass_rate": 1.0,
+      "passed": 8,
+      "total": 8
+    }
+  },
+  "difficulty_breakdown": {
+    "easy": {
+      "pass_rate": 0.9,
+      "passed": 9,
+      "total": 10
+    },
+    "hard": {
+      "pass_rate": 0.75,
+      "passed": 12,
+      "total": 16
+    },
+    "medium": {
+      "pass_rate": 0.8,
+      "passed": 8,
+      "total": 10
+    },
+    "mixed": {
+      "pass_rate": 0.9203,
+      "passed": 427,
+      "total": 464
+    }
+  },
+  "graders": {
+    "approx_float": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "exact_int": {
+      "pass_rate": 0.9515,
+      "passed": 98,
+      "total": 103
+    },
+    "exact_text": {
+      "pass_rate": 1.0,
+      "passed": 10,
+      "total": 10
+    },
+    "humaneval_exec": {
+      "pass_rate": 0.9512,
+      "passed": 156,
+      "total": 164
+    },
+    "mc_letter": {
+      "pass_rate": 0.875,
+      "passed": 175,
+      "total": 200
+    },
+    "py_exec": {
+      "pass_rate": 0.3333,
+      "passed": 2,
+      "total": 6
+    },
+    "strict_json": {
+      "pass_rate": 0.875,
+      "passed": 14,
+      "total": 16
+    }
+  },
+  "categories": {
+    "calendar_reasoning": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "constraint_logic": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "number_theory": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "probability": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "rate_scaling": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "system_of_equations": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "canary_rollback_precedence": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "predicate_precedence": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "replay_mismatch_tie_break": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "scheduling_diagnosis": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "series_delta": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "threshold_and_tie_break": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "threshold_guard": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "tool_routing": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "cross_record_aggregation": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "filtered_max": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "filtered_shard_aggregation": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "record_lookup": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "reference_chain": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "superseding_configuration_ledger": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "superseding_updates": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "two_field_lookup": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "deterministic_arithmetic": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "letter_sum": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "multi_stage_transform": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "ranked_tie_break_sort": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "sequence_reasoning": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "stable_sorting": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "state_machine": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "state_machine_digit_transform": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "cyclic_rotation": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "grid_components": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "interval_merging": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "lexicographic_toposort": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "minimum_deletions": {
+      "pass_rate": 0.0,
+      "passed": 0,
+      "total": 1
+    },
+    "program_synthesis": {
+      "pass_rate": 0.9512,
+      "passed": 156,
+      "total": 164
+    },
+    "text_normalization": {
+      "pass_rate": 1.0,
+      "passed": 1,
+      "total": 1
+    },
+    "grade_school_math_word_problems": {
+      "pass_rate": 0.96,
+      "passed": 96,
+      "total": 100
+    },
+    "chinese_general_knowledge": {
+      "pass_rate": 0.94,
+      "passed": 94,
+      "total": 100
+    },
+    "advanced_multidisciplinary_knowledge": {
+      "pass_rate": 0.81,
+      "passed": 81,
+      "total": 100
+    }
+  },
+  "comparison": {
+    "primary_metric": "pass_rate",
+    "question_bank_version": "builtin-500-v1",
+    "question_bank_content_sha256": "53a43b6fff16f6e38c8aaffded3e640cb2de252095f81bd95d7b69dffd11f80e",
+    "scorer_version": "v2.4",
+    "same_protocol_required": true
+  }
+}

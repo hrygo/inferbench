@@ -6,10 +6,13 @@ import ast
 import json
 import os
 import re
+import secrets
 import subprocess
 import sys
 import tempfile
+import textwrap
 from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -17,10 +20,26 @@ _THINK_BLOCK_RE = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
 _CODE_FENCE_LOOSE_RE = re.compile(r"```(?:python|py)?(.*?)```", re.DOTALL | re.IGNORECASE)
 _JSON_FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
-_MC_LETTER_RE = re.compile(
-    r"(?:最终答案|正确答案|答案|final\s*answer|answer|option)\s*[:：是为]?\s*[\*\(\[【「`\s]*([A-J])(?![A-Za-z])",
+_NUMBER_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?)(?![A-Za-z0-9_])"
+)
+_ANSWER_MARKER_RE = re.compile(
+    r"(?:final\s*answer|correct\s*answer|answer|最终答案|正确答案|答案)\s*"
+    r"(?:is|为|是)?\s*[:：]?\s*([^\n]+)",
     re.IGNORECASE,
 )
+_TEXT_LABEL_RE = re.compile(
+    r"^(?:final\s*answer|correct\s*answer|answer|最终答案|正确答案|答案)\s*[:：]\s*",
+    re.IGNORECASE,
+)
+_MC_LABEL_RE = re.compile(
+    r"^(?:最终答案|正确答案|最终选项|答案|final\s*answer|correct\s*answer|answer)"
+    r"\s*(?:是|为|is)?\s*[:：]?\s*(.*)$",
+    re.IGNORECASE | re.DOTALL,
+)
+_MC_BARE_RE = re.compile(r"^[A-J](?:[.。])?$", re.IGNORECASE)
+_MC_BOXED_RE = re.compile(r"^\\boxed\s*\{\s*([A-J])\s*\}(?:[.。])?$", re.IGNORECASE)
+_SENTINEL_PREFIX = "__INFERBENCH_GRADE_OK__"
 
 
 def strip_think(text: str) -> str:
@@ -38,8 +57,100 @@ def extract_python_code(text: str) -> str:
     return cleaned
 
 
+def _new_sentinel() -> str:
+    return f"{_SENTINEL_PREFIX}{secrets.token_hex(8)}__"
+
+
+def _parse_decimal(raw: str) -> Decimal | None:
+    token = raw.strip().replace(",", "")
+    if not token:
+        return None
+    try:
+        value = Decimal(token)
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() else None
+
+
+def _extract_final_number(text: str) -> str:
+    """Extract the last complete numeric token, preferring an explicit final answer."""
+    txt = strip_think(text)
+    gsm_matches = re.findall(
+        r"####\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:[eE][-+]?\d+)?)",
+        txt,
+    )
+    if gsm_matches:
+        return gsm_matches[-1]
+
+    lines = [line.strip() for line in txt.splitlines() if line.strip()]
+    tail = lines[-1] if lines else ""
+    marked = _ANSWER_MARKER_RE.findall(tail)
+    if marked:
+        numbers = _NUMBER_TOKEN_RE.findall(marked[-1])
+        if numbers:
+            return numbers[-1]
+    tail_numbers = _NUMBER_TOKEN_RE.findall(tail)
+    if tail_numbers:
+        return tail_numbers[-1]
+
+    marked = _ANSWER_MARKER_RE.findall(txt)
+    for fragment in reversed(marked):
+        numbers = _NUMBER_TOKEN_RE.findall(fragment)
+        if numbers:
+            return numbers[-1]
+    return ""
+
+
+def _strip_text_wrappers(value: str) -> str:
+    """Remove common answer wrappers without changing answer semantics."""
+    text = value.strip()
+    for _ in range(8):
+        before = text
+        text = _TEXT_LABEL_RE.sub("", text).strip()
+        if len(text) >= 4 and text.startswith("**") and text.endswith("**"):
+            text = text[2:-2].strip()
+        if len(text) >= 4 and text.startswith("__") and text.endswith("__"):
+            text = text[2:-2].strip()
+        if len(text) >= 2 and text[0] == text[-1] and text[0] in {"'", '"', "`", "$"}:
+            text = text[1:-1].strip()
+        matching_pairs = {"(": ")", "[": "]", "（": "）", "【": "】"}
+        if len(text) >= 2 and matching_pairs.get(text[0]) == text[-1]:
+            text = text[1:-1].strip()
+        boxed = re.fullmatch(r"\\boxed\s*\{\s*(.*?)\s*\}", text, re.DOTALL)
+        if boxed:
+            text = boxed.group(1).strip()
+        if text == before:
+            break
+    return text
+
+
+def _extract_mc_letter(text: str) -> str:
+    """Return an explicit final option from the final non-empty line only."""
+    lines = [line.strip() for line in strip_think(text).splitlines() if line.strip()]
+    if not lines:
+        return ""
+    tail = _strip_text_wrappers(lines[-1].rstrip(".。").strip())
+    if not tail:
+        return ""
+
+    boxed = _MC_BOXED_RE.fullmatch(tail)
+    if boxed:
+        return boxed.group(1).upper()
+    if _MC_BARE_RE.fullmatch(tail):
+        return tail[0].upper()
+
+    labeled = _MC_LABEL_RE.fullmatch(tail)
+    if not labeled:
+        return ""
+    candidate = _strip_text_wrappers(labeled.group(1).rstrip(".。"))
+    if len(candidate) == 1 and candidate.upper() in "ABCDEFGHIJ":
+        return candidate.upper()
+    boxed = _MC_BOXED_RE.fullmatch(candidate)
+    return boxed.group(1).upper() if boxed else ""
+
+
 def _isolated_env() -> dict[str, str]:
-    env = {"PYTHONUTF8": "1", "PATH": os.environ.get("PATH", "")}
+    env = {"PYTHONUTF8": "1", "PYTHONHASHSEED": "0", "PATH": os.environ.get("PATH", "")}
     if "SystemRoot" in os.environ:
         env["SystemRoot"] = os.environ["SystemRoot"]
     return env
@@ -48,6 +159,7 @@ def _isolated_env() -> dict[str, str]:
 def _exec_py_func(code: str, func_name: str, tests: list[Any], timeout: float) -> tuple[bool, str]:
     if not code.strip():
         return False, "empty_code"
+    sentinel = _new_sentinel()
     with tempfile.TemporaryDirectory() as td:
         td_p = Path(td)
         (td_p / "sol.py").write_text(code, encoding="utf-8")
@@ -62,7 +174,8 @@ def _exec_py_func(code: str, func_name: str, tests: list[Any], timeout: float) -
             "    got = fn(*args)\n"
             "    if got != exp:\n"
             "        print(f'case {idx}: got={got!r} exp={exp!r}', file=sys.stderr)\n"
-            "        sys.exit(1)\n",
+            "        sys.exit(1)\n"
+            f"print({sentinel!r})\n",
             encoding="utf-8",
         )
         try:
@@ -84,7 +197,30 @@ def _exec_py_func(code: str, func_name: str, tests: list[Any], timeout: float) -
         if proc.returncode != 0:
             err = (proc.stderr or "").strip().splitlines()[-1:] or ["runtime_or_wrong_answer"]
             return False, err[0][:100]
+        if sentinel not in (proc.stdout or "").splitlines():
+            return False, "incomplete_execution"
     return True, f"passed_{len(tests)}_cases"
+
+
+def _trim_entrypoint_stub(prefix: str, entry_point: str) -> str:
+    if not prefix.strip():
+        return ""
+    try:
+        tree = ast.parse(prefix)
+    except SyntaxError:
+        return "\n".join(
+            line for line in prefix.splitlines()
+            if re.match(r"^\s*(?:from\s+\S+\s+import|import\s+\S+)", line)
+        )
+    remove_lines: set[int] = set()
+    for node in tree.body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == entry_point:
+            start = node.lineno
+            end = getattr(node, "end_lineno", node.lineno)
+            remove_lines.update(range(start, end + 1))
+    return "\n".join(
+        line for lineno, line in enumerate(prefix.splitlines(), start=1) if lineno not in remove_lines
+    )
 
 
 def _exec_humaneval(code: str, exp: Mapping[str, Any], timeout: float) -> tuple[bool, str]:
@@ -94,16 +230,37 @@ def _exec_humaneval(code: str, exp: Mapping[str, Any], timeout: float) -> tuple[
     test_code = str(exp["test"])
     prefix = str(exp.get("prompt_prefix") or "")
     if not re.search(rf"\bdef\s+{re.escape(ep)}\s*\(", code):
-        full_code = prefix + ("\n" if prefix and not prefix.endswith("\n") else "") + code
+        dedented = textwrap.dedent(code)
+        indented = "\n".join(f"    {line}" if line.strip() else "" for line in dedented.splitlines())
+        sources: list[tuple[str, str]] = [("<humaneval_prefix>", prefix.rstrip() + "\n" + indented)]
     else:
-        imp_lines = [
-            ln for ln in prefix.splitlines() if re.match(r"^\s*(?:from\s+\S+\s+import|import\s+\S+)", ln)
-        ]
-        imp_hdr = "\n".join(ln for ln in imp_lines if ln.strip() not in code)
-        full_code = (imp_hdr + "\n\n" if imp_hdr else "") + code
+        prefix_without_stub = _trim_entrypoint_stub(prefix, ep)
+        sources = []
+        if prefix_without_stub.strip():
+            sources.append(("<humaneval_prefix>", prefix_without_stub))
+        sources.append(("<humaneval_solution>", code))
+
+    sentinel = _new_sentinel()
     with tempfile.TemporaryDirectory() as td:
         runner = Path(td) / "he_runner.py"
-        runner.write_text(f"{full_code}\n\n{test_code}\n\ncheck({ep})\n", encoding="utf-8")
+        runner.write_text(
+            "import random, sys, types\n"
+            f"sys.path.insert(0, {td!r})\n"
+            "random.seed(0)\n"
+            f"sources = {sources!r}\n"
+            f"test_code = {test_code!r}\n"
+            f"entry_point = {ep!r}\n"
+            "module = types.ModuleType('solution')\n"
+            "module.__file__ = '<humaneval_solution>'\n"
+            "sys.modules['solution'] = module\n"
+            "namespace = module.__dict__\n"
+            "for source_name, source in sources:\n"
+            "    exec(compile(source, source_name, 'exec'), namespace, namespace)\n"
+            "exec(compile(test_code, '<humaneval_tests>', 'exec'), namespace, namespace)\n"
+            "namespace['check'](namespace[entry_point])\n"
+            f"print({sentinel!r})\n",
+            encoding="utf-8",
+        )
         try:
             proc = subprocess.run(
                 [sys.executable, "-I", "-B", str(runner)],
@@ -123,6 +280,8 @@ def _exec_humaneval(code: str, exp: Mapping[str, Any], timeout: float) -> tuple[
         if proc.returncode != 0:
             err = (proc.stderr or "").strip().splitlines()[-1:] or ["assertion_or_runtime_error"]
             return False, err[0][:100]
+        if sentinel not in (proc.stdout or "").splitlines():
+            return False, "incomplete_execution"
     return True, f"passed_humaneval:{ep}"
 
 
@@ -139,23 +298,26 @@ def grade_general_item(
     gtype = grader_type.strip().lower()
 
     if gtype == "exact_int":
-        nums = re.findall(r"-?\d+", txt.replace(",", ""))
-        if not nums:
+        token = _extract_final_number(txt)
+        if not token:
             return False, "no_int_found", False
-        try:
-            return int(nums[-1]) == int(exp), f"got={nums[-1]},exp={exp}", False
-        except (TypeError, ValueError):
+        got = _parse_decimal(token)
+        target = _parse_decimal(str(exp)) if isinstance(exp, (int, float, str, Decimal)) else None
+        if target is None or target != target.to_integral_value():
             return False, "invalid_expected_int", False
+        return got == target, f"got={token},exp={exp}", False
 
     if gtype == "approx_float":
         if not isinstance(exp, Mapping):
             return False, "invalid_expected_float", False
-        nums = re.findall(r"-?\d+(?:\.\d+)?", txt.replace(",", ""))
-        if not nums:
+        token = _extract_final_number(txt)
+        if not token:
             return False, "no_float_found", False
-        got = float(nums[-1])
-        target = float(exp["value"])
-        tol = float(exp.get("tol", 0.05))
+        got = _parse_decimal(token)
+        target = _parse_decimal(str(exp.get("value")))
+        tol = _parse_decimal(str(exp.get("tol", 0.05)))
+        if got is None or target is None or tol is None or tol < 0:
+            return False, "invalid_expected_float", False
         return abs(got - target) <= tol, f"got={got},exp={target}", False
 
     if gtype == "regex_match":
@@ -209,9 +371,23 @@ def grade_general_item(
         return True, f"exact_{len(lines)}_lines", False
 
     if gtype == "exact_text":
-        norm_got = "\n".join(ln.strip() for ln in txt.strip().splitlines())
-        norm_exp = "\n".join(ln.strip() for ln in str(exp).strip().splitlines())
-        return norm_got == norm_exp, "exact_match" if norm_got == norm_exp else f"got={norm_got[:60]}", False
+        expected_lines = [
+            _strip_text_wrappers(line) for line in str(exp).strip().splitlines() if line.strip()
+        ]
+        if len(expected_lines) > 1:
+            answer_lines = [
+                _strip_text_wrappers(line) for line in txt.strip().splitlines() if line.strip()
+            ]
+            matched = answer_lines == expected_lines
+            got_text = "\n".join(answer_lines)
+        else:
+            answer_lines = [line.strip() for line in txt.strip().splitlines() if line.strip()]
+            got_text = _strip_text_wrappers(answer_lines[-1]) if answer_lines else ""
+            expected_text = expected_lines[0] if expected_lines else _strip_text_wrappers(str(exp))
+            if got_text.endswith((".", "。")) and not expected_text.endswith((".", "。")):
+                got_text = got_text[:-1].rstrip()
+            matched = got_text.casefold() == expected_text.casefold()
+        return matched, "exact_match" if matched else f"got={got_text[:60]}", False
 
     if gtype == "word_limit" and isinstance(exp, Mapping):
         words = re.findall(r"\S+", txt)
@@ -224,14 +400,9 @@ def grade_general_item(
 
     if gtype == "mc_letter":
         want = str(exp).strip().upper()
-        matches = _MC_LETTER_RE.findall(txt)
-        got = matches[-1].upper() if matches else ""
-        if not got:
-            lines = [ln.strip() for ln in txt.splitlines() if ln.strip()]
-            if lines:
-                tail_matches = re.findall(r"(?<![A-Za-z])([A-J])(?![A-Za-z])", lines[-1])
-                if tail_matches:
-                    got = tail_matches[-1].upper()
+        if len(want) != 1 or want not in "ABCDEFGHIJ":
+            return False, "invalid_expected_mc", False
+        got = _extract_mc_letter(txt)
         if not got:
             return False, "no_mc_letter_found", False
         return got == want, f"got={got},exp={want}", False

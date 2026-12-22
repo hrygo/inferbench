@@ -106,7 +106,7 @@ function pushActivityEvent(raw) {
     type: String((parsed && parsed.type) || "event"),
     label: meta.label,
     cat: meta.cat,
-    actor: parsed && parsed.actor ? actorLabel(parsed.actor) : "",
+    actor: parsed && parsed.actor_name ? String(parsed.actor_name) : (parsed && parsed.actor ? actorLabel(parsed.actor) : ""),
     experimentId: parsed && parsed.experiment_id ? String(parsed.experiment_id) : "",
     stageName: parsed && parsed.stage_name ? String(parsed.stage_name) : "",
     nodeId: parsed && parsed.node_id ? String(parsed.node_id) : "",

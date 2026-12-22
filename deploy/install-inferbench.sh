@@ -505,7 +505,7 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
-    if ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor)"; then
+    if ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor --token-file "$TOKEN_SOURCE")"; then
       printf '%s\n' "$DOCTOR_OUT" >&2
       echo "ERROR: installed services failed readiness checks" >&2
       exit 1

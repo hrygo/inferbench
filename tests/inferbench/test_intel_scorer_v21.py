@@ -1,4 +1,4 @@
-"""Unit tests for v2.1 real-suite intel sanitization and grading."""
+"""Unit tests for real-suite intel sanitization and grading."""
 
 from __future__ import annotations
 
@@ -100,9 +100,14 @@ def test_sanitize_extracts_openai_response_and_drops_sensitive_fields() -> None:
     assert "public_test_cases" in coding_rec["problem"]
 
     scored = IntelSandboxScorer().score_intel_records(sanitized["records"], source_sha256=SHA)
-    assert scored["scorer_version"] == SCORER_VERSION == "v2.1"
+    assert scored["scorer_version"] == SCORER_VERSION == "v2.4"
     assert scored["total_count"] == 2
     assert scored["passed_count"] == 2
+    assert set(scored["dimensions"]) == {"tool_planning", "code_generation"}
+    assert scored["dimension_labels"] == {
+        "code_generation": "代码生成",
+        "tool_planning": "工具规划",
+    }
     assert scored["empty_content_count"] == 0
     assert scored["think_tag_leak_count"] == 0
     assert scored["coded_count"] == 1
@@ -221,7 +226,7 @@ def test_agentic_accepts_fenced_and_prose_wrapped_tool_json() -> None:
     assert res["verdict"] == "PASS"
 
 
-def test_code_exec_disabled_reports_error_and_omlx_suite_name() -> None:
+def test_code_exec_disabled_reports_error_and_unified_suite_name() -> None:
     res = IntelSandboxScorer(enable_code_exec=False).score_intel_records(
         [
             {
@@ -265,7 +270,7 @@ def test_code_exec_disabled_reports_error_and_omlx_suite_name() -> None:
 
                 tar.addfile(info, io.BytesIO(data))
         payload = WarehouseBundleIngestor._read_intel_tar_payload(tar_path)
-        assert payload["suite_name"] == "omlx_464"
+        assert payload["suite_name"] == "builtin_intelligence_500"
 
 
 def test_analyzer_picks_latest_artifact_per_member_path() -> None:

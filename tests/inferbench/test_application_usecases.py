@@ -272,12 +272,9 @@ class TestApplicationUseCases(unittest.TestCase):
         second_exp = self.repo.get_experiment(second.experiment.experiment_id)
         second_run = self.repo.get_run_by_idempotency_key("idem_conflict_2")
         self.assertIsNotNone(second_exp)
-        self.assertIsNotNone(second_run)
-        assert second_exp is not None and second_run is not None
-        self.assertEqual(second_exp.status, ExperimentStatus.FAILED)
-        self.assertEqual(second_run.status, ExperimentStatus.FAILED)
-        self.assertEqual(second_run.summary["overall_verdict"], "FAIL")
-        self.assertIn("leased by run", second_run.summary["error"]["message"])
+        self.assertIsNone(second_run)
+        assert second_exp is not None
+        self.assertEqual(second_exp.status, ExperimentStatus.DRAFT)
 
         release.set()
         worker.join(timeout=5.0)

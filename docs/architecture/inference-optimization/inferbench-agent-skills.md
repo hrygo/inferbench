@@ -2,6 +2,8 @@
 
 InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**（Linux 全功能离线发行包与 `.run` 统一携带全部 8 个；Apple Silicon macOS 分析包携带 `inferbench-analysis` + `inferbench-qa` 两个；wheel/sdist 不携带 Skills 目录），与 6 视图 Web UI **100% 并行**。所有控制面与执行面操作均经由 Control Plane HTTP / `inferbench api` 发起，支持完全脱离 UI 完成 Day-0 初始化、节点纳管、拓扑审计、发压规划、确认执行、实时观测、脱敏导出、离线分析与质量门禁全链路。
 
+> **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
+
 当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **38 个 Control Plane 工具**（`tools` 32 个 + `node_deploy_tools` 6 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
@@ -15,7 +17,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 | **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性**：集群总览、单卡矩阵、历史降采样遥测（`raw`/`1m`/`15m`）、15s 滑动窗口进度、脱敏进程指纹、采样器远程启停与统一告警事件 | 拓扑拼接、离线归档入库 |
 | **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、Union-Find 全局图与 revision 变更审计 | SSH 部署、实时遥测曲线 |
 | **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、`build-kit --emit-run`、全量离线包与 11 个发行资产逐包校验（含 `SHA256SUMS`）、`ErrorEnvelope` 三层分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划 |
-| **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、5D 智力判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
+| **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、统一 500 题智能判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
 
 每个 Skill 均采用渐进披露结构：`SKILL.md`（精简操作手册）+ `agents/openai.yaml`（界面元信息）+ `references/*.md`（深度参数、契约与排障速查）。
 
@@ -29,7 +31,34 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 - **Apple Silicon macOS**：仅 `inferbench-analysis-macos-arm64-<date>.tar.gz`（路径 E），做离线分析与 Docker Desktop 本机 K8s 仿真；不提供原生控制面、`.run` 或 launchd/systemd。
 - **发行验证**：`inferbench-qa` 的 `release-assets-and-verification.md` 逐包列明 11 个 Release 资产 + `SHA256SUMS` 的平台、用途与验收命令；GitHub CI 的 `offline-install-smoke` 用真实 Docker 验证 all-in-one、控制面 SSH 逐节点部署与独立 Agent 安装，直到 3 个节点全部 `online`。
 
-## 2. Web UI 6 视图 ↔ Agent-First 并行对照
+## 2. 远程 Agent 接入与个人 Token
+
+控制面直接分发 skills 与工具契约（全部受个人 Token 保护，无凭据泄漏）：
+
+| 端点 | 说明 |
+|---|---|
+| `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
+| `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 38 工具契约 |
+| `GET /v1/agent/bundle` | 全部 8 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |
+
+认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
+
+- **个人 Token**：`INFERBENCH_TOKEN` 是使用者个人 Token 的首选环境变量；CLI 优先级为显式 `--token-file`（`--cluster-token` 仅兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量）。共享 `dsh-client.env` 不再写入管理员 Token。
+- **管理员/服务 Token**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报/刷新、遥测采样器启停、删除节点仅接受管理员 Token；确认与中止实验仅限实验创建人或管理员。显示名必须唯一且不能与管理员显示名相同。
+- **SSE 认证**：浏览器 `EventSource` 不能自定义请求头，Web UI 先用认证头调用 `POST /v1/events/ticket` 换取 120s 短期票据，再连接 `GET /v1/events?ticket=<ticket>`；个人 Token 不进入 URL 或访问日志。
+- **技能目录发现**：控制面依次查找 `--skills-dir`、`INFERBENCH_SKILLS_DIR`、安装根 `.agents/skills` 与 `inferbench/interfaces/dsh_skills/skills`；缺失时 `manifest.skills_available=false` 并在 skill 端点返回 404。
+
+远程使用示例：
+
+```bash
+export INFERBENCH_CONTROL_URL="http://<control-host>:8800"
+export INFERBENCH_TOKEN="<your-personal-token>"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/manifest"
+curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/skills/inferbench-operator"
+```
+
+## 3. Web UI 6 视图 ↔ Agent-First 并行对照
 
 | Web UI 视图 | 主责 Skills | 等价 `inferbench api` 子命令 |
 |---|---|---|
@@ -40,7 +69,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 | `topology`（拓扑） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
 | `activity`（活动） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
 
-## 3. 端到端协作流
+## 4. 端到端协作流
 
 ```text
 用户自然语言请求（完全脱离 Web UI）
@@ -59,11 +88,11 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 4. 工具契约（38 个工具全量映射）
+## 5. 工具契约（38 个工具全量映射）
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 32 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
 
-### 4.1 `tools`（32 个）
+### 5.1 `tools`（32 个）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|
@@ -100,7 +129,7 @@ inferbench-operator（Agent-First 主控编排）
 | `get_export` | `GET /v1/exports/{export_id}` | `get-export` | `inferbench-operator` |
 | `download_export` | `GET /v1/exports/{export_id}/download` | `download-export` | `inferbench-operator` |
 
-### 4.2 `node_deploy_tools`（6 个，HTTP / Web UI / CLI 三轨可用）
+### 5.2 `node_deploy_tools`（6 个，HTTP / Web UI / CLI 三轨可用）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|
@@ -115,7 +144,7 @@ inferbench-operator（Agent-First 主控编排）
 
 > **开箱与统一打包约定**：`OfflineKitBuilder` 将全部 8 个技能（含 `inferbench-analysis`）、完整离线分析与证据仓模块、本总览、`tool_contract.json` 与 `QUICKSTART.md` 一并打入离线包，同时支持导出脱敏分析包（`handback_v2`）供独立分析或共享。`build-kit --emit-run` 产出 `inferbench-installer-<arch>-<date>.run` 自解压主安装器；`inferbench-service <control|agent> start|stop|restart|status|logs` 统一管理 systemd 与纯进程模式；`inferbench doctor --strict` 校验全部 6 项就绪指标（`python_runtime` / `core_dependencies` / `client_env` / `skills_and_contract` / `external_toolchains` / `control_plane`）。面向 Apple Silicon 的 `build-analysis-bundle` 另行产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`：内嵌 macOS ARM64 Python 运行时、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa` 两个技能与 `deploy/k8s/`，仅用于离线分析和本机 K8s 仿真宿主（Control Plane / Agent 仍为 Linux arm64 容器），不提供原生 macOS 控制面、launchd/systemd 或 `.run`。
 
-## 5. 体系级共享红线
+## 6. 体系级共享红线
 
 1. **先确认后执行**：任何实验调用 `confirm` / `run-e2e` 前必须展示完整阶段矩阵、预估耗时与 `warnings` 并获人工确认。
 2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 或最新 S0 采集为准。

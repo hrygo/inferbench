@@ -4,9 +4,36 @@
   "protocol_version": "1.0",
   "base_url_env": "INFERBENCH_CONTROL_URL",
   "client_env_autoload": "/etc/inferbench/dsh-client.env",
-  "auth_header": "X-Cluster-Token: ${INFERBENCH_CLUSTER_TOKEN}",
+  "auth_header": "X-Cluster-Token: ${INFERBENCH_TOKEN}",
+  "bearer_auth_header": "Authorization: Bearer ${INFERBENCH_TOKEN}",
+  "token_env": "INFERBENCH_TOKEN",
+  "admin_token_env": "INFERBENCH_CLUSTER_TOKEN",
   "actor_header": "X-Actor: dsh_agent",
   "cli_wrapper": "inferbench api <action>",
+  "remote_transport": {
+    "protocol": "http",
+    "manifest": "/v1/agent/manifest",
+    "skills": "/v1/agent/skills/{name}",
+    "tool_contract": "/v1/agent/tool-contract",
+    "bundle": "/v1/agent/bundle",
+    "openapi": "/openapi.json",
+    "personal_token_env": "INFERBENCH_TOKEN",
+    "auth_headers": ["X-Cluster-Token", "Authorization: Bearer"],
+    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, topology refresh/ingest, sampler start/stop) require the admin token; confirm/abort require the experiment owner or admin."
+  },
+  "admin_only_tools": [
+    "register_node",
+    "upload_agent_package",
+    "test_node_ssh",
+    "deploy_node_agent",
+    "delete_node",
+    "get_bootstrap_command",
+    "start_node_sampler",
+    "stop_node_sampler",
+    "refresh_node_topology",
+    "refresh_all_topologies"
+  ],
+  "owner_or_admin_tools": ["confirm_experiment", "abort_experiment"],
   "cli_ootb_helpers": [
     "inferbench doctor --strict",
     "inferbench atoms list",
@@ -61,7 +88,7 @@
       "path": "/v1/nodes",
       "cli_subcommand": "nodes",
       "skill": "inferbench-fleet",
-      "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, and external runner capabilities."
+      "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, external runner capabilities, active execution lease owner, and shared planning occupants."
     },
     {
       "name": "register_node",
@@ -135,7 +162,7 @@
       "path": "/v1/experiments",
       "cli_subcommand": "experiments",
       "skill": "inferbench-operator",
-      "description": "List experiments recorded in the control plane ledger."
+      "description": "List experiments recorded in the control plane ledger, including creator display name and target nodes."
     },
     {
       "name": "plan_experiment",
@@ -143,7 +170,7 @@
       "path": "/v1/experiments/plan",
       "cli_subcommand": "plan",
       "skill": "inferbench-operator",
-      "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan.",
+      "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan with a shared target-node planning claim visible to all users.",
       "input_schema": {
         "type": "object",
         "required": ["name", "stages"],
@@ -186,7 +213,7 @@
       "path": "/v1/experiments/{experiment_id}/confirm",
       "cli_subcommand": "confirm",
       "skill": "inferbench-operator",
-      "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key) to launch unattended autonomous execution.",
+      "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key), acquire every planned target node exclusively, and launch unattended autonomous execution.",
       "headers": ["If-Match", "Idempotency-Key", "X-Actor"]
     },
     {
@@ -263,7 +290,7 @@
       "path": "/v1/nodes/{node_id}/telemetry/sampler/start",
       "cli_subcommand": "sampler-start",
       "skill": "inferbench-observability",
-      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane."
+      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane. Requires the admin token."
     },
     {
       "name": "stop_node_sampler",
@@ -271,7 +298,7 @@
       "path": "/v1/nodes/{node_id}/telemetry/sampler/stop",
       "cli_subcommand": "sampler-stop",
       "skill": "inferbench-observability",
-      "description": "Stop the background telemetry sampler on a node via the Control Plane."
+      "description": "Stop the background telemetry sampler on a node via the Control Plane. Requires the admin token."
     },
     {
       "name": "get_node_topology",
@@ -287,7 +314,7 @@
       "path": "/v1/nodes/{node_id}/topology/refresh",
       "cli_subcommand": "node-topology-refresh",
       "skill": "inferbench-topology",
-      "description": "Trigger an immediate pull-refresh of a node's topology snapshot via its Node Agent and record any revision change."
+      "description": "Trigger an immediate pull-refresh of a node's topology snapshot via its Node Agent and record any revision change. Requires the admin token."
     },
     {
       "name": "get_global_topology",
@@ -312,7 +339,7 @@
       "path": "/v1/topology/refresh-all",
       "cli_subcommand": "topology-refresh-all",
       "skill": "inferbench-topology",
-      "description": "Trigger topology refresh across all online compute nodes and rebuild the global cluster graph."
+      "description": "Trigger topology refresh across all online compute nodes and rebuild the global cluster graph. Requires the admin token."
     },
     {
       "name": "get_job",
@@ -356,7 +383,7 @@
       "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
     }
   ],
-  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). SSH passwords are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
+  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
   "node_deploy_tools": [
     {
       "name": "list_agent_packages",

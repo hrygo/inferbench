@@ -113,7 +113,8 @@ function renderNodeSelect() {
   let html = '<option value="">' + (onlineIds.size ? "选择在线节点…" : "暂无在线节点") + '</option>';
   for (const n of nodes) {
     const st = String(n.status || "unknown").toLowerCase();
-    html += '<option value="' + esc(n.node_id) + '"' + (st === "online" ? "" : " disabled") + '>' + esc(n.node_id) + ' · ' + esc(NODE_LABELS[st] || st) + '</option>';
+    const usage = n.lease_holder ? ('实验中 · ' + n.lease_holder) : (Array.isArray(n.planned_by) && n.planned_by.length ? ('规划中 · ' + n.planned_by.join("、")) : "空闲");
+    html += '<option value="' + esc(n.node_id) + '"' + (st === "online" ? "" : " disabled") + '>' + esc(n.node_id) + ' · ' + esc(NODE_LABELS[st] || st) + ' · ' + esc(usage) + '</option>';
   }
   if (ui.qpNode.innerHTML !== html) ui.qpNode.innerHTML = html;
   ui.qpNode.value = state.selectedNode;
@@ -135,9 +136,10 @@ function renderComposeNodeCards() {
     const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
     const ports = Array.isArray(caps.listening_ports) && caps.listening_ports.length ? "端口 " + caps.listening_ports.join(",") : "默认 8000";
     const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + " · " + (node.card_count !== undefined ? node.card_count + " 卡" : "—");
+    const usage = node.lease_holder ? ('实验中 · ' + node.lease_holder) : (Array.isArray(node.planned_by) && node.planned_by.length ? ('规划中 · ' + node.planned_by.join("、")) : "空闲可规划");
     return '<button class="node-pick-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-disabled") + '" type="button" role="radio" aria-checked="' + (selected ? "true" : "false") + '" data-pick-node="' + esc(node.node_id) + '"' + (isOnline ? "" : " disabled") + '>' +
       '<span class="node-pick-top"><span class="node-pick-id">' + esc(node.node_id) + '</span>' + nodeBadge(st) + '</span>' +
-      '<span class="node-pick-spec">' + esc(spec) + '</span><span class="node-pick-ports">' + esc(ports) + '</span></button>';
+      '<span class="node-pick-spec">' + esc(spec) + '</span><span class="node-pick-ports">' + esc(ports) + ' · ' + esc(usage) + '</span></button>';
   }).join("");
 }
 

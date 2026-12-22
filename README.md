@@ -28,7 +28,7 @@
 | **生产安全** | 易误打生产、并发互踩 | **两阶段人工确认** + 独占租约看门狗 + **HBM ≥ 95% 实时熔断** |
 | **场景真实性** | 短 Prompt 闭环压测失真 | **双模 × 四引擎**，内置 **24 个 Profile**、**19 个原子实验**、**7 套场景配方** |
 | **拓扑与观测** | 依赖人工表格与命名猜测 | 自动识别 SGLang / vLLM / MindIE 并行策略与 PD 角色，**15s 滑窗实时监控** |
-| **评估与合规** | 日志散落、易混入原文 | 脱敏离线分析包 + **不可篡改的结果记录** + 4 类离线分析（含 5 维质量评测） |
+| **评估与合规** | 日志散落、易混入原文 | 脱敏离线分析包 + **不可篡改的结果记录** + 4 类离线分析（含统一 500 题智能题库与分层判分） |
 | **离线交付** | 依赖外网装包、难回滚 | 支持 `x86_64` / `aarch64` **离线自解压安装**，升级失败 **60s 自动回滚** |
 
 ## 3 分钟快速上手
@@ -94,7 +94,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 
 ## 安全与合规
 
-- **最小权限与鉴权**：受保护接口强制校验访问令牌（恒定时间比对）与协议版本；SSH 密码不通过命令行明文参数传递、不写入磁盘或日志。
+- **轻量多人协作**：控制面支持一个管理员集群 Token 和多个用户 Token；用户 Token 映射为显示名，所有实验与节点占用互相可见，规划阶段共享目标占用、执行阶段独占全部目标节点。Agent Skills 以 Control Plane HTTP API 为第一等传输，任意 Agent 只需 Control Plane 地址与使用者自己的 `INFERBENCH_TOKEN` 即可通过 `/v1/agent/manifest` 获取技能并执行，无需本机 CLI。SSH 密码不通过命令行明文参数传递、不写入磁盘或日志。
 - **不留存原始正文**：逐请求追踪严禁记录 prompt / response 正文；导出前执行密钥扫描，检出未脱敏内容自动拒导。
 - **生产防误触**：压测执行须经人工确认并持有独占租约，显存占用达 95% 时自动停止；已保存的测试记录不可篡改。
 
@@ -107,6 +107,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 | [部署与配置](docs/deployment.md) | 离线 `.run` 安装器、多节点 SSH 纳管、环境变量、离线分析与 CLI 命令参考 |
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、遥测存储、拓扑发现与领域不变量 |
 | [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+7 技能职责、38 个工具契约与同步门禁 |
+| [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题 Qwen4 基线、评测协议与分维度结果 |
 | [贡献指南](CONTRIBUTING.md) | 本地开发环境、代码规范、测试与提交流程 |
 | [安全政策](SECURITY.md) | 安全边界说明与漏洞披露渠道 |
 | [变更日志](CHANGELOG.md) | 版本演进与发布记录 |

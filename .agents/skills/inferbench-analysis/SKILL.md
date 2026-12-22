@@ -1,6 +1,6 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/5D/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
@@ -8,6 +8,10 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 > **部署与分发说明**：本技能随 Linux 离线发行包（`.run` / `inferbench-offline-kit-*.tar.gz`）与 Apple Silicon macOS 分析包分发，既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
 
 ## 0. 安装形态与初始化
+
+> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`（或本机已装 CLI 时 `inferbench api download-export --export-id <id> --output <path>`）。
+
+> **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 `.run` 安装器；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
 
 | 形态 | 初始化 | 边界 |
 |---|---|---|
@@ -32,7 +36,7 @@ cd "$HOME/inferbench-analysis"
 ## 1. 核心 CLI 工作流
 
 ```bash
-# 1) 一站式离线闭环分析（校验解包 + S0 审计 + 5D 判分 + TP4 分诊 + MD/JSON/HTML）
+# 1) 一站式离线闭环分析（校验解包 + S0 审计 + 统一 500 题智能判分 + TP4 分诊 + MD/JSON/HTML）
 inferbench analyze --archive handback_v2_<id>.tar.gz --output-dir out/report
 
 # 2) 初始化并摄入本地证据仓（原始包进 quarantine/，净化对象进 vault/ + SQLite WAL）
@@ -66,7 +70,7 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
 
 - **`BundleIngestor`**：校验 `manifest.json`（`inferbench.export.v1`）与文件 SHA-256，防御路径穿越与超限成员。
 - **`S0Auditor`**：`iommu=pt`、`cgroup`、`lspci_acs`、脱敏 `env_comm` 审计；二进制 GiB 反推 KV `B/token/rank`；启动脚本 AST 审计；生成 S1 `2×TP4 vs 1×TP8` 对照方案。
-- **`IntelSandboxScorer`（v2.1 真实套件）**：`general`、`agentic`、`multineedle`、`parity`（`max_logprob_diff <= 0.05`）与隔离 `python -I -B -c` 超时沙箱 `coding` 五维判分。
+- **`IntelSandboxScorer`（v2.4）**：判分覆盖 `general_reasoning`（通用推理）、`tool_planning`（工具规划）、`context_retrieval`（上下文检索）、`deterministic_execution`（确定性执行）、`code_generation`（代码生成）、`math_word_problems`（数学应用题）、`chinese_subject_knowledge`（中文学科知识）、`multidisciplinary_subject_knowledge`（多学科知识）八个维度；旧维度自动归一到语义名称，旧来源名自动归一到统一题库 `builtin_intelligence_500`。整数按 `Decimal` 精确解析，选择题只接受末行明确选项；Python/HumanEval 在隔离超时子进程中固定随机种子执行隐藏测试。保留 `suite_version`，输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。
 - **`TPQualityTriageEngine`**：归因 TP4 质量退化至 H1–H6 根因假设（如 `H1_LOGPROB_DRIFT`、`H2_TEMPLATE_OR_REASONING_LEAK`、`H4_LONG_CONTEXT_ATTENTION_DEGRADATION`）。
 - **元数据抽取（v2.2–v2.3）**：白名单提取 host baseline、SGLang `/get_server_info`、`/v1/models`、Prometheus 与 S0 硬件/启动参数。
 - **`ReportRenderer`**：一次渲染 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。

@@ -24,6 +24,8 @@ inferbench/
 5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
 6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并支持导出脱敏分析包（`handback_v2`）交由他人独立分析。`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
 
+**远程 Agent 接入**：Control Plane 通过 `GET /v1/agent/manifest`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract` 与 `GET /v1/agent/bundle` 分发 Agent Skills 与工具契约。任意具备 HTTP 能力的 Agent 只需 Control Plane 地址与使用者自己的个人 Token（`INFERBENCH_TOKEN`，请求头 `X-Cluster-Token` 或 `Authorization: Bearer`）即可执行，无需本机安装 `inferbench` CLI；控制面按 Token 解析显示名并归属实验创建人、规划占用与租约。管理员与 Control Plane → Node Agent 服务认证继续使用 `INFERBENCH_CLUSTER_TOKEN`。
+
 ## 实验状态机
 
 ```text
@@ -94,13 +96,14 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 - `SqliteExperimentRepo` 使用 WAL；schema 在 `adapters/storage/migrations/`，随包发布。
 - 实验、计划、run、stage、租约、节点、job、导出元数据持久化；原始产物由 `LocalArtifactStore` 落盘并哈希索引。
+- 目标节点采用“规划共享占用、执行独占租约”：`plan_targets` 公开记录每个草稿的创建人与目标节点；确认运行时在状态切换前一次性获取计划内全部节点租约，冲突则保持草稿，运行期间续期全部目标节点。
 - 完成后的 run 与其产物不可变；导出只读取已存在产物并生成新 manifest，不回写源数据。
 - 导出前做密钥模式扫描（OpenAI key、HF token、Bearer、`X-Cluster-Token`、密码 / DSN 等）。`auto_redact=false` 且发现敏感内容时拒绝导出。
 
 ## 离线分析与契约
 
 - `BundleIngestor` 解包 `handback_v2`，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
-- `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`：五维智力判分；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
+- `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`（v2.4）：对内置统一 500 题智能题库按 8 个语义维度判分，输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`，并对代码题执行固定随机种子的隔离隐藏测试；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
 - `LocalEvidenceVault` 把原始归档与净化内容物理分离：原始字节只进 `quarantine/`，白名单解析、秘密扫描与脱敏后的对象按 SHA-256 进 `vault/`，并提供清单校验。隔离对象不能作为周报或发布引用。
 - `SqliteEvidenceWarehouse` 使用 WAL、外键与 schema 版本，保存摄入批次、逐轮文件身份、原始观测、派生分析、质量结果和不可变修订；同一基名位于不同轮次时不会被折叠。
 - `PublicationBridge` 从封存修订生成严格、不超过 16 KiB、无本地路径的 `tuning-evidence-publication/v2` 文档，带域分隔摘要与 CAS 修订语义。`--portal-url` 模式把文档 POST 到周报台账；周报 PostgreSQL 只保留计划、业务裁决、负责人、采纳/回滚和机器投影，不接收原始压测包或重明细。

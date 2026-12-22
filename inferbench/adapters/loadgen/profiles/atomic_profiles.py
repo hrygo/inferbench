@@ -46,6 +46,18 @@ def _build_repo_context(target_tokens: int, *, seed: int = 42, salt: str = "") -
     return header + body
 
 
+def _pad_prompt_tokens(base_text: str, target_tokens: int, *, seed: int = 42, salt: str = "context") -> str:
+    """Pad a deterministic prompt so its ~4-char/token size matches the stage budget."""
+
+    target_chars = max(0, int(target_tokens)) * 4
+    # Reserve room for JSON/message framing used by the OpenAI-compatible payload.
+    need_chars = target_chars - len(base_text) - 24
+    if need_chars <= 0:
+        return base_text
+    filler = _build_repo_context(max(1, (need_chars + 3) // 4), seed=seed, salt=salt)
+    return f"{base_text}\n\n{filler[:need_chars]}"
+
+
 def _chat_payload(
     *,
     model: str,
@@ -98,7 +110,7 @@ def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
             tmpl = "prefix_warm"
             is_cold = False
         suffix = _build_repo_context(suffix_tokens, seed=seed + i, salt=f"task-{i}")
-        content = f"{prefix}\n\n# Task {i}\nReview SchedulerQueue and return a concise patch:\n{suffix[:256]}"
+        content = f"{prefix}\n\n# Task {i}\nReview SchedulerQueue and return a concise patch:\n{suffix}"
         requests.append(
             PlannedRequest(
                 req_id=f"pcw_{phase}_{i:03d}",
@@ -159,7 +171,7 @@ def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest
     for i in range(max(1, spec.num_requests)):
         branch_id = i % branch_factor
         depth_idx = i // branch_factor
-        branch_prefix = _build_repo_context(branch_tokens // 2, seed=seed + branch_id, salt=f"branch-{branch_id}")
+        branch_prefix = _build_repo_context(branch_tokens, seed=seed + branch_id, salt=f"branch-{branch_id}")
         step_prompt = f"Branch {branch_id} depth {depth_idx}: implement unit test and edge-case validation."
         content = f"{root_context}\n{branch_prefix}\n{step_prompt}"
         requests.append(
@@ -261,8 +273,14 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         prompt = prompts[i % len(prompts)]
+        padded_prompt = _pad_prompt_tokens(
+            prompt,
+            max(128, spec.prompt_tokens - len(system) // 4),
+            seed=1000 + i,
+            salt="tool-gate-context",
+        )
         payload = _apply_thinking_control(
-            _chat_payload(model=spec.model, system=system, content=prompt, max_tokens=spec.max_tokens),
+            _chat_payload(model=spec.model, system=system, content=padded_prompt, max_tokens=spec.max_tokens),
             spec,
         )
         requests.append(
@@ -292,15 +310,22 @@ def build_heavy_tail_replay_requests(spec: StageSpec) -> list[PlannedRequest]:
     medium_tokens = max(normal_tokens * 2, tail_tokens // 2)
     total = max(1, spec.num_requests)
 
+    # Use deterministic stratification instead of low-sample Bernoulli draws so
+    # 25-request runs still reflect the documented 90/8/2 workload shape.
+    medium_count = int(round(total * 0.08))
+    tail_count = int(round(total * 0.02))
+    if total >= 10:
+        medium_count = max(1, medium_count)
+        tail_count = max(1, tail_count)
+    medium_count = min(medium_count, max(0, total - tail_count))
+    normal_count = max(0, total - medium_count - tail_count)
+    buckets = ["normal"] * normal_count + ["medium_long"] * medium_count + ["tail_gt40k"] * tail_count
+    rng.shuffle(buckets)
+
     requests: list[PlannedRequest] = []
     for i in range(total):
-        r = rng.random()
-        if r < 0.02 or (i == total - 1 and total >= 10):
-            bucket, ptok = "tail_gt40k", tail_tokens
-        elif r < 0.10:
-            bucket, ptok = "medium_long", medium_tokens
-        else:
-            bucket, ptok = "normal", normal_tokens
+        bucket = buckets[i]
+        ptok = {"tail_gt40k": tail_tokens, "medium_long": medium_tokens, "normal": normal_tokens}[bucket]
         content = _build_repo_context(ptok, seed=seed + i, salt=f"ht-{bucket}-{i}")
         requests.append(
             PlannedRequest(

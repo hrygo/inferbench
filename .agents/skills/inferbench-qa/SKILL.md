@@ -7,6 +7,8 @@ description: 执行 InferBench 离线发行包构建校验、回归门禁、Agen
 
 保障 `inferbench/`、`deploy/`、`.agents/skills/` 与 `tests/inferbench/` 回归常绿，守护完整离线包完整性、Clean Architecture 边界与 Agent-First 全量契约一致性。
 
+> **适用范围**：本技能面向仓库/构建机上的质量门禁与故障分诊；仅通过远程 Control Plane 使用 Agent Skills 的普通用户无需执行本技能，直接按 `$inferbench-operator` 使用自己的 `INFERBENCH_TOKEN` 即可。
+
 ## 1. 标准回归门禁
 
 改动代码、部署脚本、技能或 `tool_contract.json` 后按顺序执行：
@@ -35,6 +37,7 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 ## 2. 核心专项回归清单
 
 - `tests/inferbench/test_agent_skills_sync.py`：8 个 Skill 的 frontmatter / `openai.yaml` / `references/`、38 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
 - `tests/inferbench/test_release_workflow.py`：CI/Release 工作流、Release Note 逐包平台与用途清单、安装器 Docker 冒烟接线与发布资产完整性。
@@ -50,7 +53,7 @@ inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-run
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
-- 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`）。
+- 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `bash inferbench-*.run --verify-only` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
 - GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证：all-in-one 控制面与本机 Agent → 包上传 → 控制面 SSH 部署（统一 `.run` 自动 `--mode agent`）→ 独立 Agent 节点手工加入 → 3 个节点全部 `online` 且每台 `doctor --strict` 为 `PASS`。

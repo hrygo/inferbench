@@ -10,6 +10,7 @@ const $ = (id) => document.getElementById(id);
 const ui = {};
 const state = {
   connected: false,
+  currentUser: "",
   view: "overview",
   health: null,
   nodes: [],
@@ -103,6 +104,22 @@ function setToken(token) {
     if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
     else window.sessionStorage.removeItem(TOKEN_KEY);
   } catch (err) { /* session storage blocked */ }
+  if (!token) setCurrentUser("");
+}
+
+function setCurrentUser(name) {
+  const value = String(name || "").trim();
+  state.currentUser = value;
+  const box = $("sidebar-user");
+  if (!box) return;
+  const nameNode = $("sidebar-user-name");
+  const avatarNode = $("sidebar-user-avatar");
+  if (nameNode) {
+    nameNode.textContent = value;
+    nameNode.title = value && Array.from(value).length > 8 ? value : "";
+  }
+  if (avatarNode) avatarNode.textContent = value ? Array.from(value)[0] : "";
+  box.hidden = !value;
 }
 
 function getLastTargetsText() {
@@ -183,11 +200,16 @@ async function fetchJson(url, options, tokenOverride) {
     throw err;
   }
   if (!resp.ok) {
+    if (resp.status === 401 && typeof tokenOverride !== "string") setCurrentUser("");
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }
     const err = new Error(extractErrorMessage(text) || ("请求失败（HTTP " + resp.status + "）"));
     err.status = resp.status;
     throw err;
+  }
+  const encodedUser = resp.headers.get("X-InferBench-User");
+  if (encodedUser) {
+    try { setCurrentUser(decodeURIComponent(encodedUser)); } catch (err) { /* optional display metadata */ }
   }
   if (resp.status === 204) return null;
   try { return await resp.json(); } catch (err) { throw new Error("控制面返回了无法解析的响应。"); }
@@ -198,8 +220,11 @@ function friendlyError(err) {
   if (err && (err.network || /failed to fetch|networkerror|load failed|network request failed/i.test(raw))) {
     return "无法连接控制面，请确认服务可达或网络正常后重试。";
   }
-  if (err && (err.status === 401 || err.status === 403)) {
-    return "Token 无效或已失效，请检查 Cluster Token 后重试。";
+  if (err && err.status === 401) {
+    return "Token 无效或已失效，请检查个人访问 Token 后重试。";
+  }
+  if (err && err.status === 403) {
+    return raw || "当前 Token 没有权限执行此操作。";
   }
   if (!raw) return "请求失败，请稍后重试。";
   return raw.length > 320 ? raw.slice(0, 320) + "…" : raw;

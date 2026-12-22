@@ -34,7 +34,13 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("POST", "/v1/nodes/{node_id}/heartbeat"),
     ("POST", "/v1/nodes/{node_id}/topology"),
     ("GET", "/v1/events"),
+    ("POST", "/v1/events/ticket"),
     ("POST", "/v1/jobs/{job_id}/wait"),
+    # Remote agent bootstrap docs (skills / contract / bundle), not experiment tools.
+    ("GET", "/v1/agent/manifest"),
+    ("GET", "/v1/agent/skills/{name}"),
+    ("GET", "/v1/agent/tool-contract"),
+    ("GET", "/v1/agent/bundle"),
 }
 
 
@@ -63,6 +69,7 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_exports.py",
         "routes_observability.py",
         "routes_topology.py",
+        "routes_agent.py",
     ):
         txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
         for method, path in pattern.findall(txt):
@@ -71,6 +78,21 @@ def _control_api_routes() -> set[tuple[str, str]]:
 
 
 class TestAgentSkillsSync(unittest.TestCase):
+    def test_skills_are_http_first_with_personal_token(self) -> None:
+        for name in (
+            "inferbench-operator",
+            "inferbench-loadgen",
+            "inferbench-fleet",
+            "inferbench-observability",
+            "inferbench-topology",
+        ):
+            text = _skill_text(name)
+            self.assertIn("/v1/agent/manifest", text, name)
+            self.assertIn("INFERBENCH_TOKEN", text, name)
+            self.assertIn("X-Cluster-Token", text, name)
+        self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
+        self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
+
     def test_eight_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
