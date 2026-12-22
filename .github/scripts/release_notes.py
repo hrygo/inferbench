@@ -85,7 +85,7 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             platform=_LINUX_PLATFORM[arch],
             purpose=(
                 "自包含离线工具包，含完整控制面、节点 Agent、拓扑/可观测、离线分析、证据仓、"
-                "8 个 Skills、便携 Python 运行时与外部压测工具；用于离线安装、内网分发或自定义封装。"
+                "10 个 Agent Skills、AGENTS.md、便携 Python 运行时与外部压测工具；用于离线安装、内网分发或自定义封装。"
             ),
         )
 
