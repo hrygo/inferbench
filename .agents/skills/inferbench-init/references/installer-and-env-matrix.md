@@ -50,7 +50,8 @@
 | 变量 | 组件 | 说明 |
 |---|---|---|
 | `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL |
-| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 集群共享 Token（恒定时间比对） |
+| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 管理员与 Control Plane → Agent 服务 Token（恒定时间比对） |
+| `INFERBENCH_USER_TOKENS_FILE` / `INFERBENCH_ADMIN_NAME` | Control | 轻量多用户 Token 映射文件与管理员显示名 |
 | `INFERBENCH_ENV_FILE` | CLI | 覆盖默认 `/etc/inferbench/dsh-client.env` |
 | `INFERBENCH_BIN` | CLI / shell | 安装器写入 `dsh-client.env` 的 CLI 路径 |
 | `INFERBENCH_CONTROL_PORT` / `INFERBENCH_AGENT_PORT` | Control / Agent | 监听端口（默认 `8800` / `8810`） |

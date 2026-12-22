@@ -58,6 +58,7 @@ class PlanExperimentUseCase:
         stages: Sequence[StageSpec],
         description: str = "",
         actor: ActorKind = ActorKind.HUMAN,
+        owner_name: str = "",
         notes: str = "",
     ) -> PlanValidationResult:
         if not stages:
@@ -78,7 +79,11 @@ class PlanExperimentUseCase:
                 warnings.append(f"Node {st.node_id} is degraded (clock_skew_ms={node.clock_skew_ms})")
             active_lease = self._repo.get_lease(st.node_id)
             if active_lease is not None:
-                warnings.append(f"Node {st.node_id} currently leased by {active_lease.run_id}")
+                owner = active_lease.owner_name or active_lease.holder or "unknown"
+                warnings.append(
+                    f"Node {st.node_id} is currently running {owner}'s experiment "
+                    f"({active_lease.experiment_id or active_lease.run_id}); planning is allowed and execution can retry later"
+                )
             if (
                 st.engine == LoadGenEngine.HTTPX
                 and st.profile != "env_probe"
@@ -122,6 +127,7 @@ class PlanExperimentUseCase:
             name=name,
             description=description,
             created_by=actor,
+            owner_name=str(owner_name or actor.value),
             status=ExperimentStatus.DRAFT,
             resource_version=1,
             created_at=now_iso,
@@ -145,7 +151,13 @@ class PlanExperimentUseCase:
                 action="plan_experiment",
                 target_type="experiment",
                 target_id=exp_id,
-                detail={"plan_id": plan_id, "stage_count": len(stage_tuple), "warnings": warnings},
+                detail={
+                    "plan_id": plan_id,
+                    "stage_count": len(stage_tuple),
+                    "target_nodes": sorted({stage.node_id for stage in stage_tuple}),
+                    "owner_name": exp.owner_name,
+                    "warnings": warnings,
+                },
             )
         )
         return PlanValidationResult(experiment=exp, plan=plan, warnings=tuple(warnings))

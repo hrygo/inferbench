@@ -69,6 +69,17 @@ class SqliteExperimentRepo:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
+            # Existing single-file control-plane databases predate the lightweight
+            # owner/lock metadata. Additive ALTERs keep upgrades in place.
+            self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+        columns = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     # --- Nodes ---
 
@@ -126,6 +137,7 @@ class SqliteExperimentRepo:
     def delete_node(self, node_id: str) -> bool:
         with self._write_lock, self._connect() as conn:
             conn.execute("DELETE FROM node_topology_snapshots WHERE node_id = ?", (node_id,))
+            conn.execute("DELETE FROM plan_targets WHERE node_id = ?", (node_id,))
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
 
@@ -166,15 +178,16 @@ class SqliteExperimentRepo:
             conn.execute(
                 """
                 INSERT INTO experiments (
-                    experiment_id, name, description, created_by, status,
+                    experiment_id, name, description, created_by, owner_name, status,
                     resource_version, created_at, confirmed_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exp.experiment_id,
                     exp.name,
                     exp.description,
                     exp.created_by.value,
+                    exp.owner_name,
                     exp.status.value,
                     exp.resource_version,
                     exp.created_at,
@@ -199,6 +212,18 @@ class SqliteExperimentRepo:
                     plan.created_at,
                 ),
             )
+            for node_id in sorted({stage.node_id for stage in plan.stages if stage.node_id}):
+                conn.execute(
+                    """
+                    INSERT INTO plan_targets (experiment_id, plan_id, node_id, owner_name, created_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(experiment_id, node_id) DO UPDATE SET
+                        plan_id = excluded.plan_id,
+                        owner_name = excluded.owner_name,
+                        created_at = excluded.created_at
+                    """,
+                    (exp.experiment_id, plan.plan_id, node_id, exp.owner_name, exp.created_at),
+                )
         return exp
 
     def get_experiment(self, experiment_id: str) -> Experiment | None:
@@ -285,6 +310,12 @@ class SqliteExperimentRepo:
             )
             if cur.rowcount != 1:
                 raise OptimisticLockError(f"Concurrent modification on {experiment_id}")
+            if new_status in {
+                ExperimentStatus.COMPLETED,
+                ExperimentStatus.FAILED,
+                ExperimentStatus.ABORTED,
+            }:
+                conn.execute("DELETE FROM plan_targets WHERE experiment_id = ?", (experiment_id,))
             updated = conn.execute(
                 "SELECT * FROM experiments WHERE experiment_id = ?", (experiment_id,)
             ).fetchone()
@@ -297,6 +328,7 @@ class SqliteExperimentRepo:
             name=row["name"],
             description=row["description"],
             created_by=ActorKind(row["created_by"]),
+            owner_name=str(row["owner_name"] or ""),
             status=ExperimentStatus(row["status"]),
             resource_version=int(row["resource_version"]),
             created_at=row["created_at"],
@@ -472,6 +504,33 @@ class SqliteExperimentRepo:
 
     # --- Exclusive Node Leases ---
 
+    def list_plan_targets(
+        self,
+        *,
+        node_id: str | None = None,
+        experiment_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if node_id:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if experiment_id:
+            clauses.append("experiment_id = ?")
+            params.append(experiment_id)
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM plan_targets {where} ORDER BY created_at DESC",
+                params,
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def release_plan_targets(self, experiment_id: str) -> int:
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute("DELETE FROM plan_targets WHERE experiment_id = ?", (experiment_id,))
+            return cur.rowcount
+
     def acquire_lease(self, lease: Lease) -> Lease:
         with self._write_lock, self._connect() as conn:
             existing = conn.execute(
@@ -481,16 +540,21 @@ class SqliteExperimentRepo:
                 # Allow idempotent re-acquire / renewal by same run_id or expired lease takeover
                 if existing["run_id"] != lease.run_id and existing["expires_at"] > lease.acquired_at:
                     raise LeaseConflictError(
-                        f"Node {lease.node_id} is leased by run {existing['run_id']} until {existing['expires_at']}"
+                        self._lease_conflict_message(existing)
                     )
             conn.execute(
                 """
-                INSERT INTO leases (node_id, run_id, idempotency_key, holder, acquired_at, expires_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO leases (
+                    node_id, run_id, idempotency_key, holder, owner_name, experiment_id,
+                    acquired_at, expires_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(node_id) DO UPDATE SET
                     run_id = excluded.run_id,
                     idempotency_key = excluded.idempotency_key,
                     holder = excluded.holder,
+                    owner_name = excluded.owner_name,
+                    experiment_id = excluded.experiment_id,
                     acquired_at = excluded.acquired_at,
                     expires_at = excluded.expires_at
                 """,
@@ -499,11 +563,30 @@ class SqliteExperimentRepo:
                     lease.run_id,
                     lease.idempotency_key,
                     lease.holder,
+                    lease.owner_name,
+                    lease.experiment_id,
                     lease.acquired_at,
                     lease.expires_at,
                 ),
             )
         return lease
+
+    @staticmethod
+    def _lease_conflict_message(existing: sqlite3.Row) -> str:
+        owner = str(existing["owner_name"] or existing["holder"] or "").strip()
+        experiment_id = str(existing["experiment_id"] or "").strip()
+        detail = ""
+        if owner or experiment_id:
+            parts = []
+            if owner:
+                parts.append(f"owner={owner}")
+            if experiment_id:
+                parts.append(f"experiment={experiment_id}")
+            detail = f" ({', '.join(parts)})"
+        return (
+            f"Node {existing['node_id']} is leased by run {existing['run_id']}{detail} "
+            f"until {existing['expires_at']}"
+        )
 
     def get_lease(self, node_id: str) -> Lease | None:
         with self._connect() as conn:

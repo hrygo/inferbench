@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.export.handback_v2_exporter import ExportScope
@@ -16,7 +16,7 @@ from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_rou
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
-from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError, SqliteExperimentRepo
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
@@ -43,6 +43,7 @@ from inferbench.interfaces.composition import (
     build_fleet_observability_service,
     build_telemetry_store,
 )
+from inferbench.interfaces.control_api.auth import Principal, TokenAuthenticator
 from inferbench.interfaces.control_api.events import EventHub
 from inferbench.interfaces.control_api.reconciler import (
     find_persisted_job_by_idempotency,
@@ -72,6 +73,8 @@ class ControlPlaneService:
         *,
         state_dir: Path,
         cluster_token: str = "",
+        user_tokens: Mapping[str, str] | None = None,
+        admin_name: str = "admin",
         transport: NodeTransportPort | None = None,
         loadgen_router: LoadGenRouter | None = None,
         ssh_deployer: SshAgentDeployer | None = None,
@@ -90,6 +93,12 @@ class ControlPlaneService:
         self.exports_dir = self.state_dir / "exports"
         self.exports_dir.mkdir(parents=True, exist_ok=True)
         self.cluster_token = cluster_token
+        self.user_tokens = dict(user_tokens or {})
+        self.authenticator = TokenAuthenticator(
+            cluster_token=cluster_token,
+            user_tokens=self.user_tokens,
+            admin_name=admin_name,
+        )
         self.auto_start_fleet_observer = bool(auto_start_fleet_observer)
 
         self.repo = SqliteExperimentRepo(self.db_path)
@@ -137,6 +146,11 @@ class ControlPlaneService:
             telemetry_store=self.telemetry_store,
             event_callback=self._publish_event,
         )
+
+    def authenticate_token(self, token: str | None) -> Principal | None:
+        """Resolve a Control Plane access token without exposing the token value."""
+
+        return self.authenticator.authenticate(token)
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
@@ -562,12 +576,21 @@ class ControlPlaneService:
 
     def list_nodes(self) -> list[dict[str, Any]]:
         snaps = {s["node_id"]: s for s in self.telemetry_store.list_node_snapshots()}
+        self.repo.purge_expired_leases(datetime.now(timezone.utc).isoformat(timespec="seconds"))
         out: list[dict[str, Any]] = []
         for n in self.fleet.list_nodes():
             d = n.to_dict()
+            lease = self.repo.get_lease(n.node_id)
+            d["active_lease"] = lease.to_dict() if lease else None
+            d["lease_holder"] = (lease.owner_name or lease.holder) if lease else ""
+            d["lease_expires_at"] = lease.expires_at if lease else ""
+            plan_targets = self.repo.list_plan_targets(node_id=n.node_id)
+            d["plan_reservations"] = plan_targets
+            d["planned_by"] = sorted(
+                {str(item.get("owner_name") or "unknown") for item in plan_targets}
+            )
             snap = snaps.get(n.node_id)
             if snap:
-                lease = self.repo.get_lease(n.node_id)
                 d["telemetry_summary"] = self.fleet_observer.build_node_summary(
                     snap,
                     active_run_id=lease.run_id if lease else "",
@@ -585,8 +608,11 @@ class ControlPlaneService:
         self.repo.purge_expired_leases(now_iso)
         active_lease = self.repo.get_lease(node_id)
         if active_lease is not None:
+            owner = active_lease.owner_name or active_lease.holder or "unknown"
             raise ValueError(
-                f"Node {node_id} currently holds an active lease for run {active_lease.run_id}; abort or wait before removing."
+                f"Node {node_id} currently holds an active lease for run {active_lease.run_id} "
+                f"(owner={owner}, experiment={active_lease.experiment_id or 'unknown'}); "
+                "abort or wait before removing."
             )
         self.fleet.delete_node(node_id)
         self.telemetry_store.delete_node_snapshot(node_id)
@@ -724,7 +750,13 @@ class ControlPlaneService:
             ports = [30000]
         return tuple(f"http://{host}:{p}" for p in ports)
 
-    def plan_experiment(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+    def plan_experiment(
+        self,
+        payload: dict[str, Any],
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+        owner_name: str = "",
+    ) -> dict[str, Any]:
         self.fleet.reconcile_stale_nodes()
         raw_stages = payload.get("stages") or []
         stages: list[StageSpec] = []
@@ -770,10 +802,17 @@ class ControlPlaneService:
             stages=stages,
             description=str(payload.get("description", "")),
             actor=actor,
+            owner_name=owner_name,
             notes=str(payload.get("notes", "")),
         )
         self._publish_event(
-            {"type": "experiment_planned", "experiment_id": res.experiment.experiment_id, "actor": actor.value}
+            {
+                "type": "experiment_planned",
+                "experiment_id": res.experiment.experiment_id,
+                "actor": actor.value,
+                "actor_name": res.experiment.owner_name,
+                "target_nodes": sorted({stage.node_id for stage in res.plan.stages}),
+            }
         )
         return {
             "experiment": res.experiment.to_dict(),
@@ -823,7 +862,13 @@ class ControlPlaneService:
             "control_engine_details": engine_details,
         }
 
-    def compose_experiment(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+    def compose_experiment(
+        self,
+        payload: dict[str, Any],
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+        owner_name: str = "",
+    ) -> dict[str, Any]:
         from inferbench.application.atom_catalog import compose_experiment_spec
 
         node_id = str(payload.get("node_id") or "").strip()
@@ -850,11 +895,17 @@ class ControlPlaneService:
         )
         if not bool(payload.get("create_draft", True)):
             return {"composed_spec": spec}
-        planned = self.plan_experiment(spec, actor=actor)
+        planned = self.plan_experiment(spec, actor=actor, owner_name=owner_name)
         return {"composed_spec": spec, **planned}
 
     def list_experiments(self) -> list[dict[str, Any]]:
-        return [e.to_dict() for e in self.repo.list_experiments()]
+        out: list[dict[str, Any]] = []
+        for exp in self.repo.list_experiments():
+            item = exp.to_dict()
+            plan = self.repo.get_latest_plan(exp.experiment_id)
+            item["target_nodes"] = sorted({stage.node_id for stage in plan.stages}) if plan else []
+            out.append(item)
+        return out
 
     def get_experiment(self, experiment_id: str) -> dict[str, Any]:
         exp = self.repo.get_experiment(experiment_id)
@@ -865,9 +916,11 @@ class ControlPlaneService:
         latest_run = runs[0] if runs else None
         stages = [s.to_dict() for s in self.repo.list_run_stages(latest_run.run_id)] if latest_run else []
         live = self.orchestrator.get_live_snapshot(latest_run.run_id) if latest_run else None
+        target_nodes = sorted({stage.node_id for stage in plan.stages}) if plan else []
         return {
             "experiment": exp.to_dict(),
             "plan": plan.to_dict() if plan else None,
+            "target_nodes": target_nodes,
             "runs": [r.to_dict() for r in runs],
             "stages": stages,
             "live": live,
@@ -1020,6 +1073,9 @@ class ControlPlaneService:
     ) -> dict[str, Any]:
         with self._lock:
             if idempotency_key:
+                existing_run = self.repo.get_run_by_idempotency_key(idempotency_key)
+                if existing_run is not None and existing_run.experiment_id != experiment_id:
+                    raise ValueError("Idempotency-Key already belongs to another experiment; use a unique key")
                 cached = find_persisted_job_by_idempotency(
                     list(self._jobs.values()),
                     experiment_id=experiment_id,
@@ -1049,6 +1105,18 @@ class ControlPlaneService:
             if exp.status != ExperimentStatus.DRAFT:
                 raise OptimisticLockError(
                     f"Experiment {experiment_id} is not DRAFT (current={exp.status.value})"
+                )
+            plan = self.repo.get_latest_plan(experiment_id)
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            self.repo.purge_expired_leases(now_iso)
+            for node_id in sorted({stage.node_id for stage in plan.stages}) if plan else []:
+                active = self.repo.get_lease(node_id)
+                if active is None or active.experiment_id == experiment_id:
+                    continue
+                owner = active.owner_name or active.holder or "unknown"
+                raise LeaseConflictError(
+                    f"Node {node_id} is leased by {owner} (experiment={active.experiment_id or 'unknown'}) "
+                    f"until {active.expires_at}; wait or choose another target"
                 )
 
             job_id = generate_id("job")

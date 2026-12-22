@@ -61,7 +61,7 @@
       "path": "/v1/nodes",
       "cli_subcommand": "nodes",
       "skill": "inferbench-fleet",
-      "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, and external runner capabilities."
+      "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, external runner capabilities, active execution lease owner, and shared planning occupants."
     },
     {
       "name": "register_node",
@@ -135,7 +135,7 @@
       "path": "/v1/experiments",
       "cli_subcommand": "experiments",
       "skill": "inferbench-operator",
-      "description": "List experiments recorded in the control plane ledger."
+      "description": "List experiments recorded in the control plane ledger, including creator display name and target nodes."
     },
     {
       "name": "plan_experiment",
@@ -143,7 +143,7 @@
       "path": "/v1/experiments/plan",
       "cli_subcommand": "plan",
       "skill": "inferbench-operator",
-      "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan.",
+      "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan with a shared target-node planning claim visible to all users.",
       "input_schema": {
         "type": "object",
         "required": ["name", "stages"],
@@ -186,7 +186,7 @@
       "path": "/v1/experiments/{experiment_id}/confirm",
       "cli_subcommand": "confirm",
       "skill": "inferbench-operator",
-      "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key) to launch unattended autonomous execution.",
+      "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key), acquire every planned target node exclusively, and launch unattended autonomous execution.",
       "headers": ["If-Match", "Idempotency-Key", "X-Actor"]
     },
     {

@@ -58,7 +58,9 @@ set -a; source .env; set +a
 | 变量 | 组件 | 说明 |
 |---|---|---|
 | `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL（`http://<control-host>:8800`） |
-| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 集群共享 Token；控制面、Agent 与客户端必须一致 |
+| `INFERBENCH_CLUSTER_TOKEN` | 全部 | 管理员/集群服务 Token；控制面、Agent 与管理员客户端必须一致 |
+| `INFERBENCH_USER_TOKENS_FILE` | Control Plane | 可选：多用户 Token JSON 文件；`token -> 显示名`，未设置时尝试 `/etc/inferbench/users.json` |
+| `INFERBENCH_ADMIN_NAME` | Control Plane | 管理员集群 Token 的显示名，默认 `admin` |
 | `INFERBENCH_ENV_FILE` | CLI | 客户端 env 文件路径，默认 `/etc/inferbench/dsh-client.env` |
 | `INFERBENCH_CONTROL_PORT` | Control Plane | 监听端口，默认 `8800`；亦接受 `tcp://host:port` |
 | `INFERBENCH_AGENT_PORT` | Node Agent | 监听端口，默认 `8810` |
@@ -91,6 +93,33 @@ INFERBENCH_SKILLS_DIR=/opt/inferbench/current/.agents/skills
 ```
 
 安装器把 `control.env` / `agent.env` 设置为权限 `600`，把 `/etc/inferbench/dsh-client.env` 设置为 `640`（并归属指定的 `--dsh-group`）。切勿提交这些文件或把 Token 写进命令行历史、日志与工单。
+
+### 轻量多人 Token 配置
+
+不引入独立身份系统。管理员继续使用 `INFERBENCH_CLUSTER_TOKEN` 调用 Agent 和管理操作；普通用户使用各自的 Token 访问 Control API 与 Web UI：
+
+```bash
+sudo install -m 600 /dev/null /etc/inferbench/users.json
+sudo tee /etc/inferbench/users.json >/dev/null <<'JSON'
+{
+  "<alice-personal-token>": "张三",
+  "<bob-personal-token>": "李四"
+}
+JSON
+
+inferbench serve-control --user-tokens-file /etc/inferbench/users.json
+```
+
+也可以设置 `INFERBENCH_USER_TOKENS_FILE`。文件同时接受 `[{"token":"...","name":"..."}]` 形式。用户 Token 必须与集群 Token 不同；Token 值不会进入日志或 API 响应，响应头 `X-InferBench-User` 只携带 URL 编码后的显示名。
+
+CLI/Web UI 继续使用现有的 `X-Cluster-Token` 请求头和客户端 `INFERBENCH_CLUSTER_TOKEN` 环境变量传递当前用户 Token，控制面按 Token 值解析显示名；无需新增客户端参数。
+
+多人共享节点时的最小互斥语义：
+
+- 所有用户都能查看实验创建人、目标节点、节点当前执行租约和规划占用者。
+- 多个用户可以为同一节点创建草稿，规划阶段是共享占用，不互相阻塞。
+- 确认执行时，控制面一次性独占实验计划涉及的全部节点；任一节点正在运行他人实验时直接返回冲突，原草稿保持不变。
+- 运行期间持续续期全部目标节点租约；结束、失败、中止或放弃草稿后释放。
 
 ## 本地 loopback 启动
 

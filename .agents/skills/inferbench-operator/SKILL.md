@@ -56,6 +56,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
    inferbench init-spec --preset s1_acceptance --node-id <node_id> --model <model> --output plan.json
    inferbench api plan --spec-json plan.json
    ```
+   规划会以共享模式登记目标节点占用，其他用户仍可继续规划同一节点；确认执行时控制面一次性独占计划内全部节点，忙时返回带占用者显示名的冲突并保留草稿。
    7 套场景配方：`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`、`reasoning_model_eval`、`soak_24h_unattended`。
 4. **硬门禁**：向用户完整展示阶段矩阵（`node_id`、`load_mode`、`engine`、`profile`、`model`、`concurrency`、`num_requests`、预估耗时）与 `warnings`，**等待明确人工确认后再执行**。
 

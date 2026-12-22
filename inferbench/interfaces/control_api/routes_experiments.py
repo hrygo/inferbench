@@ -33,6 +33,11 @@ def _parse_actor(raw: str | None) -> ActorKind:
         return ActorKind.HUMAN
 
 
+def _principal_name(request: Request) -> str:
+    principal = getattr(request.state, "principal", None)
+    return str(getattr(principal, "name", "") or "local")
+
+
 def build_experiments_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
     from fastapi import APIRouter, Header, HTTPException, Query
 
@@ -48,21 +53,31 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
 
     @router.post("/v1/experiments/plan")
     def plan_experiment(
+        request: Request,
         body: ExperimentPlanRequest,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
-            return service.plan_experiment(model_to_dict(body), actor=_parse_actor(x_actor))
+            return service.plan_experiment(
+                model_to_dict(body),
+                actor=_parse_actor(x_actor),
+                owner_name=_principal_name(request),
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/v1/experiments/compose")
     def compose_experiment(
+        request: Request,
         body: ExperimentComposeRequest,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
-            return service.compose_experiment(model_to_dict(body), actor=_parse_actor(x_actor))
+            return service.compose_experiment(
+                model_to_dict(body),
+                actor=_parse_actor(x_actor),
+                owner_name=_principal_name(request),
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 

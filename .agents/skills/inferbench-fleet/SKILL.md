@@ -93,11 +93,13 @@ inferbench api nodes
 
 删除节点：`inferbench api delete-node --node-id <id>`；若节点持有活跃租约则返回 `409`，必须先等实验结束或由人工 `abort`。
 
+节点列表公开返回 `active_lease`、`lease_holder` 与 `planned_by`；多人可同时规划同一节点，但只有确认执行者能获得独占租约。冲突信息包含占用者显示名、实验 ID 与到期时间，便于直接沟通或改选节点。
+
 ## 6. 强制红线
 
 - **服务器无固定角色**：严禁根据节点名、历史注释或旧文档推断所承载模型，一律以实时 `nodes` / `models` / `topology-global` 为准。
 - **零明文凭据**：严禁回显 `INFERBENCH_CLUSTER_TOKEN`、SSH 口令或私钥；Control Plane 以临时 `SSH_ASKPASS` 执行，不落 SQLite/SSE/响应。
-- **租约冲突禁强抢**：遇 `409 LeaseConflictError` 先核查持锁 `run_id` 与实验状态。
+- **租约冲突禁强抢**：遇 `409 LeaseConflictError` 先核查持锁显示名、`experiment_id`、`run_id` 与到期时间。
 
 ## 7. 参考速查
 

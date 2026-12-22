@@ -331,42 +331,117 @@ class AutonomousRunUseCase:
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
+            if existing_run.experiment_id != experiment_id:
+                raise ValueError("Idempotency-Key already belongs to another experiment; use a unique key")
             return existing_run
 
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        exp = self._repo.transition_experiment(
-            experiment_id,
-            expected_version=expected_version,
-            new_status=ExperimentStatus.CONFIRMED,
-            confirmed_at=now_iso,
-        )
         plan = self._repo.get_latest_plan(experiment_id)
         if plan is None:
             raise RuntimeError(f"No plan found for experiment {experiment_id}")
+        exp_snapshot = self._repo.get_experiment(experiment_id)
+        if exp_snapshot is None:
+            raise KeyError(f"Experiment not found: {experiment_id}")
 
-        exp = self._repo.transition_experiment(
-            experiment_id,
-            expected_version=exp.resource_version,
-            new_status=ExperimentStatus.RUNNING,
-        )
-
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         run_id = generate_id("run")
-        run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
-        self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
+        lease_holder = str(exp_snapshot.owner_name or actor.value or "control_plane")
+        target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
+        target_nodes = []
+        for node_id in target_node_ids:
+            node = self._repo.get_node(node_id)
+            if node is None:
+                raise RuntimeError(f"Node missing during run: {node_id}")
+            target_nodes.append(node)
+
+        acquired_nodes: list[str] = []
+        acquired_agent_nodes: list[Any] = []
+
+        def _release_preflight_leases() -> None:
+            for acquired_node in reversed(acquired_agent_nodes):
+                try:
+                    self._transport.release_lease(acquired_node, run_id=run_id)
+                except Exception:
+                    pass
+            for acquired_node_id in reversed(acquired_nodes):
+                try:
+                    self._repo.release_lease(acquired_node_id, run_id=run_id)
+                except Exception:
+                    pass
+
+        # Lock every target object before changing the experiment to RUNNING. If any
+        # node is busy, the draft stays intact and the caller can retry later.
+        try:
+            for node in target_nodes:
+                self._repo.acquire_lease(
+                    Lease(
+                        node_id=node.node_id,
+                        run_id=run_id,
+                        idempotency_key=idempotency_key,
+                        holder=lease_holder,
+                        acquired_at=now_iso,
+                        expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
+                            timespec="seconds"
+                        ),
+                        owner_name=lease_holder,
+                        experiment_id=experiment_id,
+                    )
+                )
+                acquired_nodes.append(node.node_id)
+            for node in target_nodes:
+                self._transport.acquire_lease(
+                    node,
+                    run_id=run_id,
+                    idempotency_key=idempotency_key,
+                    ttl_sec=lease_ttl_sec,
+                )
+                acquired_agent_nodes.append(node)
+
+            exp = self._repo.transition_experiment(
+                experiment_id,
+                expected_version=expected_version,
+                new_status=ExperimentStatus.CONFIRMED,
+                confirmed_at=now_iso,
+            )
+            exp = self._repo.transition_experiment(
+                experiment_id,
+                expected_version=exp.resource_version,
+                new_status=ExperimentStatus.RUNNING,
+            )
+        except Exception:
+            _release_preflight_leases()
+            raise
 
         primary_stage = plan.stages[0]
-        run = Run(
-            run_id=run_id,
-            experiment_id=experiment_id,
-            plan_id=plan.plan_id,
-            idempotency_key=idempotency_key,
-            load_mode=primary_stage.load_mode,
-            engine=primary_stage.engine,
-            status=ExperimentStatus.RUNNING,
-            artifact_dir=str(run_dir),
-            started_at=now_iso,
-        )
-        self._repo.create_run(run)
+        try:
+            run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
+            self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
+            run = Run(
+                run_id=run_id,
+                experiment_id=experiment_id,
+                plan_id=plan.plan_id,
+                idempotency_key=idempotency_key,
+                load_mode=primary_stage.load_mode,
+                engine=primary_stage.engine,
+                status=ExperimentStatus.RUNNING,
+                artifact_dir=str(run_dir),
+                started_at=now_iso,
+            )
+            self._repo.create_run(run)
+        except Exception:
+            _release_preflight_leases()
+            release_plan_targets = getattr(self._repo, "release_plan_targets", None)
+            if callable(release_plan_targets):
+                release_plan_targets(experiment_id)
+            try:
+                self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=exp.resource_version,
+                    new_status=ExperimentStatus.FAILED,
+                    finished_at=now_iso,
+                )
+            except Exception:
+                pass
+            raise
         self._live_observer.init_run(run_id, experiment_id, plan.stages)
         self._repo.append_audit_event(
             AuditEvent(
@@ -394,7 +469,6 @@ class AutonomousRunUseCase:
         stage_summaries: list[dict[str, Any]] = []
         overall_ok = True
         aborted = False
-        acquired_nodes: list[str] = []
         run_error: Exception | None = None
 
         run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
@@ -406,30 +480,9 @@ class AutonomousRunUseCase:
                     overall_ok = False
                     break
 
-                node = self._repo.get_node(st_spec.node_id)
+                node = next((item for item in target_nodes if item.node_id == st_spec.node_id), None)
                 if node is None:
                     raise RuntimeError(f"Node missing during run: {st_spec.node_id}")
-
-                if node.node_id not in acquired_nodes:
-                    lease = Lease(
-                        node_id=node.node_id,
-                        run_id=run_id,
-                        idempotency_key=idempotency_key,
-                        holder="control_plane",
-                        acquired_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                        expires_at=(datetime.now(timezone.utc) + timedelta(seconds=lease_ttl_sec)).isoformat(
-                            timespec="seconds"
-                        ),
-                    )
-                    self._repo.acquire_lease(lease)
-                    try:
-                        self._transport.acquire_lease(
-                            node, run_id=run_id, idempotency_key=idempotency_key, ttl_sec=lease_ttl_sec
-                        )
-                    except Exception:
-                        self._repo.release_lease(node.node_id, run_id=run_id)
-                        raise
-                    acquired_nodes.append(node.node_id)
 
                 stage_rec = self._execute_stage_with_retry(
                     experiment_id=experiment_id,
@@ -439,6 +492,8 @@ class AutonomousRunUseCase:
                     node_id=node.node_id,
                     lease_ttl_sec=lease_ttl_sec,
                     idempotency_key=idempotency_key,
+                    renew_nodes=tuple(target_nodes),
+                    lease_holder=lease_holder,
                 )
                 stage_summaries.append(stage_rec.to_dict())
                 try:
@@ -476,14 +531,10 @@ class AutonomousRunUseCase:
             run_error = exc
             overall_ok = False
         finally:
-            for nid in acquired_nodes:
-                node = self._repo.get_node(nid)
-                if node is not None:
-                    try:
-                        self._transport.release_lease(node, run_id=run_id)
-                    except Exception:
-                        pass
-                self._repo.release_lease(nid, run_id=run_id)
+            _release_preflight_leases()
+            release_plan_targets = getattr(self._repo, "release_plan_targets", None)
+            if callable(release_plan_targets):
+                release_plan_targets(experiment_id)
             with self._abort_lock:
                 self._aborted_experiments.discard(experiment_id)
 
@@ -543,6 +594,8 @@ class AutonomousRunUseCase:
         lease_ttl_sec: int,
         idempotency_key: str,
         metrics_urls: tuple[str, ...],
+        renew_nodes: tuple[Any, ...] = (),
+        lease_holder: str = "control_plane",
         baseline_retracted: int | None = None,
         hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
         sample_interval_sec: float | None = None,
@@ -653,22 +706,28 @@ class AutonomousRunUseCase:
                 if now_m - last_renew >= renew_interval:
                     renewed_ok = False
                     last_renew_err = ""
+                    renew_targets = renew_nodes or (node,)
                     for r_idx in range(3):
                         try:
-                            self._transport.renew_lease(node, run_id=run_id, ttl_sec=lease_ttl_sec)
                             now_utc = datetime.now(timezone.utc)
-                            self._repo.acquire_lease(
-                                Lease(
-                                    node_id=node.node_id,
-                                    run_id=run_id,
-                                    idempotency_key=idempotency_key,
-                                    holder="control_plane",
-                                    acquired_at=now_utc.isoformat(timespec="seconds"),
-                                    expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                        timespec="seconds"
-                                    ),
+                            for renew_node in renew_targets:
+                                self._transport.renew_lease(
+                                    renew_node, run_id=run_id, ttl_sec=lease_ttl_sec
                                 )
-                            )
+                                self._repo.acquire_lease(
+                                    Lease(
+                                        node_id=renew_node.node_id,
+                                        run_id=run_id,
+                                        idempotency_key=idempotency_key,
+                                        holder=lease_holder,
+                                        acquired_at=now_utc.isoformat(timespec="seconds"),
+                                        expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
+                                            timespec="seconds"
+                                        ),
+                                        owner_name=lease_holder,
+                                        experiment_id=experiment_id,
+                                    )
+                                )
                             renewed_ok = True
                             break
                         except Exception as exc:
@@ -681,6 +740,8 @@ class AutonomousRunUseCase:
                     elif not renewed_ok:
                         renew_had_failure = True
                         self._emit({"type": "lease_renew_warning", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id, "error": last_renew_err})
+                        _trip("LEASE_RENEWAL_FAILED")
+                        break
                     last_renew = now_m
 
         t = threading.Thread(target=_monitor_loop, daemon=True, name=f"mon-{run_id[:8]}")
@@ -697,6 +758,8 @@ class AutonomousRunUseCase:
         node_id: str,
         lease_ttl_sec: int = 600,
         idempotency_key: str = "",
+        renew_nodes: tuple[Any, ...] = (),
+        lease_holder: str = "control_plane",
     ) -> RunStage:
         stage_id = generate_id("stg")
         node = self._repo.get_node(node_id)
@@ -830,6 +893,8 @@ class AutonomousRunUseCase:
                     lease_ttl_sec=lease_ttl_sec,
                     idempotency_key=idempotency_key,
                     metrics_urls=metrics_urls,
+                    renew_nodes=renew_nodes,
+                    lease_holder=lease_holder,
                     baseline_retracted=baseline_retracted,
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,

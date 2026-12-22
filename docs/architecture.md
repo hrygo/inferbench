@@ -94,6 +94,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 - `SqliteExperimentRepo` 使用 WAL；schema 在 `adapters/storage/migrations/`，随包发布。
 - 实验、计划、run、stage、租约、节点、job、导出元数据持久化；原始产物由 `LocalArtifactStore` 落盘并哈希索引。
+- 目标节点采用“规划共享占用、执行独占租约”：`plan_targets` 公开记录每个草稿的创建人与目标节点；确认运行时在状态切换前一次性获取计划内全部节点租约，冲突则保持草稿，运行期间续期全部目标节点。
 - 完成后的 run 与其产物不可变；导出只读取已存在产物并生成新 manifest，不回写源数据。
 - 导出前做密钥模式扫描（OpenAI key、HF token、Bearer、`X-Cluster-Token`、密码 / DSN 等）。`auto_redact=false` 且发现敏感内容时拒绝导出。
 

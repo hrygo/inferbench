@@ -233,6 +233,8 @@ class Lease:
     holder: str
     acquired_at: str
     expires_at: str
+    owner_name: str = ""
+    experiment_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -253,6 +255,8 @@ class Lease:
             "holder",
             "acquired_at",
             "expires_at",
+            "owner_name",
+            "experiment_id",
         ):
             if name in values:
                 values[name] = str(values[name])
@@ -434,6 +438,7 @@ class Experiment:
     created_at: str = ""
     confirmed_at: str | None = None
     finished_at: str | None = None
+    owner_name: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -446,6 +451,7 @@ class Experiment:
             "created_at": self.created_at,
             "confirmed_at": self.confirmed_at,
             "finished_at": self.finished_at,
+            "owner_name": self.owner_name,
         }
 
 

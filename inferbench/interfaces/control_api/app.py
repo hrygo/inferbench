@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import hmac
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 try:
     from fastapi import Request  # type: ignore[import-not-found]
@@ -44,17 +44,25 @@ def create_control_fastapi_app(
     app = FastAPI(title="InferBench Control Plane", version=__version__, lifespan=_lifespan)
     ui_dir = web_ui_dir or (Path(__file__).resolve().parents[1] / "web_ui")
 
+    @app.middleware("http")
+    async def _identity_header(request: Request, call_next: Any) -> Any:
+        response = await call_next(request)
+        principal = getattr(request.state, "principal", None)
+        if principal is not None:
+            response.headers["X-InferBench-User"] = quote(principal.name, safe="")
+        return response
+
     def _verify_token(
         request: Request,
         x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
     ) -> None:
-        if not service.cluster_token:
-            return
         candidate = x_cluster_token or ""
         if not candidate and request.url.path == "/v1/events":
             candidate = request.query_params.get("token") or ""
-        if not hmac.compare_digest(candidate, service.cluster_token):
+        principal = service.authenticate_token(candidate)
+        if principal is None:
             raise HTTPException(status_code=401, detail="Invalid or missing X-Cluster-Token")
+        request.state.principal = principal
 
     auth_deps = [Depends(_verify_token)]
 

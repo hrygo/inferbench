@@ -111,6 +111,7 @@ function renderLedger() {
     const actions = [];
     if (up === "DRAFT") {
       actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
+      actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
     } else if (up === "CONFIRMED" || up === "RUNNING") {
       actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
     } else {
@@ -121,7 +122,7 @@ function renderLedger() {
     const liveNote = liveEv && liveEv.stage_name ? ('<span class="exp-live-note">' + esc(liveEv.stage_name) + (liveEv.current_tps ? (' · ' + esc(formatNumber(liveEv.current_tps, 1)) + ' tok/s') : "") + '</span>') : "";
     return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '">' +
       '<td><div class="exp-main"><span class="exp-name">' + esc(name) + '</span>' +
-        '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "") + liveNote + '</span></div></td>' +
+        '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.owner_name ? '<span>' + esc(exp.owner_name) + '</span>' : (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "")) + (Array.isArray(exp.target_nodes) && exp.target_nodes.length ? '<span>目标 ' + esc(exp.target_nodes.join(",")) + '</span>' : "") + liveNote + '</span></div></td>' +
       '<td>' + expBadge(status) + '</td>' +
       '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
       '<td><div class="exp-actions">' + actions.join("") + '</div></td>' +
@@ -276,7 +277,7 @@ function renderDetail(data) {
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
-  metaBits.push('<span>操作者 ' + esc(actorLabel(exp.created_by)) + '</span>');
+  metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
   ui.detailMeta.innerHTML = metaBits.join("");
 
   // Contextual Action Bar inside Drawer

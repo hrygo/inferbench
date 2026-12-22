@@ -27,6 +27,7 @@ from inferbench.interfaces.cli.build_analysis_bundle import register_build_analy
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
+from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 try:
@@ -72,9 +73,19 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         return 2
     from inferbench.interfaces.control_api.app import create_control_fastapi_app
 
+    token_file = str(getattr(args, "user_tokens_file", "") or "").strip()
+    if not token_file and Path("/etc/inferbench/users.json").is_file():
+        token_file = "/etc/inferbench/users.json"
+    try:
+        user_tokens = load_user_tokens(token_file) if token_file else {}
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
+        user_tokens=user_tokens,
+        admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
@@ -566,6 +577,16 @@ def build_parser() -> argparse.ArgumentParser:
     p_ctrl.add_argument("--port", type=int, default=_env_listen_port("INFERBENCH_CONTROL_PORT", 8800))
     p_ctrl.add_argument("--state-dir", default=default_state_dir())
     p_ctrl.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
+    p_ctrl.add_argument(
+        "--user-tokens-file",
+        default=os.environ.get("INFERBENCH_USER_TOKENS_FILE", ""),
+        help="JSON file mapping user tokens to display names (or /etc/inferbench/users.json when present)",
+    )
+    p_ctrl.add_argument(
+        "--admin-name",
+        default=os.environ.get("INFERBENCH_ADMIN_NAME", "admin"),
+        help="Display name for the cluster/admin token",
+    )
     p_ctrl.add_argument(
         "--telemetry-sync-interval",
         type=float,
