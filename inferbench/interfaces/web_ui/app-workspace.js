@@ -48,7 +48,7 @@ function initWorkspaceUi() {
   ui.sidebarHealth = $("sidebar-health");
   ui.sidebarHealthTitle = $("sidebar-health-title");
   ui.sidebarHealthCopy = $("sidebar-health-copy");
-  ui.sidebarVersion = $("sidebar-version");
+  ui.brandVersion = $("brand-version");
   ui.lastUpdated = $("last-updated");
   ui.overviewHero = $("overview-hero");
   ui.overviewHeroBadge = $("overview-hero-badge");
@@ -137,13 +137,23 @@ function renderHealthFromState() {
   const nodeCount = h.node_count !== undefined ? h.node_count : state.nodes.length;
   const verLabel = h.version ? ("v" + h.version) : "v—";
   ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
-  ui.healthPillText.textContent = isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "unknown"));
-  if (ui.sidebarHealth) ui.sidebarHealth.setAttribute("data-state", isOk ? "ok" : "fail");
+  ui.healthPillText.textContent = isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知"));
+  if (ui.btnOpenConnect) {
+    setBtnLabel(ui.btnOpenConnect, "凭据");
+    ui.btnOpenConnect.title = "更换访问令牌";
+    ui.btnOpenConnect.className = "btn btn--toolbar";
+  }
+  if (ui.sidebarHealth) {
+    ui.sidebarHealth.setAttribute("data-state", isOk ? "ok" : "fail");
+    ui.sidebarHealth.title = isOk
+      ? ("控制面正常 · 协议 " + (h.protocol_version || "—") + " · " + nodeCount + " 节点（点击查看诊断）")
+      : ("控制面降级 · " + String(h.status || "未知"));
+  }
   ui.sidebarHealthTitle.textContent = isOk ? "控制面正常" : "控制面降级";
-  ui.sidebarHealthCopy.textContent = isOk ? ("协议 " + (h.protocol_version || "?") + " · " + nodeCount + " 节点") : String(h.status || "unknown");
-  if (ui.sidebarVersion) {
-    ui.sidebarVersion.textContent = verLabel;
-    ui.sidebarVersion.title = "控制面 " + verLabel + " · 协议 " + (h.protocol_version || "—");
+  ui.sidebarHealthCopy.textContent = isOk ? ("协议 " + (h.protocol_version || "—") + " · " + nodeCount + " 节点") : String(h.status || "未知");
+  if (ui.brandVersion) {
+    ui.brandVersion.textContent = verLabel;
+    ui.brandVersion.title = "控制面 " + verLabel + " · 协议 " + (h.protocol_version || "—");
   }
   ui.diagnosticsStatus.textContent = isOk ? "正常" : "降级";
   ui.diagnosticsVersion.textContent = verLabel;
@@ -158,12 +168,20 @@ function renderHealthFromState() {
 function setHealthIdle(text) {
   ui.healthPill.className = "status-pill status-pill--idle";
   ui.healthPillText.textContent = text;
-  if (ui.sidebarHealth) ui.sidebarHealth.setAttribute("data-state", "idle");
+  if (ui.btnOpenConnect) {
+    setBtnLabel(ui.btnOpenConnect, "连接");
+    ui.btnOpenConnect.title = "连接控制面";
+    ui.btnOpenConnect.className = "btn btn--toolbar btn--connect";
+  }
+  if (ui.sidebarHealth) {
+    ui.sidebarHealth.setAttribute("data-state", "idle");
+    ui.sidebarHealth.title = "点击输入访问令牌连接控制面";
+  }
   ui.sidebarHealthTitle.textContent = text === "未连接" ? "等待连接" : text;
   ui.sidebarHealthCopy.textContent = "访问令牌";
-  if (ui.sidebarVersion) {
-    ui.sidebarVersion.textContent = "v—";
-    ui.sidebarVersion.title = "控制面版本";
+  if (ui.brandVersion) {
+    ui.brandVersion.textContent = "v—";
+    ui.brandVersion.title = "控制面版本";
   }
   ui.diagnosticsStatus.textContent = text;
   if (ui.overviewHeroMeta) ui.overviewHeroMeta.hidden = true;
@@ -173,7 +191,10 @@ function setHealthFailure(message) {
   ui.healthPill.className = "status-pill status-pill--fail";
   ui.healthPillText.textContent = "连接异常";
   ui.healthPill.title = message;
-  if (ui.sidebarHealth) ui.sidebarHealth.setAttribute("data-state", "fail");
+  if (ui.sidebarHealth) {
+    ui.sidebarHealth.setAttribute("data-state", "fail");
+    ui.sidebarHealth.title = "连接异常：" + shortError(message);
+  }
   ui.sidebarHealthTitle.textContent = "连接异常";
   ui.sidebarHealthCopy.textContent = shortError(message);
   ui.diagnosticsStatus.textContent = "连接异常";
@@ -334,7 +355,11 @@ function renderAll() {
   renderFleet();
   renderLedger();
   if (typeof renderActivityTimeline === "function" && state.view === "activity") renderActivityTimeline();
-  ui.lastUpdated.textContent = state.lastUpdated ? ("同步于 " + formatClock(state.lastUpdated)) : "—";
+  if (ui.lastUpdated) {
+    const ts = state.lastUpdated ? formatClock(state.lastUpdated) : "";
+    ui.lastUpdated.textContent = ts || "—";
+    ui.lastUpdated.title = ts ? ("最近同步于 " + ts) : "尚未同步";
+  }
   if (state.view === "nodes" && state.nodes.length) {
     const online = state.nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
     const cards = state.nodes.reduce((s, n) => s + (Number.isFinite(Number(n.card_count)) ? Number(n.card_count) : 0), 0);

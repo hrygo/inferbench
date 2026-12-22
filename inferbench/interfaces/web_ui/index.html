@@ -7,10 +7,10 @@
   <meta name="theme-color" content="#F4F8FC" media="(prefers-color-scheme: light)" />
   <meta name="theme-color" content="#090E1A" media="(prefers-color-scheme: dark)" />
   <title>InferBench</title>
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r8" />
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261222r8" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r8" />
+  <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r11" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -264,6 +264,7 @@
     <a class="brand" href="#overview" aria-label="InferBench 首页">
       <svg class="brand-emblem" viewBox="0 0 32 32" aria-hidden="true"><use href="#ic-brand"></use></svg>
       <span class="brand-name">InferBench</span>
+      <span class="brand-version" id="brand-version" title="控制面版本">v—</span>
       <span class="brand-divider" aria-hidden="true"></span>
       <span class="brand-context" id="topbar-view-crumb">概览</span>
     </a>
@@ -360,7 +361,7 @@
                 id="token-input"
                 name="cluster_token"
                 type="password"
-                placeholder="输入 Cluster Token"
+                placeholder="输入访问令牌（Cluster Token）"
                 autocomplete="off"
                 autocorrect="off"
                 autocapitalize="none"
@@ -440,17 +441,17 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button class="sidebar-health" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
-          <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
-          <div class="sidebar-health-copy">
-            <strong id="sidebar-health-title">等待连接</strong>
-            <span id="sidebar-health-copy">访问令牌</span>
+        <button class="sidebar-status-card" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
+          <div class="sidebar-card-top">
+            <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
+            <strong class="sidebar-health-title" id="sidebar-health-title">等待连接</strong>
+            <svg class="ui-icon ui-icon--xs sidebar-health-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+          </div>
+          <div class="sidebar-card-meta">
+            <span class="sidebar-health-sub" id="sidebar-health-copy">访问令牌</span>
+            <span class="sidebar-updated" id="last-updated" title="最近数据同步时间">—</span>
           </div>
         </button>
-        <div class="sidebar-meta-row">
-          <span class="sidebar-version" id="sidebar-version" title="控制面版本">v—</span>
-          <p class="sidebar-updated" id="last-updated">—</p>
-        </div>
       </div>
     </aside>
 
@@ -1383,9 +1384,9 @@
 
   <!-- Dialog 5: Node Real-Time Observability Drawer -->
   <dialog id="node-observe-dialog" class="detail-dialog node-observe-dialog" closedby="any" aria-labelledby="node-obs-title">
-    <div class="detail-sheet">
-      <header class="detail-head">
-        <div>
+    <div class="detail-shell">
+      <header class="detail-header">
+        <div class="detail-header-copy">
           <h2 id="node-obs-title">节点实时观测</h2>
           <div id="node-obs-meta" class="detail-meta"></div>
         </div>
@@ -1399,7 +1400,9 @@
           </div>
           <button class="btn btn--secondary btn--small" id="btn-node-obs-sampler" type="button"><span class="btn-label">启动采样</span></button>
           <button class="btn btn--ghost btn--small" id="btn-node-obs-refresh" type="button">刷新</button>
-          <button class="btn btn--ghost btn--small" id="btn-close-node-obs" type="button" aria-label="关闭">关闭</button>
+          <button class="dialog-close-btn" id="btn-close-node-obs" type="button" aria-label="关闭节点观测">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+          </button>
         </div>
       </header>
       <div id="node-obs-body" class="node-obs-body">
@@ -1410,15 +1413,15 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r9"></script>
-  <script src="./app-compose.js?v=20261222r9"></script>
-  <script src="./app-observe.js?v=20261222r9"></script>
-  <script src="./app-node-observe.js?v=20261222r9"></script>
-  <script src="./app-runs.js?v=20261222r9"></script>
-  <script src="./app-nodes.js?v=20261222r9"></script>
-  <script src="./app-topology.js?v=20261222r9"></script>
-  <script src="./app-activity.js?v=20261222r9"></script>
-  <script src="./app-workspace.js?v=20261222r9"></script>
-  <script src="./app.js?v=20261222r9"></script>
+  <script src="./app-core.js?v=20261222r11"></script>
+  <script src="./app-compose.js?v=20261222r11"></script>
+  <script src="./app-observe.js?v=20261222r11"></script>
+  <script src="./app-node-observe.js?v=20261222r11"></script>
+  <script src="./app-runs.js?v=20261222r11"></script>
+  <script src="./app-nodes.js?v=20261222r11"></script>
+  <script src="./app-topology.js?v=20261222r11"></script>
+  <script src="./app-activity.js?v=20261222r11"></script>
+  <script src="./app-workspace.js?v=20261222r11"></script>
+  <script src="./app.js?v=20261222r11"></script>
 </body>
 </html>
