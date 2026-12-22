@@ -727,7 +727,7 @@ fi
 if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
   if [[ "$PRINT_ADMIN_TOKEN" -eq 1 ]]; then
     printf 'INFERBENCH_ADMIN_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
-  elif [[ -w /dev/tty ]]; then
+  elif [[ -t 0 ]] && { printf '' > /dev/tty; } 2>/dev/null; then
     printf '\n=== Initial Admin Personal Token (shown once) ===\n' > /dev/tty
     printf 'User  : %s\n' "$ADMIN_LABEL" > /dev/tty
     printf 'Token : %s\n' "$NEW_ADMIN_TOKEN" > /dev/tty

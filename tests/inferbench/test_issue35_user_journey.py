@@ -248,6 +248,7 @@ def test_deploy_scripts_and_webui_journey_contracts() -> None:
     assert "INFERBENCH_SYSTEM_ENV_FILE" in install_ctrl
     assert 'ADMIN_LABEL="${INSTALL_USER:-initial-admin}"' in install_ctrl
     assert "printf 'User  : %s\\n' \"$ADMIN_LABEL\"" in install_ctrl
+    assert "elif [[ -t 0 ]] && { printf '' > /dev/tty; } 2>/dev/null; then" in install_ctrl
     assert 'chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"' in install_ctrl
     assert install_ctrl.index("CONTROL_URL=") < install_ctrl.index("INFERBENCH_ADVERTISED_CONTROL_URL=")
 
