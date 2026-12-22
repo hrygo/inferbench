@@ -72,6 +72,20 @@ def test_build_remote_install_command_run_and_tar_redacts_token() -> None:
     assert "super-secret-tok" not in disp_run
     assert "<CLUSTER_TOKEN>" in disp_run
     assert disp_run.startswith("sudo bash ")
+    assert "--mode agent" in exec_run and "--mode agent" in disp_run
+
+    exec_unified, disp_unified = build_remote_install_command(
+        remote_pkg_path="/tmp/inferbench-deploy/inferbench-installer-x86_64.run",
+        remote_dir="/tmp/inferbench-deploy",
+        control_url="http://control.local:8800",
+        cluster_token="super-secret-tok",
+        node_id="NODE-10",
+        host_ip="192.0.2.10",
+        vendor="hygon",
+        agent_port=8810,
+    )
+    assert "--mode agent" in exec_unified and "--mode agent" in disp_unified
+    assert "super-secret-tok" not in disp_unified
 
     exec_tar, disp_tar = build_remote_install_command(
         remote_pkg_path="/tmp/inferbench-deploy/inferbench-offline-kit-x86_64.tar.gz",

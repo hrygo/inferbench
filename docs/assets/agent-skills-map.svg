@@ -56,12 +56,12 @@
   <!-- Header -->
   <g font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Noto Sans CJK SC', Arial, sans-serif">
     <text x="32" y="38" font-size="19.5" font-weight="700" fill="#0F172A">8 大智能技能协作图：按需自动协同，不用网页也能完成全部工作</text>
-    <text x="32" y="58" font-size="12.5" font-weight="500" fill="#334155">全部 8 个技能均随安装包统一分发；共覆盖 38 项标准工具契约，与网页控制台能力完全对齐</text>
+    <text x="32" y="58" font-size="12.5" font-weight="500" fill="#334155">Linux 全功能离线包与 .run 统一携带全部 8 个技能（macOS 分析包携带 analysis + qa）；共覆盖 38 项标准工具契约</text>
 
     <!-- Header Summary Pill -->
     <rect x="974" y="24" width="198" height="26" rx="13" fill="#FFFFFF" stroke="#BAE6FD" stroke-width="1.15" filter="url(#pill-shadow)"/>
     <circle cx="990" cy="37" r="3.5" fill="#1D4ED8"/>
-    <text x="1078" y="40.8" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A">1 + 7 正交技能 · 全量随包分发</text>
+    <text x="1078" y="40.8" text-anchor="middle" font-size="11" font-weight="700" fill="#0F172A">1 + 7 正交技能 · 离线包全量</text>
   </g>
 
   <!-- Central Orchestrator -->

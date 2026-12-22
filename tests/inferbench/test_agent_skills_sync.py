@@ -137,8 +137,62 @@ class TestAgentSkillsSync(unittest.TestCase):
             "test_control_plane_observability.py",
             "test_self_extracting_installer.py",
             "test_out_of_box_installer.py",
+            "release-assets-and-verification.md",
         ):
             self.assertIn(token, qa)
+
+    def test_installation_skills_cover_all_environments_and_packages(self) -> None:
+        init_skill = _skill_text("inferbench-init")
+        for token in (
+            "installation-scenario-matrix.md",
+            "installer-and-env-matrix.md",
+            "wheel",
+            "sdist",
+            "offline-kit",
+            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "--mode all",
+            "--service-manager process",
+            "--service-manager none",
+            "--allow-non-root",
+            "--dsh-group",
+            "dsh-client.env",
+            "inferbench-service",
+            "doctor --strict",
+        ):
+            self.assertIn(token, init_skill)
+
+        matrix_path = SKILLS_ROOT / "inferbench-init" / "references" / "installation-scenario-matrix.md"
+        self.assertTrue(matrix_path.is_file(), "missing installation scenario matrix")
+        matrix = matrix_path.read_text(encoding="utf-8")
+        for token in (
+            "inferbench-installer-x86_64-<date>.run",
+            "inferbench-installer-aarch64-<date>.run",
+            "inferbench-control-x86_64-<date>.run",
+            "inferbench-control-aarch64-<date>.run",
+            "inferbench-agent-x86_64-<date>.run",
+            "inferbench-agent-aarch64-<date>.run",
+            "inferbench-offline-kit-x86_64-<date>.tar.gz",
+            "inferbench-offline-kit-aarch64-<date>.tar.gz",
+            "inferbench-<version>-py3-none-any.whl",
+            "inferbench-<version>.tar.gz",
+            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "SHA256SUMS",
+            "systemd",
+            "process",
+            "none",
+            "--allow-non-root",
+            "--dsh-group",
+            "verify-installer-k8s.sh",
+            "deploy-agent",
+            "bootstrap",
+            "升级",
+            "回滚",
+        ):
+            self.assertIn(token, matrix, token)
+
+        operator = _skill_text("inferbench-operator")
+        for token in ("wheel", "sdist", "macOS", "installation-scenario-matrix.md", "inferbench-fleet"):
+            self.assertIn(token, operator, token)
 
     def test_tool_contract_enums_cover_profiles_recipes_and_categories(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))

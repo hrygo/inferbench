@@ -25,7 +25,7 @@ S1 拓扑 A/B 除通过前 4 项基础门禁外，还要求：`ttft_p95_ms <= 0.
 
 ## 3. 离线发行包终检清单
 
-1. 重算 `SHA256SUMS.txt`，逐个执行 `bash inferbench-*.run --verify-only`。
+1. 重算 `SHA256SUMS`，逐个执行 `bash inferbench-*.run --verify-only`；全部 11 个安装/分发包与 `SHA256SUMS` 的平台、用途见 [release-assets-and-verification.md](release-assets-and-verification.md)。
 2. 解包 `tar.gz` 核对 `kit_manifest.json.files`、双架构清单一致性、`self_contained=true` 与 `external_tools_ready=true`。
 3. 确认包内包含全部 8 个技能（含 `inferbench-analysis`）以及完整离线分析、证据仓与发布导出模块。
 4. 在干净 Linux 容器中安装 `control .run` → 起 `serve-control` → `inferbench doctor --strict`（6/6 PASS）→ `inferbench api nodes`。

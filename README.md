@@ -122,7 +122,7 @@ InferBench 将 **AI Agent 与 CLI 视为一等操作入口**，与浅/深/自动
 | Skill | 职责域 | 核心职责 |
 |---|---|---|
 | `inferbench-operator` | 主控编排 | 主控编排：跨技能路由、两阶段人工确认、`run-e2e` 无人值守闭环与异步导出 |
-| `inferbench-init` | Day-0 初始化 | Day-0 初始化：`.run`/`tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` |
+| `inferbench-init` | Day-0 初始化 | 全环境全安装包 Day-0：`.run`（`all`/`control`/`agent`）、offline kit `tar.gz`、wheel/sdist、源码、非 root/容器/K8s、macOS 分析包、`dsh-client.env`、`inferbench-service`、`doctor --strict` |
 | `inferbench-fleet` | 舰队与租约 | 节点舰队与租约：包上传、SSH 部署、自举命令、心跳/时钟治理、预检与删节点 |
 | `inferbench-loadgen` | 发压与配方 | 双模 × 四引擎路由：24 Profile / 19 原子 / 7 配方 / 5 预设选型与离线输入边界 |
 | `inferbench-observability` | 可观测性 | 全栈可观测性：集群总览、单卡矩阵、多分辨率历史遥测、15s 滑窗曲线、采样器控制 |
@@ -131,6 +131,19 @@ InferBench 将 **AI Agent 与 CLI 视为一等操作入口**，与浅/深/自动
 | `inferbench-analysis` | 离线分析 | 证据仓与离线分析：`quarantine/` / `vault/`、不可变修订、S0/5D/TP4 分析与 v2 摘要发布 |
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **38 个 Control Plane 工具**（32 `tools` + 6 `node_deploy_tools`），全部绑定 `cli_subcommand` 与 `skill`；由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与路由源码、`build_parser()` 子命令 100% 同步。详见 [Agent Skills 体系总览](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
+
+### 发行包与适用环境（按场景选包）
+
+| 包 | 平台 / 架构 | 用途 |
+|---|---|---|
+| `inferbench-installer-<arch>-<date>.run` | Linux `x86_64` / `aarch64` | **Linux 首选主安装器**：`--mode all`（单机开箱）/ `control` / `agent`；自动适配 systemd 与 process 托管 |
+| `inferbench-control-*.run` / `inferbench-agent-*.run` | Linux `x86_64` / `aarch64` | 兼容单角色入口：仅控制面 / 仅算力节点 |
+| `inferbench-offline-kit-<arch>-<date>.tar.gz` | Linux `x86_64` / `aarch64` | 气隙全功能离线包：便携 Python、工具链、全部 8 个 Skills、完整离线分析与证据仓 |
+| `inferbench-<version>-py3-none-any.whl` / sdist | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev`；不携带运行时、工具链与 Skills 目录 |
+| `inferbench-analysis-macos-arm64-<date>.tar.gz` | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面、`.run` 或 launchd/systemd |
+| `SHA256SUMS` | 全平台 | 全部 Release 资产完整性校验 |
+
+完整「环境 × 包 × 角色 × 初始化命令 × 验收 × 回滚」矩阵见 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](.agents/skills/inferbench-init/references/installation-scenario-matrix.md)。
 
 ## 3 分钟快速上手
 
@@ -150,6 +163,8 @@ inferbench api nodes
 ```
 
 > 非 root 用户可附加 `--install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810`；完整参数见 [部署文档](docs/deployment.md) 与 `inferbench-init` 技能。
+
+> 其他场景：气隙手工铺包用 `inferbench-offline-kit-<arch>-<date>.tar.gz`；容器/无 systemd 追加 `--service-manager process`；Python 集成用 wheel/sdist；Apple Silicon macOS 仅使用 `inferbench-analysis-macos-arm64-<date>.tar.gz` 做离线分析与本机 K8s 仿真。逐包平台/用途与初始化命令见上表与安装场景矩阵。
 
 ### 方式 B：本地 Loopback 开发体验
 

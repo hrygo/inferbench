@@ -123,6 +123,23 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn('bootstrap-agent.sh only supports --mode agent', text)
         self.assertIn("--token-file", text)
 
+    def test_bootstrap_agent_writes_client_env_with_group_and_rollback(self) -> None:
+        agent = _AGENT.read_text(encoding="utf-8")
+        unified = _UNIFIED.read_text(encoding="utf-8")
+        for token in (
+            "CLIENT_ENV_FILE=\"${ENV_DIR}/dsh-client.env\"",
+            "HAD_CLIENT_ENV=0",
+            'cp -p "${BACKUP_DIR}/dsh-client.env" "$CLIENT_ENV_FILE"',
+            'rm -f "$CLIENT_ENV_FILE"',
+            "INFERBENCH_SKILLS_DIR=",
+            "INFERBENCH_ENV_FILE=",
+            'chmod 640 "$CLIENT_ENV_TMP"',
+            'chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP"',
+            "--dsh-group) require_arg",
+        ):
+            self.assertIn(token, agent)
+        self.assertIn('args+=(--dsh-group "$DSH_GROUP")', unified)
+
     def test_port_guard_requires_owned_socket_module_and_install_root(self) -> None:
         guard = _load_port_guard()
         with tempfile.TemporaryDirectory() as td:
