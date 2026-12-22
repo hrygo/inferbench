@@ -59,7 +59,7 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 ## 节点与实验可观测性
 
 - Node Agent 的 `TelemetrySample` 覆盖单卡明细 `cards`（`CardTelemetry`）、卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标，主机 CPU 字段统一为 `cpu_util_pct`。
-- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、支持按 `listening_ports` 自动发现本地 `/metrics` 端点），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
+- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、按 `listening_ports` 与拓扑发现的引擎 `/metrics` 端点自动发现本地指标；端点归属容器 netns 时先在该 netns 内抓取，失败再回退宿主 HTTP），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
 - Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
 - `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
 - 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供脱敏分析包导出与 Warehouse 入库）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
@@ -67,6 +67,7 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 ## 节点与推理拓扑
 
 - Node Agent 的只读 `GET /v1/topology` 通过 `collect_node_topology` 采集硬件互连/NUMA、K8s 容器与监听进程，按 PID 聚合多端口单进程并解析 SGLang / vLLM / MindIE 的 TP/PP/DP/EP、PD 角色、KV 传输后端、bootstrap 端口与模型端点。
+- 宿主安装的 Node Agent（非 K8s DaemonSet）通过 `crictl`/`docker` inspect 的 PID 读取 `/proc/<pid>/net/tcp` 监听端口与 `/proc/<pid>/net/fib_trie` Pod IP，把容器内推理进程合成 `InferenceServiceInstance`；引擎端口仅在容器 netns 监听时，探测会回退到容器网络命名空间内的只读 HTTP GET（`/v1/models`、`/health`、`/metrics`），并把可达的 Pod IP / hostPort 端点写入拓扑快照。
 - 集群内 Node Agent 使用自身 ServiceAccount 只读列举同 namespace 的 Pods、Services 与 Endpoints；按显式 `inferbench.io/discovery-node-id` 或 Agent Pod 所在 K8s 节点认领工作负载，仅传递白名单标签/注解并对 Pod IP 发起只读探活，结果与本地容器/进程发现按 Pod+端口去重，不读取环境变量或任意 metadata。
 - `ControlPlaneRegistrar` 注册时强制推送一次拓扑，后续心跳携带最后成功推送的 `topology_fingerprint`；控制面在缺少基线或指纹不一致时返回 `topology_sync_needed=true`，并按 `topology_push_every` 周期补推兜底。
 - 拓扑快照按稳定主键排序后计算 SHA-256，忽略采集时间、探测耗时等易变字段；控制面规范化 loopback 端点与 bootstrap 主机为注册节点地址，避免 Pull 刷新泄漏 `127.0.0.1` 或产生无意义 revision 抖动。

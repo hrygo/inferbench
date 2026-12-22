@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -19,7 +20,13 @@ class CollectorPort(Protocol):
         """Inspect host & accelerator capabilities."""
         ...
 
-    def collect(self, *, node_id: str, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+    def collect(
+        self,
+        *,
+        node_id: str,
+        metrics_urls: tuple[str, ...] = (),
+        netns_pid_by_url: Mapping[str, int] | None = None,
+    ) -> TelemetrySample:
         """Collect one point-in-time telemetry sample with hard timeout semantics."""
         ...
 

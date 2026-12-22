@@ -2,6 +2,7 @@
 
 import gzip
 import hmac
+import inspect
 import ipaddress
 import json
 import logging
@@ -23,6 +24,7 @@ except ImportError:  # pragma: no cover
     Response = Any
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.collectors.container_net import netns_http_get
 from inferbench.adapters.collectors.host_psutil import collect_listening_process_fingerprints
 from inferbench.adapters.collectors.inference_discovery import collect_node_topology
 from inferbench.adapters.loadgen.router import LoadGenRouter
@@ -40,6 +42,67 @@ _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
 
 class AgentAuthError(PermissionError):
     """Raised on missing/invalid X-Cluster-Token or incompatible X-Protocol-Version."""
+
+
+def _topology_endpoints(snapshot: Any, *, flag: str) -> tuple[dict[str, Any], ...]:
+    """Return endpoint dicts from a node topology snapshot flagged with ``flag``."""
+    if not isinstance(snapshot, dict):
+        return ()
+    out: list[dict[str, Any]] = []
+    services = snapshot.get("services")
+    if isinstance(services, list):
+        for service in services:
+            if not isinstance(service, dict):
+                continue
+            endpoints = service.get("endpoints")
+            if not isinstance(endpoints, list):
+                continue
+            for endpoint in endpoints:
+                if not isinstance(endpoint, dict) or not endpoint.get(flag):
+                    continue
+                if str(endpoint.get("url") or "").strip():
+                    out.append(endpoint)
+    return tuple(out)
+
+
+def _topology_metrics_urls(snapshot: Any) -> tuple[str, ...]:
+    """Collect /metrics endpoint URLs advertised by a node topology snapshot."""
+    urls: list[str] = []
+    for endpoint in _topology_endpoints(snapshot, flag="is_metrics_target"):
+        url = str(endpoint.get("url") or "").strip()
+        if url and url not in urls:
+            urls.append(url)
+    return tuple(urls)
+
+
+def _topology_endpoint_pids(snapshot: Any, *, flag: str) -> dict[str, int]:
+    """Map endpoint URLs flagged with ``flag`` to the owning service PID (if any)."""
+    pids: dict[str, int] = {}
+    if not isinstance(snapshot, dict) or not isinstance(snapshot.get("services"), list):
+        return pids
+    for service in snapshot["services"]:
+        if not isinstance(service, dict):
+            continue
+        pid = service.get("pid")
+        if not isinstance(pid, int) or pid <= 0:
+            continue
+        endpoints = service.get("endpoints")
+        if not isinstance(endpoints, list):
+            continue
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict) or not endpoint.get(flag):
+                continue
+            url = str(endpoint.get("url") or "").strip()
+            if url:
+                pids.setdefault(url, pid)
+    return pids
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    try:
+        return name in inspect.signature(fn).parameters
+    except (TypeError, ValueError):
+        return False
 
 
 def _is_allowed_metrics_url(url: str, *, allow_remote: bool = False) -> bool:
@@ -120,10 +183,13 @@ class NodeAgentService:
         self._caps_lock = threading.Lock()
         self._caps_cache: tuple[float, dict[str, Any]] | None = None
         self._metrics_urls_cache: tuple[float, tuple[str, ...]] = (0.0, ())
+        self._topology_metrics_urls: tuple[str, ...] = ()
+        self._topology_netns_pids: dict[str, int] = {}
+        self._collector_accepts_netns = _accepts_kwarg(collector.collect, "netns_pid_by_url")
         self._telemetry_buffer = TelemetryRingBuffer(capacity=telemetry_buffer_capacity)
         self._telemetry_sampler = BackgroundTelemetrySampler(
             buffer=self._telemetry_buffer,
-            collect_fn=lambda urls: self._collector.collect(node_id=self._node_id, metrics_urls=urls).to_dict(),
+            collect_fn=self._collect_sample,
             interval_sec=telemetry_sample_interval_sec,
             metrics_urls_fn=self._discover_local_metrics_urls,
         )
@@ -145,14 +211,29 @@ class NodeAgentService:
                 for p in (caps.get("listening_ports") or ())
                 if 1 <= int(p) <= 65535
             )
-            urls = tuple(f"http://127.0.0.1:{p}/metrics" for p in ports)
+            found = [f"http://127.0.0.1:{p}/metrics" for p in ports]
         except Exception:
-            urls = ()
+            found = []
+        for url in self._topology_metrics_urls:
+            if url not in found:
+                found.append(url)
+        urls = tuple(found)
         self._metrics_urls_cache = (now, urls)
         return urls
 
     def latest_telemetry(self) -> dict[str, Any] | None:
         return self._telemetry_buffer.latest()
+
+    def _collect_sample(self, metrics_urls: tuple[str, ...]) -> dict[str, Any]:
+        """Collect one sample, letting engine scrapes reach container netns endpoints."""
+        netns_pids = {url: self._topology_netns_pids[url] for url in metrics_urls if url in self._topology_netns_pids}
+        if netns_pids and self._collector_accepts_netns:
+            sample = self._collector.collect(
+                node_id=self._node_id, metrics_urls=metrics_urls, netns_pid_by_url=netns_pids
+            )
+        else:
+            sample = self._collector.collect(node_id=self._node_id, metrics_urls=metrics_urls)
+        return sample.to_dict()
 
     def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
         validated: list[str] = []
@@ -270,8 +351,11 @@ class NodeAgentService:
         return caps
 
     def collect_metrics(self, *, metrics_urls: tuple[str, ...] = ()) -> dict[str, Any]:
-        validated = self._validate_metrics_urls(metrics_urls)
-        sample = self._collector.collect(node_id=self._node_id, metrics_urls=validated).to_dict()
+        if metrics_urls:
+            validated = self._validate_metrics_urls(metrics_urls)
+        else:
+            validated = self._discover_local_metrics_urls()
+        sample = self._collect_sample(validated)
         self._telemetry_buffer.append(sample)
         return sample
 
@@ -323,41 +407,98 @@ class NodeAgentService:
         timeout_sec: float = 2.0,
         fetch_json: Any | None = None,
     ) -> dict[str, Any]:
-        """Read-only probe of local OpenAI-compatible /v1/models endpoints on listening ports."""
+        """Read-only probe of OpenAI-compatible /v1/models endpoints on the node."""
         import urllib.request as _urlreq
 
-        target_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
+        explicit_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
+        target_ports = explicit_ports
         if not target_ports:
             caps = self.capabilities()
             target_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
 
         def _default_fetch(url: str, timeout: float) -> dict[str, Any]:
             req = _urlreq.Request(url, headers={"Accept": "application/json"}, method="GET")
-            with _urlreq.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            opener = _urlreq.build_opener(_urlreq.ProxyHandler({}))
+            with opener.open(req, timeout=timeout) as resp:  # noqa: S310
                 return json.loads(resp.read().decode("utf-8"))
 
         getter = fetch_json or _default_fetch
         loopback = "127.0.0.1"
 
-        def _probe_one(port: int) -> dict[str, Any]:
-            url = f"http://{loopback}:{port}/v1/models"
+        probes: list[dict[str, Any]] = [
+            {"url": f"http://{loopback}:{port}/v1/models", "port": port, "base_url": ""}
+            for port in target_ports
+        ]
+        if not explicit_ports:
+            seen_bases = {f"http://{loopback}:{port}" for port in target_ports}
+            snapshot = self._cached_topology_snapshot()
+            loadgen_pids = _topology_endpoint_pids(snapshot, flag="is_loadgen_target")
+            for endpoint in _topology_endpoints(snapshot, flag="is_loadgen_target"):
+                base = str(endpoint.get("url") or "").strip().rstrip("/")
+                if not base or base in seen_bases:
+                    continue
+                seen_bases.add(base)
+                ep_port: int | None = None
+                raw_port = endpoint.get("port")
+                if raw_port is not None:
+                    try:
+                        ep_port = int(raw_port)
+                    except (TypeError, ValueError):
+                        ep_port = None
+                if ep_port is None:
+                    parsed = urllib.parse.urlsplit(base)
+                    ep_port = parsed.port
+                netns_pid = loadgen_pids.get(str(endpoint.get("url") or "").strip())
+                probes.append(
+                    {"url": f"{base}/v1/models", "port": ep_port, "base_url": base, "netns_pid": netns_pid}
+                )
+
+        def _probe_one(probe: dict[str, Any]) -> dict[str, Any]:
+            url = str(probe["url"])
+            port = probe.get("port")
+            base_url = str(probe.get("base_url") or "")
+            extra = {"base_url": base_url} if base_url else {}
+            netns_pid = probe.get("netns_pid")
+
+            def _fetch() -> dict[str, Any]:
+                try:
+                    return getter(url, float(timeout_sec))
+                except Exception as exc:
+                    if not isinstance(netns_pid, int) or netns_pid <= 0 or not port:
+                        raise
+                    status, raw = netns_http_get(netns_pid, f"http://{loopback}:{port}/v1/models", float(timeout_sec))
+                    if status != 200:
+                        raise ConnectionError(f"netns probe returned HTTP {status}") from exc
+                    return json.loads(raw)
+
             try:
-                payload = getter(url, float(timeout_sec))
+                payload = _fetch()
                 models = [
                     str(item.get("id"))
                     for item in (payload.get("data") or ())
                     if isinstance(item, dict) and item.get("id")
                 ]
-                return {"port": port, "ok": True, "models": models}
+                result: dict[str, Any] = {"ok": True, "models": models, **extra}
+                if port:
+                    result["port"] = port
+                return result
             except Exception as exc:
-                return {"port": port, "ok": False, "models": [], "error": str(exc)}
+                result = {"ok": False, "models": [], "error": str(exc), **extra}
+                if port:
+                    result["port"] = port
+                return result
 
-        if len(target_ports) <= 1:
-            endpoints = [_probe_one(p) for p in target_ports]
+        if len(probes) <= 1:
+            endpoints = [_probe_one(p) for p in probes]
         else:
-            with ThreadPoolExecutor(max_workers=min(8, len(target_ports))) as pool:
-                endpoints = list(pool.map(_probe_one, target_ports))
-        return {"node_id": self._node_id, "endpoints": endpoints}
+            with ThreadPoolExecutor(max_workers=min(8, len(probes))) as pool:
+                endpoints = list(pool.map(_probe_one, probes))
+        discovered_models: list[str] = []
+        for endpoint in endpoints:
+            for model in endpoint.get("models") or ():
+                if model not in discovered_models:
+                    discovered_models.append(model)
+        return {"node_id": self._node_id, "endpoints": endpoints, "models": discovered_models}
 
     def probe_processes(
         self,
@@ -366,16 +507,52 @@ class NodeAgentService:
         collector_fn: Any | None = None,
     ) -> dict[str, Any]:
         """Read-only redacted runtime fingerprint of inference processes bound to listening ports."""
-        target_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
+        explicit_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
+        target_ports = explicit_ports
         if not target_ports:
             caps = self.capabilities()
             target_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
         fn = collector_fn or collect_listening_process_fingerprints
         fingerprints = fn(ports=target_ports) if target_ports else []
+        processes = [fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in fingerprints]
+        if not explicit_ports:
+            known = {(p.get("pid"), p.get("port")) for p in processes if isinstance(p, dict)}
+            for service in self._cached_topology_snapshot().get("services") or ():
+                if not isinstance(service, dict):
+                    continue
+                pid = service.get("pid")
+                if not isinstance(pid, int) or pid <= 0:
+                    continue
+                listen_ports = [
+                    int(p) for p in (service.get("listen_ports") or ()) if str(p).isdigit() and 1 <= int(p) <= 65535
+                ]
+                if not listen_ports:
+                    continue
+                serving = (service.get("ext") or {}).get("serving_port") if isinstance(service.get("ext"), dict) else None
+                serve_port = int(serving) if serving and str(serving).isdigit() else listen_ports[0]
+                if (pid, serve_port) in known:
+                    continue
+                known.add((pid, serve_port))
+                processes.append(
+                    {
+                        "port": serve_port,
+                        "pid": pid,
+                        "process_name": str(service.get("process_name") or ""),
+                        "engine_hint": str(service.get("engine") or "unknown"),
+                        "cmdline_redacted": [],
+                        "key_flags": dict(service.get("key_flags") or {}),
+                    }
+                )
         return {
             "node_id": self._node_id,
-            "processes": [fp.to_dict() if hasattr(fp, "to_dict") else dict(fp) for fp in fingerprints],
+            "processes": processes,
         }
+
+    def _cached_topology_snapshot(self) -> dict[str, Any]:
+        with self._topo_lock:
+            if self._topo_cache is None:
+                return {}
+            return dict(self._topo_cache[1])
 
     def _resolve_advertised_host_ip(self) -> str:
         if self._host_ip and self._host_ip not in ("0.0.0.0", "127.0.0.1", "localhost", "::1"):
@@ -413,6 +590,11 @@ class NodeAgentService:
                 runner=runner,
             )
             snap_dict = snap.to_dict()
+        discovered_metrics_urls = _topology_metrics_urls(snap_dict)
+        self._topology_netns_pids = _topology_endpoint_pids(snap_dict, flag="is_metrics_target")
+        if discovered_metrics_urls != self._topology_metrics_urls:
+            self._topology_metrics_urls = discovered_metrics_urls
+            self._metrics_urls_cache = (0.0, ())
         if self._topology_cache_ttl_sec > 0:
             with self._topo_lock:
                 self._topo_cache = (time.monotonic(), dict(snap_dict))

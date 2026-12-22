@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import re
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+
+from inferbench.adapters.collectors.container_net import netns_http_get
 
 _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+"
@@ -195,10 +198,24 @@ def fetch_engine_metrics(
     *,
     timeout_sec: float = 3.0,
     max_bytes: int = _MAX_PROM_RESPONSE_BYTES,
+    netns_pid: int | None = None,
 ) -> EngineMetricsSnapshot:
-    req = urllib.request.Request(metrics_url, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
-        body = resp.read(max(1, int(max_bytes))).decode("utf-8", errors="replace")
+    body = ""
+    if netns_pid:
+        # Sockets inside a container network namespace are usually unreachable
+        # from host loopback; scrape from that namespace first and fall back to
+        # plain host HTTP when setns is unavailable.
+        try:
+            status, raw = netns_http_get(int(netns_pid), metrics_url, timeout_sec)
+        except Exception:
+            status, raw = 0, ""
+        if status == 200 and raw:
+            body = raw[: max(1, int(max_bytes))]
+    if not body:
+        req = urllib.request.Request(metrics_url, method="GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
+            body = resp.read(max(1, int(max_bytes))).decode("utf-8", errors="replace")
     return parse_prometheus_text(body)
 
 
@@ -206,6 +223,7 @@ def aggregate_engine_metrics(
     metrics_urls: tuple[str, ...],
     *,
     timeout_sec: float = 3.0,
+    netns_pid_by_url: Mapping[str, int] | None = None,
 ) -> EngineMetricsSnapshot:
     """Scrape one or more local /metrics endpoints and combine counters/gauges cleanly."""
     if not metrics_urls:
@@ -226,7 +244,8 @@ def aggregate_engine_metrics(
 
     for murl in metrics_urls:
         try:
-            em = fetch_engine_metrics(murl, timeout_sec=timeout_sec)
+            netns_pid = (netns_pid_by_url or {}).get(murl)
+            em = fetch_engine_metrics(murl, timeout_sec=timeout_sec, netns_pid=netns_pid)
         except Exception:
             continue
         if em.retracted_total is not None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import time
+from collections.abc import Mapping
 from pathlib import Path
 
 from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
@@ -64,7 +65,13 @@ class AscendCollector:
             listening_ports=host.listening_ports,
         )
 
-    def collect(self, *, node_id: str, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+    def collect(
+        self,
+        *,
+        node_id: str,
+        metrics_urls: tuple[str, ...] = (),
+        netns_pid_by_url: Mapping[str, int] | None = None,
+    ) -> TelemetrySample:
         ts_ns = time.time_ns()
         host = collect_host_metrics()
         res = self._runner.run(("npu-smi", "info"), timeout_sec=self._timeout)
@@ -133,7 +140,7 @@ class AscendCollector:
         util_imbalance = (
             round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
         )
-        em = aggregate_engine_metrics(metrics_urls)
+        em = aggregate_engine_metrics(metrics_urls, netns_pid_by_url=netns_pid_by_url)
 
         return TelemetrySample(
             ts_ns=ts_ns,

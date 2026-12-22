@@ -9,17 +9,24 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import socket
+import sys
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
 from inferbench.adapters.collectors.container_discovery import discover_unmatched_container_instances
+from inferbench.adapters.collectors.container_net import netns_http_get as default_netns_http_get
+from inferbench.adapters.collectors.container_net import (
+    read_proc_cmdline,
+    read_proc_listen_ports,
+)
 from inferbench.adapters.collectors.device_attribution import (
     attribute_instance_devices,
     collect_smi_pid_device_map,
@@ -50,7 +57,17 @@ except ImportError:  # pragma: no cover
     psutil = None
 
 HttpGetFn = Callable[[str, float], tuple[int, str]]
+NetnsHttpGetFn = Callable[[int, str, float], tuple[int, str]]
 _EXPORTER_PORTS: tuple[int, ...] = (1026, 8082, 8088, 9400, 9401)
+_ENGINE_DEFAULT_PORTS: Mapping[str, int] = {
+    "vllm": 8000,
+    "sglang": 30000,
+    "trtllm": 8000,
+    "triton": 8000,
+    "tgi": 80,
+    "ollama": 11434,
+}
+_CONTAINER_ROLE_HINTS = frozenset({"unified", "prefill", "decode", "router", "coordinator", "exporter"})
 _PROM_METRIC_LINE_RE = re.compile(r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{[^}]*\})?\s+[-+]?(?:\d|\.)")
 _URL_RE = re.compile(r"https?://[^\s,]+")
 _RUNTIME_CONFIG_KEYS: tuple[str, ...] = (
@@ -77,7 +94,8 @@ _FLAG_KEEP = frozenset({
 
 def _default_http_get(url: str, timeout_sec: float) -> tuple[int, str]:
     req = urllib.request.Request(url, headers={"Accept": "application/json, text/plain, */*"}, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
         raw = resp.read(256 * 1024).decode("utf-8", errors="replace")
         return int(resp.status), raw
 
@@ -274,6 +292,7 @@ def analyze_inference_process(
     physical_device_indices: tuple[int, ...] = (),
     device_attribution_source: str = "unknown",
     bind_host_override: str = "",
+    serving_port_hint: int | None = None,
 ) -> InferenceServiceInstance:
     """Parse process argv and container metadata into a structured InferenceServiceInstance."""
     redacted = redact_cmdline(raw_cmdline)
@@ -361,6 +380,7 @@ def analyze_inference_process(
         instance_id = f"{node_id}:{container.container_id[:12]}:{port}"
     else:
         instance_id = f"{node_id}:{engine}:{port}"
+    ext: dict[str, Any] = {"serving_port": int(serving_port_hint)} if serving_port_hint else {}
     return InferenceServiceInstance(
         instance_id=instance_id, node_id=node_id, engine=engine, role=role, deployment_pattern=pattern,
         models=models, served_model_names=models, pid=pid, process_name=process_name,
@@ -374,6 +394,7 @@ def analyze_inference_process(
         key_flags={k: v for k, v in flags.items() if k not in ("--kv-transfer-config",)},
         runtime_config=_extract_runtime_config_from_flags(flags),
         health_status="unknown", lifecycle_state="active",
+        ext=ext,
     )
 
 
@@ -408,6 +429,9 @@ def _classify_metrics_format(text: str, engine: str) -> tuple[str, tuple[str, ..
 
 
 def _select_serving_port(inst: InferenceServiceInstance) -> int:
+    hint = _parse_int(inst.ext.get("serving_port")) if isinstance(inst.ext, Mapping) else None
+    if hint and hint in inst.listen_ports:
+        return hint
     flag_port = _parse_int(inst.key_flags.get("--port"))
     if flag_port and flag_port in inst.listen_ports:
         return flag_port
@@ -436,28 +460,189 @@ def _pick_host_port(container: ContainerWorkload | None, container_port: int) ->
     return None
 
 
+def _container_cmdline(container: ContainerWorkload, fs_root: Path) -> tuple[str, ...]:
+    raw = container.ext.get("cmdline") if isinstance(container.ext, Mapping) else None
+    if isinstance(raw, (list, tuple)) and raw:
+        cmdline = redact_cmdline([str(arg) for arg in raw])
+    elif container.pid:
+        cmdline = redact_cmdline(read_proc_cmdline(fs_root, int(container.pid)))
+    else:
+        cmdline = ()
+    if len(cmdline) >= 3 and Path(cmdline[0]).name in ("sh", "bash", "dash", "zsh") and "-c" in cmdline[:3]:
+        idx = cmdline.index("-c")
+        script = cmdline[idx + 1] if idx + 1 < len(cmdline) else ""
+        if script:
+            try:
+                return tuple(shlex.split(script))
+            except ValueError:
+                return cmdline
+    return cmdline
+
+
+def _container_primary_port(
+    *,
+    engine: str,
+    flags: Mapping[str, str],
+    container: ContainerWorkload,
+    listen_ports: tuple[int, ...],
+    watch_ports: tuple[int, ...],
+) -> tuple[int, tuple[int, ...]]:
+    """Pick the serving port from CLI flags, declared ports, and in-netns listeners."""
+    aux = {
+        port
+        for port in (
+            _parse_int(flags.get("--disaggregation-bootstrap-port")),
+            _parse_int(flags.get("--prometheus-port")),
+        )
+        if port
+    }
+    declared: list[int] = []
+    for mapping in container.ports:
+        if isinstance(mapping, Mapping):
+            port = _parse_int(mapping.get("container_port"))
+            if port and port not in declared:
+                declared.append(port)
+    watch_set = set(watch_ports)
+    flag_port = _parse_int(flags.get("--port"))
+    primary = flag_port if flag_port and 1 <= flag_port <= 65535 else 0
+    if not primary:
+        primary = next((p for p in declared if p in watch_set and p not in aux), 0)
+    if not primary:
+        primary = next((p for p in listen_ports if p in watch_set and p not in aux), 0)
+    default_port = _ENGINE_DEFAULT_PORTS.get(engine, 0)
+    if not primary and default_port and default_port in listen_ports:
+        primary = default_port
+    if not primary and default_port and default_port in declared:
+        primary = default_port
+    if not primary:
+        primary = next((p for p in declared if p not in aux), 0)
+    if not primary:
+        primary = next((p for p in listen_ports if p not in aux), 0)
+    if not primary:
+        primary = default_port
+    if not 1 <= primary <= 65535:
+        return 0, ()
+    extras = sorted({p for p in (*declared, *listen_ports, flag_port or 0) if p and p != primary})
+    return primary, tuple(extras)
+
+
+def _container_inference_pairs(
+    *,
+    node_id: str,
+    host_ip: str,
+    containers: Sequence[ContainerWorkload],
+    fs_root: Path,
+    smi_pid_map: Mapping[int, tuple[int, ...]] | None = None,
+    watch_ports: tuple[int, ...],
+    skip_pids: set[int],
+    skip_container_ids: set[str],
+) -> list[tuple[InferenceServiceInstance, ContainerWorkload | None]]:
+    """Synthesize inference instances from CRI/Docker containers seen on a host agent.
+
+    Host-installed agents can inspect container metadata and the container netns
+    through the host PID namespace even when the serving port is never published
+    on the host network namespace.
+    """
+    pairs: list[tuple[InferenceServiceInstance, ContainerWorkload | None]] = []
+    for container in containers:
+        if container.runtime == "kubernetes" or container.pid is None:
+            continue
+        if container.container_id and container.container_id in skip_container_ids:
+            continue
+        if int(container.pid) in skip_pids:
+            continue
+        status = str(container.status or "").strip().lower()
+        if status and status not in ("running", "container_running"):
+            continue
+        cmdline = _container_cmdline(container, fs_root)
+        engine, _role = _detect_engine_and_role(
+            " ".join((container.image, container.name, *cmdline)), container.name
+        )
+        labels = container.labels if isinstance(container.labels, Mapping) else {}
+        annotations = container.annotations if isinstance(container.annotations, Mapping) else {}
+        if engine == "unknown":
+            hint = labels.get("inferbench.io/engine") or annotations.get("inferbench.io/engine") or ""
+            engine = str(hint).strip().lower()
+        if engine == "unknown":
+            continue
+        flags, _multi = _parse_flag_values(cmdline)
+        listen_ports = read_proc_listen_ports(fs_root, int(container.pid)) if not container.host_network else ()
+        if container.host_network and not listen_ports:
+            listen_ports = tuple(
+                int(mapping["container_port"])
+                for mapping in container.ports
+                if isinstance(mapping, Mapping) and _parse_int(mapping.get("container_port"))
+            )
+        primary, extras = _container_primary_port(
+            engine=engine,
+            flags=flags,
+            container=container,
+            listen_ports=listen_ports,
+            watch_ports=watch_ports,
+        )
+        if not primary:
+            continue
+        role_hint = str(labels.get("inferbench.io/role") or annotations.get("inferbench.io/role") or "").strip().lower()
+        if role_hint not in _CONTAINER_ROLE_HINTS:
+            role_hint = ""
+        model_raw = labels.get("inferbench.io/model") or annotations.get("inferbench.io/model") or ""
+        model_hints = tuple(item.strip() for item in str(model_raw).split(",") if item.strip())
+        cluster_hint = str(labels.get("inferbench.io/cluster") or annotations.get("inferbench.io/cluster") or "")
+        proc_env = read_proc_safe_env(int(container.pid), fs_root=fs_root)
+        phys_devs, attr_src = attribute_instance_devices(
+            pid=int(container.pid), container=container, env_vars=proc_env,
+            smi_pid_map=smi_pid_map, fs_root=fs_root,
+        )
+        inst = analyze_inference_process(
+            node_id=node_id,
+            host_ip=host_ip,
+            port=primary,
+            pid=int(container.pid),
+            process_name=container.name or container.container_id,
+            raw_cmdline=cmdline,
+            container=container,
+            env_vars=proc_env,
+            extra_ports=extras,
+            engine_hint=engine,
+            role_hint=role_hint,
+            model_hints=model_hints,
+            cluster_hint_override=cluster_hint,
+            physical_device_indices=phys_devs,
+            device_attribution_source=attr_src,
+            serving_port_hint=primary,
+        )
+        pairs.append((inst, container))
+    return pairs
+
+
 def _probe_instance_endpoints(
     inst: InferenceServiceInstance,
     host_ip: str,
     http_get: HttpGetFn,
     timeout_sec: float = 1.5,
     container: ContainerWorkload | None = None,
+    netns_get: NetnsHttpGetFn | None = None,
 ) -> InferenceServiceInstance:
     if not inst.listen_ports:
         return inst
     serve_port = _select_serving_port(inst)
-    is_pod_net = bool(container and container.k8s_pod_ip and not container.host_network)
+    is_pod_net = bool(container is not None and not container.host_network)
+    pod_ip = str(container.k8s_pod_ip or "") if (container is not None and is_pod_net) else ""
     mapped_host_port = _pick_host_port(container, serve_port) if is_pod_net else None
-    if is_pod_net and not mapped_host_port:
-        pub_host, pub_serve_port = container.k8s_pod_ip, serve_port  # type: ignore[union-attr]
+    if is_pod_net and pod_ip and not mapped_host_port:
+        pub_host = pod_ip
+        pub_serve_port = serve_port
     else:
         pub_host = host_ip if host_ip and host_ip not in ("0.0.0.0", "::") else "127.0.0.1"
         pub_serve_port = mapped_host_port or serve_port
+    netns_pid = int(container.pid) if (is_pod_net and container is not None and container.pid and netns_get) else 0
 
     def _targets_for_port(port: int) -> tuple[tuple[str, int], ...]:
         if not is_pod_net:
             return (("127.0.0.1", port),)
-        targets = [(str(container.k8s_pod_ip), port)]  # type: ignore[union-attr]
+        targets: list[tuple[str, int]] = []
+        if pod_ip:
+            targets.append((pod_ip, port))
         mapped = _pick_host_port(container, port)
         for pair in ((("127.0.0.1", int(mapped)),) if mapped else ()) + (("127.0.0.1", port),):
             if pair not in targets:
@@ -477,6 +662,14 @@ def _probe_instance_endpoints(
                 return code, body, round((time.monotonic() - t0) * 1000.0, 1)
             except Exception:
                 continue
+        if netns_pid and netns_get is not None:
+            # The serving port may live only inside the container network
+            # namespace; run a bounded GET from that namespace as a fallback.
+            try:
+                code, body = netns_get(netns_pid, f"http://127.0.0.1:{port}{path}", timeout_sec)
+                return code, body, round((time.monotonic() - t0) * 1000.0, 1)
+            except Exception:
+                pass
         return None, "", None
 
     if inst.role != "exporter":
@@ -652,6 +845,7 @@ def collect_node_topology(
     watch_ports: tuple[int, ...] | None = None, runner: CommandRunnerPort | None = None,
     http_get: HttpGetFn | None = None, fs_root: Path = Path("/"), env: Mapping[str, str] | None = None,
     process_entries: list[tuple[Any, ...]] | None = None, k8s_api_get: K8sApiGetFn | None = None,
+    netns_http_get: NetnsHttpGetFn | None = None,
 ) -> NodeTopologySnapshot:
     """Run full read-only node environment, container, and inference topology discovery."""
     t0 = time.monotonic()
@@ -719,9 +913,22 @@ def collect_node_topology(
         )
         raw_pairs.append((inst, container))
 
+    synth_pairs = _container_inference_pairs(
+        node_id=node_id,
+        host_ip=host_ip,
+        containers=containers,
+        fs_root=fs_root,
+        smi_pid_map=smi_pid_map,
+        watch_ports=resolved_watch,
+        skip_pids={int(inst.pid) for inst, _ctr in raw_pairs if inst.pid},
+        skip_container_ids={ctr.container_id for _inst, ctr in raw_pairs if ctr is not None and ctr.container_id},
+    )
+    raw_pairs.extend(synth_pairs)
     for cand in discover_unmatched_container_instances(
-        node_id=node_id, containers=containers, matched_container_ids=matched_cids,
-        matched_pids=matched_pids, watch_ports=resolved_watch,
+        node_id=node_id, containers=containers,
+        matched_container_ids=matched_cids | {ctr.container_id for _inst, ctr in synth_pairs if ctr is not None and ctr.container_id},
+        matched_pids=matched_pids | {int(inst.pid) for inst, _ctr in synth_pairs if inst.pid},
+        watch_ports=resolved_watch,
     ):
         phys_devs, attr_src = attribute_instance_devices(
             pid=cand.container.pid, container=cand.container, smi_pid_map=smi_pid_map, fs_root=fs_root,
@@ -744,21 +951,44 @@ def collect_node_topology(
                 physical_device_indices=phys_devs, device_attribution_source=attr_src,
             )
             raw_pairs.append((inst, workload.container))
-        merged: dict[tuple[str, str, str, int], tuple[InferenceServiceInstance, ContainerWorkload | None]] = {}
-        for pair in raw_pairs:
-            inst, ctr = pair
-            key = (inst.k8s_namespace, inst.k8s_pod_name, inst.engine, inst.listen_ports[0] if inst.listen_ports else 0) if (ctr is not None and inst.k8s_pod_name) else ("", inst.instance_id, "", 0)
-            prev = merged.get(key)
-            if prev is None or (prev[0].pid is None and inst.pid is not None):
-                merged[key] = pair
-        raw_pairs = list(merged.values())
+
+    # Collapse duplicate observations of the same workload (host listener table,
+    # CRI metadata, Kubernetes API) while preferring entries that carry a live PID.
+    merged: dict[tuple[str, str, str, str], tuple[InferenceServiceInstance, ContainerWorkload | None]] = {}
+    for inst, ctr in raw_pairs:
+        serving_port = str(_select_serving_port(inst)) if inst.listen_ports else "0"
+        if ctr is not None and inst.k8s_pod_name:
+            key = ("k8s", f"{inst.k8s_namespace}/{inst.k8s_pod_name}", inst.engine, serving_port)
+        elif ctr is not None and ctr.container_id:
+            key = ("container", ctr.container_id, inst.engine, serving_port)
+        else:
+            key = ("process", inst.instance_id, inst.engine, serving_port)
+        prev = merged.get(key)
+        if prev is None or (prev[0].pid is None and inst.pid is not None):
+            merged[key] = (inst, ctr)
+    raw_pairs = list(merged.values())
 
     getter = http_get or _default_http_get
+    ns_getter = (
+        netns_http_get
+        if netns_http_get is not None
+        else (default_netns_http_get if sys.platform.startswith("linux") else None)
+    )
     if len(raw_pairs) <= 1:
-        probed = [_probe_instance_endpoints(inst, host_ip, getter, container=ctr) for inst, ctr in raw_pairs]
+        probed = [
+            _probe_instance_endpoints(inst, host_ip, getter, container=ctr, netns_get=ns_getter)
+            for inst, ctr in raw_pairs
+        ]
     else:
         with ThreadPoolExecutor(max_workers=min(6, len(raw_pairs))) as pool:
-            probed = list(pool.map(lambda pair: _probe_instance_endpoints(pair[0], host_ip, getter, container=pair[1]), raw_pairs))
+            probed = list(
+                pool.map(
+                    lambda pair: _probe_instance_endpoints(
+                        pair[0], host_ip, getter, container=pair[1], netns_get=ns_getter
+                    ),
+                    raw_pairs,
+                )
+            )
 
     collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dur_ms = round((time.monotonic() - t0) * 1000.0, 1)

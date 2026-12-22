@@ -623,7 +623,13 @@ class HygonCollector:
             detail = "hy-smi 未返回可识别的加速卡指标（已尝试 JSON 与文本输出解析）"
         return [], "error", _clip_error(detail), raw_output
 
-    def collect(self, *, node_id: str, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+    def collect(
+        self,
+        *,
+        node_id: str,
+        metrics_urls: tuple[str, ...] = (),
+        netns_pid_by_url: Mapping[str, int] | None = None,
+    ) -> TelemetrySample:
         ts_ns = time.time_ns()
         host = collect_host_metrics()
         driver = self._driver_bin()
@@ -668,7 +674,7 @@ class HygonCollector:
             for item, pct in zip(readings, card_pcts, strict=True)
         )
 
-        em = aggregate_engine_metrics(metrics_urls)
+        em = aggregate_engine_metrics(metrics_urls, netns_pid_by_url=netns_pid_by_url)
 
         return TelemetrySample(
             ts_ns=ts_ns,

@@ -119,6 +119,7 @@ class K8sInferenceWorkload:
             "role_hint": self.role_hint,
             "model_hints": self.model_hints,
             "cluster_hint_override": self.cluster_hint,
+            "serving_port_hint": self.primary_port,
         }
 
 
