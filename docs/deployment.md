@@ -144,7 +144,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o inferbench-agent-skills.zip 
 - 认证头：`X-Cluster-Token: <personal-token>` 或 `Authorization: Bearer <personal-token>`；`X-Actor` 仍表示 `human` / `dsh_agent` / `scheduler`。
 - 远程分发端点（均需个人 Token）：`GET /v1/agent/manifest`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract`、`GET /v1/agent/bundle`；`/openapi.json` 仍可直接读取。
 - 控制面按 `--skills-dir` → `INFERBENCH_SKILLS_DIR` → 安装根 `.agents/skills` 顺序发现技能目录；离线安装器已包含 `.agents/skills`。若使用无技能目录的 pip 安装，请显式设置 `INFERBENCH_SKILLS_DIR`。
-- 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体，明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
+- 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体且可省略（留空时使用控制机默认 SSH 密钥/agent 登录），明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
 
 ## 本地 loopback 启动
 

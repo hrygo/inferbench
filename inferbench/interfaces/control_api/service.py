@@ -451,8 +451,6 @@ class ControlPlaneService:
             raise ValueError("ssh_host is required")
         if not ssh_user:
             raise ValueError("ssh_user is required")
-        if not ssh_password:
-            raise ValueError("ssh_password is required")
         agent_port = int(payload.get("agent_port", 8810))
         if not (1 <= agent_port <= 65535):
             raise ValueError("agent_port must be between 1 and 65535")

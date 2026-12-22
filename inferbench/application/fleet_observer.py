@@ -443,6 +443,7 @@ class FleetObservabilityService:
             "engine_queue_depth": sample.get("engine_queue_depth"),
             "engine_retracted_total": sample.get("engine_retracted_total"),
             "collector_status": sample.get("collector_status", ""),
+            "collector_error": sample.get("collector_error", ""),
             "model_endpoint_count": online_models,
             "health_level": health.get("level", "unknown"),
             "alert_count": int(health.get("alert_count") or 0),

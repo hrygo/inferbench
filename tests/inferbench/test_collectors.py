@@ -280,6 +280,125 @@ class TestCollectors(unittest.TestCase):
                 hccn_body = tar.extractfile("node-6_raw/ascend_hccn.txt").read().decode("utf-8")  # type: ignore[union-attr]
                 self.assertIn("link status: UP", hccn_body)
 
+    def test_hygon_collector_parses_json_with_mib_units_and_warning_prefix(self) -> None:
+        json_out = (
+            "WARNING: ignored option --showclocks\n"
+            '{"card0": {"Device ID": "0x55b7", "Card Series": "Z100L", '
+            '"Average Graphics Package Power (W)": "38.0", '
+            '"Temperature (Sensor edge) (C)": "38.0", '
+            '"Temperature (Sensor junction) (C)": "41.0", '
+            '"Temperature (Sensor mem) (C)": "39.0", '
+            '"DCU use (%)": "0.0", '
+            '"vram Total Memory (MiB)": "32752", '
+            '"vram Total Used Memory (MiB)": "16376", '
+            '"sclk clock level (MHz)": "1500"}, '
+            '"card1": {"Average Graphics Package Power (W)": "38.0", '
+            '"Temperature (Sensor edge) (C)": "42.0", '
+            '"DCU use (%)": "50.0", '
+            '"vram Total Memory (MiB)": "32752", '
+            '"vram Total Used Memory (MiB)": "8190"}}'
+        )
+        runner = FakeCommandRunner(
+            {
+                ("hy-smi", "--showmeminfo", "vram", "--showuse", "--showtemp", "--showpower", "--showclocks", "--json"): (
+                    CommandResult(argv=("hy-smi",), returncode=1, stdout=json_out, stderr="")
+                ),
+            }
+        )
+        sample = HygonCollector(runner).collect(node_id="node-json")
+        self.assertEqual(sample.collector_status, "ok")
+        self.assertEqual(sample.collector_error, "")
+        self.assertEqual(len(sample.cards), 2)
+        self.assertAlmostEqual(sample.hbm_peak_pct or 0.0, 50.0, places=1)
+        self.assertAlmostEqual(sample.hbm_total_gib or 0.0, 63.97, places=1)
+        self.assertAlmostEqual(sample.card_util_avg_pct or 0.0, 25.0, places=1)
+        self.assertAlmostEqual(sample.card_util_min_pct or 0.0, 0.0, places=1)
+        self.assertAlmostEqual(sample.card_util_max_pct or 0.0, 50.0, places=1)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 42.0, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 76.0, places=1)
+        self.assertAlmostEqual(sample.card_clock_avg_mhz or 0.0, 1500.0, places=1)
+        self.assertEqual(sample.cards[0].temp_c, 41.0)
+        self.assertAlmostEqual(sample.cards[1].hbm_pct or 0.0, 25.0, places=1)
+
+    def test_hygon_collector_parses_hcu_mib_text_and_groups_sensors_per_card(self) -> None:
+        text_out = (
+            "HCU[0] : vram Total Memory (MiB): 147440\n"
+            "HCU[0] : vram Total Used Memory (MiB): 14744\n"
+            "HCU[0] : DCU use (%): 10\n"
+            "HCU[1] : vram Total Memory (MiB): 147440\n"
+            "HCU[1] : vram Total Used Memory (MiB): 73720\n"
+            "HCU[1] : DCU use (%): 60\n"
+        )
+        sensor_out = (
+            "HCU[0] : Temperature (Sensor edge) (C): 38.0\n"
+            "HCU[0] : Temperature (Sensor junction) (C): 41.0\n"
+            "HCU[0] : Average Graphics Package Power (W): 38.0\n"
+            "HCU[1] : Temperature (Sensor edge) (C): 50.0\n"
+            "HCU[1] : Average Graphics Package Power (W): 60.0\n"
+        )
+        runner = FakeCommandRunner(
+            {
+                ("hy-smi", "--showmeminfo", "vram"): CommandResult(
+                    argv=("hy-smi",), returncode=0, stdout=text_out, stderr=""
+                ),
+                ("hy-smi", "--showmeminfo", "vram", "--showuse"): CommandResult(
+                    argv=("hy-smi",), returncode=0, stdout=text_out, stderr=""
+                ),
+                ("hy-smi", "--showtemp", "--showpower", "--showclocks"): CommandResult(
+                    argv=("hy-smi",), returncode=0, stdout=sensor_out, stderr=""
+                ),
+            }
+        )
+        collector = HygonCollector(runner)
+        caps = collector.capabilities()
+        self.assertEqual(caps.card_count, 2)
+        self.assertAlmostEqual(caps.hbm_per_card_gib, 143.98, places=2)
+
+        sample = collector.collect(node_id="node-hcu")
+        self.assertEqual(sample.collector_status, "ok")
+        self.assertEqual(len(sample.cards), 2)
+        self.assertAlmostEqual(sample.cards[0].hbm_pct or 0.0, 10.0, places=1)
+        self.assertAlmostEqual(sample.cards[1].hbm_pct or 0.0, 50.0, places=1)
+        self.assertEqual(sample.cards[0].temp_c, 41.0)
+        self.assertEqual(sample.cards[1].temp_c, 50.0)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 50.0, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 98.0, places=1)
+
+    def test_hygon_collector_reports_missing_driver_and_unrecognized_output(self) -> None:
+        missing = HygonCollector(FakeCommandRunner({}), driver_bin="hy-smi").collect(node_id="node-missing")
+        self.assertEqual(missing.collector_status, "error")
+        self.assertIn("hy-smi", missing.collector_error)
+        self.assertIn("INFERBENCH_HY_SMI_BIN", missing.collector_error)
+        self.assertIsNone(missing.hbm_peak_pct)
+        self.assertEqual(missing.cards, ())
+
+        runner = FakeCommandRunner(
+            {
+                ("hy-smi", "--showmeminfo", "vram", "--showuse"): CommandResult(
+                    argv=("hy-smi",), returncode=0, stdout="no accelerators found\n", stderr=""
+                ),
+            }
+        )
+        invalid = HygonCollector(runner, driver_bin="hy-smi").collect(node_id="node-empty")
+        self.assertEqual(invalid.collector_status, "error")
+        self.assertIn("未返回可识别的加速卡指标", invalid.collector_error)
+
+    def test_resolve_hy_smi_bin_prefers_explicit_env_then_path(self) -> None:
+        from unittest import mock
+
+        from inferbench.adapters.collectors.hy_smi import HY_SMI_BIN_ENV, resolve_hy_smi_bin
+
+        with mock.patch.dict("os.environ", {HY_SMI_BIN_ENV: "/custom/hy-smi"}, clear=False):
+            self.assertEqual(resolve_hy_smi_bin(), "/custom/hy-smi")
+        with (
+            mock.patch.dict("os.environ", {HY_SMI_BIN_ENV: ""}, clear=False),
+            mock.patch(
+                "inferbench.adapters.collectors.hy_smi.shutil.which",
+                return_value="/usr/local/bin/hy-smi",
+            ),
+        ):
+            self.assertEqual(resolve_hy_smi_bin(), "/usr/local/bin/hy-smi")
+
 
 if __name__ == "__main__":
     unittest.main()

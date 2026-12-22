@@ -78,7 +78,7 @@ if BaseModel is not None:
         ssh_host: str | None = None
         ssh_port: int = 22
         ssh_user: str
-        ssh_password: str
+        ssh_password: str = ""
         auto_install: bool = True
         control_url: str = ""
         package_path: str | None = None
@@ -88,7 +88,7 @@ if BaseModel is not None:
         ssh_host: str
         ssh_port: int = 22
         ssh_user: str
-        ssh_password: str
+        ssh_password: str = ""
 
     class StagePlanItem(BaseModel):
         seq_no: int | None = None

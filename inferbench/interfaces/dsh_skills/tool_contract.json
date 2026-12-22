@@ -383,7 +383,7 @@
       "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
     }
   ],
-  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
+  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
   "node_deploy_tools": [
     {
       "name": "list_agent_packages",
@@ -409,7 +409,7 @@
       "path": "/v1/nodes/ssh-test",
       "cli_subcommand": "ssh-test",
       "skill": "inferbench-fleet",
-      "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, ssh_password) and return remote user, root status, arch and hostname."
+      "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, optional ssh_password; empty uses control-plane SSH key auth) and return remote user, root status, arch, hostname, or a classified message plus sanitized error detail."
     },
     {
       "name": "deploy_node_agent",

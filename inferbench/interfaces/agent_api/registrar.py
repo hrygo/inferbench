@@ -137,7 +137,8 @@ class ControlPlaneRegistrar:
         self._refresh_host_ip_if_dynamic()
         caps = dict(self._capabilities_fn() or {})
         arch = str(caps.get("arch") or ("aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "x86_64"))
-        card_count = int(caps.get("card_count") or 8)
+        raw_card_count = caps.get("card_count")
+        card_count = int(raw_card_count) if raw_card_count is not None else 8
         return {
             "node_id": self.node_id,
             "hostname": self.hostname,

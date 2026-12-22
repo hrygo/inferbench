@@ -140,7 +140,7 @@ inferbench-operator（Agent-First 主控编排）
 | `get_node_agent_deploy` | `GET /v1/nodes/deploy-agent/{deploy_id}` | `deploy-status` | `inferbench-fleet` |
 | `delete_node` | `DELETE /v1/nodes/{node_id}` | `delete-node` | `inferbench-fleet` |
 
-> **SSH 凭据安全约定**：CLI 不提供明文 `--ssh-password` 参数；仅从 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取，Control Plane 通过临时 `SSH_ASKPASS` 使用，不进入 argv、SQLite、SSE 或 HTTP 响应。
+> **SSH 凭据安全约定**：CLI 不提供明文 `--ssh-password` 参数；仅从 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取。密码可省略：留空时 Control Plane 以控制机默认 SSH 密钥/agent 登录（`BatchMode=yes`），提供密码时通过临时 `SSH_ASKPASS` 使用，且优先尝试密钥认证。密码不进入 argv、SQLite、SSE 或 HTTP 响应。
 
 > **开箱与统一打包约定**：`OfflineKitBuilder` 将全部 8 个技能（含 `inferbench-analysis`）、完整离线分析与证据仓模块、本总览、`tool_contract.json` 与 `QUICKSTART.md` 一并打入离线包，同时支持导出脱敏分析包（`handback_v2`）供独立分析或共享。`build-kit --emit-run` 产出 `inferbench-installer-<arch>-<date>.run` 自解压主安装器；`inferbench-service <control|agent> start|stop|restart|status|logs` 统一管理 systemd 与纯进程模式；`inferbench doctor --strict` 校验全部 6 项就绪指标（`python_runtime` / `core_dependencies` / `client_env` / `skills_and_contract` / `external_toolchains` / `control_plane`）。面向 Apple Silicon 的 `build-analysis-bundle` 另行产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`：内嵌 macOS ARM64 Python 运行时、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa` 两个技能与 `deploy/k8s/`，仅用于离线分析和本机 K8s 仿真宿主（Control Plane / Agent 仍为 Linux arm64 容器），不提供原生 macOS 控制面、launchd/systemd 或 `.run`。
 

@@ -277,9 +277,14 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
     assert 'id="btn-upload-agent-pkg"' in html
     assert 'id="add-node-log-wrap"' in html
     assert "./app-nodes.js" in html
+    assert 'SSH 密码 <span class="field-optional">可选</span>' in html
+    assert "留空使用控制机 SSH 密钥" in html
     js = client.get("/app-nodes.js").text
     assert "/v1/nodes/deploy-agent" in js
     assert "/v1/nodes/agent-packages/upload" in js
+    observe_js = client.get("/app-node-observe.js").text
+    assert "collector_error" in observe_js
+    assert "遥测异常" in observe_js
 
     # 2. Auth is enforced & browser package upload closes the kit-provisioning loop
     assert client.get("/v1/nodes/agent-packages?arch=x86_64").status_code == 401
@@ -338,6 +343,25 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         assert "健康检查通过" in root_done["message"]
         assert "very-secret-password-1" not in str(root_done)
         assert "cluster-tok-xyz" not in str(root_done)
+
+        # 3b. Root deploy without a password uses SSH key auth from the control plane.
+        key_start = client.post(
+            "/v1/nodes/deploy-agent",
+            headers=auth_headers,
+            json={
+                "node_id": "NODE-KEY-ROOT",
+                "host_ip": "192.0.2.23",
+                "ssh_user": "root",
+                "arch": "x86_64",
+                "vendor": "hygon",
+                "control_url": "http://control.local:8800",
+                "auto_install": True,
+            },
+        )
+        assert key_start.status_code == 200
+        key_done = _poll_deploy(client, key_start.json()["deploy_id"], headers=auth_headers)
+        assert key_done["status"] == "installed"
+        assert key_done["installed"] is True
 
         # 4. Non-root deploy -> push only + sudo command + register node
         ops_start = client.post(
@@ -505,6 +529,128 @@ def test_ssh_probe_host_and_control_api_ssh_test_endpoint(tmp_path: Path) -> Non
         assert fail_body["is_root"] is False
         assert "secret-probe-pw" not in str(fail_body)
         assert "***" in fail_body["error"]
+        assert "认证失败" in fail_body["message"]
+
+
+def test_ssh_probe_host_supports_key_and_password_auth_options(tmp_path: Path) -> None:
+    deployer = SshAgentDeployer([tmp_path])
+    captured: list[dict[str, Any]] = []
+
+    def fake_run(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        captured.append({"cmd": list(cmd), "password": password, "timeout_sec": timeout_sec})
+        return subprocess.CompletedProcess(cmd, 0, stdout="root|0|x86_64|gpu-1\n", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_run),
+    ):
+        with_pw = deployer.probe_host(ssh_host="192.0.2.70", ssh_user="root", ssh_password="pw-secret")
+        key_only = deployer.probe_host(ssh_host="192.0.2.70", ssh_user="root", ssh_password="")
+
+    assert with_pw["ok"] is True and key_only["ok"] is True
+    pw_cmd = " ".join(captured[0]["cmd"])
+    assert "PubkeyAuthentication=no" not in pw_cmd
+    assert "LogLevel=ERROR" in pw_cmd
+    assert "PreferredAuthentications=publickey,password,keyboard-interactive" in pw_cmd
+    key_cmd = " ".join(captured[1]["cmd"])
+    assert "BatchMode=yes" in key_cmd
+    assert "PasswordAuthentication=no" in key_cmd
+    assert "PreferredAuthentications=publickey" in key_cmd
+    assert captured[1]["password"] == ""
+
+
+def test_ssh_probe_host_strips_known_hosts_warning_and_classifies_failures(tmp_path: Path) -> None:
+    deployer = SshAgentDeployer([tmp_path])
+
+    def fake_denied(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        out = (
+            "Warning: Permanently added '192.0.2.70' (ECDSA) to the list of known hosts.\r\n"
+            "root@192.0.2.70: Permission denied (publickey,password).\r\n"
+        )
+        return subprocess.CompletedProcess(cmd, 255, stdout=out, stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_denied),
+    ):
+        denied = deployer.probe_host(ssh_host="192.0.2.70", ssh_user="root", ssh_password="secret-pw")
+
+    assert denied["ok"] is False
+    assert "认证失败" in denied["message"]
+    assert "Warning: Permanently added" not in denied["error"]
+    assert "Permission denied" in denied["error"]
+    assert "secret-pw" not in str(denied)
+
+    def fake_timeout(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 124, stdout="command timed out after 26s", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_timeout),
+    ):
+        timed_out = deployer.probe_host(ssh_host="192.0.2.70", ssh_user="root", ssh_password="")
+
+    assert timed_out["ok"] is False
+    assert "超时" in timed_out["message"]
+
+
+def test_run_with_password_only_sets_askpass_when_password_present(tmp_path: Path) -> None:
+    deployer = SshAgentDeployer([tmp_path])
+    seen: list[dict[str, Any]] = []
+
+    def fake_subprocess_run(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.append({"cmd": list(cmd), "env": dict(kwargs["env"])})
+        return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
+
+    with patch("inferbench.adapters.transport.ssh_deployer.subprocess.run", side_effect=fake_subprocess_run):
+        deployer._run_with_password(["ssh", "192.0.2.70", "true"], password="pw-secret", timeout_sec=5)
+        deployer._run_with_password(["ssh", "192.0.2.70", "true"], password="", timeout_sec=5)
+
+    assert seen[0]["env"]["_INFERBENCH_SSH_PW"] == "pw-secret"
+    assert "SSH_ASKPASS" in seen[0]["env"]
+    assert "pw-secret" not in " ".join(seen[0]["cmd"])
+    assert "_INFERBENCH_SSH_PW" not in seen[1]["env"]
+    assert "SSH_ASKPASS" not in seen[1]["env"]
+
+    def raise_timeout(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        raise subprocess.TimeoutExpired(cmd, 5, output="partial output")
+
+    with patch("inferbench.adapters.transport.ssh_deployer.subprocess.run", side_effect=raise_timeout):
+        proc = deployer._run_with_password(["ssh", "192.0.2.70", "true"], password="", timeout_sec=5)
+    assert proc.returncode == 124
+    assert "timed out" in proc.stdout
+
+
+def test_control_api_ssh_test_accepts_key_auth_without_password(tmp_path: Path) -> None:
+    from fastapi.testclient import TestClient
+
+    deployer = SshAgentDeployer([tmp_path])
+    service = ControlPlaneService(
+        state_dir=tmp_path / "state",
+        cluster_token="tok-key-only",
+        ssh_deployer=deployer,
+    )
+    client = TestClient(create_control_fastapi_app(service))
+    headers = {"X-Cluster-Token": "tok-key-only"}
+
+    def fake_key(cmd: list[str], *, password: str, timeout_sec: int) -> subprocess.CompletedProcess[str]:
+        return subprocess.CompletedProcess(cmd, 0, stdout="root|0|x86_64|gpu-key\n", stderr="")
+
+    with (
+        patch("inferbench.adapters.transport.ssh_deployer.shutil.which", return_value="/usr/bin/ssh"),
+        patch.object(deployer, "_run_with_password", side_effect=fake_key) as probe_mock,
+    ):
+        resp = client.post(
+            "/v1/nodes/ssh-test",
+            headers=headers,
+            json={"ssh_host": "192.0.2.80", "ssh_user": "root"},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["ok"] is True
+    assert body["is_root"] is True
+    assert body["hostname"] == "gpu-key"
+    assert probe_mock.call_args.kwargs["password"] == ""
 
 
 def test_delete_node_with_lease_guard_and_webui_model_probe_wiring(tmp_path: Path) -> None:

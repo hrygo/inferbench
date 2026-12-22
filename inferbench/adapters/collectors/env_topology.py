@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.collectors.hy_smi import resolve_hy_smi_bin
 from inferbench.domain.topology import AcceleratorDevice, ContainerWorkload, HardwareFabric, K8sContext
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -133,7 +134,7 @@ def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings:
                 txt = res.stdout.upper()
                 return "hccs" if "HCCS" in txt else ("roce" if "ROCE" in txt else "pcie")
         elif low_vendor == "hygon":
-            res = runner.run(["hy-smi", "--showtopo"], timeout_sec=3.0)
+            res = runner.run([resolve_hy_smi_bin(), "--showtopo"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 if "XGMI" in txt or "HSL" in txt:

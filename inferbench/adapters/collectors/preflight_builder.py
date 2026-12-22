@@ -9,6 +9,7 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from inferbench.adapters.collectors.hy_smi import resolve_hy_smi_bin
 from inferbench.domain.policies import redact_text
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -72,8 +73,9 @@ def build_readonly_preflight_tar(
         "rdma_link.txt": ("rdma", "link"),
     }
     if vendor == "hygon":
-        commands["hy_smi.txt"] = ("hy-smi",)
-        commands["hy_smi_mem.txt"] = ("hy-smi", "--showmeminfo", "vram")
+        hy_smi = resolve_hy_smi_bin()
+        commands["hy_smi.txt"] = (hy_smi,)
+        commands["hy_smi_mem.txt"] = (hy_smi, "--showmeminfo", "vram")
     elif vendor == "ascend":
         commands["npu_smi.txt"] = ("npu-smi", "info")
         commands["ascend_hccn.txt"] = ("hccn_tool", "-i", "0", "-link", "-g")

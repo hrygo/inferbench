@@ -232,7 +232,7 @@ function friendlyError(err) {
 
 function shortError(message) {
   const text = String(message || "未知错误");
-  return text.length > 84 ? text.slice(0, 84) + "…" : text;
+  return text.length > 240 ? text.slice(0, 240) + "…" : text;
 }
 
 function parseErrorEnvelope(value) {

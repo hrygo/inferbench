@@ -41,12 +41,12 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 > **逐节点安装边界**：控制面 `--mode all` 只安装控制面所在主机的本机 Agent；**每个远程算力节点都必须单独安装一次 Agent**。每个节点按实际 CPU 架构选择 `x86_64` / `aarch64` 包，并通过 `deploy-agent --arch <arch>` 逐个纳管，不能假定控制面安装包会自动覆盖远程节点。
 
-**凭据安全硬约束**：CLI **刻意不提供明文 `--ssh-password` 参数**。密码仅允许通过以下任一方式传入：
+**凭据安全硬约束**：CLI **刻意不提供明文 `--ssh-password` 参数**。密码为可选项，仅允许通过以下任一方式传入：
 1. 环境变量：`--ssh-password-env`（默认 `INFERBENCH_SSH_PASSWORD`）
 2. 权限 `600` 文件：`--ssh-password-file <path>`
 3. 标准输入：`--ssh-password-stdin`
 
-远程 Agent 直接调用 HTTP 时，`POST /v1/nodes/ssh-test` 与 `POST /v1/nodes/deploy-agent` 的请求体包含 `ssh_password` 字段；必须经 HTTPS 或受信内网发送，且不得回显、写入日志或技能输出。
+上述来源均为空或省略密码时，Control Plane 使用自身默认 SSH 密钥/agent 登录（`PreferredAuthentications=publickey`、`BatchMode=yes`）；提供密码时优先尝试密钥认证，再回退 `password,keyboard-interactive`。远程 Agent 直接调用 HTTP 时，`POST /v1/nodes/ssh-test` 与 `POST /v1/nodes/deploy-agent` 的请求体可包含可选的 `ssh_password` 字段；必须经 HTTPS 或受信内网发送，且不得回显、写入日志或技能输出。SSH 失败时应查看 `message`（认证/拒绝/超时/解析分类）与 `error`（已脱敏的技术细节）。
 
 执行流程：
 
@@ -60,7 +60,7 @@ inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<d
 inferbench api upload-agent-package --file ./var/dist/inferbench-agent-aarch64-<date>.run
 inferbench api agent-packages --arch x86_64
 
-# 2) SSH 预检（密码从权限 600 文件读取，不进入命令行历史或日志）
+# 2) SSH 预检（密码从权限 600 文件读取，不进入命令行历史或日志；若已配置 SSH 密钥可省略密码）
 inferbench api ssh-test --ssh-host <IP> --ssh-port 22 --ssh-user root --ssh-password-file ~/.ssh/ib_pass
 
 # 3) 发起部署并防黑洞等待（<= 95s）
