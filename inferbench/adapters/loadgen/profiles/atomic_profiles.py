@@ -66,6 +66,15 @@ def _chat_payload(
     }
 
 
+def _apply_thinking_control(payload: dict[str, object], spec: StageSpec) -> dict[str, object]:
+    """Disable chain-of-thought for strict structured-output gates unless overridden."""
+    flag = spec.extra_params.get("disable_thinking", True)
+    if flag is False or str(flag).strip().lower() in ("0", "false", "no", "off"):
+        return payload
+    payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
+    return payload
+
+
 def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
     """Cold or Warm half of a shared-prefix ablation pair."""
 
@@ -252,12 +261,16 @@ def build_tool_call_gate_requests(spec: StageSpec) -> list[PlannedRequest]:
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         prompt = prompts[i % len(prompts)]
+        payload = _apply_thinking_control(
+            _chat_payload(model=spec.model, system=system, content=prompt, max_tokens=spec.max_tokens),
+            spec,
+        )
         requests.append(
             PlannedRequest(
                 req_id=f"tool_gate_{i:03d}",
                 template_id="tool_call_gate",
                 worker_url=round_robin_route(i, urls),
-                payload=_chat_payload(model=spec.model, system=system, content=prompt, max_tokens=spec.max_tokens),
+                payload=payload,
                 prompt_tokens_est=max(128, spec.prompt_tokens),
                 user_id=f"tool_u{i}",
                 turn_idx=0,

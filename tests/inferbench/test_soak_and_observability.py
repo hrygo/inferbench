@@ -128,6 +128,8 @@ class TestExtendedAtomsAndComposition(unittest.TestCase):
             reqs = BUILTIN_PROFILES[prof](spec)
             self.assertGreaterEqual(len(reqs), 8, prof)
             self.assertTrue(all(r.req_id and r.payload for r in reqs), prof)
+            if prof == "structured_json_constrained":
+                self.assertEqual(reqs[0].payload.get("chat_template_kwargs"), {"enable_thinking": False})
 
     def test_compose_intensity_policy_and_24h_soak_defaults(self) -> None:
         self.assertIn("reasoning_model_eval", SCENARIO_RECIPES)

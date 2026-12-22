@@ -111,7 +111,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 prompt_tokens=16384,
                 max_tokens=128,
                 estimated_duration_sec=90,
-                extra_params={"phase": "warm", "shared_prefix_ratio": 0.85, "seed": 42},
+                extra_params={"phase": "warm", "shared_prefix_ratio": 0.85, "seed": 42, "warmup_requests": 2},
             ),
         ),
     ),
