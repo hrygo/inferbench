@@ -17,7 +17,24 @@ from inferbench.adapters.collectors.host_psutil import (
     redact_cmdline,
 )
 from inferbench.adapters.collectors.hygon import HygonCollector
+from inferbench.adapters.collectors.nvidia import NvidiaCollector
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
+from inferbench.ports.collector import CollectorPort
+from inferbench.ports.runner import CommandRunnerPort
+
+_COLLECTOR_REGISTRY: dict[str, type[CollectorPort]] = {
+    "hygon": HygonCollector,
+    "ascend": AscendCollector,
+    "nvidia": NvidiaCollector,
+}
+
+
+def build_collector(vendor: str, runner: CommandRunnerPort) -> CollectorPort:
+    """Instantiate the hardware collector matching *vendor* (defaults to Hygon)."""
+
+    collector_cls = _COLLECTOR_REGISTRY.get(str(vendor or "").strip().lower(), HygonCollector)
+    return collector_cls(runner)
+
 
 __all__ = [
     "AscendCollector",
@@ -25,8 +42,10 @@ __all__ = [
     "EngineMetricsSnapshot",
     "HostMetricsSnapshot",
     "HygonCollector",
+    "NvidiaCollector",
     "ProcessFingerprint",
     "aggregate_engine_metrics",
+    "build_collector",
     "build_readonly_preflight_tar",
     "collect_host_metrics",
     "collect_listening_process_fingerprints",

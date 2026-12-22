@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
@@ -9,7 +10,7 @@ from inferbench.domain.models import NodeCapabilities, TelemetrySample
 
 
 class CollectorPort(Protocol):
-    """Port implemented by vendor/host collectors (Hygon BW1100, Ascend 910B3, psutil, Prometheus)."""
+    """Port implemented by vendor/host collectors (Hygon DCU, Ascend NPU, NVIDIA GPU, psutil, Prometheus)."""
 
     def probe(self) -> bool:
         """Return True if this collector's underlying hardware/CLI is available on this host."""
@@ -19,7 +20,13 @@ class CollectorPort(Protocol):
         """Inspect host & accelerator capabilities."""
         ...
 
-    def collect(self, *, node_id: str, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+    def collect(
+        self,
+        *,
+        node_id: str,
+        metrics_urls: tuple[str, ...] = (),
+        netns_pid_by_url: Mapping[str, int] | None = None,
+    ) -> TelemetrySample:
         """Collect one point-in-time telemetry sample with hard timeout semantics."""
         ...
 

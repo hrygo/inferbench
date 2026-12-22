@@ -106,10 +106,26 @@ class TestCliAndSkills(unittest.TestCase):
                 mock.patch("inferbench.interfaces.cli.control_client.ControlPlaneHttpClient", return_value=fake),
                 mock.patch.dict(os.environ, {"INFERBENCH_SSH_PASSWORD": ""}, clear=False),
             ):
-                # Missing password must fail with exit code 2.
-                self.assertEqual(cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root"]), 2)
+                # No password is valid: it means key-based SSH authentication.
+                with redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root"]),
+                        0,
+                    )
+                    self.assertEqual(
+                        cli_main(["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root"]),
+                        0,
+                    )
+                self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "")
+                self.assertEqual(fake.deploy_node_agent.call_args_list[0].args[0]["ssh_password"], "")
+
+                # Explicitly empty password sources still fail closed.
+                empty_file = Path(td) / "empty.pass"
+                empty_file.write_text("", encoding="utf-8")
                 self.assertEqual(
-                    cli_main(["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root"]),
+                    cli_main(
+                        ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(empty_file)]
+                    ),
                     2,
                 )
 
@@ -153,11 +169,14 @@ class TestCliAndSkills(unittest.TestCase):
                     )
 
             fake.upload_agent_package.assert_called_once()
-            self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "s3cr3t")
-            self.assertEqual(fake.test_node_ssh.call_args_list[1].args[0]["ssh_password"], "stdin-secret")
+            self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "")
+            self.assertEqual(fake.test_node_ssh.call_args_list[1].args[0]["ssh_password"], "s3cr3t")
+            self.assertEqual(fake.test_node_ssh.call_args_list[2].args[0]["ssh_password"], "stdin-secret")
             deploy_payload = fake.deploy_node_agent.call_args.args[0]
             self.assertEqual(deploy_payload["control_url"], "http://192.0.2.50:8800")
             self.assertEqual(deploy_payload["arch"], "x86_64")
+            self.assertEqual(fake.deploy_node_agent.call_args_list[0].args[0]["ssh_password"], "")
+            self.assertEqual(fake.deploy_node_agent.call_args_list[1].args[0]["ssh_password"], "s3cr3t")
             fake.wait_node_agent_deploy.assert_called_once_with("dep-1", max_wait=90.0)
             fake.start_node_sampler.assert_called_once_with("n1", interval_sec=2.5, metrics_urls=("http://127.0.0.1:8000/metrics",))
             fake.stop_node_sampler.assert_called_once_with("n1")

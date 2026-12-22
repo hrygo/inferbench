@@ -1,18 +1,26 @@
-"""Prometheus /metrics parser for SGLang and vLLM inference engines."""
+"""Prometheus /metrics parser for SGLang, vLLM, MindIE, and TRT-LLM inference engines."""
 
 from __future__ import annotations
 
 import re
 import urllib.request
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from inferbench.adapters.collectors.container_net import netns_http_get
+
 _PROM_LINE_RE = re.compile(
     r"^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+"
-    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[Nn][Aa][Nn]|[+-]?[Ii][Nn][Ff])\s*$"
+    r"([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?|[Nn][Aa][Nn]|[+-]?[Ii][Nn][Ff])"
+    r"(?:\s+[-+]?\d+(?:\.\d+)?)?\s*$"
 )
 _LABEL_PAIR_RE = re.compile(r'([a-zA-Z_][a-zA-Z0-9_]*)\s*=\s*"((?:[^"\\]|\\.)*)"')
 _MAX_PROM_RESPONSE_BYTES = 4 * 1024 * 1024
+
+_QUEUE_TIME_BASES = ("vllm:request_queue_time_seconds", "sglang:queue_time_seconds")
+_PREFILL_TIME_BASES = ("vllm:request_prefill_time_seconds", "sglang:prefill_time_seconds")
+_DECODE_TIME_BASES = ("vllm:request_decode_time_seconds", "sglang:decode_time_seconds")
 
 
 @dataclass(frozen=True)
@@ -49,7 +57,7 @@ class EngineMetricsSnapshot:
 
 
 def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
-    """Parse Prometheus exposition format accurately into key SGLang/vLLM gauges & counters."""
+    """Parse Prometheus exposition format accurately into key inference engine gauges & counters."""
     agg: dict[str, float] = {}
     counts: dict[str, int] = {}
     prefill_eff_input = 0.0
@@ -90,22 +98,27 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             "sglang:num_retracted_reqs",
             "sglang:retracted_reqs_total",
             "vllm:num_preemptions_total",
+            "vllm:num_requests_swapped",
         ),
     )
-    cache_hit = _pick_avg_float(
-        agg,
-        counts,
-        (
-            "sglang:cache_hit_rate",
-            "vllm:gpu_prefix_cache_hit_rate",
-            "vllm:prefix_cache_hit_rate",
-        ),
+    cache_hit = _normalize_ratio(
+        _pick_avg_float(
+            agg,
+            counts,
+            (
+                "sglang:cache_hit_rate",
+                "vllm:gpu_prefix_cache_hit_rate",
+                "vllm:prefix_cache_hit_rate",
+            ),
+        )
     )
     queue_depth = _pick_int(
         agg,
         (
             "sglang:num_queue_reqs",
             "vllm:num_requests_waiting",
+            "mindie_num_requests_waiting",
+            "trtllm_num_requests_waiting",
         ),
     )
     running = _pick_int(
@@ -113,6 +126,8 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
         (
             "sglang:num_running_reqs",
             "vllm:num_requests_running",
+            "mindie_num_requests_running",
+            "trtllm_num_requests_running",
         ),
     )
     kv_usage_raw = _pick_avg_float(
@@ -124,6 +139,9 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             "sglang:token_usage",
             "vllm:kv_cache_usage_perc",
             "vllm:gpu_cache_usage_perc",
+            "npu_cache_usage_perc",
+            "mindie_kv_cache_usage_perc",
+            "trtllm_kv_cache_usage_perc",
         ),
     )
     kv_usage_pct = _normalize_pct(kv_usage_raw)
@@ -148,30 +166,20 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             ),
         )
 
+    if cache_hit is None:
+        prefix_hits = agg.get("vllm:prefix_cache_hits_total")
+        prefix_queries = agg.get("vllm:prefix_cache_queries_total")
+        if prefix_hits is not None and prefix_queries is not None and prefix_queries > 0:
+            cache_hit = _normalize_ratio(prefix_hits / prefix_queries)
+        elif prompt_tokens_total and cached_tokens_total is not None and prompt_tokens_total > 0:
+            cache_hit = _normalize_ratio(cached_tokens_total / prompt_tokens_total)
+
     hicache_host_used = _pick_int(agg, ("sglang:hicache_host_used_tokens",))
     hicache_load_back = _pick_int(agg, ("sglang:load_back_tokens_total",))
 
-    queue_time_avg_ms = _pick_avg_duration_ms(
-        agg,
-        (
-            "vllm:request_queue_time_seconds",
-            "sglang:queue_time_seconds",
-        ),
-    )
-    prefill_time_avg_ms = _pick_avg_duration_ms(
-        agg,
-        (
-            "vllm:request_prefill_time_seconds",
-            "sglang:prefill_time_seconds",
-        ),
-    )
-    decode_time_avg_ms = _pick_avg_duration_ms(
-        agg,
-        (
-            "vllm:request_decode_time_seconds",
-            "sglang:decode_time_seconds",
-        ),
-    )
+    queue_time_avg_ms = _pick_avg_duration_ms(agg, _QUEUE_TIME_BASES)
+    prefill_time_avg_ms = _pick_avg_duration_ms(agg, _PREFILL_TIME_BASES)
+    decode_time_avg_ms = _pick_avg_duration_ms(agg, _DECODE_TIME_BASES)
 
     return EngineMetricsSnapshot(
         retracted_total=retracted,
@@ -195,10 +203,25 @@ def fetch_engine_metrics(
     *,
     timeout_sec: float = 3.0,
     max_bytes: int = _MAX_PROM_RESPONSE_BYTES,
+    netns_pid: int | None = None,
 ) -> EngineMetricsSnapshot:
-    req = urllib.request.Request(metrics_url, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
-        body = resp.read(max(1, int(max_bytes))).decode("utf-8", errors="replace")
+    limit = max(1, int(max_bytes))
+    body = ""
+    if netns_pid:
+        # Sockets inside a container network namespace are usually unreachable
+        # from host loopback; scrape from that namespace first and fall back to
+        # plain host HTTP when setns is unavailable.
+        try:
+            status, raw = netns_http_get(int(netns_pid), metrics_url, timeout_sec, max_bytes=limit)
+        except Exception:
+            status, raw = 0, ""
+        if status == 200 and raw:
+            body = raw[:limit]
+    if not body:
+        req = urllib.request.Request(metrics_url, method="GET")
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
+            body = resp.read(limit).decode("utf-8", errors="replace")
     return parse_prometheus_text(body)
 
 
@@ -206,8 +229,13 @@ def aggregate_engine_metrics(
     metrics_urls: tuple[str, ...],
     *,
     timeout_sec: float = 3.0,
+    netns_pid_by_url: Mapping[str, int] | None = None,
 ) -> EngineMetricsSnapshot:
-    """Scrape one or more local /metrics endpoints and combine counters/gauges cleanly."""
+    """Scrape one or more local /metrics endpoints and combine counters/gauges accurately.
+
+    Latencies use count-weighted averages from raw ``_sum`` / ``_count`` counters across
+    instances (falling back to unweighted mean only when raw counters are unavailable).
+    """
     if not metrics_urls:
         return EngineMetricsSnapshot()
 
@@ -223,12 +251,17 @@ def aggregate_engine_metrics(
     queue_times: list[float] = []
     prefill_times: list[float] = []
     decode_times: list[float] = []
+    combined_raw: dict[str, float] = {}
 
     for murl in metrics_urls:
         try:
-            em = fetch_engine_metrics(murl, timeout_sec=timeout_sec)
+            netns_pid = (netns_pid_by_url or {}).get(murl)
+            em = fetch_engine_metrics(murl, timeout_sec=timeout_sec, netns_pid=netns_pid)
         except Exception:
             continue
+        if em.raw_metrics:
+            for k, v in em.raw_metrics.items():
+                combined_raw[k] = combined_raw.get(k, 0.0) + v
         if em.retracted_total is not None:
             retracted_total = (retracted_total or 0) + em.retracted_total
         if em.queue_depth is not None:
@@ -254,9 +287,19 @@ def aggregate_engine_metrics(
         if em.decode_time_avg_ms is not None:
             decode_times.append(em.decode_time_avg_ms)
 
+    weighted_queue_ms = _pick_avg_duration_ms(combined_raw, _QUEUE_TIME_BASES)
+    weighted_prefill_ms = _pick_avg_duration_ms(combined_raw, _PREFILL_TIME_BASES)
+    weighted_decode_ms = _pick_avg_duration_ms(combined_raw, _DECODE_TIME_BASES)
+
+    agg_cache_hit: float | None = None
+    if prompt_tokens_total and cached_tokens_total is not None and prompt_tokens_total > 0:
+        agg_cache_hit = _normalize_ratio(cached_tokens_total / prompt_tokens_total)
+    elif cache_hits:
+        agg_cache_hit = round(sum(cache_hits) / len(cache_hits), 4)
+
     return EngineMetricsSnapshot(
         retracted_total=retracted_total,
-        cache_hit_rate=round(sum(cache_hits) / len(cache_hits), 4) if cache_hits else None,
+        cache_hit_rate=round(agg_cache_hit, 4) if agg_cache_hit is not None else None,
         queue_depth=queue_depth,
         running_requests=running_requests,
         kv_cache_usage_pct=round(max(kv_usages), 2) if kv_usages else None,
@@ -264,9 +307,21 @@ def aggregate_engine_metrics(
         cached_tokens_total=cached_tokens_total,
         hicache_host_used_tokens=hicache_host_used,
         hicache_load_back_tokens_total=hicache_load_back,
-        queue_time_avg_ms=round(sum(queue_times) / len(queue_times), 2) if queue_times else None,
-        prefill_time_avg_ms=round(sum(prefill_times) / len(prefill_times), 2) if prefill_times else None,
-        decode_time_avg_ms=round(sum(decode_times) / len(decode_times), 2) if decode_times else None,
+        queue_time_avg_ms=(
+            weighted_queue_ms
+            if weighted_queue_ms is not None
+            else (round(sum(queue_times) / len(queue_times), 2) if queue_times else None)
+        ),
+        prefill_time_avg_ms=(
+            weighted_prefill_ms
+            if weighted_prefill_ms is not None
+            else (round(sum(prefill_times) / len(prefill_times), 2) if prefill_times else None)
+        ),
+        decode_time_avg_ms=(
+            weighted_decode_ms
+            if weighted_decode_ms is not None
+            else (round(sum(decode_times) / len(decode_times), 2) if decode_times else None)
+        ),
     )
 
 
@@ -291,6 +346,13 @@ def _pick_avg_float(
 def _pick_int(agg: dict[str, float], keys: tuple[str, ...]) -> int | None:
     v = _pick_float(agg, keys)
     return int(round(v)) if v is not None else None
+
+
+def _normalize_ratio(val: float | None) -> float | None:
+    if val is None:
+        return None
+    ratio = val / 100.0 if val > 1.0 else val
+    return max(0.0, min(1.0, ratio))
 
 
 def _normalize_pct(val: float | None) -> float | None:

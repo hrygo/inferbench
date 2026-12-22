@@ -69,6 +69,7 @@ set -a; source .env; set +a
 | `INFERBENCH_VENDOR` | Node Agent | `hygon` 或 `ascend` |
 | `INFERBENCH_HOST_IP` | Node Agent | Control Plane 访问该节点用的地址 |
 | `INFERBENCH_STATE_DIR` | Control Plane | 状态库与产物根目录（默认 `./var/inferbench`） |
+| `INFERBENCH_AGENT_PACKAGES_DIR` | Control Plane | SSH 部署扫描/上传 Agent 安装包的首选目录（支持 `:` 分隔多目录）；控制面安装器默认写入 `<install-root>/kits` |
 | `INFERBENCH_SKILLS_DIR` | Control Plane | 安装器写入的技能目录路径 |
 | `INFERBENCH_TOOLCHAIN_ROOT` / `INFERBENCH_TOOLCHAIN_PYTHON` | Agent / 控制机 | 外部压测工具链根目录与 Python 解释器 |
 | `INFERBENCH_LEDGER_TOKEN` | `publication export` | 可选：向 `--portal-url` 指定的周报 v2 接收器发布时的 Bearer Token |
@@ -83,6 +84,7 @@ set -a; source .env; set +a
 INFERBENCH_CONTROL_PORT=8800
 INFERBENCH_CLUSTER_TOKEN=<generated-on-host>
 INFERBENCH_STATE_DIR=/var/lib/inferbench
+INFERBENCH_AGENT_PACKAGES_DIR=/opt/inferbench/kits
 ```
 
 ### 客户端 env 文件示例（安装器生成）
@@ -144,7 +146,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o inferbench-agent-skills.zip 
 - 认证头：`X-Cluster-Token: <personal-token>` 或 `Authorization: Bearer <personal-token>`；`X-Actor` 仍表示 `human` / `dsh_agent` / `scheduler`。
 - 远程分发端点（均需个人 Token）：`GET /v1/agent/manifest`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract`、`GET /v1/agent/bundle`；`/openapi.json` 仍可直接读取。
 - 控制面按 `--skills-dir` → `INFERBENCH_SKILLS_DIR` → 安装根 `.agents/skills` 顺序发现技能目录；离线安装器已包含 `.agents/skills`。若使用无技能目录的 pip 安装，请显式设置 `INFERBENCH_SKILLS_DIR`。
-- 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体，明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
+- 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体且可省略（留空时使用控制机默认 SSH 密钥/agent 登录），明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
 
 ## 本地 loopback 启动
 
@@ -177,6 +179,8 @@ inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --extern
 - `inferbench-agent-<arch>-<date>.run`：兼容的执行面单角色入口。
 
 `.run` 仅允许默认自包含模式生成，搭配 `--source-only` 或缺少自带运行时会直接失败。`bash <name>.run --verify-only` 只校验载荷，不执行安装。
+
+用 `.run` 安装控制面（`--mode all` / `--mode control`）时，安装器会把**同一目录**下每架构最新的 `inferbench-installer-<arch>-*.run`（缺失时回退 `inferbench-agent-<arch>-*.run`）以及当前正在执行的 `.run` 登记到 `<install-root>/kits`，并把 `INFERBENCH_AGENT_PACKAGES_DIR` 写入 `control.env`。混合架构集群（如 `x86_64` 控制面 + `aarch64` 算力节点）只需把两个架构的 `.run` 放在同一目录，执行控制面架构安装器后即可直接通过 SSH 向目标架构推送 Agent；缺失某架构包时 Web UI 会提示上传对应 `inferbench-installer-<arch>-*.run`。直接用 `--kit-tar` 安装时，同目录的 `.run` 或 offline kit `.tar.gz` 也会被登记。
 
 ### 单机开箱即用（控制面 + 执行面）
 

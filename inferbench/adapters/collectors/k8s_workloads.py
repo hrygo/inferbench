@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.collectors.env_topology import filter_safe_env
 from inferbench.domain.topology import ContainerWorkload
 
 K8sApiGetFn = Callable[[str, float], tuple[int, str]]
@@ -65,7 +66,7 @@ _SAFE_ANNOTATION_KEYS = _INFERBENCH_LABEL_KEYS | frozenset(
 )
 _ALLOWED_ROLES = frozenset({"unified", "prefill", "decode", "router", "coordinator", "exporter"})
 _ENGINE_RE = re.compile(r"^[a-z0-9_.-]{1,32}$")
-_PORT_FLAG_RE = re.compile(r"--port(?:=|\s+)(\d{1,5})\b")
+_PORT_FLAG_RE = re.compile(r"(?:--port|--http-port|-p)(?:=|\s+)(\d{1,5})\b")
 _INFERENCE_TOKENS = (
     "vllm",
     "sglang",
@@ -79,7 +80,7 @@ _INFERENCE_TOKENS = (
     "nginx",
     "exporter",
 )
-_ACCELERATOR_TOKENS = ("gpu", "ascend", "npu", "dcu")
+_ACCELERATOR_TOKENS = ("gpu", "ascend", "npu", "dcu", "hcu", "mig")
 _SERVICE_ACCOUNT_DIR = Path("var/run/secrets/kubernetes.io/serviceaccount")
 _MAX_API_BYTES = 4 * 1024 * 1024
 
@@ -119,6 +120,7 @@ class K8sInferenceWorkload:
             "role_hint": self.role_hint,
             "model_hints": self.model_hints,
             "cluster_hint_override": self.cluster_hint,
+            "serving_port_hint": self.primary_port,
         }
 
 
@@ -640,12 +642,15 @@ def discover_k8s_inference_workloads(
                 or labels.get("app.kubernetes.io/instance")
                 or ""
             )
+            safe_env = filter_safe_env(container_spec.get("env"))
             safe_ext: dict[str, Any] = {
                 "k8s": {
                     "node_name": str(spec.get("nodeName") or "")[:128],
                     "services": matched,
                 }
             }
+            if safe_env:
+                safe_ext["env"] = safe_env
             cid = f"k8s-{host_uid}-{container_name}"[:80]
             container = ContainerWorkload(
                 container_id=cid,

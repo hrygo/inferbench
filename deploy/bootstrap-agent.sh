@@ -31,7 +31,7 @@ Usage: bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ>
 Options:
   --node-id <ID>                Node identifier (default: short hostname)
   --host-ip <IP>                Advertised node IP (default: detected route IP)
-  --vendor <hygon|ascend>       Hardware vendor profile (default: auto-detect)
+  --vendor <hygon|ascend|nvidia> Hardware vendor profile (default: auto-detect)
   --port <PORT>                 Agent listen port (default: 8810)
   --token-file <PATH>           Read cluster token from a file
   --install-root <DIR>          Versioned install root (default: /opt/inferbench)
@@ -198,14 +198,18 @@ done
 ARCH="$(uname -m)"
 if [[ "$ARCH" == "arm64" ]]; then ARCH="aarch64"; fi
 if [[ -z "$VENDOR" ]]; then
-  if command -v npu-smi >/dev/null 2>&1 || [[ "$ARCH" == "aarch64" ]]; then
+  if command -v npu-smi >/dev/null 2>&1 || [[ -x /usr/local/Ascend/driver/tools/npu-smi ]]; then
+    VENDOR="ascend"
+  elif command -v nvidia-smi >/dev/null 2>&1 || [[ -x /usr/local/nvidia/bin/nvidia-smi ]]; then
+    VENDOR="nvidia"
+  elif [[ "$ARCH" == "aarch64" ]]; then
     VENDOR="ascend"
   else
     VENDOR="hygon"
   fi
 fi
-if [[ "$VENDOR" != "hygon" && "$VENDOR" != "ascend" ]]; then
-  echo "ERROR: --vendor must be 'hygon' or 'ascend', got: ${VENDOR}" >&2
+if [[ "$VENDOR" != "hygon" && "$VENDOR" != "ascend" && "$VENDOR" != "nvidia" ]]; then
+  echo "ERROR: --vendor must be 'hygon', 'ascend', or 'nvidia', got: ${VENDOR}" >&2
   exit 2
 fi
 

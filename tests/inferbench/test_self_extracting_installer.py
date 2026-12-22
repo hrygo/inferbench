@@ -177,6 +177,35 @@ class TestSelfExtractingInstaller(unittest.TestCase):
             self.assertIn("Running embedded installer", result.stdout)
             self.assertEqual(list(staging_root.glob("inferbench-sfx.*")), [])
 
+    def test_run_exports_original_installer_location_for_kit_seeding(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            script = (
+                "#!/usr/bin/env bash\n"
+                "set -euo pipefail\n"
+                "printf '%s\\n%s\\n' \"${INFERBENCH_INSTALLER_DIR:-}\" \"${INFERBENCH_INSTALLER_PATH:-}\" > \"$RECORD_FILE\"\n"
+            )
+            kit = _make_bundled_kit(
+                root / "kit.tar.gz", script, script_name="deploy/install-inferbench.sh"
+            )
+            run_path = build_self_extracting_installer(
+                kit,
+                root / "inferbench-installer-x86_64-20261222.run",
+                mode="all",
+                require_bundled_runtime=True,
+            )
+            record = root / "env.txt"
+            result = subprocess.run(
+                ["bash", str(run_path)],
+                env={**os.environ, "RECORD_FILE": str(record)},
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            recorded = record.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(recorded[0], str(root.resolve()))
+            self.assertEqual(recorded[1], str(run_path.resolve()))
+
     def test_run_failure_propagates_and_cleans_staging_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)

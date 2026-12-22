@@ -274,6 +274,30 @@ class TestInferbenchAgentRobustness(unittest.TestCase):
         self.assertTrue(reg.register_once())
         self.assertGreaterEqual(reg._next_wait_sec(), 12.0)
 
+    def test_registrar_preserves_explicit_zero_card_count(self) -> None:
+        reg = ControlPlaneRegistrar(
+            control_url="http://127.0.0.1:8800",
+            cluster_token="tok_reg",
+            node_id="node-4",
+            agent_port=8810,
+            vendor="hygon",
+            host_ip="203.0.113.5",
+            capabilities_fn=lambda: {"arch": "x86_64", "card_count": 0},
+        )
+        payload = reg.build_register_payload()
+        self.assertEqual(payload["card_count"], 0)
+
+        fallback = ControlPlaneRegistrar(
+            control_url="http://127.0.0.1:8800",
+            cluster_token="tok_reg",
+            node_id="node-5",
+            agent_port=8810,
+            vendor="hygon",
+            host_ip="203.0.113.6",
+            capabilities_fn=lambda: {"arch": "x86_64"},
+        )
+        self.assertEqual(fallback.build_register_payload()["card_count"], 8)
+
     def test_subprocess_runner_caps_output_bytes_without_blocking(self) -> None:
         runner = SubprocessCommandRunner(kill_grace_sec=0.3)
         res = runner.run(

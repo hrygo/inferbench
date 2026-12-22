@@ -723,6 +723,24 @@ class TestControlPlaneObservability(unittest.TestCase):
             run_dir = Path(run.artifact_dir)
             self.assertTrue((run_dir / "telemetry.jsonl.gz").is_file())
 
+    def test_build_node_summary_surfaces_collector_error(self) -> None:
+        from inferbench.application.fleet_observer import FleetObservabilityService
+
+        snap = {
+            "node_id": "node-a",
+            "ts_ns": 100,
+            "sample": {
+                "collector_status": "error",
+                "collector_error": "未找到可执行的 hy-smi；请设置 INFERBENCH_HY_SMI_BIN",
+                "host_ram_pct": 7.0,
+                "cpu_util_pct": 1.0,
+            },
+        }
+        summary = FleetObservabilityService.build_node_summary(snap)
+        self.assertEqual(summary["collector_status"], "error")
+        self.assertIn("hy-smi", summary["collector_error"])
+        self.assertEqual(summary["host_ram_pct"], 7.0)
+
 
 if __name__ == "__main__":
     unittest.main()

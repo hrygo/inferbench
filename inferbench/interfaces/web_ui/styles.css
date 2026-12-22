@@ -2063,6 +2063,18 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .node-tel-cell.is-warn strong { color: var(--warn-solid); }
 .node-tel-cell.is-danger strong { color: var(--danger-solid); }
 .node-tel-badges { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+.node-tel-error {
+  grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px;
+  font-size: var(--text-2xs); line-height: var(--leading-snug);
+  color: var(--danger); overflow-wrap: anywhere;
+}
+.node-tel-error strong { font-weight: var(--weight-semibold); white-space: nowrap; }
+.node-obs-collector-alert {
+  padding: var(--space-2) var(--space-2-5);
+  border: 1px solid var(--danger-border);
+  border-radius: var(--radius-md);
+  background: var(--danger-soft);
+}
 .node-tel-pill {
   display: inline-flex; align-items: center; gap: 4px;
   padding: 1px var(--space-1-5); border-radius: var(--radius-xs);

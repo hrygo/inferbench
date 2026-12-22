@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r24" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r25" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1270,10 +1270,12 @@
             <div class="segmented segmented--compact" role="radiogroup" aria-label="芯片厂商" id="node-vendor-seg">
               <label class="seg-option"><input type="radio" name="vendor_seg" value="hygon" checked /><span>海光</span></label>
               <label class="seg-option"><input type="radio" name="vendor_seg" value="ascend" /><span>昇腾</span></label>
+              <label class="seg-option"><input type="radio" name="vendor_seg" value="nvidia" /><span>英伟达</span></label>
             </div>
             <select id="node-vendor-input" name="vendor" class="sr-sync" aria-hidden="true" tabindex="-1">
               <option value="hygon">海光</option>
               <option value="ascend">昇腾</option>
+              <option value="nvidia">英伟达</option>
             </select>
           </div>
           <div class="form-field">
@@ -1310,9 +1312,9 @@
                 <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
               </div>
               <div class="form-field">
-                <label for="node-ssh-password">SSH 密码</label>
+                <label for="node-ssh-password">SSH 密码 <span class="field-optional">可选</span></label>
                 <div class="input-with-toggle">
-                  <input id="node-ssh-password" name="ssh_password" type="password" placeholder="仅用于本次推送，不落盘" autocomplete="new-password" />
+                  <input id="node-ssh-password" name="ssh_password" type="password" placeholder="留空使用控制机 SSH 密钥/agent" autocomplete="new-password" />
                   <button class="input-toggle-btn" type="button" aria-pressed="false" aria-label="显示 SSH 密码" data-password-toggle="node-ssh-password">
                     <svg class="ui-icon ui-icon--sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye"></use></svg>
                     <svg class="ui-icon ui-icon--sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye-off"></use></svg>
@@ -1514,12 +1516,12 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r20"></script>
+  <script src="./app-core.js?v=20261222r21"></script>
   <script src="./app-compose.js?v=20261222r22"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
-  <script src="./app-node-observe.js?v=20261222r20"></script>
+  <script src="./app-node-observe.js?v=20261222r21"></script>
   <script src="./app-runs.js?v=20261222r11"></script>
-  <script src="./app-nodes.js?v=20261222r22"></script>
+  <script src="./app-nodes.js?v=20261222r23"></script>
   <script src="./app-services.js?v=20261222r26"></script>
   <script src="./app-topology.js?v=20261222r24"></script>
   <script src="./app-activity.js?v=20261222r20"></script>

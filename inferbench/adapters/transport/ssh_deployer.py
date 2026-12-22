@@ -7,6 +7,7 @@ never appear in process argv, SQLite state, SSE events, or HTTP responses.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -19,6 +20,11 @@ from typing import Any
 
 _VALID_EXTS = (".run", ".tar.gz")
 _MAX_OUTPUT_CHARS = 4000
+_TIMEOUT_RETURNCODE = 124
+_KNOWN_HOSTS_WARNING_RE = re.compile(
+    r"^\s*Warning:\s*Permanently added .* to the list of known hosts\.?\s*$",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -153,6 +159,13 @@ def resolve_agent_package(
             raise FileNotFoundError(f"Agent package not found: {candidate}")
         if not any(candidate.name.lower().endswith(ext) for ext in _VALID_EXTS):
             raise ValueError(f"Unsupported agent package extension (expected .run or .tar.gz): {candidate.name}")
+        explicit_arch = _infer_package_arch(candidate.name)
+        want = arch.strip().lower()
+        if explicit_arch != "unknown" and want and explicit_arch != want:
+            raise ValueError(
+                f"所选安装包架构（{explicit_arch}）与目标节点架构（{want}）不一致：{candidate.name}；"
+                f"请改选或上传 {want} 安装包"
+            )
         return candidate.resolve()
 
     discovered = discover_agent_packages(search_dirs, arch=arch)
@@ -160,10 +173,20 @@ def resolve_agent_package(
     matching = [item for item in discovered if item["arch"] in (want_arch, "unknown")]
     if matching:
         return Path(matching[0]["path"])
-    dirs_text = ", ".join(str(d) for d in search_dirs)
+    other_arches = sorted(
+        {str(item["arch"]) for item in discovered if item["arch"] not in (want_arch, "unknown")}
+    )
+    if other_arches:
+        detail = f"当前仅有 {'/'.join(other_arches)} 安装包"
+    elif discovered:
+        detail = "当前仅有未标注架构的安装包，无法匹配目标架构"
+    else:
+        detail = "控制面尚未检测到任何预置安装包"
+    dirs_text = ", ".join(str(d) for d in search_dirs[:3])
+    hint_name = f"inferbench-installer-{want_arch}-*.run"
     raise FileNotFoundError(
-        f"No InferBench agent package (.run or .tar.gz) found for arch={arch}. "
-        f"Searched: {dirs_text}. Place a kit under one of these directories or specify package_path."
+        f"未找到 {want_arch} 架构的 Agent 安装包（.run / .tar.gz）：{detail}。"
+        f"请在 Web UI 点击「上传安装包」上传 {hint_name}，或放入：{dirs_text}"
     )
 
 
@@ -230,6 +253,77 @@ def _sanitize_output(text: str, *, secrets: Sequence[str]) -> str:
     return cleaned
 
 
+def _clean_ssh_output(text: str, *, secrets: Sequence[str]) -> str:
+    """Strip harmless known_hosts warnings before truncating and redacting output."""
+
+    lines = [
+        line
+        for line in (text or "").splitlines()
+        if not _KNOWN_HOSTS_WARNING_RE.match(line)
+    ]
+    return _sanitize_output("\n".join(lines), secrets=secrets).strip()
+
+
+def _classify_ssh_failure(output: str) -> str:
+    low = (output or "").lower()
+    if (
+        "permission denied" in low
+        or "authentication failed" in low
+        or "no supported authentication methods" in low
+        or "too many authentication failures" in low
+    ):
+        return (
+            "SSH 认证失败：账号或密码不正确，或目标机 sshd 禁止该用户密码登录（root 常见为 "
+            "PermitRootLogin prohibit-password）。请核对账号密码，或在控制机配置可登录目标机的 "
+            "SSH 密钥（密码留空即可尝试密钥登录）。"
+        )
+    if "connection refused" in low:
+        return "SSH 连接被拒绝：目标机 sshd 未监听该端口，请核对 SSH 端口与服务状态。"
+    if "timed out" in low or "timeout" in low or "no route to host" in low or "network is unreachable" in low:
+        return "SSH 连接超时或网络不可达：请检查目标机 IP、SSH 端口、防火墙与路由。"
+    if "could not resolve hostname" in low or "name or service not known" in low or "nodename nor servname" in low:
+        return "SSH 主机名解析失败：请检查节点 IP / 主机名。"
+    if "connection reset" in low or "kex_exchange_identification" in low or "connection closed" in low:
+        return "SSH 握手失败：目标端口可能不是 SSH 服务，或连接被中间设备中断。"
+    if "host key verification failed" in low:
+        return "SSH 主机密钥校验失败：请核对目标主机身份。"
+    return "SSH 连接或认证失败。"
+
+
+def _ssh_options(connect_timeout_sec: int, *, password_auth: bool) -> list[str]:
+    """Build OpenSSH options; allow key auth always, add password auth only when provided."""
+
+    options = [
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        "-o",
+        "LogLevel=ERROR",
+        "-o",
+        f"ConnectTimeout={int(connect_timeout_sec)}",
+        "-o",
+        "NumberOfPasswordPrompts=1",
+    ]
+    if password_auth:
+        options += [
+            "-o",
+            "PreferredAuthentications=publickey,password,keyboard-interactive",
+        ]
+    else:
+        options += [
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "PasswordAuthentication=no",
+            "-o",
+            "KbdInteractiveAuthentication=no",
+            "-o",
+            "PreferredAuthentications=publickey",
+        ]
+    return options
+
+
 class SshAgentDeployer:
     """Push InferBench agent installers over SSH/SCP and optionally install as root."""
 
@@ -250,15 +344,30 @@ class SshAgentDeployer:
         password: str,
         timeout_sec: int,
     ) -> subprocess.CompletedProcess[str]:
-        with tempfile.TemporaryDirectory(prefix="inferbench-askpass-") as tmp_dir:
-            askpass = Path(tmp_dir) / "askpass.sh"
-            askpass.write_text("#!/bin/sh\nprintf '%s\\n' \"$_INFERBENCH_SSH_PW\"\n", encoding="utf-8")
-            os.chmod(askpass, stat.S_IRWXU)
-            env = dict(os.environ)
-            env["_INFERBENCH_SSH_PW"] = password
-            env["SSH_ASKPASS"] = str(askpass)
-            env["SSH_ASKPASS_REQUIRE"] = "force"
-            env["DISPLAY"] = env.get("DISPLAY") or "inferbench:0"
+        env = dict(os.environ)
+        if password:
+            with tempfile.TemporaryDirectory(prefix="inferbench-askpass-") as tmp_dir:
+                askpass = Path(tmp_dir) / "askpass.sh"
+                askpass.write_text("#!/bin/sh\nprintf '%s\\n' \"$_INFERBENCH_SSH_PW\"\n", encoding="utf-8")
+                os.chmod(askpass, stat.S_IRWXU)
+                env["_INFERBENCH_SSH_PW"] = password
+                env["SSH_ASKPASS"] = str(askpass)
+                env["SSH_ASKPASS_REQUIRE"] = "force"
+                env["DISPLAY"] = env.get("DISPLAY") or "inferbench:0"
+                return self._exec(cmd, env=env, timeout_sec=timeout_sec)
+        env.pop("_INFERBENCH_SSH_PW", None)
+        env.pop("SSH_ASKPASS", None)
+        env.pop("SSH_ASKPASS_REQUIRE", None)
+        return self._exec(cmd, env=env, timeout_sec=timeout_sec)
+
+    @staticmethod
+    def _exec(
+        cmd: Sequence[str],
+        *,
+        env: dict[str, str],
+        timeout_sec: int,
+    ) -> subprocess.CompletedProcess[str]:
+        try:
             return subprocess.run(
                 list(cmd),
                 stdin=subprocess.DEVNULL,
@@ -270,6 +379,13 @@ class SshAgentDeployer:
                 start_new_session=True,
                 check=False,
             )
+        except subprocess.TimeoutExpired as exc:
+            partial = exc.stdout or ""
+            if isinstance(partial, bytes):
+                partial = partial.decode("utf-8", errors="replace")
+            detail = f"command timed out after {timeout_sec}s"
+            output = f"{partial.rstrip()}\n{detail}".strip()
+            return subprocess.CompletedProcess(list(cmd), _TIMEOUT_RETURNCODE, stdout=output, stderr="")
 
     def probe_host(
         self,
@@ -288,25 +404,10 @@ class SshAgentDeployer:
                 raise ValueError(f"{val_name} is required")
             if "\n" in val or "\r" in val:
                 raise ValueError(f"Newline characters are not permitted in {val_name}")
-        if not ssh_password:
-            raise ValueError("ssh_password is required")
         if not (1 <= int(ssh_port) <= 65535):
             raise ValueError("ssh_port must be between 1 and 65535")
 
-        ssh_common = [
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            "-o",
-            f"ConnectTimeout={int(connect_timeout_sec)}",
-            "-o",
-            "NumberOfPasswordPrompts=1",
-            "-o",
-            "PubkeyAuthentication=no",
-            "-o",
-            "PreferredAuthentications=password,keyboard-interactive",
-        ]
+        ssh_common = _ssh_options(connect_timeout_sec, password_auth=bool(ssh_password))
         target = f"{ssh_user.strip()}@{ssh_host.strip()}"
         probe_cmd = "printf '%s|%s|%s|%s\\n' \"$(id -un)\" \"$(id -u)\" \"$(uname -m)\" \"$(hostname)\""
         proc = self._run_with_password(
@@ -314,7 +415,7 @@ class SshAgentDeployer:
             password=ssh_password,
             timeout_sec=int(connect_timeout_sec) + 10,
         )
-        cleaned = _sanitize_output(proc.stdout or "", secrets=(ssh_password,)).strip()
+        cleaned = _clean_ssh_output(proc.stdout or "", secrets=(ssh_password,))
         if proc.returncode != 0:
             return {
                 "ok": False,
@@ -323,7 +424,7 @@ class SshAgentDeployer:
                 "is_root": ssh_user.strip() == "root",
                 "arch": "unknown",
                 "hostname": "",
-                "message": "SSH 连接或认证失败。",
+                "message": _classify_ssh_failure(cleaned),
                 "error": cleaned or f"ssh probe failed (exit={proc.returncode})",
             }
 
@@ -396,20 +497,7 @@ class SshAgentDeployer:
             include_sudo_for_display=not is_root,
         )
 
-        ssh_common = [
-            "-o",
-            "StrictHostKeyChecking=no",
-            "-o",
-            "UserKnownHostsFile=/dev/null",
-            "-o",
-            f"ConnectTimeout={int(req.connect_timeout_sec)}",
-            "-o",
-            "NumberOfPasswordPrompts=1",
-            "-o",
-            "PubkeyAuthentication=no",
-            "-o",
-            "PreferredAuthentications=password,keyboard-interactive",
-        ]
+        ssh_common = _ssh_options(req.connect_timeout_sec, password_auth=bool(req.ssh_password))
         target = f"{req.ssh_user}@{req.ssh_host}"
         secrets = (req.ssh_password, req.cluster_token)
 
@@ -420,7 +508,7 @@ class SshAgentDeployer:
             timeout_sec=req.connect_timeout_sec + 15,
         )
         if mkdir_proc.returncode != 0:
-            err_tail = _sanitize_output(mkdir_proc.stdout or "", secrets=secrets).strip()
+            err_tail = _clean_ssh_output(mkdir_proc.stdout or "", secrets=secrets)
             return SshDeployResult(
                 status="failed",
                 is_root=is_root,
@@ -429,7 +517,7 @@ class SshAgentDeployer:
                 package_path=str(local_pkg),
                 remote_path=remote_pkg,
                 manual_install_command=display_cmd,
-                message="SSH 连接或创建远端目录失败。",
+                message=f"SSH 连接失败：{_classify_ssh_failure(err_tail)}",
                 output_tail=err_tail,
                 error=err_tail or f"ssh mkdir failed (exit={mkdir_proc.returncode})",
             )
@@ -440,7 +528,7 @@ class SshAgentDeployer:
             timeout_sec=req.push_timeout_sec,
         )
         if scp_proc.returncode != 0:
-            err_tail = _sanitize_output(scp_proc.stdout or "", secrets=secrets).strip()
+            err_tail = _clean_ssh_output(scp_proc.stdout or "", secrets=secrets)
             return SshDeployResult(
                 status="failed",
                 is_root=is_root,
@@ -449,7 +537,7 @@ class SshAgentDeployer:
                 package_path=str(local_pkg),
                 remote_path=remote_pkg,
                 manual_install_command=display_cmd,
-                message="推送 Agent 安装包失败。",
+                message=f"推送 Agent 安装包失败：{_classify_ssh_failure(err_tail)}",
                 output_tail=err_tail,
                 error=err_tail or f"scp failed (exit={scp_proc.returncode})",
             )
@@ -479,7 +567,7 @@ class SshAgentDeployer:
             password=req.ssh_password,
             timeout_sec=req.install_timeout_sec,
         )
-        out_tail = _sanitize_output(install_proc.stdout or "", secrets=secrets).strip()
+        out_tail = _clean_ssh_output(install_proc.stdout or "", secrets=secrets)
         if install_proc.returncode != 0:
             return SshDeployResult(
                 status="failed",

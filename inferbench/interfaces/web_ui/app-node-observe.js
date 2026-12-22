@@ -48,6 +48,49 @@ function fmtMetricUnit(val, unit, digits) {
     : "—";
 }
 
+function renderNodeCompactMetrics(node) {
+  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
+    ? node.telemetry_summary
+    : null;
+  if (!s || !s.ts_ns) return "";
+  const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
+  const mk = (k, fmt, pct, cls) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls });
+  const gpuItems = [
+    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, s.hbm_peak_pct >= 92 ? "is-danger" : (s.hbm_peak_pct >= 85 ? "is-warn" : "")) : null,
+    isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan") : null,
+    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : null,
+    isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")) : null
+  ].filter(Boolean);
+  const ramHigh = isNum(s.host_ram_pct) && Number(s.host_ram_pct) >= 85;
+  const collectorState = String(s.collector_status || "").toLowerCase();
+  const collectorBad = Boolean(collectorState) && collectorState !== "ok";
+  const collectorErr = String(s.collector_error || "").trim();
+  if (!gpuItems.length) {
+    const hostParts = [
+      isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "",
+      isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""
+    ].filter(Boolean);
+    const label = collectorBad ? "遥测异常" : "待加速卡遥测";
+    const detail = collectorErr || (collectorBad ? ("collector_status=" + collectorState) : "");
+    const tone = (collectorBad || ramHigh) ? " is-warn" : "";
+    return '<div class="node-tel-fallback' + tone + '" title="' + esc(detail || label) + '" aria-label="' + esc(label + (detail ? "：" + detail : "")) + '">' +
+      '<span class="node-tel-fallback-label">' + esc(label) + '</span>' +
+      (hostParts.length ? '<span class="node-tel-fallback-host">' + esc(hostParts.join(" · ")) + '</span>' : "") +
+    '</div>';
+  }
+  const items = ramHigh
+    ? gpuItems.concat([mk("RAM", formatNumber(s.host_ram_pct, 0) + "%", s.host_ram_pct, "is-warn")])
+    : gpuItems;
+  return '<div class="node-tel-inline" style="--metric-cols:' + Math.min(items.length, 4) + '" aria-label="加速卡关键指标">' +
+    items.map((it) =>
+      '<span class="node-tel-kv ' + it.cls + '">' +
+        '<span class="node-tel-kv-top"><small>' + esc(it.k) + '</small><strong>' + esc(it.v) + '</strong></span>' +
+        (it.pct !== null ? '<span class="node-tel-bar" aria-hidden="true"><i style="width:' + it.pct + '%"></i></span>' : '') +
+      '</span>'
+    ).join("") +
+  '</div>';
+}
+
 function renderNodeTelemetryStrip(node, options) {
   const opts = options || {};
   const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
@@ -70,11 +113,17 @@ function renderNodeTelemetryStrip(node, options) {
   if (!opts.hideAlerts && (alertCount > 0 || lvl === "critical" || lvl === "warn")) {
     badges.push('<span class="node-tel-pill ' + (lvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>');
   }
+  const collectorState = String(s.collector_status || "").toLowerCase();
+  const collectorNote = collectorState && collectorState !== "ok"
+    ? '<div class="node-tel-error" role="status"><strong>采集器异常（' + esc(collectorState) + '）</strong><span>' +
+      esc(String(s.collector_error || "hy-smi 未返回可识别的加速卡指标")) + '</span></div>'
+    : "";
   return '<div class="node-tel-strip" aria-label="节点实时指标">' +
     '<div class="node-tel-metrics">' +
       items.map(([k, v, cls]) => '<span class="node-tel-cell ' + cls + '"><small>' + esc(k) + '</small><strong>' + esc(v) + '</strong></span>').join("") +
     '</div>' +
     (badges.length ? '<div class="node-tel-badges">' + badges.join("") + '</div>' : "") +
+    collectorNote +
   '</div>';
 }
 
@@ -190,6 +239,13 @@ function renderNodeObserveDrawer(obs, tel) {
   const events = tel && Array.isArray(tel.annotations) && tel.annotations.length
     ? tel.annotations
     : (obs && Array.isArray(obs.events) ? obs.events : []);
+  const snap = obs && obs.snapshot && typeof obs.snapshot === "object" ? obs.snapshot : {};
+  const snapSample = snap && snap.sample && typeof snap.sample === "object" ? snap.sample : {};
+  const collectorState = String(snapSample.collector_status || "").toLowerCase();
+  const collectorAlert = collectorState && collectorState !== "ok"
+    ? '<div class="node-tel-error node-obs-collector-alert" role="alert"><strong>采集器异常（' + esc(collectorState) + '）</strong><span>' +
+      esc(String(snapSample.collector_error || "hy-smi 未返回可识别的加速卡指标")) + '</span></div>'
+    : "";
 
   const titleEl = $("node-obs-title");
   const metaEl = $("node-obs-meta");
@@ -217,6 +273,7 @@ function renderNodeObserveDrawer(obs, tel) {
   const eventMeta = events.length ? (events.length + " 条") : "无异常";
 
   bodyEl.innerHTML =
+    collectorAlert +
     '<section class="obs-section">' +
       '<div class="obs-section-head"><h3 class="panel-mini-title">硬件与推理引擎趋势</h3><span class="obs-section-meta">' + esc(gran) + ' · ' + esc(samples.length) + ' 点</span></div>' +
       '<div data-node-obs-charts="1">' + renderNodeObserveCharts(samples) + '</div>' +

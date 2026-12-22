@@ -373,11 +373,14 @@ class ControlPlaneService:
         return {"refreshed": results, "summary": graph.get("summary", {})}
 
     def _default_agent_package_dirs(self) -> tuple[Path, ...]:
-        dirs: list[Path] = []
-        env_dir = os.environ.get("INFERBENCH_AGENT_PACKAGES_DIR", "").strip()
-        if env_dir:
-            dirs.append(Path(env_dir))
-        dirs.extend(
+        candidates: list[Path] = []
+        env_dirs = os.environ.get("INFERBENCH_AGENT_PACKAGES_DIR", "").strip()
+        if env_dirs:
+            for raw in env_dirs.split(os.pathsep):
+                part = raw.strip()
+                if part:
+                    candidates.append(Path(part).expanduser())
+        candidates.extend(
             [
                 self.state_dir / "kits",
                 Path("/opt/inferbench/kits"),
@@ -385,6 +388,17 @@ class ControlPlaneService:
                 Path.cwd() / "dist" / "kits",
             ]
         )
+        dirs: list[Path] = []
+        seen: set[Path] = set()
+        for candidate in candidates:
+            try:
+                key = candidate.resolve()
+            except (OSError, RuntimeError):
+                key = candidate
+            if key in seen:
+                continue
+            seen.add(key)
+            dirs.append(candidate)
         return tuple(dirs)
 
     def list_agent_packages(self, *, arch: str | None = None) -> dict[str, Any]:
@@ -510,8 +524,6 @@ class ControlPlaneService:
             raise ValueError("ssh_host is required")
         if not ssh_user:
             raise ValueError("ssh_user is required")
-        if not ssh_password:
-            raise ValueError("ssh_password is required")
         agent_port = int(payload.get("agent_port", 8810))
         if not (1 <= agent_port <= 65535):
             raise ValueError("agent_port must be between 1 and 65535")

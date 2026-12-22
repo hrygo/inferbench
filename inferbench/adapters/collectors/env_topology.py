@@ -14,8 +14,14 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.collectors.container_net import read_proc_cmdline, read_proc_local_ip
 from inferbench.adapters.collectors.device_attribution import probe_device_numa_nodes
 from inferbench.adapters.collectors.host_psutil import redact_cmdline
+from inferbench.adapters.collectors.smi_resolver import (
+    resolve_hy_smi_bin,
+    resolve_npu_smi_bin,
+    resolve_nvidia_smi_bin,
+)
 from inferbench.domain.topology import AcceleratorDevice, ContainerWorkload, HardwareFabric, K8sContext
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -100,8 +106,11 @@ def filter_safe_env(raw_env: Any) -> dict[str, str]:
         pairs = [(str(k), str(v)) for k, v in raw_env.items()]
     elif isinstance(raw_env, (list, tuple)):
         for item in raw_env:
-            if isinstance(item, Mapping) and "key" in item:
-                pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
+            if isinstance(item, Mapping):
+                if "key" in item:
+                    pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
+                elif "name" in item and "value" in item and item.get("value") is not None:
+                    pairs.append((str(item.get("name", "")), str(item.get("value", ""))))
             elif isinstance(item, str) and "=" in item:
                 k, _, v = item.partition("=")
                 pairs.append((k.strip(), v))
@@ -131,19 +140,19 @@ def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings:
     low_vendor = vendor.lower()
     if runner is not None:
         if low_vendor == "ascend":
-            res = runner.run(["npu-smi", "info", "-t", "topo"], timeout_sec=3.0)
+            res = runner.run([resolve_npu_smi_bin(), "info", "-t", "topo"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 return "hccs" if "HCCS" in txt else ("roce" if "ROCE" in txt else "pcie")
         elif low_vendor == "hygon":
-            res = runner.run(["hy-smi", "--showtopo"], timeout_sec=3.0)
+            res = runner.run([resolve_hy_smi_bin(), "--showtopo"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 if "XGMI" in txt or "HSL" in txt:
                     return "xgmi"
                 return "pcie"
-        else:
-            res = runner.run(["nvidia-smi", "topo", "-m"], timeout_sec=3.0)
+        elif low_vendor == "nvidia":
+            res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 return "nvlink" if "NV" in txt else "pcie"
@@ -252,7 +261,17 @@ def _extract_k8s_workload(labels: Mapping[str, str], annotations: Mapping[str, s
     return "", ""
 
 
-_K8S_SAFE_LABEL_KEYS = frozenset(
+_INFERBENCH_HINT_KEYS = frozenset(
+    {
+        "inferbench.io/inference",
+        "inferbench.io/engine",
+        "inferbench.io/role",
+        "inferbench.io/model",
+        "inferbench.io/cluster",
+        "inferbench.io/discovery-node-id",
+    }
+)
+_K8S_SAFE_LABEL_KEYS = _INFERBENCH_HINT_KEYS | frozenset(
     {
         "io.kubernetes.pod.namespace",
         "io.kubernetes.pod.name",
@@ -265,7 +284,7 @@ _K8S_SAFE_LABEL_KEYS = frozenset(
         "job-name",
     }
 )
-_K8S_SAFE_ANNOTATION_KEYS = frozenset(
+_K8S_SAFE_ANNOTATION_KEYS = _INFERBENCH_HINT_KEYS | frozenset(
     {
         "pod-ip",
         "cni.projectcalico.org/podIP",
@@ -353,7 +372,11 @@ def _extract_cri_port_mappings(*sources: Mapping[str, Any]) -> list[dict[str, An
     return found
 
 
-def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> list[ContainerWorkload]:
+def _parse_crictl_containers(
+    runner: CommandRunnerPort,
+    warnings: list[str],
+    fs_root: Path = Path("/"),
+) -> list[ContainerWorkload]:
     ps_res = runner.run(["crictl", "ps", "-o", "json"], timeout_sec=4.0)
     if not ps_res.ok or not ps_res.stdout.strip():
         return []
@@ -387,6 +410,7 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
         devices: list[str] = []
         ports: list[dict[str, Any]] = []
         safe_env: dict[str, str] = {}
+        cmdline: tuple[str, ...] = ()
         restart_count = int(meta.get("attempt", 0) or 0)
         started_at = ""
 
@@ -403,6 +427,11 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
                     rspec = info.get("runtimeSpec") if isinstance(info.get("runtimeSpec"), Mapping) else {}
                     proc = rspec.get("process") if isinstance(rspec.get("process"), Mapping) else {}
                     safe_env = filter_safe_env(proc.get("env"))
+                    raw_args = proc.get("args")
+                    if isinstance(raw_args, list) and raw_args:
+                        cmdline = redact_cmdline([str(arg) for arg in raw_args])
+                    elif proc.get("command"):
+                        cmdline = redact_cmdline([str(proc["command"])])
                     rspec_annotations = rspec.get("annotations")
                     if isinstance(rspec_annotations, Mapping):
                         port_sources.append(rspec_annotations)
@@ -435,6 +464,11 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
             except json.JSONDecodeError as exc:
                 warnings.append(f"crictl_inspect_{short_id}_failed: {exc}")
 
+        if pid and not cmdline:
+            cmdline = redact_cmdline(read_proc_cmdline(fs_root, pid))
+        if pid and not pod_ip:
+            pod_ip = read_proc_local_ip(fs_root, pid)
+
         ports = _extract_cri_port_mappings(*port_sources)
         ns_name = labels.get("io.kubernetes.pod.namespace", "")
         pod_name = labels.get("io.kubernetes.pod.name", "")
@@ -444,6 +478,8 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
         ext_data: dict[str, Any] = {}
         if safe_env:
             ext_data["env"] = safe_env
+        if cmdline:
+            ext_data["cmdline"] = list(cmdline)
 
         out.append(
             ContainerWorkload(
@@ -472,7 +508,12 @@ def _parse_crictl_containers(runner: CommandRunnerPort, warnings: list[str]) -> 
     return out
 
 
-def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list[str]) -> list[ContainerWorkload]:
+def _parse_docker_containers(
+    runner: CommandRunnerPort,
+    cli: str,
+    warnings: list[str],
+    fs_root: Path = Path("/"),
+) -> list[ContainerWorkload]:
     ps_res = runner.run([cli, "ps", "--no-trunc", "--format", "{{json .}}"], timeout_sec=4.0)
     if not ps_res.ok or not ps_res.stdout.strip():
         return []
@@ -509,6 +550,14 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
         net_set = info.get("NetworkSettings") if isinstance(info.get("NetworkSettings"), Mapping) else {}
         labels = {str(k): str(v) for k, v in (cfg.get("Labels") or {}).items()} if isinstance(cfg.get("Labels"), Mapping) else {}
         safe_env = filter_safe_env(cfg.get("Env"))
+        raw_argv: list[str] = []
+        for key in ("Entrypoint", "Cmd"):
+            value = cfg.get(key)
+            if isinstance(value, (list, tuple)):
+                raw_argv.extend(str(v) for v in value if str(v))
+            elif isinstance(value, str) and value.strip():
+                raw_argv.append(value.strip())
+        cmdline = redact_cmdline(raw_argv) if raw_argv else ()
         devices: list[str] = []
         for dev in host_cfg.get("Devices") or ():
             if isinstance(dev, Mapping):
@@ -531,6 +580,10 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
         host_net = net_mode == "host"
         raw_pid = state.get("Pid")
         pid = int(raw_pid) if isinstance(raw_pid, int) and raw_pid > 0 else None
+        if pid and not cmdline:
+            cmdline = redact_cmdline(read_proc_cmdline(fs_root, pid))
+        if pid and not pod_ip:
+            pod_ip = read_proc_local_ip(fs_root, pid)
         ns_name = labels.get("io.kubernetes.pod.namespace", "")
         pod_name = labels.get("io.kubernetes.pod.name", "")
         pod_uid = labels.get("io.kubernetes.pod.uid", "")
@@ -539,19 +592,8 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
         ext_data: dict[str, Any] = {}
         if safe_env:
             ext_data["env"] = safe_env
-        raw_ep = cfg.get("Entrypoint")
-        raw_cmd = cfg.get("Cmd")
-        cmd_parts: list[str] = []
-        if isinstance(raw_ep, list):
-            cmd_parts.extend(str(x) for x in raw_ep)
-        elif isinstance(raw_ep, str) and raw_ep.strip():
-            cmd_parts.append(raw_ep.strip())
-        if isinstance(raw_cmd, list):
-            cmd_parts.extend(str(x) for x in raw_cmd)
-        elif isinstance(raw_cmd, str) and raw_cmd.strip():
-            cmd_parts.append(raw_cmd.strip())
-        if cmd_parts:
-            ext_data["cmdline"] = redact_cmdline(cmd_parts)
+        if cmdline:
+            ext_data["cmdline"] = list(cmdline)
         out.append(
             ContainerWorkload(
                 container_id=full_id[:12],
@@ -612,12 +654,12 @@ def probe_k8s_and_containers(
 
     containers: list[ContainerWorkload] = []
     if runner is not None:
-        containers = _parse_crictl_containers(runner, warnings)
+        containers = _parse_crictl_containers(runner, warnings, fs_root=root)
         if containers:
             runtime_name = "containerd" if runtime_name == "baremetal" else runtime_name
         else:
             for cli in ("docker", "nerdctl", "podman"):
-                found = _parse_docker_containers(runner, cli, warnings)
+                found = _parse_docker_containers(runner, cli, warnings, fs_root=root)
                 if found:
                     containers = found
                     runtime_name = cli

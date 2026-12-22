@@ -52,6 +52,83 @@ absolute_path() {
   esac
 }
 
+# >>> agent-kits-seeding
+# Seed the control plane's agent package directory from the installer
+# directory so ".run" installs work without a manual Web UI upload.
+kit_arch_from_name() {
+  local name
+  name="$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')"
+  case "$name" in
+    *aarch64*|*arm64*) printf 'aarch64' ;;
+    *x86_64*|*amd64*) printf 'x86_64' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+latest_seed_candidate() {
+  local directory="$1" prefix="$2" arch="$3" latest="" candidate
+  for candidate in "${directory}/${prefix}"*"${arch}"*.run; do
+    [[ -f "$candidate" ]] || continue
+    if [[ -z "$latest" || "$candidate" -nt "$latest" ]]; then
+      latest="$candidate"
+    fi
+  done
+  if [[ -n "$latest" ]]; then printf '%s' "$latest"; fi
+}
+
+seed_agent_package_file() {
+  local src="$1" dest_dir="$2" name dest tmp src_sig dest_sig
+  [[ -f "$src" && -r "$src" ]] || return 0
+  name="$(basename -- "$src")"
+  dest="${dest_dir}/${name}"
+  if [[ -e "$dest" && "$src" -ef "$dest" ]]; then return 0; fi
+  if [[ -f "$dest" ]]; then
+    src_sig="$(stat -c '%s:%Y' "$src" 2>/dev/null || true)"
+    dest_sig="$(stat -c '%s:%Y' "$dest" 2>/dev/null || true)"
+    if [[ -n "$src_sig" && "$src_sig" == "$dest_sig" ]]; then return 0; fi
+  fi
+  tmp="${dest}.part.$$"
+  rm -f "$tmp" 2>/dev/null || true
+  if ln "$src" "$tmp" 2>/dev/null; then
+    :
+  elif cp "$src" "$tmp" 2>/dev/null; then
+    chmod 755 "$tmp" 2>/dev/null || true
+    touch -r "$src" "$tmp" 2>/dev/null || true
+  else
+    rm -f "$tmp" 2>/dev/null || true
+    echo "WARN: 无法复制 Agent 安装包 ${name} 到 ${dest_dir}（可稍后在 Web UI 上传）" >&2
+    return 0
+  fi
+  if mv -f "$tmp" "$dest" 2>/dev/null; then
+    echo "OK: agent installer seeded: ${dest}"
+  else
+    rm -f "$tmp" 2>/dev/null || true
+    echo "WARN: 无法写入 Agent 安装包目录 ${dest_dir}" >&2
+  fi
+}
+
+seed_agent_kits() {
+  local dest_dir="$1" source_dir="$2" installer_path="${3:-}" arch candidate
+  if ! mkdir -p "$dest_dir" 2>/dev/null; then
+    echo "WARN: 无法创建 Agent 安装包目录 ${dest_dir}；可稍后在 Web UI 上传安装包" >&2
+    return 0
+  fi
+  if [[ -n "$installer_path" && -f "$installer_path" ]]; then
+    seed_agent_package_file "$installer_path" "$dest_dir"
+  fi
+  [[ -n "$source_dir" && -d "$source_dir" ]] || return 0
+  for arch in x86_64 aarch64; do
+    candidate="$(latest_seed_candidate "$source_dir" "inferbench-installer-" "$arch")"
+    if [[ -z "$candidate" ]]; then
+      candidate="$(latest_seed_candidate "$source_dir" "inferbench-agent-" "$arch")"
+    fi
+    if [[ -n "$candidate" ]]; then
+      seed_agent_package_file "$candidate" "$dest_dir"
+    fi
+  done
+}
+# <<< agent-kits-seeding
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -h|--help) usage; exit 0 ;;
@@ -115,6 +192,13 @@ fi
 INSTALL_ROOT="$(absolute_path "$INSTALL_ROOT")"
 STATE_DIR="$(absolute_path "$STATE_DIR")"
 ENV_DIR="$(absolute_path "$ENV_DIR")"
+AGENT_KITS_DIR="${INFERBENCH_AGENT_PACKAGES_DIR:-}"
+if [[ -n "$AGENT_KITS_DIR" ]]; then AGENT_KITS_DIR="${AGENT_KITS_DIR%%:*}"; fi
+if [[ -z "$AGENT_KITS_DIR" ]]; then
+  AGENT_KITS_DIR="${INSTALL_ROOT}/kits"
+else
+  AGENT_KITS_DIR="$(absolute_path "$AGENT_KITS_DIR")"
+fi
 
 if [[ -n "$TOKEN_FILE" ]]; then
   if [[ -n "$CLUSTER_TOKEN" ]]; then
@@ -131,16 +215,16 @@ if [[ -z "$CLUSTER_TOKEN" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
   CLUSTER_TOKEN="$INFERBENCH_INSTALL_TOKEN"
 fi
 
-for val in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR" "$VERSION" "$ADVERTISE_HOST" "$DSH_GROUP"; do
+for val in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR" "$AGENT_KITS_DIR" "$VERSION" "$ADVERTISE_HOST" "$DSH_GROUP"; do
   if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
     echo "ERROR: newline characters are not permitted in installer arguments" >&2
     exit 2
   fi
 done
-for path_value in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR"; do
+for path_value in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR" "$AGENT_KITS_DIR"; do
   case "$path_value" in
     *'$'*|*'`'*|*'"'*|"*'*"|*'\\'*)
-      echo "ERROR: install and state paths may not contain quotes, backslashes, dollar signs, or backticks" >&2
+      echo "ERROR: install, state, env, and kits paths may not contain quotes, backslashes, dollar signs, or backticks" >&2
       exit 2
       ;;
   esac
@@ -442,6 +526,7 @@ fi
   printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
   printf 'INFERBENCH_STATE_DIR="%s"\n' "${STATE_DIR//\"/\\\"}"
   printf 'INFERBENCH_CONTROL_PORT=%s\n' "$CONTROL_PORT"
+  printf 'INFERBENCH_AGENT_PACKAGES_DIR="%s"\n' "$AGENT_KITS_DIR"
 } > "${ENV_FILE}.tmp.$$"
 chmod 600 "${ENV_FILE}.tmp.$$"
 mv -f "${ENV_FILE}.tmp.$$" "$ENV_FILE"
@@ -560,6 +645,19 @@ if [[ -n "${DSH_SKILLS_TARGET:-}" ]]; then
     [[ -d "$skill_dir" ]] || continue
     ln -sfn "$skill_dir" "${DSH_SKILLS_TARGET}/$(basename "$skill_dir")"
   done
+fi
+
+# Seed agent installers (sibling .run files and/or the offline kit tar) into the
+# control-plane kits directory so remote node deployment works out of the box.
+INSTALLER_SOURCE_DIR="${INFERBENCH_INSTALLER_DIR:-}"
+if [[ -z "$INSTALLER_SOURCE_DIR" ]]; then
+  INSTALLER_SOURCE_DIR="$(dirname -- "$KIT_TAR")"
+fi
+seed_agent_kits "$AGENT_KITS_DIR" "$INSTALLER_SOURCE_DIR" "${INFERBENCH_INSTALLER_PATH:-}"
+if [[ -z "${INFERBENCH_INSTALLER_PATH:-}" ]]; then
+  case "$(basename -- "$KIT_TAR")" in
+    inferbench-offline-kit-*.tar.gz) seed_agent_package_file "$KIT_TAR" "$AGENT_KITS_DIR" ;;
+  esac
 fi
 
 KIT_BASE="$(basename "$KIT_TAR")"

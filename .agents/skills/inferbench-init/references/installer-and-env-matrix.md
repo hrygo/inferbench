@@ -30,6 +30,8 @@
 
 `--kit-tar`、`--port`、`--token`、`--token-file`、`--install-root`、`--state-dir`、`--env-dir`、`--advertise-host`、`--service-manager`、`--dsh-group`、`--python-bin`、`--version`、`--allow-non-root`。
 
+安装成功后会登记 Agent 安装包：把当前 `.run`（或同目录的 `.run` / offline kit `.tar.gz`）与每架构最新的 `inferbench-installer-<arch>-*.run`（回退 `inferbench-agent-<arch>-*.run`）硬链或复制到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），并在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`。混合架构集群把两个架构 `.run` 放在同一目录执行控制面安装器即可直接 SSH 部署，无需手工上传。
+
 ### `deploy/bootstrap-agent.sh`（Agent 单角色）
 
 | 参数 | 说明 |
@@ -58,7 +60,7 @@
 | `INFERBENCH_CONTROL_PORT` / `INFERBENCH_AGENT_PORT` | Control / Agent | 监听端口（默认 `8800` / `8810`） |
 | `INFERBENCH_NODE_ID` / `INFERBENCH_VENDOR` / `INFERBENCH_HOST_IP` | Agent | 节点 ID、`hygon`/`ascend`、通告 IP |
 | `INFERBENCH_STATE_DIR` / `INFERBENCH_AGENT_WORK_DIR` | Control / Agent | 状态与工作目录 |
-| `INFERBENCH_AGENT_PACKAGES_DIR` | Control | SSH 部署扫描 Agent 安装包的首选目录 |
+| `INFERBENCH_AGENT_PACKAGES_DIR` | Control | SSH 部署扫描/上传 Agent 安装包的首选目录；支持 `:` 分隔多目录；`install-control.sh` 默认写入 `<install-root>/kits` 并自动登记安装器目录中的架构 `.run` |
 | `INFERBENCH_SSH_PASSWORD` | CLI | `ssh-test` / `deploy-agent` 密码来源（严禁明文 argv） |
 | `INFERBENCH_TOOLCHAIN_ROOT` / `INFERBENCH_TOOLCHAIN_PYTHON` | Control / Agent | 外部压测工具链路径 |
 | `INFERBENCH_SKILLS_DIR` | Control / CLI | 技能目录；安装器写入 `<install-root>/current/.agents/skills`，wheel 环境可手工指向源码仓库 `.agents/skills` |
@@ -77,7 +79,7 @@
 | 容器中 systemd 报错 | 容器未运行 PID 1 systemd | 追加 `--service-manager process`（`auto` 模式下通常会自动切换）；`none` 模式需手工启动进程 |
 | `inferbench-service` 报 unsupported manager `none` | 使用了 `--service-manager none` 静态铺包 | `none` 不写 manager 元数据；改用 `inferbench serve-control` / `serve-agent` 或重新以 `process`/`systemd` 安装 |
 | Agent 健康但未上线 | `control_url` 不可达、防火墙拦截或 Token 不符 | 核对 `agent.env` 的 `INFERBENCH_CONTROL_URL` 与控制面 `8800/tcp` 连通性；复查 `inferbench api nodes` |
-| `deploy-agent` 报找不到安装包 | `INFERBENCH_AGENT_PACKAGES_DIR`、`state_dir/kits`、`/opt/inferbench/kits`、`dist/kits` 均无匹配架构包 | 先 `upload-agent-package`；包名需含 `inferbench` 且带 `x86_64`/`amd64` 或 `aarch64`/`arm64`；`control` 单角色包会被排除 |
+| `deploy-agent` 报找不到安装包 | `INFERBENCH_AGENT_PACKAGES_DIR`、`state_dir/kits`、`/opt/inferbench/kits`、`dist/kits` 均无目标架构包（报错会列出已检测到的架构） | 按提示在 Web UI「上传安装包」或 `upload-agent-package` 上传 `inferbench-installer-<目标架构>-*.run`；或把两个架构 `.run` 放同一目录重跑控制面安装器自动登记 `<install-root>/kits`；包名需含 `inferbench` 且带 `x86_64`/`amd64` 或 `aarch64`/`arm64`；`control` 单角色包会被排除 |
 | `deploy-agent` 后节点装成控制面 | 旧版本对统一 `.run` 未传 `--mode agent` | 当前版本已修正：远程 `.run` 固定追加 `--mode agent`；若是旧客户端，改用 `inferbench-agent-<arch>-*.run` 或升级控制面 |
 | `deploy-agent` 返回 `installed=true` 但 `agent_verified=false`，或节点始终不上线 | 远端 Agent 的 `control_url` 不可达；常见原因是控制面主机本地 CLI 的 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800` 被回落到远端 | 在 `deploy-agent` 显式传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，确认目标节点到该地址的 TCP 8800 连通与 Token 一致后重新部署；每个远程节点单独验证 `agent_verified=true` 与 `api nodes` 的 `online` |
 | macOS 上 `doctor --strict` 失败 | macOS 分析包只携带 `analysis` 依赖与 2 个 Skills，不含控制面 | 这是预期边界；改用 `./bin/inferbench --version` 与 `analyze` / `warehouse` 冒烟验收 |

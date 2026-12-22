@@ -115,8 +115,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
     except ImportError:  # pragma: no cover
         print("uvicorn is required for `inferbench agent`", file=sys.stderr)
         return 2
-    from inferbench.adapters.collectors.ascend import AscendCollector
-    from inferbench.adapters.collectors.hygon import HygonCollector
+    from inferbench.adapters.collectors import build_collector
     from inferbench.adapters.loadgen import build_default_loadgen_router
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.agent_api.app import NodeAgentService, create_agent_fastapi_app
@@ -132,7 +131,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         else str(args.host_ip or "")
     )
     runner = SubprocessCommandRunner()
-    collector = AscendCollector(runner) if args.vendor == "ascend" else HygonCollector(runner)
+    collector = build_collector(args.vendor, runner)
     svc = NodeAgentService(
         node_id=args.node_id,
         cluster_token=args.cluster_token,
@@ -619,7 +618,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_agent = sub.add_parser("serve-agent", aliases=["agent"], help="Start compute-node inferbench-agent HTTP server")
     p_agent.add_argument("--node-id", default=os.environ.get("INFERBENCH_NODE_ID", ""))
-    p_agent.add_argument("--vendor", choices=["hygon", "ascend"], default=os.environ.get("INFERBENCH_VENDOR", "hygon"))
+    p_agent.add_argument("--vendor", choices=["hygon", "ascend", "nvidia"], default=os.environ.get("INFERBENCH_VENDOR", "hygon"))
     p_agent.add_argument("--host", default="0.0.0.0")
     p_agent.add_argument("--port", type=int, default=_env_listen_port("INFERBENCH_AGENT_PORT", 8810))
     p_agent.add_argument(

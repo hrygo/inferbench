@@ -115,43 +115,6 @@ function collapseOtherNodeCards(keepNodeId) {
   });
 }
 
-function renderNodeCompactMetrics(node) {
-  const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
-    ? node.telemetry_summary
-    : null;
-  if (!s || !s.ts_ns) return "";
-  const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
-  const mk = (k, fmt, pct, cls) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls });
-  const gpuItems = [
-    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, s.hbm_peak_pct >= 92 ? "is-danger" : (s.hbm_peak_pct >= 85 ? "is-warn" : "")) : null,
-    isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan") : null,
-    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : null,
-    isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")) : null
-  ].filter(Boolean);
-  const ramHigh = isNum(s.host_ram_pct) && Number(s.host_ram_pct) >= 85;
-  if (!gpuItems.length) {
-    const hostParts = [
-      isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "",
-      isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""
-    ].filter(Boolean);
-    return '<div class="node-tel-fallback' + (ramHigh ? " is-warn" : "") + '" aria-label="等待加速卡遥测">' +
-      '<span class="node-tel-fallback-label">待加速卡遥测</span>' +
-      (hostParts.length ? '<span class="node-tel-fallback-host">' + esc(hostParts.join(" · ")) + '</span>' : "") +
-    '</div>';
-  }
-  const items = ramHigh
-    ? gpuItems.concat([mk("RAM", formatNumber(s.host_ram_pct, 0) + "%", s.host_ram_pct, "is-warn")])
-    : gpuItems;
-  return '<div class="node-tel-inline" style="--metric-cols:' + Math.min(items.length, 4) + '" aria-label="加速卡关键指标">' +
-    items.map((it) =>
-      '<span class="node-tel-kv ' + it.cls + '">' +
-        '<span class="node-tel-kv-top"><small>' + esc(it.k) + '</small><strong>' + esc(it.v) + '</strong></span>' +
-        (it.pct !== null ? '<span class="node-tel-bar" aria-hidden="true"><i style="width:' + it.pct + '%"></i></span>' : '') +
-      '</span>'
-    ).join("") +
-  '</div>';
-}
-
 function renderNodeCard(node) {
   const nid = String(node.node_id || "");
   const st = String(node.status || "unknown").toLowerCase();
@@ -386,21 +349,32 @@ function renderDeploySteps(activePhase) {
 }
 
 function renderAgentPackageOptions(arch, selectPath) {
-  const selectedArch = String(arch || "").toLowerCase();
+  const selectedArch = String(arch || "x86_64").toLowerCase();
   const sorted = cachedAgentPackages.slice().sort((a, b) => {
-    const diff = (b.arch === selectedArch ? 1 : 0) - (a.arch === selectedArch ? 1 : 0);
+    const aMatch = String(a.arch || "").toLowerCase() === selectedArch ? 1 : 0;
+    const bMatch = String(b.arch || "").toLowerCase() === selectedArch ? 1 : 0;
+    const diff = bMatch - aMatch;
     return diff !== 0 ? diff : ((b.kind === "run" ? 1 : 0) - (a.kind === "run" ? 1 : 0));
   });
+  const archMatched = sorted.filter((pkg) => String(pkg.arch || "").toLowerCase() === selectedArch);
+  const otherArches = Array.from(new Set(sorted
+    .map((pkg) => String(pkg.arch || "unknown").toLowerCase())
+    .filter((value) => value && value !== "unknown" && value !== selectedArch)));
   let html = '<option value="">自动匹配当前架构安装包（优先 .run）</option>';
   for (const pkg of sorted) {
-    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes)].filter(Boolean).join(" · ");
+    const mismatch = String(pkg.arch || "").toLowerCase() !== selectedArch;
+    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes), mismatch ? "架构不匹配" : ""].filter(Boolean).join(" · ");
     html += '<option value="' + esc(pkg.path) + '">' + esc(pkg.filename) + '（' + esc(meta) + '）</option>';
   }
   ui.nodePackageSelect.innerHTML = html;
   if (selectPath) ui.nodePackageSelect.value = selectPath;
-  ui.nodePackageHint.textContent = sorted.length
-    ? "已在控制面检测到 " + sorted.length + " 个安装包，优先匹配当前架构 .run。"
-    : "控制面暂未检测到预置安装包；可点击右上角「上传安装包」。";
+  if (!sorted.length) {
+    ui.nodePackageHint.textContent = "控制面暂未检测到预置安装包；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+  } else if (!archMatched.length) {
+    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " 安装包（" + (otherArches.length ? "当前仅有 " + otherArches.join(" / ") + " 安装包" : "当前仅有未标注架构的安装包") + "）；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+  } else {
+    ui.nodePackageHint.textContent = "已在控制面检测到 " + archMatched.length + " 个 " + selectedArch + " 安装包（共 " + sorted.length + " 个），优先匹配 .run。";
+  }
 }
 
 async function loadAgentPackages(selectPath) {
@@ -455,8 +429,8 @@ async function handleTestSshClick() {
   const hostIp = ui.nodeIpInput.value.trim();
   const sshUser = ui.nodeSshUser.value.trim();
   const sshPassword = ui.nodeSshPassword.value;
-  if (!hostIp || !sshUser || !sshPassword) {
-    ui.addNodeError.textContent = "请先填写节点 IP、SSH 用户名与密码后再测试连接。";
+  if (!hostIp || !sshUser) {
+    ui.addNodeError.textContent = "请先填写节点 IP 与 SSH 用户名后再测试连接（密码可留空使用 SSH 密钥）。";
     ui.addNodeError.hidden = false;
     return;
   }
@@ -470,7 +444,10 @@ async function handleTestSshClick() {
       body: JSON.stringify({ ssh_host: hostIp, ssh_port: Number(ui.nodeSshPort.value || 22), ssh_user: sshUser, ssh_password: sshPassword })
     });
     if (!res || !res.ok) {
-      setFeedback(ui.sshTestStatus, "SSH 探测失败：" + shortError((res && (res.error || res.message)) || "连接失败"), "error");
+      const primary = (res && res.message) || "连接失败";
+      const detail = (res && res.error) || "";
+      const combined = detail && detail !== primary ? (primary + " · " + detail) : primary;
+      setFeedback(ui.sshTestStatus, "SSH 探测失败：" + shortError(combined), "error");
       return;
     }
     setFeedback(ui.sshTestStatus, res.message || "SSH 连通成功。", "ok");
@@ -478,7 +455,7 @@ async function handleTestSshClick() {
       ui.nodeArchInput.value = res.arch;
       addNodeArchTouched = true;
       syncVendorArchSegs();
-      renderAgentPackageOptions(res.arch);
+      void loadAgentPackages();
     }
     if (res.hostname && !ui.nodeHostnameInput.value.trim()) ui.nodeHostnameInput.value = res.hostname;
     syncSshInstallState();
@@ -588,7 +565,7 @@ async function handleAddNodeSubmit(ev) {
     const sshUser = ui.nodeSshUser.value.trim();
     const sshPassword = ui.nodeSshPassword.value;
     const controlUrl = ui.nodeControlUrl.value.trim();
-    if (!sshUser || !sshPassword) { ui.addNodeError.textContent = "请填写 SSH 用户名与密码。"; ui.addNodeError.hidden = false; return; }
+    if (!sshUser) { ui.addNodeError.textContent = "请填写 SSH 用户名（密码可留空使用 SSH 密钥）。"; ui.addNodeError.hidden = false; return; }
     if (!/^https?:\/\//i.test(controlUrl)) { ui.addNodeError.textContent = "控制面回调地址需以 http:// 或 https:// 开头。"; ui.addNodeError.hidden = false; return; }
     deployPayload = Object.assign({}, basePayload, {
       ssh_host: hostIp, ssh_port: Number(ui.nodeSshPort.value || 22), ssh_user: sshUser, ssh_password: sshPassword,
@@ -615,7 +592,8 @@ async function handleAddNodeSubmit(ev) {
     const started = await fetchJson("/v1/nodes/deploy-agent", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(deployPayload) });
     const job = await pollDeployJob(started.deploy_id);
     if (job.status === "failed") {
-      ui.addNodeError.textContent = job.error || job.message || "部署失败";
+      const failureParts = [job.message, job.error].filter((part) => part && String(part).trim());
+      ui.addNodeError.textContent = shortError(failureParts.join(" · ") || "部署失败");
       ui.addNodeError.hidden = false;
       if (job.output_tail) { ui.addNodeLog.textContent = job.output_tail; ui.addNodeLogWrap.hidden = false; ui.addNodeLogWrap.open = true; }
       return;

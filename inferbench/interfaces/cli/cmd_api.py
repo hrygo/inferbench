@@ -16,18 +16,26 @@ def _print_json(data: object) -> None:
 
 
 def _resolve_ssh_password(args: argparse.Namespace) -> str:
-    """Resolve SSH password from file, stdin, or env var (never plain argv)."""
+    """Resolve an optional SSH password from file, stdin, or env var (never plain argv).
+
+    An empty password means key-based SSH authentication.
+    """
     if args.ssh_password_file:
         pw = Path(args.ssh_password_file).read_text(encoding="utf-8").rstrip("\r\n")
+        if not pw:
+            raise ValueError(
+                "SSH password file is empty; omit --ssh-password-file to use SSH key authentication."
+            )
+        return pw
     elif args.ssh_password_stdin:
         pw = sys.stdin.read().rstrip("\r\n")
+        if not pw:
+            raise ValueError(
+                "SSH password from stdin is empty; omit --ssh-password-stdin to use SSH key authentication."
+            )
+        return pw
     else:
         pw = os.environ.get(args.ssh_password_env or "INFERBENCH_SSH_PASSWORD", "")
-    if not pw:
-        raise ValueError(
-            "SSH password required via --ssh-password-env (default INFERBENCH_SSH_PASSWORD), "
-            "--ssh-password-file, or --ssh-password-stdin; plain CLI password flags are intentionally unsupported."
-        )
     return pw
 
 

@@ -28,6 +28,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - `.run` shell 头先校验内嵌 payload 的 SHA-256，再只解出自包含 kit 内对应安装脚本；校验失败不得执行任何安装逻辑。暂存目录在成功、失败和校验失败后均清理。
 - `--verify-only` 只校验 payload 后退出；其余参数传给安装脚本。`--emit-run` 仅允许默认自包含 kit，源码模式必须拒绝。
 - 主 `.run` 的 mode 为 `all`，内嵌 `deploy/install-inferbench.sh`；兼容 role `.run` 分别内嵌控制面与 Agent 安装脚本。
+- 校验通过并调用内层安装器前，自解压壳导出 `INFERBENCH_INSTALLER_DIR` 与 `INFERBENCH_INSTALLER_PATH`（原安装器物理目录与路径）。`install-control.sh` 把当前安装器与同目录每架构最新的 `inferbench-installer-<arch>*.run`（回退 `inferbench-agent-<arch>*.run`）硬链/复制到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），并把 `INFERBENCH_AGENT_PACKAGES_DIR` 持久化到 `control.env`；直接 `--kit-tar` 安装时登记同目录 `.run` 或 offline kit `.tar.gz`。`--verify-only` 不产生任何副作用。
 
 ### 安装、启动与回滚
 
@@ -47,7 +48,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 - 模板是惰性配置文本；安装器是唯一替换方。Control 替换 `__INSTALL_ROOT__`、`__STATE_DIR__`、`__CONTROL_PORT__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`；Agent 替换 `__INSTALL_ROOT__`、`__NODE_ID__`、`__VENDOR__`、`__AGENT_PORT__`、`__CONTROL_URL__`、`__WORK_DIR__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`。
 - `WorkingDirectory` 始终经 `__INSTALL_ROOT__/current` 解析；`ExecStart` 默认使用 `__INSTALL_ROOT__/current/runtime/bin/python3`，显式 `--python-bin` 时使用传入解释器路径；两者都不能指向版本化 `releases/<version>`。包含空格的 `ExecStart` 参数在渲染时按 systemd 双引号规则转义。
-- `EnvironmentFile` 使用可选前缀 `-`，由安装器在重启 unit 前以 `600` 建立。Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`。
+- `EnvironmentFile` 使用可选前缀 `-`，由安装器在重启 unit 前以 `600` 建立。Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`，并在 `PATH` 前置 `/usr/local/hyhal/bin:/opt/hyhal/bin:/opt/dtk/bin:/usr/local/hygon/bin:/opt/hygon/bin` 以覆盖 systemd 默认精简 `PATH`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`。
 
 ### 本地 Kubernetes 安装包验收
 
@@ -71,7 +72,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 ## Side Effects
 
-- 安装器以 root（或明确授权的自定义路径）写 `${INSTALL_ROOT}/releases/`、`current`、`bin/inferbench`、`bin/inferbench-service`、`run/`、`logs/`、环境文件、可选 `/usr/local/bin/inferbench`、systemd unit 与 DSH skills 符号链接。
+- 安装器以 root（或明确授权的自定义路径）写 `${INSTALL_ROOT}/releases/`、`current`、`bin/inferbench`、`bin/inferbench-service`、`run/`、`logs/`、环境文件、可选 `/usr/local/bin/inferbench`、systemd unit 与 DSH skills 符号链接；控制面安装还会在 `${INSTALL_ROOT}/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项）硬链或复制同架构/同目录的 Agent 安装包（源文件无写入）。
 - systemd 模式修改服务管理器状态；process 模式启动/停止脱离终端的本机进程并写 pid/log。回滚会重新启动旧版本。
 - `verify-installer-k8s.sh` 构建并删除自有本地镜像，在当前 kube context 创建并删除自有唯一 namespace；`verify-k8s.sh` 则在活动 context 的 `inferbench-lab` namespace 中 apply/restart/scale 资源、exec Control Pod、写删 `verify_state.json` 并修改 SQLite 状态。运行前须确认集群归属。
 - K8s 业务镜像构建阶段会联网解析并缓存 wheelhouse，运行阶段离线安装；安装包 `.run` 与离线 kit 的目标机安装过程不访问网络。
