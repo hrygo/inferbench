@@ -192,14 +192,18 @@ class TestBoundedSimulation(unittest.TestCase):
                 except Exception as exc:  # pragma: no cover - assertion below reports it
                     run_result.append(exc)
 
-            with patch.object(svc.repo, "acquire_lease", wraps=svc.repo.acquire_lease) as acquire_spy:
+            with patch.object(
+                svc.service_repo,
+                "renew_lease_scopes",
+                wraps=svc.service_repo.renew_lease_scopes,
+            ) as renew_spy:
                 worker = threading.Thread(target=_go, daemon=True)
                 worker.start()
                 self.assertTrue(transport.started.wait(timeout=3.0))
                 time.sleep(1.15)
                 transport.release.set()
                 worker.join(timeout=3.0)
-                self.assertGreaterEqual(acquire_spy.call_count, 2)
+                self.assertGreaterEqual(renew_spy.call_count, 1)
             self.assertEqual(len(run_result), 1)
             self.assertNotIsInstance(run_result[0], Exception)
             self.assertEqual(getattr(run_result[0], "status", None), ExperimentStatus.COMPLETED)

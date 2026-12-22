@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import tempfile
 import unittest
@@ -16,6 +17,11 @@ from inferbench.interfaces.cli.main import build_parser
 from inferbench.interfaces.control_api import ControlPlaneService
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from tests.inferbench.test_application_usecases import _FakeTransport
+
+CONTRACT_PATH = (
+    Path(__file__).resolve().parents[2]
+    / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
+)
 
 
 class TestAgentRemoteApi(unittest.TestCase):
@@ -92,8 +98,7 @@ class TestAgentRemoteApi(unittest.TestCase):
             contract = client.get("/v1/agent/tool-contract", headers=headers)
             self.assertEqual(contract.status_code, 200, contract.text)
             body = contract.json()
-            self.assertEqual(len(body["tools"]), 32)
-            self.assertEqual(len(body["node_deploy_tools"]), 6)
+            self.assertEqual(body, json.loads(CONTRACT_PATH.read_text(encoding="utf-8")))
             self.assertEqual(body["remote_transport"]["manifest"], "/v1/agent/manifest")
             self.assertEqual(body["token_env"], "INFERBENCH_TOKEN")
 
