@@ -106,8 +106,11 @@ def filter_safe_env(raw_env: Any) -> dict[str, str]:
         pairs = [(str(k), str(v)) for k, v in raw_env.items()]
     elif isinstance(raw_env, (list, tuple)):
         for item in raw_env:
-            if isinstance(item, Mapping) and "key" in item:
-                pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
+            if isinstance(item, Mapping):
+                if "key" in item:
+                    pairs.append((str(item.get("key", "")), str(item.get("value", ""))))
+                elif "name" in item and "value" in item and item.get("value") is not None:
+                    pairs.append((str(item.get("name", "")), str(item.get("value", ""))))
             elif isinstance(item, str) and "=" in item:
                 k, _, v = item.partition("=")
                 pairs.append((k.strip(), v))
@@ -148,7 +151,7 @@ def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings:
                 if "XGMI" in txt or "HSL" in txt:
                     return "xgmi"
                 return "pcie"
-        else:
+        elif low_vendor == "nvidia":
             res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()

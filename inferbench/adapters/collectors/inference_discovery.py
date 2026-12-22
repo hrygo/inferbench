@@ -690,16 +690,29 @@ def _probe_instance_endpoints(
             ))
             health_status = "healthy"
 
-        code, _body, lat = _call("/health", serve_port)
-        if code is not None:
-            ok = 200 <= code < 300
-            if health_status == "unknown":
-                health_status = "healthy" if ok else "degraded"
-            endpoints.append(DiscoveredEndpoint(
-                endpoint_id=f"{inst.instance_id}:health:{pub_serve_port}", kind="health",
-                url=f"http://{pub_host}:{pub_serve_port}/health", host=pub_host, port=pub_serve_port,
-                path="/health", reachable=ok, status_code=code, latency_ms=lat,
-            ))
+        health_paths: tuple[str, ...] = (
+            ("/v2/health/ready", "/health")
+            if inst.engine in ("triton", "trtllm")
+            else ("/api/tags", "/health")
+            if inst.engine == "ollama"
+            else ("/health", "/health/ready")
+            if inst.engine == "mindie"
+            else ("/health",)
+        )
+        for hpath in health_paths:
+            code, _body, lat = _call(hpath, serve_port)
+            if code is not None:
+                ok = 200 <= code < 300
+                if not ok and len(health_paths) > 1 and hpath != health_paths[-1] and code == 404:
+                    continue
+                if health_status == "unknown":
+                    health_status = "healthy" if ok else "degraded"
+                endpoints.append(DiscoveredEndpoint(
+                    endpoint_id=f"{inst.instance_id}:health:{pub_serve_port}", kind="health",
+                    url=f"http://{pub_host}:{pub_serve_port}{hpath}", host=pub_host, port=pub_serve_port,
+                    path=hpath, reachable=ok, status_code=code, latency_ms=lat,
+                ))
+                break
 
         if inst.engine in ("sglang", "unknown"):
             code, body, _lat = _call("/get_server_info", serve_port)

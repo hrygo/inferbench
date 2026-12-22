@@ -115,9 +115,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
     except ImportError:  # pragma: no cover
         print("uvicorn is required for `inferbench agent`", file=sys.stderr)
         return 2
-    from inferbench.adapters.collectors.ascend import AscendCollector
-    from inferbench.adapters.collectors.hygon import HygonCollector
-    from inferbench.adapters.collectors.nvidia import NvidiaCollector
+    from inferbench.adapters.collectors import build_collector
     from inferbench.adapters.loadgen import build_default_loadgen_router
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.agent_api.app import NodeAgentService, create_agent_fastapi_app
@@ -133,8 +131,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         else str(args.host_ip or "")
     )
     runner = SubprocessCommandRunner()
-    collector_cls = {"ascend": AscendCollector, "nvidia": NvidiaCollector}.get(args.vendor, HygonCollector)
-    collector = collector_cls(runner)
+    collector = build_collector(args.vendor, runner)
     svc = NodeAgentService(
         node_id=args.node_id,
         cluster_token=args.cluster_token,

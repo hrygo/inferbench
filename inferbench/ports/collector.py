@@ -10,7 +10,7 @@ from inferbench.domain.models import NodeCapabilities, TelemetrySample
 
 
 class CollectorPort(Protocol):
-    """Port implemented by vendor/host collectors (Hygon BW1100, Ascend 910B3, psutil, Prometheus)."""
+    """Port implemented by vendor/host collectors (Hygon DCU, Ascend NPU, NVIDIA GPU, psutil, Prometheus)."""
 
     def probe(self) -> bool:
         """Return True if this collector's underlying hardware/CLI is available on this host."""

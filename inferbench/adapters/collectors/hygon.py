@@ -5,16 +5,17 @@ from __future__ import annotations
 import json
 import math
 import re
-import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.collectors.engine_prom import aggregate_engine_metrics
-from inferbench.adapters.collectors.host_psutil import collect_host_metrics
 from inferbench.adapters.collectors.hy_smi import hy_smi_missing_message, resolve_hy_smi_bin
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
+from inferbench.adapters.collectors.telemetry_assembly import (
+    build_node_capabilities,
+    build_telemetry_sample,
+)
 from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain
 from inferbench.domain.calculators import compute_hbm_utilization_pct, mib_to_gib
 from inferbench.domain.models import Arch, CardTelemetry, NodeCapabilities, TelemetrySample, Vendor
@@ -483,6 +484,22 @@ def _card_hbm_pct(card: _CardReading) -> float | None:
     return card.mem_pct
 
 
+_HY_CARD_SERIES_RE = re.compile(
+    r"(?:Card\s+Series|Device\s+Name|Product\s+Name|Series)[\"']?\s*:\s*[\"']?([A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
+
+
+def _extract_hygon_card_model(stdout: str) -> str:
+    """Extract Hygon accelerator series/model from ``hy-smi`` output, defaulting to Hygon BW1100."""
+    match = _HY_CARD_SERIES_RE.search(stdout)
+    if match:
+        raw = match.group(1).strip()
+        if raw and raw.lower() not in ("unknown", "n/a"):
+            return raw if raw.lower().startswith("hygon") else f"Hygon {raw}"
+    return "Hygon BW1100"
+
+
 class HygonCollector:
     """CollectorPort implementation for Hygon BW1100 (x86_64) hosts."""
 
@@ -513,29 +530,22 @@ class HygonCollector:
         return res.ok
 
     def capabilities(self) -> NodeCapabilities:
-        host = collect_host_metrics()
         driver = self._driver_bin()
         res = self._run(driver, "--showmeminfo", "vram")
         readings = _cards_from_output(res.stdout) if (res.ok or res.stdout) else []
         totals = [item.total_gib for item in readings if item.total_gib is not None]
         card_count = len(readings)
         hbm_per_card = round(totals[0], 2) if totals else 144.0 if card_count else 0.0
-        detected = self._toolchain.detect(self._runner)
-        ext_runners = tuple(engine.value for engine, item in detected.items() if item.available)
-        return NodeCapabilities(
+        card_model = _extract_hygon_card_model(res.stdout) if res.stdout else "Hygon BW1100"
+        return build_node_capabilities(
             arch=Arch.X86_64,
             vendor=Vendor.HYGON,
-            card_model="Hygon BW1100",
+            card_model=card_model,
             card_count=card_count,
             hbm_per_card_gib=hbm_per_card,
-            host_ram_gib=host.ram_total_gib or 0.0,
-            cpu_cores=host.cpu_cores,
             driver_cli="hy-smi",
-            external_runners=ext_runners,
-            external_runner_versions={
-                engine.value: item.version for engine, item in detected.items() if item.available
-            },
-            listening_ports=host.listening_ports,
+            runner=self._runner,
+            toolchain=self._toolchain,
         )
 
     def _collect_once(self, driver: str) -> tuple[list[_CardReading], str, str, str]:
@@ -630,35 +640,10 @@ class HygonCollector:
         metrics_urls: tuple[str, ...] = (),
         netns_pid_by_url: Mapping[str, int] | None = None,
     ) -> TelemetrySample:
-        ts_ns = time.time_ns()
-        host = collect_host_metrics()
         driver = self._driver_bin()
-
         readings, status, err_msg, raw_output = self._collect_once(driver)
-
-        utils = [item.util_pct for item in readings if item.util_pct is not None]
-        totals = [item.total_gib for item in readings if item.total_gib is not None]
-        useds = [item.used_gib for item in readings if item.used_gib is not None]
-        temps = [item.temp_c for item in readings if item.temp_c is not None]
-        powers = [item.power_w for item in readings if item.power_w is not None]
-        clocks = [item.clock_mhz for item in readings if item.clock_mhz is not None]
         card_pcts = [_card_hbm_pct(item) for item in readings]
-
-        hbm_total_gib = round(sum(totals), 2) if totals else None
-        hbm_used_gib = round(sum(useds), 2) if useds else None
-        valid_pcts = [pct for pct in card_pcts if pct is not None]
-        hbm_peak_pct = max(valid_pcts) if valid_pcts else None
-        util_avg = round(sum(utils) / len(utils), 2) if utils else None
-        util_min = round(min(utils), 2) if utils else None
-        util_max = round(max(utils), 2) if utils else None
-        util_imbalance = (
-            round(util_max - util_min, 2) if util_max is not None and util_min is not None else None
-        )
-        temp_max_c = round(max(temps), 1) if temps else None
-        power_total_w = round(sum(powers), 1) if powers else None
-        clock_avg_mhz = round(sum(clocks) / len(clocks), 1) if clocks else None
         hw_health_ok = (not bool(_HY_HEALTH_FAULT_RE.search(raw_output))) if raw_output.strip() else None
-
         cards = tuple(
             CardTelemetry(
                 card_index=item.index,
@@ -673,45 +658,15 @@ class HygonCollector:
             )
             for item, pct in zip(readings, card_pcts, strict=True)
         )
-
-        em = aggregate_engine_metrics(metrics_urls, netns_pid_by_url=netns_pid_by_url)
-
-        return TelemetrySample(
-            ts_ns=ts_ns,
+        return build_telemetry_sample(
             node_id=node_id,
             vendor=Vendor.HYGON,
-            hbm_used_gib=hbm_used_gib,
-            hbm_total_gib=hbm_total_gib,
-            hbm_peak_pct=round(hbm_peak_pct, 2) if hbm_peak_pct is not None else None,
-            card_util_avg_pct=util_avg,
-            card_util_min_pct=util_min,
-            card_util_max_pct=util_max,
-            card_util_imbalance_pct=util_imbalance,
-            card_temp_max_c=temp_max_c,
-            card_power_total_w=power_total_w,
-            card_clock_avg_mhz=clock_avg_mhz,
-            hw_health_ok=hw_health_ok,
-            host_ram_used_gib=host.ram_used_gib,
-            host_ram_total_gib=host.ram_total_gib,
-            host_ram_pct=host.ram_pct,
-            cpu_util_pct=host.cpu_util_pct,
-            net_err_total=host.net_err_total,
-            net_drop_total=host.net_drop_total,
-            engine_retracted_total=em.retracted_total,
-            engine_cache_hit_rate=em.cache_hit_rate,
-            engine_queue_depth=em.queue_depth,
-            engine_running_requests=em.running_requests,
-            engine_kv_cache_usage_pct=em.kv_cache_usage_pct,
-            engine_prompt_tokens_total=em.prompt_tokens_total,
-            engine_cached_tokens_total=em.cached_tokens_total,
-            engine_hicache_host_used_tokens=em.hicache_host_used_tokens,
-            engine_hicache_load_back_tokens_total=em.hicache_load_back_tokens_total,
-            engine_queue_time_avg_ms=em.queue_time_avg_ms,
-            engine_prefill_time_avg_ms=em.prefill_time_avg_ms,
-            engine_decode_time_avg_ms=em.decode_time_avg_ms,
-            collector_status=status,
-            collector_error=err_msg if status != "ok" else "",
             cards=cards,
+            hw_health_ok=hw_health_ok,
+            status=status,
+            error=err_msg,
+            metrics_urls=metrics_urls,
+            netns_pid_by_url=netns_pid_by_url,
         )
 
     def preflight(self, *, node_id: str, output_dir: Path) -> Path:

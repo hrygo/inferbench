@@ -8,7 +8,6 @@ from __future__ import annotations
 import glob
 import os
 import shutil
-from pathlib import Path
 
 from inferbench.adapters.collectors import smi_resolver as _smi_resolver
 
@@ -20,26 +19,16 @@ _GLOB_PATTERNS = _smi_resolver._HY_GLOB_PATTERNS
 
 def resolve_hy_smi_bin() -> str:
     """Return an executable path for ``hy-smi`` or the bare name as last resort."""
-    explicit = os.environ.get(HY_SMI_BIN_ENV, "").strip()
-    if explicit:
-        return explicit
-
-    found = shutil.which(HY_SMI_NAME)
-    if found:
-        return found
-
-    for directory in _KNOWN_DIRS:
-        candidate = Path(directory) / HY_SMI_NAME
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return str(candidate)
-
-    for pattern in _GLOB_PATTERNS:
-        for match in sorted(glob.glob(pattern), reverse=True):
-            candidate = Path(match)
-            if candidate.is_file() and os.access(candidate, os.X_OK):
-                return str(candidate)
-
-    return HY_SMI_NAME
+    return _smi_resolver.resolve_smi_bin(
+        HY_SMI_NAME,
+        HY_SMI_BIN_ENV,
+        _KNOWN_DIRS,
+        _GLOB_PATTERNS,
+        environ=os.environ,
+        which_fn=shutil.which,
+        access_fn=os.access,
+        glob_fn=glob.glob,
+    )
 
 
 def hy_smi_missing_message(attempted: str = "") -> str:

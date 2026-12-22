@@ -41,7 +41,8 @@ try:
     response = opener.open(request, timeout=float(sys.argv[3]))
 except urllib.error.HTTPError as exc:
     response = exc
-body = response.read(262144).decode("utf-8", errors="replace")
+max_bytes = max(1, int(sys.argv[4])) if len(sys.argv) > 4 else 262144
+body = response.read(max_bytes).decode("utf-8", errors="replace")
 status = getattr(response, "status", None) or getattr(response, "code", 0)
 sys.stdout.write(str(int(status)) + "\n" + body)
 """
@@ -100,13 +101,20 @@ def read_proc_local_ip(fs_root: Path, pid: int) -> str:
     return candidates[0] if candidates else ""
 
 
-def netns_http_get(pid: int, url: str, timeout_sec: float) -> tuple[int, str]:
+def netns_http_get(
+    pid: int,
+    url: str,
+    timeout_sec: float,
+    *,
+    max_bytes: int = 262144,
+) -> tuple[int, str]:
     """Perform one HTTP GET inside ``pid`` network namespace and return (status, body)."""
     if not sys.platform.startswith("linux"):
         raise OSError("network namespace probing requires Linux")
     timeout = max(0.2, float(timeout_sec))
+    limit = max(1, int(max_bytes))
     proc = subprocess.run(
-        [sys.executable, "-c", _NETNS_HTTP_SOURCE, f"/proc/{int(pid)}/ns/net", url, f"{timeout:.3f}"],
+        [sys.executable, "-c", _NETNS_HTTP_SOURCE, f"/proc/{int(pid)}/ns/net", url, f"{timeout:.3f}", str(limit)],
         capture_output=True,
         text=True,
         timeout=timeout + 2.0,

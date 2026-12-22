@@ -49,6 +49,34 @@ def _filter_kernel_hw_errors(stdout: str) -> str:
     return "\n".join(matched)
 
 
+def _vendor_preflight_commands(vendor: str) -> dict[str, tuple[str, ...]]:
+    """Return read-only vendor-specific diagnostic commands for S0 preflight bundles."""
+    low = vendor.strip().lower()
+    if low == "hygon":
+        hy_smi = resolve_hy_smi_bin()
+        return {
+            "hy_smi.txt": (hy_smi,),
+            "hy_smi_mem.txt": (hy_smi, "--showmeminfo", "vram"),
+            "hy_smi_topo.txt": (hy_smi, "--showtopo"),
+            "hy_smi_pids.txt": (hy_smi, "--showpids"),
+        }
+    if low == "ascend":
+        npu_smi = resolve_npu_smi_bin()
+        return {
+            "npu_smi.txt": (npu_smi, "info"),
+            "ascend_hccn.txt": ("hccn_tool", "-i", "0", "-link", "-g"),
+            "ascend_board.txt": (npu_smi, "info", "-t", "board", "-i", "0"),
+        }
+    if low == "nvidia":
+        nvidia_smi = resolve_nvidia_smi_bin()
+        return {
+            "nvidia_list.txt": (nvidia_smi, "-L"),
+            "nvidia_smi.txt": (nvidia_smi, "-q"),
+            "nvidia_topo.txt": (nvidia_smi, "topo", "-m"),
+        }
+    return {}
+
+
 def build_readonly_preflight_tar(
     *,
     node_id: str,
@@ -76,20 +104,7 @@ def build_readonly_preflight_tar(
         "net_stats.txt": ("ip", "-s", "link"),
         "rdma_link.txt": ("rdma", "link"),
     }
-    if vendor == "hygon":
-        hy_smi = resolve_hy_smi_bin()
-        commands["hy_smi.txt"] = (hy_smi,)
-        commands["hy_smi_mem.txt"] = (hy_smi, "--showmeminfo", "vram")
-    elif vendor == "ascend":
-        npu_smi = resolve_npu_smi_bin()
-        commands["npu_smi.txt"] = (npu_smi, "info")
-        commands["ascend_hccn.txt"] = ("hccn_tool", "-i", "0", "-link", "-g")
-        commands["ascend_board.txt"] = (npu_smi, "info", "-t", "board", "-i", "0")
-    elif vendor == "nvidia":
-        nvidia_smi = resolve_nvidia_smi_bin()
-        commands["nvidia_list.txt"] = (nvidia_smi, "-L")
-        commands["nvidia_smi.txt"] = (nvidia_smi, "-q")
-        commands["nvidia_topo.txt"] = (nvidia_smi, "topo", "-m")
+    commands.update(_vendor_preflight_commands(vendor))
 
     meta: dict[str, object] = {
         "node_id": node_id,

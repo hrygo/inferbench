@@ -295,4 +295,13 @@ def probe_device_numa_nodes(
                     idx = int(m.group(1))
                     if idx in result:
                         result[idx] = int(m.group(2))
+    elif low == "ascend":
+        res = runner.run([resolve_npu_smi_bin(), "info", "-t", "topo"], timeout_sec=3.0)
+        if res.ok and res.stdout:
+            for line in res.stdout.splitlines():
+                m = re.search(r"NPU\s*(\d+).*?NUMA(?:\s*Node)?\s*[:=]?\s*(\d+)", line, re.IGNORECASE)
+                if m:
+                    idx = int(m.group(1))
+                    if idx in result:
+                        result[idx] = int(m.group(2))
     return result

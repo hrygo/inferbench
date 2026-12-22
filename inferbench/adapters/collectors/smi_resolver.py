@@ -10,7 +10,7 @@ from __future__ import annotations
 import glob
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 
 HY_SMI_NAME = "hy-smi"
@@ -71,6 +71,11 @@ def resolve_smi_bin(
     env_var: str,
     known_dirs: Sequence[str],
     glob_patterns: Sequence[str] = (),
+    *,
+    environ: Mapping[str, str] | None = None,
+    which_fn: Callable[[str], str | None] | None = None,
+    access_fn: Callable[[Path, int], bool] | None = None,
+    glob_fn: Callable[[str], list[str]] | None = None,
 ) -> str:
     """Resolve an executable path for a vendor SMI binary or return the bare name.
 
@@ -78,23 +83,28 @@ def resolve_smi_bin(
     directories, versioned glob paths, and finally the bare binary name so
     callers can emit a clear diagnostic error instead of crashing.
     """
-    explicit = os.environ.get(env_var, "").strip()
+    env_map = os.environ if environ is None else environ
+    which = shutil.which if which_fn is None else which_fn
+    access = os.access if access_fn is None else access_fn
+    globber = glob.glob if glob_fn is None else glob_fn
+
+    explicit = env_map.get(env_var, "").strip()
     if explicit:
         return explicit
 
-    found = shutil.which(name)
+    found = which(name)
     if found:
         return found
 
     for directory in known_dirs:
         candidate = Path(directory) / name
-        if candidate.is_file() and os.access(candidate, os.X_OK):
+        if candidate.is_file() and access(candidate, os.X_OK):
             return str(candidate)
 
     for pattern in glob_patterns:
-        for match in sorted(glob.glob(pattern), reverse=True):
+        for match in sorted(globber(pattern), reverse=True):
             candidate = Path(match)
-            if candidate.is_file() and os.access(candidate, os.X_OK):
+            if candidate.is_file() and access(candidate, os.X_OK):
                 return str(candidate)
 
     return name
