@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Callable, Protocol, Sequence
 
+from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -67,6 +68,7 @@ class PlanExperimentUseCase:
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         warnings: list[str] = []
+        normalized_stages: list[StageSpec] = []
 
         self._repo.purge_expired_leases(now_iso)
 
@@ -123,10 +125,26 @@ class PlanExperimentUseCase:
                             f"{detail or 'toolchain probe failed'}"
                         )
 
+            cap = evaluate_profile_engine_capability(
+                st.profile,
+                st.engine.value,
+                atom_id=str(st.extra_params.get("atom_id") or "") or None,
+            )
+            enriched_extra = dict(st.extra_params)
+            enriched_extra.setdefault("semantic_scope", cap.semantic_scope)
+            enriched_extra.setdefault("engine_selection_reason", cap.reason)
+            enriched_extra.setdefault("telemetry_level", cap.telemetry_level)
+            if enriched_extra["semantic_scope"] == "generic":
+                warnings.append(
+                    f"Stage {st.stage_name!r} uses {st.engine.value!r} in generic semantic_scope "
+                    f"({enriched_extra['engine_selection_reason']}); it will not pass atomic semantic gates."
+                )
+            normalized_stages.append(replace(st, extra_params=enriched_extra))
+
         exp_id = generate_id("exp")
         plan_id = generate_id("plan")
-        est_dur = sum(max(1, s.estimated_duration_sec) for s in stages)
-        stage_tuple = tuple(stages)
+        est_dur = sum(max(1, s.estimated_duration_sec) for s in normalized_stages)
+        stage_tuple = tuple(normalized_stages)
         checksum = canonical_json_sha256([s.to_dict() for s in stage_tuple])
 
         exp = Experiment(

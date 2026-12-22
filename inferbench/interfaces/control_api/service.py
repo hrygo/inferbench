@@ -863,7 +863,10 @@ class ControlPlaneService:
 
     def list_atom_catalog(self, *, category: str | None = None) -> dict[str, Any]:
         from inferbench.application.atom_catalog import (
+            ATOM_CATALOG,
             ATOM_CATEGORIES,
+            ENGINE_CAPABILITY_MATRIX,
+            build_atom_engine_matrix,
             list_atoms,
             list_recipes,
         )
@@ -888,6 +891,10 @@ class ControlPlaneService:
             "recipes": list_recipes(),
             "control_available_engines": control_engines,
             "control_engine_details": engine_details,
+            "engine_capability_matrix": {
+                eng: spec.to_dict() for eng, spec in ENGINE_CAPABILITY_MATRIX.items()
+            },
+            "atom_engine_matrix": build_atom_engine_matrix(ATOM_CATALOG),
         }
 
     def compose_experiment(

@@ -1166,6 +1166,12 @@ class AutonomousRunUseCase:
                     sample=sample_after,
                 )
                 normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
+                stage_extra_meta = {}
+                for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
+                    if meta_key in spec.extra_params and meta_key not in normalized.extra:
+                        stage_extra_meta[meta_key] = spec.extra_params[meta_key]
+                if stage_extra_meta:
+                    normalized = replace(normalized, extra={**normalized.extra, **stage_extra_meta})
                 if traces:
                     self._artifacts.append_request_traces(run_dir, traces)
 
@@ -1431,8 +1437,28 @@ class AutonomousRunUseCase:
         stage_summaries: list[dict[str, Any]],
         primary_stage: StageSpec,
     ) -> dict[str, Any]:
+        has_generic_scope = any(
+            (isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.WARN.value)
+            or (
+                isinstance(s, dict)
+                and isinstance(s.get("metrics"), dict)
+                and isinstance(s["metrics"].get("extra"), dict)
+                and s["metrics"]["extra"].get("semantic_scope") == "generic"
+            )
+            for s in stage_summaries
+        )
+        if aborted:
+            overall_verdict = "ABORTED"
+        elif not overall_ok:
+            overall_verdict = "FAIL"
+        elif has_generic_scope:
+            overall_verdict = "WARN"
+        else:
+            overall_verdict = "PASS"
         summary: dict[str, Any] = {
-            "overall_verdict": "ABORTED" if aborted else ("PASS" if overall_ok else "FAIL"),
+            "overall_verdict": overall_verdict,
+            "semantic_scope": "generic" if has_generic_scope else "full",
+            "atomic_semantic_passed": (overall_verdict == "PASS"),
             "stage_count": len(stage_summaries),
             "engine": primary_stage.engine.value,
             "profile": primary_stage.profile,

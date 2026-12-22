@@ -149,17 +149,23 @@ class AtomicExperimentsTest(unittest.TestCase):
 
     def test_reuse_first_engine_auto_resolution(self) -> None:
         smoke = get_atom("baseline_smoke")
+        ctx_ladder = get_atom("context_length_ladder")
         prefix_matrix = get_atom("prefix_ratio_matrix")
         env_probe = get_atom("env_probe_and_liveness")
 
-        # When evalscope & sglang_bench are available, auto prefers them
+        # When evalscope & sglang_bench are available, auto prefers them ONLY for semantically verified atoms
         self.assertEqual(
             resolve_atom_engine(smoke, requested_engine="auto", available_engines={"evalscope", "httpx"}),
             "evalscope",
         )
         self.assertEqual(
-            resolve_atom_engine(prefix_matrix, requested_engine="auto", available_engines={"sglang_bench", "evalscope"}),
+            resolve_atom_engine(ctx_ladder, requested_engine="auto", available_engines={"sglang_bench", "evalscope"}),
             "sglang_bench",
+        )
+        # Semantic-specialized atoms (such as prefix_ratio_matrix) stay on httpx under auto
+        self.assertEqual(
+            resolve_atom_engine(prefix_matrix, requested_engine="auto", available_engines={"sglang_bench", "evalscope"}),
+            "httpx",
         )
         # When no external engine is available, auto falls back to httpx
         self.assertEqual(
