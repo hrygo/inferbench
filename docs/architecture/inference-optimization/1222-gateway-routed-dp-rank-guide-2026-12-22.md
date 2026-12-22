@@ -14,6 +14,19 @@
 
 业务方和客户端**不需要改代码**，继续传原来的 `session_id` 就行。
 
+```mermaid
+flowchart LR
+  U["客户端请求<br/>(带 session_id)"] --> W["白名单校验<br/>只放行 /v1/*"]
+  W --> S["会话粘性<br/>同一 session_id 锁定同一上游"]
+
+  S -->|"A 上游 (dp_size = 1)"| A["直接转发<br/>1 份共享缓存"]
+  S -->|"B 上游 (dp_size = 4)"| R["计算编号<br/>crc32(session_id) % 4<br/>带上编号 0~3"]
+
+  R --> B["B 上游<br/>4 份独立缓存<br/>(0 / 1 / 2 / 3)"]
+  B -.->|"若报 DPRoutingUnavailable"| F["去掉编号<br/>自动重试一次"]
+  F -.-> B
+```
+
 ---
 
 ## 二、你们需要干什么（就 4 件事）
