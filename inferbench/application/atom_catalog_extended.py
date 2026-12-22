@@ -128,7 +128,7 @@ EXTENDED_ATOM_CATALOG: dict[str, AtomSpec] = {
                 concurrency=6,
                 num_requests=12,
                 prompt_tokens=2048,
-                max_tokens=512,
+                max_tokens=768,
                 estimated_duration_sec=120,
                 extra_params={"expect_json_schema": True, "use_response_format": True},
             ),

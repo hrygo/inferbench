@@ -206,6 +206,26 @@ def test_agentic_multineedle_lcb_functional_and_multirow_parity() -> None:
     assert res["coded_pass_rate"] == 1.0
 
 
+def test_agentic_accepts_fenced_and_prose_wrapped_tool_json() -> None:
+    expected = {"name": "get_node_status", "arguments": {"node_id": "node-4"}}
+    answers = [
+        '```json\n{"name": "get_node_status", "arguments": {"node_id": "node-4"}}\n```',
+        'Tool call follows:\n```json\n{"tool": "get_node_status", "arguments": {"node_id": "node-4"}}\n```\nDone.',
+        '{"name": "get_node_status", "arguments": {"node_id": "node-4"}}',
+    ]
+    records = [{
+        "dimension": "agentic",
+        "case_id": f"ag_{i}",
+        "expected": expected,
+        "answer": answer,
+        "http_status": 200,
+    } for i, answer in enumerate(answers)]
+    res = IntelSandboxScorer().score_intel_records(records, source_sha256=SHA)
+    assert res["total_count"] == 3
+    assert res["passed_count"] == 3
+    assert res["verdict"] == "PASS"
+
+
 def test_code_exec_disabled_reports_error_and_unified_suite_name() -> None:
     res = IntelSandboxScorer(enable_code_exec=False).score_intel_records(
         [

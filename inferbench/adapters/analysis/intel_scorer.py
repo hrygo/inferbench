@@ -40,6 +40,31 @@ THRESHOLD_POLICIES: dict[str, dict[str, float]] = {
     }
 }
 _CODE_BLOCK_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+_JSON_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
+
+
+def _load_json_object(raw_text: str) -> dict[str, Any] | None:
+    """Parse a JSON object from a plain response, fenced block, or prose-wrapped output."""
+    text = raw_text.strip()
+    candidates = [text, *(_JSON_FENCE_BLOCK_RE.findall(text))]
+    for candidate in candidates:
+        cleaned = candidate.strip()
+        if not cleaned:
+            continue
+        try:
+            parsed = json.loads(cleaned)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if isinstance(parsed, dict):
+            return parsed
+    start, end = text.find("{"), text.rfind("}")
+    if 0 <= start < end:
+        try:
+            parsed = json.loads(text[start : end + 1])
+        except (json.JSONDecodeError, TypeError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
+    return None
 
 
 class IntelSandboxScorer:
@@ -389,12 +414,9 @@ class IntelSandboxScorer:
 
     @staticmethod
     def _score_agentic(ans: str, expected: Any) -> bool:
-        try:
-            parsed = json.loads(ans)
-        except json.JSONDecodeError:
+        parsed = _load_json_object(ans)
+        if parsed is None:
             return isinstance(expected, str) and expected.strip().lower() in ans.lower()
-        if not isinstance(parsed, dict):
-            return False
         if isinstance(expected, dict):
             exp_name = expected.get("name") or expected.get("tool")
             got_name = parsed.get("name") or parsed.get("tool")

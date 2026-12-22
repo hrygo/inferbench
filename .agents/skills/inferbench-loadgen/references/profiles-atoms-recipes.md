@@ -54,3 +54,10 @@
 
 - 默认合成：`sessions`（8）、`turns_per_session`（4）、`seed`（42）、`system_prompt`。
 - trace 回放：`trace_path`（本地 JSONL / OTel GenAI trace）或 `trace_records`，以及 `repeat`（是否循环）。
+
+## 6. SSE 计量、思考控制与预热 `extra_params`
+
+- `include_usage`：流式 OpenAI-compatible 请求默认注入 `stream_options.include_usage=true`，优先用服务端 `usage.completion_tokens`、`usage.completion_tokens_details.reasoning_tokens`、`usage.generation_duration` 计算 TPOT、TPS 与思考占比；设为 `false` 可关闭注入以兼容特殊网关。
+- `chat_template_kwargs`：按阶段透传并合并到请求体，例如 `{"enable_thinking": false}` 可关闭思考模型的长 CoT；`tool_call_gate` 与 `structured_json_constrained` 默认关闭思考，可用 `disable_thinking: false` 恢复。
+- `warmup_requests`：先发送不计入指标的预热请求；`prefix_cold_warm_pair` 的 warm 阶段默认预热 2 次，确保共享前缀在换后缀请求上命中。
+- 正文与 `reasoning_content` 分开计量：`content_empty`、tag leak、工具调用与 JSON Schema 校验只看最终正文，`reasoning_tokens_ratio` 单独统计思考 token。
