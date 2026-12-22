@@ -23,15 +23,15 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
-from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen
-from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
-from inferbench.adapters.loadgen.resilience import (
+from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen  # noqa: E402
+from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES  # noqa: E402
+from inferbench.adapters.loadgen.resilience import (  # noqa: E402
     capture_process_resource_snapshot,
     classify_soak_evidence_tier,
     diff_process_resource_snapshots,
 )
-from inferbench.adapters.packaging.offline_kit_e2e import ControlledOpenAIServer
-from inferbench.domain.models import LoadGenEngine, LoadMode, StageSpec
+from inferbench.adapters.packaging.offline_kit_e2e import ControlledOpenAIServer  # noqa: E402
+from inferbench.domain.models import LoadGenEngine, LoadMode, StageSpec  # noqa: E402
 
 
 def main(argv: Sequence[str] | None = None) -> int:

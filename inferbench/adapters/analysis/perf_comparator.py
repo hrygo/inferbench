@@ -200,6 +200,9 @@ class PerfComparator:
             extra_meta["semantic_scope"] = src["semantic_scope"]
         if src.get("telemetry_level") and "telemetry_level" not in extra_meta:
             extra_meta["telemetry_level"] = src["telemetry_level"]
+        is_agg = str(extra_meta.get("telemetry_level") or "").strip().lower() == "aggregate"
+        raw_retracted = src["retracted_delta"] if "retracted_delta" in src else (None if is_agg else 0)
+        raw_ttft120 = src["ttft_gt_120s_count"] if "ttft_gt_120s_count" in src else (None if is_agg else 0)
         return NormalizedBenchResult(
             engine=LoadGenEngine(str(src.get("engine", "httpx"))),
             profile=str(src.get("profile", "ab")),
@@ -216,7 +219,7 @@ class PerfComparator:
             agg_output_tps=src.get("agg_output_tps", src.get("output_tps")),
             hbm_peak_pct=src.get("hbm_peak_pct"),
             ram_peak_pct=src.get("ram_peak_pct"),
-            retracted_delta=int(src["retracted_delta"]) if src.get("retracted_delta") is not None else None,
-            ttft_gt_120s_count=int(src["ttft_gt_120s_count"]) if src.get("ttft_gt_120s_count") is not None else None,
+            retracted_delta=int(raw_retracted) if raw_retracted is not None else None,
+            ttft_gt_120s_count=int(raw_ttft120) if raw_ttft120 is not None else None,
             extra=extra_meta,
         )
