@@ -14,6 +14,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.collectors.device_attribution import probe_device_numa_nodes
+from inferbench.adapters.collectors.host_psutil import redact_cmdline
 from inferbench.domain.topology import AcceleratorDevice, ContainerWorkload, HardwareFabric, K8sContext
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -28,6 +30,7 @@ _ENV_ALLOW_EXACT = frozenset(
         "MASTER_PORT",
         "RANK",
         "WORLD_SIZE",
+        "LOCAL_WORLD_SIZE",
         "LOCAL_RANK",
         "POD_IP",
         "NODE_NAME",
@@ -157,18 +160,18 @@ def _build_default_devices(
     card_model: str,
     card_count: int,
     hbm_per_card_gib: float,
-    numa_nodes: tuple[int, ...],
+    device_numa_map: Mapping[int, int | None] | None = None,
 ) -> tuple[AcceleratorDevice, ...]:
     count = max(0, min(int(card_count), 64))
+    numa_map = device_numa_map or {}
     devices: list[AcceleratorDevice] = []
     for idx in range(count):
-        numa = numa_nodes[idx % len(numa_nodes)] if numa_nodes else None
         devices.append(
             AcceleratorDevice(
                 device_id=f"{vendor}:{idx}",
                 vendor=vendor,
                 model=card_model,
-                numa_node=numa,
+                numa_node=numa_map.get(idx),
                 hbm_total_gib=float(hbm_per_card_gib or 0.0),
                 health="ok",
             )
@@ -206,12 +209,18 @@ def probe_hardware_fabric(
         ips.add(host_ip)
 
     interconnect = _infer_interconnect(vendor, runner, warnings)
+    device_numa_map = probe_device_numa_nodes(
+        vendor=vendor,
+        card_count=card_count,
+        runner=runner,
+        fs_root=root,
+    )
     devices = _build_default_devices(
         vendor=vendor,
         card_model=card_model,
         card_count=card_count,
         hbm_per_card_gib=hbm_per_card_gib,
-        numa_nodes=numa_nodes,
+        device_numa_map=device_numa_map,
     )
     fabric = HardwareFabric(
         vendor=vendor,
@@ -530,6 +539,19 @@ def _parse_docker_containers(runner: CommandRunnerPort, cli: str, warnings: list
         ext_data: dict[str, Any] = {}
         if safe_env:
             ext_data["env"] = safe_env
+        raw_ep = cfg.get("Entrypoint")
+        raw_cmd = cfg.get("Cmd")
+        cmd_parts: list[str] = []
+        if isinstance(raw_ep, list):
+            cmd_parts.extend(str(x) for x in raw_ep)
+        elif isinstance(raw_ep, str) and raw_ep.strip():
+            cmd_parts.append(raw_ep.strip())
+        if isinstance(raw_cmd, list):
+            cmd_parts.extend(str(x) for x in raw_cmd)
+        elif isinstance(raw_cmd, str) and raw_cmd.strip():
+            cmd_parts.append(raw_cmd.strip())
+        if cmd_parts:
+            ext_data["cmdline"] = redact_cmdline(cmd_parts)
         out.append(
             ContainerWorkload(
                 container_id=full_id[:12],

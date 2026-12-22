@@ -7,106 +7,44 @@ bounded revision history, freshness tracking, and Union-Find multi-node cluster 
 
 from __future__ import annotations
 
-import urllib.parse
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from typing import Any
 
+from inferbench.application.topology_graph_utils import (
+    UnionFind as _UnionFind,
+)
+from inferbench.application.topology_graph_utils import (
+    deterministic_cluster_id as _deterministic_cluster_id,
+)
+from inferbench.application.topology_graph_utils import (
+    diff_snapshots as _diff_snapshots,
+)
+from inferbench.application.topology_graph_utils import (
+    is_routable_rendezvous_addr as _is_routable_rendezvous_addr,
+)
+from inferbench.application.topology_graph_utils import (
+    normalize_snapshot_hosts as _normalize_snapshot_hosts,
+)
+from inferbench.application.topology_graph_utils import (
+    parse_host_port as _parse_host_port,
+)
+from inferbench.application.topology_graph_utils import (
+    strip_target_tag as _strip_target_tag,
+)
+from inferbench.application.topology_graph_utils import (
+    summarize_snapshot as _summarize_snapshot,
+)
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.topology import (
     TOPOLOGY_SCHEMA_VERSION,
-    DiscoveredEndpoint,
     GlobalTopologyGraph,
     InferenceClusterTopology,
-    InferenceServiceInstance,
     NodeTopologySnapshot,
-    ParallelismSpec,
-    TopologyChangeEvent,
     TopologyEdge,
     canonical_topology_fingerprint,
 )
 from inferbench.ports.storage import ExperimentRepoPort
-
-_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "0.0.0.0", ""})
-
-
-def _rewrite_loopback_url(url: str, replacement_host: str) -> str:
-    if not url or not replacement_host:
-        return url
-    try:
-        parsed = urllib.parse.urlsplit(url)
-        host = (parsed.hostname or "").lower()
-        if host not in _LOOPBACK_HOSTS or not parsed.scheme:
-            return url
-        netloc = f"{replacement_host}:{parsed.port}" if parsed.port else replacement_host
-        return urllib.parse.urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
-    except ValueError:
-        return url
-
-
-def _rewrite_loopback_target(raw: str, replacement_host: str) -> str:
-    """Rewrite a tagged host:port, URL, or rendezvous address on loopback."""
-    value = str(raw or "").strip()
-    if not value or not replacement_host:
-        return value
-    tag, address = _strip_target_tag(value)
-    main, hash_sep, boot = address.partition("#")
-    if "://" in main:
-        rewritten = _rewrite_loopback_url(main, replacement_host)
-    else:
-        host, port, _ = _parse_host_port(main)
-        if not host or host not in _LOOPBACK_HOSTS:
-            rewritten = main
-        elif port is not None:
-            rewritten = f"{replacement_host}:{port}"
-        else:
-            rewritten = replacement_host
-    suffix = f"{hash_sep}{boot}" if hash_sep else ""
-    rebuilt = f"{rewritten}{suffix}"
-    return f"{tag}:{rebuilt}" if tag else rebuilt
-
-
-def _normalize_snapshot_hosts(snap: NodeTopologySnapshot, node_host_ip: str) -> NodeTopologySnapshot:
-    """Replace all loopback topology hosts with the registered node IP when known."""
-    target_ip = str(node_host_ip or "").strip()
-    if not target_ip or target_ip.lower() in _LOOPBACK_HOSTS:
-        return snap
-    eff_host_ip = target_ip if snap.host_ip.lower() in _LOOPBACK_HOSTS else snap.host_ip
-    new_services: list[InferenceServiceInstance] = []
-    for svc in snap.services:
-        new_eps = tuple(
-            DiscoveredEndpoint(
-                **{
-                    **ep.__dict__,
-                    "host": target_ip if ep.host.lower() in _LOOPBACK_HOSTS else ep.host,
-                    "url": _rewrite_loopback_url(ep.url, target_ip),
-                }
-            )
-            for ep in svc.endpoints
-        )
-        par = svc.parallelism
-        par_updates: dict[str, Any] = {}
-        if par.bootstrap_host and par.bootstrap_host.lower() in _LOOPBACK_HOSTS:
-            par_updates["bootstrap_host"] = target_ip
-        for field_name in ("dist_init_addr", "head_addr"):
-            current = getattr(par, field_name)
-            rewritten = _rewrite_loopback_target(current, target_ip)
-            if rewritten != current:
-                par_updates[field_name] = rewritten
-        if par_updates:
-            par = ParallelismSpec(**{**par.__dict__, **par_updates})
-        upstream = tuple(_rewrite_loopback_target(item, target_ip) for item in svc.upstream_targets)
-        updated = InferenceServiceInstance(
-            **{
-                **svc.__dict__,
-                "endpoints": new_eps,
-                "parallelism": par,
-                "upstream_targets": upstream,
-                "fingerprint": "",
-            }
-        )
-        new_services.append(InferenceServiceInstance(**{**updated.__dict__, "fingerprint": canonical_topology_fingerprint(updated.to_dict())[:16]}))
-    return NodeTopologySnapshot(**{**snap.__dict__, "host_ip": eff_host_ip, "services": tuple(new_services)})
 
 
 def _now_iso() -> str:
@@ -138,195 +76,6 @@ def _freshness_state(received_at: str, node_status: str) -> tuple[str, float | N
     if age <= 300.0:
         return "aging", round(age, 1)
     return "stale", round(age, 1)
-
-
-def _strip_target_tag(raw: str) -> tuple[str, str]:
-    s = str(raw or "").strip()
-    for tag in ("prefill:", "decode:", "router:"):
-        if s.lower().startswith(tag):
-            return tag[:-1], s[len(tag) :].strip()
-    return "", s
-
-
-def _parse_host_port(target: str) -> tuple[str, int | None, int | None]:
-    """Return (host, port, bootstrap_port) from 'http://host:port#boot_port' or 'host:port'."""
-    main_part, _, boot_part = target.partition("#")
-    boot_port = int(boot_part) if boot_part.isdigit() else None
-    host = ""
-    port: int | None = None
-    if "://" in main_part:
-        p = urllib.parse.urlsplit(main_part)
-        host = (p.hostname or "").lower()
-        port = p.port
-    elif ":" in main_part:
-        h, _, pr = main_part.rpartition(":")
-        host = h.strip("[]").lower()
-        port = int(pr) if pr.isdigit() else None
-    else:
-        host = main_part.lower()
-    return host, port, boot_port
-
-
-class _UnionFind:
-    def __init__(self, items: list[str]) -> None:
-        self.parent = {x: x for x in items}
-
-    def find(self, x: str) -> str:
-        root = x
-        while self.parent[root] != root:
-            root = self.parent[root]
-        while self.parent[x] != root:
-            nxt = self.parent[x]
-            self.parent[x] = root
-            x = nxt
-        return root
-
-    def union(self, a: str, b: str) -> None:
-        ra, rb = self.find(a), self.find(b)
-        if ra != rb:
-            self.parent[rb] = ra
-
-
-def _summarize_snapshot(snap: NodeTopologySnapshot) -> dict[str, Any]:
-    svc_roles: dict[str, int] = {}
-    for svc in snap.services:
-        svc_roles[svc.role] = svc_roles.get(svc.role, 0) + 1
-    return {
-        "in_kubernetes": snap.k8s.in_kubernetes,
-        "runtime_name": snap.k8s.runtime_name,
-        "container_count": len(snap.containers),
-        "service_count": len(snap.services),
-        "exporter_count": sum(1 for s in snap.services if s.role == "exporter"),
-        "roles": svc_roles,
-        "engines": sorted({s.engine for s in snap.services if s.role != "exporter" and s.engine != "unknown"}),
-        "models": sorted({m for s in snap.services for m in s.models if m}),
-    }
-
-
-def _diff_snapshots(
-    node_id: str,
-    old_snap: NodeTopologySnapshot | None,
-    new_snap: NodeTopologySnapshot,
-    ts: str,
-) -> list[TopologyChangeEvent]:
-    events: list[TopologyChangeEvent] = []
-    if old_snap is None:
-        events.append(
-            TopologyChangeEvent(
-                event_id=generate_id("tchg"),
-                ts=ts,
-                node_id=node_id,
-                change_type="topology_discovered",
-                entity_id=node_id,
-                summary=f"首次发现节点拓扑：{len(new_snap.services)} 个服务，{len(new_snap.containers)} 个容器",
-                detail=_summarize_snapshot(new_snap),
-            )
-        )
-        return events
-
-    old_svcs = {s.instance_id: s for s in old_snap.services}
-    new_svcs = {s.instance_id: s for s in new_snap.services}
-    for sid in sorted(set(new_svcs) - set(old_svcs)):
-        s = new_svcs[sid]
-        events.append(
-            TopologyChangeEvent(
-                event_id=generate_id("tchg"),
-                ts=ts,
-                node_id=node_id,
-                change_type="service_added",
-                entity_id=sid,
-                summary=f"新增服务 {s.engine}/{s.role} ({','.join(s.models) or '未识别模型'})",
-                detail={"ports": list(s.listen_ports), "pod": s.k8s_pod_name},
-            )
-        )
-    for sid in sorted(set(old_svcs) - set(new_svcs)):
-        s = old_svcs[sid]
-        events.append(
-            TopologyChangeEvent(
-                event_id=generate_id("tchg"),
-                ts=ts,
-                node_id=node_id,
-                change_type="service_removed",
-                entity_id=sid,
-                summary=f"移除服务 {s.engine}/{s.role} ({','.join(s.models) or '未识别模型'})",
-                detail={"ports": list(s.listen_ports), "pod": s.k8s_pod_name},
-            )
-        )
-    for sid in sorted(set(old_svcs) & set(new_svcs)):
-        a, b = old_svcs[sid], new_svcs[sid]
-        if a.fingerprint != b.fingerprint:
-            changed_fields: list[str] = []
-            if a.role != b.role:
-                changed_fields.append(f"role:{a.role}→{b.role}")
-            if a.models != b.models:
-                changed_fields.append("models")
-            if a.listen_ports != b.listen_ports:
-                changed_fields.append("ports")
-            if a.parallelism.to_dict() != b.parallelism.to_dict():
-                changed_fields.append("parallelism")
-            if a.health_status != b.health_status:
-                changed_fields.append(f"health:{a.health_status}→{b.health_status}")
-            if a.upstream_targets != b.upstream_targets:
-                changed_fields.append("upstreams")
-            if a.k8s_pod_name != b.k8s_pod_name:
-                changed_fields.append(f"pod:{a.k8s_pod_name}→{b.k8s_pod_name}")
-            if not changed_fields:
-                changed_fields.append("metadata")
-            events.append(
-                TopologyChangeEvent(
-                    event_id=generate_id("tchg"),
-                    ts=ts,
-                    node_id=node_id,
-                    change_type="service_changed",
-                    entity_id=sid,
-                    summary=f"服务变更 {b.engine}/{b.role}：{', '.join(changed_fields)}",
-                    detail={"changed_fields": changed_fields},
-                )
-            )
-
-    old_ctrs = {c.container_id: c for c in old_snap.containers}
-    new_ctrs = {c.container_id: c for c in new_snap.containers}
-    for cid in sorted(set(new_ctrs) - set(old_ctrs)):
-        c = new_ctrs[cid]
-        events.append(
-            TopologyChangeEvent(
-                event_id=generate_id("tchg"),
-                ts=ts,
-                node_id=node_id,
-                change_type="container_added",
-                entity_id=cid,
-                summary=f"新增容器 {c.k8s_pod_name or c.name} ({c.image})",
-                detail={"namespace": c.k8s_namespace, "runtime": c.runtime},
-            )
-        )
-    for cid in sorted(set(old_ctrs) - set(new_ctrs)):
-        c = old_ctrs[cid]
-        events.append(
-            TopologyChangeEvent(
-                event_id=generate_id("tchg"),
-                ts=ts,
-                node_id=node_id,
-                change_type="container_removed",
-                entity_id=cid,
-                summary=f"移除容器 {c.k8s_pod_name or c.name}",
-                detail={"namespace": c.k8s_namespace},
-            )
-        )
-    for cid in sorted(set(old_ctrs) & set(new_ctrs)):
-        oc, nc = old_ctrs[cid], new_ctrs[cid]
-        if nc.restart_count > oc.restart_count:
-            events.append(
-                TopologyChangeEvent(
-                    event_id=generate_id("tchg"),
-                    ts=ts,
-                    node_id=node_id,
-                    change_type="container_restarted",
-                    entity_id=cid,
-                    summary=f"容器重启 {nc.k8s_pod_name or nc.name} ({oc.restart_count}→{nc.restart_count})",
-                    detail={"old": oc.restart_count, "new": nc.restart_count},
-                )
-            )
-    return events
 
 
 def _classify_cluster_architecture(
@@ -630,7 +379,7 @@ class TopologyService:
         for inst in all_instances:
             par = inst.get("parallelism") or {}
             addr = (par.get("dist_init_addr") or par.get("head_addr") or "").strip().lower()
-            if addr:
+            if addr and _is_routable_rendezvous_addr(addr):
                 by_rendezvous.setdefault(addr, []).append(inst)
         for addr, grp in by_rendezvous.items():
             if len(grp) < 2:
@@ -638,8 +387,11 @@ class TopologyService:
             grp_sorted = sorted(grp, key=lambda x: ((x.get("parallelism") or {}).get("dp_rank") or 0, (x.get("parallelism") or {}).get("node_rank") or 0, x["instance_id"]))
             for idx in range(len(grp_sorted) - 1):
                 a, b = grp_sorted[idx], grp_sorted[idx + 1]
+                pa, pb = a.get("parallelism") or {}, b.get("parallelism") or {}
+                if a["node_id"] == b["node_id"] and int(pa.get("nnodes") or 1) <= 1 and int(pb.get("nnodes") or 1) <= 1 and pa.get("dp_rank") is None and pb.get("dp_rank") is None:
+                    continue
                 uf.union(a["instance_id"], b["instance_id"])
-                is_dp = int((a.get("parallelism") or {}).get("dp_size") or 1) > 1 or int((b.get("parallelism") or {}).get("dp_size") or 1) > 1
+                is_dp = int(pa.get("dp_size") or 1) > 1 or int(pb.get("dp_size") or 1) > 1
                 _add_edge(
                     a["instance_id"],
                     b["instance_id"],
@@ -649,7 +401,7 @@ class TopologyService:
                     verified=True,
                 )
 
-        # Rule C: PD KV Transfer links (prefill -> decode) sharing namespace/cluster_hint/model/backend
+        # Rule C: PD KV Transfer links (prefill -> decode)
         prefills = [i for i in all_instances if i["role"] == "prefill"]
         decodes = [i for i in all_instances if i["role"] == "decode"]
         for p in prefills:
@@ -663,15 +415,20 @@ class TopologyService:
                 d_backend = (d_par.get("disaggregation_transfer_backend") or "").lower()
                 d_key = (d.get("k8s_namespace", ""), d.get("cluster_hint", ""))
                 same_group = bool(p_key[1] and p_key == d_key)
+                router_linked = uf.find(p["instance_id"]) == uf.find(d["instance_id"])
                 same_model = bool(p_models and d_models and (p_models & d_models))
                 conflict_hint = bool(p.get("cluster_hint") and d.get("cluster_hint") and p["cluster_hint"] != d["cluster_hint"])
-                if not conflict_hint and (same_group or (same_model and (p_backend or d_backend))):
+                if conflict_hint:
+                    continue
+                if same_group or router_linked:
                     uf.union(p["instance_id"], d["instance_id"])
                     proto = p_backend or d_backend or "kv_transfer"
-                    lbl = f"KV · {proto.upper()}"
-                    _add_edge(p["instance_id"], d["instance_id"], "kv_transfer", protocol=proto, label=lbl, verified=bool(p_backend or d_backend), inferred=not bool(p_backend or d_backend))
+                    _add_edge(p["instance_id"], d["instance_id"], "kv_transfer", protocol=proto, label=f"KV · {proto.upper()}", verified=bool(p_backend or d_backend), inferred=not bool(p_backend or d_backend))
+                elif same_model and (p_backend or d_backend):
+                    proto = p_backend or d_backend
+                    _add_edge(p["instance_id"], d["instance_id"], "kv_transfer", protocol=proto, label=f"KV · {proto.upper()}", verified=False, inferred=True)
 
-        # Rule D: K8s namespace + cluster_hint / model fallback grouping
+        # Rule D: High-confidence K8s namespace + cluster_hint grouping
         by_hint: dict[tuple[str, str], list[dict[str, Any]]] = {}
         for inst in all_instances:
             hint = inst.get("cluster_hint") or ""
@@ -697,18 +454,10 @@ class TopologyService:
             primary_engine = engines[0] if engines else "unknown"
             hint = next((x["cluster_hint"] for x in members if x.get("cluster_hint")), "")
             ns = next((x["k8s_namespace"] for x in members if x.get("k8s_namespace")), "")
-            backend = next(
-                (
-                    (x.get("parallelism") or {}).get("disaggregation_transfer_backend", "")
-                    for x in members
-                    if (x.get("parallelism") or {}).get("disaggregation_transfer_backend")
-                ),
-                "",
-            )
-            cluster_id = f"cls_{idx + 1:02d}"
-            name = hint or (models[0] if models else f"{primary_engine}-cluster-{idx + 1}")
-
+            backend = next(((x.get("parallelism") or {}).get("disaggregation_transfer_backend", "") for x in members if (x.get("parallelism") or {}).get("disaggregation_transfer_backend")), "")
             router_ids = tuple(x["instance_id"] for x in members if x["role"] in ("router", "coordinator"))
+            cluster_id = _deterministic_cluster_id(ns=ns, hint=hint, router_ids=router_ids, members=members)
+            name = hint or (models[0] if models else f"{primary_engine}-cluster-{idx + 1}")
             prefill_ids = tuple(x["instance_id"] for x in members if x["role"] == "prefill")
             decode_ids = tuple(x["instance_id"] for x in members if x["role"] == "decode")
             unified_ids = tuple(x["instance_id"] for x in members if x["role"] not in ("router", "coordinator", "prefill", "decode"))
