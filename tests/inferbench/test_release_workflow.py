@@ -175,9 +175,44 @@ def test_ci_lints_workflows_shell_scripts_and_web_ui() -> None:
     assert "github.com/rhysd/actionlint/cmd/actionlint@v1.7.12" in workflow
     assert ".github/workflows/*.yml" in workflow
     assert "deploy/*.sh deploy/k8s/*.sh" in workflow
+    assert ".github/scripts/*.sh" in workflow
     assert "bash -n" in workflow
     assert "inferbench/interfaces/web_ui/app*.js" in workflow
     assert "node --check" in workflow
+
+
+def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    job = _job(workflow, "offline-install-smoke")
+    assert "name: Offline installer smoke (x86_64 Docker)" in job
+    assert 'python-version: "3.12"' in job
+    assert "uv==0.14.0" in job
+    assert "build-kit" in job
+    assert "--arch x86_64" in job
+    assert "--emit-run" in job
+    assert "--external-tools portable" in job
+    assert "inferbench-installer-x86_64-*.run" in job
+    assert "inferbench-agent-x86_64-*.run" in job
+    assert ".github/scripts/verify_installer_docker.sh" in job
+
+    script_path = SCRIPTS_DIR / "verify_installer_docker.sh"
+    assert script_path.is_file()
+    script = script_path.read_text(encoding="utf-8")
+    for token in (
+        "--verify-only",
+        "--mode all",
+        "upload-agent-package",
+        "ssh-test",
+        "deploy-agent",
+        "--target-control-url",
+        "--mode agent",
+        "agent_verified",
+        "inferbench doctor --strict",
+        "node-ssh",
+        "node-agent",
+        "node_count",
+    ):
+        assert token in script, token
 
 
 def test_release_build_timestamp_is_pinned_for_both_builds() -> None:

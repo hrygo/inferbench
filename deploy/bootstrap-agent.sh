@@ -15,6 +15,7 @@ AGENT_PORT="8810"
 INSTALL_ROOT="/opt/inferbench"
 WORK_DIR=""
 ENV_DIR=""
+DSH_GROUP=""
 KEEP_RELEASES="3"
 MIN_FREE_MIB="2048"
 ALLOW_NON_ROOT="0"
@@ -36,6 +37,7 @@ Options:
   --install-root <DIR>          Versioned install root (default: /opt/inferbench)
   --work-dir <DIR>              Agent job workspace
   --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
+  --dsh-group <GROUP>           Group allowed to read dsh-client.env
   --service-manager <MODE>      auto | systemd | process | none (default: auto)
   --keep-releases <N>           Number of releases to retain (default: 3)
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
@@ -80,6 +82,7 @@ while [[ $# -gt 0 ]]; do
     --install-root) require_arg "$1" "${2:-}"; INSTALL_ROOT="$2"; shift 2 ;;
     --work-dir) require_arg "$1" "${2:-}"; WORK_DIR="$2"; shift 2 ;;
     --env-dir) require_arg "$1" "${2:-}"; ENV_DIR="$2"; shift 2 ;;
+    --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
     --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
@@ -172,6 +175,10 @@ if [[ -n "$HOST_IP" ]] && ! [[ "$HOST_IP" =~ ^[A-Za-z0-9._:-]+$ ]]; then
   echo "ERROR: --host-ip contains unsupported characters" >&2
   exit 2
 fi
+if [[ -n "$DSH_GROUP" ]] && ! [[ "$DSH_GROUP" =~ ^[A-Za-z0-9._:-]+$ ]]; then
+  echo "ERROR: --dsh-group contains unsupported characters" >&2
+  exit 2
+fi
 
 for val in "$CONTROL_URL" "$CLUSTER_TOKEN" "$NODE_ID" "$HOST_IP" "$INSTALL_ROOT" "$WORK_DIR" "$ENV_DIR" "$VERSION"; do
   if [[ "$val" == *$'\n'* || "$val" == *$'\r'* ]]; then
@@ -220,6 +227,7 @@ CUR_LINK="${INSTALL_ROOT}/current"
 BIN_DIR="${INSTALL_ROOT}/bin"
 RUN_DIR="${INSTALL_ROOT}/run"
 ENV_FILE="${ENV_DIR}/agent.env"
+CLIENT_ENV_FILE="${ENV_DIR}/dsh-client.env"
 UNIT_FILE="/etc/systemd/system/inferbench-agent.service"
 PREV_TARGET=""
 if [[ -L "$CUR_LINK" ]]; then
@@ -238,6 +246,7 @@ fi
 BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-agent-backup.XXXXXX")"
 STAGE_DIR=""
 HAD_ENV_FILE=0
+HAD_CLIENT_ENV=0
 HAD_UNIT_FILE=0
 HAD_BIN=0
 HAD_SERVICE_HELPER=0
@@ -251,6 +260,7 @@ cleanup_backup() {
 trap cleanup_backup EXIT
 
 if [[ -f "$ENV_FILE" ]]; then cp -p "$ENV_FILE" "${BACKUP_DIR}/agent.env"; HAD_ENV_FILE=1; fi
+if [[ -f "$CLIENT_ENV_FILE" ]]; then cp -p "$CLIENT_ENV_FILE" "${BACKUP_DIR}/dsh-client.env"; HAD_CLIENT_ENV=1; fi
 if [[ -f "$UNIT_FILE" ]]; then cp -p "$UNIT_FILE" "${BACKUP_DIR}/inferbench-agent.service"; HAD_UNIT_FILE=1; fi
 if [[ -f "${BIN_DIR}/inferbench" ]]; then cp -p "${BIN_DIR}/inferbench" "${BACKUP_DIR}/inferbench"; HAD_BIN=1; fi
 if [[ -f "${BIN_DIR}/inferbench-service" ]]; then cp -p "${BIN_DIR}/inferbench-service" "${BACKUP_DIR}/inferbench-service"; HAD_SERVICE_HELPER=1; fi
@@ -410,6 +420,11 @@ rollback() {
   elif [[ "$HAD_ENV_FILE" -eq 0 ]]; then
     rm -f "$ENV_FILE"
   fi
+  if [[ "$HAD_CLIENT_ENV" -eq 1 && -f "${BACKUP_DIR}/dsh-client.env" ]]; then
+    cp -p "${BACKUP_DIR}/dsh-client.env" "$CLIENT_ENV_FILE"
+  elif [[ "$HAD_CLIENT_ENV" -eq 0 ]]; then
+    rm -f "$CLIENT_ENV_FILE"
+  fi
   if [[ "$HAD_UNIT_FILE" -eq 1 && -f "${BACKUP_DIR}/inferbench-agent.service" ]]; then
     cp -p "${BACKUP_DIR}/inferbench-agent.service" "$UNIT_FILE"
   elif [[ "$HAD_UNIT_FILE" -eq 0 ]]; then
@@ -459,6 +474,25 @@ rollback() {
   chmod 600 "$ENV_TMP"
   mv -f "$ENV_TMP" "$ENV_FILE"
 )
+
+(
+  umask 027
+  CLIENT_ENV_TMP="${CLIENT_ENV_FILE}.tmp.$$"
+  {
+    printf 'PATH=%s:${PATH}\n' "$BIN_DIR"
+    printf 'INFERBENCH_BIN=%s\n' "${BIN_DIR}/inferbench"
+    printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
+    printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
+    printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
+    printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
+  } > "$CLIENT_ENV_TMP"
+  if [[ -n "$DSH_GROUP" ]] && ! chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP"; then
+    rm -f "$CLIENT_ENV_TMP"
+    exit 1
+  fi
+  chmod 640 "$CLIENT_ENV_TMP"
+  mv -f "$CLIENT_ENV_TMP" "$CLIENT_ENV_FILE"
+) || rollback
 
 if [[ "$PREV_MANAGER" == "process" && "$SERVICE_MANAGER" != "process" ]]; then
   if [[ -x "${BIN_DIR}/inferbench-service" ]]; then "${BIN_DIR}/inferbench-service" agent stop >/dev/null 2>&1 || true; fi
@@ -573,6 +607,7 @@ if [[ -d "${INSTALL_ROOT}/releases" ]]; then
 fi
 
 echo "OK: inferbench-agent (${ARCH}) active on ${NODE_ID}:${AGENT_PORT} -> ${REL_DIR} (manager=${SERVICE_MANAGER}, control=${CONTROL_URL})"
+echo "CLI environment: ${CLIENT_ENV_FILE}"
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   echo "Service status: ${BIN_DIR}/inferbench-service agent status"
 fi

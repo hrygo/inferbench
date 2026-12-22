@@ -2,6 +2,23 @@
 
 InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP / SSE 服务）与 **Node Agent**（每个算力节点一个）。本文覆盖源码安装、离线工具包、systemd 安装、macOS ARM64 离线分析包、本地 K8s 仿真和本地环境配置。
 
+## 发行包与适用环境总览
+
+GitHub Release 固定发布 11 个安装/分发包 + `SHA256SUMS`，按目标环境选择：
+
+| 包 | 平台 / 架构 | 用途 |
+|---|---|---|
+| `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
+| `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev` |
+| `inferbench-offline-kit-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | 气隙全功能离线包：便携 Python、工具链、全部 8 个 Skills、deploy 脚本、离线分析与证据仓 |
+| `inferbench-installer-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | **首选主安装器**：`--mode all`（控制面 + 本机 Agent）/ `control` / `agent`，自动适配 systemd / process |
+| `inferbench-control-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容控制面单角色入口 |
+| `inferbench-agent-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容 Agent 单角色入口；也可作为 `agent-packages` 上传包 |
+| `inferbench-analysis-macos-arm64-<date>.tar.gz` | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面、`.run` 或 launchd/systemd |
+| `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 校验清单（`sha256sum --check SHA256SUMS`；macOS 用 `shasum -a 256 -c SHA256SUMS`） |
+
+完整的「环境 × 包 × 角色 × 初始化命令 × 验收 × 回滚」矩阵见 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](../.agents/skills/inferbench-init/references/installation-scenario-matrix.md)。
+
 ## 本地开发安装
 
 ```bash
@@ -12,6 +29,16 @@ python -m pip install -e ".[dev]"
 ```
 
 `dev` extra 包含全部能力组（`control` / `agent` / `analysis`）与 pytest、ruff、build。只部署控制机时安装 `".[control]"`；只部署节点时安装 `".[agent]"`；只做离线分析时安装 `".[analysis]"`。
+
+GitHub Release 的 wheel/sdist 也可在干净 venv 中安装（不携带自带运行时、工具链与 `.agents/skills/` 目录）：
+
+```bash
+python -m venv .venv && source .venv/bin/activate
+python -m pip install "./inferbench-<version>-py3-none-any.whl[dev]"   # 或按需 [control] / [agent] / [analysis]
+inferbench --version
+```
+
+wheel/sdist 由调用方启动进程与准备 `dsh-client.env`；需要气隙开箱即用、`inferbench-service` 服务托管与 `doctor --strict` 6/6 时请使用下面的离线 `.run` / offline kit。
 
 ## 配置只放本地环境
 
@@ -130,7 +157,7 @@ sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-offline-kit-x86_64
 ./inferbench-installer-x86_64-<date>.run --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
 ```
 
-算力节点接入（在控制机生成带 Token 的单行引导命令后，到目标节点执行）：
+`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点都必须按架构单独安装一次 Agent。可以在控制机生成带 Token 的单行引导命令后到目标节点执行：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
@@ -148,6 +175,10 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
 ```
 
 `--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`control.env` 中的 token 可直接作为 `--token-file` 来源；token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
+
+独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_CLUSTER_TOKEN`、`INFERBENCH_SKILLS_DIR` 与 `INFERBENCH_ENV_FILE`），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
+
+通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。远程执行 `.run` 会统一附加 `--mode agent`；`inferbench-installer-*.run`、`inferbench-agent-*.run` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
 
 ## macOS ARM64 离线分析包
 

@@ -398,6 +398,7 @@ install_agent() {
   [[ -n "$HOST_IP" ]] && args+=(--host-ip "$HOST_IP")
   [[ -n "$VENDOR" ]] && args+=(--vendor "$VENDOR")
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
+  [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
   bash "${SCRATCH_DIR}/deploy/bootstrap-agent.sh" "${args[@]}"
 }
 

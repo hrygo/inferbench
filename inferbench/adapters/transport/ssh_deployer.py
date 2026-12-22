@@ -199,8 +199,11 @@ def build_remote_install_command(
 
     prefix = "sudo " if include_sudo_for_display else ""
     if remote_pkg_path.lower().endswith(".run"):
-        exec_cmd = f"bash {q_pkg} {' '.join(exec_flags)}"
-        disp_cmd = f"{prefix}bash {q_pkg} {' '.join(disp_flags)}"
+        # Both the compat agent .run and the unified installer .run accept
+        # ``--mode agent``; without it the unified installer would default to
+        # ``all`` and install a second control plane on the compute node.
+        exec_cmd = f"bash {q_pkg} --mode agent {' '.join(exec_flags)}"
+        disp_cmd = f"{prefix}bash {q_pkg} --mode agent {' '.join(disp_flags)}"
         return exec_cmd, disp_cmd
 
     bootstrap_rel = "deploy/bootstrap-agent.sh"

@@ -469,15 +469,19 @@ The installer automatically selects systemd on normal Linux hosts and a detached
 process supervisor in containers or other environments without systemd. It writes
 `/etc/inferbench/{{control,agent}}.env` (600) and `/etc/inferbench/dsh-client.env`
 (640), links `inferbench` to `/usr/local/bin/inferbench`, performs a 60s health
-check, and rolls back failed upgrades. Useful variants:
+check, and rolls back failed upgrades. Every path (control, all-in-one, standalone
+agent) writes `dsh-client.env`; add `--dsh-group <GROUP>` to let a group read it.
+Useful variants:
 
 ```bash
 # Container / restricted host
 sudo ./{installer_filename} --mode all --service-manager process
 # Completely custom unprivileged installation
 ./{installer_filename} --mode all --install-root "$HOME/inferbench"
-# Static staging without starting services
+# Static staging without starting services (start manually with serve-control / serve-agent)
 sudo ./{installer_filename} --mode control --service-manager none
+# Allow a group to read /etc/inferbench/dsh-client.env (640)
+sudo ./{installer_filename} --mode all --dsh-group <GROUP>
 ```
 
 Service operations work the same for systemd and process mode:
@@ -487,6 +491,11 @@ inferbench-service control status
 inferbench-service agent logs 100
 inferbench-service control restart
 ```
+
+For a running Linux installation built from this kit, verify with
+`inferbench doctor --strict` (6/6 PASS), `inferbench api health`, and
+`inferbench api nodes`. Static staging (`--service-manager none`) only checks
+files and permissions because no service is started.
 
 ### Install directly from the tar.gz
 

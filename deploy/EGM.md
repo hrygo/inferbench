@@ -14,7 +14,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 - `deploy/install-inferbench.sh`：统一入口，必需 `--kit-tar`；`--mode all|control|agent`（默认 `all`，`join` 为 `agent` 别名）。支持 `--install-root`、`--env-dir`、`--service-manager auto|systemd|process|none`、`--token`、`--token-file`、`--python-bin`、`--version`、`--allow-non-root`；控制面参数 `--control-port`、`--state-dir`、`--advertise-host`、`--dsh-group`；Agent 参数 `--control-url`、`--agent-port`、`--node-id`、`--host-ip`、`--vendor`、`--work-dir`、`--keep-releases`。
 - `deploy/install-control.sh`：Control Plane 安装/升级入口，参数覆盖 `--port`、`--token`、`--token-file`、`--install-root`、`--state-dir`、`--env-dir`、`--advertise-host`、`--service-manager`、`--dsh-group`、`--python-bin`、`--version`。
-- `deploy/bootstrap-agent.sh`：目标节点安装/升级入口，必需 `--control-url`、token（`--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN`）与 `--kit-tar`；支持 `--node-id`、`--host-ip`、`--vendor`、`--port`、`--install-root`、`--work-dir`、`--env-dir`、`--keep-releases`、`--service-manager`、`--python-bin`、`--version`、`--allow-non-root`。
+- `deploy/bootstrap-agent.sh`：目标节点安装/升级入口，必需 `--control-url`、token（`--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN`）与 `--kit-tar`；支持 `--node-id`、`--host-ip`、`--vendor`、`--port`、`--install-root`、`--work-dir`、`--env-dir`、`--dsh-group`、`--keep-releases`、`--service-manager`、`--python-bin`、`--version`、`--allow-non-root`。
 - `deploy/inferbench-service.sh`：安装为 `<install-root>/bin/inferbench-service`；接口 `inferbench-service <control|agent> <start|stop|restart|status|logs> [line-count]`，自动按安装时记录使用 systemd 或进程托管。
 - `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
 - `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
@@ -33,7 +33,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 - 安装器使用 `set -euo pipefail`。解包后校验 bundled runtime、`inferbench` 包位于 release 目录、`pyproject.toml` 存在、核心 Python 依赖可导入；存在 `kit_manifest.json` 时还必须校验架构与 `bundled_external_tools` 自检。
 - 根用户默认使用 `/opt/inferbench`、`/var/lib/inferbench*`、`/etc/inferbench`；非根自定义安装须传 `--allow-non-root` 并使用可写 `--install-root`，默认状态与环境路径落在安装根目录内。路径和环境变量禁止换行、shell 注入字符；集群 token 仅允许 URL-safe 字符。
-- 凭据写入 `0600` 的 `control.env` / `agent.env`；`dsh-client.env` 为 `0640`，携带同一 cluster token、控制面 URL 和自定义 `INFERBENCH_ENV_FILE`。Token 经由权限 `0600` 的临时文件传给子安装器，不出现在子进程命令行或日志。
+- 凭据写入 `0600` 的 `control.env` / `agent.env`；`dsh-client.env` 为 `0640`，携带 `PATH`、`INFERBENCH_BIN`、同一 cluster token、控制面 URL、`INFERBENCH_SKILLS_DIR=<install-root>/current/.agents/skills` 和自定义 `INFERBENCH_ENV_FILE`。`install-control.sh`（`control`）、`install-inferbench.sh`（`all`）与 `bootstrap-agent.sh`（独立 `agent`）三条路径都会写入 `dsh-client.env`；`--dsh-group` 可授权读取组，`chgrp` 或写入失败必须回滚 `dsh-client.env` 与其余安装状态。Token 经由权限 `0600` 的临时文件传给子安装器，不出现在子进程命令行或日志。
 - `--service-manager auto` 仅在 PID 1 为运行中的 systemd（`/run/systemd/system` 存在）、安装器有 root 权限且模板存在时选择 `systemd`；容器、受限环境和其余场景自动选择 `process`。显式 `--service-manager systemd` 在不可用时必须失败并提示改用 `process`。
 - `systemd` 模式渲染 unit、`daemon-reload`、`enable`、`restart`；进程模式以 `nohup` 脱离父 shell，写 `<install-root>/run/*.pid` 与 manager/env-path 元数据，日志追加到 `<install-root>/logs/*.log`。两种模式均由 `inferbench-service` 提供一致的 `status/logs/restart` 体验。
 - 安装器先备份旧 release、环境文件、unit、wrapper、service helper 与服务元数据，再原子切换 `current`。启动后在 60 秒内使用包内 Python `urllib` 轮询健康端点，不依赖宿主 `curl`；失败时停止新服务、恢复旧 release/环境/unit/元数据并重启旧托管方式。跨托管方式升级（systemd ↔ process）会先停止旧服务再启动新服务。
@@ -41,6 +41,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - 默认 `--mode all` 依次安装控制面与本地 Agent：控制安装器生成或复用 token，统一入口从 `control.env` 读取后通过受限临时文件交给 Agent；Agent 通过 loopback 访问控制面，并以对外 `advertise-host` 注册。两者健康后统一入口轮询 `/v1/nodes` 确认节点 `online`，再执行 `inferbench doctor` 并要求 `control_plane=PASS`，否则返回非零。
 - `--mode agent` 同样在本地 Agent 健康后轮询控制面 `/v1/nodes`，确认目标节点已注册；`--mode control` 仅安装控制面。`--service-manager none` 仅用于静态铺包，不启动服务也不做运行时关联检查。
 - Control 重装默认复用 `control.env` 中的 token，仅在缺失且未显式传入时生成随机 token；systemd 管理只使用 `systemctl restart`，不得使用 `enable --now`。
+- 远程 SSH `deploy-agent` 对 `.run` 节点安装包必须显式追加 `--mode agent`：`inferbench-agent-*.run` 接受该参数，统一 `inferbench-installer-*.run` 若缺省会默认 `--mode all` 并在算力节点上误装控制面。`.tar.gz` 路径解出 `deploy/bootstrap-agent.sh` 后直接调用，语义等价。
 
 ### systemd 模板
 

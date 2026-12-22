@@ -7,29 +7,41 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 `inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有执行面动作均通过 Control Plane HTTP/CLI（`inferbench api ...`）发起；CLI 自动加载 `/etc/inferbench/dsh-client.env`（优先级：显式 CLI 参数 → 进程环境变量 → env 文件）。
 
-## 1. 1+7 技能路由表
+## 1. 1+7 技能闭环路由表
 
-| 用户意图 | 路由技能 | 所属区 |
+先判定用户意图与目标环境，再路由到对应技能；每个场景都必须落到「执行 → 验收 → 下一跳」的闭环，不允许停在「脚本已跑完」而无验收证据。
+
+| 用户意图 / 场景 | 路由技能 | 闭环出口 |
 |---|---|---|
-| 控制面/执行面初始化、`.run` 安装、环境配置、`doctor --strict`、服务启停与回滚 | `$inferbench-init` | Day-0 初始化 |
-| 节点列表、包上传、SSH 预检、一键部署 Agent、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | 舰队与租约 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 发压与配方 |
-| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 可观测性 |
-| 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | 拓扑发现 |
-| 回归门禁、`build-kit` 离线包、`ErrorEnvelope` 分诊、防黑洞等待与本地 K8s 仿真 | `$inferbench-qa` | 质量门禁 |
-| `handback_v2` 解包、Vault/Warehouse 入库、S0/5D/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | 离线分析 |
+| Day-0 选包与安装：Linux `.run`（`all`/`control`/`agent`）、offline kit `tar.gz`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、升级/回滚、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health`；非完整形态按技能内验收表执行 |
+| 批量/单节点纳管：`agent-packages`、包上传、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100` |
+| Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
+| `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
+| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 实时指标/事件核对结论 |
+| 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | `topology-global` / `topology-changes` 证据 |
+| 发行物完整性、回归门禁、`build-kit`、`.run --verify-only`、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `$inferbench-qa` | 门禁日志 + `SHA256SUMS` / manifest 核对结果 |
+| `handback_v2` 解包、Vault/Warehouse 入库、S0/5D/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | `warehouse inspect` / `evidence verify` / `publication export --dry-run` |
+
+### 安装/初始化场景速判（防止错误路由）
+
+- **Linux 裸机/VM 生产** → `$inferbench-init` 路径 A：`inferbench-installer-<arch>-<date>.run`（`all`/`control`/`agent`）。气隙主机手工铺包用路径 B：`inferbench-offline-kit-<arch>-<date>.tar.gz`。
+- **Python 集成 / CI / 自定义镜像** → `$inferbench-init` 路径 C：wheel/sdist 仅提供 Python 包与 extras（`control`/`agent`/`analysis`/`dev`），不含自带运行时、工具链与 8 个 Skills；不要承诺 `doctor --strict` 6/6。
+- **容器 / K8s / 非 root** → `$inferbench-init` 路径 A（`--service-manager process` / `none`、`--install-root`、`--allow-non-root`）；跨 Pod 验收转 `$inferbench-qa` 的 `verify-installer-k8s.sh`。
+- **独立/批量算力节点** → 控制面 `--mode all` 只带本机 Agent；每个远程节点按架构单独选择安装包并逐个纳管。安装包选择与手工加入路由 `$inferbench-init`，SSH 上传/预检/部署与租约治理路由 `$inferbench-fleet`；跨节点 `deploy-agent` 必须传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，远程 `.run` 自动带 `--mode agent`。
+- **Apple Silicon macOS** → `$inferbench-init` 路径 E 初始化 `inferbench-analysis-macos-arm64-<date>.tar.gz`，分析与证据仓转 `$inferbench-analysis`；不存在原生 macOS 控制面、`.run` 或 launchd/systemd。
+- **完整矩阵**：`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`（官方发行物清单 × 环境 × 角色 × 验收 × 回滚）。
 
 ## 2. 两阶段执行契约（无 UI 全闭环）
 
 ### 阶段一：确认前（体检 → 拓扑核验 → 组合规划）
 
-1. **环境就绪体检**（未初始化先转 `$inferbench-init`）：
+1. **环境就绪体检**（未初始化、需要升级/回滚或不确定安装包选择时先转 `$inferbench-init`；批量纳管/租约问题转 `$inferbench-fleet`）：
    ```bash
    inferbench doctor --strict
    inferbench api health
    inferbench api nodes
    ```
-   核验目标节点 `status == "online"`、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --wait` 或 `inferbench api bootstrap`）。
+   核验每个目标节点 `status == "online"`、`arch` 与预期一致、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait` 或 `inferbench api bootstrap`）；每个远程节点必须逐个完成安装。
 2. **实时拓扑与模型探活**（严禁靠静态角色假设）：
    ```bash
    inferbench api topology-global
