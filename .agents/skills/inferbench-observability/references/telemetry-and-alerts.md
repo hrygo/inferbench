@@ -21,4 +21,7 @@
 | `retracted_delta > 0` | `run-telemetry` + `node-processes` | KV 缓存不足导致请求抢占驱逐；检查前缀共享率、并发度与 `--max-running-requests` |
 | 卡间算力/显存严重不均衡 | `node-obs`（`cards` 矩阵） | TP/EP 分片异常、残留孤儿进程或 PD 混部热点 |
 | 节点无新采样点 | `node-obs`（`sampler_status`） | 采样器被停或 `/metrics` 端点变更；用 `sampler-start` 恢复并核对 `listening_ports` |
+| `collector_status=error` / `collector_degraded` | `node-obs`（`collector_status` / `collector_error`）+ `node-telemetry` | Hygon 常见根因是 Agent 进程 `PATH` 缺少驱动目录（现场常见 `/usr/local/hyhal/bin/hy-smi`，也有 `/opt/hyhal/bin`、`/opt/dtk/bin`），旧版裸调 `hy-smi` 会报 `[Errno 2] No such file or directory: 'hy-smi'`；升级到显式解析 `hy-smi` 的 Agent（`INFERBENCH_HY_SMI_BIN` → `PATH` → `/usr/local/hyhal/bin` 等），或把 `INFERBENCH_HY_SMI_BIN=/usr/local/hyhal/bin/hy-smi` 写入 `/etc/inferbench/agent.env` 后 `inferbench-service agent restart`。验收：`collector_status=ok` 且 `hbm_peak_pct` / `card_util_*` 有值、`sampler_status.running=true`；历史 error 样本与旧告警不会自动抹除 |
 | `win_ttft_p95_ms` 周期性尖峰 | `run-telemetry` + `obs-events` | 突发 Prefill 干扰 Decode 或 Radix/APC 缓存抖动，结合 `$inferbench-loadgen` 做 P/D 或驱逐复现 |
+
+> **Hygon 全量采集链路**：Agent 后台采样器每 5s 调用 `hy-smi`（实际路径多为 `/usr/local/hyhal/bin/hy-smi`），采集 8 卡 HBM/利用率/温度/功耗与主机 CPU/内存/网络指标并经 Agent `/v1/telemetry` 上报；控制面每 15s 轮询写入 `telemetry.db` 的 `node_telemetry_raw` / `node_runtime_snapshot` / `node_telemetry_rollup`。只有 `collector_status=ok` 且 `hbm_peak_pct` / `card_util_*` 有值，才算探针真正采到卡指标。

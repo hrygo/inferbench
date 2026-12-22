@@ -368,6 +368,7 @@ class TestCollectors(unittest.TestCase):
         missing = HygonCollector(FakeCommandRunner({}), driver_bin="hy-smi").collect(node_id="node-missing")
         self.assertEqual(missing.collector_status, "error")
         self.assertIn("hy-smi", missing.collector_error)
+        self.assertIn("/usr/local/hyhal/bin", missing.collector_error)
         self.assertIn("INFERBENCH_HY_SMI_BIN", missing.collector_error)
         self.assertIsNone(missing.hbm_peak_pct)
         self.assertEqual(missing.cards, ())
@@ -398,6 +399,23 @@ class TestCollectors(unittest.TestCase):
             ),
         ):
             self.assertEqual(resolve_hy_smi_bin(), "/usr/local/bin/hy-smi")
+
+    def test_resolve_hy_smi_bin_falls_back_to_usr_local_hyhal(self) -> None:
+        from unittest import mock
+
+        from inferbench.adapters.collectors.hy_smi import HY_SMI_BIN_ENV, resolve_hy_smi_bin
+
+        target = "/usr/local/hyhal/bin/hy-smi"
+        with (
+            mock.patch.dict("os.environ", {HY_SMI_BIN_ENV: ""}, clear=False),
+            mock.patch("inferbench.adapters.collectors.hy_smi.shutil.which", return_value=None),
+            mock.patch("pathlib.Path.is_file", new=lambda self: str(self) == target),
+            mock.patch(
+                "inferbench.adapters.collectors.hy_smi.os.access",
+                side_effect=lambda path, mode: str(path) == target,
+            ),
+        ):
+            self.assertEqual(resolve_hy_smi_bin(), target)
 
 
 if __name__ == "__main__":

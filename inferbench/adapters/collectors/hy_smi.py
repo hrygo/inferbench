@@ -1,8 +1,8 @@
 """Resolve the Hygon ``hy-smi`` binary across systemd/non-login ``PATH`` limits.
 
 The Node Agent usually runs under systemd, whose default ``PATH`` does not
-include the vendor driver directories (``/opt/hyhal/bin``, ``/opt/dtk/bin``,
-``/usr/local/dtk-*/bin``).  Resolving the binary explicitly keeps ``hy-smi``
+include the vendor driver directories (``/usr/local/hyhal/bin``, ``/opt/hyhal/bin``,
+``/opt/dtk/bin``, ``/usr/local/dtk-*/bin``).  Resolving the binary explicitly keeps ``hy-smi``
 reachable without requiring the operator to patch the service environment.
 """
 
@@ -73,7 +73,7 @@ def hy_smi_missing_message(attempted: str = "") -> str:
 
     where = f"（尝试路径：{attempted}）" if attempted and attempted != HY_SMI_NAME else ""
     return (
-        f"未找到可执行的 hy-smi{where}：已检查 PATH 与 /opt/hyhal/bin、/opt/dtk/bin、"
-        "/usr/local/dtk-*/bin 等常见路径；请确认海光驱动已安装，或设置 "
+        f"未找到可执行的 hy-smi{where}：已检查 PATH、/usr/local/hyhal/bin、/opt/hyhal/bin、"
+        "/opt/dtk/bin、/usr/local/dtk-*/bin 等常见路径；请确认海光驱动已安装，或设置 "
         f"{HY_SMI_BIN_ENV} 指向 hy-smi 可执行文件。"
     )

@@ -48,7 +48,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 
 - 模板是惰性配置文本；安装器是唯一替换方。Control 替换 `__INSTALL_ROOT__`、`__STATE_DIR__`、`__CONTROL_PORT__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`；Agent 替换 `__INSTALL_ROOT__`、`__NODE_ID__`、`__VENDOR__`、`__AGENT_PORT__`、`__CONTROL_URL__`、`__WORK_DIR__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`。
 - `WorkingDirectory` 始终经 `__INSTALL_ROOT__/current` 解析；`ExecStart` 默认使用 `__INSTALL_ROOT__/current/runtime/bin/python3`，显式 `--python-bin` 时使用传入解释器路径；两者都不能指向版本化 `releases/<version>`。包含空格的 `ExecStart` 参数在渲染时按 systemd 双引号规则转义。
-- `EnvironmentFile` 使用可选前缀 `-`，由安装器在重启 unit 前以 `600` 建立。Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`，并在 `PATH` 前置 `/opt/hyhal/bin:/opt/dtk/bin` 以覆盖 systemd 默认精简 `PATH`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`。
+- `EnvironmentFile` 使用可选前缀 `-`，由安装器在重启 unit 前以 `600` 建立。Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`，并在 `PATH` 前置 `/usr/local/hyhal/bin:/opt/hyhal/bin:/opt/dtk/bin:/usr/local/hygon/bin:/opt/hygon/bin` 以覆盖 systemd 默认精简 `PATH`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`。
 
 ### 本地 Kubernetes 安装包验收
 

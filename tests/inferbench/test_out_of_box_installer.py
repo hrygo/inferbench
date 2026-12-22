@@ -150,6 +150,15 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn('printf \'%s\\n\' "systemd" > "${RUN_DIR}/inferbench-control.manager"', _CONTROL.read_text(encoding="utf-8"))
         self.assertIn('printf \'%s\\n\' "systemd" > "${RUN_DIR}/inferbench-agent.manager"', _AGENT.read_text(encoding="utf-8"))
 
+    def test_agent_unit_path_includes_hygon_driver_directories(self) -> None:
+        unit = (
+            _REPO_ROOT / "deploy" / "systemd" / "inferbench-agent.service.tmpl"
+        ).read_text(encoding="utf-8")
+        path_line = next(line for line in unit.splitlines() if line.startswith("Environment=PATH="))
+        self.assertTrue(path_line.startswith("Environment=PATH=/usr/local/hyhal/bin:"))
+        for directory in ("/opt/hyhal/bin", "/opt/dtk/bin"):
+            self.assertIn(directory, path_line)
+
     def test_atomic_release_publish_and_rollback_preserve_previous_install(self) -> None:
         control = _CONTROL.read_text(encoding="utf-8")
         agent = _AGENT.read_text(encoding="utf-8")
