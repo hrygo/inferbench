@@ -60,6 +60,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
+from inferbench.application.atom_catalog import ATOM_CATALOG, SCENARIO_RECIPES
 
 BASE = "http://inferbench-control:8800"
 TOKEN = "inferbench-local-k8s-token"
@@ -413,8 +414,8 @@ print("remote E2E + metrics + async export: PASS")
 
 # 1b) Reuse-First Atomic Experiments Catalog, Compose, EnvProbe, Cold/Warm, Interference, ToolCall Gate + atomic_insights.
 catalog = req("GET", "/v1/catalog/atoms")
-assert len(catalog.get("atoms", [])) == 13, catalog
-assert len(catalog.get("recipes", [])) == 5, catalog
+assert {a.get("atom_id") for a in catalog.get("atoms", [])} == set(ATOM_CATALOG), catalog
+assert {r.get("recipe_id") for r in catalog.get("recipes", [])} == set(SCENARIO_RECIPES), catalog
 composed = req(
     "POST",
     "/v1/experiments/compose",
