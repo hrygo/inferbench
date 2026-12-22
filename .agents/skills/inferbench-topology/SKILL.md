@@ -18,6 +18,12 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 | 全集群即时刷新拓扑（管理员） | `POST /v1/topology/refresh-all` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api topology-refresh-all` |
 | 单节点拓扑快照 | `GET /v1/nodes/{node_id}/topology` | `inferbench api node-topology --node-id <id>` |
 | 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api node-topology-refresh --node-id <id>` |
+| 列出逻辑推理服务 | `GET /v1/services` | `inferbench api services [--source <s>] [--target-kind <k>] [--node-id <id>]` |
+| 查看单个逻辑服务 | `GET /v1/services/{service_id}` | `inferbench api service --service-id <sid>` |
+| 登记逻辑服务（网关/多机） | `POST /v1/services` | `inferbench api register-service --service-json <file>` |
+| 更新逻辑服务 | `PATCH /v1/services/{service_id}` | `inferbench api update-service --service-id <sid> --service-json <file>` |
+| 删除/归档逻辑服务 | `DELETE /v1/services/{service_id}` | `inferbench api delete-service --service-id <sid>` |
+| 从全局拓扑同步服务（管理员） | `POST /v1/services/sync` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sync-services` |
 
 （注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述 5 个只读/刷新命令。）
 
