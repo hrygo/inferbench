@@ -192,7 +192,7 @@ def test_rev1_to_rev2_auto_chains_supersedes_sha_and_pins_calculation_key(tmp_pa
     assert basis["calculation_keys"][rb] == ab1["calculation_key"]
 
     doc1 = build_revision_publication(
-        wh, str(rev1["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        wh, str(rev1["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
     )
     assert doc1["references"]["report_artifact_sha256"] == ""
     assert validate_publication_document(doc1) == []
@@ -203,7 +203,7 @@ def test_rev1_to_rev2_auto_chains_supersedes_sha_and_pins_calculation_key(tmp_pa
     assert ab2["calculation_key"] != ab1["calculation_key"]
 
     doc1_replay = build_revision_publication(
-        wh, str(rev1["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        wh, str(rev1["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
     )
     assert doc1_replay["document_sha256"] == doc1["document_sha256"]
 
@@ -220,7 +220,7 @@ def test_rev1_to_rev2_auto_chains_supersedes_sha_and_pins_calculation_key(tmp_pa
         ],
     )
     doc2 = build_revision_publication(
-        wh, str(rev2["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        wh, str(rev2["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
     )
     assert doc2["summary_revision"] == 2
     assert doc2["supersedes_summary_sha256"] == doc1["document_sha256"]
@@ -400,12 +400,12 @@ def test_publication_blocks_internal_ids_embedded_paths_and_uses_distinct_domain
 
     doc = {
         "contract_version": "tuning-evidence-publication/v2",
-        "producer": {"instance_id": "zoneb-01", "warehouse_schema_version": "002_benchmark_warehouse", "generated_at": "2026-12-21T13:00:00Z"},
-        "publication_id": "zoneb-01:EXP-1:rev1",
+        "producer": {"instance_id": "analysis-01", "warehouse_schema_version": "002_benchmark_warehouse", "generated_at": "2026-12-21T13:00:00Z"},
+        "publication_id": "analysis-01:EXP-1:rev1",
         "campaign_id": "EXP-1",
         "summary_revision": 1,
         "supersedes_summary_sha256": "",
-        "dedupe_key": "inferbench:zoneb-01:EXP-1",
+        "dedupe_key": "inferbench:analysis-01:EXP-1",
         "week_code": "2026-W51",
         "resource_id": "svc:gen",
         "stage": "S1",
@@ -569,7 +569,7 @@ def test_ext_intel_segment_performance_stages_enter_publication(tmp_path: Path) 
         ],
     )
     document = build_revision_publication(
-        wh, str(revision["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        wh, str(revision["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
     )
     assert validate_publication_document(document) == []
     scenarios = {item["scenario_key"] for item in document["comparisons"]}
@@ -664,7 +664,7 @@ def test_pass_publication_rejects_low_sample_comparisons(tmp_path: Path) -> None
         ],
     )
     doc = build_revision_publication(
-        wh, str(rev_cond["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+        wh, str(rev_cond["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
     )
     assert all(item["reliability"] == "insufficient" and item["delta_pct"] is None for item in doc["comparisons"])
     rev_pass = wh.seal_revision(
@@ -676,7 +676,7 @@ def test_pass_publication_rejects_low_sample_comparisons(tmp_path: Path) -> None
     )
     with pytest.raises(PublicationIncomplete, match="DQ_SAMPLE_SIZE_BELOW_MINIMUM"):
         build_revision_publication(
-            wh, str(rev_pass["revision_id"]), producer_instance_id="zoneb-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
+            wh, str(rev_pass["revision_id"]), producer_instance_id="analysis-01", resource_id="svc:x", stage="S1", week_code="2026-W51"
         )
 
 

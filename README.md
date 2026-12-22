@@ -79,9 +79,9 @@ InferBench 将 **AI Agent 与 CLI 视为一等操作入口**，与浅/深/自动
 | `ram_peak_pct` | `≤ 85%` | — |
 | `ttft_p95_ms` / `tpot_p95_ms` | `tpot_p95_ms ≤ 45 ms` | `ttft_p95 ≤ 0.85× 基线`；`tpot_p95 ≤ 1.15× 基线` 且 `≤ 45 ms` |
 
-### 5. 全功能离线分析、原始待分析包导出与不可变证据仓
+### 5. 全功能离线分析、脱敏离线待分析包副本导出与不可变证据仓
 
-- **本机即分析，副本可独立导出**：平台本身内置完整分析与证据仓能力；同时完整保留导出脱敏 `handback_v2` 离线原始待分析包（`inferbench.export.v1`）的能力，可作为副本交由他人或独立工作站离线分析。解包时原始字节仅入 `quarantine/`（禁止被修订或台账引用），经白名单解析与密钥扫描后的对象按 SHA-256 写入 `vault/` 与 SQLite WAL 证据仓。
+- **本机即分析，副本可独立导出**：平台本身内置完整分析与证据仓能力，同时支持导出脱敏离线待分析包副本（`handback_v2` / `inferbench.export.v1`），可交由他人或独立工作站离线分析。解包时原始字节仅入 `quarantine/`（禁止被修订或台账引用），经白名单解析与密钥扫描后的对象按 SHA-256 写入 `vault/` 与 SQLite WAL 证据仓。
 - **四大离线分析引擎**：
   - `S0Auditor`：核查 `iommu=pt`、`cgroup`、`lspci_acs` 与脱敏 `env_comm`；二进制 GiB 反推 KV `B/token/rank`；启动脚本 AST 审计；生成 S1 `2×TP4 vs 1×TP8` 对照方案。
   - `IntelSandboxScorer`（v2.1）：`general` / `agentic` / `multineedle` / `parity`（`max_logprob_diff <= 0.05`）与隔离 `python -I -B -c` 超时沙箱 `coding` 五维判分。
@@ -99,7 +99,7 @@ InferBench 将 **AI Agent 与 CLI 视为一等操作入口**，与浅/深/自动
 ## 系统架构
 
 <p align="center">
-  <img src="docs/assets/architecture-zones.svg" alt="InferBench Full-Capability Architecture and Offline Bundle Export" width="100%" />
+  <img src="docs/assets/architecture.svg" alt="InferBench Full-Capability Architecture and Offline Bundle Export" width="100%" />
 </p>
 
 代码严格遵循 **Clean Architecture 四层架构**，依赖方向单向向内（由 `tests/inferbench/test_clean_architecture_boundaries.py` 静态守护）：
@@ -177,7 +177,7 @@ inferbench api run-e2e --experiment-id <EXP_ID> --expected-version 1 \
   --output-dir ./var/handback --total-timeout 90
 ```
 
-在本机或任意接收导出副本的工作站上消费离线原始待分析包：
+在本机或任意接收副本的工作站上消费脱敏离线待分析包副本：
 
 ```bash
 inferbench analyze --archive ./var/handback/handback_v2_<id>.tar.gz --output-dir ./var/report
@@ -197,7 +197,7 @@ inferbench publication export --db ./var/inferbench_warehouse.db \
 - **最小权限与恒定时间鉴权**：Node Agent 仅暴露白名单路由，不提供通用 Shell；受保护端点强制校验 `X-Cluster-Token`（恒定时间比对）与 `X-Protocol-Version`。
 - **SSH 凭据零明文 argv**：`ssh-test` / `deploy-agent` 刻意不提供明文 `--ssh-password` 参数，仅从环境变量、`--ssh-password-file` 或 stdin 读取，经临时 `SSH_ASKPASS` 使用，不落库不入日志。
 - **不落原始正文**：逐请求追踪严禁记录 prompt / response 正文（`FORBIDDEN_TRACE_BODY_KEYS`）；导出前执行密钥扫描，发现未脱敏内容且 `auto_redact=false` 直接拒导。
-- **全功能自洽与副本导出**：`OfflineKitBuilder` 统一打入控制面、代理、离线分析、证据仓与全部 8 个技能；导出给他人或外部工作站的始终是脱敏后的 `handback_v2` 离线原始待分析包副本。
+- **全功能自洽与副本导出**：`OfflineKitBuilder` 统一打入控制面、代理、离线分析、证据仓与全部 8 个技能；导出给他人或外部工作站的始终是脱敏离线待分析包副本（`handback_v2`）。
 - **配置仅存本地**：仓库只含占位值 `.env.example`，`.env*` 已被忽略。漏洞报告请见 [SECURITY.md](SECURITY.md)。
 
 ## 参考速查
@@ -241,7 +241,7 @@ inferbench publication export --db ./var/inferbench_warehouse.db \
 | `inferbench doctor [--strict]` | 6 项开箱就绪体检（`--strict` 时 WARN 也非零退出） |
 | `inferbench init-spec` / `atoms` / `compose` | 预设、19 个原子实验与 7 套配方本地操作 |
 | `inferbench api <action>` | 在线控制面全量 38 工具 CLI（节点、SSH 部署、编排执行、可观测、拓扑、异步导出） |
-| `inferbench analyze` / `compare` | 离线原始待分析包闭环分析与 S1 六门禁 A/B 对比 |
+| `inferbench analyze` / `compare` | 脱敏离线待分析包副本分析与 S1 六门禁 A/B 对比 |
 | `inferbench warehouse ...` / `publication export` / `evidence verify` | 证据仓、Vault 校验、不可变修订与 v2 摘要发布 |
 | `inferbench build-kit [--emit-run]` / `toolchain status` | 双架构气隙包 / 自解压 `.run` 构建与外部引擎探测 |
 

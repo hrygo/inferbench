@@ -337,7 +337,7 @@
       "path": "/v1/exports",
       "cli_subcommand": "export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline raw analysis bundle (handback v2 tar.gz) for local or independent offline analysis (supports ?async=true)."
+      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or independent review (supports ?async=true)."
     },
     {
       "name": "get_export",
@@ -353,7 +353,7 @@
       "path": "/v1/exports/{export_id}/download",
       "cli_subcommand": "download-export",
       "skill": "inferbench-operator",
-      "description": "Stream-download a completed offline raw analysis bundle (handback v2 tar.gz) for independent analysis or sharing."
+      "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
     }
   ],
   "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). SSH passwords are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",

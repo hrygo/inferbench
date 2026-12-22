@@ -633,7 +633,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_export.set_defaults(func=_cmd_export)
 
     if importlib.util.find_spec("inferbench.adapters.analysis") is not None:
-        p_an = sub.add_parser("analyze", help="Offline analysis of an exported raw analysis bundle (tar.gz)")
+        p_an = sub.add_parser("analyze", help="Analyze an exported sanitized offline analysis bundle copy (tar.gz)")
         p_an.add_argument("--archive", required=True)
         p_an.add_argument("--output-dir", required=True)
         p_an.set_defaults(func=_cmd_analyze)

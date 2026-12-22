@@ -13,7 +13,7 @@
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
   - **不区分部署区域**：离线包与自解压 `.run` 统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 8 个 Skills（含 `inferbench-analysis`）。
-  - **独立离线分析导出**：保留导出脱敏 `handback_v2` 离线原始待分析包的能力（`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
+  - **脱敏待分析包副本导出**：支持导出脱敏离线待分析包副本（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
 |---|---|

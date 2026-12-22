@@ -1,4 +1,4 @@
-"""Lazy composition root wiring Zone-specific adapters into application use cases."""
+"""Lazy composition root wiring platform adapters into application use cases."""
 
 from __future__ import annotations
 

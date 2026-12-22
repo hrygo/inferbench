@@ -530,7 +530,7 @@ python3 -m inferbench.interfaces.cli.main warehouse ingest --db ./var/inferbench
 python3 -m inferbench.interfaces.cli.main publication export --db ./var/inferbench_warehouse.db --revision <REVISION_ID> --producer-instance-id <INSTANCE_ID> --resource-id <RESOURCE_ID> --stage <STAGE> --week-code <YYYY-Www> --out ./publication.json
 ```
 
-This offline kit ships the full platform including offline analysis, evidence warehouse, and publication export. Exported `handback_v2` bundles can be analyzed locally or copied to another workstation/colleague for independent offline analysis and `tuning-evidence-publication/v2` publication.
+This offline kit ships the full platform including offline analysis, evidence warehouse, and publication export. Sanitized `handback_v2` offline analysis bundle copies can be analyzed locally or shared with another workstation/colleague for independent analysis and `tuning-evidence-publication/v2` publication.
 """
 
 
