@@ -315,6 +315,49 @@ class TestKubernetesWorkloadDiscovery(unittest.TestCase):
         self.assertTrue(any(url.startswith("http://10.244.0.142:30000") for url in probed_urls))
         self.assertTrue(any(url.startswith("http://10.244.0.143:30000") for url in probed_urls))
 
+    def test_multi_namespace_and_cluster_wide_403_fallback(self) -> None:
+        pod_ns_b = _vllm_pod()
+        pod_ns_b["metadata"]["namespace"] = "llm-prod"
+        pod_ns_b["metadata"]["name"] = "vllm-prod-0"
+        pod_ns_b["metadata"]["uid"] = "99999999-9999-9999-9999-999999999999"
+        payloads = {
+            "/api/v1/namespaces/inferbench-lab/pods": json.dumps({"items": [_mock_pod("mock-a", uid="11111111-1111-1111-1111-111111111111", pod_ip="10.244.0.142")]}),
+            "/api/v1/namespaces/inferbench-lab/services": json.dumps({"items": []}),
+            "/api/v1/namespaces/inferbench-lab/endpoints": json.dumps({"items": []}),
+            "/api/v1/namespaces/llm-prod/pods": json.dumps({"items": [pod_ns_b]}),
+            "/api/v1/namespaces/llm-prod/services": json.dumps({"items": []}),
+            "/api/v1/namespaces/llm-prod/endpoints": json.dumps({"items": []}),
+        }
+
+        def _multi_get(path: str, _t: float) -> tuple[int, str]:
+            if path in payloads:
+                return 200, payloads[path]
+            return 403, '{"message":"forbidden"}'
+
+        res = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            watch_ports=(8000, 30000),
+            api_get=_multi_get,
+            env={"POD_NAMESPACE": "inferbench-lab", "INFERBENCH_K8S_NAMESPACES": "inferbench-lab,llm-prod"},
+        )
+        self.assertEqual(len(res.workloads), 2)
+        by_pod = {w.container.k8s_pod_name: w for w in res.workloads}
+        # Low-confidence `app: vllm` must NOT pollute cluster_hint (Rule D guard)
+        self.assertEqual(by_pod["vllm-prod-0"].cluster_hint, "")
+        self.assertEqual(by_pod["mock-a"].cluster_hint, "mock-llm")
+
+        # Cluster-wide `*` hitting RBAC 403 falls back cleanly to own namespace
+        res_fb = discover_k8s_inference_workloads(
+            node_id="NODE-0",
+            k8s_node_name="gpu-node-1",
+            watch_ports=(8000, 30000),
+            api_get=_multi_get,
+            env={"POD_NAMESPACE": "inferbench-lab", "INFERBENCH_K8S_NAMESPACES": "*"},
+        )
+        self.assertEqual([w.container.k8s_pod_name for w in res_fb.workloads], ["mock-a"])
+        self.assertIn("k8s_cluster_wide_403_fallback:inferbench-lab", res_fb.warnings)
+
 
 if __name__ == "__main__":
     unittest.main()

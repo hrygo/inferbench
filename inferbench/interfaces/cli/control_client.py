@@ -275,6 +275,41 @@ class ControlPlaneHttpClient:
     def refresh_all_topologies(self) -> dict[str, Any]:
         return self.request_json("POST", "/v1/topology/refresh-all")
 
+    def list_services(
+        self,
+        *,
+        source: str | None = None,
+        target_kind: str | None = None,
+        status: str | None = None,
+        node_id: str | None = None,
+    ) -> dict[str, Any]:
+        params: list[str] = []
+        if source:
+            params.append(f"source={urllib.parse.quote(source)}")
+        if target_kind:
+            params.append(f"target_kind={urllib.parse.quote(target_kind)}")
+        if status:
+            params.append(f"status={urllib.parse.quote(status)}")
+        if node_id:
+            params.append(f"node_id={urllib.parse.quote(node_id)}")
+        suffix = f"?{'&'.join(params)}" if params else ""
+        return self.request_json("GET", f"/v1/services{suffix}")
+
+    def get_service(self, service_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/services/{urllib.parse.quote(service_id)}")
+
+    def create_service(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/services", body=payload)
+
+    def update_service(self, service_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("PATCH", f"/v1/services/{urllib.parse.quote(service_id)}", body=payload)
+
+    def delete_service(self, service_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/v1/services/{urllib.parse.quote(service_id)}")
+
+    def sync_services(self) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/services/sync")
+
     def list_experiments(self) -> list[dict[str, Any]]:
         return self.request_json("GET", "/v1/experiments")
 

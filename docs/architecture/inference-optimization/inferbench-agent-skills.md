@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 
 > **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **38 个 Control Plane 工具**（`tools` 32 个 + `node_deploy_tools` 6 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **44 个 Control Plane 工具**（`tools` 38 个 + `node_deploy_tools` 6 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
 
@@ -39,7 +39,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 |---|---|
 | `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 38 工具契约 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 44 工具契约 |
 | `GET /v1/agent/bundle` | 全部 8 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
@@ -66,6 +66,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 | `compose`（编排） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan` |
 | `runs`（运行） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
 | `nodes`（节点） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
+| `services`（服务） | `inferbench-topology` / `inferbench-operator` | `services`、`service`、`register-service`、`update-service`、`delete-service`、`sync-services` |
 | `topology`（拓扑） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
 | `activity`（活动） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
 
@@ -88,11 +89,11 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（38 个工具全量映射）
+## 5. 工具契约（44 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 32 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 38 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
 
-### 5.1 `tools`（32 个）
+### 5.1 `tools`（38 个）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|
@@ -123,6 +124,12 @@ inferbench-operator（Agent-First 主控编排）
 | `get_global_topology` | `GET /v1/topology/global` | `topology-global` | `inferbench-topology` |
 | `list_topology_changes` | `GET /v1/topology/changes` | `topology-changes` | `inferbench-topology` |
 | `refresh_all_topologies` | `POST /v1/topology/refresh-all` | `topology-refresh-all` | `inferbench-topology` |
+| `list_services` | `GET /v1/services` | `services` | `inferbench-topology` |
+| `get_service` | `GET /v1/services/{service_id}` | `service` | `inferbench-topology` |
+| `create_service` | `POST /v1/services` | `register-service` | `inferbench-topology` |
+| `update_service` | `PATCH /v1/services/{service_id}` | `update-service` | `inferbench-topology` |
+| `delete_service` | `DELETE /v1/services/{service_id}` | `delete-service` | `inferbench-topology` |
+| `sync_services` | `POST /v1/services/sync` | `sync-services` | `inferbench-topology` |
 | `get_job` | `GET /v1/jobs/{job_id}` | `job` | `inferbench-operator` |
 | `wait_job` | `GET /v1/jobs/{job_id}/wait` | `wait` | `inferbench-operator` |
 | `create_export` | `POST /v1/exports` | `export` | `inferbench-operator` |

@@ -250,6 +250,7 @@ class NodeAgentService:
             "wall_clock_ns": time.time_ns(),
             "monotonic_ns": time.monotonic_ns(),
             "active_lease": lease.to_dict() if lease else None,
+            "active_leases": self._watchdog.active_leases(),
             "running_jobs": running,
             "telemetry_sampler": self._telemetry_sampler.status(),
         }
@@ -417,9 +418,21 @@ class NodeAgentService:
                 self._topo_cache = (time.monotonic(), dict(snap_dict))
         return snap_dict
 
-    def acquire_lease(self, *, run_id: str, idempotency_key: str, holder: str, ttl_sec: int) -> dict[str, Any]:
+    def acquire_lease(
+        self,
+        *,
+        run_id: str,
+        idempotency_key: str,
+        holder: str,
+        ttl_sec: int,
+        device_scope: tuple[int, ...] | None = None,
+    ) -> dict[str, Any]:
         return self._watchdog.acquire(
-            run_id=run_id, idempotency_key=idempotency_key, holder=holder, ttl_sec=ttl_sec
+            run_id=run_id,
+            idempotency_key=idempotency_key,
+            holder=holder,
+            ttl_sec=ttl_sec,
+            device_scope=device_scope,
         ).to_dict()
 
     def renew_lease(self, *, run_id: str, ttl_sec: int) -> dict[str, Any]:
@@ -600,6 +613,7 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         idempotency_key: str | None = Field(default=None, max_length=128)
         holder: str = Field(default="control_plane", max_length=128)
         ttl_sec: int = Field(default=300, ge=5, le=86400)
+        device_scope: list[int] | None = Field(default=None)
 
     class _LeaseRenewBody(BaseModel):
         run_id: str = Field(min_length=1, max_length=128)
@@ -704,6 +718,7 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
                 idempotency_key=body.idempotency_key or body.run_id,
                 holder=body.holder,
                 ttl_sec=body.ttl_sec,
+                device_scope=tuple(body.device_scope) if body.device_scope is not None else None,
             )
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

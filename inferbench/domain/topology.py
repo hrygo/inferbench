@@ -372,11 +372,14 @@ class InferenceServiceInstance:
     bind_host: str = ""
     listen_ports: tuple[int, ...] = ()
     allocated_devices: tuple[str, ...] = ()
+    physical_device_indices: tuple[int, ...] = ()
+    device_attribution_source: str = "unknown"
     parallelism: ParallelismSpec = field(default_factory=ParallelismSpec)
     endpoints: tuple[DiscoveredEndpoint, ...] = ()
     upstream_targets: tuple[str, ...] = ()
     cluster_hint: str = ""
     key_flags: dict[str, str] = field(default_factory=dict)
+    runtime_config: dict[str, Any] = field(default_factory=dict)
     health_status: str = "unknown"
     lifecycle_state: str = "active"
     fingerprint: str = ""
@@ -400,11 +403,14 @@ class InferenceServiceInstance:
             "bind_host": self.bind_host,
             "listen_ports": list(self.listen_ports),
             "allocated_devices": list(self.allocated_devices),
+            "physical_device_indices": list(self.physical_device_indices),
+            "device_attribution_source": self.device_attribution_source,
             "parallelism": self.parallelism.to_dict(),
             "endpoints": [ep.to_dict() for ep in self.endpoints],
             "upstream_targets": list(self.upstream_targets),
             "cluster_hint": self.cluster_hint,
             "key_flags": dict(self.key_flags),
+            "runtime_config": dict(self.runtime_config),
             "health_status": self.health_status,
             "lifecycle_state": self.lifecycle_state,
             "fingerprint": self.fingerprint,
@@ -427,6 +433,7 @@ class InferenceServiceInstance:
             "k8s_namespace",
             "k8s_pod_name",
             "bind_host",
+            "device_attribution_source",
             "cluster_hint",
             "health_status",
             "lifecycle_state",
@@ -434,6 +441,8 @@ class InferenceServiceInstance:
         ):
             if sk in v:
                 v[sk] = str(v[sk] or "")
+        if not v.get("device_attribution_source"):
+            v["device_attribution_source"] = "unknown"
         v["models"] = _str_tuple(v.get("models"))
         v["served_model_names"] = _str_tuple(v.get("served_model_names"))
         if v.get("pid") is not None:
@@ -443,6 +452,7 @@ class InferenceServiceInstance:
                 v["pid"] = None
         v["listen_ports"] = tuple(sorted(set(_int_tuple(v.get("listen_ports")))))
         v["allocated_devices"] = _str_tuple(v.get("allocated_devices"))
+        v["physical_device_indices"] = tuple(sorted(set(_int_tuple(v.get("physical_device_indices")))))
         p_raw = v.get("parallelism")
         v["parallelism"] = ParallelismSpec.from_dict(p_raw) if isinstance(p_raw, Mapping) else ParallelismSpec()
         v["endpoints"] = tuple(
@@ -453,6 +463,7 @@ class InferenceServiceInstance:
         )
         v["upstream_targets"] = _str_tuple(v.get("upstream_targets"))
         v["key_flags"] = _str_dict(v.get("key_flags"))
+        v["runtime_config"] = _any_dict(v.get("runtime_config"))
         v["ext"] = _any_dict(v.get("ext"))
         inst = cls(**v)
         if not inst.fingerprint:

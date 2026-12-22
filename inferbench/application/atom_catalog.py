@@ -595,6 +595,8 @@ def _normalize_execution_policy(
 def compose_experiment_spec(
     *,
     node_id: str,
+    service_id: str = "",
+    isolation_policy: str = "",
     atom_ids: Sequence[str] | None = None,
     recipe_id: str | None = None,
     model: str = "DeepSeek-V4-Flash",
@@ -698,7 +700,7 @@ def compose_experiment_spec(
             st: dict[str, Any] = {
                 "seq_no": seq,
                 "stage_name": f"{seq:02d}_{tmpl.stage_suffix}",
-                "node_id": node_id,
+                "node_id": "" if service_id else node_id,
                 "profile": tmpl.profile,
                 "load_mode": load_mode,
                 "engine": LoadGenEngine.HTTPX.value if is_probe else resolved_eng,
@@ -710,15 +712,20 @@ def compose_experiment_spec(
                 "estimated_duration_sec": max(1, est_dur),
                 "extra_params": extra,
             }
+            if service_id:
+                st["service_id"] = service_id
+            if isolation_policy:
+                st["isolation_policy"] = isolation_policy
             if urls:
                 st["target_urls"] = list(urls)
             stages.append(st)
             seq += 1
 
+    target_label = service_id or node_id
     default_name = (
-        f"{recipe_obj.recipe_id}-{node_id}"
+        f"{recipe_obj.recipe_id}-{target_label}"
         if recipe_obj is not None
-        else f"composed-{'-'.join(selected_ids[:3])}-{node_id}"
+        else f"composed-{'-'.join(selected_ids[:3])}-{target_label}"
     )
     default_desc = (
         recipe_obj.description
