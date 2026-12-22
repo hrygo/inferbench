@@ -336,6 +336,7 @@ function vendorLabel(vendor) {
   const v = String(vendor || "").toLowerCase();
   if (v === "hygon") return "海光";
   if (v === "ascend") return "昇腾";
+  if (v === "nvidia") return "英伟达";
   return vendor ? String(vendor) : "—";
 }
 

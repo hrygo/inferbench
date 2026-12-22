@@ -9,7 +9,11 @@ import tarfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from inferbench.adapters.collectors.hy_smi import resolve_hy_smi_bin
+from inferbench.adapters.collectors.smi_resolver import (
+    resolve_hy_smi_bin,
+    resolve_npu_smi_bin,
+    resolve_nvidia_smi_bin,
+)
 from inferbench.domain.policies import redact_text
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -77,9 +81,15 @@ def build_readonly_preflight_tar(
         commands["hy_smi.txt"] = (hy_smi,)
         commands["hy_smi_mem.txt"] = (hy_smi, "--showmeminfo", "vram")
     elif vendor == "ascend":
-        commands["npu_smi.txt"] = ("npu-smi", "info")
+        npu_smi = resolve_npu_smi_bin()
+        commands["npu_smi.txt"] = (npu_smi, "info")
         commands["ascend_hccn.txt"] = ("hccn_tool", "-i", "0", "-link", "-g")
-        commands["ascend_board.txt"] = ("npu-smi", "info", "-t", "board", "-i", "0")
+        commands["ascend_board.txt"] = (npu_smi, "info", "-t", "board", "-i", "0")
+    elif vendor == "nvidia":
+        nvidia_smi = resolve_nvidia_smi_bin()
+        commands["nvidia_list.txt"] = (nvidia_smi, "-L")
+        commands["nvidia_smi.txt"] = (nvidia_smi, "-q")
+        commands["nvidia_topo.txt"] = (nvidia_smi, "topo", "-m")
 
     meta: dict[str, object] = {
         "node_id": node_id,

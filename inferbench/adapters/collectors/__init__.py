@@ -17,6 +17,7 @@ from inferbench.adapters.collectors.host_psutil import (
     redact_cmdline,
 )
 from inferbench.adapters.collectors.hygon import HygonCollector
+from inferbench.adapters.collectors.nvidia import NvidiaCollector
 from inferbench.adapters.collectors.preflight_builder import build_readonly_preflight_tar
 
 __all__ = [
@@ -25,6 +26,7 @@ __all__ = [
     "EngineMetricsSnapshot",
     "HostMetricsSnapshot",
     "HygonCollector",
+    "NvidiaCollector",
     "ProcessFingerprint",
     "aggregate_engine_metrics",
     "build_readonly_preflight_tar",

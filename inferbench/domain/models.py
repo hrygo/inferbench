@@ -32,6 +32,7 @@ class Arch(StrEnum):
 class Vendor(StrEnum):
     HYGON = "hygon"
     ASCEND = "ascend"
+    NVIDIA = "nvidia"
 
 
 class NodeStatus(StrEnum):
@@ -564,7 +565,7 @@ class Run:
 
 @dataclass(frozen=True)
 class CardTelemetry:
-    """Single-card hardware telemetry snapshot (Hygon DCU / Ascend NPU)."""
+    """Single-card hardware telemetry snapshot (Hygon DCU / Ascend NPU / NVIDIA GPU)."""
 
     card_index: int
     hbm_used_gib: float | None = None

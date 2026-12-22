@@ -13,6 +13,11 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 
+from inferbench.adapters.collectors.smi_resolver import (
+    resolve_hy_smi_bin,
+    resolve_npu_smi_bin,
+    resolve_nvidia_smi_bin,
+)
 from inferbench.domain.topology import ContainerWorkload
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -100,9 +105,10 @@ def collect_smi_pid_device_map(
     pid_to_devs: dict[int, set[int]] = {}
 
     if low == "nvidia":
+        nvidia_smi = resolve_nvidia_smi_bin()
         uuid_to_idx: dict[str, int] = {}
         gpu_res = runner.run(
-            ["nvidia-smi", "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
+            [nvidia_smi, "--query-gpu=index,uuid", "--format=csv,noheader,nounits"],
             timeout_sec=3.0,
         )
         if gpu_res.ok and gpu_res.stdout:
@@ -111,7 +117,7 @@ def collect_smi_pid_device_map(
                 if len(parts) >= 2 and parts[0].isdigit():
                     uuid_to_idx[parts[1]] = int(parts[0])
         apps_res = runner.run(
-            ["nvidia-smi", "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader,nounits"],
+            [nvidia_smi, "--query-compute-apps=pid,gpu_uuid", "--format=csv,noheader,nounits"],
             timeout_sec=3.0,
         )
         if apps_res.ok and apps_res.stdout:
@@ -120,7 +126,7 @@ def collect_smi_pid_device_map(
                 if len(parts) >= 2 and parts[0].isdigit() and parts[1] in uuid_to_idx:
                     pid_to_devs.setdefault(int(parts[0]), set()).add(uuid_to_idx[parts[1]])
     elif low == "hygon":
-        res = runner.run(["hy-smi", "--showpids"], timeout_sec=3.0)
+        res = runner.run([resolve_hy_smi_bin(), "--showpids"], timeout_sec=3.0)
         if res.ok and res.stdout:
             for line in res.stdout.splitlines():
                 s = line.strip()
@@ -137,7 +143,7 @@ def collect_smi_pid_device_map(
                     else:
                         pid_to_devs.setdefault(pid, set()).add(int(m_line.group(2)))
     elif low == "ascend":
-        res = runner.run(["npu-smi", "info"], timeout_sec=3.0)
+        res = runner.run([resolve_npu_smi_bin(), "info"], timeout_sec=3.0)
         if res.ok and res.stdout:
             in_proc_table = False
             for line in res.stdout.splitlines():
@@ -271,7 +277,7 @@ def probe_device_numa_nodes(
 
     low = vendor.lower()
     if low == "nvidia":
-        res = runner.run(["nvidia-smi", "topo", "-m"], timeout_sec=3.0)
+        res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
         if res.ok and res.stdout:
             for line in res.stdout.splitlines():
                 m = _TOPO_NUMA_RE.match(line.strip())
@@ -281,7 +287,7 @@ def probe_device_numa_nodes(
                     if idx in result and numa_tok.isdigit():
                         result[idx] = int(numa_tok)
     elif low == "hygon":
-        res = runner.run(["hy-smi", "--showtoponuma"], timeout_sec=3.0)
+        res = runner.run([resolve_hy_smi_bin(), "--showtoponuma"], timeout_sec=3.0)
         if res.ok and res.stdout:
             for line in res.stdout.splitlines():
                 m = re.search(r"(?:GPU|DCU)\[(\d+)\].*?NUMA.*?(\d+)", line, re.IGNORECASE)

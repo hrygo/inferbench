@@ -57,7 +57,7 @@ Agent options (all/agent):
   --agent-port <PORT>           Agent listen port (default: 8810)
   --node-id <ID>                Node identifier (default: short hostname)
   --host-ip <IP>                Advertised node IP
-  --vendor <hygon|ascend>       Hardware vendor profile
+  --vendor <hygon|ascend|nvidia> Hardware vendor profile
   --work-dir <DIR>              Agent job workspace
   --keep-releases <N>           Number of old agent releases to retain (default: 3)
 EOF

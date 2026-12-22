@@ -17,7 +17,11 @@ from typing import Any
 from inferbench.adapters.collectors.container_net import read_proc_cmdline, read_proc_local_ip
 from inferbench.adapters.collectors.device_attribution import probe_device_numa_nodes
 from inferbench.adapters.collectors.host_psutil import redact_cmdline
-from inferbench.adapters.collectors.hy_smi import resolve_hy_smi_bin
+from inferbench.adapters.collectors.smi_resolver import (
+    resolve_hy_smi_bin,
+    resolve_npu_smi_bin,
+    resolve_nvidia_smi_bin,
+)
 from inferbench.domain.topology import AcceleratorDevice, ContainerWorkload, HardwareFabric, K8sContext
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -133,7 +137,7 @@ def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings:
     low_vendor = vendor.lower()
     if runner is not None:
         if low_vendor == "ascend":
-            res = runner.run(["npu-smi", "info", "-t", "topo"], timeout_sec=3.0)
+            res = runner.run([resolve_npu_smi_bin(), "info", "-t", "topo"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 return "hccs" if "HCCS" in txt else ("roce" if "ROCE" in txt else "pcie")
@@ -145,7 +149,7 @@ def _infer_interconnect(vendor: str, runner: CommandRunnerPort | None, warnings:
                     return "xgmi"
                 return "pcie"
         else:
-            res = runner.run(["nvidia-smi", "topo", "-m"], timeout_sec=3.0)
+            res = runner.run([resolve_nvidia_smi_bin(), "topo", "-m"], timeout_sec=3.0)
             if res.ok and res.stdout:
                 txt = res.stdout.upper()
                 return "nvlink" if "NV" in txt else "pcie"

@@ -417,6 +417,135 @@ class TestCollectors(unittest.TestCase):
         ):
             self.assertEqual(resolve_hy_smi_bin(), target)
 
+    def test_ascend_collector_parses_real_two_row_910b3_output(self) -> None:
+        real_npu_out = (
+            "+------------------------------------------------------------------------------------------------+\n"
+            "| npu-smi 25.2.0                 Version: 25.2.0                                                 |\n"
+            "+---------------------------+---------------+----------------------------------------------------+\n"
+            "| NPU     Name              | Health        | Power(W)    Temp(C)           Hugepages-Usage(page)|\n"
+            "| Chip                      | Bus-Id        | AICore(%)   Memory-Usage(MB)  HBM-Usage(MB)        |\n"
+            "+===========================+===============+====================================================+\n"
+            "| 0       910B3             | OK            | 111.7       39                0    / 0             |\n"
+            "| 0                         | 0000:C1:00.0  | 0           0    / 0          32484/ 65536         |\n"
+            "+===========================+===============+====================================================+\n"
+            "| 1       910B3             | OK            | 317.6       51                0    / 0             |\n"
+            "| 0                         | 0000:C2:00.0  | 100         0    / 0          49656/ 65536         |\n"
+            "+===========================+===============+====================================================+\n"
+        )
+        runner = FakeCommandRunner(
+            {
+                ("npu-smi", "info"): CommandResult(
+                    argv=("npu-smi", "info"), returncode=0, stdout=real_npu_out, stderr=""
+                ),
+                ("npu-smi", "info", "-l"): CommandResult(
+                    argv=("npu-smi", "info", "-l"), returncode=0, stdout="Total Count : 2", stderr=""
+                ),
+            }
+        )
+        col = AscendCollector(runner, driver_bin="npu-smi")
+        self.assertTrue(col.probe())
+        caps = col.capabilities()
+        self.assertEqual(caps.card_model, "Ascend 910B3")
+        self.assertEqual(caps.card_count, 2)
+        self.assertAlmostEqual(caps.hbm_per_card_gib, 64.0, places=1)
+
+        sample = col.collect(node_id="as-070")
+        self.assertEqual(sample.collector_status, "ok")
+        self.assertEqual(sample.collector_error, "")
+        self.assertEqual(len(sample.cards), 2)
+        self.assertAlmostEqual(sample.card_util_min_pct or 0.0, 0.0, places=1)
+        self.assertAlmostEqual(sample.card_util_max_pct or 0.0, 100.0, places=1)
+        self.assertAlmostEqual(sample.card_util_avg_pct or 0.0, 50.0, places=1)
+        self.assertAlmostEqual(sample.card_util_imbalance_pct or 0.0, 100.0, places=1)
+        self.assertAlmostEqual(sample.hbm_peak_pct or 0.0, 75.77, places=1)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 51.0, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 429.3, places=1)
+        self.assertTrue(sample.hw_health_ok)
+
+    def test_ascend_collector_reports_missing_driver_and_unrecognized_output(self) -> None:
+        missing = AscendCollector(FakeCommandRunner({}), driver_bin="npu-smi").collect(node_id="as-missing")
+        self.assertEqual(missing.collector_status, "error")
+        self.assertIn("npu-smi", missing.collector_error)
+        self.assertIn("INFERBENCH_NPU_SMI_BIN", missing.collector_error)
+
+        empty_runner = FakeCommandRunner(
+            {
+                ("npu-smi", "info"): CommandResult(
+                    argv=("npu-smi", "info"), returncode=0, stdout="no devices found\n", stderr=""
+                )
+            }
+        )
+        empty = AscendCollector(empty_runner, driver_bin="npu-smi").collect(node_id="as-empty")
+        self.assertEqual(empty.collector_status, "error")
+        self.assertIn("未返回可识别的加速卡指标", empty.collector_error)
+
+    def test_nvidia_collector_parses_csv_handles_na_and_errors(self) -> None:
+        from inferbench.adapters.collectors import NvidiaCollector
+
+        query_argv = (
+            "nvidia-smi",
+            "--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu,power.draw,clocks.current.graphics",
+            "--format=csv,noheader,nounits",
+        )
+        csv_out = (
+            "0, NVIDIA H100 80GB HBM3, 40960, 81920, 82, 64, 420.5, 1980\n"
+            "1, NVIDIA H100 80GB HBM3, [N/A], 81920, 46, 58, [Not Supported], 1830\n"
+        )
+        runner = FakeCommandRunner(
+            {
+                ("nvidia-smi", "-L"): CommandResult(
+                    argv=("nvidia-smi", "-L"), returncode=0, stdout="GPU 0: NVIDIA H100", stderr=""
+                ),
+                query_argv: CommandResult(argv=query_argv, returncode=0, stdout=csv_out, stderr=""),
+            }
+        )
+        col = NvidiaCollector(runner, driver_bin="nvidia-smi")
+        self.assertTrue(col.probe())
+        caps = col.capabilities()
+        self.assertEqual(caps.vendor, Vendor.NVIDIA)
+        self.assertEqual(caps.card_model, "NVIDIA H100 80GB HBM3")
+        self.assertEqual(caps.card_count, 2)
+        self.assertAlmostEqual(caps.hbm_per_card_gib, 80.0, places=1)
+
+        sample = col.collect(node_id="nv-01")
+        self.assertEqual(sample.vendor, Vendor.NVIDIA)
+        self.assertEqual(sample.collector_status, "ok")
+        self.assertEqual(sample.collector_error, "")
+        self.assertEqual(len(sample.cards), 2)
+        self.assertAlmostEqual(sample.hbm_peak_pct or 0.0, 50.0, places=1)
+        self.assertIsNone(sample.cards[1].hbm_used_gib)
+        self.assertIsNone(sample.cards[1].power_w)
+        self.assertAlmostEqual(sample.card_util_avg_pct or 0.0, 64.0, places=1)
+        self.assertAlmostEqual(sample.card_util_imbalance_pct or 0.0, 36.0, places=1)
+        self.assertAlmostEqual(sample.card_temp_max_c or 0.0, 64.0, places=1)
+        self.assertAlmostEqual(sample.card_power_total_w or 0.0, 420.5, places=1)
+        self.assertAlmostEqual(sample.card_clock_avg_mhz or 0.0, 1905.0, places=1)
+        self.assertTrue(sample.hw_health_ok)
+
+        missing = NvidiaCollector(FakeCommandRunner({}), driver_bin="nvidia-smi").collect(node_id="nv-missing")
+        self.assertEqual(missing.collector_status, "error")
+        self.assertIn("INFERBENCH_NVIDIA_SMI_BIN", missing.collector_error)
+
+        timeout_sample = NvidiaCollector(
+            FakeCommandRunner(
+                {
+                    query_argv: CommandResult(
+                        argv=query_argv, returncode=None, stdout="", stderr="", timed_out=True, error="timeout"
+                    )
+                }
+            ),
+            driver_bin="nvidia-smi",
+        ).collect(node_id="nv-timeout")
+        self.assertEqual(timeout_sample.collector_status, "timeout")
+
+        with tempfile.TemporaryDirectory() as td:
+            nv_tar = NvidiaCollector(runner, driver_bin="nvidia-smi").preflight(node_id="nv-01", output_dir=Path(td))
+            with tarfile.open(nv_tar, "r:gz") as tar:
+                names = set(tar.getnames())
+                self.assertIn("nv-01_raw/nvidia_list.txt", names)
+                self.assertIn("nv-01_raw/nvidia_smi.txt", names)
+                self.assertIn("nv-01_raw/nvidia_topo.txt", names)
+
 
 if __name__ == "__main__":
     unittest.main()
