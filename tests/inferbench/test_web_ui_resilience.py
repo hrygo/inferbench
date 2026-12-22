@@ -106,6 +106,7 @@ vm.runInContext(
         topology_js = (_WEB_UI / "app-topology.js").read_text(encoding="utf-8")
         node_observe_js = (_WEB_UI / "app-node-observe.js").read_text(encoding="utf-8")
         nodes_js = (_WEB_UI / "app-nodes.js").read_text(encoding="utf-8")
+        runs_js = (_WEB_UI / "app-runs.js").read_text(encoding="utf-8")
 
         self.assertIn("let topoLoadError", topology_js)
         self.assertIn("拓扑数据不可用", topology_js)
@@ -114,6 +115,7 @@ vm.runInContext(
         self.assertIn("clusterOverviewRefreshTimer", node_observe_js)
         self.assertIn("读取失败：", node_observe_js)
         self.assertIn("token_setup_hint", nodes_js)
+        self.assertIn("const stageCount = planStages.length || stages.length;", runs_js)
 
     def test_cluster_telemetry_strip_preserves_bottom_spacing(self) -> None:
         css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")

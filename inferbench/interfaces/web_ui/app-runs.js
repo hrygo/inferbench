@@ -260,6 +260,7 @@ function renderDetail(data) {
   const stages = Array.isArray(summary.stages) && summary.stages.length ? summary.stages : liveStages;
   const liveSnap = data.live || null;
   const planStages = Array.isArray(plan.stages) ? plan.stages : [];
+  const stageCount = planStages.length || stages.length;
   const expId = String(exp.experiment_id || "");
   const statusUp = String(exp.status || "").toUpperCase();
   const verdict = String(summary.overall_verdict || "").toUpperCase();
@@ -274,7 +275,7 @@ function renderDetail(data) {
   const metaBits = [];
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
-  metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + (stages.length || planStages.length) + ' 阶段</span>');
+  metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>操作者 ' + esc(actorLabel(exp.created_by)) + '</span>');
   ui.detailMeta.innerHTML = metaBits.join("");
 
