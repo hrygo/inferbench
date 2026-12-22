@@ -371,7 +371,7 @@ function renderAgentPackageOptions(arch, selectPath) {
   if (!sorted.length) {
     ui.nodePackageHint.textContent = "控制面暂未检测到预置安装包；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
   } else if (!archMatched.length) {
-    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " 安装包（当前仅有 " + (otherArches.join(" / ") || "未标注架构") + "）；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " 安装包（" + (otherArches.length ? "当前仅有 " + otherArches.join(" / ") + " 安装包" : "当前仅有未标注架构的安装包") + "）；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
   } else {
     ui.nodePackageHint.textContent = "已在控制面检测到 " + archMatched.length + " 个 " + selectedArch + " 安装包（共 " + sorted.length + " 个），优先匹配 .run。";
   }
