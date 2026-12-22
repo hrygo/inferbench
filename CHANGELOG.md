@@ -1,7 +1,8 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 — 2026-12-22
 
+- Version SSOT: package metadata derives from `inferbench.__version__`; CLI, Control API/OpenAPI, node defaults and the Web UI health version now expose `1.0.0` from that single source.
 - Packaging: move `pyproject.toml` to the repository root while keeping the standard `inferbench/` package layout; CI, offline-kit builder, deploy scripts, docs and skills now use root-level install/build paths.
 - Telemetry P0/P1/P2: add hardware sensors, NIC error/drop counters, engine KV/token metrics, redacted process fingerprints, bounded telemetry ring buffer with periodic sampler and history/status control APIs, and the deterministic `conversation_replay` profile.
 - Transport and agent hardening: `HttpNodeClient` preserves all telemetry fields and exposes the P0/P2 routes; sync one-click bootstrap hardening, watchdog/registrar/subprocess reliability, and their regression tests.

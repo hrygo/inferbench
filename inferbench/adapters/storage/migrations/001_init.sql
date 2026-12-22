@@ -12,7 +12,7 @@ CREATE TABLE IF NOT EXISTS nodes (
     card_count INTEGER NOT NULL DEFAULT 0,
     capabilities_json TEXT NOT NULL DEFAULT '{}',
     protocol_version TEXT NOT NULL DEFAULT '1.0',
-    agent_version TEXT NOT NULL DEFAULT '0.1.0',
+    agent_version TEXT NOT NULL,
     clock_skew_ms REAL NOT NULL DEFAULT 0.0,
     last_seen_at TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'online'

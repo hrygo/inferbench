@@ -10,6 +10,8 @@ except ImportError:  # pragma: no cover
     BaseModel = None  # type: ignore[assignment]
     Field = None  # type: ignore[assignment]
 
+from inferbench import __version__
+
 
 def has_pydantic() -> bool:
     return BaseModel is not None
@@ -27,7 +29,7 @@ if BaseModel is not None:
         card_count: int = 8
         capabilities: dict[str, Any] | None = None
         protocol_version: str = "1.0"
-        agent_version: str = "0.1.0"
+        agent_version: str = __version__
 
     class NodeHeartbeatRequest(BaseModel):
         peer_wall_clock_ns: int | None = None

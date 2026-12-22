@@ -6,6 +6,7 @@ import shlex
 import time
 from datetime import datetime, timezone
 
+from inferbench import __version__
 from inferbench.domain.models import Arch, Node, NodeCapabilities, NodeStatus, Vendor
 from inferbench.domain.policies import NODE_HEARTBEAT_TIMEOUT_SEC, is_clock_skew_excessive
 from inferbench.ports.storage import NodeRepoPort
@@ -66,7 +67,7 @@ class FleetService:
         card_count: int = 8,
         capabilities: NodeCapabilities | None = None,
         protocol_version: str = "1.0",
-        agent_version: str = "0.1.0",
+        agent_version: str = __version__,
     ) -> Node:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         node = Node(

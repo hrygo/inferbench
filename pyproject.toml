@@ -1,6 +1,6 @@
 [project]
 name = "inferbench"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Distributed inference benchmarking, experiment orchestration, offline analysis and ledger contract export"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -67,6 +67,9 @@ packages = [
     "inferbench.interfaces.control_api",
     "inferbench.ports",
 ]
+
+[tool.setuptools.dynamic]
+version = {attr = "inferbench.__version__"}
 
 [tool.setuptools.package-data]
 inferbench = ["EGM.md"]

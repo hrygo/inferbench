@@ -10,6 +10,8 @@ from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
 from typing import Any
 
+from inferbench import __version__
+
 
 def _known_dataclass_values(
     cls: type[Any],
@@ -198,7 +200,7 @@ class Node:
     card_count: int = 8
     capabilities: NodeCapabilities | None = None
     protocol_version: str = "1.0"
-    agent_version: str = "0.1.0"
+    agent_version: str = __version__
     clock_skew_ms: float = 0.0
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE
