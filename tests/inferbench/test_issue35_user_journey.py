@@ -246,7 +246,7 @@ def test_deploy_scripts_and_webui_journey_contracts() -> None:
 
     assert "INFERBENCH_USER_TOKENS_FILE=" in install_ctrl
     assert "INFERBENCH_SYSTEM_ENV_FILE" in install_ctrl
-    assert 'ADMIN_LABEL="${INSTALL_USER:-inferbench-admin}"' in install_ctrl
+    assert 'ADMIN_LABEL="${INSTALL_USER:-initial-admin}"' in install_ctrl
     assert "printf 'User  : %s\\n' \"$ADMIN_LABEL\"" in install_ctrl
     assert 'chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"' in install_ctrl
     assert install_ctrl.index("CONTROL_URL=") < install_ctrl.index("INFERBENCH_ADVERTISED_CONTROL_URL=")
@@ -295,3 +295,38 @@ def test_compose_experiment_uses_node_listening_port_when_target_port_omitted(tm
     stages = spec.get("stages") or []
     assert stages
     assert any("30000" in str(st) for st in stages)
+
+def test_offline_kit_and_installer_ship_agents_md_and_all_ten_skills(tmp_path: Path) -> None:
+    from inferbench.adapters.packaging.offline_kit_builder import OFFLINE_KIT_ALLOWLIST
+
+    assert "AGENTS.md" in OFFLINE_KIT_ALLOWLIST
+    assert ".agents/skills/inferbench-admin" in OFFLINE_KIT_ALLOWLIST
+    assert ".agents/skills/inferbench-onboarding" in OFFLINE_KIT_ALLOWLIST
+    skill_entries = [p for p in OFFLINE_KIT_ALLOWLIST if p.startswith(".agents/skills/inferbench-")]
+    assert len(skill_entries) == 10
+
+    repo_root = Path(__file__).resolve().parents[2]
+    install_ctrl = (repo_root / "deploy" / "install-control.sh").read_text(encoding="utf-8")
+    assert "${INSTALL_HOME}/.agents/AGENTS.md" in install_ctrl
+    assert "${USER_SKILLS_DIR}/AGENTS.md" in install_ctrl
+    assert "${DSH_SKILLS_TARGET}/AGENTS.md" in install_ctrl
+    assert 'ADMIN_LABEL="${INSTALL_USER:-initial-admin}"' in install_ctrl
+
+    app_users_js = (repo_root / "inferbench" / "interfaces" / "web_ui" / "app-users.js").read_text(encoding="utf-8")
+    assert "openDialogSmooth" not in app_users_js
+    assert "fmtTime(" not in app_users_js
+    assert "formatDateTime(" in app_users_js
+    assert "u.user_id || u.id" in app_users_js
+    assert 'dlg.addEventListener("close"' in app_users_js
+
+    # Persisted initial admin record named "admin" must coexist with cluster_token
+    tok = "ib_root_admin_tok"
+    digest = hashlib.sha256(tok.encode("utf-8")).hexdigest()
+    users_file = tmp_path / "users.json"
+    users_file.write_text(
+        json.dumps([{"id": "usr_admin", "name": "admin", "role": "admin", "status": "active", "token_hash": f"sha256:{digest}"}]),
+        encoding="utf-8",
+    )
+    auth = TokenAuthenticator(cluster_token="cluster-secret", users_file=users_file, admin_name="admin")
+    principal = auth.authenticate(tok)
+    assert principal is not None and principal.is_admin is True

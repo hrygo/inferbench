@@ -497,7 +497,7 @@ class TokenAuthenticator:
             for rec in initial_records:
                 if cluster and rec.matches_token(cluster.encode("utf-8")):
                     raise ValueError("The cluster token must be distinct from configured user tokens")
-                if cluster and rec.name.casefold() == admin_label.casefold():
+                if cluster and rec.role != "admin" and rec.name.casefold() == admin_label.casefold():
                     raise ValueError("User display name must differ from the admin display name")
 
         self._cluster_token = cluster

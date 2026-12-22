@@ -12,15 +12,15 @@
   - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
-  - **不区分部署区域**：离线包与自解压 `.run` 统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 8 个 Skills（含 `inferbench-analysis`）。
+  - **不区分部署区域**：离线包与自解压 `.run` 统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。
   - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
 |---|---|
 | `inferbench/` | 核心 Python 发行包（四层架构） |
 | `inferbench/interfaces/web_ui/` | 6 视图静态 Web UI（`overview` / `compose` / `runs` / `nodes` / `topology` / `activity`） |
-| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（38 个工具：`tools` 32 + `node_deploy_tools` 6） |
-| `.agents/skills/` | 8 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
+| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（51 个工具：`tools` 45 + `node_deploy_tools` 6） |
+| `.agents/skills/` | 10 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
 | `deploy/` | 统一安装器、systemd 模板、`inferbench-service.sh` 与 `deploy/k8s/` 本地仿真脚本 |
 | `tests/inferbench/` | 43 组离线单测与架构/契约同步门禁 |
 | `docs/` | 架构、部署、Agent Skills 总览与 `docs/assets/*.svg` |
@@ -62,7 +62,7 @@
 |---|---|---|
 | Control API 路由 / 参数 | `control_client.py`、`cmd_api.py`、`tool_contract.json`、对应 `.agents/skills/`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_cli_and_skills.py` |
 | Profile / 原子实验 / 场景配方 | `profiles.py` / `atom_catalog.py`、`tool_contract.json`、`inferbench-loadgen`、`README.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py` |
-| `OFFLINE_KIT_ALLOWLIST` / 打包逻辑 | `offline_kit_builder.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_clean_architecture_boundaries.py`（确认含完整分析与全部 8 技能） |
+| `OFFLINE_KIT_ALLOWLIST` / 打包逻辑 | `offline_kit_builder.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_clean_architecture_boundaries.py`（确认含完整分析、全部 10 技能与 `AGENTS.md`） |
 | 安装器 / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` | `bash -n` 与安装器相关单测 |
 | 跨层依赖或新模块 | `inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
 

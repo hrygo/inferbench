@@ -112,9 +112,30 @@ def _skill_payload(skill_dir: Path) -> dict[str, Any]:
     }
 
 
+def _resolve_agents_md(root: Path | None) -> Path | None:
+    if root is None:
+        return None
+    candidates = [
+        root / "AGENTS.md",
+        root.parent / "AGENTS.md",
+        root.parent.parent / "AGENTS.md",
+        Path(__file__).resolve().parents[3] / "AGENTS.md",
+    ]
+    for candidate in candidates:
+        try:
+            if candidate.is_file():
+                return candidate
+        except OSError:
+            continue
+    return None
+
+
 def _skill_bundle(root: Path) -> bytes:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        agents_md = _resolve_agents_md(root)
+        if agents_md is not None:
+            archive.write(agents_md, arcname="AGENTS.md")
         for skill_dir in sorted(root.glob(f"{_SKILL_PREFIX}*")):
             if not (skill_dir / "SKILL.md").is_file():
                 continue
@@ -139,6 +160,7 @@ def _manifest(root: Path | None) -> dict[str, Any]:
         "actor_header": "X-Actor",
         "actor_values": ["human", "dsh_agent", "scheduler"],
         "skills_available": root is not None,
+        "agents_md_available": _resolve_agents_md(root) is not None,
         "skills": skills,
         "endpoints": {
             "manifest": "/v1/agent/manifest",

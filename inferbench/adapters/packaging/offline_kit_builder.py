@@ -33,7 +33,7 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 
 # Unified offline distribution allowlist: ships complete control plane,
 # node agent, topology, observability, offline analysis, evidence warehouse,
-# publication exporter, and all 8 Agent Skills in one consistent package.
+# publication exporter, and all 10 Agent Skills in one consistent package.
 OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "AGENTS.md",
     "pyproject.toml",
@@ -52,6 +52,8 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-topology",
     ".agents/skills/inferbench-analysis",
     ".agents/skills/inferbench-qa",
+    ".agents/skills/inferbench-admin",
+    ".agents/skills/inferbench-onboarding",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.csv",

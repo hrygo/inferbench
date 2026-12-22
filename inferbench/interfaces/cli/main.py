@@ -521,7 +521,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "token_configured": bool(resolved_token),
     }
     if env_exists and not env_readable:
-        env_detail["remediation"] = f"chmod 600 {env_path}" if str(env_path).startswith(str(Path.home())) else f"sudo chmod 644 {env_path}"
+        env_detail["remediation"] = f"chmod 600 {env_path}" if str(env_path).startswith(str(Path.home())) else f"sudo chmod 644 {env_path}  # or sudo chgrp <group> {env_path} && sudo chmod 640 {env_path}"
     elif resolved_url and not resolved_token:
         env_detail["remediation"] = f"inferbench setup --control-url {resolved_url}"
     add_check(

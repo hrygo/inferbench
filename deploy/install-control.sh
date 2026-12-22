@@ -552,10 +552,7 @@ CONTROL_URL="http://${URL_HOST}:${CONTROL_PORT}"
 USERS_FILE="${ENV_DIR}/users.json"
 NEW_ADMIN_TOKEN=""
 if [[ ! -f "$USERS_FILE" ]]; then
-  ADMIN_LABEL="${INSTALL_USER:-inferbench-admin}"
-  if [[ "${ADMIN_LABEL,,}" == "admin" ]]; then
-    ADMIN_LABEL="inferbench-admin"
-  fi
+  ADMIN_LABEL="${INSTALL_USER:-initial-admin}"
   NEW_ADMIN_TOKEN="$("$RUNTIME_PYTHON" -c 'import secrets; print("ib_" + secrets.token_urlsafe(24))')"
   "$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEW_ADMIN_TOKEN" <<'PY'
 import datetime, hashlib, json, os, pathlib, secrets, sys
@@ -705,6 +702,11 @@ if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" ]]; then
       [[ -d "$skill_dir" ]] || continue
       ln -sfn "$skill_dir" "${USER_SKILLS_DIR}/$(basename "$skill_dir")"
     done
+    if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
+      ln -sfn "${CUR_LINK}/AGENTS.md" "${INSTALL_HOME}/.agents/AGENTS.md"
+      ln -sfn "${CUR_LINK}/AGENTS.md" "${USER_SKILLS_DIR}/AGENTS.md"
+      chown -h "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${INSTALL_HOME}/.agents/AGENTS.md" "${USER_SKILLS_DIR}/AGENTS.md" 2>/dev/null || true
+    fi
     chown -h "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${USER_SKILLS_DIR}"/inferbench-* 2>/dev/null || true
     chown "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${INSTALL_HOME}/.agents" "$USER_SKILLS_DIR" 2>/dev/null || true
     if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
@@ -741,6 +743,9 @@ if [[ -n "${DSH_SKILLS_TARGET:-}" ]]; then
     [[ -d "$skill_dir" ]] || continue
     ln -sfn "$skill_dir" "${DSH_SKILLS_TARGET}/$(basename "$skill_dir")"
   done
+  if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
+    ln -sfn "${CUR_LINK}/AGENTS.md" "${DSH_SKILLS_TARGET}/AGENTS.md"
+  fi
 fi
 
 # Seed agent installers (sibling .run files and/or the offline kit tar) into the

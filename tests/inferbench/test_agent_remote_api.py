@@ -109,9 +109,12 @@ class TestAgentRemoteApi(unittest.TestCase):
             self.assertIn("application/zip", bundle.headers["content-type"])
             with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
                 names = set(archive.namelist())
+            self.assertIn("AGENTS.md", names)
             self.assertIn("inferbench-operator/SKILL.md", names)
             self.assertIn("inferbench-operator/references/remote-agent-api.md", names)
             self.assertIn("inferbench-analysis/SKILL.md", names)
+            self.assertIn("inferbench-admin/SKILL.md", names)
+            self.assertIn("inferbench-onboarding/SKILL.md", names)
             self.assertEqual(sum(1 for name in names if name.endswith("/SKILL.md")), 10)
 
     def test_custom_skills_dir_is_used_when_explicit(self) -> None:

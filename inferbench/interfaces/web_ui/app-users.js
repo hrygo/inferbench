@@ -5,6 +5,8 @@ let usersCache = [];
 
 function _userControlOrigin() {
   try {
+    const advertised = state && state.health && state.health.control_url ? String(state.health.control_url).trim().replace(/\/+$/, "") : "";
+    if (advertised) return advertised;
     return window.location && window.location.origin ? window.location.origin : "http://127.0.0.1:8800";
   } catch (err) {
     return "http://127.0.0.1:8800";
@@ -63,7 +65,7 @@ function renderUsersList() {
     return;
   }
   listEl.innerHTML = usersCache.map((u) => {
-    const uid = String(u.id || "");
+    const uid = String(u.user_id || u.id || "");
     const name = String(u.name || uid);
     const role = String(u.role || "user").toLowerCase();
     const status = String(u.status || "active").toLowerCase();
@@ -74,7 +76,7 @@ function renderUsersList() {
     const statusBadge = isActive
       ? '<span class="badge badge--ok">启用</span>'
       : '<span class="badge badge--warn">已停用</span>';
-    const lastUsed = u.last_used_at ? ("最近使用：" + fmtTime(u.last_used_at)) : "尚未使用";
+    const lastUsed = u.last_used_at ? ("最近使用：" + formatDateTime(u.last_used_at)) : "尚未使用";
     const note = u.note ? (" · " + u.note) : "";
     return (
       '<div class="user-row" data-user-id="' + esc(uid) + '" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border-subtle,rgba(128,128,128,.2));border-radius:10px;margin-bottom:8px;">' +
@@ -119,7 +121,7 @@ async function openUsersDialog() {
   if (cliCmd) cliCmd.textContent = _buildCliSetupCmd("<YOUR_PERSONAL_TOKEN>");
   _showIssuedTokenBox("", "");
   if (adminPanel) adminPanel.hidden = !isAdmin();
-  openDialogSmooth(dlg);
+  if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
   if (isAdmin()) await loadUsersList();
 }
 
@@ -162,7 +164,7 @@ async function handleUserActionClick(ev) {
   const rotateBtn = target.closest("[data-user-rotate]");
   if (rotateBtn) {
     const uid = rotateBtn.getAttribute("data-user-rotate");
-    const u = usersCache.find((item) => String(item.id) === uid);
+    const u = usersCache.find((item) => String(item.user_id || item.id || "") === uid);
     if (!window.confirm("确认为用户「" + ((u && u.name) || uid) + "」轮换令牌？旧令牌将立即失效。")) return;
     try {
       const res = await fetchJson("/v1/users/" + encodeURIComponent(uid) + "/rotate-token", {
@@ -198,7 +200,7 @@ async function handleUserActionClick(ev) {
   const delBtn = target.closest("[data-user-delete]");
   if (delBtn) {
     const uid = delBtn.getAttribute("data-user-delete");
-    const u = usersCache.find((item) => String(item.id) === uid);
+    const u = usersCache.find((item) => String(item.user_id || item.id || "") === uid);
     if (!window.confirm("确认永久删除用户「" + ((u && u.name) || uid) + "」？该用户令牌将立即失效。")) return;
     try {
       await fetchJson("/v1/users/" + encodeURIComponent(uid), {
@@ -226,6 +228,10 @@ function wireUsersEvents() {
   const copyIssuedCmdBtn = $("btn-users-copy-issued-cmd");
 
   if (openBtn) openBtn.addEventListener("click", () => { void openUsersDialog(); });
+  if (dlg) {
+    bindDialogLightDismiss(dlg);
+    dlg.addEventListener("close", () => { _showIssuedTokenBox("", ""); });
+  }
   if (closeX && dlg) closeX.addEventListener("click", () => { void closeDialogSmooth(dlg); });
   if (closeBtn && dlg) closeBtn.addEventListener("click", () => { void closeDialogSmooth(dlg); });
   if (createForm) createForm.addEventListener("submit", (ev) => { void handleCreateUser(ev); });
@@ -241,6 +247,12 @@ function wireUsersEvents() {
       dlSkillsBtn.disabled = true;
       try {
         const resp = await fetch("/v1/agent/bundle", { headers: authHeaders() });
+        if (resp.status === 401) {
+          setToken("");
+          state.connected = false;
+          window.dispatchEvent(new CustomEvent("inferbench:auth-expired"));
+          throw new Error("Token 无效或已失效，请重新登录");
+        }
         if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
         const blob = await resp.blob();
         const url = window.URL.createObjectURL(blob);
