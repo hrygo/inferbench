@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.domain.models import LoadGenEngine, StageSpec
-from inferbench.ports.loadgen import LoadGenExecutionResult, LoadGenPort
+from inferbench.ports.loadgen import LoadGenExecutionResult, LoadGenPort, ProgressCallback
 
 
 class LoadGenRouter:
@@ -31,7 +31,7 @@ class LoadGenRouter:
         *,
         work_dir: Path,
         job_id: str = "",
-        progress_cb: Any = None,
+        progress_cb: ProgressCallback | None = None,
     ) -> LoadGenExecutionResult:
         allow_fallback = bool(spec.extra_params.get("allow_fallback_httpx", False))
         try:
@@ -41,7 +41,7 @@ class LoadGenRouter:
                 return self._run_httpx_fallback(spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
             raise
         try:
-            return self._invoke_engine(engine, spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
+            return engine.run(spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
         except Exception as exc:
             if (
                 allow_fallback
@@ -51,35 +51,18 @@ class LoadGenRouter:
                 return self._run_httpx_fallback(spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
             raise
 
-    def _invoke_engine(
-        self,
-        engine: LoadGenPort,
-        spec: StageSpec,
-        *,
-        work_dir: Path,
-        job_id: str,
-        progress_cb: Any,
-    ) -> LoadGenExecutionResult:
-        if progress_cb is not None:
-            import inspect
-
-            sig = inspect.signature(engine.run)
-            if "progress_cb" in sig.parameters:
-                return engine.run(spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
-        return engine.run(spec, work_dir=work_dir, job_id=job_id)
-
     def _run_httpx_fallback(
         self,
         spec: StageSpec,
         *,
         work_dir: Path,
         job_id: str,
-        progress_cb: Any,
+        progress_cb: ProgressCallback | None,
     ) -> LoadGenExecutionResult:
         httpx_eng = self._engines.get(LoadGenEngine.HTTPX)
         if httpx_eng is None or not httpx_eng.supports(spec.profile):
             raise ValueError(f"No httpx fallback available for profile {spec.profile!r}")
-        res = self._invoke_engine(httpx_eng, spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
+        res = httpx_eng.run(spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
         meta = dict(res.extra_metadata)
         meta["fallback_from_engine"] = spec.engine.value
         return LoadGenExecutionResult(

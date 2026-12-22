@@ -1,21 +1,21 @@
-"""Thread-safe LiveRunTracker storing active stage progress & downsampled telemetry series."""
+"""Thread-safe ephemeral active-run tracker (time-series SSOT lives in TelemetryStorePort)."""
 
 from __future__ import annotations
 
 import threading
 import time
 from collections import OrderedDict
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from inferbench.domain.models import StageSpec
 
 
 class LiveRunTracker:
-    """In-memory bounded tracker for real-time observability across 24h runs."""
+    """Tracks ephemeral execution state of active runs for fast mission-control snapshots."""
 
-    def __init__(self, *, max_runs: int = 32, max_points: int = 180) -> None:
+    def __init__(self, *, max_runs: int = 32) -> None:
         self._max_runs = max(4, int(max_runs))
-        self._max_points = max(20, int(max_points))
         self._lock = threading.Lock()
         self._runs: OrderedDict[str, dict[str, Any]] = OrderedDict()
 
@@ -35,6 +35,7 @@ class LiveRunTracker:
                 "active_seq_no": None,
                 "active_stage_name": "",
                 "progress": {},
+                "latest_telemetry": {},
                 "stages": [
                     {
                         "seq_no": s.seq_no,
@@ -45,9 +46,6 @@ class LiveRunTracker:
                     }
                     for s in stages
                 ],
-                "telemetry": [],
-                "telemetry_stride": 1,
-                "telemetry_seen": 0,
                 "updated_at_epoch": time.time(),
             }
             self._runs.move_to_end(run_id)
@@ -67,6 +65,7 @@ class LiveRunTracker:
                 return
             rec["active_seq_no"] = seq_no
             rec["active_stage_name"] = stage_name
+            rec["progress"] = {}
             rec["updated_at_epoch"] = time.time()
             for st in rec["stages"]:
                 if st["seq_no"] == seq_no:
@@ -93,29 +92,22 @@ class LiveRunTracker:
             rec = self._runs.get(run_id)
             if rec is None:
                 return
-            seen = rec["telemetry_seen"] + 1
-            rec["telemetry_seen"] = seen
-            stride = rec["telemetry_stride"]
-            if (seen - 1) % stride != 0:
-                return
-            series: list[dict[str, Any]] = rec["telemetry"]
-            series.append(
-                {
-                    "elapsed_sec": round(time.monotonic() - rec["started_monotonic"], 1),
-                    "ts_ns": sample.get("ts_ns"),
-                    "hbm_peak_pct": sample.get("hbm_peak_pct"),
-                    "host_ram_pct": sample.get("host_ram_pct"),
-                    "host_cpu_pct": sample.get("host_cpu_pct"),
-                    "engine_cache_hit_rate": sample.get("engine_cache_hit_rate"),
-                    "engine_retracted_total": sample.get("engine_retracted_total"),
-                    "ttft_p95_ms": rec["progress"].get("ttft_p95_ms"),
-                    "current_tps": rec["progress"].get("current_tps"),
-                }
-            )
-            if len(series) > self._max_points:
-                # Stride compaction preserves start-to-current timeline over 24h runs
-                rec["telemetry"] = series[::2]
-                rec["telemetry_stride"] = stride * 2
+            rec["latest_telemetry"] = {
+                "ts_ns": sample.get("ts_ns"),
+                "node_id": sample.get("node_id"),
+                "hbm_peak_pct": sample.get("hbm_peak_pct"),
+                "card_util_avg_pct": sample.get("card_util_avg_pct"),
+                "card_util_imbalance_pct": sample.get("card_util_imbalance_pct"),
+                "card_temp_max_c": sample.get("card_temp_max_c"),
+                "card_power_total_w": sample.get("card_power_total_w"),
+                "host_ram_pct": sample.get("host_ram_pct"),
+                "cpu_util_pct": sample.get("cpu_util_pct"),
+                "engine_kv_cache_usage_pct": sample.get("engine_kv_cache_usage_pct"),
+                "engine_cache_hit_rate": sample.get("engine_cache_hit_rate"),
+                "engine_running_requests": sample.get("engine_running_requests"),
+                "engine_queue_depth": sample.get("engine_queue_depth"),
+                "engine_retracted_total": sample.get("engine_retracted_total"),
+            }
             rec["updated_at_epoch"] = time.time()
 
     def mark_stage_finished(
@@ -162,14 +154,7 @@ class LiveRunTracker:
                 "active_seq_no": rec["active_seq_no"],
                 "active_stage_name": rec["active_stage_name"],
                 "progress": dict(rec["progress"]),
+                "latest_telemetry": dict(rec["latest_telemetry"]),
                 "stages": [dict(s) for s in rec["stages"]],
-                "telemetry_points": len(rec["telemetry"]),
                 "updated_at_epoch": rec["updated_at_epoch"],
             }
-
-    def telemetry_series(self, run_id: str) -> list[dict[str, Any]]:
-        with self._lock:
-            rec = self._runs.get(run_id)
-            if rec is None:
-                return []
-            return [dict(pt) for pt in rec["telemetry"]]

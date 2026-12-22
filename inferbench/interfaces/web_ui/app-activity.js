@@ -14,11 +14,13 @@ const EVENT_TYPE_META = {
   stage_completed: { label: "阶段完成", cat: "experiment" },
   stage_failed: { label: "阶段失败", cat: "experiment" },
   safety_gate_tripped: { label: "红线熔断", cat: "experiment" },
+  observability_alert: { label: "观测告警", cat: "node" },
   lease_renew_warning: { label: "租约告警", cat: "node" },
   lease_renewed: { label: "租约恢复", cat: "node" },
   node_registered: { label: "节点注册", cat: "node" },
   node_deleted: { label: "节点移除", cat: "node" },
   preflight_collected: { label: "S0 预检", cat: "node" },
+  topology_changed: { label: "拓扑变更", cat: "node" },
   node_deploy_started: { label: "Agent 部署", cat: "node" },
   node_deploy_completed: { label: "部署完成", cat: "node" },
   export_created: { label: "快照导出", cat: "export" }
@@ -85,9 +87,16 @@ function pushActivityEvent(raw) {
     if (typeof ingestTelemetrySampleEvent === "function") ingestTelemetrySampleEvent(parsed);
     return parsed;
   }
+  if (parsed && parsed.type === "node_telemetry") {
+    if (typeof ingestNodeTelemetryEvent === "function") ingestNodeTelemetryEvent(parsed);
+    return parsed;
+  }
   if (parsed && parsed.type === "stage_progress") {
     if (typeof ingestLiveProgressEvent === "function") ingestLiveProgressEvent(parsed);
     return parsed;
+  }
+  if (parsed && parsed.type === "topology_changed" && typeof loadGlobalTopology === "function") {
+    void loadGlobalTopology();
   }
   const meta = classifyEvent(parsed);
   const item = {

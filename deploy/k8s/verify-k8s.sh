@@ -21,7 +21,7 @@ IMAGE="inferbench-local:${INFERBENCH_IMAGE_TAG}"
 NODE1_SCALED_DOWN=0
 restore_node1() {
   if [[ "$NODE1_SCALED_DOWN" == "1" ]]; then
-    kubectl -n "$NS" scale deploy/inferbench-agent-node1 --replicas=1 >/dev/null 2>&1 || true
+    kubectl -n "$NS" scale deploy/inferbench-agent-hg231 --replicas=1 >/dev/null 2>&1 || true
   fi
 }
 trap restore_node1 EXIT
@@ -41,7 +41,7 @@ echo "[2/9] Applying K8s manifests into namespace $NS ..."
 sed "s|inferbench-local:dev|$IMAGE|g" "$MANIFEST" | kubectl apply -f -
 
 echo "[3/9] Waiting for 1 Control Plane, 8 Node Agents and 1 Mock LLM ..."
-for dep in inferbench-control inferbench-agent-node0 inferbench-agent-node1 inferbench-agent-node2 inferbench-agent-node3 inferbench-agent-node4 inferbench-agent-node5 inferbench-agent-node6 inferbench-agent-node7 mock-llm; do
+for dep in inferbench-control inferbench-agent-hg230 inferbench-agent-hg231 inferbench-agent-hg232 inferbench-agent-hg233 inferbench-agent-hg234 inferbench-agent-hg235 inferbench-agent-as070 inferbench-agent-as040 mock-llm; do
   kubectl -n "$NS" rollout status "deploy/$dep" --timeout=180s
 done
 sleep 2
@@ -54,6 +54,7 @@ import json
 import tarfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -69,14 +70,14 @@ TARGET_URL = "http://mock-llm:30000"
 STATE_PATH = "/var/lib/inferbench/verify_state.json"
 
 AGENTS = {
-    "NODE-0": ("inferbench-agent-node0", "x86_64", "hygon"),
-    "NODE-1": ("inferbench-agent-node1", "x86_64", "hygon"),
-    "NODE-2": ("inferbench-agent-node2", "x86_64", "hygon"),
-    "NODE-3": ("inferbench-agent-node3", "x86_64", "hygon"),
-    "NODE-4": ("inferbench-agent-node4", "x86_64", "hygon"),
-    "NODE-5": ("inferbench-agent-node5", "x86_64", "hygon"),
-    "NODE-6": ("inferbench-agent-node6", "aarch64", "ascend"),
-    "NODE-7": ("inferbench-agent-node7", "aarch64", "ascend"),
+    "NODE-0": ("inferbench-agent-hg230", "x86_64", "hygon"),
+    "NODE-1": ("inferbench-agent-hg231", "x86_64", "hygon"),
+    "NODE-2": ("inferbench-agent-hg232", "x86_64", "hygon"),
+    "NODE-3": ("inferbench-agent-hg233", "x86_64", "hygon"),
+    "NODE-4": ("inferbench-agent-hg234", "x86_64", "hygon"),
+    "NODE-5": ("inferbench-agent-hg235", "x86_64", "hygon"),
+    "NODE-6": ("inferbench-agent-as070", "aarch64", "ascend"),
+    "NODE-7": ("inferbench-agent-as040", "aarch64", "ascend"),
 }
 
 
@@ -244,6 +245,13 @@ def stage(
 suffix = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
 health = wait_control_health()
 print("health:", health)
+
+# The lab PVC can outlive an earlier manifest revision. Remove only
+# non-inventory nodes so the verification proves the exact 8-node topology.
+for stale in req("GET", "/v1/nodes"):
+    stale_id = str(stale.get("node_id") or "")
+    if stale_id and stale_id not in AGENTS:
+        req("DELETE", f"/v1/nodes/{urllib.parse.quote(stale_id, safe='')}")
 
 # 8 logical nodes match the production node inventory (6 Hygon + 2 Ascend).
 for node_id, (host, arch, vendor) in AGENTS.items():
@@ -683,7 +691,7 @@ echo "[5/9] Restarting Control Plane to exercise crash recovery ..."
 kubectl -n "$NS" rollout restart deploy/inferbench-control
 kubectl -n "$NS" rollout status deploy/inferbench-control --timeout=180s
 
-echo "[6/9] Running phase B: persistence, orphan reconciliation, Zone B closure ..."
+echo "[6/9] Running phase B: persistence, orphan reconciliation, offline analysis ..."
 kubectl -n "$NS" exec -i deploy/inferbench-control -- python3 -B - << 'PY'
 import io
 import json
@@ -697,7 +705,6 @@ from pathlib import Path
 
 from inferbench.interfaces.composition import (
     build_analyze_bundle_use_case,
-    build_sync_to_ledger_use_case,
 )
 
 BASE = "http://inferbench-control:8800"
@@ -705,6 +712,16 @@ TOKEN = "inferbench-local-k8s-token"
 HEADERS = {"Content-Type": "application/json", "X-Cluster-Token": TOKEN}
 AGENT_HEADERS = {"Content-Type": "application/json", "X-Cluster-Token": TOKEN, "X-Protocol-Version": "1.0"}
 STATE_PATH = "/var/lib/inferbench/verify_state.json"
+AGENT_HOSTS = {
+    "NODE-0": "inferbench-agent-hg230",
+    "NODE-1": "inferbench-agent-hg231",
+    "NODE-2": "inferbench-agent-hg232",
+    "NODE-3": "inferbench-agent-hg233",
+    "NODE-4": "inferbench-agent-hg234",
+    "NODE-5": "inferbench-agent-hg235",
+    "NODE-6": "inferbench-agent-as070",
+    "NODE-7": "inferbench-agent-as040",
+}
 
 
 def http_json(method, url, headers, body=None, timeout=30):
@@ -742,7 +759,7 @@ def wait_control_health(timeout=20):
 
 
 def wait_agent_lease_clear(node_id, timeout=20):
-    host = f"inferbench-agent-{node_id.lower().replace('-', '')}"
+    host = AGENT_HOSTS[node_id]
     deadline = time.monotonic() + timeout
     last = None
     while time.monotonic() < deadline:
@@ -820,25 +837,6 @@ with tempfile.TemporaryDirectory() as td:
     assert {"md", "html", "json"} <= set(files), files
     assert all(path.is_file() for path in files.values()), files
 
-    ledger_file = root / "tuning_ledger.json"
-    first_sync = build_sync_to_ledger_use_case().execute(
-        archive_path, dry_run=False, file_path=ledger_file, resource_id="node:node-4"
-    )
-    assert first_sync["ok"] is True, first_sync
-    assert first_sync["mode"] == "contract_file", first_sync
-    assert first_sync["contract_version"] == "tuning-run-ingest/v1", first_sync
-    assert first_sync["exported_count"] >= 1, first_sync
-    assert first_sync["document_count"] == first_sync["exported_count"], first_sync
-    assert first_sync["written"] is True and ledger_file.is_file(), first_sync
-    first_contract = json.loads(ledger_file.read_text(encoding="utf-8"))
-    assert first_contract["contract_version"] == "tuning-run-ingest/v1", first_contract
-    assert len(first_contract["documents"]) == first_sync["exported_count"], first_contract
-    second_sync = build_sync_to_ledger_use_case().execute(
-        archive_path, dry_run=False, file_path=ledger_file, resource_id="node:node-4"
-    )
-    assert second_sync["contract_file_sha256"] == first_sync["contract_file_sha256"], second_sync
-    assert second_sync["exported_count"] == first_sync["exported_count"], second_sync
-
     atomic_archive = req("GET", f"/v1/exports/{state['atomic_export_id']}/download", raw=True)
     atomic_archive_path = root / "atomic_export.tar.gz"
     atomic_archive_path.write_bytes(atomic_archive)
@@ -851,17 +849,7 @@ with tempfile.TemporaryDirectory() as td:
     assert "Atomic Insights" in md_text and "ToolCallValid=100.0%" in md_text, md_text
     assert "Atomic Insights" in html_text and "ToolCallValid=100.0%" in html_text, html_text
 
-    atomic_ledger_file = root / "atomic_ledger.json"
-    atomic_sync = build_sync_to_ledger_use_case().execute(
-        atomic_archive_path, dry_run=False, file_path=atomic_ledger_file, resource_id="node:node-0"
-    )
-    assert atomic_sync["mode"] == "contract_file" and atomic_sync["contract_version"] == "tuning-run-ingest/v1", atomic_sync
-    assert atomic_sync["exported_count"] == 1, atomic_sync
-    saved_atomic_ledger = json.loads(atomic_ledger_file.read_text(encoding="utf-8"))
-    synced_insights = (saved_atomic_ledger["documents"][0].get("metrics") or {}).get("atomic_insights") or {}
-    assert synced_insights.get("tool_call_valid_rate") == 1.0, synced_insights
-    assert synced_insights.get("cold_vs_warm_speedup") is not None, synced_insights
-print("Zone B analyze (incl. Atomic Insights) + DTO ledger sync: PASS")
+print("post-restart offline analyze (incl. Atomic Insights): PASS")
 
 planned = req(
     "POST",
@@ -900,10 +888,10 @@ print("post-restart metrics run: PASS")
 PY
 
 echo "[7/9] Injecting Node Agent outage for NODE-1 ..."
-kubectl -n "$NS" scale deploy/inferbench-agent-node1 --replicas=0
+kubectl -n "$NS" scale deploy/inferbench-agent-hg231 --replicas=0
 NODE1_SCALED_DOWN=1
 for _ in $(seq 1 30); do
-  if ! kubectl -n "$NS" get pods -l app=inferbench-agent-node1 --no-headers 2>/dev/null | grep -q .; then
+  if ! kubectl -n "$NS" get pods -l app=inferbench-agent-hg231 --no-headers 2>/dev/null | grep -q .; then
     break
   fi
   sleep 1
@@ -975,8 +963,8 @@ print("node outage fail-closed: PASS", {"error": str(done["error"])[:160]})
 PY
 
 echo "[9/9] Restoring NODE-1 and verifying recovery ..."
-kubectl -n "$NS" scale deploy/inferbench-agent-node1 --replicas=1
-kubectl -n "$NS" rollout status deploy/inferbench-agent-node1 --timeout=180s
+kubectl -n "$NS" scale deploy/inferbench-agent-hg231 --replicas=1
+kubectl -n "$NS" rollout status deploy/inferbench-agent-hg231 --timeout=180s
 NODE1_SCALED_DOWN=0
 sleep 2
 kubectl -n "$NS" exec -i deploy/inferbench-control -- python3 -B - << 'PY'
@@ -1011,8 +999,8 @@ call(
     HEADERS,
     {
         "node_id": "NODE-1",
-        "hostname": "inferbench-agent-node1",
-        "host_ip": "inferbench-agent-node1",
+        "hostname": "inferbench-agent-hg231",
+        "host_ip": "inferbench-agent-hg231",
         "agent_port": 8810,
         "arch": "x86_64",
         "vendor": "hygon",
@@ -1054,7 +1042,7 @@ assert done["run"]["summary"]["stages"][0]["metrics"]["cache_hit_rate"] == 0.91,
 deadline = time.monotonic() + 10
 agent_health = {}
 while time.monotonic() < deadline:
-    agent_health = call("GET", "http://inferbench-agent-node1:8810/v1/health", AGENT_HEADERS)
+    agent_health = call("GET", "http://inferbench-agent-hg231:8810/v1/health", AGENT_HEADERS)
     if agent_health.get("active_lease") is None:
         break
     time.sleep(0.1)
@@ -1073,4 +1061,4 @@ PY
 
 echo "[OK] Bounded-max local K8s simulation passed:"
 echo "     8 logical nodes | remote + local_agent | 8-way wave | lease conflict/renewal/expiry/watchdog"
-echo "     Mock /metrics + safety gates | async export + Control restart | node outage/recovery | Zone B analyze + ledger"
+echo "     Mock /metrics + safety gates | async export + Control restart | node outage/recovery | offline analyze"

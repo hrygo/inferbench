@@ -25,7 +25,11 @@ function connectSSE() {
   };
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
-    pushActivityEvent(ev.data);
+    const parsed = pushActivityEvent(ev.data);
+    const evType = parsed && parsed.type ? String(parsed.type) : "";
+    if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
+      return;
+    }
     scheduleRefresh(250);
   };
   current.onerror = function () {
@@ -38,7 +42,8 @@ function wireKeyboardShortcuts() {
   document.addEventListener("keydown", (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       if (!state.connected) return;
-      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open) return;
+      const observeDialog = $("node-observe-dialog");
+      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open || (observeDialog && observeDialog.open)) return;
       ev.preventDefault();
       setView("runs", { preserveScroll: true });
       ui.expSearch.focus({ preventScroll: true });
@@ -54,6 +59,8 @@ function init() {
   wireComposeEvents();
   wireRunsEvents();
   wireAddNodeEvents();
+  if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
+  if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
 

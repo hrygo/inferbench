@@ -32,7 +32,7 @@ class _StubLoadGen:
     def supports(self, profile: str) -> bool:
         return True
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: object = None) -> LoadGenExecutionResult:
         return LoadGenExecutionResult(
             normalized=NormalizedBenchResult(
                 engine=LoadGenEngine.HTTPX,

@@ -18,6 +18,7 @@ from inferbench.domain.models import (
     RunStage,
     TelemetrySample,
 )
+from inferbench.domain.observability import ObservabilityEvent, RunProgressSample
 
 
 class NodeRepoPort(Protocol):
@@ -100,6 +101,56 @@ class JobExportRepoPort(Protocol):
     def list_exports(self, *, status: str | None = None) -> list[dict[str, Any]]: ...
 
 
+class TopologyRepoPort(Protocol):
+    """Mutable node topology snapshots, bounded revision history, and change events."""
+
+    def upsert_node_topology(
+        self,
+        node_id: str,
+        *,
+        schema_version: str,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        snapshot: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> None: ...
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any] | None: ...
+    def list_node_topologies(self) -> list[dict[str, Any]]: ...
+
+    def append_topology_revision(
+        self,
+        revision_id: str,
+        node_id: str,
+        *,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        diff_summary: dict[str, Any],
+        snapshot: dict[str, Any],
+        keep_latest: int = 30,
+    ) -> None: ...
+
+    def list_topology_revisions(self, node_id: str, *, limit: int = 20) -> list[dict[str, Any]]: ...
+
+    def append_topology_change_events(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        keep_latest: int = 500,
+    ) -> None: ...
+
+    def list_topology_change_events(
+        self,
+        *,
+        node_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]: ...
+
+
 class ExperimentRepoPort(
     NodeRepoPort,
     ExperimentPlanRepoPort,
@@ -107,6 +158,7 @@ class ExperimentRepoPort(
     LeaseRepoPort,
     AuditRepoPort,
     JobExportRepoPort,
+    TopologyRepoPort,
     Protocol,
 ):
     """Composite transactional metadata repository on the control plane."""
@@ -157,3 +209,108 @@ class EvidenceRepositoryPort(Protocol):
     def seal_revision(self, record: Mapping[str, Any], arms: Iterable[Mapping[str, Any]]) -> Mapping[str, Any]: ...
 
     def backup_to(self, target: Path) -> Path: ...
+
+
+class NodeTelemetryRepoPort(Protocol):
+    """Node-level raw/rollup time-series telemetry and hot runtime snapshot persistence."""
+
+    def insert_node_samples(
+        self,
+        samples: Iterable[tuple[TelemetrySample, Mapping[str, Any]]],
+    ) -> int: ...
+
+    def upsert_node_snapshot(
+        self,
+        node_id: str,
+        *,
+        ts_ns: int | None = None,
+        updated_at: str | None = None,
+        source_mode: str | None = None,
+        active_run_id: str | None = None,
+        sample: Mapping[str, Any] | None = None,
+        processes: Iterable[Mapping[str, Any]] | None = None,
+        models: Iterable[Mapping[str, Any]] | None = None,
+        sampler_status: Mapping[str, Any] | None = None,
+        last_synced_ts_ns: int | None = None,
+        health_summary: Mapping[str, Any] | None = None,
+    ) -> None: ...
+
+    def get_node_snapshot(self, node_id: str) -> dict[str, Any] | None: ...
+
+    def list_node_snapshots(self) -> list[dict[str, Any]]: ...
+
+    def delete_node_snapshot(self, node_id: str) -> None: ...
+
+    def query_node_telemetry(
+        self,
+        node_id: str,
+        *,
+        since_ts_ns: int,
+        until_ts_ns: int | None = None,
+        granularity: str = "auto",
+        limit: int = 240,
+    ) -> dict[str, Any]: ...
+
+    def run_rollup_and_retention(
+        self,
+        *,
+        now_ns: int | None = None,
+        raw_idle_ttl_sec: int = 72 * 3600,
+        raw_exp_ttl_sec: int = 14 * 86400,
+        rollup_1m_ttl_sec: int = 30 * 86400,
+        rollup_15m_ttl_sec: int = 90 * 86400,
+        progress_ttl_sec: int = 30 * 86400,
+        event_ttl_sec: int = 90 * 86400,
+    ) -> dict[str, int]: ...
+
+
+class RunObservabilityRepoPort(Protocol):
+    """In-experiment loadgen progress and run-scoped hardware/engine time-series queries."""
+
+    def insert_run_progress(self, sample: RunProgressSample) -> None: ...
+
+    def query_run_progress(
+        self,
+        run_id: str,
+        *,
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        limit: int = 240,
+    ) -> list[dict[str, Any]]: ...
+
+    def query_run_telemetry(
+        self,
+        run_id: str,
+        *,
+        node_ids: tuple[str, ...] = (),
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        limit: int = 240,
+    ) -> list[dict[str, Any]]: ...
+
+
+class ObservabilityEventRepoPort(Protocol):
+    """Unified timeline annotations and threshold alert persistence."""
+
+    def append_observability_events(self, events: Iterable[ObservabilityEvent]) -> int: ...
+
+    def query_observability_events(
+        self,
+        *,
+        node_id: str | None = None,
+        run_id: str | None = None,
+        experiment_id: str | None = None,
+        severity: str | None = None,
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]: ...
+
+
+class TelemetryStorePort(
+    NodeTelemetryRepoPort,
+    RunObservabilityRepoPort,
+    ObservabilityEventRepoPort,
+    Protocol,
+):
+    """Composite control-plane time-series store for fleet & experiment observability."""

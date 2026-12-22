@@ -1,59 +1,79 @@
-# deploy — Node & Control Plane Installers and Local Simulation Assets
+# deploy — One-Click Offline Installers and Kubernetes Acceptance
 
 ## Overview
 
-InferBench 部署边界：两个根级 Bash 安装器把离线工具包解包到版本目录、原子切换 `current` 符号链接、渲染 systemd 单元并在健康检查失败时自动回滚；`systemd/` 保存服务模板，`k8s/` 保存单机 Kubernetes 仿真所需的 Dockerfile、清单、Mock LLM 与验证脚本。
+InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、角色安装器 `deploy/install-control.sh` / `deploy/bootstrap-agent.sh` 与通用服务控制器 `deploy/inferbench-service.sh` 组成。安装器解包版本目录、原子切换 `current`、写入受保护的环境文件，并在 systemd 或纯进程模式下启动服务、做健康检查和失败回滚。
+
+`build-kit --emit-run` 在自包含离线包外生成三个 SHA-256 校验 `.run`：主入口 `inferbench-installer-<arch>-<build>.run`（内嵌统一安装器）以及兼容入口 `inferbench-control-*.run` / `inferbench-agent-*.run`。三个入口内嵌同一份离线 kit，目标机不需要宿主 Python、pip、curl 或外网。
+
+`deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中直接执行 `.run`，验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
 
 ## Interface
 
-- `deploy/bootstrap-agent.sh`：目标节点首次安装/原地升级入口，必需参数 `--control-url`、`--token`、`--kit-tar`，可选 `--node-id`、`--host-ip`、`--vendor`、`--port`（默认 8810）、`--install-root`（默认 `/opt/inferbench`）、`--version`、`--python-bin`。
-- `deploy/install-control.sh`：Control Plane 离线安装入口，必需 `--kit-tar`，可选 `--port`（默认 8800）、`--token`、`--install-root`、`--state-dir`、`--dsh-group`、`--python-bin`。
-- `deploy/systemd/inferbench-agent.service.tmpl` / `inferbench-control.service.tmpl`：由安装器替换 `__PLACEHOLDER__` 后写入 `/etc/systemd/system/` 的 systemd 单元模板。
-- `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：在 Docker Desktop Kubernetes 中运行 1 个 Control Plane、8 个逻辑 Node Agent（6 Hygon + 2 Ascend）与 Mock OpenAI/Prometheus 服务，覆盖租约、续租、冲突、过期、异步导出、Control 重启和节点故障演练。
+- `deploy/install-inferbench.sh`：统一入口，必需 `--kit-tar`；`--mode all|control|agent`（默认 `all`，`join` 为 `agent` 别名）。支持 `--install-root`、`--env-dir`、`--service-manager auto|systemd|process|none`、`--token`、`--token-file`、`--python-bin`、`--version`、`--allow-non-root`；控制面参数 `--control-port`、`--state-dir`、`--advertise-host`、`--dsh-group`；Agent 参数 `--control-url`、`--agent-port`、`--node-id`、`--host-ip`、`--vendor`、`--work-dir`、`--keep-releases`。
+- `deploy/install-control.sh`：Control Plane 安装/升级入口，参数覆盖 `--port`、`--token`、`--token-file`、`--install-root`、`--state-dir`、`--env-dir`、`--advertise-host`、`--service-manager`、`--dsh-group`、`--python-bin`、`--version`。
+- `deploy/bootstrap-agent.sh`：目标节点安装/升级入口，必需 `--control-url`、token（`--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN`）与 `--kit-tar`；支持 `--node-id`、`--host-ip`、`--vendor`、`--port`、`--install-root`、`--work-dir`、`--env-dir`、`--keep-releases`、`--service-manager`、`--python-bin`、`--version`、`--allow-non-root`。
+- `deploy/inferbench-service.sh`：安装为 `<install-root>/bin/inferbench-service`；接口 `inferbench-service <control|agent> <start|stop|restart|status|logs> [line-count]`，自动按安装时记录使用 systemd 或进程托管。
+- `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
+- `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
+- `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
 
 ## Invariants
 
-### 安装器与回滚
+### Self-extracting installers
 
-- 两个安装器均使用 `set -euo pipefail`；缺少可执行 `runtime/bin/python3` 时在切换 `current` 前失败（除非显式传入可执行的 Python 3.14 `--python-bin`，该解释器须能加载 `pydeps/`）。
-- `build-kit --emit-run` 生成的 `.run` 仅在自包含 kit 上产生：shell 头先校验内嵌载荷 SHA-256，再只解出对应安装脚本并以 `--kit-tar` 调用；校验失败不得执行安装脚本，暂存目录在成功或失败后都必须清理。
-- 离线包按独立 `inferbench` 发行树交付，必须包含仓库根 `pyproject.toml`；两个安装器在导入依赖前校验 `inferbench.__file__` 位于当前 release 目录，避免误用宿主源码。
-- 固定顺序：解包 → runtime/import/manifest 校验 → 原子切换 `current` → 写环境文件 → 安装/重启 unit → 60 秒健康 watchdog → 失败回滚。切换/回滚统一使用 `ln -sfn <release> current.next && mv -Tf current.next current`，且仅当上一版本目录仍存在时回滚。
-- Agent watchdog 必须同时发送 `X-Cluster-Token` 与 `X-Protocol-Version: 1.0`；Control watchdog 请求无认证头的 `/v1/health`。
-- `kit_manifest.json` 可选；存在时其中每个 `bundled_external_tools` 都必须通过 `inferbench ... toolchain status --require <tool>`，否则安装中止。
-- 凭据只写入权限 `600` 的 `/etc/inferbench/agent.env` 或 `control.env`；`dsh-client.env` 为组可读 `640` 并携带同一 cluster token，`DSH_GROUP` 按 `SUDO_USER`、`dsh` 组、空值的顺序确定。
-- Control 重装默认复用 `control.env` 中的 `INFERBENCH_CLUSTER_TOKEN`，仅在缺失且未传 `--token` 时生成随机 token；unit 管理只使用 `systemctl restart`，不得改为 `enable --now`。
-- 离线包必须包含两个安装脚本；`inferbench/application/fleet.py` 与 `inferbench/adapters/packaging/offline_kit_builder.py` 生成的命令字符串依赖这些路径，移动或重命名会破坏 bootstrap 与 quickstart。
+- `.run` shell 头先校验内嵌 payload 的 SHA-256，再只解出自包含 kit 内对应安装脚本；校验失败不得执行任何安装逻辑。暂存目录在成功、失败和校验失败后均清理。
+- `--verify-only` 只校验 payload 后退出；其余参数传给安装脚本。`--emit-run` 仅允许默认自包含 kit，源码模式必须拒绝。
+- 主 `.run` 的 mode 为 `all`，内嵌 `deploy/install-inferbench.sh`；兼容 role `.run` 分别内嵌控制面与 Agent 安装脚本。
+
+### 安装、启动与回滚
+
+- 安装器使用 `set -euo pipefail`。解包后校验 bundled runtime、`inferbench` 包位于 release 目录、`pyproject.toml` 存在、核心 Python 依赖可导入；存在 `kit_manifest.json` 时还必须校验架构与 `bundled_external_tools` 自检。
+- 根用户默认使用 `/opt/inferbench`、`/var/lib/inferbench*`、`/etc/inferbench`；非根自定义安装须传 `--allow-non-root` 并使用可写 `--install-root`，默认状态与环境路径落在安装根目录内。路径和环境变量禁止换行、shell 注入字符；集群 token 仅允许 URL-safe 字符。
+- 凭据写入 `0600` 的 `control.env` / `agent.env`；`dsh-client.env` 为 `0640`，携带同一 cluster token、控制面 URL 和自定义 `INFERBENCH_ENV_FILE`。Token 经由权限 `0600` 的临时文件传给子安装器，不出现在子进程命令行或日志。
+- `--service-manager auto` 仅在 PID 1 为运行中的 systemd（`/run/systemd/system` 存在）、安装器有 root 权限且模板存在时选择 `systemd`；容器、受限环境和其余场景自动选择 `process`。显式 `--service-manager systemd` 在不可用时必须失败并提示改用 `process`。
+- `systemd` 模式渲染 unit、`daemon-reload`、`enable`、`restart`；进程模式以 `nohup` 脱离父 shell，写 `<install-root>/run/*.pid` 与 manager/env-path 元数据，日志追加到 `<install-root>/logs/*.log`。两种模式均由 `inferbench-service` 提供一致的 `status/logs/restart` 体验。
+- 安装器先备份旧 release、环境文件、unit、wrapper、service helper 与服务元数据，再原子切换 `current`。启动后在 60 秒内使用包内 Python `urllib` 轮询健康端点，不依赖宿主 `curl`；失败时停止新服务、恢复旧 release/环境/unit/元数据并重启旧托管方式。跨托管方式升级（systemd ↔ process）会先停止旧服务再启动新服务。
+- Control 端口被占用时仅允许对同一安装根的既有服务原地升级；Agent 端口被占用时仅允许既有 unit 或活跃 PID 文件对应的升级。升级 default version 带 PID 后缀，避免同一秒重复安装复用未完成的 release 目录。
+- 默认 `--mode all` 依次安装控制面与本地 Agent：控制安装器生成或复用 token，统一入口从 `control.env` 读取后通过受限临时文件交给 Agent；Agent 通过 loopback 访问控制面，并以对外 `advertise-host` 注册。两者健康后统一入口轮询 `/v1/nodes` 确认节点 `online`，再执行 `inferbench doctor` 并要求 `control_plane=PASS`，否则返回非零。
+- `--mode agent` 同样在本地 Agent 健康后轮询控制面 `/v1/nodes`，确认目标节点已注册；`--mode control` 仅安装控制面。`--service-manager none` 仅用于静态铺包，不启动服务也不做运行时关联检查。
+- Control 重装默认复用 `control.env` 中的 token，仅在缺失且未显式传入时生成随机 token；systemd 管理只使用 `systemctl restart`，不得使用 `enable --now`。
 
 ### systemd 模板
 
-- 模板是惰性配置文本；安装器是唯一替换方：Agent 替换 `__INSTALL_ROOT__`、`__NODE_ID__`、`__VENDOR__`、`__AGENT_PORT__`、`__CONTROL_URL__`、`__WORK_DIR__`、`__PYTHON_BIN__`，Control 替换 `__INSTALL_ROOT__`、`__STATE_DIR__`、`__CONTROL_PORT__`、`__PYTHON_BIN__`。新增占位符必须同步安装器替换规则。
-- `WorkingDirectory` 始终经 `__INSTALL_ROOT__/current` 解析；`ExecStart` 默认使用 `__INSTALL_ROOT__/current/runtime/bin/python3`，显式 `--python-bin` 时使用传入的解释器路径；两者都不能指向版本化 `releases/<version>`。`EnvironmentFile` 使用可选前缀 `-`，由安装器重启 unit 前以 `600` 建立。
-- Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`，仅 Agent 设置 `OOMScoreAdjust=500`。
-- 当 `systemctl` 不在 `PATH` 或模板不存在时，安装器跳过 systemd 安装；Control 的后置健康检查仅在 `SYSTEMD_ACTIVE=1` 时执行。
+- 模板是惰性配置文本；安装器是唯一替换方。Control 替换 `__INSTALL_ROOT__`、`__STATE_DIR__`、`__CONTROL_PORT__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`；Agent 替换 `__INSTALL_ROOT__`、`__NODE_ID__`、`__VENDOR__`、`__AGENT_PORT__`、`__CONTROL_URL__`、`__WORK_DIR__`、`__PYTHON_BIN__` 及自定义 `EnvironmentFile`。
+- `WorkingDirectory` 始终经 `__INSTALL_ROOT__/current` 解析；`ExecStart` 默认使用 `__INSTALL_ROOT__/current/runtime/bin/python3`，显式 `--python-bin` 时使用传入解释器路径；两者都不能指向版本化 `releases/<version>`。包含空格的 `ExecStart` 参数在渲染时按 systemd 双引号规则转义。
+- `EnvironmentFile` 使用可选前缀 `-`，由安装器在重启 unit 前以 `600` 建立。Agent unit 使用 `Restart=always`、`RestartSec=3`、`LimitNOFILE=65535`、`MemoryMax=2G`、`OOMScoreAdjust=500`、`KillMode=control-group`；Control unit 使用 `MemoryMax=4G`、`KillMode=control-group`。
 
-### 本地 Kubernetes 仿真
+### 本地 Kubernetes 安装包验收
+
+- `verify-installer-k8s.sh` 必须显式接收 `INFERBENCH_RUN_INSTALLER`；按首个 Kubernetes 节点架构检查 `.run` 文件名并在对应 Docker platform 构建最小 Ubuntu 镜像。
+- 每次验收创建唯一隔离 namespace 与镜像 tag，token 只写入权限 `0600` 的临时 Secret 清单并以 `0400` 挂载；脚本通过 `EXIT` trap 删除自有 namespace、镜像与临时目录，不触碰其他 namespace。
+- 验收拓扑同时包含：独立 Control Deployment、独立 Agent Deployment（通过 Service DNS 与共享 token 关联）以及不传 `--mode` 的 all-in-one Deployment。三者均使用 `--service-manager process`，覆盖无 systemd 的 Kubernetes 容器环境。
+- 验收断言：三个 Deployment rollout 成功；独立 Agent 与 all-in-one 节点均注册为 `online`；控制容器内 `doctor` 的 `python_runtime`、`core_dependencies`、`client_env`、`control_plane` 均为 `PASS`；Web UI 返回 HTTP 200；`inferbench-service` 可查询两个进程服务状态。外部工具链检查允许为 `WARN`（最小验收镜像不是完整工具链发行包）。
+
+### 业务仿真 Kubernetes
 
 - `verify-k8s.sh` 在执行 `kubectl apply` 前把清单中的字面占位镜像 `inferbench-local:dev` 替换为本次镜像 tag；harness、`Secret/inferbench-secret` 与 Agent readiness probe 必须使用同一个 cluster token。
 - Control Plane 固定 `replicas: 1` 且 `strategy.type: Recreate`，避免同一 SQLite PVC 被两个 Pod 同时挂载；Agent 拓扑固定为 `NODE-0..NODE-5`（Hygon）与 `NODE-6`/`NODE-7`（Ascend）。
 - K8s 镜像故意不携带外部工具链，规划 `evalscope` 阶段必须 fail-closed 返回 HTTP 400 且 detail 含 `unavailable`。
 - K8s Dockerfile 在独立构建阶段从仓库根 `pyproject.toml` 构建 wheelhouse，并以 `inferbench[control,agent]` 安装到运行阶段；镜像不携带仓库中的其他应用代码。
+- Agent 默认只允许 loopback/本机 Prometheus metrics URL；K8s 仿真清单显式为 8 个 Agent 设置 `INFERBENCH_ALLOW_REMOTE_METRICS_URLS=1` 才能采集独立的 `mock-llm` Service，生产安装器不设置该开关。
 - Mock LLM 的 `cache_hit_rate` 固定为 `0.91`；`mock-error` 注入 503，`mock-retract` 增加 `sglang:num_retracted_reqs`；运行请求计数与 retraction 只在 `_STATE_LOCK` 下修改，活动请求在 `finally` 中递减以免断连泄漏。
 - Agent `/v1/health` 需要 Token 与兼容的 `X-Protocol-Version`；harness 的所有 Agent 调用都发送这两个头。
-- `verify-k8s.sh` 通过 `EXIT` trap 在 `node1` 缩容后恢复 `replicas=1`；验证覆盖租约冲突 `leased by run`、TTL 续租至少产生两个不同 `expires_at`、过期租约中止本地压测、Control 重启把孤儿 job/export 标失败、节点故障 fail-closed 与恢复后重跑成功。
+- `verify-k8s.sh` 通过 `EXIT` trap 在 `node1` 缩容后恢复 `replicas=1`；验证覆盖租约冲突、TTL 续租、过期租约中止本地压测、Control 重启孤儿 job/export 失败、节点故障 fail-closed 与恢复后重跑成功。
 
 ## Side Effects
 
-- 安装器以 root 写 `${INSTALL_ROOT}/releases/`、`${INSTALL_ROOT}/current`、`${INSTALL_ROOT}/bin/inferbench`、可选 `/usr/local/bin/inferbench`、`/etc/inferbench/{agent,control,dsh-client}.env`、`/etc/systemd/system/inferbench-{agent,control}.service` 与可选 DSH skills 符号链接。
-- 安装器修改进程/系统状态：`tar -xzf` 解包、`systemctl daemon-reload`、`systemctl enable`、`systemctl restart`、回滚时再次重启、`chgrp`/`chmod`，并通过 loopback 最多 30 次、每次间隔 2 秒做健康检查（Control 使用宿主 `curl`，Agent 使用包内 Python `urllib`，不依赖宿主 `curl`）。
-- 渲染后的 systemd unit 绑定 `0.0.0.0:__AGENT_PORT__`（默认 8810）与 `0.0.0.0:__CONTROL_PORT__`（默认 8800），失败后每 3 秒自动重启并写 journald；模板只读取而非写入环境文件。
-- `verify-k8s.sh` 是运维脚本而非单元测试：它会 `docker build`（除非 `INFERBENCH_SKIP_BUILD=1`）、在活动 context 的 `inferbench-lab` namespace 中 apply/restart/scale 资源、exec Control Pod、写删 `verify_state.json` 并修改 SQLite 状态；测试运行前须确认本地集群归属。
-- K8s 镜像构建阶段会联网解析并缓存 InferBench wheelhouse，运行阶段只从该 wheelhouse 离线安装；Mock LLM 绑定 `0.0.0.0:30000` 并在流式响应间休眠（单 token 最大 0.25 秒）。
+- 安装器以 root（或明确授权的自定义路径）写 `${INSTALL_ROOT}/releases/`、`current`、`bin/inferbench`、`bin/inferbench-service`、`run/`、`logs/`、环境文件、可选 `/usr/local/bin/inferbench`、systemd unit 与 DSH skills 符号链接。
+- systemd 模式修改服务管理器状态；process 模式启动/停止脱离终端的本机进程并写 pid/log。回滚会重新启动旧版本。
+- `verify-installer-k8s.sh` 构建并删除自有本地镜像，在当前 kube context 创建并删除自有唯一 namespace；`verify-k8s.sh` 则在活动 context 的 `inferbench-lab` namespace 中 apply/restart/scale 资源、exec Control Pod、写删 `verify_state.json` 并修改 SQLite 状态。运行前须确认集群归属。
+- K8s 业务镜像构建阶段会联网解析并缓存 wheelhouse，运行阶段离线安装；安装包 `.run` 与离线 kit 的目标机安装过程不访问网络。
 
 ## Verification
 
-- Run: `pytest -q tests/inferbench/test_wave10_arch_closed_loop.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_wave6_hardening.py tests/inferbench/test_bounded_simulation.py`
-- Run: `pytest -q tests/inferbench/test_self_extracting_installer.py tests/inferbench/test_cli_and_skills.py`
-- Run: `pytest -q tests/inferbench/test_wave10_*.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_wave6_hardening.py tests/inferbench/test_bounded_simulation.py`
-- Shell syntax: `bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh`
-- 本地 K8s 端到端（会修改 `inferbench-lab` 资源）：`bash deploy/k8s/verify-k8s.sh`
+- Shell syntax: `bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh`
+- Packaging/unit: `pytest -q tests/inferbench/test_self_extracting_installer.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_ssh_node_deployer.py tests/inferbench/test_wave10_operational_readiness.py tests/inferbench/test_agent_robustness.py`
+- 构建 `.run`: `inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`
+- 本机 Kubernetes 安装包闭环：`INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh`
+- 本机 Kubernetes 业务闭环：`bash deploy/k8s/verify-k8s.sh`

@@ -125,6 +125,7 @@ class SqliteExperimentRepo:
 
     def delete_node(self, node_id: str) -> bool:
         with self._write_lock, self._connect() as conn:
+            conn.execute("DELETE FROM node_topology_snapshots WHERE node_id = ?", (node_id,))
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
 
@@ -647,3 +648,211 @@ class SqliteExperimentRepo:
 
     def list_exports(self, *, status: str | None = None) -> list[dict[str, Any]]:
         return self._list_payload_json("control_exports", status=status)
+
+    # --- Mutable Node Topology & Change Events ---
+
+    def upsert_node_topology(
+        self,
+        node_id: str,
+        *,
+        schema_version: str,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        snapshot: dict[str, Any],
+        summary: dict[str, Any],
+    ) -> None:
+        snap_json = json.dumps(snapshot, ensure_ascii=False)
+        sum_json = json.dumps(summary, ensure_ascii=False)
+        with self._write_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO node_topology_snapshots (
+                    node_id, schema_version, revision_no, fingerprint,
+                    collected_at, received_at, snapshot_json, summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    schema_version = excluded.schema_version,
+                    revision_no = excluded.revision_no,
+                    fingerprint = excluded.fingerprint,
+                    collected_at = excluded.collected_at,
+                    received_at = excluded.received_at,
+                    snapshot_json = excluded.snapshot_json,
+                    summary_json = excluded.summary_json
+                """,
+                (
+                    node_id,
+                    schema_version,
+                    int(revision_no),
+                    fingerprint,
+                    collected_at,
+                    received_at,
+                    snap_json,
+                    sum_json,
+                ),
+            )
+
+    @staticmethod
+    def _row_to_node_topology(row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "node_id": row["node_id"],
+            "schema_version": row["schema_version"],
+            "revision_no": int(row["revision_no"]),
+            "fingerprint": row["fingerprint"],
+            "collected_at": row["collected_at"],
+            "received_at": row["received_at"],
+            "snapshot": json.loads(row["snapshot_json"] or "{}"),
+            "summary": json.loads(row["summary_json"] or "{}"),
+        }
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM node_topology_snapshots WHERE node_id = ?", (node_id,)
+            ).fetchone()
+        return self._row_to_node_topology(row) if row else None
+
+    def list_node_topologies(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM node_topology_snapshots ORDER BY node_id ASC"
+            ).fetchall()
+        return [self._row_to_node_topology(r) for r in rows]
+
+    def append_topology_revision(
+        self,
+        revision_id: str,
+        node_id: str,
+        *,
+        revision_no: int,
+        fingerprint: str,
+        collected_at: str,
+        received_at: str,
+        diff_summary: dict[str, Any],
+        snapshot: dict[str, Any],
+        keep_latest: int = 30,
+    ) -> None:
+        diff_json = json.dumps(diff_summary, ensure_ascii=False)
+        snap_json = json.dumps(snapshot, ensure_ascii=False)
+        limit = max(1, int(keep_latest))
+        with self._write_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO node_topology_revisions (
+                    revision_id, node_id, revision_no, fingerprint,
+                    collected_at, received_at, diff_summary_json, snapshot_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (revision_id, node_id, int(revision_no), fingerprint, collected_at, received_at, diff_json, snap_json),
+            )
+            conn.execute(
+                """
+                DELETE FROM node_topology_revisions
+                WHERE node_id = ? AND revision_id NOT IN (
+                    SELECT revision_id FROM node_topology_revisions
+                    WHERE node_id = ? ORDER BY revision_no DESC LIMIT ?
+                )
+                """,
+                (node_id, node_id, limit),
+            )
+
+    def list_topology_revisions(self, node_id: str, *, limit: int = 20) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT revision_id, node_id, revision_no, fingerprint,
+                       collected_at, received_at, diff_summary_json
+                FROM node_topology_revisions
+                WHERE node_id = ? ORDER BY revision_no DESC LIMIT ?
+                """,
+                (node_id, max(1, int(limit))),
+            ).fetchall()
+        return [
+            {
+                "revision_id": r["revision_id"],
+                "node_id": r["node_id"],
+                "revision_no": int(r["revision_no"]),
+                "fingerprint": r["fingerprint"],
+                "collected_at": r["collected_at"],
+                "received_at": r["received_at"],
+                "diff_summary": json.loads(r["diff_summary_json"] or "{}"),
+            }
+            for r in rows
+        ]
+
+    def append_topology_change_events(
+        self,
+        events: list[dict[str, Any]],
+        *,
+        keep_latest: int = 500,
+    ) -> None:
+        if not events:
+            return
+        limit = max(10, int(keep_latest))
+        with self._write_lock, self._connect() as conn:
+            conn.executemany(
+                """
+                INSERT INTO topology_change_events (
+                    event_id, ts, node_id, change_type, entity_id, summary, detail_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        str(ev.get("event_id", "")),
+                        str(ev.get("ts", "")),
+                        str(ev.get("node_id", "")),
+                        str(ev.get("change_type", "")),
+                        str(ev.get("entity_id", "")),
+                        str(ev.get("summary", "")),
+                        json.dumps(ev.get("detail") or {}, ensure_ascii=False),
+                    )
+                    for ev in events
+                ],
+            )
+            conn.execute(
+                """
+                DELETE FROM topology_change_events
+                WHERE event_id NOT IN (
+                    SELECT event_id FROM topology_change_events ORDER BY ts DESC, event_id DESC LIMIT ?
+                )
+                """,
+                (limit,),
+            )
+
+    def list_topology_change_events(
+        self,
+        *,
+        node_id: str | None = None,
+        limit: int = 100,
+    ) -> list[dict[str, Any]]:
+        bounded = max(1, min(500, int(limit)))
+        with self._connect() as conn:
+            if node_id:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM topology_change_events
+                    WHERE node_id = ? ORDER BY ts DESC, event_id DESC LIMIT ?
+                    """,
+                    (node_id, bounded),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM topology_change_events
+                    ORDER BY ts DESC, event_id DESC LIMIT ?
+                    """,
+                    (bounded,),
+                ).fetchall()
+        return [
+            {
+                "event_id": r["event_id"],
+                "ts": r["ts"],
+                "node_id": r["node_id"],
+                "change_type": r["change_type"],
+                "entity_id": r["entity_id"],
+                "summary": r["summary"],
+                "detail": json.loads(r["detail_json"] or "{}"),
+            }
+            for r in rows
+        ]

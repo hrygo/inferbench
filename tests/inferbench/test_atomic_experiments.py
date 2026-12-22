@@ -103,7 +103,7 @@ class _FakeLoadGenRouter:
 
         return _Avail(engine_type in self._available)
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
         self.run_calls.append(spec)
         return LoadGenExecutionResult(
             normalized=NormalizedBenchResult(

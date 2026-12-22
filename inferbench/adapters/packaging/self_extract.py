@@ -2,8 +2,8 @@
 
 Allows legacy hosts (e.g., Python 3.7 / CentOS 7) to install InferBench in a single command
 without touching system Python: the POSIX shell header verifies the embedded SHA-256 digest
-and extracts the offline kit before invoking `install-control.sh` or `bootstrap-agent.sh`
-against either the bundled Python 3.14 runtime or an explicit `--python-bin` override.
+and extracts the offline kit before invoking the unified `install-inferbench.sh` or either
+legacy role installer against the bundled Python 3.14 runtime or an explicit `--python-bin`.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import stat
 from pathlib import Path
 
 _VALID_MODES: dict[str, str] = {
+    "all": "deploy/install-inferbench.sh",
     "control": "deploy/install-control.sh",
     "agent": "deploy/bootstrap-agent.sh",
 }
@@ -23,7 +24,7 @@ set -euo pipefail
 
 # InferBench self-extracting installer (mode={mode})
 # Payload SHA-256: {sha256}
-# Usage: sudo bash "$0" [installer flags, e.g. --port 8800 --python-bin /opt/python3.14/bin/python3]
+# Usage: sudo bash "$0" [installer flags, e.g. --mode all --control-port 8800]
 #        bash "$0" --verify-only
 
 EXPECTED_SHA256="{sha256}"
@@ -91,7 +92,7 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def _assert_bundled_runtime(kit_tar: Path) -> None:
+def _assert_bundled_runtime(kit_tar: Path, installer_rel: str | None = None) -> None:
     import json
     import tarfile
 
@@ -110,6 +111,16 @@ def _assert_bundled_runtime(kit_tar: Path) -> None:
             raise ValueError(
                 f"Offline kit {kit_tar.name} bundled runtime/bin/python3 is not executable"
             )
+        if installer_rel is not None:
+            if installer_rel not in names:
+                raise ValueError(
+                    f"Offline kit {kit_tar.name} is missing embedded installer {installer_rel}"
+                )
+            installer = tar.getmember(installer_rel)
+            if not installer.isfile() or (installer.mode & 0o111) == 0:
+                raise ValueError(
+                    f"Offline kit {kit_tar.name} has an invalid embedded installer {installer_rel}"
+                )
         if "kit_manifest.json" in names:
             member = tar.getmember("kit_manifest.json")
             extracted = tar.extractfile(member)
@@ -136,7 +147,7 @@ def build_self_extracting_installer(
     if not src.is_file():
         raise FileNotFoundError(f"Offline kit archive not found: {src}")
     if require_bundled_runtime:
-        _assert_bundled_runtime(src)
+        _assert_bundled_runtime(src, _VALID_MODES[mode])
     if expected_sha256 is None:
         sha = _sha256_file(src)
     else:

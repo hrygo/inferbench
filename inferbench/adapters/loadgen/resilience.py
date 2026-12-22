@@ -256,12 +256,12 @@ class RollingSoakTracker:
 def _drift_pct(first: Any, last: Any) -> float:
     try:
         f = float(first)
-        l = float(last)
+        last_value = float(last)
     except (TypeError, ValueError):
         return 0.0
     if f <= 0:
         return 0.0
-    return round(((l - f) / f) * 100.0, 2)
+    return round(((last_value - f) / f) * 100.0, 2)
 
 
 class StreamingTraceWriter:

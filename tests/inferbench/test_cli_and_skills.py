@@ -42,6 +42,12 @@ class TestCliAndSkills(unittest.TestCase):
                 "confirm_experiment",
                 "abort_experiment",
                 "get_run",
+                "get_run_telemetry",
+                "get_observability_overview",
+                "get_node_observability",
+                "get_node_telemetry",
+                "probe_node_processes",
+                "list_observability_events",
                 "get_job",
                 "wait_job",
                 "create_export",
@@ -181,6 +187,18 @@ class TestCliAndSkills(unittest.TestCase):
             self.assertEqual(env_agent.node_id, "NODE-4")
             self.assertEqual(env_agent.vendor, "ascend")
             self.assertEqual(env_agent.port, 9810)
+
+        with mock.patch.dict(
+            os.environ,
+            {"INFERBENCH_WORK_DIR": "/srv/inferbench-agent/work"},
+        ):
+            env_agent_work = build_parser().parse_args(["agent"])
+            self.assertEqual(env_agent_work.work_dir, "/srv/inferbench-agent/work")
+
+        with mock.patch.dict(os.environ, {"INFERBENCH_ALLOW_REMOTE_METRICS_URLS": ""}):
+            self.assertFalse(build_parser().parse_args(["agent"]).allow_remote_metrics_urls)
+        with mock.patch.dict(os.environ, {"INFERBENCH_ALLOW_REMOTE_METRICS_URLS": "1"}):
+            self.assertTrue(build_parser().parse_args(["agent"]).allow_remote_metrics_urls)
 
         with mock.patch.dict(
             os.environ,

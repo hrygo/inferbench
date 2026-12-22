@@ -54,11 +54,20 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
 
-## 节点遥测
+## 节点与实验可观测性
 
-- Node Agent 的 `TelemetrySample` 覆盖卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标。
-- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 周期采样（默认 1s、可配置 0.2–60s），通过 `/v1/telemetry/{history,status}` 与 `/v1/telemetry/sampler/{start,stop}` 暴露。
-- `/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
+- Node Agent 的 `TelemetrySample` 覆盖单卡明细 `cards`（`CardTelemetry`）、卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标，主机 CPU 字段统一为 `cpu_util_pct`。
+- `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、支持按 `listening_ports` 自动发现本地 `/metrics` 端点），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
+- Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
+- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
+- 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供 `handback_v2` 导出与 Zone B Warehouse）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
+
+## 节点与推理拓扑
+
+- Node Agent 的只读 `GET /v1/topology` 通过 `collect_node_topology` 采集硬件互连/NUMA、K8s 容器与监听进程，按 PID 聚合多端口单进程并解析 SGLang / vLLM / MindIE 的 TP/PP/DP/EP、PD 角色、KV 传输后端、bootstrap 端口与模型端点。
+- `ControlPlaneRegistrar` 注册时强制推送一次拓扑，后续心跳携带最后成功推送的 `topology_fingerprint`；控制面在缺少基线或指纹不一致时返回 `topology_sync_needed=true`，并按 `topology_push_every` 周期补推兜底。
+- 拓扑快照按稳定主键排序后计算 SHA-256，忽略采集时间、探测耗时等易变字段；控制面规范化 loopback 端点与 bootstrap 主机为注册节点地址，避免 Pull 刷新泄漏 `127.0.0.1` 或产生无意义 revision 抖动。
+- `TopologyService` 持久化最新快照、不可变 revision 与有界变更事件，并以 Union-Find 按 PD/DP 目标、共享网络与集群提示拼接全局 `InferenceClusterTopology`；`/v1/topology/{global,changes}`、`/v1/nodes/{node_id}/topology/refresh` 与 `/v1/topology/refresh-all` 暴露查询与重探。
 
 ## 安全门禁
 
@@ -97,8 +106,8 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 打包与部署边界
 
-- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过显式 Zone A allowlist 只携带控制面/节点代理所需模块、部署资产、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`。SQLite Evidence Warehouse、`002_benchmark_warehouse.sql`、证据解析器、Vault、`publication_bridge.py` 与 Zone B CLI helper 均不会进入内网发行包。`build-kit --emit-run` 仅对自包含 kit 额外生成 `.run` 自解压安装包。
-- `deploy/install-control.sh` 与 `deploy/bootstrap-agent.sh` 原子切换 `current` 符号链接、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
+- `OfflineKitBuilder` 生成按架构区分的 `inferbench-offline-kit-<arch>-<date>.tar.gz`，通过显式 Zone A allowlist 只携带控制面/节点代理所需模块、部署资产、Zone A 所需的 4 个 Agent 技能与 `QUICKSTART.md`。SQLite Evidence Warehouse、`002_benchmark_warehouse.sql`、证据解析器、Vault、`publication_bridge.py` 与 Zone B CLI helper 均不会进入内网发行包。`build-kit --emit-run` 仅对自包含 kit 额外生成主 `inferbench-installer-*.run` 与兼容 control/agent `.run` 自解压安装包。
+- `deploy/install-inferbench.sh` 统一编排 `all` / `control` / `agent` 安装并验证控制面与 Agent 注册关联；`deploy/install-control.sh`、`deploy/bootstrap-agent.sh` 与 `deploy/inferbench-service.sh` 支持 systemd/纯进程自动托管、自定义目录与非 root 安装，原子切换 `current`、生成权限 600/640 的 env 文件、做 60s 健康检查，失败自动回滚。
 - 详见 [部署文档](deployment.md)。
 
 ## 测试门禁

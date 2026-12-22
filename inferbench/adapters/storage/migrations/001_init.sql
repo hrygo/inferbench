@@ -109,3 +109,37 @@ CREATE TABLE IF NOT EXISTS control_exports (
     payload_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS node_topology_snapshots (
+    node_id TEXT PRIMARY KEY,
+    schema_version TEXT NOT NULL DEFAULT '2.0',
+    revision_no INTEGER NOT NULL DEFAULT 1,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    collected_at TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL DEFAULT '',
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    summary_json TEXT NOT NULL DEFAULT '{}'
+);
+
+CREATE TABLE IF NOT EXISTS node_topology_revisions (
+    revision_id TEXT PRIMARY KEY,
+    node_id TEXT NOT NULL,
+    revision_no INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL DEFAULT '',
+    collected_at TEXT NOT NULL DEFAULT '',
+    received_at TEXT NOT NULL DEFAULT '',
+    diff_summary_json TEXT NOT NULL DEFAULT '{}',
+    snapshot_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_node_topology_rev ON node_topology_revisions(node_id, revision_no DESC);
+
+CREATE TABLE IF NOT EXISTS topology_change_events (
+    event_id TEXT PRIMARY KEY,
+    ts TEXT NOT NULL,
+    node_id TEXT NOT NULL,
+    change_type TEXT NOT NULL,
+    entity_id TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    detail_json TEXT NOT NULL DEFAULT '{}'
+);
+CREATE INDEX IF NOT EXISTS idx_topology_changes_ts ON topology_change_events(ts DESC);

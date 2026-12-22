@@ -159,6 +159,10 @@ class HttpNodeClient:
         suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
         return self._request_json(node, "GET", f"/v1/processes/probe{suffix}")
 
+    def probe_topology(self, node: Node, *, refresh: bool = False) -> dict[str, Any]:
+        suffix = "?refresh=true" if refresh else "?refresh=false"
+        return self._request_json(node, "GET", f"/v1/topology{suffix}")
+
     def telemetry_history(
         self,
         node: Node,

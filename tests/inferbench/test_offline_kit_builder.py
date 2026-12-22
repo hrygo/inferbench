@@ -79,8 +79,10 @@ class TestOfflineKitBuilder(unittest.TestCase):
                     self.assertIn("kit_manifest.json", names)
                     self.assertIn("pyproject.toml", names)
                     self.assertNotIn("inferbench/pyproject.toml", names)
+                    self.assertIn("deploy/install-inferbench.sh", names)
                     self.assertIn("deploy/bootstrap-agent.sh", names)
                     self.assertIn("deploy/install-control.sh", names)
+                    self.assertIn("deploy/inferbench-service.sh", names)
                     manifest = json.loads(tar.extractfile("kit_manifest.json").read().decode("utf-8"))  # type: ignore[union-attr]
                     self.assertEqual(manifest["arch"], k.arch)
                     self.assertEqual(manifest["python_target"], "3.14+")

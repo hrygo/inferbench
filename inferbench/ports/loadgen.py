@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -12,6 +13,8 @@ from inferbench.domain.models import (
     RequestTraceRecord,
     StageSpec,
 )
+
+ProgressCallback = Callable[[dict[str, Any]], None]
 
 
 @dataclass(frozen=True)
@@ -38,6 +41,7 @@ class LoadGenPort(Protocol):
         *,
         work_dir: Path,
         job_id: str = "",
+        progress_cb: ProgressCallback | None = None,
     ) -> LoadGenExecutionResult: ...
 
     def stop(self, job_id: str) -> bool: ...
@@ -52,6 +56,7 @@ class LoadGenRouterPort(Protocol):
         *,
         work_dir: Path,
         job_id: str = "",
+        progress_cb: ProgressCallback | None = None,
     ) -> LoadGenExecutionResult: ...
 
     def stop(self, engine_type: LoadGenEngine, job_id: str) -> bool: ...

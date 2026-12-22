@@ -137,12 +137,19 @@ class FleetService:
         port: int | None = None,
     ) -> str:
         q_tar = shlex.quote(kit_tar)
-        parts = [
-            f"tar -xzf {q_tar} deploy/bootstrap-agent.sh &&",
-            f"sudo bash deploy/bootstrap-agent.sh --control-url {shlex.quote(control_url)}",
-            f"--token {shlex.quote(cluster_token)}",
-            f"--kit-tar {q_tar}",
-        ]
+        if kit_tar.endswith(".run"):
+            parts = [
+                f"sudo bash {q_tar} --mode agent",
+                f"--control-url {shlex.quote(control_url)}",
+                f"--token {shlex.quote(cluster_token)}",
+            ]
+        else:
+            parts = [
+                f"tar -xzf {q_tar} deploy/bootstrap-agent.sh &&",
+                f"sudo bash deploy/bootstrap-agent.sh --control-url {shlex.quote(control_url)}",
+                f"--token {shlex.quote(cluster_token)}",
+                f"--kit-tar {q_tar}",
+            ]
         if node_id:
             parts.append(f"--node-id {shlex.quote(node_id)}")
         if host_ip:

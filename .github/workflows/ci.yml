@@ -44,7 +44,8 @@ jobs:
         run: pytest -q
       - name: Check shell and Web UI JavaScript syntax
         run: |
-          bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh
+          bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
+            deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
           for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 
   inferbench:

@@ -25,6 +25,7 @@ from inferbench.adapters.transport.ssh_deployer import (
 from inferbench.application.fleet import FleetService
 from inferbench.application.orchestrator import AutonomousRunUseCase
 from inferbench.application.planning import PlanExperimentUseCase
+from inferbench.application.topology_service import TopologyService
 from inferbench.domain.models import (
     ActorKind,
     Arch,
@@ -36,7 +37,11 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import generate_id
-from inferbench.interfaces.composition import build_export_scoped_bundle_use_case
+from inferbench.interfaces.composition import (
+    build_export_scoped_bundle_use_case,
+    build_fleet_observability_service,
+    build_telemetry_store,
+)
 from inferbench.interfaces.control_api.events import EventHub
 from inferbench.interfaces.control_api.reconciler import (
     find_persisted_job_by_idempotency,
@@ -61,16 +66,21 @@ class ControlPlaneService:
         agent_verify_interval_sec: float = 1.0,
         max_cached_jobs: int = 200,
         max_cached_exports: int = 200,
+        auto_start_fleet_observer: bool = False,
+        telemetry_sync_interval_sec: float = 15.0,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "inferbench.db"
+        self.telemetry_db_path = self.state_dir / "telemetry.db"
         self.artifacts_dir = self.state_dir / "artifacts"
         self.exports_dir = self.state_dir / "exports"
         self.exports_dir.mkdir(parents=True, exist_ok=True)
         self.cluster_token = cluster_token
+        self.auto_start_fleet_observer = bool(auto_start_fleet_observer)
 
         self.repo = SqliteExperimentRepo(self.db_path)
+        self.telemetry_store = build_telemetry_store(self.telemetry_db_path)
         self.artifacts = LocalArtifactStore(self.artifacts_dir)
         self.transport = transport or HttpNodeClient(cluster_token=cluster_token)
         self.router = loadgen_router or build_default_loadgen_router(SubprocessCommandRunner())
@@ -79,6 +89,7 @@ class ControlPlaneService:
         self._agent_verify_interval_sec = max(0.05, float(agent_verify_interval_sec))
 
         self.fleet = FleetService(self.repo)
+        self.topology = TopologyService(self.repo)
         self.planner = PlanExperimentUseCase(
             self.repo,
             control_engine_checker=self._check_control_engine,
@@ -94,13 +105,29 @@ class ControlPlaneService:
         self._exports: dict[str, dict[str, Any]] = {}
         self._deploys: dict[str, dict[str, Any]] = {}
 
+        self.fleet_observer = build_fleet_observability_service(
+            node_repo=self.repo,
+            lease_repo=self.repo,
+            telemetry_repo=self.telemetry_store,
+            event_repo=self.telemetry_store,
+            lifecycle_transport=self.transport,
+            telemetry_transport=self.transport,
+            sync_interval_sec=telemetry_sync_interval_sec,
+            event_callback=self._publish_event,
+        )
+
         self.orchestrator = AutonomousRunUseCase(
             repo=self.repo,
             artifacts=self.artifacts,
             transport=self.transport,
             loadgen_router=self.router,
+            telemetry_store=self.telemetry_store,
             event_callback=self._publish_event,
         )
+
+    def shutdown(self) -> None:
+        """Stop background observability loops cleanly on control-plane exit."""
+        self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
         self._event_hub.publish(payload)
@@ -179,7 +206,68 @@ class ControlPlaneService:
             peer_wall_clock_ns=int(peer_ns) if peer_ns is not None else None,
             agent_version=payload.get("agent_version"),
         )
-        return node.to_dict()
+        self.fleet_observer.ingest_heartbeat_telemetry(
+            node,
+            latest_telemetry=payload.get("latest_telemetry"),
+            sampler_status=payload.get("sampler_status"),
+        )
+        res = node.to_dict()
+        topo_fp = payload.get("topology_fingerprint")
+        res["topology_sync_needed"] = self.topology.needs_sync(
+            node_id, str(topo_fp) if topo_fp is not None else None
+        )
+        return res
+
+    def ingest_node_topology(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        res = self.topology.ingest_snapshot(node_id, payload)
+        if res.get("changed"):
+            self._publish_event(
+                {
+                    "type": "topology_changed",
+                    "node_id": node_id,
+                    "revision_no": res.get("revision_no"),
+                    "change_count": len(res.get("changes") or ()),
+                }
+            )
+        return res
+
+    def get_node_topology(self, node_id: str) -> dict[str, Any]:
+        return self.topology.get_node_topology(node_id)
+
+    def refresh_node_topology(self, node_id: str) -> dict[str, Any]:
+        node = self.repo.get_node(node_id)
+        if node is None:
+            raise KeyError(f"Node not found: {node_id}")
+        raw = self.transport.probe_topology(node, refresh=True)
+        return self.ingest_node_topology(node_id, raw)
+
+    def get_global_topology(self) -> dict[str, Any]:
+        return self.topology.build_global_topology()
+
+    def list_topology_changes(self, *, node_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+        return self.topology.list_changes(node_id=node_id, limit=limit)
+
+    def refresh_all_topologies(self) -> dict[str, Any]:
+        from concurrent.futures import ThreadPoolExecutor
+
+        online = [n for n in self.repo.list_nodes() if str(n.status.value).lower() == "online"]
+        results: list[dict[str, Any]] = []
+
+        def _probe_one(node: Any) -> dict[str, Any]:
+            try:
+                raw = self.transport.probe_topology(node, refresh=True)
+                ing = self.ingest_node_topology(node.node_id, raw)
+                return {"node_id": node.node_id, "ok": True, "changed": ing["changed"], "revision_no": ing["revision_no"]}
+            except Exception as exc:
+                return {"node_id": node.node_id, "ok": False, "error": str(exc)}
+
+        if len(online) <= 1:
+            results = [_probe_one(n) for n in online]
+        else:
+            with ThreadPoolExecutor(max_workers=min(8, len(online))) as pool:
+                results = list(pool.map(_probe_one, online))
+        graph = self.topology.build_global_topology()
+        return {"refreshed": results, "summary": graph.get("summary", {})}
 
     def _default_agent_package_dirs(self) -> tuple[Path, ...]:
         dirs: list[Path] = []
@@ -460,7 +548,21 @@ class ControlPlaneService:
             return dict(rec)
 
     def list_nodes(self) -> list[dict[str, Any]]:
-        return [n.to_dict() for n in self.fleet.list_nodes()]
+        snaps = {s["node_id"]: s for s in self.telemetry_store.list_node_snapshots()}
+        out: list[dict[str, Any]] = []
+        for n in self.fleet.list_nodes():
+            d = n.to_dict()
+            snap = snaps.get(n.node_id)
+            if snap:
+                lease = self.repo.get_lease(n.node_id)
+                d["telemetry_summary"] = self.fleet_observer.build_node_summary(
+                    snap,
+                    active_run_id=lease.run_id if lease else "",
+                )
+            else:
+                d["telemetry_summary"] = None
+            out.append(d)
+        return out
 
     def delete_node(self, node_id: str, *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
         node = self.repo.get_node(node_id)
@@ -474,6 +576,7 @@ class ControlPlaneService:
                 f"Node {node_id} currently holds an active lease for run {active_lease.run_id}; abort or wait before removing."
             )
         self.fleet.delete_node(node_id)
+        self.telemetry_store.delete_node_snapshot(node_id)
         self._publish_event({"type": "node_deleted", "node_id": node_id, "actor": actor.value})
         return {"deleted": True, "node_id": node_id}
 
@@ -513,10 +616,73 @@ class ControlPlaneService:
         node = self.repo.get_node(node_id)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
-        probe_fn = getattr(self.transport, "probe_models", None)
-        if probe_fn is None:
-            raise RuntimeError("Node transport does not support model probing")
-        return dict(probe_fn(node, ports=ports))
+        res = dict(self.transport.probe_models(node, ports=ports))
+        raw_mods = res.get("endpoints")
+        if isinstance(raw_mods, list):
+            self.telemetry_store.upsert_node_snapshot(node_id, models=raw_mods)
+        return res
+
+    def get_observability_overview(self) -> dict[str, Any]:
+        return self.fleet_observer.get_cluster_overview()
+
+    def get_node_observability(self, node_id: str) -> dict[str, Any]:
+        return self.fleet_observer.get_node_observability(node_id)
+
+    def get_node_telemetry(
+        self,
+        node_id: str,
+        *,
+        window: str = "1h",
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        granularity: str = "auto",
+        limit: int = 240,
+    ) -> dict[str, Any]:
+        return self.fleet_observer.get_node_telemetry(
+            node_id,
+            window=window,
+            since_ts_ns=since_ts_ns,
+            until_ts_ns=until_ts_ns,
+            granularity=granularity,
+            limit=limit,
+        )
+
+    def probe_node_processes(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
+        return self.fleet_observer.probe_node_processes(node_id, ports=ports)
+
+    def start_node_sampler(
+        self,
+        node_id: str,
+        *,
+        interval_sec: float | None = None,
+        metrics_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        return self.fleet_observer.start_node_sampler(
+            node_id,
+            interval_sec=interval_sec,
+            metrics_urls=metrics_urls,
+        )
+
+    def stop_node_sampler(self, node_id: str) -> dict[str, Any]:
+        return self.fleet_observer.stop_node_sampler(node_id)
+
+    def list_observability_events(
+        self,
+        *,
+        node_id: str | None = None,
+        run_id: str | None = None,
+        experiment_id: str | None = None,
+        severity: str | None = None,
+        limit: int = 100,
+    ) -> dict[str, Any]:
+        events = self.telemetry_store.query_observability_events(
+            node_id=node_id,
+            run_id=run_id,
+            experiment_id=experiment_id,
+            severity=severity,
+            limit=limit,
+        )
+        return {"events": events, "count": len(events)}
 
     def _resolve_default_target_urls(
         self,
@@ -694,19 +860,102 @@ class ControlPlaneService:
             "live": live,
         }
 
-    def get_run_telemetry(self, run_id: str, *, limit: int = 180) -> dict[str, Any]:
+    def get_run_telemetry(
+        self,
+        run_id: str,
+        *,
+        limit: int = 240,
+        include_progress: bool = True,
+        pad_sec: int = 0,
+        stage_seq: int | None = None,
+    ) -> dict[str, Any]:
         run = self.repo.get_run(run_id)
         if run is None:
             raise KeyError(f"Run not found: {run_id}")
-        cap = max(10, min(600, int(limit)))
-        live_series = self.orchestrator.get_live_telemetry(run_id)
-        if live_series and run.status == ExperimentStatus.RUNNING:
-            return {"run_id": run_id, "source": "live", "samples": live_series[-cap:]}
-        disk_series = self.artifacts.read_telemetry_series(Path(run.artifact_dir), limit=cap) if run.artifact_dir else []
+        cap = max(10, min(1000, int(limit)))
+        pad = max(0, min(3600, int(pad_sec)))
+        stages = self.repo.list_run_stages(run_id)
+        if stage_seq is not None:
+            stages = [s for s in stages if s.seq_no == stage_seq]
+        node_ids = tuple(sorted({s.node_id for s in stages if s.node_id}))
+
+        def _iso_to_ns(raw: str | None) -> int | None:
+            if not raw:
+                return None
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                return int(dt.timestamp() * 1_000_000_000)
+            except ValueError:
+                return None
+
+        start_ns = _iso_to_ns(run.started_at)
+        end_ns = _iso_to_ns(run.ended_at) or time.time_ns()
+        if stage_seq is not None and stages:
+            st_start = _iso_to_ns(stages[0].started_at)
+            st_end = _iso_to_ns(stages[0].ended_at)
+            if st_start is not None:
+                start_ns = st_start
+            if st_end is not None:
+                end_ns = st_end
+
+        since_ns: int | None = None
+        until_ns: int | None = None
+        if pad > 0 and start_ns is not None:
+            since_ns = max(0, start_ns - pad * 1_000_000_000)
+            until_ns = end_ns + pad * 1_000_000_000
+        elif stage_seq is not None and start_ns is not None:
+            since_ns = start_ns
+            until_ns = end_ns
+
+        samples = self.telemetry_store.query_run_telemetry(
+            run_id,
+            node_ids=node_ids,
+            since_ts_ns=since_ns,
+            until_ts_ns=until_ns,
+            limit=cap,
+        )
+        progress_series: list[dict[str, Any]] = []
+        if include_progress:
+            progress_series = self.telemetry_store.query_run_progress(
+                run_id,
+                since_ts_ns=since_ns if stage_seq is not None else None,
+                until_ts_ns=until_ns if stage_seq is not None else None,
+                limit=cap,
+            )
+            if stage_seq is not None:
+                progress_series = [p for p in progress_series if p.get("seq_no") == stage_seq]
+
+        stage_bands = [
+            {
+                "stage_id": s.stage_id,
+                "seq_no": s.seq_no,
+                "stage_name": s.stage_name,
+                "node_id": s.node_id,
+                "status": s.status.value,
+                "gate_verdict": s.gate_verdict.value,
+                "started_at": s.started_at,
+                "ended_at": s.ended_at,
+                "started_ts_ns": _iso_to_ns(s.started_at),
+                "ended_ts_ns": _iso_to_ns(s.ended_at),
+            }
+            for s in stages
+        ]
+        annotations = self.telemetry_store.query_observability_events(
+            run_id=run_id,
+            limit=120,
+        )
         return {
             "run_id": run_id,
-            "source": "artifact" if disk_series else "live",
-            "samples": disk_series if disk_series else live_series[-cap:],
+            "experiment_id": run.experiment_id,
+            "status": run.status.value,
+            "granularity": "raw",
+            "pad_sec": pad,
+            "samples": samples,
+            "progress_series": progress_series,
+            "stage_bands": stage_bands,
+            "annotations": annotations,
         }
 
     @staticmethod

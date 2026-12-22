@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import threading
 import time
 from dataclasses import replace
@@ -24,6 +25,13 @@ from inferbench.domain.models import (
     RunStage,
     StageSpec,
     StageStatus,
+    TelemetrySample,
+)
+from inferbench.domain.observability import (
+    ObservabilityEvent,
+    ObservabilitySeverity,
+    RunProgressSample,
+    evaluate_telemetry_alerts,
 )
 from inferbench.domain.policies import (
     DEFAULT_MAX_STAGE_RETRIES,
@@ -32,10 +40,15 @@ from inferbench.domain.policies import (
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.ports.loadgen import LoadGenRouterPort
-from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort
+from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort, TelemetryStorePort
 from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 EventCallback = Callable[[dict[str, Any]], None]
+
+
+def _make_run_obs_id(run_id: str, event_type: str, ts_ns: int) -> str:
+    raw = f"{run_id}|{event_type}|{ts_ns}".encode("utf-8")
+    return "obev_" + hashlib.sha256(raw).hexdigest()[:16]
 
 
 class AutonomousRunUseCase:
@@ -48,28 +61,200 @@ class AutonomousRunUseCase:
         artifacts: ArtifactStorePort,
         transport: NodeTransportPort,
         loadgen_router: LoadGenRouterPort,
+        telemetry_store: TelemetryStorePort | None = None,
         max_retries: int = DEFAULT_MAX_STAGE_RETRIES,
         retry_sleep_sec: float = 0.0,
         telemetry_interval_sec: float = 1.0,
+        alert_cooldown_sec: float = 30.0,
         event_callback: EventCallback | None = None,
     ) -> None:
         self._repo = repo
         self._artifacts = artifacts
         self._transport = transport
         self._router = loadgen_router
+        self._telemetry_store = telemetry_store
         self._max_retries = max_retries
         self._retry_sleep_sec = retry_sleep_sec
         self._telemetry_interval_sec = max(0.05, float(telemetry_interval_sec))
+        self._alert_cooldown_sec = max(0.0, float(alert_cooldown_sec))
         self._emit = event_callback or (lambda _ev: None)
         self._abort_lock = threading.Lock()
         self._aborted_experiments: set[str] = set()
+        self._obs_lock = threading.Lock()
+        self._last_obs_sample: dict[tuple[str, str], TelemetrySample] = {}
+        self._last_obs_alert_mono: dict[tuple[str, str, str], float] = {}
         self._live_observer = LiveRunTracker()
 
     def get_live_snapshot(self, run_id: str) -> dict[str, Any] | None:
         return self._live_observer.snapshot(run_id)
 
-    def get_live_telemetry(self, run_id: str) -> list[dict[str, Any]]:
-        return self._live_observer.telemetry_series(run_id)
+    def _record_lifecycle_event(
+        self,
+        *,
+        severity: ObservabilitySeverity,
+        event_type: str,
+        title: str,
+        node_id: str = "",
+        experiment_id: str = "",
+        run_id: str = "",
+        stage_id: str = "",
+        seq_no: int | None = None,
+        detail: dict[str, Any] | None = None,
+    ) -> None:
+        if self._telemetry_store is None:
+            return
+        ts_ns = time.time_ns()
+        ev = ObservabilityEvent(
+            event_id=_make_run_obs_id(run_id or experiment_id, event_type, ts_ns),
+            ts_ns=ts_ns,
+            severity=severity,
+            category="lifecycle",
+            event_type=event_type,
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            seq_no=seq_no,
+            title=title,
+            detail=dict(detail or {}),
+        )
+        try:
+            self._telemetry_store.append_observability_events([ev])
+        except Exception:
+            pass
+
+    def _persist_telemetry_sample(
+        self,
+        *,
+        run_id: str,
+        experiment_id: str,
+        stage_id: str,
+        seq_no: int,
+        node_id: str,
+        sample: TelemetrySample,
+    ) -> None:
+        sample_dict = sample.to_dict()
+        self._live_observer.record_telemetry(run_id, sample_dict)
+        if self._telemetry_store is None:
+            return
+        ts_ns = int(sample.ts_ns or 0) or time.time_ns()
+        try:
+            self._telemetry_store.insert_node_samples(
+                [
+                    (
+                        sample,
+                        {
+                            "node_id": node_id,
+                            "source_mode": "experiment",
+                            "run_id": run_id,
+                            "stage_id": stage_id,
+                            "seq_no": seq_no,
+                        },
+                    )
+                ]
+            )
+            with self._obs_lock:
+                key = (run_id, node_id)
+                prev = self._last_obs_sample.get(key)
+                self._last_obs_sample[key] = sample
+            raw_alerts = evaluate_telemetry_alerts(
+                sample,
+                prev_sample=prev,
+                node_id=node_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                seq_no=seq_no,
+            )
+            emitted: list[ObservabilityEvent] = []
+            if raw_alerts:
+                now_mono = time.monotonic()
+                with self._obs_lock:
+                    for ev in raw_alerts:
+                        akey = (run_id, node_id, ev.event_type)
+                        last_at = self._last_obs_alert_mono.get(akey)
+                        if last_at is None or (now_mono - last_at) >= self._alert_cooldown_sec:
+                            self._last_obs_alert_mono[akey] = now_mono
+                            emitted.append(ev)
+                if emitted:
+                    self._telemetry_store.append_observability_events(emitted)
+                    for ev in emitted:
+                        self._emit({"type": "observability_alert", **ev.to_dict()})
+            sevs = [a.severity for a in raw_alerts]
+            level = (
+                "critical"
+                if ObservabilitySeverity.CRITICAL in sevs
+                else ("warn" if ObservabilitySeverity.WARN in sevs else "ok")
+            )
+            self._telemetry_store.upsert_node_snapshot(
+                node_id,
+                ts_ns=ts_ns,
+                source_mode="experiment",
+                active_run_id=run_id,
+                sample=sample_dict,
+                health_summary={
+                    "level": level,
+                    "alert_count": len(raw_alerts),
+                    "collector_status": sample.collector_status,
+                    "hbm_peak_pct": sample.hbm_peak_pct,
+                    "card_util_avg_pct": sample.card_util_avg_pct,
+                    "card_temp_max_c": sample.card_temp_max_c,
+                    "host_ram_pct": sample.host_ram_pct,
+                    "cpu_util_pct": sample.cpu_util_pct,
+                    "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
+                    "engine_running_requests": sample.engine_running_requests,
+                    "engine_queue_depth": sample.engine_queue_depth,
+                },
+            )
+        except Exception:
+            pass
+
+    def _persist_progress_sample(
+        self,
+        *,
+        run_id: str,
+        experiment_id: str,
+        stage_id: str,
+        spec: StageSpec,
+        prog: dict[str, Any],
+    ) -> None:
+        if self._telemetry_store is None:
+            return
+        try:
+            self._telemetry_store.insert_run_progress(
+                RunProgressSample(
+                    run_id=run_id,
+                    ts_ns=time.time_ns(),
+                    experiment_id=experiment_id,
+                    stage_id=stage_id,
+                    seq_no=spec.seq_no,
+                    stage_name=spec.stage_name,
+                    node_id=spec.node_id,
+                    load_mode=spec.load_mode.value,
+                    engine=spec.engine.value,
+                    completed=prog.get("completed"),
+                    total=prog.get("total"),
+                    ok_count=prog.get("ok_count"),
+                    error_count=prog.get("error_count"),
+                    in_flight=prog.get("in_flight"),
+                    elapsed_sec=prog.get("elapsed_sec"),
+                    eta_sec=prog.get("eta_sec"),
+                    cum_rps=prog.get("current_rps"),
+                    cum_tps=prog.get("current_tps"),
+                    win_rps=prog.get("win_rps"),
+                    win_tps=prog.get("win_tps"),
+                    ttft_p50_ms=prog.get("ttft_p50_ms"),
+                    ttft_p95_ms=prog.get("ttft_p95_ms"),
+                    tpot_p95_ms=prog.get("tpot_p95_ms"),
+                    itl_p95_ms=prog.get("itl_p95_ms"),
+                    win_ttft_p95_ms=prog.get("win_ttft_p95_ms"),
+                    win_tpot_p95_ms=prog.get("win_tpot_p95_ms"),
+                    win_error_rate=prog.get("win_error_rate"),
+                    phase=str(prog.get("phase") or "running"),
+                )
+            )
+        except Exception:
+            pass
 
     def request_abort(self, experiment_id: str) -> None:
         with self._abort_lock:
@@ -138,6 +323,15 @@ class AutonomousRunUseCase:
                 idempotency_key=idempotency_key,
                 detail={"experiment_id": experiment_id, "plan_id": plan.plan_id},
             )
+        )
+        self._record_lifecycle_event(
+            severity=ObservabilitySeverity.INFO,
+            event_type="run_started",
+            title=f"实验运行启动 ({len(plan.stages)} 阶段)",
+            node_id=primary_stage.node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            detail={"plan_id": plan.plan_id, "stage_count": len(plan.stages)},
         )
         self._emit({"type": "run_started", "run_id": run_id, "experiment_id": experiment_id})
 
@@ -255,6 +449,19 @@ class AutonomousRunUseCase:
         except Exception:
             pass
         self._live_observer.finish_run(run_id, final_status.value)
+        self._record_lifecycle_event(
+            severity=(
+                ObservabilitySeverity.INFO
+                if final_status == ExperimentStatus.COMPLETED
+                else ObservabilitySeverity.WARN
+            ),
+            event_type="run_finished",
+            title=f"实验运行结束: {final_status.value}",
+            node_id=primary_stage.node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            detail={"status": final_status.value, "overall_verdict": summary.get("overall_verdict")},
+        )
         self._emit({"type": "run_finished", "run_id": run_id, "experiment_id": experiment_id, "status": final_status.value})
         if run_error is not None:
             raise run_error
@@ -266,6 +473,8 @@ class AutonomousRunUseCase:
         experiment_id: str,
         node: Any,
         run_id: str,
+        stage_id: str,
+        seq_no: int,
         run_dir: Any,
         lease_ttl_sec: int,
         idempotency_key: str,
@@ -283,6 +492,17 @@ class AutonomousRunUseCase:
         def _trip(reason: str) -> None:
             if not tripped_reasons:
                 tripped_reasons.append(reason)
+                self._record_lifecycle_event(
+                    severity=ObservabilitySeverity.CRITICAL,
+                    event_type="safety_gate_tripped",
+                    title=f"安全红线熔断: {reason}",
+                    node_id=node.node_id,
+                    experiment_id=experiment_id,
+                    run_id=run_id,
+                    stage_id=stage_id,
+                    seq_no=seq_no,
+                    detail={"reason": reason},
+                )
                 self._emit(
                     {
                         "type": "safety_gate_tripped",
@@ -310,27 +530,45 @@ class AutonomousRunUseCase:
                 try:
                     sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                     self._artifacts.append_telemetry(run_dir, [sample])
-                    sample_dict = sample.to_dict() if hasattr(sample, "to_dict") else {}
-                    self._live_observer.record_telemetry(run_id, sample_dict)
+                    self._persist_telemetry_sample(
+                        run_id=run_id,
+                        experiment_id=experiment_id,
+                        stage_id=stage_id,
+                        seq_no=seq_no,
+                        node_id=node.node_id,
+                        sample=sample,
+                    )
                     now_emit = time.monotonic()
-                    if now_emit - last_tel_emit >= 3.0:
+                    if now_emit - last_tel_emit >= 2.0:
                         last_tel_emit = now_emit
                         self._emit(
                             {
                                 "type": "telemetry_sample",
                                 "experiment_id": experiment_id,
                                 "run_id": run_id,
+                                "stage_id": stage_id,
+                                "seq_no": seq_no,
                                 "node_id": node.node_id,
-                                "hbm_peak_pct": getattr(sample, "hbm_peak_pct", None),
-                                "host_ram_pct": getattr(sample, "host_ram_pct", None),
-                                "engine_cache_hit_rate": getattr(sample, "engine_cache_hit_rate", None),
+                                "ts_ns": sample.ts_ns,
+                                "hbm_peak_pct": sample.hbm_peak_pct,
+                                "card_util_avg_pct": sample.card_util_avg_pct,
+                                "card_util_imbalance_pct": sample.card_util_imbalance_pct,
+                                "card_temp_max_c": sample.card_temp_max_c,
+                                "card_power_total_w": sample.card_power_total_w,
+                                "host_ram_pct": sample.host_ram_pct,
+                                "cpu_util_pct": sample.cpu_util_pct,
+                                "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
+                                "engine_cache_hit_rate": sample.engine_cache_hit_rate,
+                                "engine_running_requests": sample.engine_running_requests,
+                                "engine_queue_depth": sample.engine_queue_depth,
+                                "engine_retracted_total": sample.engine_retracted_total,
                             }
                         )
-                    hbm_pct = getattr(sample, "hbm_peak_pct", None)
+                    hbm_pct = sample.hbm_peak_pct
                     if hbm_pct is not None and float(hbm_pct) >= hbm_abort_pct:
                         _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
                         break
-                    cur_retracted = getattr(sample, "engine_retracted_total", None)
+                    cur_retracted = sample.engine_retracted_total
                     if (
                         baseline_retracted is not None
                         and cur_retracted is not None
@@ -342,38 +580,36 @@ class AutonomousRunUseCase:
                     pass
                 now_m = time.monotonic()
                 if now_m - last_renew >= renew_interval:
-                    renew_fn = getattr(self._transport, "renew_lease", None)
-                    if callable(renew_fn):
-                        renewed_ok = False
-                        last_renew_err = ""
-                        for r_idx in range(3):
-                            try:
-                                renew_fn(node, run_id=run_id, ttl_sec=lease_ttl_sec)
-                                now_utc = datetime.now(timezone.utc)
-                                self._repo.acquire_lease(
-                                    Lease(
-                                        node_id=node.node_id,
-                                        run_id=run_id,
-                                        idempotency_key=idempotency_key,
-                                        holder="control_plane",
-                                        acquired_at=now_utc.isoformat(timespec="seconds"),
-                                        expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
-                                            timespec="seconds"
-                                        ),
-                                    )
+                    renewed_ok = False
+                    last_renew_err = ""
+                    for r_idx in range(3):
+                        try:
+                            self._transport.renew_lease(node, run_id=run_id, ttl_sec=lease_ttl_sec)
+                            now_utc = datetime.now(timezone.utc)
+                            self._repo.acquire_lease(
+                                Lease(
+                                    node_id=node.node_id,
+                                    run_id=run_id,
+                                    idempotency_key=idempotency_key,
+                                    holder="control_plane",
+                                    acquired_at=now_utc.isoformat(timespec="seconds"),
+                                    expires_at=(now_utc + timedelta(seconds=lease_ttl_sec)).isoformat(
+                                        timespec="seconds"
+                                    ),
                                 )
-                                renewed_ok = True
-                                break
-                            except Exception as exc:
-                                last_renew_err = str(exc)
-                                if r_idx < 2 and not stop_ev.is_set():
-                                    time.sleep(1.5 * (r_idx + 1))
-                        if renewed_ok and renew_had_failure:
-                            renew_had_failure = False
-                            self._emit({"type": "lease_renewed", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id})
-                        elif not renewed_ok:
-                            renew_had_failure = True
-                            self._emit({"type": "lease_renew_warning", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id, "error": last_renew_err})
+                            )
+                            renewed_ok = True
+                            break
+                        except Exception as exc:
+                            last_renew_err = str(exc)
+                            if r_idx < 2 and not stop_ev.is_set():
+                                time.sleep(1.5 * (r_idx + 1))
+                    if renewed_ok and renew_had_failure:
+                        renew_had_failure = False
+                        self._emit({"type": "lease_renewed", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id})
+                    elif not renewed_ok:
+                        renew_had_failure = True
+                        self._emit({"type": "lease_renew_warning", "experiment_id": experiment_id, "run_id": run_id, "node_id": node.node_id, "error": last_renew_err})
                     last_renew = now_m
 
         t = threading.Thread(target=_monitor_loop, daemon=True, name=f"mon-{run_id[:8]}")
@@ -417,6 +653,21 @@ class AutonomousRunUseCase:
             )
             self._repo.upsert_run_stage(running_rec)
             self._live_observer.mark_stage_running(run_id, spec.seq_no, spec.stage_name, attempt=attempt)
+            self._record_lifecycle_event(
+                severity=ObservabilitySeverity.INFO,
+                event_type="stage_retry" if attempt > 0 else "stage_started",
+                title=(
+                    f"阶段重试 #{attempt}: {spec.stage_name}"
+                    if attempt > 0
+                    else f"阶段启动: {spec.stage_name}"
+                ),
+                node_id=node_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                seq_no=spec.seq_no,
+                detail={"stage_name": spec.stage_name, "attempt": attempt, "profile": spec.profile, "engine": spec.engine.value, "load_mode": spec.load_mode.value},
+            )
             self._emit({"type": "stage_running", "experiment_id": experiment_id, "run_id": run_id, "stage_name": spec.stage_name, "seq_no": spec.seq_no, "attempt": attempt})
 
             stop_mon: threading.Event | None = None
@@ -430,39 +681,71 @@ class AutonomousRunUseCase:
             try:
                 sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                 self._artifacts.append_telemetry(run_dir, [sample_before])
-                if hasattr(sample_before, "to_dict"):
-                    self._live_observer.record_telemetry(run_id, sample_before.to_dict())
-                baseline_retracted = getattr(sample_before, "engine_retracted_total", None)
+                self._persist_telemetry_sample(
+                    run_id=run_id,
+                    experiment_id=experiment_id,
+                    stage_id=stage_id,
+                    seq_no=spec.seq_no,
+                    node_id=node_id,
+                    sample=sample_before,
+                )
+                baseline_retracted = sample_before.engine_retracted_total
 
                 def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
                     if spec.load_mode == LoadMode.LOCAL_AGENT:
-                        stop_fn = getattr(self._transport, "stop_local_bench", None)
-                        if callable(stop_fn):
-                            stop_fn(node, job_id=_job_id)
+                        self._transport.stop_local_bench(node, job_id=_job_id)
                     else:
                         self._router.stop(spec.engine, _job_id)
 
                 last_prog_emit = [0.0]
+                last_prog_persist = [0.0]
 
-                def _on_progress(prog: dict[str, Any]) -> None:
+                def _on_progress(
+                    prog: dict[str, Any],
+                    _last_emit: list[float] = last_prog_emit,
+                    _last_persist: list[float] = last_prog_persist,
+                ) -> None:
                     self._live_observer.update_stage_progress(run_id, spec.seq_no, prog)
                     now_p = time.monotonic()
-                    if now_p - last_prog_emit[0] >= 2.0:
-                        last_prog_emit[0] = now_p
+                    if now_p - _last_persist[0] >= 1.0:
+                        _last_persist[0] = now_p
+                        self._persist_progress_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            spec=spec,
+                            prog=prog,
+                        )
+                    if now_p - _last_emit[0] >= 1.5:
+                        _last_emit[0] = now_p
                         self._emit(
                             {
                                 "type": "stage_progress",
                                 "experiment_id": experiment_id,
                                 "run_id": run_id,
+                                "stage_id": stage_id,
                                 "stage_name": spec.stage_name,
                                 "seq_no": spec.seq_no,
                                 "completed": prog.get("completed"),
                                 "total": prog.get("total"),
+                                "duration_sec": prog.get("duration_sec"),
                                 "ok_count": prog.get("ok_count"),
                                 "error_count": prog.get("error_count"),
+                                "in_flight": prog.get("in_flight"),
+                                "elapsed_sec": prog.get("elapsed_sec"),
+                                "current_rps": prog.get("current_rps"),
                                 "current_tps": prog.get("current_tps"),
+                                "win_rps": prog.get("win_rps"),
+                                "win_tps": prog.get("win_tps"),
+                                "win_error_rate": prog.get("win_error_rate"),
+                                "ttft_p50_ms": prog.get("ttft_p50_ms"),
                                 "ttft_p95_ms": prog.get("ttft_p95_ms"),
+                                "tpot_p95_ms": prog.get("tpot_p95_ms"),
+                                "itl_p95_ms": prog.get("itl_p95_ms"),
+                                "win_ttft_p95_ms": prog.get("win_ttft_p95_ms"),
+                                "win_tpot_p95_ms": prog.get("win_tpot_p95_ms"),
                                 "eta_sec": prog.get("eta_sec"),
+                                "phase": prog.get("phase") or "running",
                             }
                         )
 
@@ -470,6 +753,8 @@ class AutonomousRunUseCase:
                     experiment_id=experiment_id,
                     node=node,
                     run_id=run_id,
+                    stage_id=stage_id,
+                    seq_no=spec.seq_no,
                     run_dir=run_dir,
                     lease_ttl_sec=lease_ttl_sec,
                     idempotency_key=idempotency_key,
@@ -489,23 +774,27 @@ class AutonomousRunUseCase:
                 elif spec.load_mode == LoadMode.LOCAL_AGENT:
                     self._transport.start_local_bench(node, job_id=stage_job_id, run_id=run_id, spec=spec)
                     normalized, traces = self._poll_local_bench(
-                        node, job_id=stage_job_id, spec=spec, experiment_id=experiment_id
+                        node,
+                        job_id=stage_job_id,
+                        spec=spec,
+                        experiment_id=experiment_id,
+                        on_progress=_on_progress,
                     )
                 else:
-                    import inspect
-
-                    run_fn = self._router.run
-                    if "progress_cb" in inspect.signature(run_fn).parameters:
-                        res = run_fn(spec, work_dir=run_dir, job_id=stage_job_id, progress_cb=_on_progress)
-                    else:
-                        res = run_fn(spec, work_dir=run_dir, job_id=stage_job_id)
+                    res = self._router.run(spec, work_dir=run_dir, job_id=stage_job_id, progress_cb=_on_progress)
                     normalized = res.normalized
                     traces = res.traces
 
                 sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
                 self._artifacts.append_telemetry(run_dir, [sample_after])
-                if hasattr(sample_after, "to_dict"):
-                    self._live_observer.record_telemetry(run_id, sample_after.to_dict())
+                self._persist_telemetry_sample(
+                    run_id=run_id,
+                    experiment_id=experiment_id,
+                    stage_id=stage_id,
+                    seq_no=spec.seq_no,
+                    node_id=node_id,
+                    sample=sample_after,
+                )
                 normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
                 if traces:
                     self._artifacts.append_request_traces(run_dir, traces)
@@ -537,6 +826,21 @@ class AutonomousRunUseCase:
                 )
                 self._repo.upsert_run_stage(done_rec)
                 self._live_observer.mark_stage_finished(run_id, spec.seq_no, done_rec.status.value, gate_eval.verdict.value, metrics_dict)
+                self._record_lifecycle_event(
+                    severity=(
+                        ObservabilitySeverity.INFO
+                        if gate_eval.verdict == GateVerdict.PASS
+                        else ObservabilitySeverity.WARN
+                    ),
+                    event_type="stage_completed",
+                    title=f"阶段完成: {spec.stage_name} ({gate_eval.verdict.value})",
+                    node_id=node_id,
+                    experiment_id=experiment_id,
+                    run_id=run_id,
+                    stage_id=stage_id,
+                    seq_no=spec.seq_no,
+                    detail={"verdict": gate_eval.verdict.value, "ttft_p95_ms": metrics_dict.get("ttft_p95_ms"), "agg_output_tps": metrics_dict.get("agg_output_tps")},
+                )
                 self._emit(
                     {
                         "type": "stage_completed",
@@ -584,6 +888,17 @@ class AutonomousRunUseCase:
         )
         self._repo.upsert_run_stage(failed_rec)
         self._live_observer.mark_stage_finished(run_id, spec.seq_no, failed_rec.status.value, GateVerdict.FAIL.value)
+        self._record_lifecycle_event(
+            severity=ObservabilitySeverity.CRITICAL,
+            event_type="stage_failed",
+            title=f"阶段失败: {spec.stage_name} ({last_err.code if last_err else 'UNKNOWN'})",
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            stage_id=stage_id,
+            seq_no=spec.seq_no,
+            detail={"error_code": last_err.code if last_err else "UNKNOWN", "message": last_err.message if last_err else ""},
+        )
         self._emit(
             {
                 "type": "stage_failed",
@@ -606,45 +921,39 @@ class AutonomousRunUseCase:
         extra_out: dict[str, Any] = {"probe_type": "env_probe"}
         probe_ok = True
 
-        health_fn = getattr(self._transport, "health", None)
-        if callable(health_fn):
-            try:
-                health_res = health_fn(node)
-                extra_out["agent_health"] = health_res
-                if isinstance(health_res, dict) and health_res.get("status") not in (None, "ok", "healthy", True):
-                    probe_ok = False
-            except Exception as exc:
-                extra_out["agent_health_error"] = str(exc)
+        try:
+            health_res = self._transport.health(node)
+            extra_out["agent_health"] = health_res
+            if isinstance(health_res, dict) and health_res.get("status") not in (None, "ok", "healthy", True):
                 probe_ok = False
+        except Exception as exc:
+            extra_out["agent_health_error"] = str(exc)
+            probe_ok = False
 
         if spec.extra_params.get("probe_models", True):
-            probe_fn = getattr(self._transport, "probe_models", None)
-            if callable(probe_fn):
-                ports: tuple[int, ...] = ()
-                raw_port = spec.extra_params.get("target_port")
-                if raw_port is not None:
-                    try:
-                        ports = (int(raw_port),)
-                    except (TypeError, ValueError):
-                        ports = ()
+            ports: tuple[int, ...] = ()
+            raw_port = spec.extra_params.get("target_port")
+            if raw_port is not None:
                 try:
-                    models_res = probe_fn(node, ports=ports)
-                    extra_out["models_probe"] = models_res
-                except Exception as exc:
-                    extra_out["models_probe_error"] = str(exc)
+                    ports = (int(raw_port),)
+                except (TypeError, ValueError):
+                    ports = ()
+            try:
+                models_res = self._transport.probe_models(node, ports=ports)
+                extra_out["models_probe"] = models_res
+            except Exception as exc:
+                extra_out["models_probe_error"] = str(exc)
 
         if spec.extra_params.get("collect_preflight", False):
-            pf_fn = getattr(self._transport, "collect_preflight", None)
-            if callable(pf_fn):
-                try:
-                    raw_pf = pf_fn(node)
-                    extra_out["preflight_bytes"] = len(raw_pf) if isinstance(raw_pf, (bytes, bytearray)) else 0
-                except Exception as exc:
-                    extra_out["preflight_error"] = str(exc)
+            try:
+                raw_pf = self._transport.collect_preflight(node)
+                extra_out["preflight_bytes"] = len(raw_pf) if isinstance(raw_pf, (bytes, bytearray)) else 0
+            except Exception as exc:
+                extra_out["preflight_error"] = str(exc)
 
         wall_sec = round(max(0.001, time.monotonic() - t0), 3)
-        hbm_pct = getattr(sample_before, "hbm_peak_pct", None)
-        ram_pct = getattr(sample_before, "host_ram_pct", None)
+        hbm_pct = sample_before.hbm_peak_pct
+        ram_pct = sample_before.host_ram_pct
         norm = NormalizedBenchResult(
             engine=spec.engine,
             profile=spec.profile,
@@ -668,6 +977,7 @@ class AutonomousRunUseCase:
         job_id: str,
         spec: StageSpec,
         experiment_id: str = "",
+        on_progress: Callable[[dict[str, Any]], None] | None = None,
     ) -> tuple[NormalizedBenchResult, tuple[RequestTraceRecord, ...]]:
         dur_sec = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         dyn_timeout = max(
@@ -679,11 +989,12 @@ class AutonomousRunUseCase:
         deadline = time.monotonic() + timeout_sec
         while time.monotonic() < deadline:
             if experiment_id and self._is_aborted(experiment_id):
-                stop_fn = getattr(self._transport, "stop_local_bench", None)
-                if callable(stop_fn):
-                    stop_fn(node, job_id=job_id)
+                self._transport.stop_local_bench(node, job_id=job_id)
                 raise RuntimeError(f"Local bench {job_id} aborted by actor")
             st = self._transport.get_local_bench_status(node, job_id=job_id)
+            prog = st.get("progress")
+            if on_progress is not None and isinstance(prog, dict) and prog:
+                on_progress(prog)
             if st.get("status") == "completed":
                 r = st["result"]
                 norm = NormalizedBenchResult(

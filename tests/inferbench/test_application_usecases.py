@@ -45,7 +45,7 @@ class _FakeLoadGen:
     def supports(self, profile: str) -> bool:
         return True
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
         return LoadGenExecutionResult(
             normalized=NormalizedBenchResult(
                 engine=LoadGenEngine.HTTPX,
@@ -74,7 +74,7 @@ class _BlockingLoadGen(_FakeLoadGen):
         self.started = started
         self.release = release
 
-    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "") -> LoadGenExecutionResult:
+    def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
         self.started.set()
         if not self.release.wait(timeout=5.0):
             raise TimeoutError("test release event was not set")

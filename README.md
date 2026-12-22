@@ -216,7 +216,7 @@ python -m venv .venv && source .venv/bin/activate
 python -m pip install -e ".[dev]"
 ruff check .
 pytest -q
-bash -n deploy/bootstrap-agent.sh deploy/install-control.sh deploy/k8s/verify-k8s.sh
+bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 ```
 
