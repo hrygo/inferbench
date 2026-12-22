@@ -124,7 +124,10 @@ function renderNodeCard(node) {
   const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
   const endPoint = (node.host_ip || "—") + (node.agent_port !== null && node.agent_port !== undefined ? ":" + node.agent_port : "");
   const modelText = caps.card_model ? " · " + caps.card_model : "";
-  const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + (node.card_count !== undefined && node.card_count !== null ? node.card_count + " 卡" : "—");
+  const cardsText = (node.card_count !== undefined && node.card_count !== null)
+    ? (Number(node.card_count) === 0 ? "0 卡（无加速卡）" : node.card_count + " 卡")
+    : "—";
+  const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + cardsText;
   const skewNum = Number(node.clock_skew_ms);
   const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 200 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
 
@@ -134,6 +137,9 @@ function renderNodeCard(node) {
   const alertPill = (alertCount > 0 || healthLvl === "critical" || healthLvl === "warn")
     ? '<span class="node-tel-pill ' + (healthLvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>'
     : "";
+  const roles = Array.isArray(caps.roles) ? caps.roles : (Array.isArray(node.roles) ? node.roles : []);
+  const isControlHost = Boolean(caps.is_control_host || node.is_control_host || roles.includes("control"));
+  const rolePill = isControlHost ? '<span class="node-tel-pill">控制面节点</span>' : "";
 
   const chips = [];
   if (caps.hbm_per_card_gib) chips.push('<span class="cap-chip">' + esc(formatNumber(caps.hbm_per_card_gib, 0)) + ' GiB HBM</span>');
@@ -164,7 +170,7 @@ function renderNodeCard(node) {
     '<div class="node-head-block">' +
       '<div class="node-head">' +
         '<span class="node-id" title="' + esc(nid) + '">' + esc(nid) + '</span>' +
-        '<span class="node-head-right">' + alertPill + nodeBadge(st) + '</span>' +
+        '<span class="node-head-right">' + rolePill + alertPill + nodeBadge(st) + '</span>' +
       '</div>' +
       '<p class="node-spec" title="' + esc(spec) + '">' + esc(spec) + '</p>' +
     '</div>' +
@@ -194,9 +200,10 @@ function renderNodeCard(node) {
         (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
         '<div class="node-actions-secondary">' +
           '<button class="btn btn--ghost btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
-          '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>' +
+          (typeof isAdmin === "function" && !isAdmin() ? "" :
+            '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
+            '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
+            '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>') +
         '</div>' +
       '</div>' +
     '</details>' +
@@ -236,9 +243,12 @@ function renderFleet() {
   if (!filtered.length) {
     const acts = $("node-empty-actions");
     if (acts) {
+      const admin = typeof isAdmin === "function" ? isAdmin() : true;
       acts.innerHTML = nodes.length
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-node-filter">查看全部节点</button>'
-        : '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>';
+        : (admin
+          ? '<button class="btn btn--primary btn--small" type="button" id="btn-empty-add-ssh">SSH 一键部署</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-add-bs">离线自举命令</button>'
+          : '<span class="field-hint">请联系管理员部署算力节点。</span>');
       const rf = $("btn-reset-node-filter"); if (rf) rf.addEventListener("click", () => { state.nodeFilter = "all"; renderFleet(); });
       const es = $("btn-empty-add-ssh"); if (es) es.addEventListener("click", () => openAddNodeDialog(null, "ssh"));
       const eb = $("btn-empty-add-bs"); if (eb) eb.addEventListener("click", () => openAddNodeDialog(null, "bootstrap"));
@@ -475,8 +485,9 @@ function scheduleBootstrapPreview() {
 
 async function generateBootstrapCommand() {
   if (!ui.bsCmdPreview || !state.connected) return;
+  const advertisedUrl = (state.health && state.health.control_url) ? String(state.health.control_url).trim() : "";
   const payload = {
-    control_url: (ui.bsControlUrl.value.trim() || window.location.origin || ""),
+    control_url: (ui.bsControlUrl.value.trim() || advertisedUrl || window.location.origin || ""),
     kit_tar: ui.bsKitTar.value.trim() || ("inferbench-offline-kit-" + (ui.nodeArchInput.value || "x86_64") + ".tar.gz"),
     node_id: ui.nodeIdInput.value.trim() || null,
     host_ip: ui.nodeIpInput.value.trim() || null,
@@ -510,7 +521,10 @@ function openAddNodeDialog(prefillNode, mode) {
   ui.nodeHostnameInput.value = node && node.hostname ? String(node.hostname) : "";
   const ports = node && node.capabilities && Array.isArray(node.capabilities.listening_ports) ? node.capabilities.listening_ports : [];
   ui.nodeListenPortsInput.value = ports.join(",");
-  const origin = /^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "";
+  const advertisedOrigin = (state.health && state.health.control_url && /^https?:\/\//i.test(String(state.health.control_url)))
+    ? String(state.health.control_url).trim()
+    : "";
+  const origin = advertisedOrigin || (/^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "");
   ui.nodeControlUrl.value = origin;
   ui.bsControlUrl.value = origin;
   ui.bsKitTar.value = "inferbench-offline-kit-" + ui.nodeArchInput.value + ".tar.gz";
@@ -580,7 +594,7 @@ async function handleAddNodeSubmit(ev) {
   setBtnLabel(ui.btnAddNodeSubmit, deployEnabled ? "部署中…" : "注册中…");
   try {
     if (!deployEnabled) {
-      await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(basePayload) });
+      await fetchJson("/v1/nodes/register", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(Object.assign({}, basePayload, { allow_recreate: true })) });
       addNodeBusy = false;
       await closeDialogSmooth(ui.addNodeDialog);
       setFeedback(ui.nodeActionStatus, "已注册节点 " + nodeId + "（" + hostIp + ":" + agentPort + "）。", "ok");

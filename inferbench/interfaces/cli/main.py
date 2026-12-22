@@ -26,6 +26,7 @@ from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
+from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -77,14 +78,16 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
     if not token_file and Path("/etc/inferbench/users.json").is_file():
         token_file = "/etc/inferbench/users.json"
     try:
-        user_tokens = load_user_tokens(token_file) if token_file else {}
+        user_tokens = load_user_tokens(token_file) if (token_file and Path(token_file).is_file()) else {}
     except ValueError as exc:
         print(str(exc), file=sys.stderr)
         return 2
+    users_file_path = Path(token_file) if token_file else (Path(args.state_dir) / "users.json")
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
         user_tokens=user_tokens,
+        users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
@@ -256,9 +259,7 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
     dependency_dirs = _parse_arch_paths(args.pydeps_dir, arches)
     tool_runtime_dirs = _parse_arch_paths(args.tool_runtime_dir, arches)
     toolchain_dirs = _parse_arch_paths(args.toolchain_dir, arches)
-    wh_dirs = {
-        a: Path(args.wheelhouse_dir).resolve() for a in arches
-    } if args.wheelhouse_dir else None
+    wh_dirs = {a: Path(args.wheelhouse_dir).resolve() for a in arches} if args.wheelhouse_dir else None
 
     if args.self_contained:
         with tempfile.TemporaryDirectory(prefix="inferbench-kit-") as td:
@@ -458,9 +459,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, external_tool_manifest
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.cli.control_client import (  # noqa: PLC0415
-        DEFAULT_CLIENT_ENV_PATH,
         ControlPlaneHttpClient,
         load_client_env,
+        resolve_default_client_env_path,
     )
 
     checks: list[dict[str, object]] = []
@@ -498,10 +499,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         {"installed": [m for m in required_mods if m not in missing_mods], "missing": missing_mods},
     )
 
-    env_path = Path(args.env_file) if args.env_file else Path(os.environ.get("INFERBENCH_ENV_FILE") or DEFAULT_CLIENT_ENV_PATH)
+    env_path = Path(args.env_file) if args.env_file else resolve_default_client_env_path()
     env_exists = env_path.exists()
     env_readable = bool(env_exists and os.access(env_path, os.R_OK))
-    file_env = load_client_env(env_path) if env_readable else {}
+    file_env = load_client_env(args.env_file or None) if env_readable else load_client_env()
     resolved_url = (args.control_url or os.environ.get("INFERBENCH_CONTROL_URL") or file_env.get("INFERBENCH_CONTROL_URL") or "").strip()
     resolved_token = (
         explicit_token
@@ -520,7 +521,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "token_configured": bool(resolved_token),
     }
     if env_exists and not env_readable:
-        env_detail["remediation"] = f"sudo chgrp $(id -gn) {env_path}"
+        env_detail["remediation"] = f"chmod 600 {env_path}" if str(env_path).startswith(str(Path.home())) else f"sudo chmod 644 {env_path}  # or sudo chgrp <group> {env_path} && sudo chmod 640 {env_path}"
+    elif resolved_url and not resolved_token:
+        env_detail["remediation"] = f"inferbench setup --control-url {resolved_url}"
     add_check(
         "client_env",
         "PASS" if resolved_url else ("FAIL" if (env_exists and not env_readable) else "WARN"),
@@ -780,6 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_atoms_subparsers(sub)
     register_api_subparser(sub)
+    register_setup_subparser(sub)
 
     return parser
 

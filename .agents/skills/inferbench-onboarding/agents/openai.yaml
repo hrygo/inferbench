@@ -1,0 +1,4 @@
+interface:
+  display_name: "InferBench Onboarding"
+  short_description: "Configure client env, verify identity, and get skills"
+  default_prompt: "Help me set up my InferBench personal token and verify connectivity."

@@ -481,6 +481,8 @@ class NodeAgentService:
                 result: dict[str, Any] = {"ok": True, "models": models, **extra}
                 if port:
                     result["port"] = port
+                    if not result.get("base_url"):
+                        result["base_url"] = f"http://{loopback}:{port}/v1"
                 return result
             except Exception as exc:
                 result = {"ok": False, "models": [], "error": str(exc), **extra}

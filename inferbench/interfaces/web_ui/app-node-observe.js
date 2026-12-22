@@ -263,6 +263,7 @@ function renderNodeObserveDrawer(obs, tel) {
       '<span class="badge badge--neutral">' + esc(samplerTag) + '</span>';
   }
   if (samplerBtn) {
+    samplerBtn.hidden = typeof isAdmin === "function" && !isAdmin();
     samplerBtn.dataset.samplerRunning = sampler.running ? "1" : "0";
     setBtnLabel(samplerBtn, sampler.running ? "停止采样" : "启动采样");
   }

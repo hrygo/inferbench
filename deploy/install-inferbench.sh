@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # Unified one-click installer orchestrator for control plane, compute node, or both.
 # Usage: sudo bash install-inferbench.sh --kit-tar <TAR_GZ> [--mode all|control|agent]
@@ -101,6 +102,8 @@ while [[ $# -gt 0 ]]; do
     --host-ip) require_arg "$1" "${2:-}"; HOST_IP="$2"; shift 2 ;;
     --vendor) require_arg "$1" "${2:-}"; VENDOR="$2"; shift 2 ;;
     --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
+    --install-user) require_arg "$1" "${2:-}"; INSTALL_USER="$2"; shift 2 ;;
+    --print-admin-token) PRINT_ADMIN_TOKEN="1"; shift 1 ;;
     --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
     --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
@@ -372,12 +375,15 @@ install_control() {
     --install-root "$INSTALL_ROOT"
     --env-dir "$ENV_DIR"
     --service-manager "$SERVICE_MANAGER"
+    --keep-releases "$KEEP_RELEASES"
     --version "$control_version"
     ${CHILD_FLAGS[@]+"${CHILD_FLAGS[@]}"}
   )
   [[ -n "$STATE_DIR" ]] && args+=(--state-dir "$STATE_DIR")
   [[ -n "$ADVERTISE_HOST" ]] && args+=(--advertise-host "$ADVERTISE_HOST")
   [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
+  [[ -n "${INSTALL_USER:-}" ]] && args+=(--install-user "$INSTALL_USER")
+  [[ "${PRINT_ADMIN_TOKEN:-0}" -eq 1 ]] && args+=(--print-admin-token)
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
   [[ -n "$TOKEN_SOURCE" ]] && args+=(--token-file "$TOKEN_SOURCE")
   bash "${SCRATCH_DIR}/deploy/install-control.sh" "${args[@]}"
@@ -387,6 +393,8 @@ install_agent() {
   local agent_version="$1"
   local target_control_url="$2"
   local token_path="$3"
+  local control_host_flag="${4:-}"
+  local node_roles_val="${5:-}"
   local args=(
     --kit-tar "$KIT_TAR"
     --control-url "$target_control_url"
@@ -405,6 +413,8 @@ install_agent() {
   [[ -n "$VENDOR" ]] && args+=(--vendor "$VENDOR")
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
   [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
+  [[ "$control_host_flag" == "--is-control-host" ]] && args+=(--is-control-host)
+  [[ -n "$node_roles_val" ]] && args+=(--node-roles "$node_roles_val")
   bash "${SCRATCH_DIR}/deploy/bootstrap-agent.sh" "${args[@]}"
 }
 
@@ -510,14 +520,21 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   fi
 fi
 echo "==> [2/3] Installing local agent..."
-install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE"
+install_agent "${VERSION}-agent" "$CONTROL_LOCAL_URL" "$TOKEN_SOURCE" "--is-control-host" "control,agent"
 
 if [[ "$SERVICE_MANAGER" != "none" ]]; then
   echo "==> [3/3] Verifying node registration and readiness..."
   wait_for_node "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
-    if ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor --token-file "$TOKEN_SOURCE")"; then
+    DOCTOR_USER="${INSTALL_USER:-${SUDO_USER:-}}"
+    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" ]] && command -v su >/dev/null 2>&1; then
+      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "${INSTALL_ROOT}/bin/inferbench doctor" 2>&1)"; then
+        printf '%s\n' "$DOCTOR_OUT" >&2
+        echo "ERROR: installed services failed readiness checks as ${DOCTOR_USER}" >&2
+        exit 1
+      fi
+    elif ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor --token-file "$TOKEN_SOURCE")"; then
       printf '%s\n' "$DOCTOR_OUT" >&2
       echo "ERROR: installed services failed readiness checks" >&2
       exit 1

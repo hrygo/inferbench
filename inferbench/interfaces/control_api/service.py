@@ -86,6 +86,7 @@ class ControlPlaneService:
         state_dir: Path,
         cluster_token: str = "",
         user_tokens: Mapping[str, str] | None = None,
+        users_file: Path | str | None = None,
         admin_name: str = "admin",
         transport: NodeTransportPort | None = None,
         loadgen_router: LoadGenRouter | None = None,
@@ -104,11 +105,13 @@ class ControlPlaneService:
         self.artifacts_dir = self.state_dir / "artifacts"
         self.exports_dir = self.state_dir / "exports"
         self.exports_dir.mkdir(parents=True, exist_ok=True)
+        self._tombstones_path = self.state_dir / "deleted_nodes.json"
         self.cluster_token = cluster_token
         self.user_tokens = dict(user_tokens or {})
         self.authenticator = TokenAuthenticator(
             cluster_token=cluster_token,
             user_tokens=self.user_tokens,
+            users_file=users_file,
             admin_name=admin_name,
         )
         self.sse_tickets = SseTicketStore()
@@ -173,6 +176,103 @@ class ControlPlaneService:
 
         return self.authenticator.authenticate(token)
 
+    def list_users(self) -> list[dict[str, Any]]:
+        return self.authenticator.user_store.list_users()
+
+    def create_user(
+        self,
+        *,
+        name: str,
+        note: str = "",
+        delivery: str = "inline",
+        actor: Principal | None = None,
+    ) -> dict[str, Any]:
+        user, token = self.authenticator.user_store.create_user(name=name, role="user", note=note)
+        self._publish_event({
+            "type": "user_created",
+            "actor": actor.name if actor else "admin",
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "role": user["role"],
+        })
+        if delivery == "file":
+            tokens_dir = self.state_dir / "issued_tokens"
+            tokens_dir.mkdir(parents=True, exist_ok=True)
+            out_file = tokens_dir / f"{user['user_id']}.token"
+            out_file.write_text(token + "\n", encoding="utf-8")
+            try:
+                os.chmod(out_file, 0o600)
+            except OSError:
+                pass
+            return {"user": user, "delivery": "file", "token_file": str(out_file)}
+        return {"user": user, "delivery": "inline", "token": token}
+
+    def rotate_user_token(self, user_id: str, *, actor: Principal | None = None) -> dict[str, Any]:
+        user, token = self.authenticator.user_store.rotate_user_token(user_id)
+        self._publish_event({
+            "type": "user_token_rotated",
+            "actor": actor.name if actor else "admin",
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "role": user["role"],
+        })
+        return {"user": user, "token": token}
+
+    def disable_user(self, user_id: str, *, actor: Principal | None = None) -> dict[str, Any]:
+        user = self.authenticator.user_store.set_user_status(user_id, status="disabled", actor=actor)
+        self._publish_event({
+            "type": "user_disabled",
+            "actor": actor.name if actor else "admin",
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "role": user["role"],
+        })
+        return {"user": user}
+
+    def enable_user(self, user_id: str, *, actor: Principal | None = None) -> dict[str, Any]:
+        user = self.authenticator.user_store.set_user_status(user_id, status="active", actor=actor)
+        self._publish_event({
+            "type": "user_enabled",
+            "actor": actor.name if actor else "admin",
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "role": user["role"],
+        })
+        return {"user": user}
+
+    def delete_user(self, user_id: str, *, actor: Principal | None = None) -> dict[str, Any]:
+        user = self.authenticator.user_store.delete_user(user_id, actor=actor)
+        self._publish_event({
+            "type": "user_deleted",
+            "actor": actor.name if actor else "admin",
+            "user_id": user["user_id"],
+            "name": user["name"],
+            "role": user["role"],
+        })
+        return {"deleted": True, "user": user}
+
+    def _load_tombstones(self) -> set[str]:
+        import json as _json
+
+        try:
+            if self._tombstones_path.is_file():
+                data = _json.loads(self._tombstones_path.read_text(encoding="utf-8"))
+                if isinstance(data, list):
+                    return {str(item) for item in data if str(item).strip()}
+        except (OSError, ValueError):
+            pass
+        return set()
+
+    def _save_tombstones(self, items: set[str]) -> None:
+        import json as _json
+
+        try:
+            tmp = self._tombstones_path.with_suffix(".tmp")
+            tmp.write_text(_json.dumps(sorted(items), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, self._tombstones_path)
+        except OSError:
+            pass
+
     def issue_sse_ticket(self, principal: Principal | None) -> dict[str, Any]:
         """Exchange an authenticated principal for a short-lived EventSource ticket."""
 
@@ -205,21 +305,39 @@ class ControlPlaneService:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
-        return {
+        info: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
             "node_count": len(self.repo.list_nodes()),
             "experiment_count": len(self.repo.list_experiments()),
         }
+        advertised_url = os.environ.get("INFERBENCH_ADVERTISED_CONTROL_URL", "").strip()
+        if advertised_url:
+            info["control_url"] = advertised_url
+        return info
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
+        from inferbench.domain.protocol import is_protocol_compatible
+
         node_id = str(payload.get("node_id") or "").strip()
         host_ip = str(payload.get("host_ip") or "").strip()
         if not node_id:
             raise ValueError("node_id is required")
         if not host_ip:
             raise ValueError("host_ip is required")
+        proto = str(payload.get("protocol_version") or PROTOCOL_VERSION).strip()
+        if not is_protocol_compatible(PROTOCOL_VERSION, proto):
+            raise ValueError(
+                f"Incompatible protocol version: control={PROTOCOL_VERSION}, agent={proto}"
+            )
+        tombstones = self._load_tombstones()
+        if node_id in tombstones:
+            if payload.get("allow_recreate"):
+                tombstones.discard(node_id)
+                self._save_tombstones(tombstones)
+            else:
+                raise ValueError(f"Node {node_id} was removed; stop its agent or explicitly re-add it")
         agent_port = int(payload.get("agent_port", 8810))
         if not (1 <= agent_port <= 65535):
             raise ValueError("agent_port must be between 1 and 65535")
@@ -584,6 +702,7 @@ class ControlPlaneService:
             "vendor": vendor.value,
             "card_count": card_count,
             "capabilities": payload.get("capabilities"),
+            "allow_recreate": True,
         }
         deploy_req = SshDeployRequest(
             node_id=node_id,
@@ -614,9 +733,8 @@ class ControlPlaneService:
                 result = self.ssh_deployer.deploy(deploy_req, on_phase=_on_phase)
                 agent_verified = False
                 final_message = result.message
-                if result.status in ("pushed", "installed"):
-                    self.register_node(node_payload)
                 if result.status == "installed":
+                    self.register_node(node_payload)
                     with self._lock:
                         rec["phase"] = "verifying_agent"
                         rec["message"] = "安装包已执行完成，正在验证目标节点 Agent 健康状态…"
@@ -644,10 +762,14 @@ class ControlPlaneService:
                     }
                 )
             except Exception as exc:
+                safe_err = str(exc)
+                for secret in (ssh_password, self.cluster_token):
+                    if secret:
+                        safe_err = safe_err.replace(secret, "***")
                 with self._lock:
                     rec["status"] = "failed"
                     rec["message"] = "推送或安装 Agent 失败。"
-                    rec["error"] = str(exc)
+                    rec["error"] = safe_err
                 self._publish_event(
                     {"type": "node_deploy_failed", "deploy_id": deploy_id, "node_id": node_id, "status": "failed"}
                 )
@@ -707,6 +829,9 @@ class ControlPlaneService:
             )
         self.fleet.delete_node(node_id)
         self.telemetry_store.delete_node_snapshot(node_id)
+        tombstones = self._load_tombstones()
+        tombstones.add(node_id)
+        self._save_tombstones(tombstones)
         self._publish_event({"type": "node_deleted", "node_id": node_id, "actor": actor.value})
         return {"deleted": True, "node_id": node_id}
 
@@ -849,7 +974,7 @@ class ControlPlaneService:
         if not ports and node.capabilities is not None and node.capabilities.listening_ports:
             ports = [int(p) for p in node.capabilities.listening_ports if 1 <= int(p) <= 65535]
         if not ports:
-            ports = [30000]
+            ports = [8000]
         return tuple(f"http://{host}:{p}" for p in ports)
 
     def plan_experiment(
@@ -1002,6 +1127,13 @@ class ControlPlaneService:
         load_mode_str = str(payload.get("load_mode") or "remote")
         load_mode = LoadMode(load_mode_str)
         available_engines = self._detect_available_engines(node_id=node_id, load_mode=load_mode)
+        inferred_port = 8000
+        if payload.get("target_port"):
+            inferred_port = int(payload["target_port"])
+        elif node_id:
+            target_node = self.repo.get_node(node_id)
+            if target_node and target_node.capabilities and target_node.capabilities.listening_ports:
+                inferred_port = int(target_node.capabilities.listening_ports[0])
         spec = compose_experiment_spec(
             node_id=node_id,
             service_id=service_id,
@@ -1011,7 +1143,7 @@ class ControlPlaneService:
             model=str(payload.get("model") or "DeepSeek-V4-Flash"),
             load_mode=load_mode.value,
             engine=str(payload.get("engine") or "auto"),
-            target_port=int(payload.get("target_port") or 8000),
+            target_port=inferred_port,
             target_urls=tuple(payload.get("target_urls") or ()),
             name=payload.get("name") or None,
             description=str(payload.get("description") or ""),
