@@ -1,4 +1,4 @@
-"""Built-in async SSE load generator (httpx primary, stdlib urllib fallback) with 24h soak resilience."""
+"""Built-in async SSE load generator (httpx2 primary, stdlib urllib fallback) with 24h soak resilience."""
 
 from __future__ import annotations
 
@@ -40,9 +40,9 @@ from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
 from inferbench.ports.loadgen import LoadGenExecutionResult
 
 try:
-    import httpx  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    httpx = None
+    import httpx2  # type: ignore[import-not-found]
+except ModuleNotFoundError:  # pragma: no cover - stdlib urllib fallback
+    httpx2 = None
 
 ProgressCallback = Callable[[dict[str, Any]], None]
 
@@ -493,7 +493,7 @@ class HttpxAsyncLoadGen:
         progress_cb: ProgressCallback | None = None,
         trace_writer: StreamingTraceWriter | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
-        if httpx is not None:
+        if httpx2 is not None:
             return asyncio.run(
                 self._execute_httpx(
                     planned,
@@ -539,10 +539,10 @@ class HttpxAsyncLoadGen:
         if can_mp:
             chunks = _partition_requests(planned, workers)
             per_worker_conc = max(1, (spec.concurrency + len(chunks) - 1) // len(chunks))
-            timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0 if httpx is not None else 120.0))
+            timeout_sec = float(spec.extra_params.get("request_timeout_sec", 300.0 if httpx2 is not None else 120.0))
             api_key = str(spec.extra_params.get("api_key") or "").strip()
             tasks = [(chunk, per_worker_conc, timeout_sec, api_key) for chunk in chunks]
-            transport = "httpx_multiprocess" if httpx is not None else "urllib_multiprocess"
+            transport = "httpx_multiprocess" if httpx2 is not None else "urllib_multiprocess"
             try:
                 with ProcessPoolExecutor(max_workers=len(chunks)) as pool:
                     if job_id:
@@ -617,8 +617,8 @@ class HttpxAsyncLoadGen:
         if api_key:
             headers["Authorization"] = f"Bearer {api_key}"
 
-        timeout = httpx.Timeout(connect=15.0, read=read_timeout, write=30.0, pool=30.0)
-        limits = httpx.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
+        timeout = httpx2.Timeout(connect=15.0, read=read_timeout, write=30.0, pool=30.0)
+        limits = httpx2.Limits(max_connections=max(256, conc * 2), max_keepalive_connections=max(64, conc))
         acc = _LiveAccumulator(total_est=len(planned), duration_sec=duration_sec, window_sec=window_sec, progress_cb=progress_cb)
         collected: list[RequestTraceRecord] = []
         reasoning_toks = 0
@@ -628,7 +628,7 @@ class HttpxAsyncLoadGen:
         deadline = (time.monotonic() + duration_sec) if duration_sec > 0 else 0.0
         local_stop = threading.Event()
 
-        async with httpx.AsyncClient(timeout=timeout, limits=limits) as client:
+        async with httpx2.AsyncClient(timeout=timeout, limits=limits) as client:
             if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned:
                 w_reqs = planned[: min(warmup_n, len(planned))]
                 await asyncio.gather(

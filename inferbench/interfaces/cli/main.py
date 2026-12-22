@@ -491,7 +491,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         },
     )
 
-    required_mods = ("fastapi", "uvicorn", "httpx", "pydantic", "psutil")
+    required_mods = ("fastapi", "uvicorn", "httpx2", "pydantic", "psutil")
     missing_mods = [m for m in required_mods if importlib.util.find_spec(m) is None]
     add_check(
         "core_dependencies",
