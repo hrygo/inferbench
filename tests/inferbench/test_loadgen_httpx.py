@@ -392,8 +392,8 @@ class TestLoadGenHttpx(unittest.TestCase):
         self.assertEqual(norm.extra["timing_basis"]["itl"], "chunk_approx")
 
     def test_httpx_falls_back_when_server_rejects_stream_options(self) -> None:
-        if httpx_engine.httpx is None:  # pragma: no cover
-            self.skipTest("httpx not installed")
+        if httpx_engine.httpx2 is None:  # pragma: no cover
+            self.skipTest("httpx2 not installed")
         ok_lines = [
             _sse_frame({"choices": [{"delta": {"content": "hello"}}]}),
             _sse_frame({"choices": [{"delta": {"content": " world"}, "finish_reason": "stop"}]}),
@@ -441,7 +441,7 @@ class TestLoadGenHttpx(unittest.TestCase):
         ]
         spec = StageSpec(seq_no=1, stage_name="so_fb", node_id="n1", profile="smoke", concurrency=1, num_requests=2)
         engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
-        with mock.patch.object(httpx_engine.httpx, "AsyncClient", return_value=client):
+        with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client):
             traces, meta = asyncio.run(engine._execute_httpx(planned, spec=spec, stop_ev=threading.Event()))
         self.assertEqual(len(traces), 2)
         self.assertTrue(all(t.http_status == 200 and not t.error_code for t in traces))
@@ -490,7 +490,7 @@ class TestLoadGenHttpx(unittest.TestCase):
             max_tokens=16,
         )
         with (
-            mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx", None),
+            mock.patch("inferbench.adapters.loadgen.httpx_engine.httpx2", None),
             mock.patch("urllib.request.urlopen", side_effect=_urlopen),
             tempfile.TemporaryDirectory() as td,
         ):
