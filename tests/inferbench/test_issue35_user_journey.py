@@ -295,5 +295,3 @@ def test_compose_experiment_uses_node_listening_port_when_target_port_omitted(tm
     stages = spec.get("stages") or []
     assert stages
     assert any("30000" in str(st) for st in stages)
-
-
