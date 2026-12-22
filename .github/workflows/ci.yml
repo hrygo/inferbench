@@ -6,57 +6,81 @@ on:
     branches: [main]
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+  PYTHONUNBUFFERED: "1"
 
 jobs:
   tests:
     name: Tests (Python ${{ matrix.python-version }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
         python-version: ["3.12", "3.13"]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: ${{ matrix.python-version }}
           cache: pip
+          cache-dependency-path: pyproject.toml
+
       - name: Set up Node LTS
-        uses: actions/setup-node@v7
+        if: matrix.python-version == '3.12'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
+
       - name: Install InferBench with dev extras
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install -e ".[dev]"
+        run: python -m pip install -e ".[dev]"
+
       - name: Ruff
+        if: matrix.python-version == '3.12'
         run: ruff check .
+
+      - name: Lint GitHub Actions workflows
+        if: matrix.python-version == '3.12'
+        run: >-
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.12
+          -no-color .github/workflows/*.yml
+
+      - name: Check shell and Web UI JavaScript syntax
+        if: matrix.python-version == '3.12'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for script in deploy/*.sh deploy/k8s/*.sh; do
+            bash -n "$script"
+          done
+          for file in inferbench/interfaces/web_ui/app*.js; do
+            node --check "$file"
+          done
+
       - name: Pytest
         run: pytest -q
-      - name: Check shell and Web UI JavaScript syntax
-        run: |
-          bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
-            deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
-          for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 
-  inferbench:
-    name: InferBench (${{ matrix.extra }})
+  build-python:
+    name: Build Python distributions
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        extra: [control, agent, analysis, dev]
-
+    permissions:
+      contents: read
     env:
       INFERBENCH_REQUIRED_ASSETS: >-
         inferbench/adapters/analysis/templates/closed_loop.md.j2
@@ -65,21 +89,24 @@ jobs:
         inferbench/interfaces/web_ui/index.html
         inferbench/interfaces/web_ui/app.js
         inferbench/interfaces/web_ui/styles.css
-
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
 
-      - name: Install wheel build frontend
-        run: |
-          python -m pip install --upgrade pip
-          python -m pip install build
+      - name: Install pinned build frontend
+        run: python -m pip install build==1.6.1
+
+      - name: Pin reproducible build timestamp
+        shell: bash
+        run: echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"
 
       - name: Build, inspect and rebuild InferBench distributions
         shell: bash
@@ -153,15 +180,57 @@ jobs:
           assert not any(name == "app" or name.startswith("app/") for name in names)
           PY
 
+      - name: Upload rebuilt wheel for isolated smoke tests
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: inferbench-wheel
+          path: ${{ runner.temp }}/inferbench-rebuilt/*.whl
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  inferbench:
+    name: InferBench (${{ matrix.extra }})
+    needs: build-python
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        extra: [control, agent, analysis, dev]
+
+    steps:
+      - name: Check out tests for wheel regression run
+        if: matrix.extra == 'dev'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Download rebuilt wheel
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: inferbench-wheel
+          path: ${{ runner.temp }}/inferbench-wheel
+
       - name: Install and smoke isolated wheel
         shell: bash
         run: |
           set -euo pipefail
           EXTRA="${{ matrix.extra }}"
           VENV="$RUNNER_TEMP/inferbench-${EXTRA}-venv"
+          WHEEL_DIR="$RUNNER_TEMP/inferbench-wheel"
+          mapfile -t WHEELS < <(find "$WHEEL_DIR" -maxdepth 1 -name '*.whl' -type f | LC_ALL=C sort)
+          test "${#WHEELS[@]}" -eq 1
+          WHEEL="${WHEELS[0]}"
           python -m venv "$VENV"
-          "$VENV/bin/python" -m pip install --upgrade pip
-          WHEEL="$(find "$RUNNER_TEMP/inferbench-rebuilt" -maxdepth 1 -name '*.whl' -print -quit)"
           "$VENV/bin/python" -m pip install "${WHEEL}[${EXTRA}]"
           cd "$RUNNER_TEMP"
           "$VENV/bin/python" - "$WHEEL" "$EXTRA" <<'PY'
@@ -231,7 +300,11 @@ jobs:
           assert f"inferbench {inferbench.__version__}" in (result.stdout + result.stderr)
           PY
 
-      - name: InferBench regression tests
+      - name: InferBench regression tests against installed wheel
         if: matrix.extra == 'dev'
+        shell: bash
         run: |
-          "$RUNNER_TEMP/inferbench-dev-venv/bin/python" -m pytest -q
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          "$RUNNER_TEMP/inferbench-dev-venv/bin/python" -P -m pytest -q \
+            --import-mode=importlib "$GITHUB_WORKSPACE/tests/inferbench"

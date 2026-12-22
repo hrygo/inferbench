@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
+import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -9,14 +11,48 @@ import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 HELPER_PATH = REPO_ROOT / ".github" / "scripts" / "publish_release_assets.py"
+SCRIPTS_DIR = REPO_ROOT / ".github" / "scripts"
+WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
+RELEASE_ASSETS = (
+    "inferbench-1.0.1-py3-none-any.whl",
+    "inferbench-1.0.1.tar.gz",
+    "inferbench-offline-kit-x86_64-20261222.tar.gz",
+    "inferbench-offline-kit-aarch64-20261222.tar.gz",
+    "inferbench-installer-x86_64-20261222.run",
+    "inferbench-control-x86_64-20261222.run",
+    "inferbench-agent-x86_64-20261222.run",
+    "inferbench-installer-aarch64-20261222.run",
+    "inferbench-control-aarch64-20261222.run",
+    "inferbench-agent-aarch64-20261222.run",
+    "inferbench-analysis-macos-arm64-20261222.tar.gz",
+    "SHA256SUMS",
+)
 
 
 def _load_helper() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("publish_release_assets", HELPER_PATH)
+    return _load_script("publish_release_assets")
+
+
+def _load_script(module_name: str) -> ModuleType:
+    path = SCRIPTS_DIR / f"{module_name}.py"
+    spec = importlib.util.spec_from_file_location(module_name, path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def _load_release_notes_helper() -> ModuleType:
+    return _load_script("release_notes")
+
+
+def _job(workflow: str, job_id: str) -> str:
+    marker = f"\n  {job_id}:\n"
+    assert marker in workflow
+    after = workflow.split(marker, 1)[1]
+    next_job = re.search(r"\n  [a-zA-Z0-9_-]+:\n", after)
+    return after if next_job is None else after[: next_job.start()]
 
 
 def _remote_asset(path: Path) -> dict[str, object]:
@@ -84,3 +120,146 @@ def test_release_workflow_checks_out_repository_before_uploading_assets() -> Non
     checkout_block = publish_job[checkout_at:upload_at]
     assert "ref: ${{ github.sha }}" in checkout_block
     assert "persist-credentials: false" in checkout_block
+
+
+def test_workflow_actions_are_pinned_to_commit_shas() -> None:
+    uses_pattern = re.compile(r"^\s*-?\s*uses:\s*([^\s#]+)(?:\s+#\s*(\S+))?\s*$")
+    for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        for line_number, line in enumerate(workflow_path.read_text(encoding="utf-8").splitlines(), start=1):
+            if not re.match(r"^\s*-?\s*uses:", line):
+                continue
+            match = uses_pattern.match(line)
+            assert match is not None, (workflow_path.name, line_number, line)
+            target, version = match.groups()
+            if target.startswith("./"):
+                continue
+            _, separator, revision = target.rpartition("@")
+            assert separator, (workflow_path.name, line_number, target)
+            assert re.fullmatch(r"[0-9a-f]{40}", revision), (
+                workflow_path.name,
+                line_number,
+                target,
+            )
+            assert version is not None and version.startswith("v"), (
+                workflow_path.name,
+                line_number,
+                "pinned actions must document their release tag",
+            )
+
+
+def test_workflows_default_to_no_token_permissions() -> None:
+    for workflow_path in sorted(WORKFLOWS_DIR.glob("*.yml")):
+        workflow = workflow_path.read_text(encoding="utf-8")
+        assert re.search(r"(?m)^permissions: \{\}$", workflow), workflow_path.name
+
+
+def test_ci_preserves_required_checks_and_builds_distributions_once() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    tests_job = _job(workflow, "tests")
+    build_job = _job(workflow, "build-python")
+    smoke_job = _job(workflow, "inferbench")
+
+    assert "name: Tests (Python ${{ matrix.python-version }})" in tests_job
+    assert 'python-version: ["3.12", "3.13"]' in tests_job
+    assert "name: InferBench (${{ matrix.extra }})" in smoke_job
+    assert "extra: [control, agent, analysis, dev]" in smoke_job
+    assert "needs: build-python" in smoke_job
+    assert build_job.count("python -m build") == 2
+    assert "python -m build" not in smoke_job
+    assert "uses: actions/upload-artifact@" in build_job
+    assert "uses: actions/download-artifact@" in smoke_job
+
+
+def test_ci_lints_workflows_shell_scripts_and_web_ui() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    assert "github.com/rhysd/actionlint/cmd/actionlint@v1.7.12" in workflow
+    assert ".github/workflows/*.yml" in workflow
+    assert "deploy/*.sh deploy/k8s/*.sh" in workflow
+    assert "bash -n" in workflow
+    assert "inferbench/interfaces/web_ui/app*.js" in workflow
+    assert "node --check" in workflow
+
+
+def test_release_build_timestamp_is_pinned_for_both_builds() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    distributions_job = _job(workflow, "python-distributions")
+    timestamp_step = 'echo "SOURCE_DATE_EPOCH=$(git show -s --format=%ct HEAD)" >> "$GITHUB_ENV"'
+    assert timestamp_step in distributions_job
+    assert distributions_job.index(timestamp_step) < distributions_job.index("python -m build --sdist --wheel")
+    assert 'python -m build --wheel --outdir "$REBUILT_DIR"' in distributions_job
+
+
+def test_release_inventory_documents_every_published_asset() -> None:
+    helper = _load_release_notes_helper()
+    inventory = helper.render_inventory(RELEASE_ASSETS, "1.0.1")
+    rows = [line for line in inventory.splitlines() if line.startswith("| `")]
+
+    assert len(rows) == len(RELEASE_ASSETS)
+    for asset in RELEASE_ASSETS:
+        matches = [row for row in rows if row.startswith(f"| `{asset}` |")]
+        assert len(matches) == 1, asset
+        assert matches[0].count("|") >= 4, matches[0]
+
+    macos_row = next(row for row in rows if "macos-arm64" in row)
+    assert "macOS ARM64 / Apple Silicon" in macos_row
+    assert "不含原生控制面" in macos_row
+    assert "Windows" in inventory
+    with pytest.raises(ValueError, match="No release-note description registered"):
+        helper.describe_asset("inferbench-unknown.whl", "1.0.1")
+
+
+def test_release_inventory_merge_is_marked_and_idempotent() -> None:
+    helper = _load_release_notes_helper()
+    inventory = helper.render_inventory(RELEASE_ASSETS, "1.0.1")
+    original = "## InferBench v1.0.1\n\n- human-authored note\n"
+
+    merged = helper.merge_inventory(original, inventory)
+    assert merged.startswith(original.rstrip())
+    assert merged.endswith("\n")
+    assert merged.count(helper.INVENTORY_START) == 1
+    assert merged.count(helper.INVENTORY_END) == 1
+    assert helper.merge_inventory(merged, inventory) == merged
+
+    with pytest.raises(ValueError, match="malformed generated-inventory markers"):
+        helper.merge_inventory(f"{helper.INVENTORY_START}\nincomplete", inventory)
+
+
+def test_update_release_notes_uses_verified_assets_and_preserves_body(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    helper = _load_release_notes_helper()
+    for asset in RELEASE_ASSETS:
+        (tmp_path / asset).write_bytes(b"asset")
+    release = {"body": "# Notes\n\n- keep this text\n", "assets": []}
+    edited: dict[str, str] = {}
+
+    monkeypatch.setattr(helper, "fetch_release", lambda repo, tag: release)
+    monkeypatch.setattr(
+        helper,
+        "_edit_release_body",
+        lambda repo, tag, body: edited.update(repo=repo, tag=tag, body=body),
+    )
+
+    body = helper.update_release_notes(
+        "hrygo/inferbench",
+        "v1.0.1",
+        version="1.0.1",
+        directory=tmp_path,
+    )
+
+    assert edited == {"repo": "hrygo/inferbench", "tag": "v1.0.1", "body": body}
+    assert body.startswith("# Notes\n\n- keep this text")
+    for asset in RELEASE_ASSETS:
+        assert f"| `{asset}` |" in body
+
+
+def test_release_workflow_documents_inventory_after_asset_upload() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    publish_job = _job(workflow, "publish")
+    upload_at = publish_job.index("python .github/scripts/publish_release_assets.py")
+    document_at = publish_job.index("python .github/scripts/release_notes.py")
+    assert upload_at < document_at
+    document_step = publish_job[document_at:]
+    assert "--directory release-assets" in document_step
+    assert "--update" in document_step
