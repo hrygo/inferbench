@@ -300,6 +300,30 @@ preflight = req("POST", "/v1/nodes/NODE-0/preflight", {})
 assert preflight["size_bytes"] > 0 and len(preflight["sha256"]) == 64, preflight
 print("Control OpenAPI/Web UI/SSE + Agent capabilities/heartbeat/preflight: PASS")
 
+# Topology must discover the independent mock-llm Pod through the Agent's
+# least-privilege Kubernetes ServiceAccount, not just report node hardware.
+topo_refresh = req("POST", "/v1/topology/refresh-all")
+assert topo_refresh.get("refreshed") and all(item.get("ok") for item in topo_refresh["refreshed"]), topo_refresh
+deadline = time.monotonic() + 30
+global_topo = {}
+while time.monotonic() < deadline:
+    global_topo = req("GET", "/v1/topology/global")
+    if int(global_topo.get("summary", {}).get("instance_count") or 0) >= 1:
+        break
+    time.sleep(0.5)
+summary = global_topo.get("summary", {})
+assert summary.get("instance_count") == 1 and summary.get("cluster_count") == 1, summary
+topo_instances = [
+    inst for inst in global_topo.get("instances", []) if str(inst.get("k8s_pod_name") or "").startswith("mock-llm-")
+]
+assert len(topo_instances) == 1, topo_instances
+topo_instance = topo_instances[0]
+assert topo_instance.get("engine") == "mock" and topo_instance.get("role") == "unified", topo_instance
+assert topo_instance.get("health_status") == "healthy", topo_instance
+api_endpoints = [ep for ep in topo_instance.get("endpoints", []) if ep.get("kind") == "openai_api"]
+assert api_endpoints and api_endpoints[0].get("reachable") and api_endpoints[0].get("is_loadgen_target"), api_endpoints
+print("K8s API topology discovery (mock-llm): PASS")
+
 # Mock LLM OpenAI contract: model list and stream usage chunk.
 models = json.loads(http_json("GET", f"{TARGET_URL}/v1/models", {}).decode("utf-8"))
 assert models.get("object") == "list" and models.get("data"), models

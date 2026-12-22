@@ -13,6 +13,36 @@ stringData:
   cluster-token: "inferbench-local-k8s-token"
 ---
 apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: inferbench-topology-reader
+  namespace: inferbench-lab
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: inferbench-topology-reader
+  namespace: inferbench-lab
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "endpoints"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: inferbench-topology-reader
+  namespace: inferbench-lab
+subjects:
+  - kind: ServiceAccount
+    name: inferbench-topology-reader
+    namespace: inferbench-lab
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: inferbench-topology-reader
+---
+apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: inferbench-control-state
@@ -107,6 +137,7 @@ spec:
       labels:
         app: inferbench-agent-hg230
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -198,6 +229,7 @@ spec:
       labels:
         app: inferbench-agent-hg231
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -289,6 +321,7 @@ spec:
       labels:
         app: inferbench-agent-hg232
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -380,6 +413,7 @@ spec:
       labels:
         app: inferbench-agent-hg233
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -471,6 +505,7 @@ spec:
       labels:
         app: inferbench-agent-hg234
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -562,6 +597,7 @@ spec:
       labels:
         app: inferbench-agent-hg235
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -653,6 +689,7 @@ spec:
       labels:
         app: inferbench-agent-as070
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -744,6 +781,7 @@ spec:
       labels:
         app: inferbench-agent-as040
     spec:
+      serviceAccountName: inferbench-topology-reader
       containers:
         - name: agent
           image: inferbench-local:dev
@@ -834,6 +872,12 @@ spec:
     metadata:
       labels:
         app: mock-llm
+        inferbench.io/inference: "true"
+        inferbench.io/engine: "mock"
+        inferbench.io/role: "unified"
+        inferbench.io/model: "mock-model"
+        inferbench.io/cluster: "mock-llm"
+        inferbench.io/discovery-node-id: "NODE-0"
     spec:
       containers:
         - name: mock-llm

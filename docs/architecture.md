@@ -65,6 +65,7 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 ## 节点与推理拓扑
 
 - Node Agent 的只读 `GET /v1/topology` 通过 `collect_node_topology` 采集硬件互连/NUMA、K8s 容器与监听进程，按 PID 聚合多端口单进程并解析 SGLang / vLLM / MindIE 的 TP/PP/DP/EP、PD 角色、KV 传输后端、bootstrap 端口与模型端点。
+- 集群内 Node Agent 使用自身 ServiceAccount 只读列举同 namespace 的 Pods、Services 与 Endpoints；按显式 `inferbench.io/discovery-node-id` 或 Agent Pod 所在 K8s 节点认领工作负载，仅传递白名单标签/注解并对 Pod IP 发起只读探活，结果与本地容器/进程发现按 Pod+端口去重，不读取环境变量或任意 metadata。
 - `ControlPlaneRegistrar` 注册时强制推送一次拓扑，后续心跳携带最后成功推送的 `topology_fingerprint`；控制面在缺少基线或指纹不一致时返回 `topology_sync_needed=true`，并按 `topology_push_every` 周期补推兜底。
 - 拓扑快照按稳定主键排序后计算 SHA-256，忽略采集时间、探测耗时等易变字段；控制面规范化 loopback 端点与 bootstrap 主机为注册节点地址，避免 Pull 刷新泄漏 `127.0.0.1` 或产生无意义 revision 抖动。
 - `TopologyService` 持久化最新快照、不可变 revision 与有界变更事件，并以 Union-Find 按 PD/DP 目标、共享网络与集群提示拼接全局 `InferenceClusterTopology`；`/v1/topology/{global,changes}`、`/v1/nodes/{node_id}/topology/refresh` 与 `/v1/topology/refresh-all` 暴露查询与重探。

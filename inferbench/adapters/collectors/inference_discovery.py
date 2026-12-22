@@ -26,6 +26,7 @@ from inferbench.adapters.collectors.env_topology import (
     probe_k8s_and_containers,
 )
 from inferbench.adapters.collectors.host_psutil import DEFAULT_WATCH_PORTS, _resolve_watch_ports, redact_cmdline
+from inferbench.adapters.collectors.k8s_workloads import K8sApiGetFn, discover_k8s_inference_workloads
 from inferbench.domain.topology import (
     TOPOLOGY_SCHEMA_VERSION,
     ContainerWorkload,
@@ -231,11 +232,18 @@ def analyze_inference_process(
     container: ContainerWorkload | None = None,
     env_vars: Mapping[str, str] | None = None,
     extra_ports: tuple[int, ...] = (),
+    instance_id_override: str = "",
+    engine_hint: str = "",
+    role_hint: str = "",
+    model_hints: tuple[str, ...] = (),
+    cluster_hint_override: str = "",
 ) -> InferenceServiceInstance:
     """Parse process argv and container metadata into a structured InferenceServiceInstance."""
     redacted = redact_cmdline(raw_cmdline)
     joined = " ".join(redacted)
     engine, role = _detect_engine_and_role(joined, process_name)
+    engine = engine_hint or engine
+    role = role_hint or role
     flags, multi_flags = _parse_flag_values(redacted)
     env_map = filter_safe_env(env_vars or (container.ext.get("env") if container and isinstance(container.ext, Mapping) else {}))
 
@@ -302,7 +310,7 @@ def analyze_inference_process(
         kv_role=kv_role,
     )
     pattern = _classify_deployment_pattern(role, par)
-    models = _extract_model_name(flags)
+    models = model_hints or _extract_model_name(flags)
     upstreams = _extract_upstream_targets(multi_flags)
 
     listen_ports = [int(port)]
@@ -318,15 +326,12 @@ def analyze_inference_process(
 
     k8s_ns = container.k8s_namespace if container else ""
     k8s_pod = container.k8s_pod_name if container else ""
-    cluster_hint = ""
-    if container:
-        cluster_hint = (
-            container.labels.get("leaderworkerset.sigs.k8s.io/name")
-            or container.labels.get("app.kubernetes.io/instance")
-            or container.k8s_workload_name
-            or ""
-        )
-    instance_id = f"{node_id}:{engine}:{port}"
+    cluster_hint = cluster_hint_override
+    if container and not cluster_hint:
+        cluster_hint = container.labels.get("leaderworkerset.sigs.k8s.io/name") or container.labels.get(
+            "app.kubernetes.io/instance"
+        ) or container.k8s_workload_name or ""
+    instance_id = instance_id_override or f"{node_id}:{engine}:{port}"
     return InferenceServiceInstance(
         instance_id=instance_id,
         node_id=node_id,
@@ -683,6 +688,7 @@ def collect_node_topology(
     fs_root: Path = Path("/"),
     env: Mapping[str, str] | None = None,
     process_entries: list[tuple[int, int, str, list[str]]] | None = None,
+    k8s_api_get: K8sApiGetFn | None = None,
 ) -> NodeTopologySnapshot:
     """Run full read-only node environment, container, and inference topology discovery."""
     t0 = time.monotonic()
@@ -700,13 +706,30 @@ def collect_node_topology(
     )
     warnings.extend(hw_warn)
 
+    resolved_watch = _resolve_watch_ports(watch_ports or DEFAULT_WATCH_PORTS)
     k8s_ctx, containers, k8s_warn = probe_k8s_and_containers(runner=runner, fs_root=fs_root, env=env)
     warnings.extend(k8s_warn)
+    k8s_disc = None
+    if k8s_api_get is not None or k8s_ctx.in_kubernetes:
+        k8s_disc = discover_k8s_inference_workloads(
+            node_id=node_id,
+            k8s_node_name=k8s_ctx.k8s_node_name,
+            agent_pod_name=eff_host,
+            agent_pod_ip=host_ip,
+            watch_ports=resolved_watch,
+            api_get=k8s_api_get,
+            fs_root=fs_root,
+            env=env,
+        )
+        warnings.extend(k8s_disc.warnings)
+        known = {(c.k8s_pod_uid, c.name) for c in containers if c.k8s_pod_uid}
+        containers = tuple(containers) + tuple(
+            c for c in k8s_disc.containers if (c.k8s_pod_uid, c.name) not in known
+        )
 
     by_cid = {c.container_id: c for c in containers if c.container_id}
     by_pid = {c.pid: c for c in containers if c.pid}
 
-    resolved_watch = _resolve_watch_ports(watch_ports or DEFAULT_WATCH_PORTS)
     exclude = {int(agent_port), 8800, 8810}
     entries = process_entries if process_entries is not None else _scan_listening_processes(
         exclude_ports=exclude, watch_ports=resolved_watch
@@ -769,6 +792,23 @@ def collect_node_topology(
             extra_ports=extra_ports,
         )
         raw_pairs.append((inst, container))
+
+    if k8s_disc is not None:
+        for workload in k8s_disc.workloads:
+            inst = analyze_inference_process(**workload.analyze_kwargs(node_id=node_id, host_ip=host_ip))
+            raw_pairs.append((inst, workload.container))
+        merged: dict[tuple[str, str, str, int], tuple[InferenceServiceInstance, ContainerWorkload | None]] = {}
+        for pair in raw_pairs:
+            inst, ctr = pair
+            if ctr is not None and inst.k8s_pod_name:
+                port = inst.listen_ports[0] if inst.listen_ports else 0
+                key = (inst.k8s_namespace, inst.k8s_pod_name, inst.engine, port)
+            else:
+                key = ("", inst.instance_id, "", 0)
+            prev = merged.get(key)
+            if prev is None or (prev[0].pid is None and inst.pid is not None):
+                merged[key] = pair
+        raw_pairs = list(merged.values())
 
     getter = http_get or _default_http_get
     if len(raw_pairs) <= 1:
