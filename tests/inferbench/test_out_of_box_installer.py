@@ -117,6 +117,7 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn("baseline_seen", text)
         self.assertIn("first_live_seen", text)
         self.assertIn("--token-file", text)
+        self.assertIn('doctor --token-file "$TOKEN_SOURCE"', text)
 
     def test_bootstrap_accepts_unified_mode_flag_only_for_agent(self) -> None:
         text = _AGENT.read_text(encoding="utf-8")
@@ -158,6 +159,7 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertNotIn("/etc/inferbench/dsh-client.env", smoke)
         self.assertIn("/etc/inferbench/control.env", smoke)
         self.assertIn("/etc/inferbench/agent.env", smoke)
+        self.assertIn("set -a; . /etc/inferbench/control.env; set +a", smoke)
 
     def test_port_guard_requires_owned_socket_module_and_install_root(self) -> None:
         guard = _load_port_guard()

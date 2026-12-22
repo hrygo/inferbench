@@ -115,7 +115,7 @@ docker exec "$CONTROL" bash /tmp/inferbench-installer.run \
   --install-root /opt/inferbench \
   --env-dir /etc/inferbench
 
-docker exec "$CONTROL" sh -c '. /etc/inferbench/control.env && inferbench doctor --strict' \
+docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench doctor --strict' \
   | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
 
 echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
@@ -137,7 +137,9 @@ docker exec "$CONTROL" chmod 600 /tmp/inferbench-smoke-ssh.pw
 UPLOADED_UNIFIED_PATH="$(
   docker exec "$CONTROL" sh -c '
 set -eu
+set -a
 . /etc/inferbench/control.env
+set +a
 inferbench api upload-agent-package --file /tmp/agent-unified.run --filename "$1"
 ' sh "$INSTALLER_NAME" | python3 -c '
 import json
@@ -153,7 +155,9 @@ print(path)
 
 docker exec "$CONTROL" sh -c '
 set -eu
+set -a
 . /etc/inferbench/control.env
+set +a
 inferbench api upload-agent-package --file /tmp/agent-standalone.run --filename "$1" >/dev/null
 inferbench api agent-packages --arch "$2"
 ' sh "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
@@ -176,7 +180,9 @@ AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddr
 
 docker exec "$CONTROL" sh -c '
 set -eu
+set -a
 . /etc/inferbench/control.env
+set +a
 inferbench api ssh-test \
   --ssh-host "$1" \
   --ssh-user root \
@@ -195,7 +201,9 @@ assert data["arch"] == expected_arch, data
 echo "[5/6] Deploying unified installer via Control Plane SSH API ..."
 docker exec "$CONTROL" sh -c '
 set -eu
+set -a
 . /etc/inferbench/control.env
+set +a
 inferbench api deploy-agent \
   --node-id node-ssh \
   --host-ip "$1" \
@@ -219,7 +227,7 @@ assert data["package_name"] == sys.argv[1], data
 
 echo "[6/6] Installing dedicated agent .run on a third node ..."
 docker exec "$CONTROL" sh -c \
-  '. /etc/inferbench/control.env && printf "%s\n" "$INFERBENCH_CLUSTER_TOKEN"' \
+  'set -a; . /etc/inferbench/control.env; set +a; printf "%s\n" "$INFERBENCH_CLUSTER_TOKEN"' \
   | docker exec -i "$AGENT_NODE" sh -c 'umask 077; cat > /root/inferbench.token'
 
 docker exec "$AGENT_NODE" bash /tmp/inferbench-agent.run \
@@ -240,13 +248,13 @@ for container in "$CONTROL" "$SSH_NODE" "$AGENT_NODE"; do
     service_env=/etc/inferbench/agent.env
   fi
   docker exec "$container" sh -c \
-    '. "$1" && inferbench doctor --strict' sh "$service_env" \
+    'set -a; . "$1"; set +a; inferbench doctor --strict' sh "$service_env" \
     | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
   docker exec "$container" /opt/inferbench/bin/inferbench-service agent status >/dev/null
 done
 
 docker exec "$CONTROL" sh -c \
-  '. /etc/inferbench/control.env && inferbench api health' \
+  'set -a; . /etc/inferbench/control.env; set +a; inferbench api health' \
   | python3 -c '
 import json
 import sys
@@ -257,7 +265,7 @@ assert data["node_count"] == 3, data
 '
 
 docker exec "$CONTROL" sh -c \
-  '. /etc/inferbench/control.env && inferbench api nodes' \
+  'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
   | python3 -c '
 import json
 import sys
