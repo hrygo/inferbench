@@ -2209,7 +2209,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   width: 100%; overflow-x: auto; border-radius: var(--radius-lg);
   background: var(--surface-subtle); border: 1px solid var(--border-default); padding: var(--space-2);
 }
-.topo-svg { width: 100%; height: auto; display: block; min-width: 640px; }
+.topo-svg { width: 100%; height: auto; display: block; min-width: 640px; shape-rendering: geometricPrecision; text-rendering: geometricPrecision; }
 .topo-col-label { font-size: 11px; font-weight: 700; fill: var(--ink-secondary); letter-spacing: 0.02em; }
 .topo-fabric-bus line { stroke: var(--accent-border); stroke-width: 2; stroke-dasharray: 5 5; }
 .topo-fabric-bus rect { fill: var(--accent-soft); stroke: var(--accent-border); stroke-width: 1; }
@@ -2226,9 +2226,10 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .topo-edge-label { font-size: 9.5px; font-weight: 600; fill: var(--ink-secondary); paint-order: stroke; stroke: var(--surface-subtle); stroke-width: 3px; }
 
 .topo-node { cursor: pointer; outline: none; }
-.topo-node-card { fill: var(--surface-card); stroke: var(--border-strong); stroke-width: 1.2; transition: stroke var(--dur-fast) ease; }
-.topo-node:hover .topo-node-card, .topo-node:focus-visible .topo-node-card { stroke: var(--accent); stroke-width: 2; }
-.topo-node.is-selected .topo-node-card { stroke: var(--accent); stroke-width: 2.4; }
+.topo-node-bg { fill: var(--surface-card); transition: fill var(--dur-fast) ease; }
+.topo-node-card { fill: none; stroke: var(--border-strong); stroke-width: 1; transition: stroke var(--dur-fast) ease, stroke-width var(--dur-fast) ease; }
+.topo-node:hover .topo-node-card, .topo-node:focus-visible .topo-node-card { stroke: var(--accent); stroke-width: 1.5; }
+.topo-node.is-selected .topo-node-card { stroke: var(--accent); stroke-width: 1.75; }
 .topo-node.is-stale { opacity: 0.62; }
 .topo-node-stripe { fill: var(--ink-tertiary); }
 .topo-node--router .topo-node-stripe, .topo-node--coordinator .topo-node-stripe { fill: var(--accent); }
@@ -2238,12 +2239,12 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .topo-node-dot.is-ok { fill: var(--success-solid); }
 .topo-node-dot.is-warn { fill: var(--warn-solid); }
 .topo-node-dot.is-idle { fill: var(--ink-tertiary); }
-.topo-node-title { font-size: 12px; font-weight: 700; fill: var(--ink-primary); }
-.topo-node-meta { font-size: 10.5px; font-family: var(--font-mono); fill: var(--ink-secondary); }
-.topo-node-sub { font-size: 10px; fill: var(--ink-tertiary); }
-.topo-tag-lg { fill: var(--accent-soft); stroke: var(--accent-border); stroke-width: 0.8; }
-.topo-tag-met { fill: var(--success-soft); stroke: var(--success-border); stroke-width: 0.8; }
-.topo-node-tags text { font-size: 8.5px; font-weight: 700; fill: var(--ink-primary); }
+.topo-node-title { font-family: var(--font-sans); font-size: var(--text-xs); font-weight: var(--weight-bold); fill: var(--ink-primary); }
+.topo-node-meta { font-family: var(--font-mono); font-size: var(--text-2xs); font-weight: var(--weight-medium); fill: var(--ink-secondary); }
+.topo-node-sub { font-family: var(--font-mono); font-size: 10px; fill: var(--ink-tertiary); }
+.topo-tag-lg { fill: var(--accent-soft); stroke: var(--accent-border); stroke-width: 1; }
+.topo-tag-met { fill: var(--success-soft); stroke: var(--success-border); stroke-width: 1; }
+.topo-node-tags text { font-family: var(--font-sans); font-size: 9px; font-weight: var(--weight-semibold); fill: var(--ink-primary); }
 
 .topo-inspector {
   position: sticky; top: calc(var(--topbar-h) + 12px);
