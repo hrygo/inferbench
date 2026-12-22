@@ -1166,6 +1166,7 @@ th[aria-sort="descending"] .sort-ind::after { content: "↓"; opacity: 1; color:
   color: var(--ink-tertiary);
 }
 .empty-state strong { display: block; color: var(--ink-primary); font-size: var(--text-base); font-weight: var(--weight-semibold); margin-bottom: var(--space-1); }
+.empty-state-message { display: block; max-inline-size: 48ch; margin-inline: auto; line-height: var(--leading-relaxed); }
 .ledger-footer {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
   margin-top: var(--space-3); font-size: var(--text-xs); color: var(--ink-tertiary); font-variant-numeric: tabular-nums;

@@ -133,8 +133,10 @@ function renderLedger() {
   ui.expEmpty.hidden = !empty;
   ui.ledgerTable.hidden = empty;
   if (empty) {
-    ui.expEmpty.querySelector("strong").textContent = total ? "没有匹配的实验" : "暂无实验记录";
-    ui.expEmpty.querySelector("span").textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
+    const emptyTitle = ui.expEmpty.querySelector("[data-empty-title]");
+    const emptyMessage = ui.expEmpty.querySelector("[data-empty-message]");
+    if (emptyTitle) emptyTitle.textContent = total ? "没有匹配的实验" : "暂无实验记录";
+    if (emptyMessage) emptyMessage.textContent = total ? "调整搜索或筛选条件即可查看。" : "前往编排台生成第一份实验草稿。";
     const actBox = $("exp-empty-actions");
     if (actBox) {
       actBox.innerHTML = total

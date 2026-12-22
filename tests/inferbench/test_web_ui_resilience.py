@@ -122,6 +122,65 @@ vm.runInContext(
             css,
         )
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_empty_ledger_updates_copy_without_overwriting_icon(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const icon = { textContent: "" };
+const title = { textContent: "暂无匹配的实验" };
+const message = { textContent: "调整筛选条件，或立即生成一份新草稿。" };
+const nodes = new Map([
+  ["[data-empty-title]", title],
+  ["[data-empty-message]", message],
+  ["strong", title],
+  ["span", icon],
+]);
+const actions = { innerHTML: "" };
+const context = {
+  console,
+  document: { querySelectorAll: () => [] },
+  $: (id) => (id === "exp-empty-actions" ? actions : null),
+  state: {
+    experiments: [], filter: "all", query: "", sortBy: "created_at",
+    sortDir: "desc", visibleLimit: 12,
+  },
+  ui: {
+    expFilters: { querySelectorAll: () => [] },
+    expsTbody: { innerHTML: "" },
+    expEmpty: { hidden: true, querySelector: (selector) => nodes.get(selector) || null },
+    ledgerTable: { hidden: false },
+    ledgerCount: { textContent: "" },
+    btnShowMore: { hidden: false, textContent: "" },
+  },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__renderLedger = renderLedger;", context);
+context.__renderLedger();
+if (icon.textContent !== "") {
+  throw new Error("empty-state icon was overwritten: " + icon.textContent);
+}
+if (title.textContent !== "暂无实验记录") {
+  throw new Error("unexpected empty-state title: " + title.textContent);
+}
+if (message.textContent !== "前往编排台生成第一份实验草稿。") {
+  throw new Error("unexpected empty-state message: " + message.textContent);
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "empty_ledger_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-runs.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()
