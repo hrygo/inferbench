@@ -1,0 +1,392 @@
+name: Release distributions
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-assets-${{ github.event.release.id }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Check out released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate tag against package version
+        id: version
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          from inferbench import __version__
+
+          tag = os.environ["RELEASE_TAG"]
+          expected = f"v{__version__}"
+          if tag != expected:
+              raise SystemExit(
+                  f"Release tag {tag!r} does not match package version {__version__!r}; "
+                  f"expected {expected!r}"
+              )
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={__version__}\n")
+          PY
+
+  python-distributions:
+    name: Python distributions
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check out released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install pinned build tools
+        run: |
+          python -m pip install --disable-pip-version-check \
+            build==1.6.1 \
+            twine==7.0.0
+
+      - name: Build sdist and wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          export SOURCE_DATE_EPOCH="$(git show -s --format=%ct HEAD)"
+          python -m build --sdist --wheel --outdir release-assets .
+          python -m twine check --strict release-assets/*
+
+      - name: Rebuild wheel from sdist
+        shell: bash
+        run: |
+          set -euo pipefail
+          SOURCE_DIR="$RUNNER_TEMP/inferbench-sdist-source"
+          REBUILT_DIR="$RUNNER_TEMP/inferbench-rebuilt"
+          mkdir -p "$SOURCE_DIR" "$REBUILT_DIR"
+          SDIST="$(find release-assets -maxdepth 1 -name '*.tar.gz' -print -quit)"
+          tar -xzf "$SDIST" -C "$SOURCE_DIR"
+          SOURCE_ROOT="$(find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d -print -quit)"
+          python -m build --wheel --outdir "$REBUILT_DIR" "$SOURCE_ROOT"
+          test "$(find "$REBUILT_DIR" -maxdepth 1 -name '*.whl' | wc -l)" -eq 1
+
+      - name: Verify distribution contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import tarfile
+          import zipfile
+          from pathlib import Path
+
+          root = Path("release-assets")
+          sdists = list(root.glob("inferbench-*.tar.gz"))
+          wheels = list(root.glob("inferbench-*.whl"))
+          assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
+          required = {
+              "inferbench/__init__.py",
+              "inferbench/EGM.md",
+              "inferbench/adapters/analysis/templates/closed_loop.md.j2",
+              "inferbench/adapters/storage/migrations/001_init.sql",
+              "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
+              "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
+              "inferbench/interfaces/dsh_skills/tool_contract.json",
+              "inferbench/interfaces/web_ui/app.js",
+              "inferbench/interfaces/web_ui/index.html",
+              "inferbench/interfaces/web_ui/styles.css",
+          }
+          with tarfile.open(sdists[0]) as archive:
+              sdist_names = {
+                  member.name.split("/", 1)[1]
+                  for member in archive.getmembers()
+                  if "/" in member.name
+              }
+          assert not (required - sdist_names), sorted(required - sdist_names)
+          assert {"pyproject.toml", "README.md"} <= sdist_names
+          with zipfile.ZipFile(wheels[0]) as archive:
+              wheel_names = set(archive.namelist())
+          assert not (required - wheel_names), sorted(required - wheel_names)
+          assert not any(name == "app" or name.startswith("app/") for name in wheel_names)
+          PY
+
+      - name: Smoke-test exact wheel
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/inferbench-release-venv"
+          python -m venv "$VENV"
+          WHEEL="$(find release-assets -maxdepth 1 -name '*.whl' -print -quit)"
+          "$VENV/bin/python" -m pip install --disable-pip-version-check --no-deps "$WHEEL"
+          cd "$RUNNER_TEMP"
+          "$VENV/bin/python" - "$RELEASE_VERSION" <<'PY'
+          import importlib.metadata
+          import sys
+          from pathlib import Path
+
+          import inferbench
+          from inferbench.interfaces.control_api.service import ControlPlaneService
+
+          package_file = Path(inferbench.__file__).resolve()
+          assert Path(sys.prefix).resolve() in package_file.parents, package_file
+          assert "site-packages" in package_file.parts, package_file
+          assert inferbench.__version__ == sys.argv[1]
+          assert importlib.metadata.version("inferbench") == sys.argv[1]
+          assert set(importlib.metadata.metadata("inferbench").get_all("Provides-Extra") or []) == {
+              "control",
+              "agent",
+              "analysis",
+              "dev",
+          }
+          assert ControlPlaneService is not None
+          PY
+          VERSION_OUTPUT="$("$VENV/bin/inferbench" --version)"
+          printf '%s\n' "$VERSION_OUTPUT"
+          [[ "$VERSION_OUTPUT" == "inferbench $RELEASE_VERSION" || "$VERSION_OUTPUT" == "inferbench $RELEASE_VERSION "* ]]
+
+      - name: Upload Python distributions
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-python
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  offline-kits:
+    name: Offline kit (${{ matrix.arch }})
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+    steps:
+      - name: Check out released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+
+      - name: Build self-contained kit and installers
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          PYTHONPATH="$GITHUB_WORKSPACE" python -m inferbench.interfaces.cli.main build-kit \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --output-dir "$GITHUB_WORKSPACE/release-assets" \
+            --arch "$RELEASE_ARCH" \
+            --emit-run \
+            --external-tools portable
+
+      - name: Verify kit contents and self-extracting installers
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t KITS < <(find release-assets -maxdepth 1 -name '*.tar.gz' -type f | LC_ALL=C sort)
+          mapfile -t RUNS < <(find release-assets -maxdepth 1 -name '*.run' -type f | LC_ALL=C sort)
+          test "${#KITS[@]}" -eq 1
+          test "${#RUNS[@]}" -eq 3
+          for installer in "${RUNS[@]}"; do
+            bash "$installer" --verify-only
+          done
+          python - "$RELEASE_ARCH" "${KITS[0]}" <<'PY'
+          import json
+          import sys
+          import tarfile
+          from pathlib import Path
+
+          arch, archive_name = sys.argv[1:]
+          archive = Path(archive_name)
+          assert archive.name.startswith(f"inferbench-offline-kit-{arch}-"), archive
+          required = {
+              "QUICKSTART.md",
+              "kit_manifest.json",
+              "runtime/bin/python3",
+              "deploy/install-inferbench.sh",
+              ".agents/skills/inferbench-analysis/SKILL.md",
+              ".agents/skills/inferbench-qa/SKILL.md",
+              "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
+              "inferbench/adapters/ledger/publication_bridge.py",
+              "inferbench/interfaces/cli/cmd_evidence.py",
+          }
+          with tarfile.open(archive, "r:gz") as bundle:
+              names = set(bundle.getnames())
+              manifest_file = bundle.extractfile("kit_manifest.json")
+              assert manifest_file is not None
+              manifest = json.load(manifest_file)
+          missing = sorted(required - names)
+          assert not missing, f"kit is missing required files: {missing}"
+          assert manifest["arch"] == arch
+          assert manifest["self_contained"] is True
+          assert manifest["has_bundled_runtime"] is True
+          assert manifest["has_pydeps"] is True
+          assert manifest["has_tool_runtime"] is True
+          assert manifest["has_toolchains"] is True
+          assert manifest["external_tools_ready"] is True
+          assert set(manifest["bundled_external_tools"]) == {"evalscope", "sglang_bench"}
+          PY
+
+      - name: Upload offline kit and installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-offline-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+  publish:
+    name: Publish GitHub Release assets
+    needs: [validate, python-distributions, offline-kits]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download all distribution artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Verify complete asset set
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          version = os.environ["RELEASE_VERSION"]
+          files = {path.name for path in Path("release-assets").iterdir() if path.is_file()}
+          wheels = sorted(name for name in files if name.endswith(".whl"))
+          sdists = sorted(
+              name
+              for name in files
+              if name.endswith(".tar.gz") and not name.startswith("inferbench-offline-kit-")
+          )
+          assert len(wheels) == 1, wheels
+          assert len(sdists) == 1, sdists
+          assert version in wheels[0] and version in sdists[0], (version, wheels, sdists)
+          remaining = files - {wheels[0], sdists[0]}
+          for arch in ("x86_64", "aarch64"):
+              kit = [
+                  name
+                  for name in remaining
+                  if re.fullmatch(rf"inferbench-offline-kit-{arch}-\d{{8}}\.tar\.gz", name)
+              ]
+              assert len(kit) == 1, (arch, kit)
+              remaining.remove(kit[0])
+              for role in ("installer", "control", "agent"):
+                  run = [
+                      name
+                      for name in remaining
+                      if re.fullmatch(rf"inferbench-{role}-{arch}-\d{{8}}\.run", name)
+                  ]
+                  assert len(run) == 1, (arch, role, run)
+                  remaining.remove(run[0])
+          assert not remaining, sorted(remaining)
+          PY
+
+      - name: Generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib
+          from pathlib import Path
+
+          root = Path("release-assets")
+          assets = sorted(
+              path for path in root.iterdir() if path.is_file() and path.name != "SHA256SUMS"
+          )
+          assert assets
+          lines = []
+          for path in assets:
+              digest = hashlib.sha256(path.read_bytes()).hexdigest()
+              lines.append(f"{digest}  {path.name}\n")
+          (root / "SHA256SUMS").write_text("".join(lines), encoding="utf-8")
+          PY
+          (cd release-assets && sha256sum --check SHA256SUMS)
+
+      - name: Verify release tag still resolves to the built commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          EXPECTED_SHA: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          ACTUAL_SHA="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${RELEASE_TAG}" --jq .sha)"
+          if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
+            echo "ERROR: release tag ${RELEASE_TAG} moved from ${EXPECTED_SHA} to ${ACTUAL_SHA}" >&2
+            exit 1
+          fi
+
+      - name: Attest release asset provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release-assets/*
+
+      - name: Upload verified assets without overwriting
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/publish_release_assets.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$RELEASE_TAG" \
+            --directory release-assets

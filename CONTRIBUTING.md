@@ -39,6 +39,16 @@ git diff --check
 
 CI runs Python 3.12 and 3.13, then builds the sdist and wheel and smoke-installs each capability extra in a clean environment outside the checkout. Testing the real Kubernetes simulation (`deploy/k8s/verify-k8s.sh`) is optional and writes to a local cluster — only run it on a cluster you own.
 
+## Publishing a release
+
+1. Update `inferbench.__version__` and the release notes on `main`.
+2. Create and push a canonical tag `v<version>` that exactly matches `inferbench.__version__`.
+3. Publish the GitHub Release for that tag. The `Release distributions` workflow builds the sdist, wheel, both self-contained offline kits, and their self-extracting `.run` installers; verifies the exact artifacts, checksums, and build provenance; then attaches them to the Release.
+
+The workflow runs only on a published Release. It refuses a tag that does not match the package version, checks that the released commit is still the tag target before upload, and never overwrites an existing asset. On a retry, byte-identical assets are skipped and differing content fails closed.
+
+Because assets are attached after the `published` event, this flow requires GitHub immutable releases to remain disabled. If immutable releases are enabled later, move the build to a draft-release flow and attach every asset before publishing.
+
 ## Pull requests
 
 - use a short-lived branch (`feat/...`, `fix/...`, `docs/...`, `chore/...`);
