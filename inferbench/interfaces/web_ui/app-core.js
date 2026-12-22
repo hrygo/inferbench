@@ -11,6 +11,7 @@ const ui = {};
 const state = {
   connected: false,
   currentUser: "",
+  currentRole: "",
   view: "overview",
   health: null,
   nodes: [],
@@ -200,7 +201,14 @@ async function fetchJson(url, options, tokenOverride) {
     throw err;
   }
   if (!resp.ok) {
-    if (resp.status === 401 && typeof tokenOverride !== "string") setCurrentUser("");
+    if (resp.status === 401 && typeof tokenOverride !== "string") {
+      setToken("");
+      state.connected = false;
+      state.currentRole = "";
+      try {
+        window.dispatchEvent(new CustomEvent("inferbench:auth-expired"));
+      } catch (err) { /* non-browser env */ }
+    }
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }
     const err = new Error(extractErrorMessage(text) || ("请求失败（HTTP " + resp.status + "）"));

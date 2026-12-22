@@ -30,6 +30,13 @@ class TestCliAndSkills(unittest.TestCase):
             tool_names,
             {
                 "health",
+                "get_me",
+                "list_users",
+                "create_user",
+                "rotate_user_token",
+                "disable_user",
+                "enable_user",
+                "delete_user",
                 "list_nodes",
                 "register_node",
                 "probe_node_models",

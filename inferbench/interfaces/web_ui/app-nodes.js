@@ -161,7 +161,10 @@ function renderNodeCard(node) {
   const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
   const endPoint = (node.host_ip || "—") + (node.agent_port !== null && node.agent_port !== undefined ? ":" + node.agent_port : "");
   const modelText = caps.card_model ? " · " + caps.card_model : "";
-  const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + (node.card_count !== undefined && node.card_count !== null ? node.card_count + " 卡" : "—");
+  const cardsText = (node.card_count !== undefined && node.card_count !== null)
+    ? (Number(node.card_count) === 0 ? "0 卡（无加速卡）" : node.card_count + " 卡")
+    : "—";
+  const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + modelText + " · " + cardsText;
   const skewNum = Number(node.clock_skew_ms);
   const skewCls = Number.isFinite(skewNum) ? (Math.abs(skewNum) > 200 ? "skew-bad" : (Math.abs(skewNum) > 50 ? "skew-warn" : "")) : "";
 
@@ -171,6 +174,9 @@ function renderNodeCard(node) {
   const alertPill = (alertCount > 0 || healthLvl === "critical" || healthLvl === "warn")
     ? '<span class="node-tel-pill ' + (healthLvl === "critical" ? "is-danger" : "is-warn") + '">' + esc(alertCount || 1) + ' 告警</span>'
     : "";
+  const roles = Array.isArray(caps.roles) ? caps.roles : (Array.isArray(node.roles) ? node.roles : []);
+  const isControlHost = Boolean(caps.is_control_host || node.is_control_host || roles.includes("control"));
+  const rolePill = isControlHost ? '<span class="node-tel-pill">控制面节点</span>' : "";
 
   const chips = [];
   if (caps.hbm_per_card_gib) chips.push('<span class="cap-chip">' + esc(formatNumber(caps.hbm_per_card_gib, 0)) + ' GiB HBM</span>');
@@ -201,7 +207,7 @@ function renderNodeCard(node) {
     '<div class="node-head-block">' +
       '<div class="node-head">' +
         '<span class="node-id" title="' + esc(nid) + '">' + esc(nid) + '</span>' +
-        '<span class="node-head-right">' + alertPill + nodeBadge(st) + '</span>' +
+        '<span class="node-head-right">' + rolePill + alertPill + nodeBadge(st) + '</span>' +
       '</div>' +
       '<p class="node-spec" title="' + esc(spec) + '">' + esc(spec) + '</p>' +
     '</div>' +
@@ -498,8 +504,9 @@ function scheduleBootstrapPreview() {
 
 async function generateBootstrapCommand() {
   if (!ui.bsCmdPreview || !state.connected) return;
+  const advertisedUrl = (state.health && state.health.control_url) ? String(state.health.control_url).trim() : "";
   const payload = {
-    control_url: (ui.bsControlUrl.value.trim() || window.location.origin || ""),
+    control_url: (ui.bsControlUrl.value.trim() || advertisedUrl || window.location.origin || ""),
     kit_tar: ui.bsKitTar.value.trim() || ("inferbench-offline-kit-" + (ui.nodeArchInput.value || "x86_64") + ".tar.gz"),
     node_id: ui.nodeIdInput.value.trim() || null,
     host_ip: ui.nodeIpInput.value.trim() || null,
@@ -533,7 +540,10 @@ function openAddNodeDialog(prefillNode, mode) {
   ui.nodeHostnameInput.value = node && node.hostname ? String(node.hostname) : "";
   const ports = node && node.capabilities && Array.isArray(node.capabilities.listening_ports) ? node.capabilities.listening_ports : [];
   ui.nodeListenPortsInput.value = ports.join(",");
-  const origin = /^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "";
+  const advertisedOrigin = (state.health && state.health.control_url && /^https?:\/\//i.test(String(state.health.control_url)))
+    ? String(state.health.control_url).trim()
+    : "";
+  const origin = advertisedOrigin || (/^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "");
   ui.nodeControlUrl.value = origin;
   ui.bsControlUrl.value = origin;
   ui.bsKitTar.value = "inferbench-offline-kit-" + ui.nodeArchInput.value + ".tar.gz";

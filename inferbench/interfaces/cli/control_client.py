@@ -21,13 +21,21 @@ class ControlApiError(RuntimeError):
 
 
 DEFAULT_CLIENT_ENV_PATH = Path("/etc/inferbench/dsh-client.env")
+DEFAULT_USER_CLIENT_ENV_PATH = Path.home() / ".config" / "inferbench" / "client.env"
 
 
-def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
-    """Parse KEY=VALUE pairs from ``dsh-client.env`` if readable (never raises on missing file)."""
+def resolve_default_client_env_path() -> Path:
+    """Return the active client env path: INFERBENCH_ENV_FILE -> user -> system."""
+    explicit = os.environ.get("INFERBENCH_ENV_FILE", "").strip()
+    if explicit:
+        return Path(explicit).expanduser()
+    user_path = Path.home() / ".config" / "inferbench" / "client.env"
+    if user_path.is_file():
+        return user_path
+    return DEFAULT_CLIENT_ENV_PATH
 
-    raw_path = env_file or os.environ.get("INFERBENCH_ENV_FILE") or DEFAULT_CLIENT_ENV_PATH
-    path = Path(raw_path)
+
+def _parse_env_file(path: Path) -> dict[str, str]:
     parsed: dict[str, str] = {}
     try:
         if not path.is_file():
@@ -48,6 +56,23 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     except OSError:
         return parsed
     return parsed
+
+
+def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
+    """Parse KEY=VALUE pairs from client env files (never raises on missing file).
+
+    When no explicit ``env_file`` or ``INFERBENCH_ENV_FILE`` is given, reads
+    ``/etc/inferbench/dsh-client.env`` as shared defaults and overlays
+    ``~/.config/inferbench/client.env`` for personal overrides (including token).
+    """
+    explicit = str(env_file or "").strip() or os.environ.get("INFERBENCH_ENV_FILE", "").strip()
+    if explicit:
+        return _parse_env_file(Path(explicit).expanduser())
+    merged = _parse_env_file(DEFAULT_CLIENT_ENV_PATH)
+    user_path = Path.home() / ".config" / "inferbench" / "client.env"
+    if user_path.is_file():
+        merged.update(_parse_env_file(user_path))
+    return merged
 
 
 class ControlPlaneHttpClient:
@@ -171,6 +196,31 @@ class ControlPlaneHttpClient:
 
     def health(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/health")
+
+    def get_me(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/me")
+
+    def list_users(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/users")
+
+    def create_user(self, *, name: str, note: str = "", delivery: str = "inline") -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            "/v1/users",
+            body={"name": name, "note": note, "delivery": delivery},
+        )
+
+    def rotate_user_token(self, user_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/users/{urllib.parse.quote(user_id)}/rotate-token")
+
+    def disable_user(self, user_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/users/{urllib.parse.quote(user_id)}/disable")
+
+    def enable_user(self, user_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/users/{urllib.parse.quote(user_id)}/enable")
+
+    def delete_user(self, user_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/v1/users/{urllib.parse.quote(user_id)}")
 
     def list_nodes(self) -> list[dict[str, Any]]:
         return self.request_json("GET", "/v1/nodes")

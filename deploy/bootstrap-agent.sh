@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # Single-line target-node bootstrap & atomic upgrade with health watchdog + full auto-rollback.
 # Usage: sudo bash bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ> [--node-id <ID>] [--port 8810]
@@ -402,7 +403,13 @@ export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
 fi
-export INFERBENCH_ENV_FILE="${ENV_DIR}/dsh-client.env"
+if [[ -z "\${INFERBENCH_ENV_FILE:-}" ]]; then
+  if [[ -r "\${HOME:-}/.config/inferbench/client.env" ]]; then
+    export INFERBENCH_ENV_FILE="\${HOME}/.config/inferbench/client.env"
+  else
+    export INFERBENCH_ENV_FILE="${ENV_DIR}/dsh-client.env"
+  fi
+fi
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
 chmod 755 "${BIN_DIR}/inferbench"
@@ -494,11 +501,10 @@ rollback() {
     printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
     printf 'INFERBENCH_ENV_FILE=%s\n' "$CLIENT_ENV_FILE"
   } > "$CLIENT_ENV_TMP"
-  if [[ -n "$DSH_GROUP" ]] && ! chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP"; then
-    rm -f "$CLIENT_ENV_TMP"
-    exit 1
+  if [[ -n "$DSH_GROUP" ]]; then
+    chgrp "$DSH_GROUP" "$CLIENT_ENV_TMP" || { rm -f "$CLIENT_ENV_TMP"; exit 1; }
   fi
-  chmod 640 "$CLIENT_ENV_TMP"
+  chmod 644 "$CLIENT_ENV_TMP"
   mv -f "$CLIENT_ENV_TMP" "$CLIENT_ENV_FILE"
 ) || rollback
 
@@ -574,9 +580,10 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
       && "$RUNTIME_PYTHON" "${REL_DIR}/deploy/release_port_guard.py" \
         --port "$AGENT_PORT" --service agent --install-root "$INSTALL_ROOT" \
         --pid "$CURRENT_PID" --require-owner >/dev/null 2>&1 \
-      && "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" "$CLUSTER_TOKEN" <<'PY' >/dev/null 2>&1
+      && printf '%s\n' "$CLUSTER_TOKEN" | "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" <<'PY' >/dev/null 2>&1
 import json, sys, urllib.request
-url, token = sys.argv[1], sys.argv[2]
+url = sys.argv[1]
+token = sys.stdin.readline().strip()
 req = urllib.request.Request(
     url,
     headers={"X-Cluster-Token": token, "X-Protocol-Version": "1.0"},

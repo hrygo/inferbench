@@ -107,6 +107,19 @@ function init() {
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   wireActivityEvents();
   wireKeyboardShortcuts();
+  window.addEventListener("inferbench:auth-expired", () => {
+    sseGeneration += 1;
+    if (sseRetryTimer) {
+      window.clearTimeout(sseRetryTimer);
+      sseRetryTimer = 0;
+    }
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
+    setSseStatus("idle");
+    if (typeof showConnectView === "function") showConnectView("会话已失效，请重新输入访问 Token。");
+  });
 
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
   ui.tokenInput.value = getToken();

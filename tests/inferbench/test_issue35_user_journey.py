@@ -1,0 +1,147 @@
+"""Focused regression tests for Issue #35 user journey closure."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import subprocess
+import time
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+
+from inferbench.adapters.transport.ssh_deployer import SshAgentDeployer
+from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar
+from inferbench.interfaces.cli.control_client import load_client_env
+from inferbench.interfaces.control_api.auth import (
+    Principal,
+    TokenAuthenticator,
+    UserStore,
+    load_user_records,
+)
+from inferbench.interfaces.control_api.service import ControlPlaneService
+
+
+def test_user_store_legacy_compat_hot_reload_and_guardrails(tmp_path: Path) -> None:
+    users_file = tmp_path / "users.json"
+    users_file.write_text(json.dumps({"legacy-tok": "Alice"}), encoding="utf-8")
+    records = load_user_records(users_file)
+    assert len(records) == 1
+    assert records[0].name == "Alice"
+    assert records[0].role == "user"
+    assert records[0].status == "active"
+
+    users_file.write_text(json.dumps([{"token": "list-tok", "name": "Bob"}]), encoding="utf-8")
+    records = load_user_records(users_file)
+    assert len(records) == 1 and records[0].name == "Bob"
+
+    users_file.write_text(json.dumps([]), encoding="utf-8")
+    store = UserStore(users_file=users_file)
+    admin_rec, admin_tok = store.create_user(name="Admin1", role="admin")
+    user_rec, user_tok = store.create_user(name="User1", role="user")
+    assert stat.S_IMODE(users_file.stat().st_mode) == 0o600
+
+    admin_principal = Principal(
+        name=admin_rec["name"],
+        is_admin=True,
+        token_kind="admin",
+        role="admin",
+        user_id=admin_rec["user_id"],
+        status="active",
+    )
+    with pytest.raises(ValueError):
+        store.set_user_status(admin_rec["user_id"], status="disabled", actor=admin_principal)
+    with pytest.raises(ValueError):
+        store.delete_user(admin_rec["user_id"], actor=admin_principal)
+
+    auth = TokenAuthenticator(cluster_token="cluster-secret", users_file=users_file)
+    p_user = auth.authenticate(user_tok)
+    assert p_user is not None and p_user.name == "User1" and p_user.role == "user"
+
+    time.sleep(0.01)
+    store.set_user_status(user_rec["user_id"], status="disabled", actor=admin_principal)
+    assert auth.authenticate(user_tok) is None
+
+    store.set_user_status(user_rec["user_id"], status="active", actor=admin_principal)
+    _, new_tok = store.rotate_user_token(user_rec["user_id"])
+    assert auth.authenticate(user_tok) is None
+    assert auth.authenticate(new_tok).name == "User1"
+    assert auth.authenticate(admin_tok).role == "admin"
+
+
+def test_registrar_preserves_zero_cards_and_role_metadata() -> None:
+    with patch.dict(
+        os.environ,
+        {"INFERBENCH_NODE_ROLES": "control,agent", "INFERBENCH_IS_CONTROL_HOST": "1"},
+        clear=False,
+    ):
+        registrar = ControlPlaneRegistrar(
+            control_url="http://control.local:8800",
+            cluster_token="tok",
+            node_id="ctrl-node",
+            host_ip="node-ctrl.local",
+            agent_port=8810,
+            vendor="hygon",
+            capabilities_fn=lambda: {"arch": "x86_64", "card_count": 0},
+        )
+        payload = registrar.build_register_payload()
+    assert payload["card_count"] == 0
+    assert payload["capabilities"]["roles"] == ["control", "agent"]
+    assert payload["capabilities"]["is_control_host"] is True
+    assert payload["capabilities"]["co_located"] is True
+
+
+def test_service_tombstone_blocks_auto_recreate_and_health_advertises_control_url(tmp_path: Path) -> None:
+    with patch.dict(
+        os.environ,
+        {"INFERBENCH_ADVERTISED_CONTROL_URL": "http://control.local:8800"},
+        clear=False,
+    ):
+        svc = ControlPlaneService(state_dir=tmp_path / "state", cluster_token="tok")
+        assert svc.health()["control_url"] == "http://control.local:8800"
+
+    svc.register_node({"node_id": "n-del", "host_ip": "node-del.local", "arch": "x86_64", "vendor": "hygon"})
+    svc.delete_node("n-del")
+    with pytest.raises(ValueError):
+        svc.register_node({"node_id": "n-del", "host_ip": "node-del.local", "arch": "x86_64", "vendor": "hygon"})
+    recreated = svc.register_node(
+        {
+            "node_id": "n-del",
+            "host_ip": "node-del.local",
+            "arch": "x86_64",
+            "vendor": "hygon",
+            "allow_recreate": True,
+        }
+    )
+    assert recreated["node_id"] == "n-del"
+
+
+def test_ssh_deployer_timeout_returns_124(tmp_path: Path) -> None:
+    deployer = SshAgentDeployer([tmp_path])
+    with patch(
+        "inferbench.adapters.transport.ssh_deployer.subprocess.run",
+        side_effect=subprocess.TimeoutExpired(cmd=["ssh"], timeout=1),
+    ):
+        proc = deployer._run_with_password(["ssh", "host"], password="pw", timeout_sec=1)
+    assert proc.returncode == 124
+    assert "timed out" in proc.stdout
+
+
+def test_load_client_env_user_overlay(tmp_path: Path) -> None:
+    fake_home = tmp_path / "home"
+    user_env = fake_home / ".config" / "inferbench" / "client.env"
+    user_env.parent.mkdir(parents=True)
+    user_env.write_text("INFERBENCH_TOKEN=user-tok\n", encoding="utf-8")
+    sys_env = tmp_path / "dsh-client.env"
+    sys_env.write_text("INFERBENCH_CONTROL_URL=http://control-sys.local:8800\n", encoding="utf-8")
+
+    with (
+        patch.dict(os.environ, {}, clear=True),
+        patch("inferbench.interfaces.cli.control_client.DEFAULT_CLIENT_ENV_PATH", sys_env),
+        patch("pathlib.Path.home", return_value=fake_home),
+    ):
+        loaded = load_client_env()
+    assert loaded["INFERBENCH_CONTROL_URL"] == "http://control-sys.local:8800"
+    assert loaded["INFERBENCH_TOKEN"] == "user-tok"

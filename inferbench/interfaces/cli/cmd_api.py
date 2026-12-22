@@ -66,6 +66,26 @@ def cmd_api(args: argparse.Namespace) -> int:
         )
         if action == "health":
             _print_json(client.health())
+        elif action == "me":
+            _print_json(client.get_me())
+        elif action == "users":
+            _print_json(client.list_users())
+        elif action == "create-user":
+            _print_json(
+                client.create_user(
+                    name=args.name,
+                    note=args.note,
+                    delivery=args.delivery,
+                )
+            )
+        elif action == "rotate-user-token":
+            _print_json(client.rotate_user_token(args.user_id))
+        elif action == "disable-user":
+            _print_json(client.disable_user(args.user_id))
+        elif action == "enable-user":
+            _print_json(client.enable_user(args.user_id))
+        elif action == "delete-user":
+            _print_json(client.delete_user(args.user_id))
         elif action == "nodes":
             _print_json(client.list_nodes())
         elif action == "register-node":
@@ -309,6 +329,31 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     api_sub = p_api.add_subparsers(dest="api_action", required=True)
 
     api_sub.add_parser("health", help="GET /v1/health").set_defaults(func=cmd_api)
+    api_sub.add_parser("me", help="GET /v1/me (current user identity and role)").set_defaults(func=cmd_api)
+    api_sub.add_parser("users", help="GET /v1/users (admin only)").set_defaults(func=cmd_api)
+
+    p_api_cu = api_sub.add_parser("create-user", help="POST /v1/users (admin only)")
+    p_api_cu.add_argument("--name", required=True)
+    p_api_cu.add_argument("--note", default="")
+    p_api_cu.add_argument("--delivery", choices=["inline", "file"], default="inline")
+    p_api_cu.set_defaults(func=cmd_api)
+
+    p_api_rt = api_sub.add_parser("rotate-user-token", help="POST /v1/users/{user_id}/rotate-token (admin only)")
+    p_api_rt.add_argument("--user-id", required=True)
+    p_api_rt.set_defaults(func=cmd_api)
+
+    p_api_du = api_sub.add_parser("disable-user", help="POST /v1/users/{user_id}/disable (admin only)")
+    p_api_du.add_argument("--user-id", required=True)
+    p_api_du.set_defaults(func=cmd_api)
+
+    p_api_eu = api_sub.add_parser("enable-user", help="POST /v1/users/{user_id}/enable (admin only)")
+    p_api_eu.add_argument("--user-id", required=True)
+    p_api_eu.set_defaults(func=cmd_api)
+
+    p_api_rmu = api_sub.add_parser("delete-user", help="DELETE /v1/users/{user_id} (admin only)")
+    p_api_rmu.add_argument("--user-id", required=True)
+    p_api_rmu.set_defaults(func=cmd_api)
+
     api_sub.add_parser("nodes", help="GET /v1/nodes").set_defaults(func=cmd_api)
     api_sub.add_parser("experiments", help="GET /v1/experiments").set_defaults(func=cmd_api)
 

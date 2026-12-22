@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 022
 
 # One-click offline installer for the InferBench Control Plane.
 # Usage: bash install-control.sh --kit-tar <TAR_GZ> [--port 8800] [--token <TOKEN>]
@@ -12,8 +13,11 @@ INSTALL_ROOT="/opt/inferbench"
 STATE_DIR=""
 ENV_DIR=""
 DSH_GROUP=""
+INSTALL_USER=""
 ADVERTISE_HOST=""
 SERVICE_MANAGER="auto"
+KEEP_RELEASES="3"
+PRINT_ADMIN_TOKEN="0"
 ALLOW_NON_ROOT="0"
 PYTHON_BIN=""
 VERSION="$(date +%Y%m%d_%H%M%S)_$$"
@@ -29,9 +33,12 @@ Options:
   --install-root <DIR>          Versioned install root (default: /opt/inferbench)
   --state-dir <DIR>             SQLite/export state directory
   --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
+  --install-user <USER>         Non-root user to receive personal admin token & skills
   --advertise-host <HOST>       Host/IP written into dsh-client.env and node commands
   --service-manager <MODE>      auto | systemd | process | none (default: auto)
   --dsh-group <GROUP>           Group allowed to read dsh-client.env
+  --keep-releases <N>           Number of releases to retain (default: 3)
+  --print-admin-token           Print newly generated admin token to stdout (CI fallback)
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
   --version <ID>                Release directory identifier
   --allow-non-root              Permit custom non-root install paths
@@ -62,9 +69,12 @@ while [[ $# -gt 0 ]]; do
     --install-root) require_arg "$1" "${2:-}"; INSTALL_ROOT="$2"; shift 2 ;;
     --state-dir) require_arg "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
     --env-dir) require_arg "$1" "${2:-}"; ENV_DIR="$2"; shift 2 ;;
+    --install-user) require_arg "$1" "${2:-}"; INSTALL_USER="$2"; shift 2 ;;
     --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
     --advertise-host) require_arg "$1" "${2:-}"; ADVERTISE_HOST="$2"; shift 2 ;;
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
+    --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; shift 2 ;;
+    --print-admin-token) PRINT_ADMIN_TOKEN="1"; shift 1 ;;
     --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
@@ -414,7 +424,13 @@ export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
 fi
-export INFERBENCH_ENV_FILE="${CLIENT_ENV_FILE}"
+if [[ -z "\${INFERBENCH_ENV_FILE:-}" ]]; then
+  if [[ -r "\${HOME:-}/.config/inferbench/client.env" ]]; then
+    export INFERBENCH_ENV_FILE="\${HOME}/.config/inferbench/client.env"
+  else
+    export INFERBENCH_ENV_FILE="${CLIENT_ENV_FILE}"
+  fi
+fi
 exec "${RUNTIME_PYTHON_EXEC}" -m inferbench.interfaces.cli.main "\$@"
 EOF
 chmod 755 "${BIN_DIR}/inferbench"
@@ -442,6 +458,7 @@ fi
   printf 'INFERBENCH_CLUSTER_TOKEN=%s\n' "$CLUSTER_TOKEN"
   printf 'INFERBENCH_STATE_DIR="%s"\n' "${STATE_DIR//\"/\\\"}"
   printf 'INFERBENCH_CONTROL_PORT=%s\n' "$CONTROL_PORT"
+  printf 'INFERBENCH_ADVERTISED_CONTROL_URL="%s"\n' "http://${URL_HOST:-${ADVERTISE_HOST:-localhost}}:${CONTROL_PORT}"
 } > "${ENV_FILE}.tmp.$$"
 chmod 600 "${ENV_FILE}.tmp.$$"
 mv -f "${ENV_FILE}.tmp.$$" "$ENV_FILE"
@@ -467,7 +484,7 @@ if [[ -n "$DSH_GROUP" ]] && ! chgrp "$DSH_GROUP" "${CLIENT_ENV_FILE}.tmp.$$"; th
   rm -f "${CLIENT_ENV_FILE}.tmp.$$"
   rollback_control
 fi
-chmod 640 "${CLIENT_ENV_FILE}.tmp.$$"
+chmod 644 "${CLIENT_ENV_FILE}.tmp.$$"
 mv -f "${CLIENT_ENV_FILE}.tmp.$$" "$CLIENT_ENV_FILE"
 
 EFFECTIVE_MANAGER="$SERVICE_MANAGER"
@@ -554,11 +571,113 @@ PY
   fi
 fi
 
+if [[ -z "$INSTALL_USER" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  INSTALL_USER="${SUDO_USER}"
+fi
+
+# Seed current-arch kit into ${INSTALL_ROOT}/kits/ so Web UI / SSH deploy can locate it out of the box.
+mkdir -p "${INSTALL_ROOT}/kits"
+if [[ -f "$KIT_TAR" ]]; then
+  cp -f "$KIT_TAR" "${INSTALL_ROOT}/kits/$(basename "$KIT_TAR")" 2>/dev/null || true
+fi
+
+# Initialize/preserve personal admin token in users.json (0600) and ~INSTALL_USER/.config/inferbench/client.env (0600).
+USERS_FILE="${ENV_DIR}/users.json"
+NEW_ADMIN_TOKEN=""
+if [[ ! -f "$USERS_FILE" ]]; then
+  ADMIN_LABEL="${INSTALL_USER:-admin}"
+  NEW_ADMIN_TOKEN="$("$RUNTIME_PYTHON" -c 'import secrets; print("ib_" + secrets.token_urlsafe(24))')"
+  "$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEW_ADMIN_TOKEN" <<'PY'
+import datetime, hashlib, json, os, pathlib, sys, uuid
+path, name, token = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
+now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+rec = {
+    "version": 2,
+    "users": [
+        {
+            "id": str(uuid.uuid4()),
+            "name": name,
+            "role": "admin",
+            "status": "active",
+            "token_hash": f"sha256:{digest}",
+            "note": "Initial install admin",
+            "created_at": now,
+            "last_used_at": None,
+        }
+    ],
+}
+tmp = path.with_suffix(".json.tmp")
+tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+fi
+
+if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" ]]; then
+  INSTALL_HOME="$(getent passwd "$INSTALL_USER" | cut -d: -f6 || true)"
+  if [[ -n "$INSTALL_HOME" && -d "$INSTALL_HOME" ]]; then
+    USER_SKILLS_DIR="${INSTALL_HOME}/.agents/skills"
+    mkdir -p "$USER_SKILLS_DIR"
+    for skill_dir in "${CUR_LINK}/.agents/skills"/inferbench-*; do
+      [[ -d "$skill_dir" ]] || continue
+      ln -sfn "$skill_dir" "${USER_SKILLS_DIR}/$(basename "$skill_dir")"
+    done
+    chown -h "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${USER_SKILLS_DIR}"/inferbench-* 2>/dev/null || true
+    chown "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${INSTALL_HOME}/.agents" "$USER_SKILLS_DIR" 2>/dev/null || true
+    if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
+      USER_CFG_DIR="${INSTALL_HOME}/.config/inferbench"
+      mkdir -p "$USER_CFG_DIR"
+      {
+        printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
+        printf 'INFERBENCH_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
+        printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
+      } > "${USER_CFG_DIR}/client.env.tmp.$$"
+      chmod 600 "${USER_CFG_DIR}/client.env.tmp.$$"
+      chown "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${USER_CFG_DIR}" "${USER_CFG_DIR}/client.env.tmp.$$" 2>/dev/null || true
+      mv -f "${USER_CFG_DIR}/client.env.tmp.$$" "${USER_CFG_DIR}/client.env"
+    fi
+  fi
+fi
+
+if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
+  if [[ "$PRINT_ADMIN_TOKEN" -eq 1 ]]; then
+    printf 'INFERBENCH_ADMIN_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
+  elif [[ -w /dev/tty ]]; then
+    printf '\n=== Initial Admin Personal Token (shown once) ===\n' > /dev/tty
+    printf 'User  : %s\n' "${INSTALL_USER:-admin}" > /dev/tty
+    printf 'Token : %s\n' "$NEW_ADMIN_TOKEN" > /dev/tty
+    printf 'Saved : %s\n' "${INSTALL_HOME:-~}/.config/inferbench/client.env (0600)" > /dev/tty
+    printf 'Press Enter to continue...' > /dev/tty
+    read -r _ < /dev/tty || true
+  fi
+fi
+
 if [[ -n "${DSH_SKILLS_TARGET:-}" ]]; then
   mkdir -p "$DSH_SKILLS_TARGET"
   for skill_dir in "${CUR_LINK}/.agents/skills"/inferbench-*; do
     [[ -d "$skill_dir" ]] || continue
     ln -sfn "$skill_dir" "${DSH_SKILLS_TARGET}/$(basename "$skill_dir")"
+  done
+fi
+
+# Prune older releases beyond KEEP_RELEASES while preserving current & newly activated release.
+if [[ -d "${INSTALL_ROOT}/releases" && "$KEEP_RELEASES" =~ ^[0-9]+$ ]] && (( KEEP_RELEASES >= 1 )); then
+  CUR_REAL="$(readlink -f "$CUR_LINK" || true)"
+  mapfile -t ALL_RELEASES < <(ls -1dt "${INSTALL_ROOT}/releases"/* 2>/dev/null || true)
+  KEPT=0
+  for dir in "${ALL_RELEASES[@]}"; do
+    [[ -d "$dir" ]] || continue
+    dir_real="$(readlink -f "$dir" || true)"
+    if [[ "$dir_real" == "$CUR_REAL" || "$dir_real" == "$REL_DIR" ]]; then
+      KEPT=$((KEPT + 1))
+      continue
+    fi
+    if (( KEPT < KEEP_RELEASES )); then
+      KEPT=$((KEPT + 1))
+      continue
+    fi
+    rm -rf "$dir" 2>/dev/null || true
   done
 fi
 

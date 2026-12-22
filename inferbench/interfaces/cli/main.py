@@ -26,6 +26,7 @@ from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
 from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
+from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -85,6 +86,7 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
         user_tokens=user_tokens,
+        users_file=Path(token_file) if token_file else None,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
@@ -459,9 +461,9 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, external_tool_manifest
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
     from inferbench.interfaces.cli.control_client import (  # noqa: PLC0415
-        DEFAULT_CLIENT_ENV_PATH,
         ControlPlaneHttpClient,
         load_client_env,
+        resolve_default_client_env_path,
     )
 
     checks: list[dict[str, object]] = []
@@ -499,7 +501,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         {"installed": [m for m in required_mods if m not in missing_mods], "missing": missing_mods},
     )
 
-    env_path = Path(args.env_file) if args.env_file else Path(os.environ.get("INFERBENCH_ENV_FILE") or DEFAULT_CLIENT_ENV_PATH)
+    env_path = Path(args.env_file) if args.env_file else resolve_default_client_env_path()
     env_exists = env_path.exists()
     env_readable = bool(env_exists and os.access(env_path, os.R_OK))
     file_env = load_client_env(env_path) if env_readable else {}
@@ -781,6 +783,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_atoms_subparsers(sub)
     register_api_subparser(sub)
+    register_setup_subparser(sub)
 
     return parser
 

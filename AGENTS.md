@@ -38,6 +38,8 @@
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图 | `inferbench-topology` | 拓扑发现 |
 | 回归门禁、`build-kit --emit-run`、全量离线包完整性校验、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |
+| 用户与个人 Token 生命周期管理（创建、轮换、禁用/启用、删除、防误删护栏） | `inferbench-admin` | 管理员 |
+| 新用户首次接入、`inferbench setup`、`~/.config/inferbench/client.env`（`0600`）与 Skills 下载 | `inferbench-onboarding` | 接入引导 |
 | `handback_v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布 | `inferbench-analysis` | 离线分析 |
 
 ## 3. 强制红线（DO NOT VIOLATE）

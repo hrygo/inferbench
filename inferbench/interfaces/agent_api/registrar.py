@@ -137,7 +137,14 @@ class ControlPlaneRegistrar:
         self._refresh_host_ip_if_dynamic()
         caps = dict(self._capabilities_fn() or {})
         arch = str(caps.get("arch") or ("aarch64" if platform.machine().lower() in ("aarch64", "arm64") else "x86_64"))
-        card_count = int(caps.get("card_count") or 8)
+        raw_card_count = caps.get("card_count")
+        card_count = int(raw_card_count) if raw_card_count is not None else 0
+        roles_raw = os.environ.get("INFERBENCH_NODE_ROLES", "").strip()
+        if roles_raw:
+            caps.setdefault("roles", [r.strip() for r in roles_raw.split(",") if r.strip()])
+        if os.environ.get("INFERBENCH_IS_CONTROL_HOST", "").strip().lower() in {"1", "true", "yes"}:
+            caps.setdefault("co_located", True)
+            caps.setdefault("is_control_host", True)
         return {
             "node_id": self.node_id,
             "hostname": self.hostname,
