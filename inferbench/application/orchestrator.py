@@ -328,6 +328,7 @@ class AutonomousRunUseCase:
         idempotency_key: str,
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
+        lease_holder: str = "",
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
@@ -341,10 +342,18 @@ class AutonomousRunUseCase:
         exp_snapshot = self._repo.get_experiment(experiment_id)
         if exp_snapshot is None:
             raise KeyError(f"Experiment not found: {experiment_id}")
+        if exp_snapshot.resource_version != expected_version:
+            raise ValueError(
+                f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp_snapshot.resource_version}"
+            )
+        if exp_snapshot.status != ExperimentStatus.DRAFT:
+            raise ValueError(
+                f"Experiment {experiment_id} is not DRAFT (current={exp_snapshot.status.value})"
+            )
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         run_id = generate_id("run")
-        lease_holder = str(exp_snapshot.owner_name or actor.value or "control_plane")
+        lease_holder = str(lease_holder or exp_snapshot.owner_name or actor.value or "control_plane")
         target_node_ids = sorted({stage.node_id for stage in plan.stages if stage.node_id})
         target_nodes = []
         for node_id in target_node_ids:
@@ -452,7 +461,7 @@ class AutonomousRunUseCase:
                 target_type="run",
                 target_id=run_id,
                 idempotency_key=idempotency_key,
-                detail={"experiment_id": experiment_id, "plan_id": plan.plan_id},
+                detail={"experiment_id": experiment_id, "plan_id": plan.plan_id, "actor_name": lease_holder},
             )
         )
         self._record_lifecycle_event(

@@ -310,11 +310,9 @@ class SqliteExperimentRepo:
             )
             if cur.rowcount != 1:
                 raise OptimisticLockError(f"Concurrent modification on {experiment_id}")
-            if new_status in {
-                ExperimentStatus.COMPLETED,
-                ExperimentStatus.FAILED,
-                ExperimentStatus.ABORTED,
-            }:
+            # Planning claims describe DRAFT preparation only; once execution starts
+            # (or the experiment ends) the exclusive lease / ledger is the source of truth.
+            if new_status != ExperimentStatus.DRAFT:
                 conn.execute("DELETE FROM plan_targets WHERE experiment_id = ?", (experiment_id,))
             updated = conn.execute(
                 "SELECT * FROM experiments WHERE experiment_id = ?", (experiment_id,)

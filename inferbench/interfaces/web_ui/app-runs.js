@@ -284,6 +284,7 @@ function renderDetail(data) {
   const btns = [];
   if (statusUp === "DRAFT") {
     btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">确认并启动</span></button>');
+    btns.push('<button class="btn btn--ghost btn--small" type="button" data-drawer-abort="' + esc(expId) + '"><span class="btn-label">放弃草稿</span></button>');
   } else if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
     btns.push('<button class="btn btn--danger btn--small" type="button" data-drawer-abort="' + esc(expId) + '">' + iconSvg("ic-stop", "ui-icon--xs") + '<span class="btn-label">中止实验</span></button>');
   }
@@ -411,20 +412,23 @@ async function openActionDialog(kind, expId) {
     await refreshAll();
     return;
   }
-  if (kind === "abort" && current !== "CONFIRMED" && current !== "RUNNING") {
+  if (kind === "abort" && current !== "DRAFT" && current !== "CONFIRMED" && current !== "RUNNING") {
     showToast("实验当前状态为「" + expStatusLabel(current) + "」，无需中止。", "error");
     await refreshAll();
     return;
   }
   const isConfirm = kind === "confirm";
+  const droppingDraft = kind === "abort" && current === "DRAFT";
   const stages = Array.isArray(plan.stages) ? plan.stages : [];
   const uniq = (arr) => Array.from(new Set(arr.filter(Boolean))).join("、");
-  ui.actionKicker.textContent = isConfirm ? "待确认操作 · 启动实验" : "危险操作 · 中止实验";
+  ui.actionKicker.textContent = isConfirm ? "待确认操作 · 启动实验" : (droppingDraft ? "确认操作 · 放弃草稿" : "危险操作 · 中止实验");
   ui.actionKicker.className = isConfirm ? "dialog-kicker" : "dialog-kicker dialog-kicker--danger";
-  ui.actionTitle.textContent = isConfirm ? "确认启动这个实验？" : "确认中止这个实验？";
+  ui.actionTitle.textContent = isConfirm ? "确认启动这个实验？" : (droppingDraft ? "放弃这个实验草稿？" : "确认中止这个实验？");
   ui.actionCopy.textContent = isConfirm
     ? "确认后节点将按计划阶段执行压测；启动前不产生任何流量。"
-    : "中止会请求节点停止后续阶段，已产出的阶段指标会保留在记录中。";
+    : (droppingDraft
+      ? "放弃后仅释放规划占用，不会启动任何压测，也不会向节点发送流量。"
+      : "中止会请求节点停止后续阶段，已产出的阶段指标会保留在记录中。");
   const facts = [
     ["实验", exp.name || expId],
     ["实验 ID", exp.experiment_id || expId],
@@ -437,11 +441,11 @@ async function openActionDialog(kind, expId) {
   ui.actionFacts.innerHTML = facts.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join("");
   ui.actionError.hidden = true;
   ui.btnActionSubmit.className = isConfirm ? "btn btn--primary" : "btn btn--danger";
-  ui.btnActionSubmit.textContent = isConfirm ? "确认并启动" : "确认中止";
-  ui.btnActionCancel.textContent = isConfirm ? "先不启动" : "保留运行";
+  ui.btnActionSubmit.textContent = isConfirm ? "确认并启动" : (droppingDraft ? "确认放弃" : "确认中止");
+  ui.btnActionCancel.textContent = isConfirm ? "先不启动" : (droppingDraft ? "保留草稿" : "保留运行");
   ui.btnActionSubmit.disabled = false;
   ui.btnActionCancel.disabled = false;
-  actionContext = { kind, expId: exp.experiment_id || expId, version: String(exp.resource_version || "1"), idempotencyKey: "ui_" + expId + "_" + Date.now(), name: exp.name || expId };
+  actionContext = { kind, expId: exp.experiment_id || expId, version: String(exp.resource_version || "1"), idempotencyKey: "ui_" + expId + "_" + Date.now(), name: exp.name || expId, droppingDraft };
   ui.actionDialog.showModal();
   if (isConfirm) ui.btnActionSubmit.focus();
   else ui.btnActionCancel.focus();
@@ -463,7 +467,7 @@ async function submitAction() {
   actionBusy = true;
   ui.btnActionSubmit.disabled = true;
   ui.btnActionCancel.disabled = true;
-  ui.btnActionSubmit.textContent = ctx.kind === "confirm" ? "正在启动…" : "正在中止…";
+  ui.btnActionSubmit.textContent = ctx.kind === "confirm" ? "正在启动…" : (ctx.droppingDraft ? "正在放弃…" : "正在中止…");
   ui.actionError.hidden = true;
   try {
     if (ctx.kind === "confirm") {
@@ -479,7 +483,7 @@ async function submitAction() {
       await fetchJson("/v1/experiments/" + encodeURIComponent(ctx.expId) + "/abort", {
         method: "POST", headers: { "X-Actor": "human" }
       });
-      showToast("已中止：" + ctx.name, "ok");
+      showToast((ctx.droppingDraft ? "已放弃：" : "已中止：") + ctx.name, "ok");
     }
     actionBusy = false;
     await closeDialogSmooth(ui.actionDialog);
@@ -493,7 +497,7 @@ async function submitAction() {
     ui.actionError.hidden = false;
     ui.btnActionSubmit.disabled = false;
     ui.btnActionCancel.disabled = false;
-    ui.btnActionSubmit.textContent = ctx.kind === "confirm" ? "确认并启动" : "确认中止";
+    ui.btnActionSubmit.textContent = ctx.kind === "confirm" ? "确认并启动" : (ctx.droppingDraft ? "确认放弃" : "确认中止");
     showToast("操作失败：" + msg, "error");
   }
 }

@@ -38,6 +38,10 @@ def _principal_name(request: Request) -> str:
     return str(getattr(principal, "name", "") or "local")
 
 
+def _principal(request: Request) -> Any:
+    return getattr(request.state, "principal", None)
+
+
 def build_experiments_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
     from fastapi import APIRouter, Header, HTTPException, Query
 
@@ -90,6 +94,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
 
     @router.post("/v1/experiments/{experiment_id}/confirm")
     def confirm_experiment(
+        request: Request,
         experiment_id: str,
         if_match: str = Header(..., alias="If-Match"),
         idempotency_key: str = Header(..., alias="Idempotency-Key"),
@@ -109,9 +114,12 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
                 idempotency_key=idempotency_key,
                 actor=_parse_actor(x_actor),
                 lease_ttl_sec=lease_ttl_sec,
+                principal=_principal(request),
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (OptimisticLockError, LeaseConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except ValueError as exc:
@@ -119,13 +127,20 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
 
     @router.post("/v1/experiments/{experiment_id}/abort")
     def abort_experiment(
+        request: Request,
         experiment_id: str,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
-            return service.abort_experiment(experiment_id, actor=_parse_actor(x_actor))
+            return service.abort_experiment(
+                experiment_id,
+                actor=_parse_actor(x_actor),
+                principal=_principal(request),
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (OptimisticLockError, ValueError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -204,5 +219,12 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
                 await asyncio.sleep(0.5)
 
         return StreamingResponse(_gen(), media_type="text/event-stream")
+
+    @router.post("/v1/events/ticket")
+    def create_events_ticket(request: Request) -> dict[str, Any]:
+        try:
+            return service.issue_sse_ticket(_principal(request))
+        except PermissionError as exc:
+            raise HTTPException(status_code=403, detail=str(exc)) from exc
 
     return router

@@ -110,7 +110,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 ## 3. 体系级强制红线
 
-1. **先确认后执行**：未获人工显式确认前严禁调用 `confirm` 或 `run-e2e`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。
+1. **先确认后执行**：未获人工显式确认前严禁调用 `confirm` 或 `run-e2e`（携带 `If-Match` + `Idempotency-Key` + `X-Actor`）。确认与中止仅限实验创建人或管理员；个人 Token 操作他人实验返回 `403`，节点管理操作需管理员 Token。
 2. **服务器无固定角色**：角色、模型与端口一律以实时 `nodes` / `models` / `topology-global` 为准。
 3. **防黑洞等待**：`wait_job` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`。
 4. **凭据零明文**：每位使用者配置自己的 `INFERBENCH_TOKEN`；`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证。严禁在命令参数、日志、汇报中出现 Token、SSH 密码或私钥。

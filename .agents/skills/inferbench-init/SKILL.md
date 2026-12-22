@@ -148,6 +148,8 @@ inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \
 
 SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
 
+上传安装包、生成自举命令、SSH 预检/部署与删除节点属于管理操作，需管理员 Token（`INFERBENCH_CLUSTER_TOKEN`，如 `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" ...`）；只读 `nodes` / `agent-packages` 可用个人 Token。
+
 ## 2. 客户端环境自动加载与权限
 
 - 配置文件优先级：**显式 CLI 参数 → 进程环境变量 → env 文件（`INFERBENCH_ENV_FILE` 或 `/etc/inferbench/dsh-client.env`）**。

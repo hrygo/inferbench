@@ -64,9 +64,20 @@ def create_control_fastapi_app(
             scheme, _, value = authorization.partition(" ")
             if scheme.lower() == "bearer":
                 candidate = value.strip()
-        if not candidate and request.url.path == "/v1/events":
-            candidate = request.query_params.get("token") or ""
-        principal = service.authenticate_token(candidate)
+        principal = None
+        if candidate:
+            principal = service.authenticate_token(candidate)
+        elif request.url.path == "/v1/events":
+            # EventSource cannot set custom headers. Accept only a short-lived ticket
+            # so long-lived personal tokens never appear in URLs or access logs.
+            ticket = request.query_params.get("ticket") or ""
+            principal = (
+                service.authenticate_sse_ticket(ticket)
+                if ticket
+                else service.authenticate_token("")
+            )
+        else:
+            principal = service.authenticate_token("")
         if principal is None:
             raise HTTPException(
                 status_code=401,
@@ -76,13 +87,29 @@ def create_control_fastapi_app(
 
     auth_deps = [Depends(_verify_token)]
 
+    def _require_admin(request: Request, _verified: None = Depends(_verify_token)) -> None:
+        principal = getattr(request.state, "principal", None)
+        if principal is None or not getattr(principal, "is_admin", False):
+            raise HTTPException(
+                status_code=403,
+                detail="Administrator token required for this operation",
+            )
+
+    admin_deps = [Depends(_require_admin)]
+
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
         return service.health()
 
-    app.include_router(build_nodes_router(service, auth_dependencies=auth_deps))
-    app.include_router(build_observability_router(service, auth_dependencies=auth_deps))
-    app.include_router(build_topology_router(service, auth_dependencies=auth_deps))
+    app.include_router(
+        build_nodes_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
+    )
+    app.include_router(
+        build_observability_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
+    )
+    app.include_router(
+        build_topology_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
+    )
     app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
     app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
     app.include_router(build_agent_router(auth_dependencies=auth_deps, skills_dir=skills_dir))

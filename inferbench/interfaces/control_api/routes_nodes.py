@@ -20,23 +20,29 @@ from inferbench.interfaces.control_api.schemas import (
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
-def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
+def build_nodes_router(
+    service: ControlPlaneService,
+    *,
+    auth_dependencies: list[Any],
+    admin_dependencies: list[Any] | None = None,
+) -> Any:
     from fastapi import APIRouter, Header, HTTPException
 
     router = APIRouter(dependencies=auth_dependencies)
+    admin_deps = list(admin_dependencies or [])
 
     @router.get("/v1/nodes")
     def list_nodes() -> list[dict[str, Any]]:
         return service.list_nodes()
 
-    @router.post("/v1/nodes/register")
+    @router.post("/v1/nodes/register", dependencies=admin_deps)
     def register_node(body: NodeRegisterRequest) -> dict[str, Any]:
         try:
             return service.register_node(model_to_dict(body))
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/{node_id}/heartbeat")
+    @router.post("/v1/nodes/{node_id}/heartbeat", dependencies=admin_deps)
     def heartbeat_node(node_id: str, body: NodeHeartbeatRequest) -> dict[str, Any]:
         try:
             return service.heartbeat_node(node_id, model_to_dict(body))
@@ -47,7 +53,7 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
     def list_agent_packages(arch: str | None = None) -> dict[str, Any]:
         return service.list_agent_packages(arch=arch)
 
-    @router.post("/v1/nodes/agent-packages/upload")
+    @router.post("/v1/nodes/agent-packages/upload", dependencies=admin_deps)
     async def upload_agent_package(
         request: Request,
         filename: str = "",
@@ -69,7 +75,7 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/ssh-test")
+    @router.post("/v1/nodes/ssh-test", dependencies=admin_deps)
     def test_node_ssh(body: NodeSshTestRequest) -> dict[str, Any]:
         try:
             return service.test_node_ssh(model_to_dict(body))
@@ -78,7 +84,7 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
         except RuntimeError as exc:
             raise HTTPException(status_code=500, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/deploy-agent")
+    @router.post("/v1/nodes/deploy-agent", dependencies=admin_deps)
     def deploy_node_agent(
         body: NodeDeployAgentRequest,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
@@ -103,7 +109,7 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/bootstrap-command")
+    @router.post("/v1/nodes/bootstrap-command", dependencies=admin_deps)
     def bootstrap_command(body: BootstrapCommandRequest) -> dict[str, Any]:
         return service.build_bootstrap_command(model_to_dict(body))
 
@@ -127,7 +133,7 @@ def build_nodes_router(service: ControlPlaneService, *, auth_dependencies: list[
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
-    @router.delete("/v1/nodes/{node_id}")
+    @router.delete("/v1/nodes/{node_id}", dependencies=admin_deps)
     def delete_node(
         node_id: str,
         x_actor: str | None = Header(default=None, alias="X-Actor"),

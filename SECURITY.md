@@ -22,8 +22,8 @@ We will acknowledge the report, confirm scope, coordinate a fix and verification
 - **Credentials stay local.** Real hosts, IP addresses, accounts, passwords, and tokens belong only in process environment variables or an untracked local env file. `.env` and `.env.*` are git-ignored; `.env.example` contains placeholders only.
 - **No raw prompt/response bodies in request traces.** `FORBIDDEN_TRACE_BODY_KEYS` is enforced by the domain policy.
 - **Exports are redacted by default.** The exporter scans for common secret patterns (API keys, HF tokens, Bearer tokens, cluster tokens, passwords, DSNs) and refuses when unreduced secrets are found unless `auto_redact` is enabled.
-- **Protected HTTP routes** require `X-Cluster-Token` (constant-time comparison) and a major-compatible `X-Protocol-Version`. `/v1/health` and `/v1/events` have documented exceptions.
-- **Confirmation gate.** `confirm` requires `If-Match` (`resource_version`) and `Idempotency-Key`; it is never triggered implicitly by planning.
+- **Protected HTTP routes** require `X-Cluster-Token` or `Authorization: Bearer` (constant-time comparison over UTF-8 bytes). `/v1/health` is public; `/v1/events` accepts only a short-lived ticket from `POST /v1/events/ticket`, never a long-lived token in the URL. Fleet operations, topology refresh/ingest and sampler start/stop require the admin token; confirming or aborting an experiment requires its owner or an admin.
+- **Confirmation gate.** `confirm` requires `If-Match` (`resource_version`) and `Idempotency-Key`; it is never triggered implicitly by planning, and execution takes exclusive leases on every planned target node.
 - **No generic shell.** The Node Agent exposes allowlisted routes only and runs load generators inside leased, killable process groups.
 - **TLS is deployment-owned.** Run the control plane and node agent on a trusted network or behind a TLS reverse proxy when traffic crosses untrusted networks.
 

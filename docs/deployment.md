@@ -111,7 +111,7 @@ JSON
 inferbench serve-control --user-tokens-file /etc/inferbench/users.json
 ```
 
-也可以设置 `INFERBENCH_USER_TOKENS_FILE`。文件同时接受 `[{"token":"...","name":"..."}]` 形式。用户 Token 必须与集群 Token 不同；Token 值不会进入日志或 API 响应，响应头 `X-InferBench-User` 只携带 URL 编码后的显示名。
+也可以设置 `INFERBENCH_USER_TOKENS_FILE`。文件同时接受 `[{"token":"...","name":"..."}]` 形式。用户 Token 必须与集群 Token 不同，显示名需唯一且不能与管理员显示名（`--admin-name` / `INFERBENCH_ADMIN_NAME`，默认 `admin`）相同；Token 值不会进入日志或 API 响应，响应头 `X-InferBench-User` 只携带 URL 编码后的显示名。
 
 Web UI 在页面输入个人 Token（存 `sessionStorage`）；CLI 与远程 Agent 使用 `INFERBENCH_TOKEN`（显式 `--token`/`--cluster-token` 优先，`INFERBENCH_CLUSTER_TOKEN` 仅作兼容回退）。控制面统一按 Token 值解析显示名，并回写 `X-InferBench-User` 响应头。
 
@@ -119,8 +119,11 @@ Web UI 在页面输入个人 Token（存 `sessionStorage`）；CLI 与远程 Age
 
 - 所有用户都能查看实验创建人、目标节点、节点当前执行租约和规划占用者。
 - 多个用户可以为同一节点创建草稿，规划阶段是共享占用，不互相阻塞。
-- 确认执行时，控制面一次性独占实验计划涉及的全部节点；任一节点正在运行他人实验时直接返回冲突，原草稿保持不变。
-- 运行期间持续续期全部目标节点租约；结束、失败、中止或放弃草稿后释放。
+- 只有实验创建人或管理员可以确认、中止该实验；普通用户尝试操作他人实验返回 `403`。
+- 确认执行时，控制面一次性独占实验计划涉及的全部节点；任一节点正在运行他人实验时直接返回冲突，原草稿保持不变。租约记录实际执行者显示名（管理员代为确认时记录管理员）。
+- 运行期间持续续期全部目标节点租约；结束、失败、中止或放弃草稿后释放；进入执行后规划占用自动清除。
+- 管理员 Token（`INFERBENCH_CLUSTER_TOKEN`）负责节点注册/心跳、安装包上传、SSH 预检与部署、生成自举命令、拓扑上报/刷新、遥测采样器启停和删除节点；个人 Token 调用这些管理接口返回 `403`，规划、确认自己实验、观测与导出不受影响。
+- Web UI 与远程事件流不把个人 Token 放入 URL：先用认证头 `POST /v1/events/ticket` 换取短期票据（默认 120s），再连接 `GET /v1/events?ticket=<ticket>`。
 
 ### 远程 Agent 接入（任意 Agent，个人 Token）
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import logging
 import os
 import threading
@@ -30,6 +31,7 @@ from inferbench.application.topology_service import TopologyService
 from inferbench.domain.models import (
     ActorKind,
     Arch,
+    Experiment,
     ExperimentStatus,
     LoadGenEngine,
     LoadMode,
@@ -43,7 +45,7 @@ from inferbench.interfaces.composition import (
     build_fleet_observability_service,
     build_telemetry_store,
 )
-from inferbench.interfaces.control_api.auth import Principal, TokenAuthenticator
+from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
 from inferbench.interfaces.control_api.events import EventHub
 from inferbench.interfaces.control_api.reconciler import (
     find_persisted_job_by_idempotency,
@@ -99,6 +101,7 @@ class ControlPlaneService:
             user_tokens=self.user_tokens,
             admin_name=admin_name,
         )
+        self.sse_tickets = SseTicketStore()
         self.auto_start_fleet_observer = bool(auto_start_fleet_observer)
 
         self.repo = SqliteExperimentRepo(self.db_path)
@@ -151,6 +154,18 @@ class ControlPlaneService:
         """Resolve a Control Plane access token without exposing the token value."""
 
         return self.authenticator.authenticate(token)
+
+    def issue_sse_ticket(self, principal: Principal | None) -> dict[str, Any]:
+        """Exchange an authenticated principal for a short-lived EventSource ticket."""
+
+        if principal is None:
+            raise PermissionError("Authentication required to issue an SSE ticket")
+        return self.sse_tickets.issue(principal)
+
+    def authenticate_sse_ticket(self, ticket: str | None) -> Principal | None:
+        """Resolve a short-lived SSE ticket; personal tokens never enter URLs."""
+
+        return self.sse_tickets.redeem(ticket)
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
@@ -1062,6 +1077,28 @@ class ControlPlaneService:
     def _prune_cache_locked(cache: dict[str, dict[str, Any]], max_size: int) -> None:
         prune_non_running_cache(cache, max_size)
 
+    @staticmethod
+    def _require_experiment_control(
+        exp: Experiment,
+        principal: Principal | None,
+        *,
+        action: str,
+    ) -> None:
+        """Owner-or-admin guard for state-changing experiment actions.
+
+        ``principal is None`` is reserved for trusted in-process callers; every HTTP
+        route passes the authenticated principal.
+        """
+
+        if principal is None or principal.is_admin:
+            return
+        owner = str(exp.owner_name or "").strip()
+        if owner and hmac.compare_digest(owner.encode("utf-8"), principal.name.encode("utf-8")):
+            return
+        raise PermissionError(
+            f"Only the experiment owner ({owner or 'unknown'}) or an administrator may {action} this experiment"
+        )
+
     def confirm_experiment_async(
         self,
         experiment_id: str,
@@ -1070,8 +1107,14 @@ class ControlPlaneService:
         idempotency_key: str,
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
+        principal: Principal | None = None,
     ) -> dict[str, Any]:
+        executor_name = str(principal.name if principal is not None else "").strip()
         with self._lock:
+            exp = self.repo.get_experiment(experiment_id)
+            if exp is None:
+                raise KeyError(f"Experiment not found: {experiment_id}")
+            self._require_experiment_control(exp, principal, action="confirm")
             if idempotency_key:
                 existing_run = self.repo.get_run_by_idempotency_key(idempotency_key)
                 if existing_run is not None and existing_run.experiment_id != experiment_id:
@@ -1095,9 +1138,6 @@ class ControlPlaneService:
                         self._prune_cache_locked(self._jobs, self._max_cached_jobs)
                     return dict(persisted)
 
-            exp = self.repo.get_experiment(experiment_id)
-            if exp is None:
-                raise KeyError(f"Experiment not found: {experiment_id}")
             if exp.resource_version != expected_version:
                 raise OptimisticLockError(
                     f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp.resource_version}"
@@ -1111,7 +1151,7 @@ class ControlPlaneService:
             self.repo.purge_expired_leases(now_iso)
             for node_id in sorted({stage.node_id for stage in plan.stages}) if plan else []:
                 active = self.repo.get_lease(node_id)
-                if active is None or active.experiment_id == experiment_id:
+                if active is None:
                     continue
                 owner = active.owner_name or active.holder or "unknown"
                 raise LeaseConflictError(
@@ -1140,6 +1180,7 @@ class ControlPlaneService:
                     idempotency_key=idempotency_key,
                     actor=actor,
                     lease_ttl_sec=lease_ttl_sec,
+                    lease_holder=executor_name,
                 )
                 if run.status == ExperimentStatus.COMPLETED:
                     job_status = "completed"
@@ -1293,10 +1334,23 @@ class ControlPlaneService:
         stages = self.repo.list_run_stages(run_id)
         return {"run": run.to_dict(), "stages": [s.to_dict() for s in stages]}
 
-    def abort_experiment(self, experiment_id: str, *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+    def abort_experiment(
+        self,
+        experiment_id: str,
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+        principal: Principal | None = None,
+    ) -> dict[str, Any]:
         exp = self.repo.get_experiment(experiment_id)
         if exp is None:
             raise KeyError(f"Experiment not found: {experiment_id}")
+        self._require_experiment_control(exp, principal, action="abort")
+        if exp.status == ExperimentStatus.ABORTED:
+            return exp.to_dict()
+        if exp.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED):
+            raise ValueError(
+                f"Experiment {experiment_id} already finished ({exp.status.value}); nothing to abort"
+            )
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         updated = self.repo.transition_experiment(
             experiment_id,
@@ -1305,7 +1359,15 @@ class ControlPlaneService:
             finished_at=now_iso,
         )
         self.orchestrator.request_abort(experiment_id)
-        self._publish_event({"type": "experiment_aborted", "experiment_id": experiment_id, "actor": actor.value})
+        actor_name = str(principal.name if principal is not None else exp.owner_name or actor.value)
+        self._publish_event(
+            {
+                "type": "experiment_aborted",
+                "experiment_id": experiment_id,
+                "actor": actor.value,
+                "actor_name": actor_name,
+            }
+        )
         return updated.to_dict()
 
     def build_bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:

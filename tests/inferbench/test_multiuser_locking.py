@@ -4,16 +4,55 @@ from __future__ import annotations
 
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
+from typing import Any
 from urllib.parse import unquote
 
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.storage.sqlite_repo import LeaseConflictError
 from inferbench.domain import ExperimentStatus, LoadGenEngine
 from inferbench.interfaces.control_api import ControlPlaneService
-from inferbench.interfaces.control_api.auth import load_user_tokens
+from inferbench.interfaces.control_api.auth import (
+    TokenAuthenticator,
+    load_user_tokens,
+    normalize_user_tokens,
+)
 from tests.inferbench.test_application_usecases import _BlockingLoadGen, _FakeTransport
+
+
+class _AdminAwareTransport(_FakeTransport):
+    """Fake node transport that supports admin-only shared-state routes and failure injection."""
+
+    def __init__(self, *, fail_lease_node: str = "") -> None:
+        super().__init__()
+        self.fail_lease_node = fail_lease_node
+        self.topology_refreshes = 0
+        self.sampler_calls: list[str] = []
+
+    def acquire_lease(self, node: Any, *, run_id: str, idempotency_key: str, ttl_sec: int) -> Any:
+        if self.fail_lease_node and node.node_id == self.fail_lease_node:
+            raise LeaseConflictError(f"Node {node.node_id} is leased by 李四 on the node agent")
+        return super().acquire_lease(node, run_id=run_id, idempotency_key=idempotency_key, ttl_sec=ttl_sec)
+
+    def probe_topology(self, node: Any, *, refresh: bool = False) -> dict[str, Any]:
+        self.topology_refreshes += 1
+        return {"node_id": node.node_id, "collected_at": "2026-12-19T00:00:00+00:00"}
+
+    def start_telemetry_sampler(
+        self,
+        node: Any,
+        *,
+        interval_sec: float | None = None,
+        metrics_urls: tuple[str, ...] | None = None,
+    ) -> dict[str, Any]:
+        self.sampler_calls.append("start")
+        return {"running": True, "interval_sec": interval_sec or 5.0}
+
+    def stop_telemetry_sampler(self, node: Any) -> dict[str, Any]:
+        self.sampler_calls.append("stop")
+        return {"running": False}
 
 
 class TestMinimalMultiUserLocking(unittest.TestCase):
@@ -168,6 +207,356 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
 
             svc.abort_experiment(bob_id)
             self.assertEqual(svc.repo.list_plan_targets(experiment_id=bob_id), [])
+
+    @staticmethod
+    def _client(svc: ControlPlaneService):
+        from fastapi.testclient import TestClient
+
+        from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+        return TestClient(create_control_fastapi_app(svc), raise_server_exceptions=False)
+
+    def test_token_directory_rejects_ambiguous_identity_and_handles_unicode(self) -> None:
+        with self.assertRaisesRegex(ValueError, "Duplicate user display name"):
+            normalize_user_tokens({"token-a": "Alice", "token-b": "alice"})
+        with self.assertRaisesRegex(ValueError, "admin display name"):
+            TokenAuthenticator(
+                cluster_token="admin-token",
+                user_tokens={"token-a": "Admin"},
+                admin_name="admin",
+            )
+
+        auth = TokenAuthenticator(cluster_token="admin-token", user_tokens={"令牌-甲": "张三"})
+        principal = auth.authenticate("令牌-甲")
+        self.assertIsNotNone(principal)
+        assert principal is not None
+        self.assertEqual(principal.name, "张三")
+        self.assertFalse(principal.is_admin)
+        # Non-ASCII or malformed tokens must fail closed, never raise a 500.
+        self.assertIsNone(auth.authenticate("错误令牌"))
+        self.assertIsNone(auth.authenticate("café"))
+
+    def test_sse_ticket_keeps_personal_token_out_of_url(self) -> None:
+        from inferbench.interfaces.control_api.auth import Principal, SseTicketStore
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = self._service(Path(td))
+            client = self._client(svc)
+            self.assertEqual(client.post("/v1/events/ticket").status_code, 401)
+            issued = client.post(
+                "/v1/events/ticket",
+                headers={"X-Cluster-Token": "bob-token", "X-Actor": "human"},
+            )
+            self.assertEqual(issued.status_code, 200, issued.text)
+            ticket = issued.json()["ticket"]
+            self.assertNotIn("bob-token", ticket)
+            principal = svc.authenticate_sse_ticket(ticket)
+            self.assertIsNotNone(principal)
+            assert principal is not None
+            self.assertEqual(principal.name, "李四")
+            # Long-lived tokens are no longer accepted in URLs; only short-lived tickets.
+            self.assertEqual(client.get("/v1/events?token=bob-token").status_code, 401)
+            self.assertEqual(client.get("/v1/events?ticket=invalid").status_code, 401)
+            with client.stream("GET", f"/v1/events?ticket={ticket}") as streamed:
+                self.assertEqual(streamed.status_code, 200)
+                self.assertEqual(unquote(streamed.headers.get("X-InferBench-User", "")), "李四")
+
+        store = SseTicketStore(ttl_sec=0.05)
+        issued_ticket = store.issue(Principal(name="李四"))["ticket"]
+        self.assertIsNotNone(store.redeem(issued_ticket))
+        time.sleep(0.08)
+        self.assertIsNone(store.redeem(issued_ticket))
+
+    def test_owner_or_admin_only_confirm_and_abort(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            client = self._client(svc)
+            planned = client.post(
+                "/v1/experiments/plan",
+                headers={"X-Cluster-Token": "alice-token"},
+                json=self._plan(("node-a",), "alice-run"),
+            )
+            self.assertEqual(planned.status_code, 200, planned.text)
+            exp_id = planned.json()["experiment"]["experiment_id"]
+
+            denied = client.post(
+                f"/v1/experiments/{exp_id}/confirm",
+                headers={
+                    "X-Cluster-Token": "bob-token",
+                    "If-Match": "1",
+                    "Idempotency-Key": "bob-confirm",
+                },
+            )
+            self.assertEqual(denied.status_code, 403, denied.text)
+            self.assertEqual(svc.repo.get_experiment(exp_id).status, ExperimentStatus.DRAFT)
+            self.assertIsNone(svc.repo.get_lease("node-a"))
+
+            confirmed = client.post(
+                f"/v1/experiments/{exp_id}/confirm",
+                headers={
+                    "X-Cluster-Token": "alice-token",
+                    "If-Match": "1",
+                    "Idempotency-Key": "alice-confirm",
+                },
+            )
+            self.assertEqual(confirmed.status_code, 200, confirmed.text)
+            self.assertTrue(started.wait(timeout=5.0))
+            lease = svc.repo.get_lease("node-a")
+            self.assertIsNotNone(lease)
+            assert lease is not None
+            self.assertEqual(lease.owner_name, "张三")
+
+            denied_abort = client.post(
+                f"/v1/experiments/{exp_id}/abort",
+                headers={"X-Cluster-Token": "bob-token"},
+            )
+            self.assertEqual(denied_abort.status_code, 403, denied_abort.text)
+            self.assertEqual(svc.repo.get_experiment(exp_id).status, ExperimentStatus.RUNNING)
+            release.set()
+            waited = svc.wait_job(confirmed.json()["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            client = self._client(svc)
+            planned = client.post(
+                "/v1/experiments/plan",
+                headers={"X-Cluster-Token": "alice-token"},
+                json=self._plan(("node-a",), "admin-executes"),
+            )
+            exp_id = planned.json()["experiment"]["experiment_id"]
+
+            admin_confirm = client.post(
+                f"/v1/experiments/{exp_id}/confirm",
+                headers={
+                    "X-Cluster-Token": "admin-token",
+                    "If-Match": "1",
+                    "Idempotency-Key": "admin-confirm",
+                },
+            )
+            self.assertEqual(admin_confirm.status_code, 200, admin_confirm.text)
+            self.assertTrue(started.wait(timeout=5.0))
+            lease = svc.repo.get_lease("node-a")
+            self.assertIsNotNone(lease)
+            assert lease is not None
+            # The executing principal (admin) is recorded on the lease, not the planner.
+            self.assertEqual(lease.owner_name, "管理员")
+            self.assertEqual(svc.repo.get_experiment(exp_id).owner_name, "张三")
+
+            owner_abort = client.post(
+                f"/v1/experiments/{exp_id}/abort",
+                headers={"X-Cluster-Token": "alice-token"},
+            )
+            self.assertEqual(owner_abort.status_code, 200, owner_abort.text)
+            release.set()
+            svc.wait_job(admin_confirm.json()["job_id"], max_wait_sec=10.0)
+
+    def test_node_management_requires_admin_while_visibility_is_shared(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            svc = self._service(Path(td))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            client = self._client(svc)
+            listed = client.get("/v1/nodes", headers={"X-Cluster-Token": "bob-token"})
+            self.assertEqual(listed.status_code, 200)
+            self.assertEqual(unquote(listed.headers["X-InferBench-User"]), "李四")
+
+            self.assertEqual(
+                client.delete("/v1/nodes/node-a", headers={"X-Cluster-Token": "bob-token"}).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/v1/nodes/register",
+                    headers={"X-Cluster-Token": "bob-token"},
+                    json={"node_id": "node-b", "host_ip": "203.0.113.11"},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/v1/nodes/ssh-test",
+                    headers={"X-Cluster-Token": "bob-token"},
+                    json={"ssh_host": "203.0.113.9", "ssh_user": "root", "ssh_password": "dummy"},
+                ).status_code,
+                403,
+            )
+            self.assertEqual(
+                client.post(
+                    "/v1/nodes/node-a/topology",
+                    headers={"X-Cluster-Token": "bob-token"},
+                    json={},
+                ).status_code,
+                403,
+            )
+            self.assertEqual([n["node_id"] for n in svc.list_nodes()], ["node-a"])
+
+            deleted = client.delete("/v1/nodes/node-a", headers={"X-Cluster-Token": "admin-token"})
+            self.assertEqual(deleted.status_code, 200, deleted.text)
+            self.assertEqual(svc.list_nodes(), [])
+
+    def test_planning_claim_is_cleared_once_execution_starts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            planned = svc.plan_experiment(self._plan(("node-a",), "claim"), owner_name="张三")
+            exp_id = planned["experiment"]["experiment_id"]
+            self.assertEqual(svc.list_nodes()[0]["planned_by"], ["张三"])
+
+            job = svc.confirm_experiment_async(exp_id, expected_version=1, idempotency_key="claim-start")
+            self.assertTrue(started.wait(timeout=5.0))
+            listed = svc.list_nodes()[0]
+            self.assertEqual(listed["lease_holder"], "张三")
+            self.assertEqual(listed["planned_by"], [])
+            self.assertEqual(svc.repo.list_plan_targets(experiment_id=exp_id), [])
+            release.set()
+            waited = svc.wait_job(job["job_id"], max_wait_sec=10.0)
+            self.assertEqual(waited["status"], "completed")
+
+    def test_topology_and_sampler_writes_require_admin(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            transport = _AdminAwareTransport()
+            svc = self._service(Path(td), transport=transport)
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            client = self._client(svc)
+
+            user_writes = [
+                ("/v1/nodes/node-a/topology/refresh", None),
+                ("/v1/topology/refresh-all", None),
+                ("/v1/nodes/node-a/telemetry/sampler/start", {"interval_sec": 2.0}),
+                ("/v1/nodes/node-a/telemetry/sampler/stop", None),
+            ]
+            for path, body in user_writes:
+                resp = client.post(path, headers={"X-Cluster-Token": "bob-token"}, json=body)
+                self.assertEqual(resp.status_code, 403, f"{path}: {resp.text}")
+            self.assertEqual(transport.topology_refreshes, 0)
+            self.assertEqual(transport.sampler_calls, [])
+
+            refreshed = client.post(
+                "/v1/nodes/node-a/topology/refresh", headers={"X-Cluster-Token": "admin-token"}
+            )
+            self.assertEqual(refreshed.status_code, 200, refreshed.text)
+            refresh_all = client.post(
+                "/v1/topology/refresh-all", headers={"X-Cluster-Token": "admin-token"}
+            )
+            self.assertEqual(refresh_all.status_code, 200, refresh_all.text)
+            started = client.post(
+                "/v1/nodes/node-a/telemetry/sampler/start",
+                headers={"X-Cluster-Token": "admin-token"},
+                json={"interval_sec": 2.0},
+            )
+            self.assertEqual(started.status_code, 200, started.text)
+            stopped = client.post(
+                "/v1/nodes/node-a/telemetry/sampler/stop",
+                headers={"X-Cluster-Token": "admin-token"},
+            )
+            self.assertEqual(stopped.status_code, 200, stopped.text)
+            self.assertEqual(transport.topology_refreshes, 2)
+            self.assertEqual(transport.sampler_calls, ["start", "stop"])
+
+            # Read-only topology views stay available to every authenticated user.
+            for path in ("/v1/topology/global", "/v1/nodes/node-a/topology"):
+                readable = client.get(path, headers={"X-Cluster-Token": "bob-token"})
+                self.assertEqual(readable.status_code, 200, f"{path}: {readable.text}")
+
+    def test_agent_lease_failure_rolls_back_all_control_plane_leases(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            transport = _AdminAwareTransport(fail_lease_node="node-b")
+            svc = self._service(Path(td), transport=transport)
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+            svc.register_node({"node_id": "node-b", "host_ip": "203.0.113.11"})
+            planned = svc.plan_experiment(self._plan(("node-a", "node-b"), "dual"), owner_name="张三")
+            exp_id = planned["experiment"]["experiment_id"]
+
+            with self.assertRaises(LeaseConflictError):
+                svc.orchestrator.confirm_and_run(
+                    exp_id,
+                    expected_version=1,
+                    idempotency_key="dual-idem",
+                    lease_holder="张三",
+                )
+
+            self.assertIsNone(svc.repo.get_lease("node-a"))
+            self.assertIsNone(svc.repo.get_lease("node-b"))
+            self.assertIsNone(svc.repo.get_run_by_idempotency_key("dual-idem"))
+            self.assertEqual(svc.repo.get_experiment(exp_id).status, ExperimentStatus.DRAFT)
+            self.assertEqual(len(svc.repo.list_plan_targets(experiment_id=exp_id)), 2)
+            # node-b failed before being recorded, so only node-a is released on the agent.
+            self.assertEqual(transport.released, ["node-a"])
+
+    def test_abort_is_idempotent_for_aborted_and_rejects_finished(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            started, release = threading.Event(), threading.Event()
+            svc = self._service(Path(td), loadgen=_BlockingLoadGen(started, release))
+            svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+
+            planned = svc.plan_experiment(self._plan(("node-a",), "abort-twice"), owner_name="张三")
+            exp_id = planned["experiment"]["experiment_id"]
+            first = svc.abort_experiment(exp_id)
+            second = svc.abort_experiment(exp_id)
+            self.assertEqual(first["status"], "ABORTED")
+            self.assertEqual(second["status"], "ABORTED")
+            self.assertEqual(second["resource_version"], first["resource_version"])
+            self.assertEqual(svc.repo.list_plan_targets(experiment_id=exp_id), [])
+
+            done_plan = svc.plan_experiment(self._plan(("node-a",), "finish"), owner_name="张三")
+            done_id = done_plan["experiment"]["experiment_id"]
+            job = svc.confirm_experiment_async(done_id, expected_version=1, idempotency_key="finish-idem")
+            release.set()
+            self.assertEqual(svc.wait_job(job["job_id"], max_wait_sec=10.0)["status"], "completed")
+            with self.assertRaisesRegex(ValueError, "already finished"):
+                svc.abort_experiment(done_id)
+            self.assertEqual(svc.repo.get_experiment(done_id).status, ExperimentStatus.COMPLETED)
+
+    def test_existing_database_upgrades_owner_and_lease_columns(self) -> None:
+        import sqlite3
+
+        from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
+
+        with tempfile.TemporaryDirectory() as td:
+            db_path = Path(td) / "inferbench.db"
+            conn = sqlite3.connect(db_path)
+            conn.executescript(
+                """
+                CREATE TABLE experiments (
+                    experiment_id TEXT PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_by TEXT NOT NULL DEFAULT 'human',
+                    status TEXT NOT NULL DEFAULT 'DRAFT',
+                    resource_version INTEGER NOT NULL DEFAULT 1,
+                    created_at TEXT NOT NULL,
+                    confirmed_at TEXT,
+                    finished_at TEXT
+                );
+                CREATE TABLE leases (
+                    node_id TEXT PRIMARY KEY,
+                    run_id TEXT NOT NULL,
+                    idempotency_key TEXT NOT NULL,
+                    holder TEXT NOT NULL,
+                    acquired_at TEXT NOT NULL,
+                    expires_at TEXT NOT NULL
+                );
+                """
+            )
+            conn.close()
+
+            SqliteExperimentRepo(db_path)
+            conn = sqlite3.connect(db_path)
+            try:
+                experiment_cols = {row[1] for row in conn.execute("PRAGMA table_info(experiments)")}
+                lease_cols = {row[1] for row in conn.execute("PRAGMA table_info(leases)")}
+                tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            finally:
+                conn.close()
+            self.assertIn("owner_name", experiment_cols)
+            self.assertIn("owner_name", lease_cols)
+            self.assertIn("experiment_id", lease_cols)
+            self.assertIn("plan_targets", tables)
 
 
 if __name__ == "__main__":

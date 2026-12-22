@@ -70,17 +70,18 @@ curl -sS -H "$AUTH" "$BASE/v1/exports/<export_id>"
 curl -sS -H "$AUTH" -OJ "$BASE/v1/exports/<export_id>/download"
 ```
 
-异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`；实时事件流：`GET $BASE/v1/events?token=$INFERBENCH_TOKEN`（SSE）。
+异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。
 
 ## 4. 冲突与错误语义
 
 - `401`：Token 缺失或无效；检查 `INFERBENCH_TOKEN` 是否与控制面 `users.json` 一致。
+- `403`：Token 有效但无权限。个人 Token 只能确认/中止自己创建的实验；节点注册、上传安装包、SSH 预检、部署、生成自举命令、删除节点、拓扑刷新/上报与遥测采样器启停需要管理员 Token `INFERBENCH_CLUSTER_TOKEN`。
 - `404` 且提示 skills directory unavailable：控制面未找到 `.agents/skills`，在控制面设置 `INFERBENCH_SKILLS_DIR` 或使用离线安装包部署。
 - `409` + `LeaseConflictError`：目标节点被他人实验占用；响应/错误中包含占用者显示名、实验 ID 与到期时间，等待或改选节点，禁止强抢。
 - 确认执行是原子的：任一目标节点被占，实验保持 `DRAFT`，可稍后重试。
 
 ## 5. 安全边界
 
-- 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码。
+- 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码（SSE 只用短期票据）。
 - `/v1/nodes/ssh-test` 与 `/v1/nodes/deploy-agent` 的 `ssh_password` 位于请求体；明文 HTTP 仅限受信本机/内网使用。
 - 本地已安装 CLI 时，`inferbench api ...` 仍是等价快捷方式（优先级：`--token`/`--cluster-token` → `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（环境变量 → env 文件））。

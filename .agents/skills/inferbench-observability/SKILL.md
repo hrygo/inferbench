@@ -7,7 +7,7 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 
 对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），无需打开浏览器。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用管理员 Token `INFERBENCH_CLUSTER_TOKEN`（个人 Token 返回 `403`）。
 
 ## 1. 核心接口与 CLI 映射
 
@@ -19,8 +19,8 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 | 脱敏推理进程指纹 | `GET /v1/nodes/{node_id}/processes` | `inferbench api node-processes --node-id <id> [--ports 8000]` |
 | 统一告警与生命周期事件 | `GET /v1/observability/events` | `inferbench api obs-events [--node-id <id>] [--severity warn\|critical]` |
 | 实验/运行滑动窗口遥测 | `GET /v1/runs/{run_id}/telemetry` | `inferbench api run-telemetry --run-id <run_id> --pad-sec 60` |
-| 启动/重配节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `inferbench api sampler-start --node-id <id> --interval-sec 5` |
-| 停止节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `inferbench api sampler-stop --node-id <id>` |
+| 启动/重配节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-start --node-id <id> --interval-sec 5` |
+| 停止节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-stop --node-id <id>` |
 
 ## 2. 数据架构与观测口径
 
@@ -44,18 +44,23 @@ inferbench api node-telemetry --node-id <id> --window 6h --granularity auto --li
 # 3) 压测复盘（前后各扩展 60s 基线/冷却，可按 stage_seq 过滤）
 inferbench api run-telemetry --run-id <run_id> --pad-sec 60 --stage-seq 1
 
-# 4) 动态调整节点后台采样间隔（0.2..60.0s）
-inferbench api sampler-start --node-id <id> --interval-sec 2.0
+# 4) 动态调整节点后台采样间隔（0.2..60.0s，管理员 Token）
+inferbench api --token "$INFERBENCH_CLUSTER_TOKEN" sampler-start --node-id <id> --interval-sec 2.0
 
 # 任意 Agent 远程 HTTP 等价写法（个人 Token）：
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/overview"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/observability"
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/runs/<run_id>/telemetry?pad_sec=60"
+
+# 采样器写操作（管理员 Token）：
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Type: application/json" \
+  -d '{"interval_sec": 2.0}' "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/telemetry/sampler/start"
 ```
 
 ## 4. 强制红线
 
 - **实时安全熔断**：`HBM >= 95%`（`HBM_LIVE_ABORT_PCT`）会触发控制面自动中止实验；严禁在无人工核查的情况下盲目重跑。
+- **共享采样器写保护**：`sampler/start` 与 `sampler/stop` 仅接受管理员 Token；普通使用者只读查询即可。
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。
 

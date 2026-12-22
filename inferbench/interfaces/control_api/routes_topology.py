@@ -8,12 +8,18 @@ from inferbench.interfaces.control_api.schemas import NodeTopologyReportRequest,
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
-def build_topology_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
+def build_topology_router(
+    service: ControlPlaneService,
+    *,
+    auth_dependencies: list[Any],
+    admin_dependencies: list[Any] | None = None,
+) -> Any:
     from fastapi import APIRouter, HTTPException
 
     router = APIRouter(dependencies=auth_dependencies)
+    admin_deps = list(admin_dependencies or [])
 
-    @router.post("/v1/nodes/{node_id}/topology")
+    @router.post("/v1/nodes/{node_id}/topology", dependencies=admin_deps)
     def post_node_topology(node_id: str, body: NodeTopologyReportRequest) -> dict[str, Any]:
         try:
             return service.ingest_node_topology(node_id, model_to_dict(body))
@@ -29,7 +35,7 @@ def build_topology_router(service: ControlPlaneService, *, auth_dependencies: li
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    @router.post("/v1/nodes/{node_id}/topology/refresh")
+    @router.post("/v1/nodes/{node_id}/topology/refresh", dependencies=admin_deps)
     def refresh_node_topology(node_id: str) -> dict[str, Any]:
         try:
             return service.refresh_node_topology(node_id)
@@ -47,7 +53,7 @@ def build_topology_router(service: ControlPlaneService, *, auth_dependencies: li
         bounded = max(1, min(200, int(limit)))
         return {"events": service.list_topology_changes(node_id=node_id, limit=bounded)}
 
-    @router.post("/v1/topology/refresh-all")
+    @router.post("/v1/topology/refresh-all", dependencies=admin_deps)
     def refresh_all_topologies() -> dict[str, Any]:
         return service.refresh_all_topologies()
 
