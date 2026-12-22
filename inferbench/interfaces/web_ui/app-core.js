@@ -104,6 +104,7 @@ function setToken(token) {
     if (token) window.sessionStorage.setItem(TOKEN_KEY, token);
     else window.sessionStorage.removeItem(TOKEN_KEY);
   } catch (err) { /* session storage blocked */ }
+  if (!token) setCurrentUser("");
 }
 
 function setCurrentUser(name) {
@@ -199,6 +200,7 @@ async function fetchJson(url, options, tokenOverride) {
     throw err;
   }
   if (!resp.ok) {
+    if (resp.status === 401 || resp.status === 403) setCurrentUser("");
     let text = "";
     try { text = await resp.text(); } catch (err) { /* unreadable */ }
     const err = new Error(extractErrorMessage(text) || ("请求失败（HTTP " + resp.status + "）"));

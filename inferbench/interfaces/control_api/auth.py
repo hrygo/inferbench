@@ -88,7 +88,7 @@ class TokenAuthenticator:
         admin_name: str = "admin",
     ) -> None:
         self._entries: list[tuple[str, Principal]] = []
-        cluster = str(cluster_token or "")
+        cluster = str(cluster_token or "").strip()
         users = normalize_user_tokens(dict(user_tokens or {}))
         if cluster and cluster in users:
             raise ValueError("The cluster token must be distinct from configured user tokens")
