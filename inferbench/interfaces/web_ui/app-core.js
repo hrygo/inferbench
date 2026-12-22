@@ -11,7 +11,9 @@ const ui = {};
 const state = {
   connected: false,
   currentUser: "",
+  currentUserId: "",
   currentRole: "",
+  tokenKind: "",
   isAdmin: false,
   view: "overview",
   health: null,
@@ -116,38 +118,47 @@ function isAdmin() {
 function setCurrentUser(name) {
   const value = String(name || "").trim();
   state.currentUser = value;
-  const box = $("sidebar-user");
-  if (!box) return;
   const nameNode = $("sidebar-user-name");
   const avatarNode = $("sidebar-user-avatar");
   if (nameNode) {
-    nameNode.textContent = value;
+    nameNode.textContent = value || "未命名用户";
     nameNode.title = value && Array.from(value).length > 8 ? value : "";
   }
-  if (avatarNode) avatarNode.textContent = value ? Array.from(value)[0] : "";
-  box.hidden = !value;
+  if (avatarNode) avatarNode.textContent = value ? Array.from(value)[0].toUpperCase() : "?";
+  const box = $("sidebar-user");
+  if (box) box.hidden = !value;
 }
 
 function setCurrentPrincipal(me) {
+  const usersBtn = $("btn-open-users");
+  const roleNode = $("sidebar-user-role");
+  const iconUse = $("sidebar-account-icon");
   if (!me || typeof me !== "object") {
+    state.currentUserId = "";
     state.currentRole = "";
+    state.tokenKind = "";
     state.isAdmin = false;
     setCurrentUser("");
-    const roleNode = $("sidebar-user-role");
-    if (roleNode) roleNode.textContent = "当前用户";
-    const usersBtn = $("btn-open-users");
-    if (usersBtn) usersBtn.hidden = true;
+    if (roleNode) roleNode.textContent = "普通用户";
+    if (usersBtn) {
+      usersBtn.hidden = true;
+      usersBtn.dataset.role = "user";
+    }
+    if (iconUse) iconUse.setAttribute("href", "#ic-user");
     return;
   }
   const role = String(me.role || "user").toLowerCase();
+  state.currentUserId = String(me.user_id || "");
   state.currentRole = role;
+  state.tokenKind = String(me.token_kind || "");
   state.isAdmin = Boolean(me.is_admin || role === "admin");
-  if (me.name) setCurrentUser(me.name);
-  const roleNode = $("sidebar-user-role");
+  setCurrentUser(me.name || (state.isAdmin ? "管理员" : "当前用户"));
   if (roleNode) roleNode.textContent = state.isAdmin ? "管理员" : "普通用户";
-  const usersBtn = $("btn-open-users");
+  if (iconUse) iconUse.setAttribute("href", state.isAdmin ? "#ic-users" : "#ic-terminal");
   if (usersBtn) {
     usersBtn.hidden = false;
+    usersBtn.dataset.role = state.isAdmin ? "admin" : "user";
+    usersBtn.title = state.isAdmin ? "用户管理、令牌签发与 CLI 配置" : "查看账号信息、CLI 配置与 Agent Skills";
     const lbl = usersBtn.querySelector(".btn-label");
     if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与 CLI 配置";
   }
@@ -586,6 +597,12 @@ function bindDialogLightDismiss(dialog, canCloseFn) {
       ev.preventDefault();
       void closeDialogSmooth(dialog);
     }
+  });
+  dialog.querySelectorAll("[data-dialog-close]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      if (typeof canCloseFn === "function" && !canCloseFn()) return;
+      void closeDialogSmooth(dialog);
+    });
   });
 }
 

@@ -1,286 +1,592 @@
 "use strict";
-// Account identity, CLI onboarding helper, and admin user/token lifecycle modal.
+// Account CLI configuration & admin user / personal-token management workbench.
 
-let usersCache = [];
+const usersState = {
+  tab: "directory",
+  statusFilter: "all",
+  query: "",
+  users: [],
+  issuedToken: "",
+  issuedCmd: "",
+  secretRevealed: true,
+  pendingConfirm: null // { userId, action: "rotate" | "delete" }
+};
 
-function _userControlOrigin() {
-  try {
-    const advertised = state && state.health && state.health.control_url ? String(state.health.control_url).trim().replace(/\/+$/, "") : "";
-    if (advertised) return advertised;
-    return window.location && window.location.origin ? window.location.origin : "http://127.0.0.1:8800";
-  } catch (err) {
-    return "http://127.0.0.1:8800";
+function controlOrigin() {
+  return window.location.origin || "http://127.0.0.1:8800";
+}
+
+function buildCliSetupCommand(tokenPlaceholder) {
+  const tok = tokenPlaceholder || "<YOUR_PERSONAL_TOKEN>";
+  return "inferbench setup --url " + controlOrigin() + " --token " + tok;
+}
+
+function userAvatarTone(name) {
+  const text = String(name || "");
+  let hash = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = ((hash << 5) - hash + text.charCodeAt(i)) | 0;
   }
+  return Math.abs(hash) % 5;
 }
 
-function _buildCliSetupCmd(tokenPlaceholder) {
-  const tok = tokenPlaceholder || "<YOUR_TOKEN>";
-  return "printf '%s\\n' '" + tok + "' | inferbench setup --control-url " + _userControlOrigin() + " --token-stdin";
+function userInitial(name) {
+  const chars = Array.from(String(name || "").trim());
+  return chars.length ? chars[0].toUpperCase() : "?";
 }
 
-async function _copyUserText(text, label) {
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand("copy");
-      document.body.removeChild(ta);
-    }
-    showToast("已复制" + (label || "内容"), "ok");
-  } catch (err) {
-    showToast("复制失败，请手动选中复制", "error");
+function isSelfUser(u) {
+  if (!u) return false;
+  const uid = u.user_id || u.id || "";
+  if (state.currentUserId && uid && uid === state.currentUserId) return true;
+  if (state.currentUser && u.name && u.name === state.currentUser && state.isAdmin === Boolean(u.is_admin || u.role === "admin")) {
+    return true;
   }
+  return false;
 }
 
-function _showIssuedTokenBox(userName, token) {
-  const box = $("users-issued-box");
-  const titleEl = $("users-issued-title");
-  const tokEl = $("users-issued-token");
-  const cmdEl = $("users-issued-cmd");
-  if (!box || !tokEl || !cmdEl) return;
-  if (!token) {
+function setUsersFeedback(message, tone) {
+  const box = $("users-status");
+  if (!box) return;
+  if (!message) {
     box.hidden = true;
-    tokEl.textContent = "";
-    cmdEl.textContent = "";
+    setFeedback(box, "", "");
     return;
   }
-  if (titleEl) titleEl.textContent = "新签发令牌（仅显示一次）：" + (userName || "");
-  tokEl.textContent = token;
-  cmdEl.textContent = _buildCliSetupCmd(token);
   box.hidden = false;
+  setFeedback(box, message, tone);
+}
+
+function setUsersTab(nextTab) {
+  const tab = isAdmin() && nextTab === "directory" ? "directory" : "account";
+  usersState.tab = tab;
+  const dirPane = $("users-admin-panel");
+  const accPane = $("users-account-panel");
+  if (dirPane) dirPane.hidden = tab !== "directory";
+  if (accPane) accPane.hidden = tab !== "account";
+  const tabsWrap = $("users-tabs");
+  if (tabsWrap) {
+    tabsWrap.querySelectorAll("[data-users-tab]").forEach((btn) => {
+      const selected = btn.getAttribute("data-users-tab") === tab;
+      btn.setAttribute("aria-selected", selected ? "true" : "false");
+    });
+  }
+}
+
+function toggleCreateDrawer(forceOpen) {
+  const panel = $("users-create-panel");
+  const toggleBtn = $("btn-users-toggle-create");
+  if (!panel) return;
+  const open = typeof forceOpen === "boolean" ? forceOpen : panel.hidden;
+  panel.hidden = !open;
+  if (toggleBtn) toggleBtn.setAttribute("aria-expanded", open ? "true" : "false");
+  if (open) {
+    const nameInput = $("users-create-name");
+    if (nameInput) nameInput.focus();
+  }
+}
+
+function renderIssuedTokenVault() {
+  const box = $("users-issued-box");
+  if (!box) return;
+  if (!usersState.issuedToken) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const tokEl = $("users-issued-token");
+  const cmdEl = $("users-issued-cmd");
+  const toggleBtn = $("btn-users-toggle-secret");
+  const eyeUse = $("users-secret-eye-icon");
+  if (tokEl) {
+    tokEl.classList.toggle("is-masked", !usersState.secretRevealed);
+    tokEl.textContent = usersState.secretRevealed
+      ? usersState.issuedToken
+      : "•".repeat(Math.min(36, Math.max(16, usersState.issuedToken.length)));
+  }
+  if (cmdEl) {
+    cmdEl.textContent = usersState.secretRevealed
+      ? usersState.issuedCmd
+      : buildCliSetupCommand("••••••••••••");
+  }
+  if (toggleBtn) {
+    toggleBtn.setAttribute("aria-pressed", usersState.secretRevealed ? "true" : "false");
+    setBtnLabel(toggleBtn, usersState.secretRevealed ? "隐藏" : "显示");
+  }
+  if (eyeUse) {
+    eyeUse.setAttribute("href", usersState.secretRevealed ? "#ic-eye-off" : "#ic-eye");
+  }
+}
+
+function showIssuedToken(title, token) {
+  usersState.issuedToken = String(token || "");
+  usersState.issuedCmd = buildCliSetupCommand(usersState.issuedToken);
+  usersState.secretRevealed = true;
+  const titleEl = $("users-issued-title");
+  if (titleEl) titleEl.textContent = title || "新签发令牌";
+  renderIssuedTokenVault();
+  const box = $("users-issued-box");
+  if (box) scrollToElement(box);
+}
+
+function hideIssuedToken() {
+  usersState.issuedToken = "";
+  usersState.issuedCmd = "";
+  usersState.secretRevealed = true;
+  renderIssuedTokenVault();
+}
+
+function renderUsersMeHeader() {
+  const admin = isAdmin();
+  const name = state.currentUser || (admin ? "管理员" : "当前用户");
+
+  const titleEl = $("users-dialog-title");
+  const subEl = $("users-dialog-sub");
+  const headIcon = $("users-head-icon");
+  const tabsWrap = $("users-tabs-wrap");
+  if (titleEl) titleEl.textContent = admin ? "用户与访问控制" : "账号与 CLI 配置";
+  if (subEl) {
+    subEl.textContent = admin
+      ? "管理成员个人访问令牌、状态与权限，或一键配置本机 CLI。"
+      : "查看当前身份、配置本机 CLI 并获取离线 Agent Skills 工具包。";
+  }
+  if (headIcon) headIcon.setAttribute("href", admin ? "#ic-users" : "#ic-user");
+  if (tabsWrap) tabsWrap.hidden = !admin;
+
+  const avatarEl = $("users-me-avatar");
+  if (avatarEl) {
+    avatarEl.textContent = userInitial(name);
+    avatarEl.classList.toggle("is-admin", admin);
+  }
+  const nameEl = $("users-me-name");
+  if (nameEl) nameEl.textContent = name;
+
+  const badgeEl = $("users-me-role-badge");
+  if (badgeEl) {
+    badgeEl.textContent = admin ? "管理员" : "普通用户";
+    badgeEl.className = "user-role-tag" + (admin ? " user-role-tag--admin" : "");
+  }
+
+  const roleDesc = $("users-me-role");
+  if (roleDesc) {
+    roleDesc.textContent = admin
+      ? "拥有全局节点管理、成员令牌签发与实验编排权限"
+      : "可编排并执行推理压测实验、查看节点与拓扑遥测";
+  }
+
+  const cliEl = $("users-cli-cmd");
+  if (cliEl) cliEl.textContent = buildCliSetupCommand("<YOUR_PERSONAL_TOKEN>");
+}
+
+function updateUsersCounts(users) {
+  const list = Array.isArray(users) ? users : [];
+  const total = list.length;
+  const active = list.filter((u) => u.status === "active").length;
+  const disabled = total - active;
+
+  const setText = (id, val) => { const el = $(id); if (el) el.textContent = String(val); };
+  setText("users-kpi-total", total);
+  setText("users-kpi-active", active);
+  setText("users-kpi-disabled", disabled);
+  setText("users-tab-count", total);
+
+  const filterBar = $("users-status-filters");
+  if (filterBar) {
+    const counts = { all: total, active: active, disabled: disabled };
+    Object.keys(counts).forEach((k) => {
+      const span = filterBar.querySelector('[data-user-count="' + k + '"]');
+      if (span) span.textContent = String(counts[k]);
+    });
+  }
 }
 
 function renderUsersList() {
-  const listEl = $("users-list");
-  if (!listEl) return;
-  if (!usersCache.length) {
-    listEl.innerHTML = '<div class="field-hint">暂无用户记录。</div>';
+  const container = $("users-list");
+  if (!container) return;
+  const all = usersState.users || [];
+  updateUsersCounts(all);
+
+  const q = usersState.query.trim().toLowerCase();
+  const filtered = all.filter((u) => {
+    if (usersState.statusFilter === "active" && u.status !== "active") return false;
+    if (usersState.statusFilter === "disabled" && u.status === "active") return false;
+    if (q) {
+      const hay = (String(u.name || "") + " " + String(u.note || "") + " " + String(u.role || "")).toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (!filtered.length) {
+    const emptyTitle = all.length ? "没有匹配的成员" : "暂无成员账号";
+    const emptyDesc = all.length
+      ? "请调整状态筛选或清空搜索关键词。"
+      : "点击右上角「新增用户」签发首个个人访问令牌。";
+    container.innerHTML =
+      '<div class="users-empty">' +
+        "<strong>" + esc(emptyTitle) + "</strong>" +
+        "<span>" + esc(emptyDesc) + "</span>" +
+      "</div>";
     return;
   }
-  listEl.innerHTML = usersCache.map((u) => {
-    const uid = String(u.user_id || u.id || "");
-    const name = String(u.name || uid);
-    const role = String(u.role || "user").toLowerCase();
-    const status = String(u.status || "active").toLowerCase();
-    const isActive = status === "active";
-    const roleBadge = role === "admin"
-      ? '<span class="badge badge--accent">管理员</span>'
-      : '<span class="badge badge--neutral">普通用户</span>';
-    const statusBadge = isActive
-      ? '<span class="badge badge--ok">启用</span>'
-      : '<span class="badge badge--warn">已停用</span>';
-    const lastUsed = u.last_used_at ? ("最近使用：" + formatDateTime(u.last_used_at)) : "尚未使用";
-    const note = u.note ? (" · " + u.note) : "";
+
+  container.innerHTML = filtered.map((u) => {
+    const uid = u.user_id || u.id || "";
+    const active = u.status === "active";
+    const adminUser = Boolean(u.is_admin || u.role === "admin");
+    const self = isSelfUser(u);
+    const tone = userAvatarTone(u.name);
+    const confirm = usersState.pendingConfirm && usersState.pendingConfirm.userId === uid
+      ? usersState.pendingConfirm
+      : null;
+
+    const metaParts = [];
+    if (u.note) metaParts.push('<span class="user-meta-note">' + esc(u.note) + "</span>");
+    metaParts.push("<span>最近使用 " + esc(u.last_used_at ? formatRelative(u.last_used_at) : "从未使用") + "</span>");
+    if (u.created_at) metaParts.push("<span>创建于 " + esc(formatDateTime(u.created_at)) + "</span>");
+
+    const confirmHtml = confirm ? (
+      '<div class="user-confirm-bar' + (confirm.action === "delete" ? " user-confirm-bar--danger" : "") + '">' +
+        '<span class="user-confirm-copy">' +
+          iconSvg("ic-alert", "ui-icon--xs") +
+          "<span>" + (confirm.action === "delete"
+            ? "删除后「" + esc(u.name) + "」的令牌将永久失效且不可恢复，确认删除？"
+            : "轮换后「" + esc(u.name) + "」的旧令牌将立即失效，确认签发新令牌？") +
+          "</span>" +
+        "</span>" +
+        '<div class="user-confirm-btns">' +
+          '<button class="btn btn--ghost btn--small" type="button" data-user-confirm-cancel>取消</button>' +
+          '<button class="btn ' + (confirm.action === "delete" ? "btn--danger" : "btn--primary") + ' btn--small" type="button" data-user-confirm-ok="' + esc(confirm.action) + '" data-user-id="' + esc(uid) + '" data-user-name="' + esc(u.name) + '">' +
+            (confirm.action === "delete" ? "确认删除" : "确认轮换") +
+          "</button>" +
+        "</div>" +
+      "</div>"
+    ) : "";
+
+    const cardClasses = [
+      "user-card",
+      active ? "" : "is-disabled",
+      confirm ? "is-confirming" : ""
+    ].filter(Boolean).join(" ");
+
     return (
-      '<div class="user-row" data-user-id="' + esc(uid) + '" style="display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 12px;border:1px solid var(--border-subtle,rgba(128,128,128,.2));border-radius:10px;margin-bottom:8px;">' +
-        '<div style="min-width:0;flex:1;">' +
-          '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
-            '<strong>' + esc(name) + '</strong>' + roleBadge + statusBadge +
-          '</div>' +
-          '<div class="field-hint" style="margin-top:4px;">' + esc(lastUsed + note) + '</div>' +
-        '</div>' +
-        '<div style="display:flex;gap:6px;flex-wrap:wrap;">' +
-          '<button class="btn btn--ghost btn--small" type="button" data-user-rotate="' + esc(uid) + '">轮换令牌</button>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-user-toggle="' + esc(uid) + '" data-next-state="' + (isActive ? "disable" : "enable") + '">' + (isActive ? "停用" : "启用") + '</button>' +
-          '<button class="btn btn--danger-ghost btn--small" type="button" data-user-delete="' + esc(uid) + '">删除</button>' +
-        '</div>' +
-      '</div>'
+      '<article class="' + cardClasses + '" role="listitem"' + (confirm ? ' data-confirm-kind="' + esc(confirm.action) + '"' : "") + ">" +
+        '<div class="user-card-row">' +
+          '<div class="user-card-identity">' +
+            '<span class="user-avatar' + (adminUser ? " is-admin" : "") + '" data-tone="' + tone + '" aria-hidden="true">' + esc(userInitial(u.name)) + "</span>" +
+            '<div class="user-card-info">' +
+              '<div class="user-card-title">' +
+                '<strong class="user-name">' + esc(u.name) + "</strong>" +
+                '<span class="user-role-tag' + (adminUser ? " user-role-tag--admin" : "") + '">' + (adminUser ? "管理员" : "普通用户") + "</span>" +
+                '<span class="badge ' + (active ? "badge--online" : "badge--aborted") + '">' + (active ? "启用" : "已停用") + "</span>" +
+                (self ? '<span class="user-self-tag">当前账号</span>' : "") +
+              "</div>" +
+              '<div class="user-meta">' + metaParts.join("") + "</div>" +
+            "</div>" +
+          "</div>" +
+          '<div class="user-card-actions">' +
+            '<button class="btn btn--secondary btn--small" type="button" data-user-act="rotate" data-user-id="' + esc(uid) + '" data-user-name="' + esc(u.name) + '">' +
+              iconSvg("ic-rotate-key", "ui-icon--xs") +
+              "<span>轮换令牌</span>" +
+            "</button>" +
+            '<button class="btn btn--secondary btn--small" type="button" data-user-act="' + (active ? "disable" : "enable") + '" data-user-id="' + esc(uid) + '" data-user-name="' + esc(u.name) + '"' + (self ? ' disabled title="不能停用当前登录账号"' : "") + ">" +
+              iconSvg("ic-power", "ui-icon--xs") +
+              "<span>" + (active ? "停用" : "启用") + "</span>" +
+            "</button>" +
+            '<button class="btn btn--danger-ghost btn--small" type="button" data-user-act="delete" data-user-id="' + esc(uid) + '" data-user-name="' + esc(u.name) + '"' + (self ? ' disabled title="不能删除当前登录账号"' : "") + ">" +
+              iconSvg("ic-trash", "ui-icon--xs") +
+              "<span>删除</span>" +
+            "</button>" +
+          "</div>" +
+        "</div>" +
+        confirmHtml +
+      "</article>"
     );
   }).join("");
 }
 
-async function loadUsersList() {
-  const statusEl = $("users-status");
+async function refreshUsersList() {
   if (!isAdmin()) return;
   try {
-    const res = await fetchJson("/v1/users");
-    usersCache = Array.isArray(res) ? res : (Array.isArray(res && res.users) ? res.users : []);
+    const data = await fetchJson("/v1/users");
+    usersState.users = Array.isArray(data && data.users) ? data.users : [];
     renderUsersList();
-    if (statusEl) setFeedback(statusEl, "", "");
   } catch (err) {
-    if (statusEl) setFeedback(statusEl, friendlyError(err), "error");
+    setUsersFeedback(friendlyError(err), "error");
   }
 }
 
 async function openUsersDialog() {
   const dlg = $("users-dialog");
   if (!dlg) return;
-  const meName = $("users-me-name");
-  const meRole = $("users-me-role");
-  const cliCmd = $("users-cli-cmd");
-  const adminPanel = $("users-admin-panel");
-  if (meName) meName.textContent = state.currentUser || "当前用户";
-  if (meRole) meRole.textContent = isAdmin() ? "管理员（可管理节点、服务与用户）" : "普通用户（可查看集群、运行实验与实时观测）";
-  if (cliCmd) cliCmd.textContent = _buildCliSetupCmd("<YOUR_PERSONAL_TOKEN>");
-  _showIssuedTokenBox("", "");
-  if (adminPanel) adminPanel.hidden = !isAdmin();
-  if (typeof dlg.showModal === "function" && !dlg.open) dlg.showModal();
-  if (isAdmin()) await loadUsersList();
+  usersState.pendingConfirm = null;
+  usersState.statusFilter = "all";
+  usersState.query = "";
+  const searchInput = $("users-search");
+  if (searchInput) searchInput.value = "";
+  const filterBar = $("users-status-filters");
+  if (filterBar) {
+    filterBar.querySelectorAll("[data-user-filter]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-user-filter") === "all" ? "true" : "false");
+    });
+  }
+  hideIssuedToken();
+  toggleCreateDrawer(false);
+  setUsersFeedback("", "");
+  renderUsersMeHeader();
+  setUsersTab(isAdmin() ? "directory" : "account");
+  if (!dlg.open) dlg.showModal();
+  if (isAdmin()) await refreshUsersList();
 }
 
 async function handleCreateUser(ev) {
   ev.preventDefault();
   const nameInput = $("users-create-name");
   const noteInput = $("users-create-note");
-  const statusEl = $("users-status");
   const btn = $("btn-users-create");
-  const name = String(nameInput && nameInput.value || "").trim();
-  const note = String(noteInput && noteInput.value || "").trim();
+  const name = String(nameInput ? nameInput.value : "").trim();
+  const note = String(noteInput ? noteInput.value : "").trim();
   if (!name) {
-    if (statusEl) setFeedback(statusEl, "请输入用户名。", "error");
+    setUsersFeedback("请输入新用户名。", "error");
+    if (nameInput) nameInput.focus();
     return;
   }
-  if (btn) btn.disabled = true;
+  if (btn) {
+    btn.disabled = true;
+    setBtnLabel(btn, "签发中…");
+  }
+  setUsersFeedback("", "");
   try {
-    const res = await fetchJson("/v1/users", {
+    const resp = await fetchJson("/v1/users", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-Actor": "human" },
       body: JSON.stringify({ name: name, note: note, delivery: "inline" })
     });
     if (nameInput) nameInput.value = "";
     if (noteInput) noteInput.value = "";
-    _showIssuedTokenBox((res && res.user && res.user.name) || name, res && res.token);
-    showToast("已创建用户：" + name, "ok");
-    await loadUsersList();
+    toggleCreateDrawer(false);
+    if (resp && resp.token) {
+      showIssuedToken("已为 " + name + " 签发访问令牌", resp.token);
+    }
+    showToast("已创建用户 " + name + "，请立即保存令牌。", "ok");
+    await refreshUsersList();
   } catch (err) {
-    if (statusEl) setFeedback(statusEl, friendlyError(err), "error");
+    setUsersFeedback(friendlyError(err), "error");
   } finally {
-    if (btn) btn.disabled = false;
+    if (btn) {
+      btn.disabled = false;
+      setBtnLabel(btn, "创建并签发令牌");
+    }
   }
 }
 
-async function handleUserActionClick(ev) {
-  const target = ev.target;
-  if (!target || typeof target.closest !== "function") return;
-  const statusEl = $("users-status");
-
-  const rotateBtn = target.closest("[data-user-rotate]");
-  if (rotateBtn) {
-    const uid = rotateBtn.getAttribute("data-user-rotate");
-    const u = usersCache.find((item) => String(item.user_id || item.id || "") === uid);
-    if (!window.confirm("确认为用户「" + ((u && u.name) || uid) + "」轮换令牌？旧令牌将立即失效。")) return;
-    try {
-      const res = await fetchJson("/v1/users/" + encodeURIComponent(uid) + "/rotate-token", {
+async function executeUserAction(action, userId, userName) {
+  usersState.pendingConfirm = null;
+  setUsersFeedback("", "");
+  try {
+    if (action === "rotate") {
+      const resp = await fetchJson("/v1/users/" + encodeURIComponent(userId) + "/rotate-token", {
         method: "POST",
         headers: { "X-Actor": "human" }
       });
-      _showIssuedTokenBox((u && u.name) || uid, res && res.token);
-      showToast("已轮换令牌", "ok");
-      await loadUsersList();
-    } catch (err) {
-      if (statusEl) setFeedback(statusEl, friendlyError(err), "error");
-    }
-    return;
-  }
-
-  const toggleBtn = target.closest("[data-user-toggle]");
-  if (toggleBtn) {
-    const uid = toggleBtn.getAttribute("data-user-toggle");
-    const nextState = toggleBtn.getAttribute("data-next-state");
-    try {
-      await fetchJson("/v1/users/" + encodeURIComponent(uid) + "/" + nextState, {
+      if (resp && resp.token) {
+        showIssuedToken("已为 " + userName + " 轮换访问令牌", resp.token);
+      }
+      showToast("已为 " + userName + " 签发新令牌，旧令牌已失效。", "ok");
+    } else if (action === "disable" || action === "enable") {
+      await fetchJson("/v1/users/" + encodeURIComponent(userId) + "/" + action, {
         method: "POST",
         headers: { "X-Actor": "human" }
       });
-      showToast(nextState === "disable" ? "已停用用户" : "已启用用户", "ok");
-      await loadUsersList();
-    } catch (err) {
-      if (statusEl) setFeedback(statusEl, friendlyError(err), "error");
-    }
-    return;
-  }
-
-  const delBtn = target.closest("[data-user-delete]");
-  if (delBtn) {
-    const uid = delBtn.getAttribute("data-user-delete");
-    const u = usersCache.find((item) => String(item.user_id || item.id || "") === uid);
-    if (!window.confirm("确认永久删除用户「" + ((u && u.name) || uid) + "」？该用户令牌将立即失效。")) return;
-    try {
-      await fetchJson("/v1/users/" + encodeURIComponent(uid), {
+      showToast((action === "disable" ? "已停用 " : "已重新启用 ") + userName + "。", "ok");
+    } else if (action === "delete") {
+      await fetchJson("/v1/users/" + encodeURIComponent(userId), {
         method: "DELETE",
         headers: { "X-Actor": "human" }
       });
-      showToast("已删除用户", "ok");
-      await loadUsersList();
-    } catch (err) {
-      if (statusEl) setFeedback(statusEl, friendlyError(err), "error");
+      showToast("已删除用户 " + userName + "。", "ok");
+    }
+    await refreshUsersList();
+  } catch (err) {
+    setUsersFeedback(friendlyError(err), "error");
+    renderUsersList();
+  }
+}
+
+async function handleUserRowClick(ev) {
+  const cancelBtn = ev.target.closest("[data-user-confirm-cancel]");
+  if (cancelBtn) {
+    usersState.pendingConfirm = null;
+    renderUsersList();
+    return;
+  }
+
+  const okBtn = ev.target.closest("[data-user-confirm-ok]");
+  if (okBtn) {
+    const action = okBtn.getAttribute("data-user-confirm-ok");
+    const userId = okBtn.getAttribute("data-user-id");
+    const userName = okBtn.getAttribute("data-user-name") || userId;
+    okBtn.disabled = true;
+    await executeUserAction(action, userId, userName);
+    return;
+  }
+
+  const btn = ev.target.closest("[data-user-act]");
+  if (!btn || btn.disabled) return;
+  const action = btn.getAttribute("data-user-act");
+  const userId = btn.getAttribute("data-user-id");
+  const userName = btn.getAttribute("data-user-name") || userId;
+  if (!action || !userId) return;
+
+  if (action === "rotate" || action === "delete") {
+    usersState.pendingConfirm = { userId: userId, action: action };
+    renderUsersList();
+    return;
+  }
+  btn.disabled = true;
+  await executeUserAction(action, userId, userName);
+}
+
+async function downloadAgentSkillsBundle() {
+  const btn = $("btn-users-download-skills");
+  if (btn) {
+    btn.disabled = true;
+    setBtnLabel(btn, "下载中…");
+  }
+  try {
+    const resp = await fetch("/v1/agent/bundle", { headers: authHeaders() });
+    if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "inferbench-agent-skills.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    showToast("已开始下载 Agent Skills 工具包。", "ok");
+  } catch (err) {
+    showToast(friendlyError(err), "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      setBtnLabel(btn, "下载工具包");
     }
   }
 }
 
 function wireUsersEvents() {
   const openBtn = $("btn-open-users");
-  const dlg = $("users-dialog");
-  const closeX = $("btn-users-close-x");
-  const closeBtn = $("btn-users-close");
-  const createForm = $("users-create-form");
-  const listEl = $("users-list");
-  const copyCliBtn = $("btn-users-copy-cli");
-  const dlSkillsBtn = $("btn-users-download-skills");
-  const copyTokBtn = $("btn-users-copy-token");
-  const copyIssuedCmdBtn = $("btn-users-copy-issued-cmd");
-
   if (openBtn) openBtn.addEventListener("click", () => { void openUsersDialog(); });
+
+  const dlg = $("users-dialog");
+  bindDialogLightDismiss(dlg);
   if (dlg) {
-    bindDialogLightDismiss(dlg);
-    dlg.addEventListener("close", () => { _showIssuedTokenBox("", ""); });
-  }
-  if (closeX && dlg) closeX.addEventListener("click", () => { void closeDialogSmooth(dlg); });
-  if (closeBtn && dlg) closeBtn.addEventListener("click", () => { void closeDialogSmooth(dlg); });
-  if (createForm) createForm.addEventListener("submit", (ev) => { void handleCreateUser(ev); });
-  if (listEl) listEl.addEventListener("click", (ev) => { void handleUserActionClick(ev); });
-  if (copyCliBtn) {
-    copyCliBtn.addEventListener("click", () => {
-      const cmd = $("users-cli-cmd");
-      if (cmd && cmd.textContent) void _copyUserText(cmd.textContent, "CLI 配置命令");
+    dlg.addEventListener("close", () => {
+      hideIssuedToken();
+      usersState.pendingConfirm = null;
     });
   }
-  if (dlSkillsBtn) {
-    dlSkillsBtn.addEventListener("click", async () => {
-      dlSkillsBtn.disabled = true;
-      try {
-        const resp = await fetch("/v1/agent/bundle", { headers: authHeaders() });
-        if (resp.status === 401) {
-          setToken("");
-          state.connected = false;
-          window.dispatchEvent(new CustomEvent("inferbench:auth-expired"));
-          throw new Error("Token 无效或已失效，请重新登录");
-        }
-        if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
-        const blob = await resp.blob();
-        const url = window.URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = "inferbench-agent-skills.zip";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        window.URL.revokeObjectURL(url);
-        showToast("已开始下载 Agent Skills 包", "ok");
-      } catch (err) {
-        showToast("下载 Skills 失败：" + friendlyError(err), "error");
-      } finally {
-        dlSkillsBtn.disabled = false;
-      }
+
+  const closeDlg = () => {
+    hideIssuedToken();
+    usersState.pendingConfirm = null;
+    if (dlg && dlg.open) void closeDialogSmooth(dlg);
+  };
+  const closeBtn = $("btn-users-close");
+  const closeX = $("btn-users-close-x");
+  if (closeBtn) closeBtn.addEventListener("click", closeDlg);
+  if (closeX) closeX.addEventListener("click", closeDlg);
+
+  const tabs = $("users-tabs");
+  if (tabs) {
+    tabs.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-users-tab]");
+      if (!btn) return;
+      setUsersTab(btn.getAttribute("data-users-tab"));
     });
   }
-  if (copyTokBtn) {
-    copyTokBtn.addEventListener("click", () => {
-      const tok = $("users-issued-token");
-      if (tok && tok.textContent) void _copyUserText(tok.textContent, "访问令牌");
+
+  const filterBar = $("users-status-filters");
+  if (filterBar) {
+    filterBar.addEventListener("click", (ev) => {
+      const btn = ev.target.closest("[data-user-filter]");
+      if (!btn) return;
+      usersState.statusFilter = btn.getAttribute("data-user-filter") || "all";
+      filterBar.querySelectorAll("[data-user-filter]").forEach((el) => {
+        el.setAttribute("aria-pressed", el === btn ? "true" : "false");
+      });
+      renderUsersList();
     });
   }
-  if (copyIssuedCmdBtn) {
-    copyIssuedCmdBtn.addEventListener("click", () => {
-      const cmd = $("users-issued-cmd");
-      if (cmd && cmd.textContent) void _copyUserText(cmd.textContent, "一键配置命令");
+
+  const searchInput = $("users-search");
+  if (searchInput) {
+    searchInput.addEventListener("input", () => {
+      usersState.query = searchInput.value || "";
+      renderUsersList();
+    });
+  }
+
+  const toggleCreateBtn = $("btn-users-toggle-create");
+  if (toggleCreateBtn) toggleCreateBtn.addEventListener("click", () => toggleCreateDrawer());
+
+  const cancelCreateBtn = $("btn-users-create-cancel");
+  if (cancelCreateBtn) {
+    cancelCreateBtn.addEventListener("click", () => {
+      toggleCreateDrawer(false);
+      setUsersFeedback("", "");
+    });
+  }
+
+  const form = $("users-create-form");
+  if (form) form.addEventListener("submit", (ev) => { void handleCreateUser(ev); });
+
+  const list = $("users-list");
+  if (list) list.addEventListener("click", (ev) => { void handleUserRowClick(ev); });
+
+  const dismissIssued = $("btn-users-dismiss-issued");
+  if (dismissIssued) dismissIssued.addEventListener("click", hideIssuedToken);
+
+  const toggleSecret = $("btn-users-toggle-secret");
+  if (toggleSecret) {
+    toggleSecret.addEventListener("click", () => {
+      usersState.secretRevealed = !usersState.secretRevealed;
+      renderIssuedTokenVault();
+    });
+  }
+
+  const copyCli = $("btn-users-copy-cli");
+  if (copyCli) {
+    copyCli.addEventListener("click", () => {
+      const text = ($("users-cli-cmd") && $("users-cli-cmd").textContent) || buildCliSetupCommand();
+      copyTextWithToast(text, "CLI 配置命令");
+    });
+  }
+
+  const copyTok = $("btn-users-copy-token");
+  if (copyTok) {
+    copyTok.addEventListener("click", () => {
+      if (usersState.issuedToken) copyTextWithToast(usersState.issuedToken, "个人访问令牌");
+    });
+  }
+
+  const copyIssuedCmd = $("btn-users-copy-issued-cmd");
+  if (copyIssuedCmd) {
+    copyIssuedCmd.addEventListener("click", () => {
+      if (usersState.issuedCmd) copyTextWithToast(usersState.issuedCmd, "完整 CLI setup 命令");
+    });
+  }
+
+  const dlBtn = $("btn-users-download-skills");
+  if (dlBtn) dlBtn.addEventListener("click", () => { void downloadAgentSkillsBundle(); });
+
+  const switchTokenBtn = $("btn-users-switch-token");
+  if (switchTokenBtn) {
+    switchTokenBtn.addEventListener("click", () => {
+      closeDlg();
+      if (typeof openConnectScreen === "function") openConnectScreen();
     });
   }
 }

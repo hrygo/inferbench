@@ -431,6 +431,9 @@ async function openActionDialog(kind, expId) {
   const uniq = (arr) => Array.from(new Set(arr.filter(Boolean))).join("、");
   ui.actionKicker.textContent = isConfirm ? "待确认操作 · 启动实验" : (droppingDraft ? "确认操作 · 放弃草稿" : "危险操作 · 中止实验");
   ui.actionKicker.className = isConfirm ? "dialog-kicker" : "dialog-kicker dialog-kicker--danger";
+  ui.actionDialog.dataset.tone = isConfirm ? "accent" : "danger";
+  const headIcon = $("action-head-icon");
+  if (headIcon) headIcon.setAttribute("href", isConfirm ? "#ic-play" : "#ic-alert");
   ui.actionTitle.textContent = isConfirm ? "确认启动这个实验？" : (droppingDraft ? "放弃这个实验草稿？" : "确认中止这个实验？");
   ui.actionCopy.textContent = isConfirm
     ? "确认后节点将按计划阶段执行压测；启动前不产生任何流量。"
@@ -448,7 +451,7 @@ async function openActionDialog(kind, expId) {
   ];
   ui.actionFacts.innerHTML = facts.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join("");
   ui.actionError.hidden = true;
-  ui.btnActionSubmit.className = isConfirm ? "btn btn--primary" : "btn btn--danger";
+  ui.btnActionSubmit.className = isConfirm ? "btn btn--primary btn--small" : "btn btn--danger btn--small";
   ui.btnActionSubmit.textContent = isConfirm ? "确认并启动" : (droppingDraft ? "确认放弃" : "确认中止");
   ui.btnActionCancel.textContent = isConfirm ? "先不启动" : (droppingDraft ? "保留草稿" : "保留运行");
   ui.btnActionSubmit.disabled = false;
