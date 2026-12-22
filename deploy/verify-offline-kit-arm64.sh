@@ -75,7 +75,7 @@ echo "[verify-arm64] kit=$KIT_ABS"
     export HF_HUB_OFFLINE=1
     export TRANSFORMERS_OFFLINE=1
     export HF_DATASETS_OFFLINE=1
-    /tmp/ib-kit/runtime/bin/python3 -I -m inferbench.adapters.packaging.offline_kit_e2e \
+    /tmp/ib-kit/runtime/bin/python3 -B -s -m inferbench.adapters.packaging.offline_kit_e2e \
       --kit-dir /tmp/ib-kit \
       --engines evalscope,sglang_bench \
       --output-json /out/offline_kit_e2e_report.json
