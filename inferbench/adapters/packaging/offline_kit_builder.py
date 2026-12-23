@@ -20,6 +20,7 @@ from inferbench.adapters.loadgen.external.toolchain import (
     bundled_tool_problem,
     external_tool_manifest,
 )
+from inferbench.adapters.packaging.payload_policy import is_pruned_payload_path
 from inferbench.domain.models import LoadGenEngine
 
 CORE_DEPENDENCIES: tuple[str, ...] = (
@@ -430,6 +431,8 @@ class OfflineKitBuilder:
                         if not p.is_file():
                             continue
                         rel = f"{prefix}/{p.relative_to(extra_dir).as_posix()}"
+                        if is_pruned_payload_path(rel):
+                            continue
                         tar.add(p, arcname=rel)
                         file_count += 1
 

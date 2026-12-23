@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.loadgen.external.toolchain import CORE_RUNTIME_PYTHON_VERSION
+from inferbench.adapters.packaging.payload_policy import is_pruned_payload_path
 
 ANALYSIS_BUNDLE_SCHEMA = "inferbench.analysis-bundle.v1"
 ANALYSIS_BUNDLE_TARGET = "macos-arm64"
@@ -351,7 +352,10 @@ launchd/systemd integration.
         for path in sorted(source.rglob("*")):
             if not (path.is_file() or path.is_symlink()):
                 continue
-            archive.add(path, arcname=f"{prefix}/{path.relative_to(source).as_posix()}")
+            relative_name = f"{prefix}/{path.relative_to(source).as_posix()}"
+            if is_pruned_payload_path(relative_name):
+                continue
+            archive.add(path, arcname=relative_name)
             count += 1
         return count
 
