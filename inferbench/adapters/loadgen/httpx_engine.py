@@ -26,6 +26,7 @@ from inferbench.adapters.loadgen.dp_routing_executor import (
     RoutingExecutor,
 )
 from inferbench.adapters.loadgen.dp_shard_coordinator import (
+    aggregate_aborted_shard_metrics,
     build_shard_context,
     pack_shard_context,
     unpack_shard_context,
@@ -649,7 +650,7 @@ class HttpxAsyncLoadGen:
             spec, planned, shard_context=shard_context
         )
         if httpx2 is not None:
-            return asyncio.run(
+            traces, meta = asyncio.run(
                 self._execute_httpx(
                     planned,
                     spec=spec,
@@ -662,17 +663,22 @@ class HttpxAsyncLoadGen:
                     shard_context=shard_context,
                 )
             )
-        return self._execute_urllib(
-            planned,
-            spec=spec,
-            stop_ev=stop_ev,
-            captured_responses=captured_responses,
-            progress_cb=progress_cb,
-            trace_writer=trace_writer,
-            checkpoint_store=checkpoint_store,
-            prepared_routing=prepared,
-            shard_context=shard_context,
-        )
+        else:
+            traces, meta = self._execute_urllib(
+                planned,
+                spec=spec,
+                stop_ev=stop_ev,
+                captured_responses=captured_responses,
+                progress_cb=progress_cb,
+                trace_writer=trace_writer,
+                checkpoint_store=checkpoint_store,
+                prepared_routing=prepared,
+                shard_context=shard_context,
+            )
+        if shard_context is not None:
+            meta = dict(meta)
+            meta["routing_shard_metrics"] = prepared.executor.shard_metrics()
+        return traces, meta
 
     def _execute_requests(
         self,
@@ -739,17 +745,54 @@ class HttpxAsyncLoadGen:
                     results = []
                     if hasattr(pool, "submit"):
                         futures = [pool.submit(_execute_shard_worker, task) for task in tasks]
+                        processed_futures: set[int] = set()
                         try:
                             from concurrent.futures import as_completed
 
                             for fut in as_completed(futures):
                                 try:
-                                    results.append(fut.result())
-                                except RoutingAbortedError:
+                                    result = fut.result()
+                                except RoutingAbortedError as exc:
+                                    shard_metrics: list[dict[str, Any]] = []
+                                    for prior_result in results:
+                                        prior_meta = prior_result[1] if isinstance(prior_result, tuple) and len(prior_result) > 1 else {}
+                                        raw_prior = prior_meta.get("routing_shard_metrics") if isinstance(prior_meta, Mapping) else None
+                                        if isinstance(raw_prior, Mapping):
+                                            shard_metrics.append(dict(raw_prior))
+                                    for other in futures:
+                                        if (
+                                            other is fut
+                                            or id(other) in processed_futures
+                                            or other.cancelled()
+                                            or not other.done()
+                                        ):
+                                            continue
+                                        try:
+                                            other_result = other.result()
+                                        except RoutingAbortedError as other_exc:
+                                            if isinstance(other_exc.shard_metrics, Mapping) and other_exc.shard_metrics:
+                                                shard_metrics.append(dict(other_exc.shard_metrics))
+                                            continue
+                                        except Exception:
+                                            continue
+                                        other_meta = other_result[1] if isinstance(other_result, tuple) and len(other_result) > 1 else {}
+                                        raw_metrics = other_meta.get("routing_shard_metrics") if isinstance(other_meta, Mapping) else None
+                                        if isinstance(raw_metrics, Mapping):
+                                            shard_metrics.append(dict(raw_metrics))
+                                    if isinstance(exc.shard_metrics, Mapping) and exc.shard_metrics:
+                                        shard_metrics.append(dict(exc.shard_metrics))
                                     for pending in futures:
                                         pending.cancel()
                                     self._terminate_pool_processes(pool)
+                                    if shard_metrics:
+                                        merged = aggregate_aborted_shard_metrics(
+                                            shard_metrics,
+                                            effective_dp_size=prepared.policy.effective_dp_size,
+                                        )
+                                        raise RoutingAbortedError(str(exc), shard_metrics=merged) from exc
                                     raise
+                                results.append(result)
+                                processed_futures.add(id(fut))
                         except RoutingAbortedError:
                             raise
                     else:
@@ -1244,6 +1287,7 @@ class HttpxAsyncLoadGen:
                     retried_without_stream_options = False
                     continue
                 if outcome.action == "aborted":
+                    stop_ev.set()
                     raise RoutingAbortedError(
                         "strict DP routing rejection abort threshold reached",
                         shard_metrics=executor.shard_metrics(),
@@ -1460,6 +1504,7 @@ class HttpxAsyncLoadGen:
                         retried_without_so = False
                         continue
                     if outcome.action == "aborted":
+                        stop_ev.set()
                         raise RoutingAbortedError(
                             "strict DP routing rejection abort threshold reached",
                             shard_metrics=executor.shard_metrics(),

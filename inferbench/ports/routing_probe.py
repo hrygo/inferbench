@@ -16,6 +16,7 @@ class RoutingProbeResult:
     effective_dp_size: int = 1
     attn_dp_size: int = 1
     wire_mode: str = "none"
+    wire_mode_declared: bool = False
     detection_source: str = "unknown"
     warnings: tuple[str, ...] = ()
     skipped_due_auth: bool = False
@@ -29,6 +30,7 @@ class RoutingProbeResult:
             "effective_dp_size": self.effective_dp_size,
             "attn_dp_size": self.attn_dp_size,
             "wire_mode": self.wire_mode,
+            "wire_mode_declared": self.wire_mode_declared,
             "detection_source": self.detection_source,
             "warnings": list(self.warnings),
             "skipped_due_auth": self.skipped_due_auth,

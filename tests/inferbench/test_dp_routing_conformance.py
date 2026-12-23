@@ -242,3 +242,320 @@ def test_failed_gate0_probe_preserves_stage_a_attn_metadata(probe_result) -> Non
     meta = attach_routing_metadata({}, prepared)
     assert meta["attn_dp_size"] == 4
     assert meta["dp_rank_routing"]["attn_dp_size"] == 4
+
+
+def test_conflicting_dp_and_attn_observations_fall_back_to_effective_one() -> None:
+    from inferbench.application.topology_service import derive_cluster_routing_metadata
+    from inferbench.domain.topology import compute_effective_dp_size
+
+    res = compute_effective_dp_size(4, 8)
+    assert res.effective_dp_size == 1 and res.conflict and res.warnings
+
+    # Discovery-collapsed shape: dp_size already reduced to 1, attn_dp_size kept
+    # at the observed 8 with the conflict flag set by the collector.
+    conflict_member = {
+        "node_id": "n1",
+        "engine": "sglang",
+        "role": "unified",
+        "parallelism": {"dp_size": 1, "attn_dp_size": 8},
+        "ext": {
+            "dp_topology_conflict": True,
+            "dp_warnings": ["topology dp conflict"],
+            "dp_detection_source": "server_info",
+        },
+    }
+    meta = derive_cluster_routing_metadata([conflict_member], "standalone")
+    assert meta["effective_dp_size"] == 1
+    assert meta["dp_routing_owner"] == "unknown"
+    assert meta["routing_wire_protocol"] == "none"
+    assert meta["routing_warnings"]
+
+    # A raw unequal pair without the discovery flag is a conflict as well.
+    raw_member = {
+        "node_id": "n1",
+        "engine": "sglang",
+        "role": "unified",
+        "parallelism": {"dp_size": 4, "attn_dp_size": 8},
+        "ext": {},
+    }
+    raw = derive_cluster_routing_metadata([raw_member], "standalone")
+    assert raw["effective_dp_size"] == 1
+    assert raw["dp_routing_owner"] == "unknown"
+    assert raw["routing_wire_protocol"] == "none"
+
+
+def test_collector_conflict_survives_into_service_routing_metadata() -> None:
+    import json
+    from pathlib import Path
+
+    from inferbench.adapters.collectors.inference_discovery import collect_node_topology
+    from inferbench.application.topology_service import derive_cluster_routing_metadata
+
+    responses = {
+        "http://127.0.0.1:30000/v1/models": (200, json.dumps({"data": [{"id": "DeepSeek-R1"}]})),
+        "http://127.0.0.1:30000/health": (200, "{}"),
+        "http://127.0.0.1:30000/server_info": (
+            200,
+            json.dumps({"version": "0.5.0", "dp_size": 4, "attn_dp_size": 8, "tp_size": 8}),
+        ),
+        "http://127.0.0.1:30000/metrics": (
+            200,
+            "# HELP sglang:num_running_reqs r\nsglang:num_running_reqs 4\n",
+        ),
+    }
+
+    def fake_get(url: str, _timeout: float) -> tuple[int, str]:
+        if url in responses:
+            return responses[url]
+        raise ConnectionRefusedError(url)
+
+    snap = collect_node_topology(
+        node_id="HG-01",
+        host_ip="10.0.0.1",
+        process_entries=[(30000, 555, "python3", ["python3", "-m", "sglang.launch_server", "--tp-size", "8"])],
+        http_get=fake_get,
+        fs_root=Path("/nonexistent-fs-root"),
+    )
+    svc = snap.services[0]
+    assert (svc.parallelism.dp_size, svc.parallelism.attn_dp_size) == (1, 8)
+    assert svc.ext.get("dp_topology_conflict") is True
+    meta = derive_cluster_routing_metadata([svc.to_dict()], "standalone")
+    assert meta["effective_dp_size"] == 1
+    assert meta["dp_routing_owner"] == "unknown"
+    assert meta["routing_wire_protocol"] == "none"
+
+def test_strict_routing_abort_marks_failed_stage_tainted(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from inferbench.application.atom_catalog import compose_experiment_spec
+    from inferbench.domain.models import ActorKind, ExperimentStatus, StageStatus
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+    from tests.inferbench.test_engine_capability_matrix import _StubTransport
+
+    class _AbortRouter:
+        def availability(self, engine_type):
+            return SimpleNamespace(available=True, version="", source="", detail="")
+
+        def run(self, spec, *, work_dir, job_id="", progress_cb=None):
+            raise RoutingAbortedError(
+                "strict DP routing rejection abort threshold reached",
+                shard_metrics={
+                    "shard_id": 0,
+                    "state": "ABORTED",
+                    "aborted": True,
+                    "tainted": True,
+                    "dp_rank_distribution": {"0": 3},
+                },
+            )
+
+        def stop(self, engine_type, job_id):
+            return True
+
+    svc = ControlPlaneService(
+        state_dir=tmp_path / "ctrl",
+        transport=_StubTransport(),
+        loadgen_router=_AbortRouter(),
+    )
+    svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+    spec = compose_experiment_spec(node_id="node-a", atom_ids=["baseline_smoke"], engine="httpx")
+    planned = svc.plan_experiment(spec)
+    svc.orchestrator._max_retries = 0
+    run = svc.orchestrator.confirm_and_run(
+        planned["experiment"]["experiment_id"],
+        expected_version=1,
+        idempotency_key="idem-routing-abort-1",
+        actor=ActorKind.HUMAN,
+    )
+    assert run.status == ExperimentStatus.FAILED
+    stage = svc.repo.list_run_stages(run.run_id)[0]
+    assert stage.status == StageStatus.FAILED
+    assert stage.error is not None and stage.error.code == "DP_ROUTING_ABORTED"
+    assert stage.metrics["tainted"] is True
+    assert stage.metrics["state"] == "ABORTED"
+
+
+def test_attach_single_process_metrics_runs_skew_detection() -> None:
+    from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, attach_routing_metadata
+
+    resolved = resolve_routing_policy(
+        routing_sensitivity="stateless_load", dp_routing_owner="client_routed",
+        effective_dp_size=2, routing_wire_protocol="json_body",
+    )
+    executor = RoutingExecutor(resolved.policy)
+    executor.dp_rank_distribution = {"0": 40, "1": 0}
+    executor.routed_completed = 40
+    prepared = PreparedRouting(
+        executor=executor, policy=resolved.policy,
+        routing_sensitivity="stateless_load", resolution_source="service_topology",
+        warnings=list(resolved.warnings),
+    )
+    meta = attach_routing_metadata({}, prepared)
+    assert meta["dp_skew"]["evaluated"] is True
+    assert meta["dp_skew"]["skewed"] is True
+    assert meta["dp_skew"]["zero_traffic_ranks"] == [1]
+    assert meta["dp_skew"]["routed_completed"] == 40
+    assert meta["routing_skew"] == meta["dp_skew"]
+    assert meta["dp_rank_routing"]["dp_skew"]["skewed"] is True
+    assert len(meta["routing_shards"]) == 1 and meta["routing_shards"][0]["shard_id"] == 0
+    assert meta["routing_degraded"] is True
+
+
+@pytest.mark.parametrize(
+    ("kind", "architecture"),
+    [("gateway", "direct"), ("router", "direct"), ("direct", "pd_disaggregated")],
+)
+def test_gateway_router_kinds_override_persisted_routing_owner(kind, architecture) -> None:
+    resolved = resolve_routing_policy(
+        routing_sensitivity="session_affinity_required", dp_routing_owner="client_routed",
+        effective_dp_size=4, routing_wire_protocol="json_body",
+        target_kind=kind, architecture=architecture,
+    )
+    assert resolved.policy.dp_routing_owner == "external_router"
+    assert resolved.policy.routing_mode == "session_header_only"
+    assert resolved.policy.wire_mode == "session_header"
+
+    explicit = resolve_routing_policy(
+        routing_sensitivity="session_affinity_required", dp_routing_owner="client_routed",
+        effective_dp_size=4, routing_wire_protocol="json_body",
+        target_kind=kind, architecture=architecture,
+        explicit_overrides={"dp_routing_owner": "client_routed"},
+    )
+    assert explicit.policy.dp_routing_owner == "client_routed"
+    assert explicit.policy.routing_mode == "hash_modulo"
+    assert explicit.policy.wire_mode == "json_body"
+
+
+class _Gate0Probe:
+    def __init__(self, result, wire_result=("none", ())):
+        self.result = result
+        self.wire_result = wire_result
+        self.probe_calls: list[dict] = []
+        self.wire_calls: list[dict] = []
+
+    def probe(self, base_url, **kwargs):
+        self.probe_calls.append({"base_url": base_url, **kwargs})
+        return self.result
+
+    def probe_wire_mode(self, base_url, **kwargs):
+        self.wire_calls.append({"base_url": base_url, **kwargs})
+        return self.wire_result
+
+
+def _gate0_spec(extra: dict | None = None):
+    policy = resolve_routing_policy(
+        routing_sensitivity="stateless_load", dp_routing_owner="client_routed",
+        effective_dp_size=4, routing_wire_protocol="json_body",
+    ).policy
+    return SimpleNamespace(
+        extra_params={
+            "routing_policy": policy.to_dict(),
+            "routing_resolution_source": "service_topology",
+            "routing_sensitivity": "stateless_load",
+            "api_key": "probe-key",
+            "gate0_probe_timeout_sec": 1.25,
+            **(extra or {}),
+        },
+        target_urls=("http://203.0.113.5:30000",),
+        model="probe-model",
+        profile="",
+    )
+
+
+def test_gate0_undeclared_wire_warns_without_default_post() -> None:
+    from inferbench.adapters.loadgen.runtime_routing import prepare_runtime_executor
+    from inferbench.ports.routing_probe import RoutingProbeResult
+
+    result = RoutingProbeResult(
+        reachable=True, status_code=200, dp_routing_owner="client_routed",
+        effective_dp_size=4, attn_dp_size=1, wire_mode="json_body",
+        detection_source="server_info", wire_mode_declared=False,
+    )
+    probe = _Gate0Probe(result)
+    prepared = prepare_runtime_executor(_gate0_spec(), [], probe=probe)
+    assert probe.wire_calls == []
+    assert prepared.policy.wire_mode == "json_body"
+    assert prepared.gate0_probe is not None and prepared.gate0_probe["wire_mode_declared"] is False
+    assert any("did not declare" in w and "gate0_wire_probe=true" in w for w in prepared.warnings)
+
+
+def test_gate0_opt_in_probe_handles_only_undeclared_wire() -> None:
+    from inferbench.adapters.loadgen.runtime_routing import prepare_runtime_executor
+    from inferbench.ports.routing_probe import RoutingProbeResult
+
+    undeclared = RoutingProbeResult(
+        reachable=True, status_code=200, dp_routing_owner="client_routed",
+        effective_dp_size=4, attn_dp_size=1, wire_mode="json_body",
+        detection_source="server_info", wire_mode_declared=False,
+    )
+    probe = _Gate0Probe(undeclared, ("http_header", ("wire probe selected http_header",)))
+    prepared = prepare_runtime_executor(
+        _gate0_spec({"gate0_wire_probe": True}), [], probe=probe,
+    )
+    assert len(probe.wire_calls) == 1
+    call = probe.wire_calls[0]
+    assert call["model"] == "probe-model" and call["api_key"] == "probe-key"
+    assert call["timeout_sec"] == 1.25 and call["preferred"] == "json_body"
+    assert prepared.policy.wire_mode == "http_header"
+    assert "wire probe selected http_header" in prepared.warnings
+
+    declared = RoutingProbeResult(
+        reachable=True, status_code=200, dp_routing_owner="client_routed",
+        effective_dp_size=4, attn_dp_size=1, wire_mode="http_header",
+        detection_source="server_info", wire_mode_declared=True,
+    )
+    declared_probe = _Gate0Probe(declared)
+    declared_prepared = prepare_runtime_executor(
+        _gate0_spec({"gate0_wire_probe": True}), [], probe=declared_probe,
+    )
+    assert declared_probe.wire_calls == []
+    assert declared_prepared.policy.wire_mode == "http_header"
+    assert not any("did not declare" in w for w in declared_prepared.warnings)
+
+
+def test_vllm_external_lb_cli_hint_is_advisory_only() -> None:
+    from inferbench.application.topology_service import derive_cluster_routing_metadata
+
+    member = {
+        "node_id": "n1", "engine": "vllm", "role": "unified",
+        "parallelism": {"dp_size": 4, "attn_dp_size": 1},
+        "key_flags": {
+            "--data-parallel-size": "4",
+            "--data-parallel-size-local": "2",
+            "--data-parallel-start-rank": "0",
+        },
+        "ext": {"dp_detection_source": "cli_flags"},
+    }
+    hinted = derive_cluster_routing_metadata([member], "standalone")
+    assert hinted["dp_routing_owner"] == "service_internal"
+    assert hinted["routing_wire_protocol"] == "session_header"
+    assert any("external load balancer" in w and "confirm" in w for w in hinted["routing_warnings"])
+
+    no_hint = derive_cluster_routing_metadata(
+        [{**member, "key_flags": {"--data-parallel-size": "4"}}], "standalone",
+    )
+    assert no_hint["dp_routing_owner"] == "service_internal"
+    assert not any("external load balancer" in w for w in no_hint["routing_warnings"])
+
+    from pathlib import Path
+
+    from inferbench.adapters.collectors.inference_discovery import collect_node_topology
+
+    def no_http(url, timeout):
+        raise ConnectionRefusedError(url)
+
+    snap = collect_node_topology(
+        node_id="node-1", host_ip="203.0.113.5",
+        process_entries=[
+            (
+                30000, 555, "python3",
+                [
+                    "python3", "-m", "vllm.entrypoints.openai.api_server",
+                    "--model", "unit-model", "--data-parallel-size", "4",
+                    "--data-parallel-size-local", "2", "--data-parallel-start-rank", "0",
+                ],
+            )
+        ],
+        http_get=no_http, fs_root=Path("/nonexistent-fs-root"),
+    )
+    instance = next(svc for svc in snap.services if svc.engine == "vllm")
+    assert instance.ext.get("external_lb_cli_hint") is True
