@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.0 — 2026-12-23
+
+- MECE release artifacts: publish exactly two unified installers, two full standalone Linux agents, the macOS ARM64 analysis bundle, wheel, sdist and `SHA256SUMS`; each installer embeds the opposite-architecture complete Agent archive byte-for-byte with an embedded manifest and checksums.
+- Full-platform Control seeding: every canonical installer validates its embedded agent bank and automatically seeds x86_64 and aarch64 complete Agents, so heterogeneous nodes deploy without manual upload; legacy `.run` and role/offline-kit profiles remain local-development only.
+- Packaging and verification: adopt shared payload pruning and explicit `agent`/`installer` profiles, add archive integrity/SHA-256 validators plus native x86_64/ARM64 Docker and mixed-architecture delivery gates, and synchronize release notes, deployment docs and all Agent Skills with the eight-asset contract.
+- Operator experience: add Web UI login/topology polish and publish the DeepSeek-V4-Flash router/Kubernetes validation plan; keep current release/version documentation aligned with the new artifact contract.
+
 ## 1.3.0 — 2026-12-23
 
 - Topology-aware atomic routing: add routing policy, classification and metrics models, server-routing metadata with SQLite migration 005, routing-aware discovery and planning, engine capability checks, a shared DP-rank/session/shard executor, a rediscovery API/CLI, and routing summaries with skew warnings in analysis reports.
