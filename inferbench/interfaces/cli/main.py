@@ -91,6 +91,7 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
+        auto_start_study_gate_watcher=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
     reconciled = svc.reconcile_orphaned_jobs()

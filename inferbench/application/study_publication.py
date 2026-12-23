@@ -27,6 +27,7 @@ class StudyPublicationService:
         publisher: Callable[..., Any],
         rollback_publisher: Callable[..., Any] | None = None,
         baseline_switcher: Callable[..., Any] | None = None,
+        revision_store: Any | None = None,
         event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
     ) -> None:
         self.repo = repo
@@ -35,6 +36,7 @@ class StudyPublicationService:
         self.publisher = publisher
         self.rollback_publisher = rollback_publisher
         self.baseline_switcher = baseline_switcher
+        self.revision_store = revision_store
         self.event_callback = event_callback
         self._rollback_lock = threading.RLock()
 
@@ -94,6 +96,18 @@ class StudyPublicationService:
         sealed_sha = str(revision_dict.get("sealed_summary_sha256") or getattr(revision, "sealed_summary_sha256", ""))
         if len(sealed_sha) != 64:
             raise ValueError("sealer did not return sealed_summary_sha256")
+        if self.revision_store is not None:
+            payload = revision_dict.get("payload")
+            if not isinstance(payload, dict):
+                payload = getattr(revision, "payload", None)
+            stored_revision = self.revision_store.save({
+                "revision_id": str(revision_dict.get("revision_id") or getattr(revision, "revision_id", "")),
+                "study_id": study_id, "sealed_summary_sha256": sealed_sha,
+                "supersedes_summary_sha256": supersedes_summary_sha256 or "",
+                "payload": payload, "payload_bytes": revision_dict.get("payload_bytes"),
+                "created_at": revision_dict.get("created_at"),
+            })
+            revision_dict = {**revision_dict, **stored_revision}
         study2 = self.repo.update_study(
             study_id,
             expected_version=expected_version,
@@ -252,11 +266,17 @@ class StudyPublicationService:
         )
         return out
 
-    def rollback(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human") -> dict[str, Any]:
-        with self._rollback_lock:
-            return self._rollback_locked(study_id, expected_version=expected_version, reason=reason, actor=actor)
+    def get_revision(self, revision_id: str) -> dict[str, Any] | None:
+        return self.revision_store.get(revision_id) if self.revision_store is not None else None
 
-    def _rollback_locked(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human") -> dict[str, Any]:
+    def list_revisions(self, study_id: str) -> list[dict[str, Any]]:
+        return self.revision_store.list_for_study(study_id) if self.revision_store is not None else []
+
+    def rollback(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human", idempotency_key: str = "") -> dict[str, Any]:
+        with self._rollback_lock:
+            return self._rollback_locked(study_id, expected_version=expected_version, reason=reason, actor=actor, idempotency_key=idempotency_key)
+
+    def _rollback_locked(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human", idempotency_key: str = "") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         study = bundle.study
         if study.status != StudyStatus.PROMOTED:
@@ -286,7 +306,9 @@ class StudyPublicationService:
             json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
         ).hexdigest()
         if self.rollback_publisher is not None:
-            outcome_pub = self.rollback_publisher(study, f"rollback:{study_id}:{snapshot_sha[:16]}")
+            stable_key = idempotency_key.strip() or f"rollback:{study_id}:{study.sealed_summary_sha256 or ''}:{baseline.arm_id}"
+            rollback_key_hash = hashlib.sha256(stable_key.encode("utf-8")).hexdigest()[:16]
+            outcome_pub = self.rollback_publisher(study, f"rollback:{study_id}:{rollback_key_hash}")
             outcome_dict = self._result_dict(outcome_pub) if outcome_pub is not None else {"ok": True}
             if outcome_dict.get("ok") is False:
                 raise RuntimeError("rollback publication failed: " + str(outcome_dict.get("error") or ""))

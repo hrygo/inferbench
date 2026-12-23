@@ -319,6 +319,9 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
             def confirm() -> dict[str, Any]:
                 bundle = service.study_repo.get_study(study_id)
                 study = bundle.study
+                watcher = getattr(service, "study_gate_watcher", None)
+                if watcher is not None:
+                    watcher.set_auto_resume(study_id, bool(data.get("auto_resume_if_idle", False)))
                 from_status = study.status.value
                 pending_gate_kind = study.pending_gate_kind.value
                 if study.status == StudyStatus.RUNNING:
@@ -402,6 +405,10 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                     switch_mode_override=data.get("switch_mode_override"),
                     actor_name=actor,
                 )
+                watcher = getattr(service, "study_gate_watcher", None)
+                if watcher is not None:
+                    watcher.set_auto_resume(study_id, False)
+                    watcher.resume_polling(study_id)
                 return {
                     "study": study.to_dict(),
                     "resource_version": study.resource_version,
@@ -695,6 +702,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 expected_version=_if_match(if_match),
                 reason=str(data.get("reason") or ""),
                 actor=_parse_actor(x_actor),
+                idempotency_key=str(idempotency_key or ""),
             )
         except Exception as exc:
             _fail(exc)

@@ -60,8 +60,7 @@ class StudyOrchestrator:
         event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
         is_node_busy: Callable[[str], bool] | None = None,
         lease_acquirer: Callable[[str, str], Any] | None = None,
-        max_retries: int = 2,
-        gate_token_ttl_sec: int = 900,
+        max_retries: int = 2, gate_token_ttl_sec: int = 900, stable_match_count: int = 2,
     ) -> None:
         self.repo = repo
         self.preflight = preflight
@@ -89,7 +88,7 @@ class StudyOrchestrator:
         self.is_node_busy = is_node_busy or (lambda _node: False)
         self.lease_acquirer = lease_acquirer
         self.max_retries = int(max_retries)
-        self.gate_token_ttl_sec = int(gate_token_ttl_sec)
+        self.gate_token_ttl_sec, self._stable_match_count = int(gate_token_ttl_sec), max(1, int(stable_match_count))
         self._stable_ready: dict[str, Any] = {}
         self._state_lock = threading.RLock()
 
@@ -746,7 +745,7 @@ class StudyOrchestrator:
             prev = self._stable_ready.get(study_id)
             count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("key") == key else 1
             self._stable_ready[study_id] = {"key": key, "count": count}
-        if count < 2:
+        if count < self._stable_match_count:
             return {
                 "ready": False,
                 "reason": "awaiting_stable_match",

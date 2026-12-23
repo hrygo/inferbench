@@ -27,6 +27,7 @@ from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.study_revision_store import SqliteStudyRevisionStore
 from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
 from inferbench.adapters.storage.warehouse_revision import seal_study_revision
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
@@ -44,6 +45,7 @@ from inferbench.application.service_leases import (
     build_plan_lease_scopes,
     release_agent_leases_reverse,
 )
+from inferbench.application.study_gate_watcher import StudyGateWatcher
 from inferbench.application.study_orchestrator import StudyOrchestrator
 from inferbench.application.study_publication import StudyPublicationService
 from inferbench.application.study_service import StudyService
@@ -114,6 +116,13 @@ class ControlPlaneService:
         study_lease_acquirer: Any | None = None,
         study_is_node_busy: Any | None = None,
         study_gate_token_ttl_sec: int = 900,
+        study_gate_stable_match_count: int = 2,
+        study_gate_resolver: Any | None = None,
+        study_gate_probe: Any | None = None,
+        study_gate_interval_sec: float = 10.0,
+        study_gate_timeout_sec: float = 14400.0,
+        study_gate_backoff_max_sec: float = 300.0,
+        auto_start_study_gate_watcher: bool = False,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -198,6 +207,7 @@ class ControlPlaneService:
             lease_acquirer=study_lease_acquirer,
             is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
             gate_token_ttl_sec=study_gate_token_ttl_sec,
+            stable_match_count=study_gate_stable_match_count,
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
         self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
@@ -208,10 +218,41 @@ class ControlPlaneService:
                                           promoter=self.wave_promoter, run_repo=self.repo)
         self.study_publication = StudyPublicationService(
             self.study_repo, self.study_comparator, sealer=seal_study_revision,
+            revision_store=SqliteStudyRevisionStore(self.db_path),
             publisher=partial(publish_study_adoption, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
             rollback_publisher=partial(publish_study_rollback, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
+        self.study_gate_watcher = StudyGateWatcher(
+            self.study_repo, self.study_orchestrator,
+            resolve_target=study_gate_resolver or self._resolve_study_gate_target,
+            probe_fingerprint=study_gate_probe or self._probe_study_gate_fingerprint,
+            interval_sec=study_gate_interval_sec, timeout_sec=study_gate_timeout_sec,
+            stable_match_count=study_gate_stable_match_count, max_backoff_sec=study_gate_backoff_max_sec,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
+        if self.auto_start_study_gate_watcher:
+            self.study_gate_watcher.start()
+
+    def _resolve_study_gate_target(self, bundle: Any, arm: Any) -> tuple[str, str] | None:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return None
+        service = self.service_registry.get_service(service_id)
+        nodes = list(service.get("member_node_ids") or [])
+        urls = list(service.get("effective_entry_urls") or service.get("entry_urls") or [])
+        if not nodes or not urls:
+            return None
+        return str(nodes[0]), str(urls[0])
+
+    def _probe_study_gate_fingerprint(self, endpoint: str, arm: Any) -> dict[str, Any] | None:
+        from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver
+
+        raw = SGLangRuntimeDriver(timeout_sec=5.0).probe_fingerprint(endpoint)
+        if not raw.get("_reachable"):
+            return None
+        return raw
 
     def _release_study_leases(self, study_id: str, runs: Any) -> None:
         failures: list[str] = []
@@ -349,6 +390,7 @@ class ControlPlaneService:
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
+        self.study_gate_watcher.stop()
         self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:

@@ -100,6 +100,157 @@ def test_preflight_rejects_nan_or_empty_cooldown_and_never_claims_execution_with
     assert repo.get_study("STU-EXEC").find_arm("B0").status.value == "EXECUTING"
 
 
+def test_rollback_retry_reuses_stable_caller_bound_idempotency_key():
+    from dataclasses import replace
+
+    from inferbench.application.study_publication import StudyPublicationService
+    from inferbench.domain.study import PublicationStatus, Study, StudyArm, StudyBundle, StudyStatus
+
+    study = Study("STU-RB", "rb", status=StudyStatus.PROMOTED, resource_version=1, sealed_summary_sha256="d" * 64, publication_status=PublicationStatus.PUBLISHED, rollback_baseline_arm_id="ARM-A")
+    state = {"study": study}
+    class Repo:
+        def get_study(self, study_id):
+            return StudyBundle(state["study"], arms=[StudyArm("ARM-A", study_id, "WAV-A", label="A0", role="control")])
+        def transition_study(self, study_id, *, expected_version, new_status, updates=None):
+            assert state["study"].resource_version == expected_version
+            state["study"] = replace(state["study"], resource_version=expected_version + 1, status=new_status, **(updates or {}))
+            return state["study"]
+    keys = []
+    def publisher(study_obj, key):
+        keys.append(key)
+        return {"ok": False, "error": "temporary"} if len(keys) == 1 else {"ok": True}
+    svc = StudyPublicationService(Repo(), None, sealer=lambda *a: None, publisher=lambda *a: {"ok": True}, rollback_publisher=publisher)
+    with pytest.raises(RuntimeError, match="rollback publication failed"):
+        svc.rollback("STU-RB", expected_version=1, reason="bad", idempotency_key="caller-key")
+    rolled = svc.rollback("STU-RB", expected_version=1, reason="bad", idempotency_key="caller-key")
+    assert len(keys) == 2 and keys[0] == keys[1] and "caller-key" not in keys[0]
+    assert rolled["study"]["status"] == "ROLLED_BACK"
+
+
+def test_gate_watcher_recovers_polls_with_backoff_notifies_and_auto_resumes(tmp_path):
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_gate_watcher import StudyGateWatcher, runtime_fingerprint_hash
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyStatus
+
+    repo = StudySqliteRepo(tmp_path / "watcher.sqlite3")
+    spec = {"study_id": "STU-WATCH", "name": "watch", "suite_spec": {"atoms": ["a"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "challenger"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    arm_id = next(a.arm_id for a in arms if a.label == "B0")
+    repo.create_study(study, tracks, waves, arms)
+    repo.transition_study("STU-WATCH", expected_version=1, new_status=StudyStatus.PREFLIGHT)
+    repo.transition_study("STU-WATCH", expected_version=2, new_status=StudyStatus.RUNNING)
+    observed = {"tp_size": 4, "_reachable": True}
+    expected = runtime_fingerprint_hash(observed)
+    leases = []
+    orch = StudyOrchestrator(repo, lease_acquirer=lambda sid, aid: leases.append((sid, aid)) or True)
+    orch.wait_at_arm_gate("STU-WATCH", "B0", expected_version=3, fingerprint_hash=expected)
+    now = [0.0]
+    events = []
+    probe_values = [None, observed, observed, observed]
+    watcher = StudyGateWatcher(
+        repo, orch, resolve_target=lambda bundle, arm: ("node-1", "http://203.0.113.1:30000"),
+        probe_fingerprint=lambda endpoint, arm: probe_values.pop(0), interval_sec=10, timeout_sec=100,
+        event_callback=lambda event, data: events.append((event, data)), clock=lambda: now[0],
+    )
+    first = watcher.run_once()
+    assert first[0]["status"] == "probe_failed" and any(e == "study.gate.poll_failed" for e, _ in events)
+    now[0] = 10
+    assert watcher.run_once()[0]["reason"] == "awaiting_stable_match"
+    now[0] = 20
+    ready = watcher.run_once()
+    assert ready[0]["ready"] is True and ready[0]["auto_resumed"] is False
+    assert any(e == "study.gate.ready_to_resume" for e, _ in events)
+    watcher.set_auto_resume("STU-WATCH", True)
+    now[0] = 30
+    resumed = watcher.run_once()
+    assert resumed[0]["auto_resumed"] is True and leases == [("STU-WATCH", arm_id)]
+    assert repo.get_study("STU-WATCH").study.status == StudyStatus.RUNNING
+    assert len(leases) == 1 and any(e == "study.gate.auto_resumed" for e, _ in events)
+
+
+def test_gate_watcher_pauses_on_lease_conflict_and_times_out_unrecoverable_gate(tmp_path):
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_gate_watcher import StudyGateWatcher, runtime_fingerprint_hash
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyStatus
+
+    repo = StudySqliteRepo(tmp_path / "watcher-lease.sqlite3")
+    spec = {"study_id": "STU-WAIT", "name": "wait", "suite_spec": {"atoms": ["a"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "challenger"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+    repo.transition_study("STU-WAIT", expected_version=1, new_status=StudyStatus.PREFLIGHT)
+    repo.transition_study("STU-WAIT", expected_version=2, new_status=StudyStatus.RUNNING)
+    observed = {"tp_size": 4, "_reachable": True}
+    expected = runtime_fingerprint_hash(observed)
+    busy = [True]
+    orch = StudyOrchestrator(repo, is_node_busy=lambda node_id: busy[0], lease_acquirer=lambda sid, aid: True)
+    orch.wait_at_arm_gate("STU-WAIT", "B0", expected_version=3, fingerprint_hash=expected)
+    now = [0.0]
+    events = []
+    watcher = StudyGateWatcher(repo, orch, resolve_target=lambda b, a: ("node-1", "http://203.0.113.1:30000"),
+        probe_fingerprint=lambda endpoint, arm: observed, interval_sec=10, timeout_sec=1000,
+        event_callback=lambda event, data: events.append((event, data)), clock=lambda: now[0])
+    watcher.set_auto_resume("STU-WAIT", True)
+    conflict = watcher.run_once()
+    assert conflict[0]["status"] == "lease_conflict" and any(e == "study.gate.lease_conflict" for e, _ in events)
+    busy[0] = False
+    now[0] = 10
+    assert watcher.run_once() == []
+    watcher.resume_polling("STU-WAIT")
+    now[0] = 20
+    assert watcher.run_once()[0]["reason"] == "awaiting_stable_match"
+    now[0] = 30
+    assert watcher.run_once()[0]["auto_resumed"] is True
+    assert repo.get_study("STU-WAIT").study.status == StudyStatus.RUNNING
+    # A fresh arm gate with unreadable environment times out and clears its token.
+    orch.wait_at_arm_gate("STU-WAIT", "B0", expected_version=repo.get_study("STU-WAIT").study.resource_version, fingerprint_hash=expected)
+    timed = StudyGateWatcher(repo, orch, resolve_target=lambda b, a: ("node-1", "http://203.0.113.1:30000"),
+        probe_fingerprint=lambda endpoint, arm: None, interval_sec=10, timeout_sec=20, clock=lambda: now[0])
+    clock_box = [100.0]
+    timed._clock = lambda: clock_box[0]
+    assert timed.run_once()[0]["status"] == "probe_failed"
+    clock_box[0] = 120.0
+    assert timed.run_once()[0]["status"] == "timed_out"
+    expired = repo.get_study("STU-WAIT").study
+    assert expired.status == StudyStatus.FAILED and expired.gate_token_hash is None
+
+
+def test_sealed_revision_payload_is_durable_immutable_and_published_by_service(tmp_path):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    from inferbench.adapters.storage.study_revision_store import SqliteStudyRevisionStore
+    from inferbench.adapters.storage.warehouse_revision import seal_study_revision
+    from inferbench.application.study_publication import StudyPublicationService
+    from inferbench.domain.study import PublicationStatus, Study, StudyBundle, StudyStatus
+
+    db = tmp_path / "revisions.sqlite3"
+    store = SqliteStudyRevisionStore(db)
+    class Repo:
+        def __init__(self):
+            self.study = Study("STU-REV", "revision", status=StudyStatus.COMPLETED, resource_version=1)
+        def get_study(self, study_id):
+            return StudyBundle(self.study)
+        def update_study(self, study_id, *, expected_version, updates):
+            assert self.study.resource_version == expected_version
+            self.study = replace(self.study, resource_version=self.study.resource_version + 1, **updates)
+            return self.study
+    repo = Repo()
+    svc = StudyPublicationService(repo, SimpleNamespace(evaluate_study=lambda bundle: {"score": 1}), sealer=seal_study_revision, publisher=lambda *a: {"ok": True}, revision_store=store)
+    sealed = svc.promote("STU-REV", expected_version=1, phase="seal")
+    revision = sealed["revision"]
+    assert revision["payload"]["schema"] == "inferbench.study.sealed.v1"
+    reopened = SqliteStudyRevisionStore(db)
+    assert reopened.get(revision["revision_id"]) == revision
+    assert reopened.list_for_study("STU-REV") == [revision]
+    with pytest.raises(ValueError, match="immutable"):
+        reopened.save({**revision, "payload": {"tampered": True}})
+    assert repo.study.publication_status == PublicationStatus.SEALED
+
+
 def test_control_plane_injects_study_runner_and_async_job_failure_is_durable(tmp_path):
     import threading
     import time
@@ -119,6 +270,15 @@ def test_control_plane_injects_study_runner_and_async_job_failure_is_durable(tmp
     result = svc.study_orchestrator.preflight_arm("STU-INJECT", "B0")
     assert result["passed"] is True and len(calls) == 1
     assert svc.study_repo.get_study("STU-INJECT").find_arm("B0").status.value == "EXECUTING"
+    watched = ControlPlaneService(
+        state_dir=tmp_path / "cp-watch", auto_start_study_gate_watcher=True, study_gate_interval_sec=0.05,
+        study_gate_resolver=lambda bundle, arm: None, study_gate_probe=lambda endpoint, arm: None,
+    )
+    try:
+        assert watched.study_gate_watcher.is_alive()
+    finally:
+        watched.shutdown()
+    assert watched.study_gate_watcher.is_alive() is False
 
     class JobRepo:
         def __init__(self):
