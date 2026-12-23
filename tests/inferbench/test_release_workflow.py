@@ -392,17 +392,32 @@ def test_ci_mixed_architecture_delivery_uses_real_qemu_and_both_directions() -> 
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
     job = _job(workflow, "cross-arch-agent-e2e")
     assert "needs: [changes, linux-installers]" in job
-    assert "direction: x86-to-arm64" in job and "runner: ubuntu-latest" in job
-    assert "direction: arm64-to-x86" in job and "runner: ubuntu-24.04-arm" in job
+    assert "runs-on: ubuntu-latest" in job
+    assert "direction: x86-to-arm64" in job
+    assert "direction: arm64-to-x86" in job
     assert "uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130" in job
-    assert "qemu_platform: arm64" in job and "qemu_platform: amd64" in job
-    assert "target_docker_platform: linux/arm64" in job and "target_docker_platform: linux/amd64" in job
+    assert "platforms: arm64" in job
+    assert "docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m | grep -qx aarch64" in job
     assert "deploy/verify-cross-arch-agent.sh" in job
     assert "--x86-installer" in job and "--aarch64-installer" in job
     assert '--direction "$DIRECTION"' in job
+
 
 def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> None:
     for relative in (".github/scripts/verify_installer_docker.sh", "deploy/verify-cross-arch-agent.sh"):
         text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         assert 'packages[0]["arch"] == arch' in text, relative
         assert 'assert all(package["arch"] == arch for package in packages)' not in text, relative
+
+
+def test_cross_arch_verifier_polls_deploy_status_past_single_wait_cap() -> None:
+    text = (REPO_ROOT / "deploy" / "verify-cross-arch-agent.sh").read_text(encoding="utf-8")
+    assert 'while [[ "$deploy_status" == "running"' in text
+    assert "inferbench api deploy-status --deploy-id" in text
+
+
+def test_ci_wheel_smoke_does_not_cache_pip_without_checkout() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    smoke_job = _job(workflow, "inferbench")
+    assert "if: matrix.extra == 'dev'" in smoke_job
+    assert "cache-dependency-path:" not in smoke_job
