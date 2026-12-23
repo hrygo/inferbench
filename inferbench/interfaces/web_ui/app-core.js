@@ -154,13 +154,13 @@ function setCurrentPrincipal(me) {
   state.isAdmin = Boolean(me.is_admin || role === "admin");
   setCurrentUser(me.name || (state.isAdmin ? "管理员" : "当前用户"));
   if (roleNode) roleNode.textContent = state.isAdmin ? "管理员" : "普通用户";
-  if (iconUse) iconUse.setAttribute("href", state.isAdmin ? "#ic-users" : "#ic-terminal");
+  if (iconUse) iconUse.setAttribute("href", state.isAdmin ? "#ic-users" : "#ic-key");
   if (usersBtn) {
     usersBtn.hidden = false;
     usersBtn.dataset.role = state.isAdmin ? "admin" : "user";
-    usersBtn.title = state.isAdmin ? "用户管理、令牌签发与 CLI 配置" : "查看账号信息、CLI 配置与 Agent Skills";
+    usersBtn.title = state.isAdmin ? "用户管理、令牌签发与远程接入" : "查看账号信息、远程接入与 Agent Skills";
     const lbl = usersBtn.querySelector(".btn-label");
-    if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与 CLI 配置";
+    if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与远程接入";
   }
 }
 

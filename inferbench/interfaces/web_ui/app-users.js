@@ -1,5 +1,5 @@
 "use strict";
-// Account CLI configuration & admin user / personal-token management workbench.
+// Remote API onboarding, Agent Skills distribution & admin user/token workbench.
 
 const usersState = {
   tab: "directory",
@@ -7,18 +7,37 @@ const usersState = {
   query: "",
   users: [],
   issuedToken: "",
-  issuedCmd: "",
   secretRevealed: true,
   pendingConfirm: null // { userId, action: "rotate" | "delete" }
 };
 
 function controlOrigin() {
+  const advertised = state && state.health && state.health.control_url;
+  if (advertised && typeof advertised === "string") {
+    const trimmed = advertised.trim().replace(/\/+$/, "");
+    if (trimmed) return trimmed;
+  }
   return window.location.origin || "http://127.0.0.1:8800";
 }
 
-function buildCliSetupCommand(tokenPlaceholder) {
-  const tok = tokenPlaceholder || "<YOUR_PERSONAL_TOKEN>";
-  return "inferbench setup --url " + controlOrigin() + " --token " + tok;
+function shellSingleQuote(value) {
+  return "'" + String(value || "").replace(/'/g, "'\\''") + "'";
+}
+
+function buildOnboardingGuide() {
+  const origin = controlOrigin();
+  return [
+    "# 1) 将 <YOUR_PERSONAL_TOKEN> 替换为管理员另行发送的个人访问令牌",
+    "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
+    "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'",
+    "",
+    "# 2) 在线拉取并安装 Agent Skills 到当前项目 .agents/",
+    'curl -fsSL -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/bundle" -o /tmp/inferbench-skills.zip \\',
+    "  && mkdir -p .agents/skills \\",
+    "  && unzip -qo /tmp/inferbench-skills.zip -d .agents/skills \\",
+    "  && mv -f .agents/skills/AGENTS.md .agents/AGENTS.md \\",
+    "  && rm -f /tmp/inferbench-skills.zip"
+  ].join("\n");
 }
 
 function userAvatarTone(name) {
@@ -95,7 +114,7 @@ function renderIssuedTokenVault() {
   }
   box.hidden = false;
   const tokEl = $("users-issued-token");
-  const cmdEl = $("users-issued-cmd");
+  const guideEl = $("users-issued-guide");
   const toggleBtn = $("btn-users-toggle-secret");
   const eyeUse = $("users-secret-eye-icon");
   if (tokEl) {
@@ -104,10 +123,8 @@ function renderIssuedTokenVault() {
       ? usersState.issuedToken
       : "•".repeat(Math.min(36, Math.max(16, usersState.issuedToken.length)));
   }
-  if (cmdEl) {
-    cmdEl.textContent = usersState.secretRevealed
-      ? usersState.issuedCmd
-      : buildCliSetupCommand("••••••••••••");
+  if (guideEl) {
+    guideEl.textContent = buildOnboardingGuide();
   }
   if (toggleBtn) {
     toggleBtn.setAttribute("aria-pressed", usersState.secretRevealed ? "true" : "false");
@@ -120,7 +137,6 @@ function renderIssuedTokenVault() {
 
 function showIssuedToken(title, token) {
   usersState.issuedToken = String(token || "");
-  usersState.issuedCmd = buildCliSetupCommand(usersState.issuedToken);
   usersState.secretRevealed = true;
   const titleEl = $("users-issued-title");
   if (titleEl) titleEl.textContent = title || "新签发令牌";
@@ -131,7 +147,6 @@ function showIssuedToken(title, token) {
 
 function hideIssuedToken() {
   usersState.issuedToken = "";
-  usersState.issuedCmd = "";
   usersState.secretRevealed = true;
   renderIssuedTokenVault();
 }
@@ -144,13 +159,13 @@ function renderUsersMeHeader() {
   const subEl = $("users-dialog-sub");
   const headIcon = $("users-head-icon");
   const tabsWrap = $("users-tabs-wrap");
-  if (titleEl) titleEl.textContent = admin ? "用户与访问控制" : "账号与 CLI 配置";
+  if (titleEl) titleEl.textContent = admin ? "用户与访问控制" : "账号与远程接入";
   if (subEl) {
     subEl.textContent = admin
-      ? "管理成员个人访问令牌、状态与权限，或一键配置本机 CLI。"
-      : "查看当前身份、配置本机 CLI 并获取离线 Agent Skills 工具包。";
+      ? "管理成员个人访问令牌、状态与权限，并凭据分离交付远程接入指引或离线 Agent Skills 包。"
+      : "查看当前身份，配置远端地址与个人令牌，并拉取或下载 Agent Skills 工具包。";
   }
-  if (headIcon) headIcon.setAttribute("href", admin ? "#ic-users" : "#ic-user");
+  if (headIcon) headIcon.setAttribute("href", admin ? "#ic-users" : "#ic-key");
   if (tabsWrap) tabsWrap.hidden = !admin;
 
   const avatarEl = $("users-me-avatar");
@@ -174,8 +189,8 @@ function renderUsersMeHeader() {
       : "可编排并执行推理压测实验、查看节点与拓扑遥测";
   }
 
-  const cliEl = $("users-cli-cmd");
-  if (cliEl) cliEl.textContent = buildCliSetupCommand("<YOUR_PERSONAL_TOKEN>");
+  const guideEl = $("users-onboarding-guide");
+  if (guideEl) guideEl.textContent = buildOnboardingGuide();
 }
 
 function updateUsersCounts(users) {
@@ -447,8 +462,10 @@ async function handleUserRowClick(ev) {
   await executeUserAction(action, userId, userName);
 }
 
-async function downloadAgentSkillsBundle() {
-  const btn = $("btn-users-download-skills");
+async function downloadAgentSkillsBundle(triggerBtn) {
+  const btn = triggerBtn || $("btn-users-download-skills");
+  const labelSpan = btn ? btn.querySelector("span") : null;
+  const origLabel = labelSpan ? labelSpan.textContent : "下载 Skills 包";
   if (btn) {
     btn.disabled = true;
     setBtnLabel(btn, "下载中…");
@@ -465,13 +482,13 @@ async function downloadAgentSkillsBundle() {
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    showToast("已开始下载 Agent Skills 工具包。", "ok");
+    showToast("已开始下载 Agent Skills 包（inferbench-agent-skills.zip）。", "ok");
   } catch (err) {
     showToast(friendlyError(err), "error");
   } finally {
     if (btn) {
       btn.disabled = false;
-      setBtnLabel(btn, "下载工具包");
+      setBtnLabel(btn, origLabel);
     }
   }
 }
@@ -557,11 +574,11 @@ function wireUsersEvents() {
     });
   }
 
-  const copyCli = $("btn-users-copy-cli");
-  if (copyCli) {
-    copyCli.addEventListener("click", () => {
-      const text = ($("users-cli-cmd") && $("users-cli-cmd").textContent) || buildCliSetupCommand();
-      copyTextWithToast(text, "CLI 配置命令");
+  const copyGuide = $("btn-users-copy-guide");
+  if (copyGuide) {
+    copyGuide.addEventListener("click", () => {
+      const text = ($("users-onboarding-guide") && $("users-onboarding-guide").textContent) || buildOnboardingGuide();
+      copyTextWithToast(text, "远程接入指引");
     });
   }
 
@@ -572,15 +589,19 @@ function wireUsersEvents() {
     });
   }
 
-  const copyIssuedCmd = $("btn-users-copy-issued-cmd");
-  if (copyIssuedCmd) {
-    copyIssuedCmd.addEventListener("click", () => {
-      if (usersState.issuedCmd) copyTextWithToast(usersState.issuedCmd, "完整 CLI setup 命令");
+  const copyIssuedGuide = $("btn-users-copy-issued-guide");
+  if (copyIssuedGuide) {
+    copyIssuedGuide.addEventListener("click", () => {
+      const text = ($("users-issued-guide") && $("users-issued-guide").textContent) || buildOnboardingGuide();
+      copyTextWithToast(text, "不含令牌的接入指引");
     });
   }
 
+  const issuedDlBtn = $("btn-users-issued-download-skills");
+  if (issuedDlBtn) issuedDlBtn.addEventListener("click", () => { void downloadAgentSkillsBundle(issuedDlBtn); });
+
   const dlBtn = $("btn-users-download-skills");
-  if (dlBtn) dlBtn.addEventListener("click", () => { void downloadAgentSkillsBundle(); });
+  if (dlBtn) dlBtn.addEventListener("click", () => { void downloadAgentSkillsBundle(dlBtn); });
 
   const switchTokenBtn = $("btn-users-switch-token");
   if (switchTokenBtn) {

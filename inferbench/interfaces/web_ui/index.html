@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r29" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r30" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -490,7 +490,7 @@
             <span class="sidebar-updated" id="last-updated" title="最近数据同步时间">—</span>
           </span>
         </button>
-        <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" hidden title="账号、CLI 配置与用户管理">
+        <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" hidden title="账号、远程接入与用户管理">
           <span class="sidebar-account-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
           <span class="sidebar-account-body" id="sidebar-user">
             <span class="sidebar-account-top">
@@ -498,8 +498,8 @@
               <span class="sidebar-role-pill" id="sidebar-user-role">普通用户</span>
             </span>
             <span class="sidebar-account-action">
-              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use id="sidebar-account-icon" href="#ic-user"></use></svg>
-              <span class="btn-label">账号与 CLI 配置</span>
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use id="sidebar-account-icon" href="#ic-key"></use></svg>
+              <span class="btn-label">账号与远程接入</span>
             </span>
           </span>
           <svg class="ui-icon ui-icon--xs sidebar-account-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
@@ -1614,7 +1614,7 @@
     </div>
   </dialog>
 
-  <!-- Dialog 7: Account, CLI & User Management Workbench -->
+  <!-- Dialog 7: Account, Remote API Onboarding & User Management Workbench -->
   <dialog class="action-dialog modal--xl users-dialog" id="users-dialog" closedby="any" aria-labelledby="users-dialog-title">
     <div class="modal-shell users-dialog-shell">
       <header class="modal-header users-dialog-head">
@@ -1624,7 +1624,7 @@
           </span>
           <div class="modal-head-copy users-head-copy">
             <h2 id="users-dialog-title">用户与访问控制</h2>
-            <p class="modal-head-sub users-head-sub" id="users-dialog-sub">管理成员访问令牌、配置本机 CLI 与离线 Agent Skills。</p>
+            <p class="modal-head-sub users-head-sub" id="users-dialog-sub">管理成员个人访问令牌，或获取纯 Remote API 接入凭据与 Agent Skills。</p>
           </div>
         </div>
         <button class="dialog-close-btn" id="btn-users-close-x" type="button" aria-label="关闭窗口">
@@ -1640,8 +1640,8 @@
             <span class="users-tab-count" id="users-tab-count">0</span>
           </button>
           <button class="dialog-tab" type="button" role="tab" id="tab-users-account" data-users-tab="account" aria-selected="false">
-            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-            <span>我的账号与 CLI</span>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+            <span>远程接入与 Skills</span>
           </button>
         </div>
       </div>
@@ -1676,7 +1676,7 @@
                     <strong id="users-issued-title">新签发令牌</strong>
                     <span class="token-once-pill">仅显示一次</span>
                   </div>
-                  <p class="token-vault-sub">请立即复制并安全交付给对应成员，关闭后将无法再次查看明文。</p>
+                  <p class="token-vault-sub">建议与接入指引分开私发给成员，关闭后将无法再次查看明文。</p>
                 </div>
               </div>
               <button class="dialog-close-btn" id="btn-users-dismiss-issued" type="button" aria-label="收起令牌提示" title="我已保存，收起">
@@ -1702,14 +1702,21 @@
               <div class="users-terminal-head">
                 <span class="users-terminal-label">
                   <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-                  <span>一键配置本机 CLI（含令牌）</span>
+                  <span>交付指引（不含明文令牌 · 凭据分离）</span>
                 </span>
-                <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-cmd" type="button">
-                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                  <span class="btn-label">复制完整命令</span>
-                </button>
+                <div class="users-terminal-actions">
+                  <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-guide" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                    <span class="btn-label">复制接入指引</span>
+                  </button>
+                  <button class="btn btn--secondary btn--small" id="btn-users-issued-download-skills" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+                    <span class="btn-label">下载 Skills 包 (.zip)</span>
+                  </button>
+                </div>
               </div>
-              <pre id="users-issued-cmd" translate="no"></pre>
+              <pre id="users-issued-guide" translate="no"></pre>
+              <p class="users-terminal-note">方式一：将上方指引与个人令牌分开发给用户，用户替换 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 后执行即可拉取并安装；方式二：直接下载 <code>.zip</code> 与令牌一起发给用户。</p>
             </div>
           </section>
 
@@ -1763,7 +1770,7 @@
           <div class="users-list" id="users-list" role="list" aria-label="成员列表"></div>
         </section>
 
-        <!-- Pane B: Current Account & CLI Setup -->
+        <!-- Pane B: Current Account, Pure Remote API & Agent Skills Onboarding -->
         <section class="users-pane" id="users-account-panel" data-users-pane="account">
           <div class="account-hero">
             <div class="account-hero-left">
@@ -1786,15 +1793,15 @@
             <div class="users-terminal-head">
               <span class="users-terminal-label">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-                <span>本机 CLI 快速接入</span>
+                <span>方式一 · 终端在线拉取并安装 Agent Skills（纯 Remote API，零 CLI）</span>
               </span>
-              <button class="btn btn--secondary btn--small" id="btn-users-copy-cli" type="button">
+              <button class="btn btn--secondary btn--small" id="btn-users-copy-guide" type="button">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                <span class="btn-label">复制命令</span>
+                <span class="btn-label">复制接入指引</span>
               </button>
             </div>
-            <pre id="users-cli-cmd" translate="no"></pre>
-            <p class="users-terminal-note">将命令中的 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为您的个人访问令牌后在本机终端执行。</p>
+            <pre id="users-onboarding-guide" translate="no"></pre>
+            <p class="users-terminal-note">将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后在本机终端执行，即可配置 <code>INFERBENCH_CONTROL_URL</code> / <code>INFERBENCH_TOKEN</code> 并将 Skills 安装至 <code>.agents/</code>。</p>
           </div>
 
           <div class="account-resource-card">
@@ -1803,13 +1810,13 @@
                 <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-package"></use></svg>
               </span>
               <div>
-                <strong>Agent Skills 离线工具包 (.zip)</strong>
-                <p>包含 InferBench 推理压测编排、节点遥测诊断与拓扑分析技能包，可直接导入本地 AI 助手。</p>
+                <strong>方式二 · 离线分发 Agent Skills 包 (.zip)</strong>
+                <p>直接下载 <code>.zip</code> 与个人令牌一起发给用户，解压至 <code>.agents/</code> 并配置 <code>INFERBENCH_CONTROL_URL</code> 与 <code>INFERBENCH_TOKEN</code> 后即可使用。</p>
               </div>
             </div>
             <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">
               <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-              <span class="btn-label">下载工具包</span>
+              <span class="btn-label">下载 Skills 包</span>
             </button>
           </div>
         </section>
@@ -1829,7 +1836,7 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r29"></script>
+  <script src="./app-core.js?v=20261222r30"></script>
   <script src="./app-compose.js?v=20261222r22"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
   <script src="./app-node-observe.js?v=20261222r27"></script>
@@ -1838,7 +1845,7 @@
   <script src="./app-services.js?v=20261222r27"></script>
   <script src="./app-topology.js?v=20261222r24"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-users.js?v=20261222r28"></script>
+  <script src="./app-users.js?v=20261222r30"></script>
   <script src="./app-workspace.js?v=20261222r27"></script>
   <script src="./app.js?v=20261222r28"></script>
 </body>
