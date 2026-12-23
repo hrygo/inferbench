@@ -188,7 +188,57 @@ def test_attn_dp_size_survives_stage_a_without_gate0_probe() -> None:
     assert meta["attn_dp_size"] == 4
     assert meta["dp_rank_routing"]["attn_dp_size"] == 4
 
-    probe = {"attn_dp_size": 2, "effective_dp_size": 2, "dp_routing_owner": "client_routed"}
+    probe = {
+        "attn_dp_size": 2, "effective_dp_size": 2, "dp_routing_owner": "client_routed",
+        "reachable": True, "skipped_due_auth": False,
+    }
     prepared.gate0_probe = probe
     meta = attach_routing_metadata({}, prepared)
     assert meta["attn_dp_size"] == 2
+
+
+@pytest.mark.parametrize(
+    "probe_result",
+    [
+        {
+            "reachable": False, "status_code": 503, "dp_routing_owner": "unknown",
+            "effective_dp_size": 1, "attn_dp_size": 1, "wire_mode": "none",
+            "detection_source": "unknown",
+        },
+        {
+            "reachable": True, "status_code": 403, "dp_routing_owner": "unknown",
+            "effective_dp_size": 1, "attn_dp_size": 1, "wire_mode": "none",
+            "detection_source": "unknown", "skipped_due_auth": True,
+        },
+    ],
+)
+def test_failed_gate0_probe_preserves_stage_a_attn_metadata(probe_result) -> None:
+    from types import SimpleNamespace
+
+    from inferbench.adapters.loadgen.runtime_routing import (
+        attach_routing_metadata,
+        prepare_runtime_executor,
+    )
+    from inferbench.ports.routing_probe import RoutingProbeResult
+
+    resolved = resolve_routing_policy(
+        routing_sensitivity="stateless_load", dp_routing_owner="client_routed",
+        effective_dp_size=4, attn_dp_size=4, routing_wire_protocol="json_body",
+    )
+    spec = SimpleNamespace(
+        extra_params={
+            "routing_policy": resolved.policy.to_dict(),
+            "routing_resolution_source": "service_topology",
+        },
+        target_urls=("http://203.0.113.5:30000",),
+        profile="",
+    )
+    result = RoutingProbeResult(**probe_result)
+    prepared = prepare_runtime_executor(spec, [], probe=SimpleNamespace(probe=lambda *a, **k: result))
+
+    assert prepared.gate0_probe is not None
+    assert prepared.gate0_probe["attn_dp_size"] == 1
+    assert prepared.policy.attn_dp_size == 4
+    meta = attach_routing_metadata({}, prepared)
+    assert meta["attn_dp_size"] == 4
+    assert meta["dp_rank_routing"]["attn_dp_size"] == 4
