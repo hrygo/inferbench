@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import re
+import secrets as _secrets
 import shlex
 import shutil
 import stat
@@ -492,7 +493,7 @@ class SshAgentDeployer:
         )
         remote_dir = req.remote_dir.rstrip("/") or "/tmp/inferbench-deploy"
         remote_pkg = f"{remote_dir}/{local_pkg.name}"
-        remote_token_file = f"{remote_dir}/.inferbench-token-{os.getpid()}"
+        remote_token_file = f"{remote_dir}/.inferbench-token-{os.getpid()}-{_secrets.token_hex(4)}"
         is_root = req.ssh_user.strip() == "root"
 
         exec_cmd, display_cmd = build_remote_install_command(

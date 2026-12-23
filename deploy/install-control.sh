@@ -14,6 +14,10 @@ STATE_DIR=""
 ENV_DIR=""
 DSH_GROUP=""
 INSTALL_USER=""
+INSTALL_USER_EXPLICIT="0"
+INSTALL_HOME=""
+INSTALL_GROUP=""
+ROTATE_INSTALL_USER_TOKEN="0"
 ADVERTISE_HOST=""
 SERVICE_MANAGER="auto"
 KEEP_RELEASES="3"
@@ -34,6 +38,7 @@ Options:
   --state-dir <DIR>             SQLite/export state directory
   --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
   --install-user <USER>         Non-root user to receive personal admin token & skills
+  --rotate-install-user-token   Rotate existing --install-user token if client.env is missing
   --advertise-host <HOST>       Host/IP written into dsh-client.env and node commands
   --service-manager <MODE>      auto | systemd | process | none (default: auto)
   --dsh-group <GROUP>           Group allowed to read dsh-client.env
@@ -146,7 +151,8 @@ while [[ $# -gt 0 ]]; do
     --install-root) require_arg "$1" "${2:-}"; INSTALL_ROOT="$2"; shift 2 ;;
     --state-dir) require_arg "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
     --env-dir) require_arg "$1" "${2:-}"; ENV_DIR="$2"; shift 2 ;;
-    --install-user) require_arg "$1" "${2:-}"; INSTALL_USER="$2"; shift 2 ;;
+    --install-user) require_arg "$1" "${2:-}"; INSTALL_USER="$2"; INSTALL_USER_EXPLICIT="1"; shift 2 ;;
+    --rotate-install-user-token) ROTATE_INSTALL_USER_TOKEN="1"; shift 1 ;;
     --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
     --advertise-host) require_arg "$1" "${2:-}"; ADVERTISE_HOST="$2"; shift 2 ;;
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
@@ -240,8 +246,30 @@ for path_value in "$INSTALL_ROOT" "$STATE_DIR" "$ENV_DIR" "$AGENT_KITS_DIR"; do
   esac
 done
 
+if [[ -n "$INSTALL_USER" ]] && ! [[ "$INSTALL_USER" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "ERROR: --install-user contains unsupported characters: ${INSTALL_USER}" >&2
+  exit 2
+fi
+if [[ -z "$INSTALL_USER" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  INSTALL_USER="${SUDO_USER}"
+fi
+if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" ]]; then
+  INSTALL_HOME="$(getent passwd "$INSTALL_USER" 2>/dev/null | cut -d: -f6 || true)"
+  INSTALL_GROUP="$(id -gn "$INSTALL_USER" 2>/dev/null || true)"
+  if [[ -z "$INSTALL_HOME" || ! -d "$INSTALL_HOME" || -z "$INSTALL_GROUP" ]]; then
+    if [[ "$INSTALL_USER_EXPLICIT" -eq 1 ]]; then
+      echo "ERROR: --install-user '${INSTALL_USER}' does not exist or has no home directory" >&2
+      exit 2
+    fi
+    INSTALL_HOME=""
+    INSTALL_GROUP=""
+  fi
+fi
+
 if [[ -z "$DSH_GROUP" ]]; then
-  if [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
+  if [[ -n "$INSTALL_GROUP" ]]; then
+    DSH_GROUP="$INSTALL_GROUP"
+  elif [[ -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
     DSH_GROUP="$(id -gn "${SUDO_USER}" 2>/dev/null || true)"
   elif [[ "${EUID:-$(id -u)}" -eq 0 ]] && getent group dsh >/dev/null 2>&1; then
     DSH_GROUP="dsh"
@@ -489,11 +517,18 @@ rollback_control() {
   exit 1
 }
 
-chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"
+chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR" "$ENV_DIR"
 chmod -R a+rX "$REL_DIR"
 mv -T "$REL_DIR" "$FINAL_REL_DIR"
 REL_DIR="$FINAL_REL_DIR"
 STAGE_DIR=""
+# Refresh runtime paths after the staging directory moves. The provisioning
+# step below needs the bundled inferbench package visible to this interpreter.
+export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
+if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
+fi
 ln -sfn "$REL_DIR" "${CUR_LINK}.next"
 mv -Tf "${CUR_LINK}.next" "$CUR_LINK"
 if [[ -z "$PYTHON_BIN" ]]; then
@@ -536,10 +571,6 @@ elif [[ "$PREV_MANAGER" == "systemd" && "$SERVICE_MANAGER" != "systemd" ]]; then
   fi
 fi
 
-if [[ -z "$INSTALL_USER" && -n "${SUDO_USER:-}" && "${SUDO_USER}" != "root" ]]; then
-  INSTALL_USER="${SUDO_USER}"
-fi
-
 if [[ -z "$ADVERTISE_HOST" ]]; then
   ADVERTISE_HOST="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   [[ -n "$ADVERTISE_HOST" ]] || ADVERTISE_HOST="$(hostname -f 2>/dev/null || hostname 2>/dev/null || true)"
@@ -550,32 +581,72 @@ if [[ "$URL_HOST" == *:* && "$URL_HOST" != \[* ]]; then URL_HOST="[${URL_HOST}]"
 CONTROL_URL="http://${URL_HOST}:${CONTROL_PORT}"
 
 USERS_FILE="${ENV_DIR}/users.json"
+ADMIN_LABEL="${INSTALL_USER:-initial-admin}"
+NEED_USER_CLIENT_ENV="0"
+if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" && -n "$INSTALL_HOME" && ! -f "${INSTALL_HOME}/.config/inferbench/client.env" ]]; then
+  NEED_USER_CLIENT_ENV="1"
+fi
 NEW_ADMIN_TOKEN=""
-if [[ ! -f "$USERS_FILE" ]]; then
-  ADMIN_LABEL="${INSTALL_USER:-initial-admin}"
-  NEW_ADMIN_TOKEN="$("$RUNTIME_PYTHON" -c 'import secrets; print("ib_" + secrets.token_urlsafe(24))')"
-  "$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEW_ADMIN_TOKEN" <<'PY'
-import datetime, hashlib, json, os, pathlib, secrets, sys
-path, name, token = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-digest = hashlib.sha256(token.encode("utf-8")).hexdigest()
-now = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-rec = [
-    {
-        "id": f"usr_{secrets.token_hex(6)}",
-        "name": name,
-        "role": "admin",
-        "status": "active",
-        "token_hash": f"sha256:{digest}",
-        "note": "Initial install admin",
-        "created_at": now,
-        "last_used_at": "",
-    }
-]
-tmp = path.with_suffix(".json.tmp")
-tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-os.chmod(tmp, 0o600)
-os.replace(tmp, path)
+PROVISION_STATUS="unchanged"
+if [[ ! -f "$USERS_FILE" || "$NEED_USER_CLIENT_ENV" -eq 1 ]]; then
+  PROVISION_OUT="$("$RUNTIME_PYTHON" - "$USERS_FILE" "$ADMIN_LABEL" "$NEED_USER_CLIENT_ENV" "$ROTATE_INSTALL_USER_TOKEN" <<'PY'
+import json, os, pathlib, secrets, sys
+from inferbench.interfaces.control_api.auth import UserRecord, _hash_token, _utc_now_iso, load_user_records
+
+path = pathlib.Path(sys.argv[1])
+name = sys.argv[2]
+need_client_env = sys.argv[3] == "1"
+rotate = sys.argv[4] == "1"
+
+def _new_admin(label: str, tok: str, note: str) -> UserRecord:
+    return UserRecord(
+        user_id=f"usr_{secrets.token_hex(6)}",
+        name=label,
+        role="admin",
+        status="active",
+        token_hash=_hash_token(tok),
+        created_at=_utc_now_iso(),
+        last_used_at="",
+        note=note,
+    )
+
+def _write_atomic(records: list[UserRecord]) -> None:
+    payload = [rec.to_storage_dict() for rec in records]
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+if not path.is_file():
+    tok = "ib_" + secrets.token_urlsafe(24)
+    _write_atomic([_new_admin(name, tok, "Initial install admin")])
+    print(f"created\t{tok}")
+    sys.exit(0)
+
+if not need_client_env:
+    print("unchanged\t")
+    sys.exit(0)
+
+records = load_user_records(path)
+existing = next((rec for rec in records if rec.name.casefold() == name.casefold()), None)
+if existing is None:
+    tok = "ib_" + secrets.token_urlsafe(24)
+    records.append(_new_admin(name, tok, "Install-user upgrade admin"))
+    _write_atomic(records)
+    print(f"appended\t{tok}")
+elif rotate:
+    tok = "ib_" + secrets.token_urlsafe(24)
+    existing.role = "admin"
+    existing.status = "active"
+    existing.token = ""
+    existing.token_hash = _hash_token(tok)
+    _write_atomic(records)
+    print(f"rotated\t{tok}")
+else:
+    print("exists_no_client_env\t")
 PY
+)"
+  IFS=$'\t' read -r PROVISION_STATUS NEW_ADMIN_TOKEN <<< "$PROVISION_OUT"
 fi
 
 {
@@ -693,34 +764,89 @@ if [[ -f "$KIT_TAR" ]]; then
   cp -f "$KIT_TAR" "${INSTALL_ROOT}/kits/$(basename "$KIT_TAR")" 2>/dev/null || true
 fi
 
-if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" ]]; then
-  INSTALL_HOME="$(getent passwd "$INSTALL_USER" | cut -d: -f6 || true)"
-  if [[ -n "$INSTALL_HOME" && -d "$INSTALL_HOME" ]]; then
-    USER_SKILLS_DIR="${INSTALL_HOME}/.agents/skills"
-    mkdir -p "$USER_SKILLS_DIR"
-    for skill_dir in "${CUR_LINK}/.agents/skills"/inferbench-*; do
-      [[ -d "$skill_dir" ]] || continue
-      ln -sfn "$skill_dir" "${USER_SKILLS_DIR}/$(basename "$skill_dir")"
-    done
-    if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
-      ln -sfn "${CUR_LINK}/AGENTS.md" "${INSTALL_HOME}/.agents/AGENTS.md"
-      ln -sfn "${CUR_LINK}/AGENTS.md" "${USER_SKILLS_DIR}/AGENTS.md"
-      chown -h "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${INSTALL_HOME}/.agents/AGENTS.md" "${USER_SKILLS_DIR}/AGENTS.md" 2>/dev/null || true
+is_root_owned() {
+  local target="$1" uid=""
+  uid="$(stat -c '%u' "$target" 2>/dev/null || stat -f '%u' "$target" 2>/dev/null || echo "")"
+  [[ "$uid" == "0" ]]
+}
+
+ensure_user_owned_dir() {
+  local dir="$1" owner="$2" existed=0
+  [[ -d "$dir" ]] && existed=1
+  mkdir -p "$dir"
+  if [[ -n "$owner" ]]; then
+    if [[ "$existed" -eq 0 ]] || is_root_owned "$dir"; then
+      chown "$owner" "$dir" 2>/dev/null || true
+      chmod u+rwx "$dir" 2>/dev/null || true
     fi
-    chown -h "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${USER_SKILLS_DIR}"/inferbench-* 2>/dev/null || true
-    chown "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${INSTALL_HOME}/.agents" "$USER_SKILLS_DIR" 2>/dev/null || true
-    if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
-      USER_CFG_DIR="${INSTALL_HOME}/.config/inferbench"
-      mkdir -p "$USER_CFG_DIR"
-      {
-        printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
-        printf 'INFERBENCH_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
-        printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
-      } > "${USER_CFG_DIR}/client.env.tmp.$$"
-      chmod 600 "${USER_CFG_DIR}/client.env.tmp.$$"
-      chown "${INSTALL_USER}:$(id -gn "$INSTALL_USER")" "${USER_CFG_DIR}" "${USER_CFG_DIR}/client.env.tmp.$$" 2>/dev/null || true
-      mv -f "${USER_CFG_DIR}/client.env.tmp.$$" "${USER_CFG_DIR}/client.env"
+  fi
+}
+
+ensure_user_owned_file() {
+  local file="$1" owner="$2" mode="${3:-}"
+  [[ -e "$file" && -n "$owner" ]] || return 0
+  if is_root_owned "$file"; then
+    chown "$owner" "$file" 2>/dev/null || true
+    if [[ -n "$mode" ]]; then
+      chmod "$mode" "$file" 2>/dev/null || true
     fi
+  fi
+}
+
+link_skills_bundle() {
+  local skills_dir="$1" owner="${2:-}" parent_agents_dir="${3:-}" skill_dir target_link
+  ensure_user_owned_dir "$skills_dir" "$owner"
+  for skill_dir in "${CUR_LINK}/.agents/skills"/inferbench-*; do
+    [[ -d "$skill_dir" ]] || continue
+    target_link="${skills_dir}/$(basename "$skill_dir")"
+    if [[ -e "$target_link" && ! -L "$target_link" ]]; then
+      rm -rf "$target_link"
+    fi
+    ln -sfn "$skill_dir" "$target_link"
+  done
+  if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
+    if [[ -e "${skills_dir}/AGENTS.md" && ! -L "${skills_dir}/AGENTS.md" ]]; then
+      rm -rf "${skills_dir}/AGENTS.md"
+    fi
+    ln -sfn "${CUR_LINK}/AGENTS.md" "${skills_dir}/AGENTS.md"
+    if [[ -n "$parent_agents_dir" ]]; then
+      if [[ -e "${parent_agents_dir}/AGENTS.md" && ! -L "${parent_agents_dir}/AGENTS.md" ]]; then
+        rm -rf "${parent_agents_dir}/AGENTS.md"
+      fi
+      ln -sfn "${CUR_LINK}/AGENTS.md" "${parent_agents_dir}/AGENTS.md"
+    fi
+  fi
+  if [[ -n "$owner" ]]; then
+    chown -h "$owner" "${skills_dir}"/inferbench-* "${skills_dir}/AGENTS.md" 2>/dev/null || true
+    if [[ -n "$parent_agents_dir" ]]; then
+      chown -h "$owner" "${parent_agents_dir}/AGENTS.md" 2>/dev/null || true
+    fi
+  fi
+}
+
+if [[ -n "$INSTALL_USER" && "$INSTALL_USER" != "root" && -n "$INSTALL_HOME" && -d "$INSTALL_HOME" ]]; then
+  INSTALL_OWNER="${INSTALL_USER}:${INSTALL_GROUP}"
+  ensure_user_owned_dir "${INSTALL_HOME}/.agents" "$INSTALL_OWNER"
+  link_skills_bundle "${INSTALL_HOME}/.agents/skills" "$INSTALL_OWNER" "${INSTALL_HOME}/.agents"
+  USER_CFG_DIR="${INSTALL_HOME}/.config/inferbench"
+  USER_CLIENT_ENV="${USER_CFG_DIR}/client.env"
+  if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
+    ensure_user_owned_dir "${INSTALL_HOME}/.config" "$INSTALL_OWNER"
+    ensure_user_owned_dir "$USER_CFG_DIR" "$INSTALL_OWNER"
+    {
+      printf 'INFERBENCH_CONTROL_URL=%s\n' "$CONTROL_URL"
+      printf 'INFERBENCH_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
+      printf 'INFERBENCH_SKILLS_DIR=%s\n' "${CUR_LINK}/.agents/skills"
+    } > "${USER_CLIENT_ENV}.tmp.$$"
+    chmod 600 "${USER_CLIENT_ENV}.tmp.$$"
+    chown "$INSTALL_OWNER" "${USER_CLIENT_ENV}.tmp.$$" 2>/dev/null || true
+    mv -f "${USER_CLIENT_ENV}.tmp.$$" "$USER_CLIENT_ENV"
+  elif [[ -f "$USER_CLIENT_ENV" ]]; then
+    ensure_user_owned_dir "${INSTALL_HOME}/.config" "$INSTALL_OWNER"
+    ensure_user_owned_dir "$USER_CFG_DIR" "$INSTALL_OWNER"
+    ensure_user_owned_file "$USER_CLIENT_ENV" "$INSTALL_OWNER" 600
+  elif [[ "$PROVISION_STATUS" == "exists_no_client_env" ]]; then
+    echo "WARN: user '${ADMIN_LABEL}' already exists in ${USERS_FILE} but ${USER_CLIENT_ENV} is missing; run 'inferbench setup' with your token or re-run with --rotate-install-user-token" >&2
   fi
 fi
 
@@ -728,7 +854,7 @@ if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
   if [[ "$PRINT_ADMIN_TOKEN" -eq 1 ]]; then
     printf 'INFERBENCH_ADMIN_TOKEN=%s\n' "$NEW_ADMIN_TOKEN"
   elif [[ -t 0 ]] && { printf '' > /dev/tty; } 2>/dev/null; then
-    printf '\n=== Initial Admin Personal Token (shown once) ===\n' > /dev/tty
+    printf '\n=== Admin Personal Token (%s, shown once) ===\n' "$PROVISION_STATUS" > /dev/tty
     printf 'User  : %s\n' "$ADMIN_LABEL" > /dev/tty
     printf 'Token : %s\n' "$NEW_ADMIN_TOKEN" > /dev/tty
     printf 'Saved : %s\n' "${INSTALL_HOME:-~}/.config/inferbench/client.env (0600)" > /dev/tty
@@ -738,14 +864,7 @@ if [[ -n "$NEW_ADMIN_TOKEN" ]]; then
 fi
 
 if [[ -n "${DSH_SKILLS_TARGET:-}" ]]; then
-  mkdir -p "$DSH_SKILLS_TARGET"
-  for skill_dir in "${CUR_LINK}/.agents/skills"/inferbench-*; do
-    [[ -d "$skill_dir" ]] || continue
-    ln -sfn "$skill_dir" "${DSH_SKILLS_TARGET}/$(basename "$skill_dir")"
-  done
-  if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
-    ln -sfn "${CUR_LINK}/AGENTS.md" "${DSH_SKILLS_TARGET}/AGENTS.md"
-  fi
+  link_skills_bundle "$DSH_SKILLS_TARGET"
 fi
 
 # Seed agent installers (sibling .run files and/or the offline kit tar) into the

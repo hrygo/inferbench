@@ -12,7 +12,7 @@ Use this skill when acting as a cluster **admin** to manage user accounts, issue
 Always authenticate over HTTP with your personal admin token (`INFERBENCH_TOKEN`) or the bootstrap cluster token (`INFERBENCH_CLUSTER_TOKEN`):
 
 - Header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
-- Discovery: `GET /v1/agent/manifest` and `GET /v1/agent/tool-contract`
+- Discovery: `GET /v1/agent/manifest`, `GET /v1/agent/agents-md` and `GET /v1/agent/tool-contract`
 - Identity check: `GET /v1/me` (`inferbench api me`)
 
 ## Core Commands

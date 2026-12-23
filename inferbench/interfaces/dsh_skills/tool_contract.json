@@ -13,6 +13,7 @@
   "remote_transport": {
     "protocol": "http",
     "manifest": "/v1/agent/manifest",
+    "agents_md": "/v1/agent/agents-md",
     "skills": "/v1/agent/skills/{name}",
     "tool_contract": "/v1/agent/tool-contract",
     "bundle": "/v1/agent/bundle",
@@ -22,7 +23,7 @@
       "X-Cluster-Token",
       "Authorization: Bearer"
     ],
-    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, topology refresh/ingest, sampler start/stop) require the admin token; confirm/abort require the experiment owner or admin."
+    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, service mutations, topology refresh/ingest, sampler start/stop, user management) require an admin token; confirm/abort require the experiment owner or admin."
   },
   "admin_only_tools": [
     "register_node",
@@ -35,6 +36,9 @@
     "stop_node_sampler",
     "refresh_node_topology",
     "refresh_all_topologies",
+    "create_service",
+    "update_service",
+    "delete_service",
     "sync_services",
     "rediscover_service",
     "list_users",

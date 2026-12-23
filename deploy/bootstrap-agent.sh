@@ -394,7 +394,7 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
 fi
 
 echo "==> [agent] Publishing release and writing environment files..."
-chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR"
+chmod 755 "$INSTALL_ROOT" "$RELEASES_DIR" "$BIN_DIR" "$REL_DIR" "$ENV_DIR"
 chmod -R a+rX "$REL_DIR"
 mv -T "$REL_DIR" "$FINAL_REL_DIR"
 REL_DIR="$FINAL_REL_DIR"

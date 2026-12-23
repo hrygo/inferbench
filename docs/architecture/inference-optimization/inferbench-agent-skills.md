@@ -38,6 +38,7 @@ InferBench 采用 **1 个主控编排 Skill + 7 个职责正交的专业 Skill**
 | 端点 | 说明 |
 |---|---|
 | `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
+| `GET /v1/agent/agents-md` | 当前 Control Plane 分发的 AGENTS.md 内容（纯文本 JSON） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
 | `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 44 工具契约 |
 | `GET /v1/agent/bundle` | 全部 8 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |

@@ -38,8 +38,9 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/events"),
     ("POST", "/v1/events/ticket"),
     ("POST", "/v1/jobs/{job_id}/wait"),
-    # Remote agent bootstrap docs (skills / contract / bundle), not experiment tools.
+    # Remote agent bootstrap docs (agents-md / skills / contract / bundle), not experiment tools.
     ("GET", "/v1/agent/manifest"),
+    ("GET", "/v1/agent/agents-md"),
     ("GET", "/v1/agent/skills/{name}"),
     ("GET", "/v1/agent/tool-contract"),
     ("GET", "/v1/agent/bundle"),
