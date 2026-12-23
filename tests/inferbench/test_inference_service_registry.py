@@ -593,6 +593,339 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             )
             self.assertEqual(run.status, ExperimentStatus.COMPLETED)
 
+    def test_audit_disjoint_device_scoped_services_do_not_false_conflict(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-a", "203.0.113.71"))
+
+            svc_a = ctrl.create_service(
+                {
+                    "service_id": "svc_cards_0_3",
+                    "display_name": "Cards 0-3",
+                    "source": "composite",
+                    "target_kind": "direct",
+                    "isolation_policy": "device_scoped",
+                    "entry_urls": [_url("http", "203.0.113.71", 30000)],
+                    "members": [{"node_id": "node-a", "role": "unified", "physical_device_indices": [0, 1, 2, 3]}],
+                }
+            )
+            svc_b = ctrl.create_service(
+                {
+                    "service_id": "svc_cards_4_7",
+                    "display_name": "Cards 4-7",
+                    "source": "composite",
+                    "target_kind": "direct",
+                    "isolation_policy": "device_scoped",
+                    "entry_urls": [_url("http", "203.0.113.71", 30001)],
+                    "members": [{"node_id": "node-a", "role": "unified", "physical_device_indices": [4, 5, 6, 7]}],
+                }
+            )
+            svc_c = ctrl.create_service(
+                {
+                    "service_id": "svc_cards_3_4",
+                    "display_name": "Cards 3-4 Overlap",
+                    "source": "composite",
+                    "target_kind": "direct",
+                    "isolation_policy": "device_scoped",
+                    "entry_urls": [_url("http", "203.0.113.71", 30002)],
+                    "members": [{"node_id": "node-a", "role": "unified", "physical_device_indices": [3, 4]}],
+                }
+            )
+            svc_d = ctrl.create_service(
+                {
+                    "service_id": "svc_exclusive",
+                    "display_name": "Exclusive Node",
+                    "source": "composite",
+                    "target_kind": "direct",
+                    "isolation_policy": "exclusive_nodes",
+                    "entry_urls": [_url("http", "203.0.113.71", 30003)],
+                    "members": [{"node_id": "node-a", "role": "unified", "physical_device_indices": [4, 5, 6, 7]}],
+                }
+            )
+
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            exp_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-a",
+                        service_id=svc_a["service_id"],
+                        device_scope=(0, 1, 2, 3),
+                        run_id="run_a_only",
+                        experiment_id="exp_a_only",
+                        idempotency_key="idem_a_only",
+                        holder="alice",
+                        owner_name="alice",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    )
+                ],
+                now_iso=now_iso,
+            )
+
+            # Disjoint cards [4,5,6,7] must NOT falsely show svc_a's lease or block delete
+            b_detail = ctrl.get_service(svc_b["service_id"])
+            self.assertEqual(b_detail["active_leases"], [])
+            r_del_b = client.delete(f"/v1/services/{svc_b['service_id']}", headers=headers)
+            self.assertEqual(r_del_b.status_code, 200, r_del_b.text)
+
+            # Overlapping cards [3,4] and exclusive_nodes service MUST see the conflict and block delete
+            self.assertEqual(len(ctrl.get_service(svc_c["service_id"])["active_leases"]), 1)
+            self.assertEqual(client.delete(f"/v1/services/{svc_c['service_id']}", headers=headers).status_code, 409)
+            self.assertEqual(len(ctrl.get_service(svc_d["service_id"])["active_leases"]), 1)
+            self.assertEqual(client.delete(f"/v1/services/{svc_d['service_id']}", headers=headers).status_code, 409)
+
+    def test_audit_multinode_draft_plan_targets_and_update_validation_fingerprint(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-p", "203.0.113.81"))
+            ctrl.repo.upsert_node(_make_node("node-d", "203.0.113.82"))
+
+            # Empty member.node_id rejected on create
+            r_bad_create = client.post(
+                "/v1/services",
+                json={
+                    "display_name": "Bad Member",
+                    "source": "composite",
+                    "entry_urls": [_url("http", "203.0.113.81", 8000)],
+                    "members": [{"node_id": "", "role": "unified"}],
+                },
+                headers=headers,
+            )
+            self.assertEqual(r_bad_create.status_code, 422)
+
+            svc = ctrl.create_service(
+                {
+                    "service_id": "svc_pd_plan",
+                    "display_name": "PD Plan Service",
+                    "source": "composite",
+                    "target_kind": "router",
+                    "entry_urls": [_url("http", "203.0.113.81", 8000)],
+                    "models": ["DeepSeek-R1"],
+                    "members": [
+                        {"node_id": "node-p", "role": "prefill", "physical_device_indices": [0, 1, 2, 3]},
+                        {"node_id": "node-d", "role": "decode", "physical_device_indices": [0, 1, 2, 3]},
+                    ],
+                }
+            )
+            fp_before = svc["topology_fingerprint"]
+
+            # DRAFT plan must record plan_targets for ALL member nodes
+            ctrl.plan_experiment(
+                {
+                    "name": "pd-draft-reservation",
+                    "stages": [
+                        {
+                            "stage_name": "s1",
+                            "service_id": svc["service_id"],
+                            "profile": "ab",
+                            "model": "DeepSeek-R1",
+                            "target_urls": [_url("http", "203.0.113.81", 8000)],
+                        }
+                    ],
+                }
+            )
+            nodes_by_id = {n["node_id"]: n for n in ctrl.list_nodes()}
+            self.assertEqual(len(nodes_by_id["node-p"]["plan_reservations"]), 1)
+            self.assertEqual(len(nodes_by_id["node-d"]["plan_reservations"]), 1)
+
+            # Composite update rejects empty members, persists models, and updates topology_fingerprint
+            r_bad_patch = client.patch(
+                f"/v1/services/{svc['service_id']}",
+                json={"members": []},
+                headers=headers,
+            )
+            self.assertEqual(r_bad_patch.status_code, 422)
+
+            r_ok_patch = client.patch(
+                f"/v1/services/{svc['service_id']}",
+                json={
+                    "models": ["DeepSeek-R1-0528"],
+                    "entry_urls": [_url("http", "203.0.113.81", 9000)],
+                },
+                headers=headers,
+            )
+            self.assertEqual(r_ok_patch.status_code, 200, r_ok_patch.text)
+            updated = r_ok_patch.json()
+            self.assertEqual(updated["models"], ["DeepSeek-R1-0528"])
+            self.assertNotEqual(updated["topology_fingerprint"], fp_before)
+
+    def test_egm_r1_discovered_models_override_fingerprint_leases_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-d1", "203.0.113.91"))
+
+            # Discover a service initially with empty models
+            ctrl.ingest_node_topology(
+                "node-d1",
+                _snap(
+                    "node-d1",
+                    "203.0.113.91",
+                    [
+                        {
+                            "instance_id": "node-d1:sglang:30000",
+                            "node_id": "node-d1",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "cluster_hint": "disc-hint-1",
+                            "models": [],
+                            "listen_ports": [30000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.91", 30000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            svcs = client.get("/v1/services?source=discovered", headers=headers).json()["services"]
+            self.assertEqual(len(svcs), 1)
+            disc_id = svcs[0]["service_id"]
+            fp_initial = svcs[0]["topology_fingerprint"]
+
+            # 1. PATCH with models=[] on discovered service must NOT permanently pin empty models
+            r_empty_models = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"display_name": "Renamed Discovered", "models": []},
+                headers=headers,
+            )
+            self.assertEqual(r_empty_models.status_code, 200, r_empty_models.text)
+
+            # Subsequent topology update discovers a model -> must populate models on sync
+            ctrl.ingest_node_topology(
+                "node-d1",
+                _snap(
+                    "node-d1",
+                    "203.0.113.91",
+                    [
+                        {
+                            "instance_id": "node-d1:sglang:30000",
+                            "node_id": "node-d1",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "cluster_hint": "disc-hint-1",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.91", 30000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            after_sync = client.get(f"/v1/services/{disc_id}", headers=headers).json()
+            self.assertEqual(after_sync["models"], ["DeepSeek-R1"])
+
+            # 2. Non-string models rejected with 422 on both create and update
+            r_bad_models_patch = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"models": [None, 123]},
+                headers=headers,
+            )
+            self.assertEqual(r_bad_models_patch.status_code, 422)
+            r_bad_models_create = client.post(
+                "/v1/services",
+                json={
+                    "display_name": "Bad Models",
+                    "source": "external_gateway",
+                    "entry_urls": [_url("https", "gw.example.invalid")],
+                    "models": [123],
+                },
+                headers=headers,
+            )
+            self.assertEqual(r_bad_models_create.status_code, 422)
+
+            # 3. Updating entry_urls on discovered service MUST update topology_fingerprint, and re-sync keeps it stable
+            r_override_url = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"entry_urls": [_url("http", "203.0.113.91", 39000)]},
+                headers=headers,
+            )
+            self.assertEqual(r_override_url.status_code, 200, r_override_url.text)
+            fp_after_override = r_override_url.json()["topology_fingerprint"]
+            self.assertNotEqual(fp_after_override, fp_initial)
+            client.post("/v1/services/sync", headers=headers)
+            self.assertEqual(
+                client.get(f"/v1/services/{disc_id}", headers=headers).json()["topology_fingerprint"],
+                fp_after_override,
+            )
+
+            # 4. Discovered service rejects empty members with 422
+            r_empty_mem = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"members": []},
+                headers=headers,
+            )
+            self.assertEqual(r_empty_mem.status_code, 422)
+
+            # 5. Multiple concurrent device-scoped leases on the same node are ALL returned, and active leases block members/isolation_policy mutation (409)
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            exp_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-d1",
+                        service_id=disc_id,
+                        device_scope=(0, 1),
+                        run_id="run_multi_scope_1",
+                        experiment_id="exp_ms_1",
+                        idempotency_key="idem_ms_1",
+                        holder="alice",
+                        owner_name="alice",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    ),
+                ],
+                now_iso=now_iso,
+            )
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-d1",
+                        service_id=disc_id,
+                        device_scope=(2, 3),
+                        run_id="run_multi_scope_2",
+                        experiment_id="exp_ms_2",
+                        idempotency_key="idem_ms_2",
+                        holder="bob",
+                        owner_name="bob",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    ),
+                ],
+                now_iso=now_iso,
+            )
+            detail = ctrl.get_service(disc_id)
+            self.assertEqual(len(detail["active_leases"]), 2)
+            r_conflict_policy = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"isolation_policy": "device_scoped"},
+                headers=headers,
+            )
+            self.assertEqual(r_conflict_policy.status_code, 409)
+            r_conflict_members = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"members": [{"node_id": "node-d1", "role": "unified", "physical_device_indices": [0, 1]}]},
+                headers=headers,
+            )
+            self.assertEqual(r_conflict_members.status_code, 409)
+
 
 if __name__ == "__main__":
     unittest.main()
