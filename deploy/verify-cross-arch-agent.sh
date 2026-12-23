@@ -17,8 +17,8 @@ usage() {
   cat <<'EOF'
 Usage: deploy/verify-cross-arch-agent.sh --x86-installer PATH --aarch64-installer PATH [--output-json PATH]
 
-Requires Docker on an x86_64 Linux host with arm64 binfmt/QEMU registered
-(for example: apt-get install qemu-user-static binfmt-support).
+Requires Docker able to execute linux/amd64 and linux/arm64 containers. On an
+x86_64 CI host, the official docker/setup-qemu-action provides arm64 binfmt.
 EOF
 }
 
@@ -45,13 +45,14 @@ command -v docker >/dev/null 2>&1 || die "docker CLI is required"
 command -v python3 >/dev/null 2>&1 || die "python3 is required for JSON assertions"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required"
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
-[[ "$(uname -m)" == "x86_64" ]] || die "mixed-architecture runner expects native x86_64 host + arm64 QEMU binfmt"
 
 X86_INSTALLER="$(cd "$(dirname "$X86_INSTALLER")" && pwd)/$(basename "$X86_INSTALLER")"
 AARCH64_INSTALLER="$(cd "$(dirname "$AARCH64_INSTALLER")" && pwd)/$(basename "$AARCH64_INSTALLER")"
 
-# Fail explicitly if QEMU user-mode ARM execution is unavailable; never turn
+# Fail explicitly if either container architecture is unavailable; never turn
 # this gate into a same-architecture or mocked pass.
+X86_PREFLIGHT="$(docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m 2>/dev/null || true)"
+[[ "$X86_PREFLIGHT" == "x86_64" ]] || die "linux/amd64 execution is unavailable for this gate"
 ARM_PREFLIGHT="$(docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m 2>/dev/null || true)"
 [[ "$ARM_PREFLIGHT" == "aarch64" ]] || die "linux/arm64 execution is unavailable; register qemu-aarch64 binfmt before running this gate"
 ARM_PREFLIGHT="$(docker run --rm --platform linux/arm64 debian:bookworm-slim uname -m 2>/dev/null || true)"
@@ -94,7 +95,11 @@ run_direction() {
   docker network create "$network" >/dev/null
   NETWORKS+=("$network")
   for spec in "$control:control-node:$control_platform" "$target:target-node:$target_platform"; do
-    local container="${spec%%:*}" rest="${spec#*:}" hostname="${rest%%:*}" platform="${rest##*:}"
+    local container hostname platform rest
+    container="${spec%%:*}"
+    rest="${spec#*:}"
+    hostname="${rest%%:*}"
+    platform="${rest##*:}"
     docker run -d --name "$container" --hostname "$hostname" --platform "$platform" \
       --network "$network" ubuntu:24.04 sleep infinity >/dev/null
     CONTAINERS+=("$container")
