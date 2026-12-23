@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Standalone Gate-0 wire-protocol probe, /get_server_info arm assertion, and cache flush utility.
 
-Python 3 stdlib only. Intended for the 1222 DeepSeek-V4-Flash Wave 1/Wave 2 experiment matrix.
+Python 3 stdlib only. Intended for the 1222 DeepSeek-V4-Flash two-track experiment matrix.
 """
 
 from __future__ import annotations
@@ -20,6 +20,29 @@ COMMON_INVARIANTS: dict[str, Any] = {
     "page_size": 256,
     "enable_mixed_chunk": False,
     "chat_template": None,
+    "context_length": 262144,
+}
+
+# Verified if present in /get_server_info; emits warning if omitted by minor SGLang builds.
+OPTIONAL_INVARIANTS: dict[str, Any] = {
+    "dist_timeout": 1800,
+    "watchdog_timeout": 600,
+}
+
+DP_BACKEND_COMMON: dict[str, Any] = {
+    "tp_size": 4,
+    "dp_size": 4,
+    "ep_size": 4,
+    "enable_dp_attention": True,
+    "enable_dp_lm_head": True,
+    "load_balance_method": "total_tokens",
+    "moe_a2a_backend": "deepep",
+    "moe_runner_backend": "deep_gemm",
+}
+
+DP_SPEC_BACKEND: dict[str, Any] = {
+    "speculative_moe_a2a_backend": "deepep",
+    "speculative_moe_runner_backend": "deep_gemm",
 }
 
 EXPECTED_ARMS: dict[str, dict[str, Any]] = {
@@ -67,11 +90,44 @@ EXPECTED_ARMS: dict[str, dict[str, Any]] = {
         "speculative_dspark_block_size": None,
         "max_running_requests": 16,
     },
-    "B0": {
+    "A_W2_CHUNK2048": {
         **COMMON_INVARIANTS,
         "tp_size": 4,
-        "dp_size": 4,
-        "ep_size": 4,
+        "dp_size": 1,
+        "ep_size": 1,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 2048,
+        "speculative_algorithm": "DSPARK",
+        "speculative_dspark_block_size": 2,
+        "max_running_requests": 16,
+    },
+    "A_W2_B3": {
+        **COMMON_INVARIANTS,
+        "tp_size": 4,
+        "dp_size": 1,
+        "ep_size": 1,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 4096,
+        "speculative_algorithm": "DSPARK",
+        "speculative_dspark_block_size": 3,
+        "max_running_requests": 16,
+    },
+    "A_W2_MRR24": {
+        **COMMON_INVARIANTS,
+        "cuda_graph_max_bs_decode": 96,
+        "tp_size": 4,
+        "dp_size": 1,
+        "ep_size": 1,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 4096,
+        "speculative_algorithm": "DSPARK",
+        "speculative_dspark_block_size": 2,
+        "max_running_requests": 24,
+    },
+    "B0": {
+        **COMMON_INVARIANTS,
+        **DP_BACKEND_COMMON,
+        **DP_SPEC_BACKEND,
         "schedule_policy": "fcfs",
         "chunked_prefill_size": 4096,
         "speculative_algorithm": "DSPARK",
@@ -80,16 +136,36 @@ EXPECTED_ARMS: dict[str, dict[str, Any]] = {
     },
     "B1": {
         **COMMON_INVARIANTS,
-        "tp_size": 4,
-        "dp_size": 4,
-        "ep_size": 4,
+        **DP_BACKEND_COMMON,
         "schedule_policy": "fcfs",
         "chunked_prefill_size": 4096,
         "speculative_algorithm": None,
         "speculative_dspark_block_size": None,
         "max_running_requests": 32,
     },
+    "B2": {
+        **COMMON_INVARIANTS,
+        **DP_BACKEND_COMMON,
+        **DP_SPEC_BACKEND,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 4096,
+        "speculative_algorithm": "DSPARK",
+        "speculative_dspark_block_size": 2,
+        "max_running_requests": 32,
+    },
+    "B3": {
+        **COMMON_INVARIANTS,
+        **DP_BACKEND_COMMON,
+        **DP_SPEC_BACKEND,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 2048,
+        "speculative_algorithm": "DSPARK",
+        "speculative_dspark_block_size": 2,
+        "max_running_requests": 32,
+    },
 }
+
+DP_BASE_ARMS = ("B0", "B1", "B2", "B3")
 
 
 def _normalize_base_url(url: str) -> str:
@@ -121,22 +197,63 @@ def _values_equal(expected: Any, actual: Any) -> bool:
     return expected == actual
 
 
-def assert_arm_info(server_info: dict[str, Any], arm: str) -> dict[str, Any]:
-    """Compare a /get_server_info dictionary against the expected arm spec."""
+def resolve_expected_spec(
+    arm: str,
+    base_arm: str | None = None,
+    schedule_policy: str | None = None,
+) -> tuple[str, dict[str, Any]]:
     arm_key = arm.upper()
-    if arm_key not in EXPECTED_ARMS:
-        raise ValueError(f"Unknown arm {arm!r}; expected one of {sorted(EXPECTED_ARMS)}")
-    expected = EXPECTED_ARMS[arm_key]
+    if arm_key == "B_PROD":
+        chosen_base = (base_arm or "B3").upper()
+        if chosen_base not in DP_BASE_ARMS:
+            raise ValueError(f"--base-arm for B_PROD must be one of {DP_BASE_ARMS}, got {chosen_base!r}")
+        spec = {**EXPECTED_ARMS[chosen_base], "load_balance_method": "prefix_match_bounded"}
+        label = f"B_PROD({chosen_base})"
+    elif arm_key in EXPECTED_ARMS:
+        spec = dict(EXPECTED_ARMS[arm_key])
+        label = arm_key
+    else:
+        raise ValueError(f"Unknown arm {arm!r}; expected one of {sorted(EXPECTED_ARMS) + ['B_PROD']}")
+
+    if schedule_policy is not None:
+        policy = schedule_policy.lower()
+        if policy not in ("fcfs", "lpm"):
+            raise ValueError(f"--schedule-policy must be 'fcfs' or 'lpm', got {schedule_policy!r}")
+        spec["schedule_policy"] = policy
+        label = f"{label}[{policy}]"
+    return label, spec
+
+
+def assert_arm_info(
+    server_info: dict[str, Any],
+    arm: str,
+    base_arm: str | None = None,
+    schedule_policy: str | None = None,
+) -> dict[str, Any]:
+    """Compare a /get_server_info dictionary against the expected arm spec."""
+    label, expected = resolve_expected_spec(arm, base_arm=base_arm, schedule_policy=schedule_policy)
     mismatches: dict[str, dict[str, Any]] = {}
+    warnings: list[str] = []
+
     for key, exp_val in expected.items():
         act_val = server_info.get(key)
         if not _values_equal(exp_val, act_val):
             mismatches[key] = {"expected": exp_val, "actual": act_val}
+
+    for key, exp_val in OPTIONAL_INVARIANTS.items():
+        if key not in server_info:
+            warnings.append(f"optional invariant {key!r} not exposed by /get_server_info; verify via launch script")
+        else:
+            act_val = server_info.get(key)
+            if not _values_equal(exp_val, act_val):
+                mismatches[key] = {"expected": exp_val, "actual": act_val}
+
     return {
         "ok": len(mismatches) == 0,
-        "arm": arm_key,
-        "checked_keys": len(expected),
+        "arm": label,
+        "checked_keys": len(expected) + len(OPTIONAL_INVARIANTS),
         "mismatches": mismatches,
+        "warnings": warnings,
     }
 
 
@@ -195,19 +312,36 @@ def _run_flush_cache(base_url: str, timeout: float = 30.0) -> dict[str, Any]:
     }
 
 
+def _calc_hit_ratio(prompt_tokens: Any, cached_tokens: Any) -> float:
+    if isinstance(prompt_tokens, (int, float)) and prompt_tokens > 0 and isinstance(cached_tokens, (int, float)):
+        return float(cached_tokens) / float(prompt_tokens)
+    return 0.0
+
+
 def _probe_wire_mode(
     base_url: str,
     model: str,
     rank: int,
+    alt_rank: int,
     wire_mode: str,
     timeout: float,
 ) -> dict[str, Any]:
+    """Three-step probe with cross-rank negative control:
+    call#1 (rank) warm -> call#2 (alt_rank) must MISS -> call#3 (rank) must HIT.
+    """
     flush_info = _run_flush_cache(base_url, timeout=min(timeout, 30.0))
-    prefix = f"[gate0:{wire_mode}:rank={rank}]\n" + ("code context line for prefix cache affinity check\n" * 2400)
+    prefix = f"[gate0:{wire_mode}:rank={rank}:alt={alt_rank}]\n" + (
+        "code context line for prefix cache affinity check\n" * 2400
+    )
+    steps = [
+        (1, rank, "warmup_primary"),
+        (2, alt_rank, "negative_control_alt_rank"),
+        (3, rank, "positive_control_primary_rank"),
+    ]
     calls: list[dict[str, Any]] = []
     dp_unavailable = False
 
-    for idx in (1, 2):
+    for idx, target_rank, role in steps:
         payload: dict[str, Any] = {
             "model": model,
             "messages": [{"role": "user", "content": f"{prefix}\nquestion {idx}: reply OK"}],
@@ -216,9 +350,9 @@ def _probe_wire_mode(
         }
         headers: dict[str, str] = {}
         if wire_mode == "json_body":
-            payload["routed_dp_rank"] = rank
+            payload["routed_dp_rank"] = target_rank
         elif wire_mode == "http_header":
-            headers["x-data-parallel-rank"] = str(rank)
+            headers["x-data-parallel-rank"] = str(target_rank)
         else:
             raise ValueError(f"Unsupported wire_mode: {wire_mode}")
 
@@ -246,25 +380,28 @@ def _probe_wire_mode(
         else:
             error_preview = body_text[:200]
 
+        ratio = _calc_hit_ratio(prompt_tokens, cached_tokens)
         calls.append({
             "call": idx,
+            "role": role,
+            "target_rank": target_rank,
             "http_status": status,
             "prompt_tokens": prompt_tokens,
             "cached_tokens": cached_tokens,
+            "cache_hit_ratio": round(ratio, 4),
             "dp_routing_unavailable": "DPRoutingUnavailable" in body_text,
             "error_preview": error_preview,
         })
 
-    call2 = calls[1]
-    p2 = call2["prompt_tokens"]
-    c2 = call2["cached_tokens"]
-    hit_ratio = (c2 / p2) if (isinstance(p2, (int, float)) and p2 > 0 and isinstance(c2, (int, float))) else 0.0
+    c1, c2, c3 = calls
+    neg_miss = c2["http_status"] == 200 and c2["cache_hit_ratio"] < 0.1
+    pos_hit = c3["http_status"] == 200 and isinstance(c3["cached_tokens"], int) and c3["cache_hit_ratio"] >= 0.5
     effective = (
-        calls[0]["http_status"] == 200
-        and call2["http_status"] == 200
+        flush_info["ok"]
+        and c1["http_status"] == 200
+        and neg_miss
+        and pos_hit
         and not dp_unavailable
-        and isinstance(c2, int)
-        and hit_ratio >= 0.5
     )
 
     return {
@@ -273,7 +410,8 @@ def _probe_wire_mode(
         "flush_http_status": flush_info["flush_http_status"],
         "after_flush_kv_evictable_tokens": flush_info["after"]["kv_evictable_tokens_total"],
         "calls": calls,
-        "call2_cache_hit_ratio": round(hit_ratio, 4),
+        "call2_alt_rank_miss_ok": neg_miss,
+        "call3_primary_rank_hit_ok": pos_hit,
         "dp_routing_unavailable_seen": dp_unavailable,
         "effective": effective,
     }
@@ -281,8 +419,11 @@ def _probe_wire_mode(
 
 def cmd_gate0(args: argparse.Namespace) -> int:
     base_url = _normalize_base_url(args.url)
+    alt_rank = args.alt_rank if args.alt_rank is not None else (args.rank + 1) % args.dp_size
+    if alt_rank == args.rank:
+        raise ValueError("alt_rank must differ from rank for cross-rank negative control.")
     results = [
-        _probe_wire_mode(base_url, args.model, args.rank, mode, args.timeout)
+        _probe_wire_mode(base_url, args.model, args.rank, alt_rank, mode, args.timeout)
         for mode in ("json_body", "http_header")
     ]
     recommended = "UNSUPPORTED_SKIP_B0"
@@ -295,6 +436,7 @@ def cmd_gate0(args: argparse.Namespace) -> int:
         "url": base_url,
         "model": args.model,
         "rank": args.rank,
+        "alt_rank": alt_rank,
         "recommended_wire_mode": recommended,
         "probes": results,
     }
@@ -323,7 +465,12 @@ def cmd_assert_arm(args: argparse.Namespace) -> int:
         }, ensure_ascii=False, indent=2))
         return 1
 
-    result = assert_arm_info(server_info, args.arm)
+    result = assert_arm_info(
+        server_info,
+        args.arm,
+        base_arm=args.base_arm,
+        schedule_policy=args.schedule_policy,
+    )
     result["url"] = base_url
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0 if result["ok"] else 1
@@ -339,25 +486,29 @@ def cmd_flush_cache(args: argparse.Namespace) -> int:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Gate-0 routed_dp_rank probe, /get_server_info arm assertion, and /flush_cache verifier.",
+        description="Gate-0 routed_dp_rank probe (with cross-rank negative control), /get_server_info arm assertion, and /flush_cache verifier.",
     )
     sub = parser.add_subparsers(dest="command", required=True)
 
     p_g0 = sub.add_parser("gate0", help="Probe json_body vs http_header routed_dp_rank support.")
-    p_g0.add_argument("--url", required=True, help="Target base URL, e.g. http://<B_POD_IP>:8000")
+    p_g0.add_argument("--url", required=True, help="Target direct Pod base URL, e.g. http://<B_POD_IP>:8000")
     p_g0.add_argument("--model", default="deepseek-v4-flash", help="Model name for chat completions.")
-    p_g0.add_argument("--rank", type=int, default=0, help="Target DP rank to pin during probe.")
+    p_g0.add_argument("--rank", type=int, default=0, help="Primary DP rank to pin during probe.")
+    p_g0.add_argument("--alt-rank", type=int, default=None, help="Alternate DP rank for negative control (default: (rank+1)%%dp_size).")
+    p_g0.add_argument("--dp-size", type=int, default=4, help="DP size for default alt-rank calculation.")
     p_g0.add_argument("--timeout", type=float, default=120.0, help="Per-request timeout in seconds.")
     p_g0.set_defaults(func=cmd_gate0)
 
     p_aa = sub.add_parser("assert-arm", help="Assert /get_server_info matches the expected arm spec.")
-    p_aa.add_argument("--url", required=True, help="Target base URL, e.g. http://<POD_IP>:8000")
-    p_aa.add_argument("--arm", required=True, choices=sorted(EXPECTED_ARMS), help="Expected arm ID.")
+    p_aa.add_argument("--url", required=True, help="Target direct Pod base URL, e.g. http://<POD_IP>:8000")
+    p_aa.add_argument("--arm", required=True, choices=sorted(EXPECTED_ARMS) + ["B_PROD"], help="Expected arm ID.")
+    p_aa.add_argument("--base-arm", choices=list(DP_BASE_ARMS), default=None, help="Base DP arm inherited by B_PROD (default: B3).")
+    p_aa.add_argument("--schedule-policy", choices=["fcfs", "lpm"], default=None, help="Optional override for schedule_policy (e.g. Wave 2 TP or DP-Best with lpm).")
     p_aa.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds.")
     p_aa.set_defaults(func=cmd_assert_arm)
 
     p_fc = sub.add_parser("flush-cache", help="Call POST /flush_cache and verify kv_evictable_tokens == 0.")
-    p_fc.add_argument("--url", required=True, help="Target base URL, e.g. http://<POD_IP>:8000")
+    p_fc.add_argument("--url", required=True, help="Target direct Pod base URL, e.g. http://<POD_IP>:8000")
     p_fc.add_argument("--timeout", type=float, default=30.0, help="HTTP timeout in seconds.")
     p_fc.set_defaults(func=cmd_flush_cache)
 

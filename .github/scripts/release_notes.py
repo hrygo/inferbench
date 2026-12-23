@@ -26,6 +26,9 @@ INVENTORY_END = "<!-- inferbench-release-assets:end -->"
 _KIT_PATTERN = re.compile(
     r"^inferbench-offline-kit-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
 )
+_ROLE_TAR_PATTERN = re.compile(
+    r"^inferbench-(?P<role>installer|control|agent)-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
+)
 _RUN_PATTERN = re.compile(
     r"^inferbench-(?P<role>installer|control|agent)-(?P<arch>x86_64|aarch64)-\d{8}\.run$"
 )
@@ -84,9 +87,37 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             order=30 + _ARCH_ORDER[arch],
             platform=_LINUX_PLATFORM[arch],
             purpose=(
-                "自包含离线工具包，含完整控制面、节点 Agent、拓扑/可观测、离线分析、证据仓、"
-                "10 个 Agent Skills、AGENTS.md、便携 Python 运行时与外部压测工具；用于离线安装、内网分发或自定义封装。"
+                "自包含离线工具包（`.tar.gz`），含完整控制面（Web UI、migrations 001-004、"
+                "dsh_skills）、节点 Agent、拓扑/可观测、离线分析、证据仓、"
+                "10 个 Agent Skills、AGENTS.md、便携 Python 运行时与外部压测工具；"
+                "附完整 `QUICKSTART.md` 与 `kit_manifest.json`。"
             ),
+        )
+
+    role_tar_match = _ROLE_TAR_PATTERN.fullmatch(name)
+    if role_tar_match is not None:
+        arch = role_tar_match.group("arch")
+        role = role_tar_match.group("role")
+        purposes = {
+            "installer": (
+                "一体安装自包含压缩包（`.tar.gz`），内含完整平台文件与专属 `QUICKSTART.md`、"
+                "`README.md`、`kit_manifest.json`；解压后执行 `deploy/install-inferbench.sh` "
+                "完成安装与配置闭环。"
+            ),
+            "control": (
+                "控制面独立自包含压缩包（`.tar.gz`），完整承载控制面（Web UI 全部静态资源、"
+                "migrations 001-004、10 个 Skills、dsh_skills、runtime/pydeps/toolchains）"
+                "及控制面专属 `QUICKSTART.md`；解压后执行 `deploy/install-control.sh` 即可开箱即用。"
+            ),
+            "agent": (
+                "计算节点 Agent 独立自包含压缩包（`.tar.gz`），含运行时、依赖、便携压测工具链"
+                "及 Agent 专属 `QUICKSTART.md`；解压后执行 `deploy/bootstrap-agent.sh` 完成节点接入。"
+            ),
+        }
+        return AssetDescription(
+            order=35 + _ARCH_ORDER[arch] * 10 + _ROLE_ORDER[role],
+            platform=_LINUX_PLATFORM[arch],
+            purpose=purposes[role],
         )
 
     run_match = _RUN_PATTERN.fullmatch(name)
@@ -95,21 +126,21 @@ def describe_asset(name: str, version: str) -> AssetDescription:
         role = run_match.group("role")
         purposes = {
             "installer": (
-                "推荐主安装入口；内嵌对应离线 kit 并通过 SHA-256 自校验。默认 `--mode all` "
+                "可选的自解压便捷安装器（内嵌对应离线压缩包并通过 SHA-256 自校验）。默认 `--mode all` "
                 "安装控制面与本机 Agent，也支持 `--mode control` 或 `--mode agent`；"
                 "`--verify-only` 仅校验收件。"
             ),
             "control": (
-                "兼容的控制面单角色入口；内嵌同一离线 kit，调用 `install-control.sh`，"
+                "可选的控制面自解压安装器（内嵌同一离线压缩包），调用 `install-control.sh`，"
                 "仅安装或升级 Control Plane，不安装本机 Agent。"
             ),
             "agent": (
-                "兼容的 Agent 单角色入口；内嵌同一离线 kit，调用 `bootstrap-agent.sh`，"
+                "可选的 Agent 自解压安装器（内嵌同一离线压缩包），调用 `bootstrap-agent.sh`，"
                 "用于计算节点加入已有控制面；需要提供 `--control-url` 与 cluster token。"
             ),
         }
         return AssetDescription(
-            order=40 + _ARCH_ORDER[arch] * 10 + _ROLE_ORDER[role],
+            order=55 + _ARCH_ORDER[arch] * 10 + _ROLE_ORDER[role],
             platform=_RUN_PLATFORM[arch],
             purpose=purposes[role],
         )
