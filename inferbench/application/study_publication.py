@@ -1,0 +1,290 @@
+"""Two-phase Study sealing, idempotent adoption, and one-click rollback."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable, Mapping
+from typing import Any
+
+from inferbench.domain.study import (
+    PublicationStatus,
+    S4VerificationStatus,
+    StudyStatus,
+    utc_now,
+)
+from inferbench.ports.errors import OptimisticLockError
+
+
+class StudyPublicationService:
+    def __init__(
+        self,
+        repo: Any,
+        comparator: Any,
+        *,
+        sealer: Callable[..., Any],
+        publisher: Callable[..., Any],
+        rollback_publisher: Callable[..., Any] | None = None,
+        baseline_switcher: Callable[..., Any] | None = None,
+        event_callback: Callable[[str, dict[str, Any]], Any] | None = None,
+    ) -> None:
+        self.repo = repo
+        self.comparator = comparator
+        self.sealer = sealer
+        self.publisher = publisher
+        self.rollback_publisher = rollback_publisher
+        self.baseline_switcher = baseline_switcher
+        self.event_callback = event_callback
+
+    def _emit(self, event: str, data: dict[str, Any]) -> None:
+        if self.event_callback:
+            self.event_callback(event, data)
+
+    @staticmethod
+    def _result_dict(result: Any) -> dict[str, Any]:
+        if hasattr(result, "to_dict"):
+            return dict(result.to_dict())
+        if isinstance(result, Mapping):
+            return dict(result)
+        return {
+            "ok": bool(getattr(result, "ok", False)),
+            "status": getattr(result, "status", ""),
+            "error": getattr(result, "error", ""),
+        }
+
+    def _seal(
+        self, study_id: str, expected_version: int, supersedes_summary_sha256: str | None
+    ) -> tuple[dict[str, Any], Any, Any]:
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        if study.status != StudyStatus.COMPLETED:
+            if study.status == StudyStatus.PROMOTED and study.publication_status == PublicationStatus.PUBLISHED:
+                return (
+                    {
+                        "study": study.to_dict(),
+                        "sealed_summary_sha256": study.sealed_summary_sha256,
+                        "publication_status": study.publication_status.value,
+                        "idempotent": True,
+                        "sealed": True,
+                    },
+                    study,
+                    bundle,
+                )
+            raise ValueError("seal requires StudyStatus.COMPLETED")
+        if (
+            study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED)
+            and not supersedes_summary_sha256
+        ):
+            return (
+                {
+                    "study": study.to_dict(),
+                    "sealed_summary_sha256": study.sealed_summary_sha256,
+                    "publication_status": study.publication_status.value,
+                    "idempotent": True,
+                    "sealed": True,
+                },
+                study,
+                bundle,
+            )
+        card = self.comparator.evaluate_study(bundle)
+        revision = self.sealer(bundle, card, supersedes_summary_sha256)
+        revision_dict = self._result_dict(revision)
+        sealed_sha = str(revision_dict.get("sealed_summary_sha256") or getattr(revision, "sealed_summary_sha256", ""))
+        if len(sealed_sha) != 64:
+            raise ValueError("sealer did not return sealed_summary_sha256")
+        study2 = self.repo.update_study(
+            study_id,
+            expected_version=expected_version,
+            updates={
+                "sealed_summary_sha256": sealed_sha,
+                "supersedes_summary_sha256": supersedes_summary_sha256 or None,
+                "publication_status": PublicationStatus.SEALED,
+            },
+        )
+        self._emit(
+            "study.sealed",
+            {"study_id": study_id, "sealed_summary_sha256": sealed_sha, "resource_version": study2.resource_version},
+        )
+        return (
+            {
+                "study": study2.to_dict(),
+                "sealed_summary_sha256": sealed_sha,
+                "revision": revision_dict,
+                "publication_status": "SEALED",
+                "resource_version": study2.resource_version,
+            },
+            study2,
+            bundle,
+        )
+
+    def promote(
+        self,
+        study_id: str,
+        *,
+        expected_version: int,
+        phase: str = "all",
+        idempotency_key: str = "",
+        supersedes_summary_sha256: str | None = None,
+        actor: str = "human",
+    ) -> dict[str, Any]:
+        if phase not in ("seal", "publish", "all"):
+            raise ValueError("phase must be seal, publish, or all")
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        if study.status == StudyStatus.PROMOTED and study.publication_status == PublicationStatus.PUBLISHED:
+            key = idempotency_key or str(study.publish_idempotency_key or "")
+            if idempotency_key and study.publish_idempotency_key and idempotency_key != study.publish_idempotency_key:
+                raise ValueError("study already promoted with a different idempotency key")
+            return {
+                "study": study.to_dict(),
+                "idempotent": True,
+                "short_circuited": True,
+                "phase": phase,
+                "publication_status": "PUBLISHED",
+                "resource_version": study.resource_version,
+                "idempotency_key": key,
+            }
+        if study.resource_version != int(expected_version):
+            raise OptimisticLockError("study resource_version mismatch")
+        if phase in ("seal", "all"):
+            seal_out, study, bundle = self._seal(study_id, expected_version, supersedes_summary_sha256)
+            if phase == "seal":
+                seal_out.update({"phase": "seal", "ok": True, "resource_version": study.resource_version})
+                return seal_out
+        else:
+            seal_out = {}
+        # Publish phase guard: SEALED/FAILED and S4 safe.
+        study = self.repo.get_study(study_id).study
+        if study.status != StudyStatus.COMPLETED:
+            raise ValueError("publish requires StudyStatus.COMPLETED")
+        if study.publication_status not in (PublicationStatus.SEALED, PublicationStatus.FAILED):
+            raise ValueError("publish requires publication_status SEALED or FAILED")
+        if study.s4_verification_status not in (S4VerificationStatus.NOT_REQUIRED, S4VerificationStatus.PASSED):
+            raise PermissionError("publish blocked: S4 verification is not PASSED or NOT_REQUIRED")
+        sealed_sha = str(study.sealed_summary_sha256 or "")
+        if not sealed_sha:
+            raise ValueError("sealed_summary_sha256 is missing")
+        key = idempotency_key or f"{study_id}:{sealed_sha[:24]}"
+        result = self.publisher(study, sealed_sha, key)
+        result_dict = self._result_dict(result)
+        ok = bool(result_dict.get("ok"))
+        if ok:
+            updated = self.repo.update_study(
+                study_id,
+                expected_version=study.resource_version,
+                updates={
+                    "publication_status": PublicationStatus.PUBLISHED,
+                    "published_at": utc_now(),
+                    "publish_idempotency_key": key,
+                },
+            )
+            promoted = self.repo.transition_study(
+                study_id, expected_version=updated.resource_version, new_status=StudyStatus.PROMOTED
+            )
+            self._emit(
+                "study.promoted",
+                {
+                    "study_id": study_id,
+                    "sealed_summary_sha256": sealed_sha,
+                    "idempotency_key": key,
+                    "resource_version": promoted.resource_version,
+                },
+            )
+            out = dict(seal_out)
+            out.update(
+                {
+                    "study": promoted.to_dict(),
+                    "ok": True,
+                    "phase": phase,
+                    "publication_status": "PUBLISHED",
+                    "sealed_summary_sha256": sealed_sha,
+                    "idempotency_key": key,
+                    "publish_result": result_dict,
+                    "resource_version": promoted.resource_version,
+                }
+            )
+            return out
+        updated = self.repo.update_study(
+            study_id,
+            expected_version=study.resource_version,
+            updates={"publication_status": PublicationStatus.FAILED, "publish_idempotency_key": key},
+        )
+        self._emit(
+            "study.publish_failed",
+            {"study_id": study_id, "error": result_dict.get("error", ""), "resource_version": updated.resource_version},
+        )
+        out = dict(seal_out)
+        out.update(
+            {
+                "study": updated.to_dict(),
+                "ok": False,
+                "phase": phase,
+                "publication_status": "FAILED",
+                "sealed_summary_sha256": sealed_sha,
+                "idempotency_key": key,
+                "publish_result": result_dict,
+                "error": result_dict.get("error", ""),
+                "resource_version": updated.resource_version,
+            }
+        )
+        return out
+
+    def rollback(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human") -> dict[str, Any]:
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        if study.status != StudyStatus.PROMOTED:
+            raise ValueError("rollback requires StudyStatus.PROMOTED")
+        if study.resource_version != int(expected_version):
+            raise OptimisticLockError("study resource_version mismatch")
+        baseline_id = study.rollback_baseline_arm_id
+        if not baseline_id:
+            raise ValueError("rollback_baseline_arm_id is required before rollback")
+        baseline = bundle.find_arm(baseline_id)
+        if baseline is None:
+            raise KeyError(baseline_id)
+        if self.baseline_switcher is not None:
+            outcome = self.baseline_switcher(study, baseline)
+            if outcome is False:
+                raise RuntimeError("baseline switch failed")
+        snapshot = {
+            "study_id": study_id,
+            "baseline_arm_id": baseline.arm_id,
+            "baseline_label": baseline.label,
+            "sealed_summary_sha256": study.sealed_summary_sha256,
+            "reason": reason,
+            "actor": actor,
+            "rolled_back_at": utc_now(),
+        }
+        snapshot_sha = hashlib.sha256(
+            json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+        if self.rollback_publisher is not None:
+            outcome_pub = self.rollback_publisher(study, f"rollback:{study_id}:{snapshot_sha[:16]}")
+            outcome_dict = self._result_dict(outcome_pub) if outcome_pub is not None else {"ok": True}
+            if outcome_dict.get("ok") is False:
+                raise RuntimeError("rollback publication failed: " + str(outcome_dict.get("error") or ""))
+        cur = self.repo.get_study(study_id).study
+        ver = cur.resource_version
+        rolled = self.repo.transition_study(
+            study_id,
+            expected_version=ver,
+            new_status=StudyStatus.ROLLED_BACK,
+            updates={"rollback_baseline_arm_id": baseline.arm_id, "verdict_rationale": reason},
+        )
+        self._emit(
+            "study.rolled_back",
+            {
+                "study_id": study_id,
+                "baseline_arm_id": baseline.arm_id,
+                "snapshot_sha256": snapshot_sha,
+                "resource_version": rolled.resource_version,
+            },
+        )
+        return {
+            "study": rolled.to_dict(),
+            "baseline_arm_id": baseline.arm_id,
+            "baseline": baseline.to_dict(),
+            "snapshot": snapshot,
+            "snapshot_sha256": snapshot_sha,
+            "resource_version": rolled.resource_version,
+        }

@@ -1,0 +1,212 @@
+"""Static study validation (OFAT, safe spawn AST, DAG, injectable engine rules)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from inferbench.domain.study import (
+    ArmRole,
+    RuleFinding,
+    Study,
+    StudyArm,
+    StudyBundle,
+    StudyTopologyMode,
+    StudyTrack,
+    StudyWave,
+)
+from inferbench.domain.wave_rules import validate_parent_refs, validate_spawn_rules
+
+LINKED_PARAM_PAIRS: tuple[frozenset[str], ...] = (frozenset({"max_running_requests", "cuda_graph_max_bs"}),)
+
+
+@dataclass
+class ValidationResult:
+    errors: list[RuleFinding] = field(default_factory=list)
+    warnings: list[RuleFinding] = field(default_factory=list)
+
+    @property
+    def valid(self) -> bool:
+        return not self.errors
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "valid": self.valid,
+            "errors": [e.to_dict() for e in self.errors],
+            "warnings": [w.to_dict() for w in self.warnings],
+        }
+
+
+class StudyValidator:
+    def __init__(
+        self,
+        engine_rules: Mapping[str, Any] | Sequence[Any] | None = None,
+        *,
+        linked_param_pairs: Sequence[frozenset[str]] = LINKED_PARAM_PAIRS,
+    ) -> None:
+        if isinstance(engine_rules, Mapping):
+            self.engine_rules = dict(engine_rules)
+        else:
+            self.engine_rules = {str(getattr(r, "engine", "")): r for r in (engine_rules or [])}
+        self.linked_param_pairs = tuple(linked_param_pairs)
+
+    def validate(
+        self,
+        study: Study | StudyBundle,
+        tracks: Sequence[StudyTrack] | None = None,
+        waves: Sequence[StudyWave] | None = None,
+        arms: Sequence[StudyArm] | None = None,
+    ) -> ValidationResult:
+        if isinstance(study, StudyBundle):
+            bundle = study
+            study, tracks, waves, arms = bundle.study, bundle.tracks, bundle.waves, bundle.arms
+        tracks, waves, arms = list(tracks or []), list(waves or []), list(arms or [])
+        out = ValidationResult()
+        self._validate_topology(study, tracks, waves, arms, out)
+        self._validate_rules_and_dag(tracks, waves, arms, out)
+        self._validate_ofat(study, arms, out)
+        self._validate_engine(arms, out)
+        return out
+
+    validate_study = validate
+
+    @staticmethod
+    def _err(out: ValidationResult, code: str, message: str, arm_label: str = "") -> None:
+        out.errors.append(RuleFinding("error", code, arm_label, message))
+
+    @staticmethod
+    def _warn(out: ValidationResult, code: str, message: str, arm_label: str = "") -> None:
+        out.warnings.append(RuleFinding("warning", code, arm_label, message))
+
+    def _validate_topology(
+        self,
+        study: Study,
+        tracks: Sequence[StudyTrack],
+        waves: Sequence[StudyWave],
+        arms: Sequence[StudyArm],
+        out: ValidationResult,
+    ) -> None:
+        mode = study.topology_mode
+        labels = [a.label for a in arms]
+        if len(labels) != len(set(labels)):
+            self._err(out, "DUPLICATE_ARM_LABEL", "arm labels must be unique within a study")
+        if mode == StudyTopologyMode.TWO_ARM_AB and len(arms) != 2:
+            self._err(out, "TWO_ARM_AB_REQUIRES_TWO_ARMS", "two_arm_ab requires exactly 2 arms")
+        if mode == StudyTopologyMode.MULTI_ARM_MATRIX and len(arms) < 3:
+            self._err(out, "MULTI_ARM_REQUIRES_THREE_ARMS", "multi_arm_matrix requires K >= 3 arms")
+        if mode == StudyTopologyMode.MULTI_TRACK_TOURNAMENT:
+            exploration = [t for t in tracks if t.track_kind == "exploration"]
+            finals = [t for t in tracks if t.track_kind == "finals"]
+            if len(exploration) < 2 or len(finals) != 1:
+                self._err(
+                    out,
+                    "TOURNAMENT_TRACK_STRUCTURE",
+                    "tournament requires >=2 exploration tracks and exactly 1 finals track",
+                )
+        if study.suite_spec.replicates < 1:
+            self._err(out, "INVALID_REPLICATES", "suite_spec.replicates must be >= 1")
+        if not study.suite_spec.atoms:
+            self._warn(out, "EMPTY_SUITE_ATOMS", "suite_spec.atoms is empty")
+        if mode == StudyTopologyMode.OFAT_ORTHOGONAL:
+            for arm in arms:
+                if arm.role != ArmRole.CONTROL and arm.parent_arm_id is None and not arm.parent_ref:
+                    self._err(
+                        out, "OFAT_PARENT_REQUIRED", "OFAT non-control arm requires parent_arm_id/parent_ref", arm.label
+                    )
+
+    def _validate_rules_and_dag(
+        self, tracks: Sequence[StudyTrack], waves: Sequence[StudyWave], arms: Sequence[StudyArm], out: ValidationResult
+    ) -> None:
+        raw_arms: list[dict[str, Any]] = []
+        for a in arms:
+            raw_arms.append(
+                {"label": a.label, "arm_id": a.arm_id, "parent_arm_id": a.parent_arm_id, "parent_ref": a.parent_ref}
+            )
+        track_by_id = {t.track_id: t for t in tracks}
+        mapping: dict[str, dict[int, set[str]]] = {}
+        for t in tracks:
+            mapping.setdefault(t.name, {})
+        for a in arms:
+            w = next((w for w in waves if w.wave_id == a.wave_id), None)
+            t = track_by_id.get(w.track_id) if w else None
+            if t and w:
+                mapping.setdefault(t.name, {}).setdefault(w.wave_no, set()).add(a.label)
+        # Delayed refs must name existing tracks and wave numbers; add all target labels as DAG edges.
+        for a in arms:
+            ref = a.parent_ref or {}
+            if isinstance(ref, Mapping) and ref:
+                kind = ref.get("kind")
+                track_name = str(ref.get("track", ""))
+                if kind == "track_winner":
+                    if track_name not in mapping:
+                        self._err(
+                            out, "PARENT_REF_INVALID", f"track_winner references missing track {track_name}", a.label
+                        )
+                elif kind == "wave_winner":
+                    if track_name not in mapping:
+                        self._err(
+                            out, "PARENT_REF_INVALID", f"wave_winner references missing track {track_name}", a.label
+                        )
+                    for n in ref.get("wave_nos") or []:
+                        if int(n) not in mapping.get(track_name, {}):
+                            self._err(out, "PARENT_REF_INVALID", f"wave_winner references missing wave {n}", a.label)
+                else:
+                    self._err(out, "PARENT_REF_INVALID", f"unsupported parent_ref kind {kind}", a.label)
+        try:
+            validate_parent_refs(
+                [{k: v for k, v in r.items() if k != "arm_id"} | {"arm_id": r["arm_id"]} for r in raw_arms], mapping
+            )
+        except ValueError as exc:
+            self._err(out, "PARENT_REF_CYCLE", str(exc))
+        for w in waves:
+            try:
+                validate_spawn_rules([r.to_dict() for r in w.spawn_rules])
+            except ValueError as exc:
+                self._err(out, "UNSAFE_SPAWN_RULE", str(exc))
+
+    @staticmethod
+    def _resolved(arm: StudyArm) -> dict[str, Any]:
+        base = dict(arm.effective_server_info or {})
+        base.update(arm.cli_params or {})
+        if "speculative_algorithm" in (arm.cli_params or {}) and arm.cli_params.get("speculative_algorithm") is None:
+            for k in ("speculative_block_size", "speculative_dspark_block_size"):
+                base.pop(k, None)
+        return base
+
+    def _validate_ofat(self, study: Study, arms: Sequence[StudyArm], out: ValidationResult) -> None:
+        if study.topology_mode != StudyTopologyMode.OFAT_ORTHOGONAL:
+            return
+        by_id = {a.arm_id: a for a in arms}
+        by_label = {a.label: a for a in arms}
+        for arm in arms:
+            parent = by_id.get(arm.parent_arm_id) if arm.parent_arm_id else None
+            if parent is None and arm.parent_ref and arm.parent_ref.get("kind") == "track_winner":
+                parent = by_label.get(str(arm.parent_ref.get("track")))
+            if parent is None:
+                continue
+            mine, theirs = self._resolved(arm), self._resolved(parent)
+            changed = {k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k)}
+            if not changed:
+                continue
+            if len(changed) == 1 or any(changed <= linked for linked in self.linked_param_pairs):
+                continue
+            self._warn(
+                out,
+                "OFAT_CONFOUNDING_WARN",
+                f"arm {arm.label} modifies multiple variables vs parent: {sorted(changed)}",
+                arm.label,
+            )
+
+    def _validate_engine(self, arms: Sequence[StudyArm], out: ValidationResult) -> None:
+        for arm in arms:
+            rule = self.engine_rules.get(str(arm.engine).lower())
+            if rule is None:
+                continue
+            findings = rule.validate_static(dict(arm.cli_params or {}), dict(arm.effective_server_info or {}))
+            for f in findings or []:
+                item = RuleFinding(f.severity, f.code, f.arm_label or arm.label, f.message)
+                if f.severity == "error":
+                    out.errors.append(item)
+                elif f.severity in ("warning", "warn"):
+                    out.warnings.append(item)

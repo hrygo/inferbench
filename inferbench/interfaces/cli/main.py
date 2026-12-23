@@ -27,6 +27,7 @@ from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
+from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -650,6 +651,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.set_defaults(func=_cmd_init_spec)
 
     register_atoms_subparsers(sub)
+    register_study_subparsers(sub)
     register_api_subparser(sub)
     register_setup_subparser(sub)
 

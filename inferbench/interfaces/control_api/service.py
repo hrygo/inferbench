@@ -14,13 +14,20 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+from inferbench.adapters.collectors.arm_preflight import ArmPreflight
+from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
 from inferbench.adapters.export.handback_v2_exporter import ExportScope
+from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
+from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+from inferbench.adapters.storage.warehouse_revision import seal_study_revision
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
@@ -36,7 +43,12 @@ from inferbench.application.service_leases import (
     build_plan_lease_scopes,
     release_agent_leases_reverse,
 )
+from inferbench.application.study_orchestrator import StudyOrchestrator
+from inferbench.application.study_publication import StudyPublicationService
+from inferbench.application.study_service import StudyService
+from inferbench.application.study_validator import StudyValidator
 from inferbench.application.topology_service import TopologyService
+from inferbench.application.wave_promoter import WavePromoter
 from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy, TargetKind
 from inferbench.domain.models import (
     ActorKind,
@@ -170,6 +182,43 @@ class ControlPlaneService:
             service_repo=self.service_repo,
             event_callback=self._publish_event,
         )
+        self.study_repo = StudySqliteRepo(self.repo)
+        self.study_comparator = MultiArmComparator()
+        self.study_validator = StudyValidator({"sglang": SGLangValidationRule()})
+        self.study_orchestrator = StudyOrchestrator(
+            self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
+            comparator=self.study_comparator,
+            lease_releaser=self._release_study_leases,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
+                                          lease_releaser=self._release_study_leases,
+                                          event_callback=lambda event, data: self._publish_event({"type": event, **data}))
+        self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
+                                          validator=self.study_validator, orchestrator=self.study_orchestrator,
+                                          promoter=self.wave_promoter, run_repo=self.repo)
+        self.study_publication = StudyPublicationService(
+            self.study_repo, self.study_comparator, sealer=seal_study_revision,
+            publisher=publish_study_adoption, rollback_publisher=publish_study_rollback,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+
+    def _release_study_leases(self, study_id: str, runs: Any) -> None:
+        for run in runs:
+            run_id = getattr(run, "run_id", "")
+            if not run_id:
+                continue
+            try:
+                self.service_repo.release_lease_scopes(run_id)
+            except Exception:
+                pass
+            for node in self.repo.list_nodes():
+                lease = self.repo.get_lease(node.node_id)
+                if lease is not None and lease.run_id == run_id:
+                    try:
+                        self.repo.release_lease(node.node_id, run_id=run_id)
+                    except Exception:
+                        pass
 
     def authenticate_token(self, token: str | None) -> Principal | None:
         """Resolve a Control Plane access token without exposing the token value."""
@@ -1369,7 +1418,10 @@ class ControlPlaneService:
 
     def list_experiments(self) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
         for exp in self.repo.list_experiments():
+            if exp.experiment_id in linked:
+                continue
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
             item["target_nodes"] = (

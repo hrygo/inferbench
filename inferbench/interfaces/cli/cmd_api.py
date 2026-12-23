@@ -8,6 +8,11 @@ import os
 import sys
 from pathlib import Path
 
+from inferbench.interfaces.cli.cmd_api_study import (
+    STUDY_API_ACTIONS,
+    dispatch_study_api,
+    register_study_api_subparsers,
+)
 from inferbench.interfaces.cli.runtime_paths import default_component_dir
 
 
@@ -72,6 +77,9 @@ def cmd_api(args: argparse.Namespace) -> int:
             cluster_token=_resolve_access_token(args),
             actor=args.actor,
         )
+        if action in STUDY_API_ACTIONS:
+            _print_json(dispatch_study_api(client, args))
+            return 0
         if action == "health":
             _print_json(client.health())
         elif action == "me":
@@ -611,3 +619,4 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
+    register_study_api_subparsers(api_sub, cmd_api)

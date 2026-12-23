@@ -74,17 +74,99 @@ class GateEvaluation:
     verdict: GateVerdict
     checks: tuple[GateCheck, ...]
     recommendation: str = ""
+    p0_safety: GateEvaluation | None = None
+    p1_slo: GateEvaluation | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "verdict": self.verdict.value,
             "recommendation": self.recommendation,
             "checks": [c.to_dict() for c in self.checks],
         }
+        if self.p0_safety is not None:
+            out["p0_safety"] = self.p0_safety.to_dict()
+        if self.p1_slo is not None:
+            out["p1_slo"] = self.p1_slo.to_dict()
+        return out
 
 
-def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
+@dataclass(frozen=True, init=False)
+class GuardrailPolicy:
+    """Structured, tighten-only guardrail policy (YAML canonical shape)."""
+
+    error_count_max: int
+    retracted_delta_max: int
+    ttft_gt_120s_count_max: int
+    hbm_peak_pct_max: float
+    ram_peak_pct_max: float
+    quality_gates: dict[str, float | int] | None
+    p1_slo_targets: dict[str, dict[str, float]]
+    noise_floor_pct: float
+
+    def __init__(self, p0_safety_floor: Any = None, p0_quality_gates: Any = None,
+                 p1_slo_targets: dict[str, dict[str, float]] | None = None,
+                 noise_floor_pct: float = 3.0, **kwargs: Any) -> None:
+        floor = dict(p0_safety_floor or {})
+        def pick(name: str, default: Any) -> Any:
+            return kwargs[name] if name in kwargs else floor.get(name, default)
+        object.__setattr__(self, "error_count_max", int(pick("error_count_max", 0)))
+        object.__setattr__(self, "retracted_delta_max", int(pick("retracted_delta_max", 0)))
+        object.__setattr__(self, "ttft_gt_120s_count_max", int(pick("ttft_gt_120s_count_max", 0)))
+        object.__setattr__(self, "hbm_peak_pct_max", float(pick("hbm_peak_pct_max", 92.0)))
+        object.__setattr__(self, "ram_peak_pct_max", float(pick("ram_peak_pct_max", 85.0)))
+        if self.error_count_max > 0 or self.retracted_delta_max > 0 or self.ttft_gt_120s_count_max > 0:
+            raise ValueError("P0 safety floor cannot be loosened")
+        if self.hbm_peak_pct_max > HBM_PEAK_PCT_LIMIT or self.ram_peak_pct_max > RAM_PEAK_PCT_LIMIT:
+            raise ValueError("P0 safety floor cannot be loosened")
+        quality = p0_quality_gates if p0_quality_gates is not None else kwargs.get("quality_gates")
+        if quality is not None:
+            quality = {str(k): v for k, v in dict(quality).items() if v is not None}
+        for flat in ("tag_leak_count_max", "ufffd_count_max", "empty_content_count_max", "dp_accept_spread_max", "lcb45_delta_vs_quality_anchor_min"):
+            if flat in kwargs:
+                if quality is None:
+                    quality = {}
+                if kwargs[flat] is not None:
+                    quality[flat] = kwargs[flat]
+        if quality is not None:
+            if int(quality.get("tag_leak_count_max", 0)) > 0 or int(quality.get("empty_content_count_max", 0)) > 0 or int(quality.get("ufffd_count_max", 0)) > 0:
+                raise ValueError("P0 quality integer ceilings cannot be loosened above zero")
+        object.__setattr__(self, "quality_gates", quality)
+        defaults = {
+            "s2b_tpot_p95_ms": {"green_max": 45.0, "yellow_max": 50.0},
+            "s2b_hot_cache_hit_rate": {"green_min": 0.90, "yellow_min": 0.85},
+            "s3_short_ttft_p95_regression_pct": {"yellow_max": 20.0},
+        }
+        merged = {k: dict(v) for k, v in defaults.items()}
+        for key, val in (p1_slo_targets or {}).items():
+            merged[str(key)] = dict(val) if isinstance(val, dict) else {"green_max": float(val)}
+        object.__setattr__(self, "p1_slo_targets", merged)
+        object.__setattr__(self, "noise_floor_pct", float(noise_floor_pct))
+
+    @property
+    def p0_safety_floor(self) -> dict[str, Any]:
+        return {"error_count_max": self.error_count_max, "retracted_delta_max": self.retracted_delta_max,
+                "ttft_gt_120s_count_max": self.ttft_gt_120s_count_max, "hbm_peak_pct_max": self.hbm_peak_pct_max,
+                "ram_peak_pct_max": self.ram_peak_pct_max}
+
+    @property
+    def p0_quality_gates(self) -> dict[str, Any] | None:
+        return self.quality_gates
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"p0_safety_floor": self.p0_safety_floor, "p0_quality_gates": dict(self.quality_gates or {}),
+                "p1_slo_targets": self.p1_slo_targets, "noise_floor_pct": self.noise_floor_pct}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any] | None) -> GuardrailPolicy:
+        src = dict(data or {})
+        return cls(p0_safety_floor=src.get("p0_safety_floor"), p0_quality_gates=src.get("p0_quality_gates"),
+                   p1_slo_targets=src.get("p1_slo_targets"), noise_floor_pct=float(src.get("noise_floor_pct", 3.0)))
+
+
+def evaluate_safety_gates(result: NormalizedBenchResult, policy: GuardrailPolicy | None = None) -> GateEvaluation:
     """Evaluate single-run fail-closed safety guardrails using only observed metrics."""
+    if policy is not None:
+        return _evaluate_guardrail_policy(result, policy)
     checks: list[GateCheck] = [
         GateCheck(
             name="error_count",
@@ -185,6 +267,75 @@ def evaluate_safety_gates(result: NormalizedBenchResult) -> GateEvaluation:
         checks=tuple(checks),
         recommendation="PASS",
     )
+
+
+def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailPolicy) -> GateEvaluation:
+    """Two-dimensional P0 safety / P1 SLO evaluation without changing legacy no-policy behavior."""
+    extra = result.extra or {}
+    semantic_scope = str(extra.get("semantic_scope") or "").strip().lower()
+    full_scope = semantic_scope != "generic"
+    p0: list[GateCheck] = []
+    def add_max(name: str, actual: float | int | None, limit: float | int, *, required: bool = True) -> None:
+        if actual is None:
+            p0.append(GateCheck(name, not required, actual, f"<= {limit}", "metric unavailable"))
+        else:
+            p0.append(GateCheck(name, float(actual) <= float(limit), actual, f"<= {limit}"))
+    add_max("error_count", result.error_count, policy.error_count_max)
+    for metric_name, limit in (("retracted_delta", policy.retracted_delta_max), ("ttft_gt_120s_count", policy.ttft_gt_120s_count_max)):
+        add_max(metric_name, getattr(result, metric_name), limit, required=full_scope)
+    add_max("hbm_peak_pct", result.hbm_peak_pct, policy.hbm_peak_pct_max, required=full_scope)
+    add_max("ram_peak_pct", result.ram_peak_pct, policy.ram_peak_pct_max, required=full_scope)
+    if policy.quality_gates:
+        q = policy.quality_gates
+        for key, attr in (("empty_content_count", "empty_content_count"), ("tag_leak_count", "tag_leak_count")):
+            gate_name = key + "_max"
+            if gate_name in q and q[gate_name] is not None:
+                add_max(key, getattr(result, attr), q[gate_name])
+        if q.get("ufffd_count_max") is not None:
+            add_max("ufffd_count", extra.get("ufffd_count"), q["ufffd_count_max"])
+        if q.get("dp_accept_spread_max") is not None:
+            add_max("dp_accept_spread", extra.get("dp_accept_spread"), q["dp_accept_spread_max"])
+        if q.get("lcb45_delta_vs_quality_anchor_min") is not None:
+            actual = extra.get("lcb45_delta_vs_quality_anchor")
+            minimum = float(q["lcb45_delta_vs_quality_anchor_min"])
+            p0.append(GateCheck("lcb45_delta_vs_quality_anchor", actual is not None and float(actual) >= minimum, actual, f">= {minimum}"))
+    if not full_scope:
+        p0.append(GateCheck("atomic_semantic_scope", False, semantic_scope or "generic", "== full"))
+    p0_ok = all(c.passed for c in p0)
+    p0_eval = GateEvaluation(GateVerdict.PASS if p0_ok else GateVerdict.FAIL, tuple(p0), "P0_PASS" if p0_ok else "FAIL_GUARDRAIL")
+    p1_checks: list[GateCheck] = []
+    level = "GREEN"
+    for metric, band in policy.p1_slo_targets.items():
+        actual = extra.get(metric)
+        if actual is None and metric == "s2b_tpot_p95_ms":
+            actual = result.tpot_p95_ms
+        if actual is None and metric == "s2b_hot_cache_hit_rate":
+            actual = result.cache_hit_rate
+        if actual is None:
+            continue
+        val = float(actual)
+        if "green_max" in band or "yellow_max" in band:
+            green = float(band.get("green_max", band.get("yellow_max")))
+            yellow = float(band.get("yellow_max", green))
+            state = "GREEN" if val <= green else ("YELLOW" if val <= yellow else "RED")
+            threshold = f"green<= {green}, yellow<= {yellow}"
+        else:
+            green = float(band.get("green_min", band.get("yellow_min")))
+            yellow = float(band.get("yellow_min", green))
+            state = "GREEN" if val >= green else ("YELLOW" if val >= yellow else "RED")
+            threshold = f"green>= {green}, yellow>= {yellow}"
+        p1_checks.append(GateCheck(metric, state == "GREEN", actual, threshold, state))
+        if state == "RED" or (state == "YELLOW" and level == "GREEN"):
+            level = state
+    if not p1_checks and policy.p1_slo_targets:
+        level = "PENDING"
+    p1_verdict = {"GREEN": GateVerdict.PASS, "YELLOW": GateVerdict.WARN, "RED": GateVerdict.FAIL}.get(level, GateVerdict.PENDING)
+    p1_eval = GateEvaluation(p1_verdict, tuple(p1_checks), f"P1_{level}")
+    checks = tuple(p0 + p1_checks)
+    if not p0_ok:
+        return GateEvaluation(GateVerdict.FAIL, checks, "FAIL_GUARDRAIL", p0_eval, p1_eval)
+    overall = GateVerdict.PASS if level == "GREEN" else GateVerdict.WARN
+    return GateEvaluation(overall, checks, f"PASS_{level}", p0_eval, p1_eval)
 
 
 def evaluate_s1_topology_ab(

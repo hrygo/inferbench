@@ -1,0 +1,385 @@
+"""Three-state study comparability guard, checksums and environment fingerprints."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from enum import StrEnum
+from typing import Any, Iterable, Mapping
+
+from inferbench.domain.study import (
+    ArmRole,
+    ComparabilityPolicy,
+    Study,
+    StudyBundle,
+    StudySuiteSpec,
+    WaiverCode,
+)
+
+
+class ComparabilityStatus(StrEnum):
+    MATCH = "MATCH"
+    MISMATCH = "MISMATCH"
+    UNKNOWN_LEGACY = "UNKNOWN_LEGACY"
+
+
+@dataclass(frozen=True)
+class ComparabilityWarning:
+    code: str
+    message: str
+    arm_id: str | None = None
+    field: str = ""
+    waived: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "code": self.code,
+            "message": self.message,
+            "arm_id": self.arm_id,
+            "field": self.field,
+            "waived": self.waived,
+        }
+
+
+@dataclass(frozen=True)
+class ComparabilityResult:
+    status: ComparabilityStatus
+    warnings: tuple[ComparabilityWarning, ...] = ()
+    legacy_inferred: bool = False
+
+    @property
+    def comparable(self) -> bool:
+        return self.status != ComparabilityStatus.MISMATCH
+
+    @property
+    def blocking(self) -> bool:
+        return self.status == ComparabilityStatus.MISMATCH
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status.value,
+            "warnings": [w.to_dict() for w in self.warnings],
+            "legacy_inferred": self.legacy_inferred,
+            "comparable": self.comparable,
+        }
+
+
+def _canonical_sha(value: Any) -> str:
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def compute_suite_checksum(spec: StudySuiteSpec | Mapping[str, Any]) -> str:
+    if isinstance(spec, Mapping):
+        spec = StudySuiteSpec.from_dict(spec)
+    return spec.suite_checksum
+
+
+def compute_hardware_class_fingerprint(fields: Mapping[str, Any]) -> str:
+    return _canonical_sha(_normalise_fingerprint_fields(fields))
+
+
+def _normalise_fingerprint_fields(fields: Mapping[str, Any]) -> dict[str, Any]:
+    keys = (
+        "vendor",
+        "card_model",
+        "card_count",
+        "hbm_gib",
+        "driver_version",
+        "engine_image_digest",
+        "weights_sha256",
+        "tokenizer_checksum",
+        "env_hash",
+    )
+    out: dict[str, Any] = {}
+    for key in keys:
+        val = fields.get(key)
+        if val is None:
+            alt = {
+                "engine_image_digest": ("engine_image", "image_digest"),
+                "weights_sha256": ("model_sha256", "weights_sha256"),
+                "tokenizer_checksum": ("tokenizer_sha256",),
+                "env_hash": ("runtime_env_fingerprint", "env_fingerprint"),
+            }.get(key, ())
+            for a in alt:
+                if a in fields and fields[a] is not None:
+                    val = fields[a]
+                    break
+        if val is not None:
+            out[key] = str(val).lower() if key == "vendor" else val
+    return out
+
+
+def _extract_dict(summary: Mapping[str, Any]) -> dict[str, Any]:
+    src = summary.get("summary") if isinstance(summary.get("summary"), Mapping) else summary
+    merged = dict(src or {})
+    for nested in ("extra", "fingerprint", "hardware", "environment", "run_summary"):
+        if isinstance(merged.get(nested), Mapping):
+            for k, v in merged[nested].items():
+                merged.setdefault(k, v)
+    return merged
+
+
+def extract_suite_checksum(summary: Mapping[str, Any]) -> str | None:
+    s = _extract_dict(summary)
+    direct = s.get("suite_checksum")
+    if direct:
+        return str(direct)
+    spec = s.get("suite_spec")
+    if isinstance(spec, Mapping):
+        try:
+            return compute_suite_checksum(spec)
+        except Exception:
+            return None
+    return None
+
+
+def extract_hardware_class_fingerprint(summary: Mapping[str, Any]) -> str | None:
+    s = _extract_dict(summary)
+    direct = s.get("hardware_class_fingerprint")
+    if direct:
+        return str(direct)
+    fields = _normalise_fingerprint_fields(s)
+    return compute_hardware_class_fingerprint(fields) if len(fields) >= 2 else None
+
+
+def extract_node_identity(summary: Mapping[str, Any]) -> str | None:
+    s = _extract_dict(summary)
+    direct = s.get("node_identity")
+    if direct:
+        return str(direct)
+    node_id = s.get("node_id") or s.get("hostname") or s.get("host")
+    if not node_id:
+        return None
+    return _canonical_sha({"node_id": str(node_id), "hostname": str(s.get("hostname") or node_id)})
+
+
+def infer_legacy_plan_checksum(summary: Mapping[str, Any], plan_checksum: str | None = None) -> str | None:
+    if plan_checksum:
+        return str(plan_checksum)
+    s = _extract_dict(summary)
+    return str(s["plan_checksum_sha256"]) if s.get("plan_checksum_sha256") else None
+
+
+class ComparabilityGuard:
+    def __init__(self, policy: ComparabilityPolicy | None = None) -> None:
+        self.policy = policy or ComparabilityPolicy()
+
+    @staticmethod
+    def _codes(waivers: Iterable[Any] | None) -> set[str]:
+        return {
+            getattr(w, "waiver_code", w).value
+            if hasattr(getattr(w, "waiver_code", w), "value")
+            else str(getattr(w, "waiver_code", w))
+            for w in (waivers or ())
+        }
+
+    def compare(
+        self,
+        baseline: Mapping[str, Any],
+        candidate: Mapping[str, Any],
+        *,
+        baseline_plan_checksum: str | None = None,
+        candidate_plan_checksum: str | None = None,
+        arm_id: str | None = None,
+        waivers: Iterable[Any] | None = None,
+        require_same_node: bool = False,
+        subset_checksum: str | None = None,
+    ) -> ComparabilityResult:
+        waived = self._codes(waivers)
+        warnings: list[ComparabilityWarning] = []
+        unknown = False
+        base_suite = extract_suite_checksum(baseline)
+        cand_suite = subset_checksum or extract_suite_checksum(candidate)
+        if base_suite is None or cand_suite is None:
+            b_plan = infer_legacy_plan_checksum(baseline, baseline_plan_checksum)
+            c_plan = infer_legacy_plan_checksum(candidate, candidate_plan_checksum)
+            if b_plan and c_plan:
+                base_suite, cand_suite = b_plan, c_plan
+                unknown = True
+            else:
+                unknown = True
+        if self.policy.require_same_suite_checksum and base_suite and cand_suite and base_suite != cand_suite:
+            waived_now = WaiverCode.COMPARABILITY_SUITE_MISMATCH.value in waived
+            warnings.append(
+                ComparabilityWarning(
+                    WaiverCode.COMPARABILITY_SUITE_MISMATCH.value,
+                    "suite checksum mismatch",
+                    arm_id,
+                    "suite_checksum",
+                    waived_now,
+                )
+            )
+        elif self.policy.require_same_suite_checksum and (not base_suite or not cand_suite):
+            warnings.append(
+                ComparabilityWarning(
+                    "COMPARABILITY_UNKNOWN_LEGACY",
+                    "suite checksum unavailable in legacy summary",
+                    arm_id,
+                    "suite_checksum",
+                )
+            )
+            unknown = True
+        base_hw = extract_hardware_class_fingerprint(baseline)
+        cand_hw = extract_hardware_class_fingerprint(candidate)
+        if self.policy.require_same_hardware_class_fingerprint and base_hw and cand_hw and base_hw != cand_hw:
+            waived_now = WaiverCode.COMPARABILITY_ENV_MISMATCH.value in waived
+            warnings.append(
+                ComparabilityWarning(
+                    WaiverCode.COMPARABILITY_ENV_MISMATCH.value,
+                    "hardware class fingerprint mismatch",
+                    arm_id,
+                    "hardware_class_fingerprint",
+                    waived_now,
+                )
+            )
+        elif self.policy.require_same_hardware_class_fingerprint and (not base_hw or not cand_hw):
+            warnings.append(
+                ComparabilityWarning(
+                    "COMPARABILITY_UNKNOWN_LEGACY",
+                    "hardware class fingerprint unavailable",
+                    arm_id,
+                    "hardware_class_fingerprint",
+                )
+            )
+            unknown = True
+        if require_same_node:
+            bn, cn = extract_node_identity(baseline), extract_node_identity(candidate)
+            if bn and cn and bn != cn:
+                waived_now = WaiverCode.COMPARABILITY_ENV_MISMATCH.value in waived
+                warnings.append(
+                    ComparabilityWarning(
+                        WaiverCode.COMPARABILITY_ENV_MISMATCH.value,
+                        "node identity mismatch for same-host comparison",
+                        arm_id,
+                        "node_identity",
+                        waived_now,
+                    )
+                )
+            elif not bn or not cn:
+                unknown = True
+        if self.policy.forbid_mixed_semantic_scope:
+            bs = str(_extract_dict(baseline).get("semantic_scope") or "")
+            cs = str(_extract_dict(candidate).get("semantic_scope") or "")
+            if bs and cs and bs != cs:
+                waived_now = WaiverCode.GENERIC_SCOPE_OVERRIDE.value in waived
+                warnings.append(
+                    ComparabilityWarning(
+                        WaiverCode.GENERIC_SCOPE_OVERRIDE.value,
+                        "mixed semantic_scope",
+                        arm_id,
+                        "semantic_scope",
+                        waived_now,
+                    )
+                )
+        blocking = [
+            w
+            for w in warnings
+            if w.code
+            in {
+                WaiverCode.COMPARABILITY_SUITE_MISMATCH.value,
+                WaiverCode.COMPARABILITY_ENV_MISMATCH.value,
+                WaiverCode.GENERIC_SCOPE_OVERRIDE.value,
+            }
+            and not w.waived
+        ]
+        if blocking:
+            return ComparabilityResult(ComparabilityStatus.MISMATCH, tuple(warnings), unknown)
+        if unknown:
+            return ComparabilityResult(ComparabilityStatus.UNKNOWN_LEGACY, tuple(warnings), True)
+        return ComparabilityResult(ComparabilityStatus.MATCH, tuple(warnings), False)
+
+    compare_pair = compare
+
+    def evaluate(
+        self,
+        study: Study | StudyBundle,
+        arm_summaries: Mapping[str, Any],
+        *,
+        baseline_ref: str | None = None,
+        require_same_node: bool | None = None,
+    ) -> list[ComparabilityWarning]:
+        if not isinstance(study, StudyBundle):
+            raise ValueError("ComparabilityGuard.evaluate requires a StudyBundle with arms/waivers")
+        warnings, _ = self.evaluate_bundle(
+            study, arm_summaries, baseline_ref=baseline_ref, require_same_node=require_same_node
+        )
+        return warnings
+
+    def evaluate_bundle(
+        self,
+        bundle: StudyBundle,
+        run_summaries: Mapping[str, Any],
+        *,
+        baseline_ref: str | None = None,
+        require_same_node: bool | None = None,
+    ) -> tuple[list[ComparabilityWarning], dict[str, ComparabilityResult]]:
+        baseline = (
+            bundle.find_arm(baseline_ref)
+            if baseline_ref
+            else next((a for a in bundle.arms if a.role == ArmRole.CONTROL), None)
+        )
+        if baseline is None:
+            return [], {}
+        base_summary = _first_summary(run_summaries.get(baseline.arm_id) or run_summaries.get(baseline.label))
+        if not base_summary:
+            return [
+                ComparabilityWarning("COMPARABILITY_UNKNOWN_LEGACY", "baseline run summary missing", baseline.arm_id)
+            ], {
+                arm.arm_id: ComparabilityResult(
+                    ComparabilityStatus.UNKNOWN_LEGACY,
+                    (
+                        ComparabilityWarning(
+                            "COMPARABILITY_UNKNOWN_LEGACY", "baseline run summary missing", arm.arm_id
+                        ),
+                    ),
+                    True,
+                )
+                for arm in bundle.arms
+                if arm.arm_id != baseline.arm_id
+            }
+        same_node = require_same_node
+        if same_node is None:
+            same_node = bundle.study.hardware_alignment.value == "same_host_serial"
+        all_warnings: list[ComparabilityWarning] = []
+        results: dict[str, ComparabilityResult] = {}
+        for arm in bundle.arms:
+            if arm.arm_id == baseline.arm_id:
+                continue
+            seq = _as_summaries(run_summaries.get(arm.arm_id) or run_summaries.get(arm.label))
+            if not seq:
+                warning = ComparabilityWarning(
+                    "COMPARABILITY_RUN_MISSING", "arm run summary missing", arm.arm_id, "run_id"
+                )
+                all_warnings.append(warning)
+                results[arm.arm_id] = ComparabilityResult(ComparabilityStatus.MISMATCH, (warning,))
+                continue
+            arm_waivers = [w for w in bundle.waivers if w.arm_id in (None, arm.arm_id)]
+            subset = None
+            if arm.role == ArmRole.QUALITY_ANCHOR and arm.lightweight_atoms:
+                subset = bundle.study.suite_spec.subset_checksum(arm.lightweight_atoms)
+            result = self.compare(
+                base_summary,
+                seq[0],
+                arm_id=arm.arm_id,
+                waivers=arm_waivers,
+                require_same_node=bool(same_node),
+                subset_checksum=subset,
+            )
+            results[arm.arm_id] = result
+            all_warnings.extend(result.warnings)
+        return all_warnings, results
+
+
+def _as_summaries(value: Any) -> list[Mapping[str, Any]]:
+    if not value:
+        return []
+    if isinstance(value, Mapping):
+        return [value]
+    return [v for v in value if isinstance(v, Mapping)]
+
+
+def _first_summary(value: Any) -> Mapping[str, Any] | None:
+    seq = _as_summaries(value)
+    return seq[0] if seq else None

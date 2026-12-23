@@ -64,6 +64,7 @@ async function connectSSE() {
     const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
     if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
     const evType = parsed && parsed.type ? String(parsed.type) : "";
+    if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);
     if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
       return;
     }
@@ -108,6 +109,7 @@ function init() {
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   if (typeof wireUsersEvents === "function") wireUsersEvents();
   wireActivityEvents();
+  if (typeof wireStudiesEvents === "function") wireStudiesEvents();
   wireKeyboardShortcuts();
   window.addEventListener("inferbench:auth-expired", () => {
     sseGeneration += 1;

@@ -88,6 +88,8 @@ class ErrorLayer(StrEnum):
     CONTROL_PLANE = "control_plane"
     NODE_AGENT = "node_agent"
     TARGET_LLM = "target_llm"
+    VALIDATION = "validation"
+    EXECUTION = "execution"
 
 
 @dataclass(frozen=True)

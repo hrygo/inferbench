@@ -10,6 +10,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from inferbench.interfaces.cli.study_http_client import StudyHttpClientMixin
+
 
 class ControlApiError(RuntimeError):
     """Raised when the Control Plane returns a non-2xx HTTP response or network error."""
@@ -85,7 +87,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     return merged
 
 
-class ControlPlaneHttpClient:
+class ControlPlaneHttpClient(StudyHttpClientMixin):
     """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(

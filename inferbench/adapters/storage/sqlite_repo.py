@@ -32,18 +32,12 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import assert_experiment_transition
+from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
 
 _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
-
-
-class OptimisticLockError(RuntimeError):
-    """Raised when resource_version / If-Match does not match current experiment state."""
-
-
-class LeaseConflictError(RuntimeError):
-    """Raised when a target node already holds an active lease for a different run."""
+_MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
 
 
 class SqliteExperimentRepo:
@@ -54,6 +48,11 @@ class SqliteExperimentRepo:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
         self._init_schema()
+
+    @property
+    def write_lock(self) -> threading.RLock:
+        """Expose the shared re-entrant write lock for transactionally composed repos."""
+        return self._write_lock
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -71,10 +70,13 @@ class SqliteExperimentRepo:
     def _init_schema(self) -> None:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
         ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
+        ddl_006 = _MIGRATION_006.read_text(encoding="utf-8") if _MIGRATION_006.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             if ddl_004:
                 conn.executescript(ddl_004)
+            if ddl_006:
+                conn.executescript(ddl_006)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
                 conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
@@ -83,6 +85,7 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -641,12 +644,46 @@ class SqliteExperimentRepo:
             cur = conn.execute(
                 "DELETE FROM leases WHERE node_id = ? AND run_id = ?", (node_id, run_id)
             )
-            return cur.rowcount > 0
+            scoped = conn.execute(
+                "DELETE FROM lease_scopes WHERE node_id = ? AND run_id = ?", (node_id, run_id)
+            )
+            return cur.rowcount > 0 or scoped.rowcount > 0
 
     def purge_expired_leases(self, now_iso: str) -> int:
         with self._write_lock, self._connect() as conn:
             cur = conn.execute("DELETE FROM leases WHERE expires_at <= ?", (now_iso,))
+            conn.execute("DELETE FROM lease_scopes WHERE expires_at <= ?", (now_iso,))
             return cur.rowcount
+
+    def acquire_leases_atomic(self, leases: list[Lease]) -> list[Lease]:
+        """Acquire all leases or roll back: sorted node order prevents AB/BA deadlocks."""
+        ordered = sorted(leases, key=lambda item: item.node_id)
+        node_ids = [item.node_id for item in ordered]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("acquire_leases_atomic received duplicate node_ids")
+        with self._write_lock, self._connect() as conn:
+            for lease in ordered:
+                conflict = conn.execute(
+                    "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? AND run_id != ? "
+                    "ORDER BY expires_at DESC LIMIT 1",
+                    (lease.node_id, lease.acquired_at, lease.run_id),
+                ).fetchone()
+                if conflict is not None:
+                    raise LeaseConflictError(self._lease_conflict_message(conflict))
+                existing = conn.execute("SELECT * FROM leases WHERE node_id = ?", (lease.node_id,)).fetchone()
+                if existing and existing["run_id"] != lease.run_id and existing["expires_at"] > lease.acquired_at:
+                    raise LeaseConflictError(self._lease_conflict_message(existing))
+            for lease in ordered:
+                conn.execute(
+                    "INSERT INTO leases (node_id, run_id, idempotency_key, holder, owner_name, experiment_id, acquired_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET "
+                    "run_id = excluded.run_id, idempotency_key = excluded.idempotency_key, holder = excluded.holder, "
+                    "owner_name = excluded.owner_name, experiment_id = excluded.experiment_id, "
+                    "acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
+                    (lease.node_id, lease.run_id, lease.idempotency_key, lease.holder, lease.owner_name,
+                     lease.experiment_id, lease.acquired_at, lease.expires_at),
+                )
+        return ordered
 
     # --- Audit Events ---
 
@@ -724,16 +761,18 @@ class SqliteExperimentRepo:
         with self._write_lock, self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO control_jobs (job_id, experiment_id, idempotency_key, status, payload_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO control_jobs (job_id, experiment_id, study_id, idempotency_key, status, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     status = excluded.status,
+                    study_id = excluded.study_id,
                     payload_json = excluded.payload_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     job_id,
                     str(record.get("experiment_id", "")),
+                    str(record.get("study_id", "")),
                     str(record.get("idempotency_key", "")),
                     str(record.get("status", "running")),
                     payload_json,

@@ -6,7 +6,7 @@ from typing import Any
 
 from inferbench.domain.calculators import compute_prefix_cache_speedup, percentile
 from inferbench.domain.models import LoadGenEngine, LoadMode, NormalizedBenchResult, RequestTraceRecord
-from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
+from inferbench.domain.policies import evaluate_safety_gates
 
 
 class PerfComparator:
@@ -49,10 +49,8 @@ class PerfComparator:
         baseline_summary: dict[str, Any],
         candidate_summary: dict[str, Any],
     ) -> dict[str, Any]:
-        base_n = self._dict_to_normalized(baseline_summary)
-        cand_n = self._dict_to_normalized(candidate_summary)
-        ev = evaluate_s1_topology_ab(base_n, cand_n)
-        return ev.to_dict()
+        from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+        return MultiArmComparator().compare_s1_ab(baseline_summary, candidate_summary)
 
     def check_prefix_cache_ablation(
         self,
@@ -79,6 +77,7 @@ class PerfComparator:
         wall_sec: float,
         slo_ttft_ms: float = 2000.0,
         slo_tpot_ms: float = 50.0,
+        total_allocated_gpus: int | None = None,
     ) -> dict[str, Any]:
         """Compute SLO attainment rate and Goodput RPS over request traces."""
 
@@ -89,26 +88,33 @@ class PerfComparator:
                 "slo_compliant_count": 0,
                 "slo_attainment_rate": 0.0,
                 "goodput_rps": 0.0,
+                "goodput_tok_s_per_gpu": None,
                 "slo_ttft_ms": slo_ttft_ms,
                 "slo_tpot_ms": slo_tpot_ms,
             }
         compliant = 0
+        compliant_tokens = 0
         for item in traces:
             d = item.to_dict() if hasattr(item, "to_dict") else dict(item)
             if d.get("error_code") or int(d.get("http_status", 200)) >= 400:
                 continue
             ttft = d.get("ttft_ms")
             tpot = d.get("tpot_ms")
+            completion_tokens = int(d.get("completion_tokens") or 0)
             ttft_ok = ttft is not None and float(ttft) <= slo_ttft_ms
-            tpot_ok = tpot is None or float(tpot) <= slo_tpot_ms
+            tpot_ok = completion_tokens <= 1 or (tpot is not None and float(tpot) <= slo_tpot_ms)
             if ttft_ok and tpot_ok:
                 compliant += 1
+                compliant_tokens += completion_tokens
         eff_wall = max(0.001, float(wall_sec))
+        gpus = int(total_allocated_gpus) if total_allocated_gpus and int(total_allocated_gpus) > 0 else None
         return {
             "total_requests": total,
             "slo_compliant_count": compliant,
             "slo_attainment_rate": round(compliant / total, 4),
             "goodput_rps": round(compliant / eff_wall, 3),
+            "slo_compliant_tokens": compliant_tokens,
+            "goodput_tok_s_per_gpu": round(compliant_tokens / (eff_wall * gpus), 3) if gpus else None,
             "slo_ttft_ms": slo_ttft_ms,
             "slo_tpot_ms": slo_tpot_ms,
         }
@@ -197,6 +203,17 @@ class PerfComparator:
                 derived_scope = "generic" if "generic" in stage_scopes else (next(iter(stage_scopes)) if stage_scopes else None)
                 all_retracted = all(m.get("retracted_delta") is not None for m in stage_metrics)
                 all_ttft120 = all(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
+                all_empty = all(m.get("empty_content_count") is not None for m in stage_metrics)
+                all_tag = all(m.get("tag_leak_count") is not None for m in stage_metrics)
+                all_ufffd = all(m.get("ufffd_count", (m.get("extra") or {}).get("ufffd_count") if isinstance(m.get("extra"), dict) else None) is not None for m in stage_metrics)
+                extra_agg: dict[str, Any] = {}
+                if all_ufffd:
+                    extra_agg["ufffd_count"] = sum(int(m.get("ufffd_count", (m.get("extra") or {}).get("ufffd_count", 0))) for m in stage_metrics)
+                for extra_key in ("s2b_tpot_p95_ms", "s2b_hot_cache_hit_rate", "s3_short_ttft_p95_regression_pct", "tc_retry_count"):
+                    vals = [((m.get("extra") or {}).get(extra_key) if isinstance(m.get("extra"), dict) else None) for m in stage_metrics]
+                    vals = [v for v in vals if v is not None]
+                    if vals and len(vals) == len(stage_metrics):
+                        extra_agg[extra_key] = max(float(v) for v in vals) if "hit_rate" not in extra_key else min(float(v) for v in vals)
                 src = {
                     "engine": first.get("engine", "httpx"),
                     "profile": first.get("profile", "ab"),
@@ -215,9 +232,11 @@ class PerfComparator:
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
                     "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
                     "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft120 else None,
+                    "empty_content_count": sum(int(m["empty_content_count"]) for m in stage_metrics) if all_empty else None,
+                    "tag_leak_count": sum(int(m["tag_leak_count"]) for m in stage_metrics) if all_tag else None,
                     "semantic_scope": src.get("semantic_scope") or derived_scope,
                     "telemetry_level": src.get("telemetry_level") or derived_level,
-                    "extra": {"unsupported_metrics": merged_unsup} if merged_unsup else {},
+                    "extra": {**({"unsupported_metrics": merged_unsup} if merged_unsup else {}), **extra_agg},
                 }
         extra_meta = dict(src.get("extra") or {}) if isinstance(src.get("extra"), dict) else {}
         if src.get("semantic_scope") and "semantic_scope" not in extra_meta:
@@ -230,6 +249,11 @@ class PerfComparator:
         is_non_per_request = tlevel in ("aggregate", "mixed")
         raw_retracted = src["retracted_delta"] if "retracted_delta" in src else (None if is_non_per_request else 0)
         raw_ttft120 = src["ttft_gt_120s_count"] if "ttft_gt_120s_count" in src else (None if is_non_per_request else 0)
+        raw_empty = src["empty_content_count"] if "empty_content_count" in src else None
+        raw_tag = src["tag_leak_count"] if "tag_leak_count" in src else None
+        for extra_key in ("ufffd_count", "dp_accept_spread", "lcb45_delta_vs_quality_anchor", "s2b_tpot_p95_ms", "s2b_hot_cache_hit_rate", "s3_short_ttft_p95_regression_pct"):
+            if src.get(extra_key) is not None and extra_key not in extra_meta:
+                extra_meta[extra_key] = src[extra_key]
         return NormalizedBenchResult(
             engine=LoadGenEngine(str(src.get("engine", "httpx"))),
             profile=str(src.get("profile", "ab")),
@@ -248,5 +272,7 @@ class PerfComparator:
             ram_peak_pct=src.get("ram_peak_pct"),
             retracted_delta=int(raw_retracted) if raw_retracted is not None else None,
             ttft_gt_120s_count=int(raw_ttft120) if raw_ttft120 is not None else None,
+            empty_content_count=int(raw_empty) if raw_empty is not None else None,
+            tag_leak_count=int(raw_tag) if raw_tag is not None else None,
             extra=extra_meta,
         )

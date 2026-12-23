@@ -778,6 +778,174 @@
       "cli_subcommand": "rediscover-service",
       "skill": "inferbench-topology",
       "description": "Synchronously re-probe a service's member nodes, refresh persisted routing topology fields (effective_dp_size, attn_dp_size, dp_routing_owner, wire protocol), and return the updated service with rediscovery warnings. Requires the admin token. Manual URL services store no inference credentials; an optional in-memory JSON body {\"api_key\": \"...\"} applies only to this probe and is never persisted, logged, or echoed."
+    },
+    {
+      "name": "create_study",
+      "method": "POST",
+      "path": "/v1/studies",
+      "cli_subcommand": "study-create",
+      "skill": "inferbench-operator",
+      "description": "Create a canonical multi-arm Study spec"
+    },
+    {
+      "name": "aggregate_study",
+      "method": "POST",
+      "path": "/v1/studies/aggregate",
+      "cli_subcommand": "study-aggregate",
+      "skill": "inferbench-operator",
+      "description": "Aggregate historical Runs into a Study scorecard"
+    },
+    {
+      "name": "list_studies",
+      "method": "GET",
+      "path": "/v1/studies",
+      "cli_subcommand": "studies",
+      "skill": "inferbench-operator",
+      "description": "List multi-arm Studies with status/topology/owner filters"
+    },
+    {
+      "name": "get_study",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}",
+      "cli_subcommand": "study",
+      "skill": "inferbench-operator",
+      "description": "Fetch a Study tree and resource_version"
+    },
+    {
+      "name": "patch_study",
+      "method": "PATCH",
+      "path": "/v1/studies/{study_id}",
+      "cli_subcommand": "study-update",
+      "skill": "inferbench-operator",
+      "description": "Optimistically patch a DRAFT/WAITING_GATE Study"
+    },
+    {
+      "name": "validate_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/validate",
+      "cli_subcommand": "study-validate",
+      "skill": "inferbench-operator",
+      "description": "Run read-only static Study validation"
+    },
+    {
+      "name": "preflight_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/preflight",
+      "cli_subcommand": "study-preflight",
+      "skill": "inferbench-operator",
+      "description": "Run per-arm preflight or strict dry-run"
+    },
+    {
+      "name": "confirm_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/confirm",
+      "cli_subcommand": "study-confirm",
+      "skill": "inferbench-operator",
+      "description": "Confirm and start Study orchestration"
+    },
+    {
+      "name": "resume_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/resume",
+      "cli_subcommand": "study-resume",
+      "skill": "inferbench-operator",
+      "description": "Resume a WAITING_GATE Study with token or wave approval"
+    },
+    {
+      "name": "retry_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/retry",
+      "cli_subcommand": "study-retry-arm",
+      "skill": "inferbench-operator",
+      "description": "Retry a BLOCKED/FAILED Study arm"
+    },
+    {
+      "name": "skip_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/skip",
+      "cli_subcommand": "study-skip-arm",
+      "skill": "inferbench-operator",
+      "description": "Skip a failed Study arm with reason"
+    },
+    {
+      "name": "abort_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/abort",
+      "cli_subcommand": "study-abort",
+      "skill": "inferbench-operator",
+      "description": "Abort Study and cancel active arm runs"
+    },
+    {
+      "name": "record_study_waiver",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/waivers",
+      "cli_subcommand": "study-waiver",
+      "skill": "inferbench-operator",
+      "description": "Record a comparability or expiry waiver"
+    },
+    {
+      "name": "list_study_waivers",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/waivers",
+      "cli_subcommand": "study-waivers",
+      "skill": "inferbench-operator",
+      "description": "List Study waivers"
+    },
+    {
+      "name": "get_study_scorecard",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/scorecard",
+      "cli_subcommand": "study-scorecard",
+      "skill": "inferbench-operator",
+      "description": "Compute K-arm scorecard, CI and Pareto views"
+    },
+    {
+      "name": "select_study_winner",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/tracks/{track_ref}/select-winner",
+      "cli_subcommand": "study-select-winner",
+      "skill": "inferbench-operator",
+      "description": "Lock Track winner and final verdict"
+    },
+    {
+      "name": "assemble_study_finals",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/finals",
+      "cli_subcommand": "study-finals",
+      "skill": "inferbench-operator",
+      "description": "Assemble and confirm the Finals Track"
+    },
+    {
+      "name": "start_study_s4",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/s4",
+      "cli_subcommand": "study-s4",
+      "skill": "inferbench-operator",
+      "description": "Trigger S4 verification for a compliant arm"
+    },
+    {
+      "name": "promote_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/promote",
+      "cli_subcommand": "study-promote",
+      "skill": "inferbench-operator",
+      "description": "Two-phase idempotent seal/publish Study adoption"
+    },
+    {
+      "name": "rollback_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/rollback",
+      "cli_subcommand": "study-rollback",
+      "skill": "inferbench-operator",
+      "description": "Roll back a PROMOTED Study to its baseline arm"
+    },
+    {
+      "name": "get_study_arm_trace",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/trace",
+      "cli_subcommand": "study-trace",
+      "skill": "inferbench-operator",
+      "description": "Get Study arm run/trace manifest"
     }
   ],
   "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",

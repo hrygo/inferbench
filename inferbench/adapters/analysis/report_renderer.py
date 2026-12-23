@@ -155,3 +155,76 @@ class ReportRenderer:
             "summary": dict(report.summary),
         }
         return json.dumps(payload, ensure_ascii=False, indent=2) + "\n"
+
+    @staticmethod
+    def render_pareto_svg(scorecard: object) -> str:
+        data = scorecard.to_dict() if hasattr(scorecard, "to_dict") else dict(scorecard or {})
+        views = data.get("pareto_views") or []
+        if not views:
+            return "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"80\"><text x=\"10\" y=\"40\">No Pareto view</text></svg>"
+        view = views[0]
+        axes = view.get("axes") or []
+        points = view.get("points") or []
+        metrics = [a.get("metric") for a in axes]
+        xs = [float((p.get("metrics") or {}).get(metrics[0])) for p in points if isinstance((p.get("metrics") or {}).get(metrics[0]), (int, float))]
+        ys = [float((p.get("metrics") or {}).get(metrics[1] if len(metrics) > 1 else metrics[0])) for p in points if isinstance((p.get("metrics") or {}).get(metrics[1] if len(metrics) > 1 else metrics[0]), (int, float))]
+        minx, maxx = (min(xs), max(xs)) if xs else (0.0, 1.0)
+        miny, maxy = (min(ys), max(ys)) if ys else (0.0, 1.0)
+        def px(v: float) -> float: return 50 + (v - minx) / ((maxx - minx) or 1.0) * 560
+        def py(v: float) -> float: return 340 - (v - miny) / ((maxy - miny) or 1.0) * 280
+        glyphs: list[str] = []
+        for p in points:
+            m = p.get("metrics") or {}
+            xv, yv = m.get(metrics[0]), m.get(metrics[1] if len(metrics) > 1 else metrics[0])
+            if not isinstance(xv, (int, float)) or not isinstance(yv, (int, float)):
+                continue
+            fill = "none" if p.get("hollow") or p.get("ghost") else "#2563eb"
+            stroke = "#9ca3af" if p.get("ghost") else ("#6b7280" if p.get("hollow") else "#1d4ed8")
+            dash = " stroke-dasharray=\"6 4\"" if p.get("ghost") or p.get("hollow") else ""
+            opacity = "0.55" if p.get("ghost") or p.get("hollow") else "1"
+            glyphs.append(f"<circle cx=\"{px(float(xv)):.1f}\" cy=\"{py(float(yv)):.1f}\" r=\"6\" fill=\"{fill}\" stroke=\"{stroke}\" opacity=\"{opacity}\"{dash}/>"
+                           f"<text x=\"{px(float(xv)) + 9:.1f}\" y=\"{py(float(yv)) - 8:.1f}\" font-size=\"12\">{html.escape(str(p.get('label') or p.get('arm_id')))}</text>")
+        axis_text = " vs ".join(html.escape(str(a)) for a in metrics)
+        return ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"390\" role=\"img\" aria-label=\"Pareto frontier\">"
+                f"<text x=\"12\" y=\"18\" font-size=\"13\">{axis_text}</text>" + "".join(glyphs) + "</svg>")
+
+    def render_scorecard_markdown(self, scorecard: object, *, trace_base: str = "/v1/studies") -> str:
+        data = scorecard.to_dict() if hasattr(scorecard, "to_dict") else dict(scorecard or {})
+        lines = [f"# Study {data.get('study_id')} Scorecard", "",
+                 f"- Final verdict: **{data.get('final_verdict', 'PENDING')}**",
+                 f"- Baseline: `{data.get('baseline_arm_id')}`",
+                 f"- CI status: `{data.get('ci_status', 'not_available')}`", "",
+                 "| Arm | Role | Verdict | Goodput tok/s/GPU | TPOT P95 ms | Trace |",
+                 "|---|---|---|---:|---:|---|"]
+        for row in data.get("rows") or []:
+            m = row.get("metrics") or {}
+            link = f"{trace_base}/{data.get('study_id')}/arms/{row.get('arm_id')}/trace"
+            lines.append(f"| {row.get('label', row.get('arm_id'))} | {row.get('role', '')} | {row.get('verdict', 'PENDING')} | {m.get('goodput_tok_s_per_gpu', 'not_measured')} | {m.get('s2b_tpot_p95_ms', m.get('tpot_p95_ms', 'not_measured'))} | [requests.jsonl.gz]({link}) |")
+        lines.extend(["", "## Ghost Pareto Overlay (inline SVG)", "", self.render_pareto_svg(data), ""])
+        return "\n".join(lines)
+
+    def render_scorecard_html(self, scorecard: object, *, trace_base: str = "/v1/studies") -> str:
+        data = scorecard.to_dict() if hasattr(scorecard, "to_dict") else dict(scorecard or {})
+        rows = data.get("rows") or []
+        cell_parts: list[str] = []
+        for r in rows:
+            vals = (r.get("label") or r.get("arm_id"), r.get("role", ""), r.get("verdict", "PENDING"),
+                    (r.get("metrics") or {}).get("goodput_tok_s_per_gpu", "not_measured"),
+                    (r.get("metrics") or {}).get("s2b_tpot_p95_ms", (r.get("metrics") or {}).get("tpot_p95_ms", "not_measured")))
+            tds = "".join(f"<td>{html.escape(str(v))}</td>" for v in vals)
+            href = f"{trace_base}/{data.get('study_id')}/arms/{r.get('arm_id')}/trace"
+            cell_parts.append(f"<tr>{tds}<td><a href=\"{html.escape(href)}\">requests.jsonl.gz</a></td></tr>")
+        cells = "".join(cell_parts)
+        return ("<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\">"
+                f"<title>Study {html.escape(str(data.get('study_id')))} Scorecard</title></head><body>"
+                f"<h1>{html.escape(str(data.get('final_verdict', 'PENDING')))}</h1>"
+                "<table><thead><tr><th>Arm</th><th>Role</th><th>Verdict</th><th>Goodput</th><th>TPOT P95</th><th>Trace</th></tr></thead><tbody>"
+                + cells + "</tbody></table>" + self.render_pareto_svg(data) + "</body></html>\n")
+
+    def render_study_scorecard(self, scorecard: object, *, fmt: str = "markdown", trace_base: str = "/v1/studies") -> str:
+        data = scorecard.to_dict() if hasattr(scorecard, "to_dict") else dict(scorecard or {})
+        if fmt == "json":
+            return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+        if fmt == "html":
+            return self.render_scorecard_html(data, trace_base=trace_base)
+        return self.render_scorecard_markdown(data, trace_base=trace_base)
