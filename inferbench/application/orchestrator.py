@@ -832,13 +832,13 @@ class AutonomousRunUseCase:
                         },
                     )
                 except Exception as exc:
-                    logger.warning("Run monitor tick failed for run=%s node=%s: %s", run_id, node.node_id, exc)
+                    logger.warning("Run monitor tick failed for run=%s node=%s: %s", run_id, primary_nid, exc)
                     self._report_storage_failure(
                         component="run_monitor",
                         run_id=run_id,
                         experiment_id=experiment_id,
-                        stage_id=st_spec.stage_id,
-                        node_id=node.node_id,
+                        stage_id=stage_rec.stage_id,
+                        node_id=primary_nid,
                         exc=exc,
                     )
                 if self._is_aborted(experiment_id):

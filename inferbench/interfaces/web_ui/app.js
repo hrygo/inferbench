@@ -86,7 +86,8 @@ function wireKeyboardShortcuts() {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       if (!state.connected) return;
       const observeDialog = $("node-observe-dialog");
-      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open || (observeDialog && observeDialog.open)) return;
+      const usersDialog = $("users-dialog");
+      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open || (observeDialog && observeDialog.open) || (usersDialog && usersDialog.open)) return;
       ev.preventDefault();
       setView("runs", { preserveScroll: true });
       ui.expSearch.focus({ preventScroll: true });

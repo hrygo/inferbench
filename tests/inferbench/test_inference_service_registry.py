@@ -273,6 +273,326 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             self.assertEqual(r_del_ok.status_code, 200)
             self.assertTrue(r_del_ok.json()["deleted"])
 
+    def test_p0_1_multinode_run_telemetry_queries_all_member_nodes(self) -> None:
+        from inferbench.domain.models import (
+            ExperimentStatus,
+            GateVerdict,
+            LoadGenEngine,
+            LoadMode,
+            Run,
+            RunStage,
+            StageStatus,
+            TelemetrySample,
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, _client = self._build_ctrl(Path(td))
+            ctrl.repo.upsert_node(_make_node("node-p", "203.0.113.21"))
+            ctrl.repo.upsert_node(_make_node("node-d", "203.0.113.22"))
+            svc_rec = ctrl.create_service(
+                {
+                    "service_id": "svc_pd_tel",
+                    "display_name": "PD Telemetry Service",
+                    "source": "composite",
+                    "target_kind": "router",
+                    "entry_urls": [_url("http", "203.0.113.21", 8000)],
+                    "members": [
+                        {"node_id": "node-p", "role": "prefill", "physical_device_indices": [0, 1]},
+                        {"node_id": "node-d", "role": "decode", "physical_device_indices": [0, 1]},
+                    ],
+                }
+            )
+            planned = ctrl.plan_experiment(
+                {
+                    "name": "pd-telemetry-test",
+                    "stages": [
+                        {
+                            "stage_name": "s1",
+                            "service_id": svc_rec["service_id"],
+                            "profile": "ab",
+                            "model": "DeepSeek-R1",
+                            "target_urls": [_url("http", "203.0.113.21", 8000)],
+                        }
+                    ],
+                }
+            )
+            exp_id = planned["experiment"]["experiment_id"]
+            plan_id = planned["plan"]["plan_id"]
+            run_id = "run_pd_tel_1"
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            run_dir = ctrl.artifacts.init_run_dir(exp_id, run_id)
+            ctrl.repo.create_run(
+                Run(
+                    run_id=run_id,
+                    experiment_id=exp_id,
+                    plan_id=plan_id,
+                    idempotency_key="idem_pd_tel",
+                    load_mode=LoadMode.REMOTE,
+                    engine=LoadGenEngine.HTTPX,
+                    status=ExperimentStatus.COMPLETED,
+                    artifact_dir=str(run_dir),
+                    started_at=now_iso,
+                    ended_at=now_iso,
+                )
+            )
+            ctrl.repo.upsert_run_stage(
+                RunStage(
+                    stage_id="stg_1",
+                    run_id=run_id,
+                    seq_no=1,
+                    stage_name="s1",
+                    node_id="node-p",
+                    status=StageStatus.COMPLETED,
+                    gate_verdict=GateVerdict.PASS,
+                    started_at=now_iso,
+                    ended_at=now_iso,
+                )
+            )
+            ts_base = int(datetime.now(timezone.utc).timestamp() * 1_000_000_000)
+            ctrl.artifacts.append_telemetry(
+                run_dir,
+                [
+                    TelemetrySample(ts_ns=ts_base, node_id="node-p", vendor=Vendor.HYGON, card_util_avg_pct=72.0),
+                    TelemetrySample(ts_ns=ts_base + 1_000_000, node_id="node-d", vendor=Vendor.HYGON, card_util_avg_pct=84.0),
+                ],
+            )
+            tel = ctrl.get_run_telemetry(run_id)
+            seen_nodes = {s["node_id"] for s in tel["samples"]}
+            self.assertEqual(seen_nodes, {"node-p", "node-d"})
+
+    def test_p0_2_scoped_lease_visible_in_list_nodes_and_blocks_delete(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-a", "203.0.113.31"))
+
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            exp_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-a",
+                        device_scope=(0, 1, 2, 3),
+                        run_id="run_scoped_1",
+                        experiment_id="exp_scoped_1",
+                        idempotency_key="idem_scoped_1",
+                        holder="alice",
+                        owner_name="alice",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    )
+                ],
+                now_iso=now_iso,
+            )
+
+            nodes = ctrl.list_nodes()
+            node_a = next(n for n in nodes if n["node_id"] == "node-a")
+            self.assertEqual(len(node_a["active_lease_scopes"]), 1)
+            self.assertIsNotNone(node_a["active_lease"])
+            self.assertEqual(node_a["lease_holder"], "alice")
+
+            r_del_blocked = client.delete("/v1/nodes/node-a", headers=headers)
+            self.assertEqual(r_del_blocked.status_code, 409)
+            self.assertIn("run_scoped_1", r_del_blocked.text)
+
+            ctrl.service_repo.release_lease_scopes("run_scoped_1")
+            r_del_ok = client.delete("/v1/nodes/node-a", headers=headers)
+            self.assertEqual(r_del_ok.status_code, 200)
+            self.assertTrue(r_del_ok.json()["deleted"])
+
+    def test_p0_3_router_entry_urls_exclude_workers_and_override_replaces(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("R-01", "203.0.113.40"))
+            ctrl.repo.upsert_node(_make_node("P-01", "203.0.113.41"))
+            ctrl.repo.upsert_node(_make_node("D-01", "203.0.113.42"))
+
+            router_url = _url("http", "203.0.113.40", 8000)
+            prefill_url = _url("http", "203.0.113.41", 30000)
+            decode_url = _url("http", "203.0.113.42", 30000)
+
+            ctrl.ingest_node_topology(
+                "R-01",
+                _snap(
+                    "R-01",
+                    "203.0.113.40",
+                    [
+                        {
+                            "instance_id": "R-01:sglang_router:8000",
+                            "node_id": "R-01",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [8000],
+                            "cluster_hint": "pd-entry-test",
+                            "upstream_targets": [f"prefill:{prefill_url}#8998", f"decode:{decode_url}"],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "r_ep",
+                                    "kind": "openai_api",
+                                    "url": router_url,
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            ctrl.ingest_node_topology(
+                "P-01",
+                _snap(
+                    "P-01",
+                    "203.0.113.41",
+                    [
+                        {
+                            "instance_id": "P-01:sglang:30000",
+                            "node_id": "P-01",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "cluster_hint": "pd-entry-test",
+                            "parallelism": {"tp_size": 8, "disaggregation_mode": "prefill", "bootstrap_port": 8998},
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "p_ep",
+                                    "kind": "openai_api",
+                                    "url": prefill_url,
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            ctrl.ingest_node_topology(
+                "D-01",
+                _snap(
+                    "D-01",
+                    "203.0.113.42",
+                    [
+                        {
+                            "instance_id": "D-01:sglang:30000",
+                            "node_id": "D-01",
+                            "engine": "sglang",
+                            "role": "decode",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "cluster_hint": "pd-entry-test",
+                            "parallelism": {"tp_size": 8, "disaggregation_mode": "decode"},
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "d_ep",
+                                    "kind": "openai_api",
+                                    "url": decode_url,
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            r_list = client.get("/v1/services?source=discovered", headers=headers)
+            self.assertEqual(r_list.status_code, 200)
+            svcs = r_list.json()["services"]
+            self.assertEqual(len(svcs), 1)
+            svc = svcs[0]
+            self.assertEqual(svc["entry_urls"], [router_url])
+            self.assertNotIn(prefill_url, svc["entry_urls"])
+            self.assertNotIn(decode_url, svc["entry_urls"])
+
+            # Override entry_urls -> replaces instead of concatenating after re-sync
+            vip_url = _url("https", "vip.example.invalid", 8443)
+            r_patch = client.patch(
+                f"/v1/services/{svc['service_id']}",
+                json={"entry_urls": [vip_url]},
+                headers=headers,
+            )
+            self.assertEqual(r_patch.status_code, 200, r_patch.text)
+            client.post("/v1/services/sync", headers=headers)
+            r_after = client.get(f"/v1/services/{svc['service_id']}", headers=headers)
+            self.assertEqual(r_after.json()["entry_urls"], [vip_url])
+            self.assertEqual(r_after.json()["effective_entry_urls"], [vip_url])
+
+    def test_p1_1_external_gateway_checkpoint_error_does_not_raise_unbound_local(self) -> None:
+        from typing import Any
+
+        from inferbench.domain.models import ExperimentStatus, LoadGenEngine, LoadMode, NormalizedBenchResult
+
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, _client = self._build_ctrl(Path(td))
+            gw_url = _url("https", "gw-only.example.invalid")
+            ctrl.create_service(
+                {
+                    "service_id": "svc_gw_ckpt",
+                    "display_name": "Gateway Only",
+                    "source": "external_gateway",
+                    "target_kind": "gateway",
+                    "entry_urls": [gw_url],
+                    "members": [],
+                }
+            )
+            planned = ctrl.plan_experiment(
+                {
+                    "name": "gw-ckpt-regression",
+                    "stages": [
+                        {
+                            "stage_name": "s1",
+                            "service_id": "svc_gw_ckpt",
+                            "profile": "ab",
+                            "model": "DeepSeek-R1",
+                            "target_urls": [gw_url],
+                            "concurrency": 1,
+                            "num_requests": 1,
+                        }
+                    ],
+                }
+            )
+            exp_id = planned["experiment"]["experiment_id"]
+            expected_ver = planned["experiment"]["resource_version"]
+
+            from types import SimpleNamespace
+
+            def _fake_run(req: Any, **_kwargs: Any) -> Any:
+                return SimpleNamespace(
+                    normalized=NormalizedBenchResult(
+                        engine=LoadGenEngine.HTTPX,
+                        profile=req.profile,
+                        load_mode=LoadMode.REMOTE,
+                        model=req.model,
+                        concurrency=req.concurrency,
+                        total_requests=1,
+                        ok_count=1,
+                        error_count=0,
+                        wall_sec=0.1,
+                        ttft_p95_ms=50.0,
+                        tpot_p95_ms=10.0,
+                        agg_output_tps=100.0,
+                    ),
+                    traces=(),
+                )
+
+            orig_write_json = ctrl.artifacts.write_json
+
+            def _flaky_write_json(run_dir: Path, name: str, payload: Any) -> Path:
+                if name == "checkpoint.json":
+                    raise OSError("simulated checkpoint disk error")
+                return orig_write_json(run_dir, name, payload)
+
+            ctrl.router.run = _fake_run  # type: ignore[method-assign]
+            ctrl.artifacts.write_json = _flaky_write_json  # type: ignore[method-assign]
+
+            run = ctrl.orchestrator.confirm_and_run(
+                exp_id,
+                expected_version=expected_ver,
+                idempotency_key="idem_gw_ckpt_1",
+            )
+            self.assertEqual(run.status, ExperimentStatus.COMPLETED)
+
 
 if __name__ == "__main__":
     unittest.main()
