@@ -27,16 +27,15 @@ function shellSingleQuote(value) {
 function buildOnboardingGuide() {
   const origin = controlOrigin();
   return [
-    "# 1) 将 <YOUR_PERSONAL_TOKEN> 替换为管理员另行发送的个人访问令牌",
-    "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
-    "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'",
+    "# 1) 在工作目录解压管理员发送的 inferbench-agent-skills.zip",
+    "#    建议将包内 AGENTS.md 放到工作目录根目录，技能目录放到 .agents/skills/",
+    "mkdir -p .agents/skills \\",
+    "  && unzip -qo inferbench-agent-skills.zip -d .agents/skills \\",
+    "  && mv -f .agents/skills/AGENTS.md ./AGENTS.md",
     "",
-    "# 2) 在线拉取并安装 Agent Skills 到当前项目 .agents/",
-    'curl -fsSL -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/agent/bundle" -o /tmp/inferbench-skills.zip \\',
-    "  && mkdir -p .agents/skills \\",
-    "  && unzip -qo /tmp/inferbench-skills.zip -d .agents/skills \\",
-    "  && mv -f .agents/skills/AGENTS.md .agents/AGENTS.md \\",
-    "  && rm -f /tmp/inferbench-skills.zip"
+    "# 2) 配置控制面地址与个人访问令牌（将 <YOUR_PERSONAL_TOKEN> 替换为管理员发送的密钥）",
+    "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
+    "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'"
   ].join("\n");
 }
 
@@ -162,8 +161,8 @@ function renderUsersMeHeader() {
   if (titleEl) titleEl.textContent = admin ? "用户与访问控制" : "账号与远程接入";
   if (subEl) {
     subEl.textContent = admin
-      ? "管理成员个人访问令牌、状态与权限，并凭据分离交付远程接入指引或离线 Agent Skills 包。"
-      : "查看当前身份，配置远端地址与个人令牌，并拉取或下载 Agent Skills 工具包。";
+      ? "管理成员个人访问令牌、状态与权限，并通过分发密钥与 Agent Skills 包指引用户接入。"
+      : "查看当前身份、下载 Agent Skills 包，并按指引解压安装与配置远程访问令牌。";
   }
   if (headIcon) headIcon.setAttribute("href", admin ? "#ic-users" : "#ic-key");
   if (tabsWrap) tabsWrap.hidden = !admin;
@@ -578,7 +577,7 @@ function wireUsersEvents() {
   if (copyGuide) {
     copyGuide.addEventListener("click", () => {
       const text = ($("users-onboarding-guide") && $("users-onboarding-guide").textContent) || buildOnboardingGuide();
-      copyTextWithToast(text, "远程接入指引");
+      copyTextWithToast(text, "Skills 安装指引");
     });
   }
 
@@ -593,7 +592,7 @@ function wireUsersEvents() {
   if (copyIssuedGuide) {
     copyIssuedGuide.addEventListener("click", () => {
       const text = ($("users-issued-guide") && $("users-issued-guide").textContent) || buildOnboardingGuide();
-      copyTextWithToast(text, "不含令牌的接入指引");
+      copyTextWithToast(text, "用户安装指引（不含明文令牌）");
     });
   }
 

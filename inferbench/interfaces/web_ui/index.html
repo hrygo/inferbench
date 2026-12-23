@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r30" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r31" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -760,6 +760,7 @@
                 </button>
               </div>
 
+              <div id="compose-service-banner" class="compose-service-banner" hidden role="status" aria-live="polite"></div>
               <div id="compose-node-cards" class="node-picker-grid" role="radiogroup" aria-label="选择目标节点"></div>
               <div class="sr-sync">
                 <label for="qp-node">目标节点</label>
@@ -1594,10 +1595,20 @@
                 <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
                 <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
               </select>
+              <p class="field-hint">仅当成员卡号具备权威归属（smi/device_mount）时生效，否则自动降级整机锁。</p>
+            </div>
+            <div class="form-field" id="svc-status-field" hidden>
+              <label for="svc-status-input">服务状态</label>
+              <select id="svc-status-input">
+                <option value="active">active（启用）</option>
+                <option value="stale">stale（过期）</option>
+                <option value="archived">archived（已归档）</option>
+              </select>
             </div>
             <div class="form-field form-field--wide">
               <label for="svc-members-input">成员节点 ID <span class="field-optional">逗号分隔，可选</span></label>
               <input id="svc-members-input" type="text" placeholder="如 node-1,node-2" autocomplete="off" spellcheck="false" />
+              <p class="field-hint">外部网关留空；路由或直连服务至少填写一个在线节点 ID。</p>
             </div>
           </div>
           <p id="add-service-error" class="form-error" role="alert" hidden></p>
@@ -1614,6 +1625,40 @@
     </div>
   </dialog>
 
+  <!-- Dialog 6b: Confirm Archive / Remove Logical Inference Service -->
+  <dialog id="service-delete-dialog" class="action-dialog modal--sm" data-tone="danger" closedby="any" aria-labelledby="service-delete-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem modal-emblem--danger" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-trash"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <p class="dialog-kicker dialog-kicker--danger" id="service-delete-kicker">确认操作 · 移除服务</p>
+            <h2 id="service-delete-title">确认移除该推理服务？</h2>
+          </div>
+        </div>
+        <button class="dialog-close-btn" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body modal-body--compact">
+        <p class="action-copy" id="service-delete-copy">存在活跃实验租约的服务受保护，无法移除。</p>
+        <dl id="service-delete-facts" class="action-facts"></dl>
+        <p id="service-delete-error" class="form-error" role="alert" hidden></p>
+      </div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-service-delete-cancel" type="button">取消</button>
+          <button class="btn btn--danger btn--small" id="btn-service-delete-submit" type="button">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
+            <span class="btn-label">确认移除</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
   <!-- Dialog 7: Account, Remote API Onboarding & User Management Workbench -->
   <dialog class="action-dialog modal--xl users-dialog" id="users-dialog" closedby="any" aria-labelledby="users-dialog-title">
     <div class="modal-shell users-dialog-shell">
@@ -1624,7 +1669,7 @@
           </span>
           <div class="modal-head-copy users-head-copy">
             <h2 id="users-dialog-title">用户与访问控制</h2>
-            <p class="modal-head-sub users-head-sub" id="users-dialog-sub">管理成员个人访问令牌，或获取纯 Remote API 接入凭据与 Agent Skills。</p>
+            <p class="modal-head-sub users-head-sub" id="users-dialog-sub">管理成员个人访问令牌，并通过分发密钥与 Agent Skills 包指引用户接入。</p>
           </div>
         </div>
         <button class="dialog-close-btn" id="btn-users-close-x" type="button" aria-label="关闭窗口">
@@ -1676,7 +1721,7 @@
                     <strong id="users-issued-title">新签发令牌</strong>
                     <span class="token-once-pill">仅显示一次</span>
                   </div>
-                  <p class="token-vault-sub">建议与接入指引分开私发给成员，关闭后将无法再次查看明文。</p>
+                  <p class="token-vault-sub">下载 Skills 包 (.zip) 后，与本令牌及下方安装指引一并发给成员（建议令牌单独私发），关闭后无法再次查看明文。</p>
                 </div>
               </div>
               <button class="dialog-close-btn" id="btn-users-dismiss-issued" type="button" aria-label="收起令牌提示" title="我已保存，收起">
@@ -1702,12 +1747,12 @@
               <div class="users-terminal-head">
                 <span class="users-terminal-label">
                   <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-                  <span>交付指引（不含明文令牌 · 凭据分离）</span>
+                  <span>用户安装指引（不含明文令牌）</span>
                 </span>
                 <div class="users-terminal-actions">
                   <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-guide" type="button">
                     <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                    <span class="btn-label">复制接入指引</span>
+                    <span class="btn-label">复制安装指引</span>
                   </button>
                   <button class="btn btn--secondary btn--small" id="btn-users-issued-download-skills" type="button">
                     <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
@@ -1716,7 +1761,7 @@
                 </div>
               </div>
               <pre id="users-issued-guide" translate="no"></pre>
-              <p class="users-terminal-note">方式一：将上方指引与个人令牌分开发给用户，用户替换 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 后执行即可拉取并安装；方式二：直接下载 <code>.zip</code> 与令牌一起发给用户。</p>
+              <p class="users-terminal-note">分发方式：下载 <code>inferbench-agent-skills.zip</code> 与个人令牌一并发给用户；建议用户将包内 <code>AGENTS.md</code> 放到工作目录根目录，并替换 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 后执行。</p>
             </div>
           </section>
 
@@ -1789,35 +1834,35 @@
             </button>
           </div>
 
-          <div class="users-terminal-card">
-            <div class="users-terminal-head">
-              <span class="users-terminal-label">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-                <span>方式一 · 终端在线拉取并安装 Agent Skills（纯 Remote API，零 CLI）</span>
-              </span>
-              <button class="btn btn--secondary btn--small" id="btn-users-copy-guide" type="button">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                <span class="btn-label">复制接入指引</span>
-              </button>
-            </div>
-            <pre id="users-onboarding-guide" translate="no"></pre>
-            <p class="users-terminal-note">将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后在本机终端执行，即可配置 <code>INFERBENCH_CONTROL_URL</code> / <code>INFERBENCH_TOKEN</code> 并将 Skills 安装至 <code>.agents/</code>。</p>
-          </div>
-
           <div class="account-resource-card">
             <div class="account-resource-main">
               <span class="account-resource-icon" aria-hidden="true">
                 <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-package"></use></svg>
               </span>
               <div>
-                <strong>方式二 · 离线分发 Agent Skills 包 (.zip)</strong>
-                <p>直接下载 <code>.zip</code> 与个人令牌一起发给用户，解压至 <code>.agents/</code> 并配置 <code>INFERBENCH_CONTROL_URL</code> 与 <code>INFERBENCH_TOKEN</code> 后即可使用。</p>
+                <strong>Agent Skills 工具包 (.zip)</strong>
+                <p>下载 <code>inferbench-agent-skills.zip</code> 分发给成员或在本机解压安装；建议将包内 <code>AGENTS.md</code> 放到工作目录根目录。</p>
               </div>
             </div>
             <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">
               <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-              <span class="btn-label">下载 Skills 包</span>
+              <span class="btn-label">下载 Skills 包 (.zip)</span>
             </button>
+          </div>
+
+          <div class="users-terminal-card">
+            <div class="users-terminal-head">
+              <span class="users-terminal-label">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+                <span>Skills 安装与远程接入指引（纯 Remote API，零 CLI）</span>
+              </span>
+              <button class="btn btn--secondary btn--small" id="btn-users-copy-guide" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                <span class="btn-label">复制安装指引</span>
+              </button>
+            </div>
+            <pre id="users-onboarding-guide" translate="no"></pre>
+            <p class="users-terminal-note">将收到的 <code>inferbench-agent-skills.zip</code> 解压至 <code>.agents/skills</code>，把包内 <code>AGENTS.md</code> 放到工作目录根目录，并将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后执行。</p>
           </div>
         </section>
       </div>
@@ -1837,15 +1882,15 @@
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261222r30"></script>
-  <script src="./app-compose.js?v=20261222r22"></script>
+  <script src="./app-compose.js?v=20261222r31"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
   <script src="./app-node-observe.js?v=20261222r27"></script>
-  <script src="./app-runs.js?v=20261222r29"></script>
+  <script src="./app-runs.js?v=20261222r31"></script>
   <script src="./app-nodes.js?v=20261222r27"></script>
-  <script src="./app-services.js?v=20261222r27"></script>
-  <script src="./app-topology.js?v=20261222r24"></script>
+  <script src="./app-services.js?v=20261222r31"></script>
+  <script src="./app-topology.js?v=20261222r31"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-users.js?v=20261222r30"></script>
+  <script src="./app-users.js?v=20261222r32"></script>
   <script src="./app-workspace.js?v=20261222r27"></script>
   <script src="./app.js?v=20261222r28"></script>
 </body>

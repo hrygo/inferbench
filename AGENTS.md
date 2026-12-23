@@ -2,6 +2,8 @@
 
 本文件面向在 InferBench 仓库及内网离线控制面环境工作的 AI Agent，仅记录当前生效的架构边界、路由约定、安全红线、同步矩阵与验收命令。
 
+> **工作目录放置建议**：若您通过管理员分发的 `inferbench-agent-skills.zip` 接入 InferBench，建议将本 `AGENTS.md` 放到项目**工作目录根目录**（`./AGENTS.md`），并将其余技能目录解压至 `.agents/skills/`，以便本地 AI Agent 自动发现规则与全部技能。
+
 ## 1. 仓库定位与架构边界
 
 - **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.1.0`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
