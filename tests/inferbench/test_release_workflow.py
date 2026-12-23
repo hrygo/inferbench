@@ -262,7 +262,7 @@ def test_release_inventory_documents_every_published_asset() -> None:
     assert len(agent_rows) == 2
     for agent_row in agent_rows:
         assert "独立" in agent_row and "完整" in agent_row
-        assert "10 个 Agent Skills" in agent_row and "AGENTS.md" in agent_row
+        assert "11 个 Agent Skills" in agent_row and "AGENTS.md" in agent_row
     assert "offline-kit" not in inventory
     assert "inferbench-control-" not in inventory
     assert "8 个 Skills" not in inventory

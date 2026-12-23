@@ -24,6 +24,7 @@ SKILL_NAMES = {
     "inferbench-init",
     "inferbench-fleet",
     "inferbench-loadgen",
+    "inferbench-study",
     "inferbench-observability",
     "inferbench-topology",
     "inferbench-analysis",
@@ -77,6 +78,7 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_services.py",
         "routes_agent.py",
         "routes_users.py",
+        "routes_studies.py",
     ):
         txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
         for method, path in pattern.findall(txt):
@@ -89,6 +91,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in (
             "inferbench-operator",
             "inferbench-loadgen",
+            "inferbench-study",
             "inferbench-fleet",
             "inferbench-observability",
             "inferbench-topology",
@@ -131,6 +134,21 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("inferbench-init", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-observability", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-study", _skill_text("inferbench-operator"))
+
+        study = _skill_text("inferbench-study")
+        for token in (
+            "two_arm_ab",
+            "multi_arm_matrix",
+            "ofat_orthogonal",
+            "multi_track_tournament",
+            "/v1/studies",
+            "study-create",
+            "study-validate",
+            "interactive-intake-protocol.md",
+            "study-spec-schema-and-examples.md",
+        ):
+            self.assertIn(token, study)
 
         init_skill = _skill_text("inferbench-init")
         for token in (
@@ -292,7 +310,7 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 46)
+        self.assertEqual(len(contract["tools"]), 67)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
@@ -316,7 +334,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("52 个 Control Plane 工具", overview)
+        self.assertIn("73 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)

@@ -9,6 +9,7 @@ const VIEW_META = {
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
   topology: { title: "推理拓扑", subtitle: "跨节点推理引擎架构、PD/DP 分离关系与可用端点。" },
   activity: { title: "实时活动", subtitle: "状态变更事件流与连接诊断。" }
+  ,studies: { title: "多臂研究", subtitle: "Study 生命周期、可比性门禁、记分卡与 Ghost 帕累托。" }
 };
 
 function initWorkspaceUi() {
@@ -130,6 +131,7 @@ function setView(viewName, options) {
   if (target === "services" && typeof loadServices === "function") void loadServices();
   if (target === "topology" && typeof loadGlobalTopology === "function") void loadGlobalTopology();
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
+  if (target === "studies" && typeof loadStudies === "function") void loadStudies();
   if (!opts.skipHistory) {
     const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
     window.history.replaceState(null, "", nextUrl);

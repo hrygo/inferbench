@@ -10,6 +10,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from inferbench.interfaces.cli.study_http_client import StudyHttpClientMixin
+
 
 class ControlApiError(RuntimeError):
     """Raised when the Control Plane returns a non-2xx HTTP response or network error."""
@@ -85,7 +87,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     return merged
 
 
-class ControlPlaneHttpClient:
+class ControlPlaneHttpClient(StudyHttpClientMixin):
     """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(
@@ -382,8 +384,9 @@ class ControlPlaneHttpClient:
             "POST", f"/v1/services/{urllib.parse.quote(service_id)}/rediscover"
         )
 
-    def list_experiments(self) -> list[dict[str, Any]]:
-        return self.request_json("GET", "/v1/experiments")
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
+        suffix = "?include_study_arms=true" if include_study_arms else ""
+        return self.request_json("GET", f"/v1/experiments{suffix}")
 
     def list_atoms(self, *, category: str | None = None) -> dict[str, Any]:
         suffix = f"?category={urllib.parse.quote(category)}" if category else ""

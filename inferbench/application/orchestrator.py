@@ -6,6 +6,7 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -541,6 +542,7 @@ class AutonomousRunUseCase:
         lease_ttl_sec: int = 600,
         lease_holder: str = "",
         reservation: RunReservation | None = None,
+        allow_terminal_existing: bool = False,
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
@@ -566,7 +568,11 @@ class AutonomousRunUseCase:
             raise ValueError(
                 f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp_snapshot.resource_version}"
             )
-        if exp_snapshot.status != ExperimentStatus.DRAFT:
+        reopen_terminal = bool(
+            allow_terminal_existing
+            and exp_snapshot.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+        )
+        if exp_snapshot.status != ExperimentStatus.DRAFT and not reopen_terminal:
             if reservation is not None:
                 self._release_reservation(reservation)
             raise ValueError(
@@ -703,17 +709,24 @@ class AutonomousRunUseCase:
         primary_stage = plan.stages[0]
         exp: Experiment | None = None
         try:
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=expected_version,
-                new_status=ExperimentStatus.CONFIRMED,
-                confirmed_at=now_iso,
-            )
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=exp.resource_version,
-                new_status=ExperimentStatus.RUNNING,
-            )
+            if reopen_terminal:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
+            else:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.CONFIRMED,
+                    confirmed_at=now_iso,
+                )
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=exp.resource_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
             run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
             self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
             run = Run(
@@ -931,6 +944,7 @@ class AutonomousRunUseCase:
         hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
+        peak_state: dict[str, float] | None = None,
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
@@ -938,6 +952,14 @@ class AutonomousRunUseCase:
         eff_nodes = list(stage_nodes) if stage_nodes is not None else ([node] if node is not None else [])
         use_fanout = len(eff_nodes) > 1 or bool(member_devices)
         primary_node_id = node.node_id if node is not None else (eff_nodes[0].node_id if eff_nodes else "")
+
+        def _record_peak(sample: Any, scoped_hbm: Any = None) -> None:
+            if peak_state is None:
+                return
+            hbm_value = scoped_hbm if scoped_hbm is not None else sample.hbm_peak_pct
+            for key, value in (("hbm_peak_pct", hbm_value), ("ram_peak_pct", sample.host_ram_pct)):
+                if value is not None:
+                    peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
 
         def _trip(reason: str) -> None:
             if not tripped_reasons:
@@ -1000,6 +1022,7 @@ class AutonomousRunUseCase:
                             _trip("TELEMETRY_COLLECTION_FAILED:" + ",".join(sorted(agg.errors)))
                             break
                         for rec in agg.records:
+                            _record_peak(rec.sample, rec.scoped_hbm_peak_pct)
                             self._artifacts.append_telemetry(run_dir, [rec.sample])
                             self._persist_telemetry_sample(
                                 run_id=run_id,
@@ -1050,6 +1073,7 @@ class AutonomousRunUseCase:
                         continue
 
                     sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    _record_peak(sample)
                     self._artifacts.append_telemetry(run_dir, [sample])
                     self._persist_telemetry_sample(
                         run_id=run_id,
@@ -1199,6 +1223,7 @@ class AutonomousRunUseCase:
                 else f"{run_id}_{spec.seq_no}"
             )
             last_failure_metrics = {}
+            peak_state: dict[str, float] = {}
             try:
                 sample_before: Any = None
                 agg_before: Any = None
@@ -1218,6 +1243,10 @@ class AutonomousRunUseCase:
                             + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_before.errors.items()))
                         )
                     for rec in agg_before.records:
+                        scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                        for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
                         self._artifacts.append_telemetry(run_dir, [rec.sample])
                         self._persist_telemetry_sample(
                             run_id=run_id,
@@ -1232,6 +1261,9 @@ class AutonomousRunUseCase:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
                     sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    for key, value in (("hbm_peak_pct", sample_before.hbm_peak_pct), ("ram_peak_pct", sample_before.host_ram_pct)):
+                        if value is not None:
+                            peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
                     self._artifacts.append_telemetry(run_dir, [sample_before])
                     self._persist_telemetry_sample(
                         run_id=run_id,
@@ -1318,6 +1350,7 @@ class AutonomousRunUseCase:
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
+                    peak_state=peak_state,
                 )
 
                 if lease_guard is not None:
@@ -1368,6 +1401,11 @@ class AutonomousRunUseCase:
                     normalized = res.normalized
                     traces = res.traces
 
+                if stop_mon is not None:
+                    stop_mon.set()
+                if mon_thread is not None:
+                    mon_thread.join(timeout=2.0)
+
                 sample_after: Any = None
                 agg_after: Any = None
                 if use_fanout and eff_nodes:
@@ -1385,6 +1423,10 @@ class AutonomousRunUseCase:
                             + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_after.errors.items()))
                         )
                     for rec in agg_after.records:
+                        scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                        for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
                         self._artifacts.append_telemetry(run_dir, [rec.sample])
                         self._persist_telemetry_sample(
                             run_id=run_id,
@@ -1398,6 +1440,9 @@ class AutonomousRunUseCase:
                         sample_after = agg_after.records[0].sample
                 elif node is not None:
                     sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    for key, value in (("hbm_peak_pct", sample_after.hbm_peak_pct), ("ram_peak_pct", sample_after.host_ram_pct)):
+                        if value is not None:
+                            peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
                     self._artifacts.append_telemetry(run_dir, [sample_after])
                     self._persist_telemetry_sample(
                         run_id=run_id,
@@ -1415,10 +1460,16 @@ class AutonomousRunUseCase:
                     if agg_after.hbm_peak_pct is not None:
                         cur_hbm = normalized.hbm_peak_pct
                         svc_updates["hbm_peak_pct"] = max(float(cur_hbm), float(agg_after.hbm_peak_pct)) if cur_hbm is not None else float(agg_after.hbm_peak_pct)
+                    if peak_state.get("hbm_peak_pct") is not None:
+                        cur_hbm = svc_updates.get("hbm_peak_pct", normalized.hbm_peak_pct)
+                        svc_updates["hbm_peak_pct"] = max(float(cur_hbm), peak_state["hbm_peak_pct"]) if cur_hbm is not None else peak_state["hbm_peak_pct"]
+                    if peak_state.get("ram_peak_pct") is not None:
+                        cur_ram = normalized.ram_peak_pct
+                        svc_updates["ram_peak_pct"] = max(float(cur_ram), peak_state["ram_peak_pct"]) if cur_ram is not None else peak_state["ram_peak_pct"]
                     svc_updates["extra"] = {**normalized.extra, "service_telemetry": agg_after.to_dict()}
                     normalized = replace(normalized, **svc_updates)
                 elif sample_before is not None and sample_after is not None:
-                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
+                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after, peak_state)
                 stage_extra_meta = {}
                 for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
                     if meta_key in spec.extra_params and meta_key not in normalized.extra:
@@ -1860,6 +1911,7 @@ class AutonomousRunUseCase:
         normalized: NormalizedBenchResult,
         sample_before: Any,
         sample_after: Any,
+        peak_state: Mapping[str, float] | None = None,
     ) -> NormalizedBenchResult:
         updates: dict[str, Any] = {}
         before_retracted = getattr(sample_before, "engine_retracted_total", None)
@@ -1870,4 +1922,12 @@ class AutonomousRunUseCase:
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
         if cache_hit is not None:
             updates["cache_hit_rate"] = float(cache_hit)
+        hbm_values = [normalized.hbm_peak_pct, getattr(sample_before, "hbm_peak_pct", None), getattr(sample_after, "hbm_peak_pct", None), (peak_state or {}).get("hbm_peak_pct")]
+        hbm_values = [float(value) for value in hbm_values if value is not None]
+        if hbm_values:
+            updates["hbm_peak_pct"] = max(hbm_values)
+        ram_values = [normalized.ram_peak_pct, getattr(sample_before, "host_ram_pct", None), getattr(sample_after, "host_ram_pct", None), (peak_state or {}).get("ram_peak_pct")]
+        ram_values = [float(value) for value in ram_values if value is not None]
+        if ram_values:
+            updates["ram_peak_pct"] = max(ram_values)
         return replace(normalized, **updates) if updates else normalized

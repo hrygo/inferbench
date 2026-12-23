@@ -760,6 +760,10 @@
           <span>算力节点</span>
           <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
         </button>
+        <button class="nav-item" type="button" data-view-target="studies" title="多臂 Study">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
+          <span>多臂研究</span>
+        </button>
         <button class="nav-item" type="button" data-view-target="services" title="推理服务">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
           <span>推理服务</span>
@@ -1538,6 +1542,71 @@
         <div id="topo-subpanel" class="topo-subpanel" hidden></div>
       </section>
 
+      <section id="view-studies" class="app-view" data-view-panel="studies" hidden>
+        <div class="study-layout">
+          <section class="panel study-main-panel" aria-label="多臂 Study 工作台">
+            <div class="study-toolbar">
+              <label>当前 Study <select id="study-select" aria-label="选择 Study"></select></label>
+              <button class="btn btn--secondary" id="study-refresh" type="button">刷新</button>
+              <span class="status-pill" id="study-status-badge">未选择</span>
+            </div>
+            <div id="study-message" class="study-message" role="status" aria-live="polite"></div>
+            <div id="study-gate" class="study-gate" hidden></div>
+            <div id="study-summary" class="study-summary"></div>
+            <div class="study-actions">
+              <button class="btn btn--secondary" type="button" data-study-action="validate">静态校验</button>
+              <button class="btn btn--secondary" type="button" data-study-action="preflight">臂 Preflight</button>
+              <button class="btn btn--secondary" type="button" data-study-action="preflight-dry-run">Preflight Dry Run</button>
+              <button class="btn btn--primary" type="button" data-study-action="confirm">确认启动</button>
+              <button class="btn btn--secondary" type="button" data-study-action="resume">Resume</button>
+              <button class="btn btn--secondary" type="button" data-study-action="retry">重试臂</button>
+              <button class="btn btn--secondary" type="button" data-study-action="skip">跳过臂</button>
+              <button class="btn btn--danger" type="button" data-study-action="abort">中止 Study</button>
+              <button class="btn btn--secondary" type="button" data-study-action="waiver">记录豁免</button>
+              <button class="btn btn--secondary" type="button" data-study-action="select-winner">锁定胜者</button>
+              <button class="btn btn--secondary" type="button" data-study-action="finals">装配 Finals</button>
+              <button class="btn btn--secondary" type="button" data-study-action="s4">触发 S4</button>
+              <button class="btn btn--secondary" type="button" data-study-action="promote-seal">Phase 1 Seal</button>
+              <button class="btn btn--primary" type="button" data-study-action="promote-publish">Phase 2 Publish</button>
+              <button class="btn btn--primary" type="button" data-study-action="promote-all">Seal + Publish</button>
+              <button class="btn btn--danger" type="button" data-study-action="rollback">一键回滚</button>
+            </div>
+            <details class="study-inputs" open>
+              <summary>操作参数（arm / track / winner / baseline / reason / waiver / gate token）</summary>
+              <div class="study-input-grid">
+                <label>arm <input id="study-arm" placeholder="A0 或 ARM-..." autocomplete="off"></label>
+                <label>track <input id="study-track" placeholder="DP4+EP4 或 TRK-..." autocomplete="off"></label>
+                <label>winner(s) <input id="study-winner" placeholder="DP-Prod,DP-Alt" autocomplete="off"></label>
+                <label>baseline <input id="study-baseline" placeholder="A0" autocomplete="off"></label>
+                <label>reason <input id="study-reason" placeholder="审批 / 故障说明" autocomplete="off"></label>
+                <label>waiver <select id="study-waiver-code"><option>COMPARABILITY_SUITE_MISMATCH</option><option>COMPARABILITY_ENV_MISMATCH</option><option>GENERIC_SCOPE_OVERRIDE</option><option>FINALS_WINDOW_EXPIRED</option></select></label>
+                <label>gate_token <input id="study-token" type="password" autocomplete="off" placeholder="from callback / SSE"></label>
+                <label>node_ids <input id="study-node-ids" placeholder="node-1,node-2" autocomplete="off"></label>
+                <label>atoms <input id="study-atoms" placeholder="a,b" autocomplete="off"></label>
+                <label>switch mode <input id="study-switch-mode" placeholder="default / rolling" autocomplete="off"></label>
+                <label><input id="study-auto-resume" type="checkbox"> auto_resume_if_idle</label>
+                <label>approved Wave arms (JSON) <input id="study-approved-wave-arms" placeholder='[{"label":"B1","role":"challenger"}]' autocomplete="off"></label>
+                <label>final_verdict_type <select id="study-final-verdict-type"><option value="">auto</option><option>SINGLE_WINNER</option><option>DUAL_POOL_COMPLEMENTARY</option><option>INCONCLUSIVE</option></select></label>
+                <label>routing_split_policy (JSON) <input id="study-routing-policy" placeholder='{"c_star":4,"low_concurrency_arm":"A0","high_concurrency_arm":"B0","high_concurrency_min":5}' autocomplete="off"></label>
+              </div>
+            </details>
+            <div class="study-scorecard-wrap">
+              <div class="study-scorecard-head"><h2>多臂记分卡</h2><button class="btn btn--secondary" id="study-score-btn" type="button">计算记分卡</button></div>
+              <div id="study-scorecard"></div>
+              <div id="study-svg" class="study-pareto"></div>
+            </div>
+          </section>
+          <aside class="panel study-side-panel" aria-label="Study 创建与事件">
+            <h2>Canonical Study Spec（YAML / JSON）</h2>
+            <p class="study-muted">零依赖 YAML 子集：支持块映射、块列表与行内 {k: v} / [a, b]。创建入口 POST /v1/studies。</p>
+            <textarea id="study-yaml" rows="16" spellcheck="false" placeholder="study_id: STU-...&#10;name: ...&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
+            <button class="btn btn--primary" id="study-create" type="button">校验并创建 Study</button>
+            <h3>实时事件（study.*）</h3>
+            <div id="study-events" class="study-events" aria-live="polite"></div>
+          </aside>
+        </div>
+      </section>
+
       <!-- View 6: Structured Real-Time Activity Timeline -->
       <section id="view-activity" class="app-view" data-view-panel="activity" hidden>
         <div class="activity-grid">
@@ -1592,6 +1661,9 @@
       </button>
       <button class="mobile-tab" type="button" data-view-target="nodes">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="studies">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>研究</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="services">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg><span>服务</span>
@@ -2295,6 +2367,7 @@
   <script src="./app-activity.js?v=20261222r20"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r46"></script>
+  <script src="./app-studies.js?v=20261223r01"></script>
   <script src="./app.js?v=20261223r41"></script>
 </body>
 </html>

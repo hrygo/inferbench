@@ -40,7 +40,7 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 
 # Unified offline distribution allowlist: ships complete control plane,
 # node agent, topology, observability, offline analysis, evidence warehouse,
-# publication exporter, and all 10 Agent Skills in one consistent package.
+# publication exporter, and all 11 Agent Skills in one consistent package.
 OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "LICENSE",
     "README.md",
@@ -63,6 +63,7 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-qa",
     ".agents/skills/inferbench-admin",
     ".agents/skills/inferbench-onboarding",
+    ".agents/skills/inferbench-study",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.csv",
@@ -94,6 +95,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app-nodes.js",
     "inferbench/interfaces/web_ui/app-observe.js",
     "inferbench/interfaces/web_ui/app-runs.js",
+    "inferbench/interfaces/web_ui/app-studies.js",
     "inferbench/interfaces/web_ui/app-services.js",
     "inferbench/interfaces/web_ui/app-topology.js",
     "inferbench/interfaces/web_ui/app-users.js",
@@ -105,6 +107,8 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
     "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
     "inferbench/adapters/storage/migrations/004_inference_services.sql",
+    "inferbench/adapters/storage/migrations/005_inference_service_routing_fields.sql",
+    "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql",
     ".agents/skills/inferbench-operator/SKILL.md",
     ".agents/skills/inferbench-init/SKILL.md",
     ".agents/skills/inferbench-fleet/SKILL.md",
@@ -115,6 +119,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     ".agents/skills/inferbench-qa/SKILL.md",
     ".agents/skills/inferbench-admin/SKILL.md",
     ".agents/skills/inferbench-onboarding/SKILL.md",
+    ".agents/skills/inferbench-study/SKILL.md",
 )
 
 
@@ -681,8 +686,8 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
-SQLite migrations (`001_init.sql` through `004_inference_services.sql`),
-`dsh_skills/tool_contract.json`, all 10 Agent Skills, `AGENTS.md`, `deploy/`,
+SQLite migrations (`001_init.sql` through `006_multi_arm_studies.sql`),
+`dsh_skills/tool_contract.json`, all 11 Agent Skills, `AGENTS.md`, `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
 
@@ -799,7 +804,7 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`006` + 11 Agent Skills + `AGENTS.md` + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
 The canonical Release installer also embeds the opposite architecture's complete,

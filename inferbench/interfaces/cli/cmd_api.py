@@ -8,6 +8,11 @@ import os
 import sys
 from pathlib import Path
 
+from inferbench.interfaces.cli.cmd_api_study import (
+    STUDY_API_ACTIONS,
+    dispatch_study_api,
+    register_study_api_subparsers,
+)
 from inferbench.interfaces.cli.runtime_paths import default_component_dir
 
 
@@ -72,6 +77,9 @@ def cmd_api(args: argparse.Namespace) -> int:
             cluster_token=_resolve_access_token(args),
             actor=args.actor,
         )
+        if action in STUDY_API_ACTIONS:
+            _print_json(dispatch_study_api(client, args))
+            return 0
         if action == "health":
             _print_json(client.health())
         elif action == "me":
@@ -159,7 +167,7 @@ def cmd_api(args: argparse.Namespace) -> int:
         elif action == "delete-node":
             _print_json(client.delete_node(args.node_id))
         elif action == "experiments":
-            _print_json(client.list_experiments())
+            _print_json(client.list_experiments(include_study_arms=bool(getattr(args, "include_study_arms", False))))
         elif action == "atoms":
             _print_json(client.list_atoms(category=args.category or None))
         elif action == "compose":
@@ -368,7 +376,9 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_rmu.set_defaults(func=cmd_api)
 
     api_sub.add_parser("nodes", help="GET /v1/nodes").set_defaults(func=cmd_api)
-    api_sub.add_parser("experiments", help="GET /v1/experiments").set_defaults(func=cmd_api)
+    experiments_parser = api_sub.add_parser("experiments", help="GET /v1/experiments")
+    experiments_parser.add_argument("--include-study-arms", action="store_true")
+    experiments_parser.set_defaults(func=cmd_api)
 
     p_api_atoms = api_sub.add_parser("atoms", help="GET /v1/catalog/atoms")
     p_api_atoms.add_argument("--category", default="")
@@ -611,3 +621,4 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
+    register_study_api_subparsers(api_sub, cmd_api)

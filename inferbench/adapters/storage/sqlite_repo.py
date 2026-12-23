@@ -32,18 +32,38 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import assert_experiment_transition
+from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
+
+
+def _lease_ts(value: Any) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("lease timestamp must be an ISO-8601 string")
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError("lease timestamp is not valid ISO-8601") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("lease timestamp must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _lease_iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validated_lease_window(lease: Lease) -> None:
+    acquired = _lease_ts(lease.acquired_at)
+    expires = _lease_ts(lease.expires_at)
+    if expires <= acquired:
+        raise ValueError("lease expires_at must be after acquired_at")
 
 _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
-
-
-class OptimisticLockError(RuntimeError):
-    """Raised when resource_version / If-Match does not match current experiment state."""
-
-
-class LeaseConflictError(RuntimeError):
-    """Raised when a target node already holds an active lease for a different run."""
+_MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
 
 
 class SqliteExperimentRepo:
@@ -54,6 +74,11 @@ class SqliteExperimentRepo:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
         self._init_schema()
+
+    @property
+    def write_lock(self) -> threading.RLock:
+        """Expose the shared re-entrant write lock for transactionally composed repos."""
+        return self._write_lock
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -71,10 +96,13 @@ class SqliteExperimentRepo:
     def _init_schema(self) -> None:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
         ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
+        ddl_006 = _MIGRATION_006.read_text(encoding="utf-8") if _MIGRATION_006.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             if ddl_004:
                 conn.executescript(ddl_004)
+            if ddl_006:
+                conn.executescript(ddl_006)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
                 conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
@@ -83,6 +111,7 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -244,6 +273,36 @@ class SqliteExperimentRepo:
                 "SELECT * FROM experiments WHERE experiment_id = ?", (experiment_id,)
             ).fetchone()
         return self._row_to_experiment(row) if row else None
+
+    def append_plan(self, plan: ExperimentPlan, *, expected_experiment_version: int) -> ExperimentPlan:
+        """Append immutable plan revision for a follow-up Run owned by the same Experiment."""
+        with self._write_lock, self._connect() as conn:
+            exp_row = conn.execute("SELECT resource_version FROM experiments WHERE experiment_id=?", (plan.experiment_id,)).fetchone()
+            if exp_row is None:
+                raise KeyError(f"Experiment not found: {plan.experiment_id}")
+            if int(exp_row["resource_version"]) != int(expected_experiment_version):
+                raise OptimisticLockError(
+                    f"Version mismatch for {plan.experiment_id}: expected={expected_experiment_version}, actual={exp_row['resource_version']}"
+                )
+            version = int(conn.execute(
+                "SELECT COALESCE(MAX(plan_version),0)+1 AS v FROM experiment_plans WHERE experiment_id=?", (plan.experiment_id,)
+            ).fetchone()["v"])
+            stored = ExperimentPlan(
+                plan_id=plan.plan_id, experiment_id=plan.experiment_id, plan_version=version,
+                stages=plan.stages, estimated_duration_sec=plan.estimated_duration_sec,
+                checksum_sha256=plan.checksum_sha256, created_at=plan.created_at, notes=plan.notes,
+            )
+            conn.execute(
+                "INSERT INTO experiment_plans (plan_id,experiment_id,plan_version,plan_json,estimated_duration_sec,checksum_sha256,created_at) VALUES (?,?,?,?,?,?,?)",
+                (stored.plan_id, stored.experiment_id, stored.plan_version, json.dumps(stored.to_dict(), ensure_ascii=False), stored.estimated_duration_sec, stored.checksum_sha256, stored.created_at),
+            )
+            for node_id in sorted({nid for stage in stored.stages for nid in stage.effective_node_ids() if nid}):
+                conn.execute(
+                    "INSERT INTO plan_targets (experiment_id,plan_id,node_id,owner_name,created_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(experiment_id,node_id) DO UPDATE SET plan_id=excluded.plan_id, owner_name=excluded.owner_name, created_at=excluded.created_at",
+                    (stored.experiment_id, stored.plan_id, node_id, "", stored.created_at),
+                )
+        return stored
 
     def list_experiments(self, *, status: ExperimentStatus | None = None) -> list[Experiment]:
         with self._connect() as conn:
@@ -542,11 +601,14 @@ class SqliteExperimentRepo:
             return cur.rowcount
 
     def acquire_lease(self, lease: Lease) -> Lease:
+        _validated_lease_window(lease)
+        now = datetime.now(timezone.utc)
+        now_iso = _lease_iso(now)
         with self._write_lock, self._connect() as conn:
             scope_conflict = conn.execute(
-                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? AND run_id != ? "
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) AND run_id != ? "
                 "ORDER BY expires_at DESC LIMIT 1",
-                (lease.node_id, lease.acquired_at, lease.run_id),
+                (lease.node_id, now_iso, lease.run_id),
             ).fetchone()
             if scope_conflict is not None:
                 owner = str(scope_conflict["owner_name"] or scope_conflict["holder"] or "unknown")
@@ -561,7 +623,7 @@ class SqliteExperimentRepo:
             ).fetchone()
             if existing:
                 # Allow idempotent re-acquire / renewal by same run_id or expired lease takeover
-                if existing["run_id"] != lease.run_id and existing["expires_at"] > lease.acquired_at:
+                if existing["run_id"] != lease.run_id and _lease_ts(existing["expires_at"]) > now:
                     raise LeaseConflictError(
                         self._lease_conflict_message(existing)
                     )
@@ -588,7 +650,7 @@ class SqliteExperimentRepo:
                     lease.holder,
                     lease.owner_name,
                     lease.experiment_id,
-                    lease.acquired_at,
+                    now_iso,
                     lease.expires_at,
                 ),
             )
@@ -612,14 +674,15 @@ class SqliteExperimentRepo:
         )
 
     def get_lease(self, node_id: str) -> Lease | None:
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(timezone.utc)
+        now_iso = _lease_iso(now)
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM leases WHERE node_id = ?", (node_id,)).fetchone()
             legacy = Lease.from_dict(dict(row)) if row else None
-            if legacy is not None and legacy.expires_at > now_iso:
+            if legacy is not None and _lease_ts(legacy.expires_at) > now:
                 return legacy
             active_scope = conn.execute(
-                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? "
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) "
                 "ORDER BY expires_at DESC, acquired_at ASC LIMIT 1",
                 (node_id, now_iso),
             ).fetchone()
@@ -641,12 +704,50 @@ class SqliteExperimentRepo:
             cur = conn.execute(
                 "DELETE FROM leases WHERE node_id = ? AND run_id = ?", (node_id, run_id)
             )
-            return cur.rowcount > 0
+            scoped = conn.execute(
+                "DELETE FROM lease_scopes WHERE node_id = ? AND run_id = ?", (node_id, run_id)
+            )
+            return cur.rowcount > 0 or scoped.rowcount > 0
 
     def purge_expired_leases(self, now_iso: str) -> int:
+        cutoff = _lease_iso(_lease_ts(now_iso))
         with self._write_lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM leases WHERE expires_at <= ?", (now_iso,))
+            cur = conn.execute("DELETE FROM leases WHERE julianday(expires_at) <= julianday(?)", (cutoff,))
+            conn.execute("DELETE FROM lease_scopes WHERE julianday(expires_at) <= julianday(?)", (cutoff,))
             return cur.rowcount
+
+    def acquire_leases_atomic(self, leases: list[Lease]) -> list[Lease]:
+        """Acquire all leases or roll back: sorted node order prevents AB/BA deadlocks."""
+        ordered = sorted(leases, key=lambda item: item.node_id)
+        node_ids = [item.node_id for item in ordered]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("acquire_leases_atomic received duplicate node_ids")
+        for lease in ordered:
+            _validated_lease_window(lease)
+        now_iso = _lease_iso(datetime.now(timezone.utc))
+        with self._write_lock, self._connect() as conn:
+            for lease in ordered:
+                conflict = conn.execute(
+                    "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) AND run_id != ? "
+                    "ORDER BY expires_at DESC LIMIT 1",
+                    (lease.node_id, now_iso, lease.run_id),
+                ).fetchone()
+                if conflict is not None:
+                    raise LeaseConflictError(self._lease_conflict_message(conflict))
+                existing = conn.execute("SELECT * FROM leases WHERE node_id = ?", (lease.node_id,)).fetchone()
+                if existing and existing["run_id"] != lease.run_id and _lease_ts(existing["expires_at"]) > _lease_ts(now_iso):
+                    raise LeaseConflictError(self._lease_conflict_message(existing))
+            for lease in ordered:
+                conn.execute(
+                    "INSERT INTO leases (node_id, run_id, idempotency_key, holder, owner_name, experiment_id, acquired_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET "
+                    "run_id = excluded.run_id, idempotency_key = excluded.idempotency_key, holder = excluded.holder, "
+                    "owner_name = excluded.owner_name, experiment_id = excluded.experiment_id, "
+                    "acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
+                    (lease.node_id, lease.run_id, lease.idempotency_key, lease.holder, lease.owner_name,
+                     lease.experiment_id, now_iso, lease.expires_at),
+                )
+        return ordered
 
     # --- Audit Events ---
 
@@ -720,20 +821,28 @@ class SqliteExperimentRepo:
         return [json.loads(row["payload_json"]) for row in rows]
 
     def upsert_job(self, job_id: str, record: dict[str, Any], *, updated_at: str) -> None:
-        payload_json = json.dumps(record, ensure_ascii=False)
         with self._write_lock, self._connect() as conn:
+            existing = conn.execute("SELECT study_id FROM control_jobs WHERE job_id=?", (job_id,)).fetchone()
+            prior_study = str(existing["study_id"] or "") if existing is not None else ""
+            incoming_study = str(record.get("study_id", "") or "")
+            effective_study = incoming_study or prior_study
+            if effective_study and effective_study != incoming_study:
+                record = {**record, "study_id": effective_study}
+            payload_json = json.dumps(record, ensure_ascii=False)
             conn.execute(
                 """
-                INSERT INTO control_jobs (job_id, experiment_id, idempotency_key, status, payload_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO control_jobs (job_id, experiment_id, study_id, idempotency_key, status, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     status = excluded.status,
+                    study_id = CASE WHEN excluded.study_id != '' THEN excluded.study_id ELSE control_jobs.study_id END,
                     payload_json = excluded.payload_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     job_id,
                     str(record.get("experiment_id", "")),
+                    effective_study,
                     str(record.get("idempotency_key", "")),
                     str(record.get("status", "running")),
                     payload_json,

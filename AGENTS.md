@@ -14,15 +14,15 @@
   - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
-  - **不区分部署区域且全平台 Agent capable**：canonical Release 只发布两架构 `inferbench-installer-<arch>-*.tar.gz`（各内嵌另一架构完整独立 Agent）与两架构 `inferbench-agent-<arch>-*.tar.gz`；这 4 个 Linux 包都完整携带控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py`、全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。Control 安装即自动预置 x86_64 + aarch64 两个完整 Agent，异构节点直接 `deploy-agent`；本地 legacy `offline-kit`/control 归档与 `.run` 不是发布资产。
+  - **不区分部署区域且全平台 Agent capable**：canonical Release 只发布两架构 `inferbench-installer-<arch>-*.tar.gz`（各内嵌另一架构完整独立 Agent）与两架构 `inferbench-agent-<arch>-*.tar.gz`；这 4 个 Linux 包都完整携带控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py`、全部 11 个 Skills（含 `inferbench-study`、`inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。Control 安装即自动预置 x86_64 + aarch64 两个完整 Agent，异构节点直接 `deploy-agent`；本地 legacy `offline-kit`/control 归档与 `.run` 不是发布资产。
   - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
 |---|---|
 | `inferbench/` | 核心 Python 发行包（四层架构） |
 | `inferbench/interfaces/web_ui/` | 6 视图静态 Web UI（`overview` / `compose` / `runs` / `nodes` / `topology` / `activity`） |
-| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（52 个工具：`tools` 46 + `node_deploy_tools` 6） |
-| `.agents/skills/` | 10 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
+| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（73 个工具：`tools` 67 + `node_deploy_tools` 6） |
+| `.agents/skills/` | 11 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
 | `deploy/` | 统一安装器、systemd 模板、`inferbench-service.sh` 与 `deploy/k8s/` 本地仿真脚本 |
 | `tests/inferbench/` | 43 组离线单测与架构/契约同步门禁 |
 | `docs/` | 架构、部署、Agent Skills 总览与 `docs/assets/*.svg` |
@@ -37,6 +37,7 @@
 | Day-0 初始化、`.tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` | `inferbench-init` | Day-0 初始化 |
 | 节点注册/删除、包上传、SSH 预检与一键部署、自举命令、心跳/时钟漂移、S0 预检与租约 | `inferbench-fleet` | 舰队与租约 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
+| 多臂 A/B/N 对照实验（Study）交互式追问与创建（实验想法或完整 Markdown 方案）、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 多臂 Study |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图 | `inferbench-topology` | 拓扑发现 |
 | 回归门禁、`build-kit --artifact-profile agent` 与 `installer` 两阶段 canonical 构建、内嵌 Agent 字节一致与双方向异构交付验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |
