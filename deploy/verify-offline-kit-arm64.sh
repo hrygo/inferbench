@@ -1,21 +1,32 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Offline Linux ARM64 container E2E acceptance runner for InferBench offline kit (Issue #20).
-# Unpacks an aarch64 offline kit inside a clean --network=none linux/arm64 container,
-# uses ONLY the kit's bundled runtime + toolchains, and runs evalscope + sglang_bench E2E checks.
+# Air-gapped Linux ARM64 container E2E acceptance for InferBench (Issue #20).
+# Canonical mode accepts the release aarch64 installer plus its full standalone
+# aarch64 agent, validates the embedded opposite-arch agent and checks the full
+# payload inside a clean --network=none linux/arm64 container using only bundled
+# runtime/toolchains to execute evalscope + sglang_bench checks. The legacy
+# --kit-tar alias remains for local development compatibility only.
 
 KIT_TAR=""
+INSTALLER_TAR=""
+AGENT_TAR=""
 CONTAINER_IMAGE="${INFERBENCH_ARM64_IMAGE:-debian:bookworm-slim}"
 CONTAINER_CLI="${CONTAINER_CLI:-}"
 REPORT_OUT=""
 
 usage() {
   cat <<'EOF'
-Usage: deploy/verify-offline-kit-arm64.sh --kit-tar <path/to/inferbench-offline-kit-aarch64-*.tar.gz> [options]
+Usage: deploy/verify-offline-kit-arm64.sh [--installer-tar PATH --agent-tar PATH | --kit-tar PATH] [options]
 
-Options:
-  --kit-tar PATH      Path to aarch64 offline kit tarball (required)
+Canonical release mode:
+  --installer-tar PATH  aarch64 inferbench-installer tar.gz with embedded x86_64 agent (required)
+  --agent-tar PATH      standalone aarch64 inferbench-agent tar.gz from the same release (required)
+
+Local development compatibility (not a release distribution path):
+  --kit-tar PATH        legacy inferbench-offline-kit-aarch64-*.tar.gz
+
+Other options:
   --image IMAGE       Base Linux ARM64 container image (default: debian:bookworm-slim)
   --runtime CLI       Container runtime: docker or podman (auto-detected if omitted)
   --output-json PATH  Write JSON E2E report to host file
@@ -25,6 +36,8 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --installer-tar) INSTALLER_TAR="${2:-}"; shift 2 ;;
+    --agent-tar) AGENT_TAR="${2:-}"; shift 2 ;;
     --kit-tar) KIT_TAR="${2:-}"; shift 2 ;;
     --image) CONTAINER_IMAGE="${2:-}"; shift 2 ;;
     --runtime) CONTAINER_CLI="${2:-}"; shift 2 ;;
@@ -34,9 +47,20 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-if [[ -z "$KIT_TAR" || ! -f "$KIT_TAR" ]]; then
-  echo "ERROR: --kit-tar must point to an existing aarch64 offline kit .tar.gz" >&2
-  exit 2
+MODE="legacy"
+if [[ -n "$INSTALLER_TAR" ]]; then
+  if [[ -n "$KIT_TAR" ]]; then echo "ERROR: use --installer-tar/--agent-tar or legacy --kit-tar, not both" >&2; exit 2; fi
+  if [[ -z "$AGENT_TAR" ]]; then echo "ERROR: --installer-tar requires --agent-tar for the matching standalone agent" >&2; exit 2; fi
+  if [[ ! -f "$INSTALLER_TAR" || ! -f "$AGENT_TAR" ]]; then echo "ERROR: canonical installer and agent archives must exist" >&2; exit 2; fi
+  SOURCE_TAR="$INSTALLER_TAR"
+  MODE="canonical"
+else
+  if [[ -n "$AGENT_TAR" ]]; then echo "ERROR: --agent-tar requires --installer-tar" >&2; exit 2; fi
+  if [[ -z "$KIT_TAR" || ! -f "$KIT_TAR" ]]; then
+    echo "ERROR: pass canonical --installer-tar and --agent-tar (or local development --kit-tar)" >&2
+    exit 2
+  fi
+  SOURCE_TAR="$KIT_TAR"
 fi
 
 if [[ -z "$CONTAINER_CLI" ]]; then
@@ -50,25 +74,49 @@ if [[ -z "$CONTAINER_CLI" ]]; then
   fi
 fi
 
-KIT_ABS="$(cd "$(dirname "$KIT_TAR")" && pwd)/$(basename "$KIT_TAR")"
+SOURCE_ABS="$(cd "$(dirname "$SOURCE_TAR")" && pwd)/$(basename "$SOURCE_TAR")"
+AGENT_ABS=""
+if [[ "$MODE" == "canonical" ]]; then
+  AGENT_ABS="$(cd "$(dirname "$AGENT_TAR")" && pwd)/$(basename "$AGENT_TAR")"
+fi
 OUT_DIR="$(mktemp -d)"
 trap 'rm -rf "$OUT_DIR"' EXIT
 
-echo "[verify-arm64] runtime=$CONTAINER_CLI image=$CONTAINER_IMAGE network=none platform=linux/arm64"
-echo "[verify-arm64] kit=$KIT_ABS"
+MOUNTS=(-v "$SOURCE_ABS:/kit/source.tar.gz:ro" -v "$OUT_DIR:/out")
+if [[ "$MODE" == "canonical" ]]; then
+  MOUNTS+=(-v "$AGENT_ABS:/kit/agent.tar.gz:ro")
+fi
+
+echo "[verify-arm64] mode=$MODE runtime=$CONTAINER_CLI image=$CONTAINER_IMAGE network=none platform=linux/arm64"
+echo "[verify-arm64] source=$SOURCE_ABS agent=$AGENT_ABS"
 
 "$CONTAINER_CLI" run --rm \
   --platform linux/arm64 \
   --network none \
-  -v "$KIT_ABS:/kit/offline-kit.tar.gz:ro" \
-  -v "$OUT_DIR:/out" \
+  "${MOUNTS[@]}" \
   "$CONTAINER_IMAGE" \
   /bin/sh -euxc '
     uname -m
     mkdir -p /tmp/ib-kit
-    tar -xzf /kit/offline-kit.tar.gz -C /tmp/ib-kit
+    tar -xzf /kit/source.tar.gz -C /tmp/ib-kit
     test -x /tmp/ib-kit/runtime/bin/python3
     test -x /tmp/ib-kit/toolchains/_runtime/bin/python3
+    test -f /tmp/ib-kit/kit_manifest.json
+    if [ -f /kit/agent.tar.gz ]; then
+      test -f /tmp/ib-kit/agent-packages/SHA256SUMS
+      count="$(find /tmp/ib-kit/agent-packages/aarch64 -maxdepth 1 -type f -name "inferbench-agent-aarch64-*.tar.gz" | wc -l | tr -d " ")"
+      test "$count" -eq 1
+      nested="$(find /tmp/ib-kit/agent-packages/aarch64 -maxdepth 1 -type f -name "inferbench-agent-aarch64-*.tar.gz" -print -quit)"
+      cmp "$nested" /kit/agent.tar.gz
+      if find /tmp/ib-kit -name "*.run" -type f | grep -q .; then
+        echo "ERROR: canonical installer unexpectedly contains .run members" >&2
+        exit 1
+      fi
+      mkdir -p /tmp/ib-agent
+      tar -xzf /kit/agent.tar.gz -C /tmp/ib-agent
+      test -x /tmp/ib-agent/runtime/bin/python3
+      /tmp/ib-kit/runtime/bin/python3 -c "import json; i=json.load(open(\"/tmp/ib-kit/kit_manifest.json\", encoding=\"utf-8\")); a=json.load(open(\"/tmp/ib-agent/kit_manifest.json\", encoding=\"utf-8\")); assert i[\"kit\"] == \"inferbench-installer\" and i[\"role\"] == \"all\" and i[\"arch\"] == \"aarch64\", i; assert len(i[\"agent_packages\"]) == 2, i; assert a[\"kit\"] == \"inferbench-agent\" and a[\"role\"] == \"agent\" and a[\"arch\"] == \"aarch64\" and a[\"self_contained\"] is True, a"
+    fi
     export PYTHONPATH="/tmp/ib-kit:/tmp/ib-kit/pydeps"
     export INFERBENCH_TOOLCHAIN_ROOT="/tmp/ib-kit/toolchains"
     export INFERBENCH_TOOLCHAIN_PYTHON="/tmp/ib-kit/toolchains/_runtime/bin/python3"

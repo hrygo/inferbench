@@ -14,7 +14,7 @@
   - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
-  - **不区分部署区域**：离线包与 installer/control/agent 角色 `.tar.gz` 归档统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。
+  - **不区分部署区域且全平台 Agent capable**：canonical Release 只发布两架构 `inferbench-installer-<arch>-*.tar.gz`（各内嵌另一架构完整独立 Agent）与两架构 `inferbench-agent-<arch>-*.tar.gz`；这 4 个 Linux 包都完整携带控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py`、全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。Control 安装即自动预置 x86_64 + aarch64 两个完整 Agent，异构节点直接 `deploy-agent`；本地 legacy `offline-kit`/control 归档与 `.run` 不是发布资产。
   - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
@@ -39,7 +39,7 @@
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图 | `inferbench-topology` | 拓扑发现 |
-| 回归门禁、`build-kit --emit-run`、全量离线包完整性校验、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |
+| 回归门禁、`build-kit --artifact-profile agent` 与 `installer` 两阶段 canonical 构建、内嵌 Agent 字节一致与双方向异构交付验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |
 | 用户与个人 Token 生命周期管理（创建、轮换、禁用/启用、删除、防误删护栏） | `inferbench-admin` | 管理员 |
 | 新用户首次接入、`inferbench setup`、`~/.config/inferbench/client.env`（`0600`）与 Skills 下载 | `inferbench-onboarding` | 接入引导 |
 | `handback_v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布 | `inferbench-analysis` | 离线分析 |
@@ -64,7 +64,7 @@
 |---|---|---|
 | Control API 路由 / 参数 | `control_client.py`、`cmd_api.py`、`tool_contract.json`、对应 `.agents/skills/`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_cli_and_skills.py` |
 | Profile / 原子实验 / 场景配方 | `profiles.py` / `atom_catalog.py`、`tool_contract.json`、`inferbench-loadgen`、`README.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py` |
-| `OFFLINE_KIT_ALLOWLIST` / 打包逻辑 | `offline_kit_builder.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_clean_architecture_boundaries.py`（确认含完整分析、全部 10 技能与 `AGENTS.md`） |
+| `OFFLINE_KIT_ALLOWLIST` / 打包与 profile 逻辑 | `offline_kit_builder.py`、`artifact_profiles.py`、`payload_policy.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_clean_architecture_boundaries.py`、`test_artifact_profiles.py`、`test_artifact_payload_policy.py`、`test_full_platform_agent_bank.py`（确认含完整分析、全部 10 技能与 `AGENTS.md`） |
 | 安装器 / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` | `bash -n` 与安装器相关单测 |
 | 跨层依赖或新模块 | `inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
 

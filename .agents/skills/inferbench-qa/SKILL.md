@@ -22,7 +22,8 @@ pytest -q
 
 # 3) 部署脚本与 Web UI JS 语法检查
 bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
-  deploy/inferbench-service.sh deploy/verify-offline-kit-arm64.sh \
+  deploy/inferbench-service.sh deploy/verify-offline-kit-arm64.sh deploy/verify-cross-arch-agent.sh \
+  .github/scripts/verify_cross_arch_agent_delivery.sh \
   deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
 
@@ -37,42 +38,70 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：8 个 Skill 的 frontmatter / `openai.yaml` / `references/`、38 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：10 个 Skill 的 frontmatter / `openai.yaml` / `references/`、52 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
 - `tests/inferbench/test_release_workflow.py`：CI/Release 工作流、Release Note 逐包平台与用途清单、安装器 Docker 冒烟接线与发布资产完整性。
 - `tests/inferbench/test_topology_discovery_and_graph.py`：节点拓扑解析、指纹同步、Union-Find 全局图与变更事件。
 - `tests/inferbench/test_control_plane_observability.py`：`telemetry.db` WAL、降采样、滑动窗口进度与告警评估。
-- `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：自解压 `.run` 本地兼容能力、角色 `.tar.gz` 归档开箱安装与 fail-closed 校验、自动登记与回滚。
+- `tests/inferbench/test_artifact_profiles.py` & `test_full_platform_agent_bank.py`：canonical installer/agent 双阶段构建、内嵌另一架构原始字节、Control 安装自动预置两架构种子、fail-closed 与兼容 `.run` 的本地回归。
+- `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：legacy `--emit-run` 本地兼容自解压包装与既有开箱安装回归；canonical Release 不走此路径。
 - `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
 - `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
 ## 3. 全量离线发行包构建与完整性终检
 
 ```bash
-# 双架构自包含离线包 + 每架构 installer/control/agent 角色 .tar.gz 归档（Release 同款）
-inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-role-archives
+# 第一阶段：x86_64 与 aarch64 各自构建 canonical 完整独立 Agent（Release 的 2 个 Agent 资产）
+mkdir -p var/dist/canonical/agents
+for arch in x86_64 aarch64; do
+  inferbench build-kit --repo-root . --output-dir var/dist/canonical/agents \
+    --arch "$arch" --artifact-profile agent --external-tools portable
+done
+X86_AGENT="$(find var/dist/canonical/agents -maxdepth 1 -name 'inferbench-agent-x86_64-*.tar.gz' -type f -print -quit)"
+ARM_AGENT="$(find var/dist/canonical/agents -maxdepth 1 -name 'inferbench-agent-aarch64-*.tar.gz' -type f -print -quit)"
+
+# 第二阶段：每架构 installer 内嵌另一架构的完整 Agent 原始归档（不嵌套解包/重压）
+inferbench build-kit --repo-root . --output-dir var/dist/canonical/installers \
+  --arch x86_64 --artifact-profile installer --external-tools portable \
+  --embedded-agent-archive "aarch64=$ARM_AGENT"
+inferbench build-kit --repo-root . --output-dir var/dist/canonical/installers \
+  --arch aarch64 --artifact-profile installer --external-tools portable \
+  --embedded-agent-archive "x86_64=$X86_AGENT"
+X86_INSTALLER="$(find var/dist/canonical/installers -maxdepth 1 -name 'inferbench-installer-x86_64-*.tar.gz' -type f -print -quit)"
+ARM_INSTALLER="$(find var/dist/canonical/installers -maxdepth 1 -name 'inferbench-installer-aarch64-*.tar.gz' -type f -print -quit)"
+bash .github/scripts/verify_cross_arch_agent_delivery.sh \
+  --installer "$X86_INSTALLER" --agent "$X86_AGENT" --agent "$ARM_AGENT"
+bash .github/scripts/verify_cross_arch_agent_delivery.sh \
+  --installer "$ARM_INSTALLER" --agent "$X86_AGENT" --agent "$ARM_AGENT"
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
 - 校验全量离线包**包含**全部 10 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `tar -tzf inferbench-*.tar.gz >/dev/null` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
-- 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
-- GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个角色 `.tar.gz` 归档（共 4 个归档），并在隔离 Docker 网络中验证 all-in-one / SSH 部署 / 独立 Agent 加入与 `doctor --strict` PASS；`offline-kit-arm64-e2e` job 在 `ubuntu-24.04-arm` 原生 ARM64 runner 上构建 `aarch64` 离线包，并通过 `deploy/verify-offline-kit-arm64.sh` 在 `--network=none` 容器内完成 `evalscope`（1.16.0）与 `sglang_bench`（1.0.1）端到端及故障/取消零孤儿进程验收。
+- 全量发行资产恰为 8 个：wheel、sdist、x86_64/aarch64 installer 各一、x86_64/aarch64 完整 Agent 各一、macOS ARM64 分析包、`SHA256SUMS`。逐资产平台、用途与验收命令见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须列出全部 8 行并拒绝旧杂包。
+- GitHub CI 的 `linux-agents` 在两个原生 runner 各构建一个完整 Agent；`offline-install-smoke`（x86_64）与 `linux-installer-arm64-e2e` 在各自架构构建 canonical installer、验证另一架构内嵌 Agent 字节一致，执行隔离 Docker 冒烟和 `--network=none` 下 `evalscope`（1.16.0）/ `sglang_bench`（1.0.1）E2E。`cross-arch-agent-e2e` 在 QEMU binfmt 的真实 Docker 容器中跑通两个方向：x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent；每个方向必须验证安装后**无需上传**已列出两架构完整包，再 `deploy-agent` 选到目标架构、节点 online、node/Control `doctor --strict` PASS。
 - **重型校验先询问**：全量打包默认只执行构建、静态/单测、manifest、SHA-256 与 `tar -tzf` 归档完整性门禁。Docker、K8s 或虚拟机内的运行态安装验收属于重型校验；执行前必须询问用户是否运行，用户未明确要求时跳过，并在交付中注明未执行运行态容器验收。
 - 用户明确要求并实际执行重型校验后，向被 Git 忽略的本地状态文件 `var/verification-state/inferbench-qa.jsonl` 追加一行 JSON，至少记录 `timestamp`（带时区的 ISO-8601）、`commit`、`package_version`、`artifact`、`check` 与 `result`；该文件不得提交。
 
 ```bash
-# 仅在用户明确要求后运行：安装器 Docker 冒烟（替换为本机架构产物；不会操作 kubectl context）
+# 仅在用户明确要求后运行：canonical installer Docker 冒烟（需匹配架构 installer + 本机架构独立 Agent；不会操作 kubectl context）
 INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
 INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
 # 仅在用户明确要求后运行：Linux ARM64 离线包工具链端到端验收（--network=none）
 bash deploy/verify-offline-kit-arm64.sh \
-  --kit-tar "$PWD/var/dist/inferbench-offline-kit-aarch64-<date>.tar.gz" \
+  --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+  --agent-tar "$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
   --output-json /tmp/offline_kit_e2e_report.json
+
+# 仅在用户明确要求且 Linux x86_64 Docker 已注册 arm64 QEMU binfmt 时运行：两个方向真实容器交付
+bash deploy/verify-cross-arch-agent.sh \
+  --x86-installer "$PWD/var/dist/inferbench-installer-x86_64-<date>.tar.gz" \
+  --aarch64-installer "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+  --output-json /tmp/cross_arch_agent_e2e_report.json
 ```
 
 ## 4. 本地 K8s 多容器仿真验收（仅在用户明确要求后）

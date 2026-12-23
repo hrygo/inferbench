@@ -1970,7 +1970,7 @@ class ControlPlaneService:
 
     def build_bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         control_url = str(payload.get("control_url") or "")
-        kit_tar = str(payload.get("kit_tar") or "inferbench-offline-kit-x86_64.tar.gz")
+        kit_tar = str(payload.get("kit_tar") or "inferbench-installer-x86_64.tar.gz")
         token_file = str(payload.get("token_file") or "/root/inferbench.token")
         node_id = str(payload["node_id"]) if payload.get("node_id") else None
         host_ip = str(payload["host_ip"]) if payload.get("host_ip") else None

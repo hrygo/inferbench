@@ -754,6 +754,10 @@ Archive: `{archive_filename}` (role: `agent`, installer: `{installer_rel}`)
 
 This archive ships the self-contained InferBench Node Agent with bundled Python 3.14
 runtime, dependencies, hardware collectors, and portable external loadgen toolchains.
+It is the complete, independent, Agent-capable platform build for `{arch}` (all 10 Agent
+Skills, `AGENTS.md`, offline analysis and evidence warehouse included) — not a minimal
+core-only node. In a canonical Release, these are the exact original bytes embedded by
+the opposite-architecture unified installer and listed in its `agent_packages` manifest.
 
 ## 1. Extract and join an existing Control Plane
 
@@ -797,6 +801,15 @@ Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
 Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
+
+The canonical Release installer also embeds the opposite architecture's complete,
+standalone Agent under `agent-packages/<arch>/` with `agent-packages/SHA256SUMS`; its
+manifest lists both `self` and `embedded` in `agent_packages`. During Control installation
+the installer verifies those checksums and automatically seeds the complete x86_64 AND
+aarch64 Agent archives into `INFERBENCH_AGENT_PACKAGES_DIR` (default `<install-root>/kits`).
+No manual upload, directory staging, extraction or recompression is needed: after install
+verify both `inferbench api agent-packages --arch x86_64` and `--arch aarch64`, then use
+`inferbench api deploy-agent --arch <target-arch>` for heterogeneous compute nodes.
 
 ## 1. Extract and install directly from the archive
 
@@ -914,11 +927,14 @@ sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all
 inferbench doctor --strict
 ```
 
-Releases also publish standalone role archives for each architecture:
-`inferbench-installer-{arch}-<date>.tar.gz` (the `{installer_filename}` template),
-`inferbench-control-{arch}-<date>.tar.gz`, and `inferbench-agent-{arch}-<date>.tar.gz`.
-Extract a role archive and run its `QUICKSTART.md` script with `--kit-tar <archive>`;
-all roles carry the same self-contained platform payload.
+This local-development compatibility kit is not itself a Release asset. Canonical Linux
+Releases publish two architectures' unified `inferbench-installer-{arch}-<date>.tar.gz`
+(each embeds the opposite architecture's complete standalone Agent original bytes plus
+`agent-packages/SHA256SUMS` and `agent_packages` manifest entries), two complete standalone
+`inferbench-agent-{arch}-<date>.tar.gz` archives, the macOS analysis bundle, wheel/sdist
+and `SHA256SUMS`. A canonical Control install verifies and pre-seeds both x86_64 and
+aarch64 complete Agent packages for heterogeneous `deploy-agent`; it needs no upload or
+manual staging. Legacy control/offline-kit profiles and `.run` outputs remain local-only.
 
 ### All-in-one host (control plane + local agent)
 
@@ -943,7 +959,9 @@ sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all --dsh
 ### Join a compute node
 
 Copy the cluster token (read it from `/etc/inferbench/control.env` on the control host)
-and `inferbench-agent-{arch}-<date>.tar.gz` to the target node, then run:
+and `inferbench-agent-{arch}-<date>.tar.gz` (a complete independent Agent) to the
+target node, then run (canonical Control installations also pre-seed both architectures,
+so `deploy-agent --arch <target_arch>` selects the embedded opposite-architecture pack):
 
 ```bash
 tar -xzf inferbench-agent-{arch}-<date>.tar.gz \

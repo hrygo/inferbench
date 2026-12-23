@@ -210,11 +210,11 @@ jobs:
           retention-days: 7
           compression-level: 0
 
-  offline-kits:
-    name: Offline kit (${{ matrix.arch }})
+  linux-agents:
+    name: Full-platform agent archive (${{ matrix.arch }})
     needs: validate
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    timeout-minutes: 45
     permissions:
       contents: read
     strategy:
@@ -241,94 +241,140 @@ jobs:
       - name: Install pinned uv
         run: python -m pip install --disable-pip-version-check uv==0.14.0
 
-      - name: Build self-contained kit and role archives
+      - name: Build full self-contained native agent archive
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
         shell: bash
         run: |
           set -euo pipefail
+          mkdir -p release-assets
           PYTHONPATH="$GITHUB_WORKSPACE" python -m inferbench.interfaces.cli.main build-kit \
             --repo-root "$GITHUB_WORKSPACE" \
             --output-dir "$GITHUB_WORKSPACE/release-assets" \
             --arch "$RELEASE_ARCH" \
-            --emit-role-archives \
+            --artifact-profile agent \
             --external-tools portable
 
-      - name: Verify kit contents and role archives
+      - name: Verify standalone agent profile and full payload
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t KITS < <(find release-assets -maxdepth 1 -name 'inferbench-offline-kit-*.tar.gz' -type f | LC_ALL=C sort)
-          mapfile -t ALL_TARS < <(find release-assets -maxdepth 1 -name '*.tar.gz' -type f | LC_ALL=C sort)
-          mapfile -t ASSETS < <(find release-assets -maxdepth 1 -type f | LC_ALL=C sort)
-          test "${#KITS[@]}" -eq 1
-          test "${#ALL_TARS[@]}" -eq 4
-          test "${#ASSETS[@]}" -eq 4
-          python - "$RELEASE_ARCH" release-assets <<'PY'
-          import json
-          import sys
-          import tarfile
-          from pathlib import Path
+          mapfile -t AGENTS < <(find release-assets -maxdepth 1 -name "inferbench-agent-$RELEASE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          test "${#AGENTS[@]}" -eq 1
+          test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 1
+          bash .github/scripts/verify_cross_arch_agent_delivery.sh --agent "${AGENTS[@]}"
 
-          from inferbench.adapters.packaging.offline_kit_builder import CONTROL_PLANE_REQUIRED_PATHS
-
-          arch, assets_dir = sys.argv[1:]
-          root = Path(assets_dir)
-          required = set(CONTROL_PLANE_REQUIRED_PATHS) | {
-              "runtime/bin/python3",
-              "inferbench/adapters/ledger/publication_bridge.py",
-              "inferbench/interfaces/cli/cmd_evidence.py",
-          }
-          expected_prefixes = (
-              f"inferbench-offline-kit-{arch}-",
-              f"inferbench-installer-{arch}-",
-              f"inferbench-control-{arch}-",
-              f"inferbench-agent-{arch}-",
-          )
-          for prefix in expected_prefixes:
-              matches = sorted(root.glob(f"{prefix}*.tar.gz"))
-              assert len(matches) == 1, (prefix, matches)
-              archive = matches[0]
-              with tarfile.open(archive, "r:gz") as bundle:
-                  names = set(bundle.getnames())
-                  manifest_file = bundle.extractfile("kit_manifest.json")
-                  assert manifest_file is not None
-                  manifest = json.load(manifest_file)
-              missing = sorted(required - names)
-              assert not missing, f"{archive.name} is missing required files: {missing}"
-              assert manifest["arch"] == arch
-              assert manifest["self_contained"] is True
-              assert manifest["has_bundled_runtime"] is True
-              assert manifest["has_pydeps"] is True
-              assert manifest["has_tool_runtime"] is True
-              assert manifest["has_toolchains"] is True
-              assert manifest["external_tools_ready"] is True
-              assert set(manifest["bundled_external_tools"]) == {"evalscope", "sglang_bench"}
-          PY
-
-      - name: Run air-gapped ARM64 E2E acceptance before publish
-        if: matrix.arch == 'aarch64'
-        shell: bash
-        run: |
-          set -euo pipefail
-          mapfile -t KITS < <(find release-assets -maxdepth 1 -name 'inferbench-offline-kit-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
-          test "${#KITS[@]}" -eq 1
-          docker pull --platform linux/arm64 debian:bookworm-slim
-          bash deploy/verify-offline-kit-arm64.sh \
-            --kit-tar "${KITS[0]}" \
-            --output-json "$RUNNER_TEMP/offline_kit_arm64_e2e_report.json"
-
-      - name: Upload offline kit and installers
+      - name: Upload native full-platform agent archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: release-offline-${{ matrix.arch }}
+          name: release-agent-${{ matrix.arch }}
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
           compression-level: 0
 
+  installers:
+    name: Unified installer with embedded opposite-arch agent (${{ matrix.arch }})
+    needs: [validate, linux-agents]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 75
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-latest
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    steps:
+      - name: Check out released commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install pinned uv
+        run: python -m pip install --disable-pip-version-check uv==0.14.0
+
+      - name: Download both native full-platform agent artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: release-agent-*
+          path: agent-artifacts
+          merge-multiple: true
+
+      - name: Build unified installer embedding the complete opposite-arch agent
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_ARCH" == "x86_64" ]]; then OPPOSITE_ARCH="aarch64"; else OPPOSITE_ARCH="x86_64"; fi
+          mapfile -t LOCAL_AGENTS < <(find agent-artifacts -maxdepth 1 -name "inferbench-agent-$RELEASE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          mapfile -t OPPOSITE_AGENTS < <(find agent-artifacts -maxdepth 1 -name "inferbench-agent-$OPPOSITE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          test "${#LOCAL_AGENTS[@]}" -eq 1
+          test "${#OPPOSITE_AGENTS[@]}" -eq 1
+          mkdir -p release-assets
+          PYTHONPATH="$GITHUB_WORKSPACE" python -m inferbench.interfaces.cli.main build-kit \
+            --repo-root "$GITHUB_WORKSPACE" \
+            --output-dir "$GITHUB_WORKSPACE/release-assets" \
+            --arch "$RELEASE_ARCH" \
+            --artifact-profile installer \
+            --embedded-agent-archive "$OPPOSITE_ARCH=${OPPOSITE_AGENTS[0]}" \
+            --external-tools portable
+
+      - name: Verify same-byte embedded agent, checksums, manifest, and archive pair
+        env:
+          RELEASE_ARCH: ${{ matrix.arch }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_ARCH" == "x86_64" ]]; then OPPOSITE_ARCH="aarch64"; else OPPOSITE_ARCH="x86_64"; fi
+          mapfile -t INSTALLERS < <(find release-assets -maxdepth 1 -name "inferbench-installer-$RELEASE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          mapfile -t LOCAL_AGENTS < <(find agent-artifacts -maxdepth 1 -name "inferbench-agent-$RELEASE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          mapfile -t OPPOSITE_AGENTS < <(find agent-artifacts -maxdepth 1 -name "inferbench-agent-$OPPOSITE_ARCH-*.tar.gz" -type f | LC_ALL=C sort)
+          test "${#INSTALLERS[@]}" -eq 1
+          test "${#LOCAL_AGENTS[@]}" -eq 1
+          test "${#OPPOSITE_AGENTS[@]}" -eq 1
+          test "$(find release-assets -maxdepth 1 -type f | wc -l | tr -d ' ')" -eq 1
+          bash .github/scripts/verify_cross_arch_agent_delivery.sh \
+            --installer "${INSTALLERS[0]}" \
+            --agent "${LOCAL_AGENTS[0]}" \
+            --agent "${OPPOSITE_AGENTS[0]}"
+
+      - name: Run air-gapped canonical ARM64 installer E2E before publish
+        if: matrix.arch == 'aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -t INSTALLERS < <(find release-assets -maxdepth 1 -name 'inferbench-installer-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
+          mapfile -t AGENTS < <(find agent-artifacts -maxdepth 1 -name 'inferbench-agent-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
+          test "${#INSTALLERS[@]}" -eq 1
+          test "${#AGENTS[@]}" -eq 1
+          docker pull --platform linux/arm64 debian:bookworm-slim
+          bash deploy/verify-offline-kit-arm64.sh \
+            --installer-tar "${INSTALLERS[0]}" \
+            --agent-tar "${AGENTS[0]}" \
+            --output-json "$RUNNER_TEMP/offline_kit_arm64_e2e_report.json"
+
+      - name: Upload unified installer
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-installer-${{ matrix.arch }}
+          path: release-assets/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
   macos-analysis:
     name: macOS ARM64 offline-analysis bundle
     needs: validate
@@ -541,7 +587,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release assets
-    needs: [validate, python-distributions, offline-kits, macos-analysis]
+    needs: [validate, python-distributions, linux-agents, installers, macos-analysis]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -583,9 +629,7 @@ jobs:
               if name.endswith(".tar.gz")
               and not name.startswith(
                   (
-                      "inferbench-offline-kit-",
                       "inferbench-installer-",
-                      "inferbench-control-",
                       "inferbench-agent-",
                       "inferbench-analysis-macos-arm64-",
                   )
@@ -596,21 +640,14 @@ jobs:
           assert version in wheels[0] and version in sdists[0], (version, wheels, sdists)
           remaining = files - {wheels[0], sdists[0]}
           for arch in ("x86_64", "aarch64"):
-              kit = [
-                  name
-                  for name in remaining
-                  if re.fullmatch(rf"inferbench-offline-kit-{arch}-\d{{8}}\.tar\.gz", name)
-              ]
-              assert len(kit) == 1, (arch, kit)
-              remaining.remove(kit[0])
-              for role in ("installer", "control", "agent"):
-                  role_tar = [
+              for kind in ("installer", "agent"):
+                  matches = [
                       name
                       for name in remaining
-                      if re.fullmatch(rf"inferbench-{role}-{arch}-\d{{8}}\.tar\.gz", name)
+                      if re.fullmatch(rf"inferbench-{kind}-{arch}-\d{8}\.tar\.gz", name)
                   ]
-                  assert len(role_tar) == 1, (arch, role, role_tar)
-                  remaining.remove(role_tar[0])
+                  assert len(matches) == 1, (arch, kind, matches)
+                  remaining.remove(matches[0])
           macos = [
               name
               for name in remaining
@@ -619,6 +656,7 @@ jobs:
           assert len(macos) == 1, macos
           remaining.remove(macos[0])
           assert not remaining, sorted(remaining)
+          assert len(files) == 8, sorted(files)
           PY
 
       - name: Generate SHA-256 checksums

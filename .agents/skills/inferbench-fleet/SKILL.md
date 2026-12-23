@@ -25,23 +25,22 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 | 查询部署任务状态 | `GET /v1/nodes/deploy-agent/{deploy_id}` | `inferbench api deploy-status --deploy-id <did>` |
 | 删除节点（租约保护） | `DELETE /v1/nodes/{node_id}` | `inferbench api delete-node --node-id <id>` |
 
-## 2. Agent 安装包选择与上传契约
+## 2. Canonical 完整 Agent 种子与上传契约
 
-`agent-packages` / `upload-agent-package` / `deploy-agent` 接受角色 `.tar.gz` 归档（本地兼容 `.run` 亦可）、文件名含 `inferbench`、大小 <= 512 MiB 的包；`control` 单角色包会被自动发现逻辑排除。安装包优先顺序：
+canonical `deploy-agent` 普通路径**不需要上传**：Control 的任一架构统一 installer 安装后，自动把本机架构完整归档（`self`）及内嵌另一架构的完整独立 Agent（`embedded`，原始字节与独立 Release 资产一致）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`（默认 `<install-root>/kits`）。验证安装后直接 `inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 均应列出完整包；任一缺失是种子/安装失败，不应假定可异构部署。
 
 | 包 | 适用场景 | 备注 |
 |---|---|---|
-| `inferbench-agent-<arch>-<date>.tar.gz` | 首选单角色节点安装归档 | 解压后含 `bootstrap-agent.sh`；远程部署自动解出并以 `--kit-tar <archive> --mode agent` 调用 |
-| `inferbench-installer-<arch>-<date>.tar.gz` | 统一主安装归档也可作为节点包上传 | 远程以 `--mode agent --kit-tar` 调用，不会把节点误装成控制面 |
-| `inferbench-offline-kit-<arch>-<date>.tar.gz` | 需要离线 kit 解包后调用 `deploy/bootstrap-agent.sh` | 远程先解出 `deploy/bootstrap-agent.sh` 再安装；可用 `--kit-tar` 直接手工安装（转 `$inferbench-init`） |
+| `inferbench-agent-<arch>-<date>.tar.gz` | canonical **完整、独立自包含**节点 Agent；Control 自动预置的首选节点包，也可替换/轮换种子时显式上传 | manifest `kit=inferbench-agent, role=agent, arch=<arch>, installer_script=deploy/bootstrap-agent.sh`，runtime/pydeps/toolchains/10 Skills/离线分析完整；远程自动解出 `bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用 |
+| `inferbench-installer-<arch>-<date>.tar.gz` | 仅作为 Control 本机平台的 canonical 统一安装包（`all/control`）；其内嵌另一架构完整 Agent 由 Control 安装自动登记 | 不作为独立节点替换种子上传；`self` 完整归档随 Control 安装纳入种子；Control 与目标架构不同仍自动选另一架构完整 Agent 包；显式 `package_path` 架构不一致拒绝 |
 
-控制面角色 `.tar.gz` 安装流程会把当前安装归档与同目录每架构最新的 `inferbench-installer-<arch>-*.tar.gz`（缺失时回退 `inferbench-agent-<arch>-*.tar.gz`，本地兼容 `.run` 亦可）登记到 `<install-root>/kits`，并在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`：混合架构集群把两架构角色归档放同一目录，解压控制面架构 installer 归档后用 `deploy/install-inferbench.sh --kit-tar <archive>` 安装，即可直接 SSH 部署。目标架构缺包时 `deploy-agent` 报错会列出已检测到的架构并提示上传 `inferbench-installer-<arch>-*.tar.gz`，按提示 `upload-agent-package` 或 Web UI「上传安装包」补齐；显式 `package_path` 架构不一致会被拒绝。
+`upload-agent-package` 只用于替换/轮换显式输入的**完整独立 Agent**（文件名含 `inferbench-agent-<arch>-<date>.tar.gz`、tar 可读、大小 <= 512 MiB）；本地兼容 `.run`/旧包不作为 canonical 发布路径。种子缺失/校验失败时安装严格非零，`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅可作本地兼容调试，不得作为交付通过依据。
 
 安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、`INFERBENCH_SKILLS_DIR` 与个人 Token 提示，不含管理员 Token）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
 
 ## 3. SSH 一键纳管 SOP（无 UI，零明文密码）
 
-> **逐节点安装边界**：控制面 `--mode all` 只安装控制面所在主机的本机 Agent；**每个远程算力节点都必须单独安装一次 Agent**。每个节点按实际 CPU 架构选择 `x86_64` / `aarch64` 包，并通过 `deploy-agent --arch <arch>` 逐个纳管，不能假定控制面安装包会自动覆盖远程节点。
+> **逐节点安装边界**：控制面 `--mode all` 只启动控制面所在主机的本机 Agent；**每个远程算力节点都必须单独部署一次 Agent**。但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包；每个节点按实际 CPU 架构通过 `deploy-agent --arch x86_64|aarch64` 逐个纳管，控制面通过节点架构自动选择种子库完整包。无需手工上传，也不能假定控制面安装会自动覆盖远程节点。
 
 **凭据安全硬约束**：CLI **刻意不提供明文 `--ssh-password` 参数**。密码为可选项，仅允许通过以下任一方式传入：
 1. 环境变量：`--ssh-password-env`（默认 `INFERBENCH_SSH_PASSWORD`）
@@ -56,11 +55,11 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 # 本机 CLI（可选）：
 # 管理操作需管理员 Token：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api <action> ...`
 # （或 `inferbench api --token-file <600文件> <action> ...`；不要把 Token 直接写在命令行）
-# 1) 检查控制面已发现的安装包，必要时上传 agent 角色 .tar.gz / installer 角色 .tar.gz / offline kit（<= 512 MiB）
-inferbench api agent-packages
-inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.tar.gz
-inferbench api upload-agent-package --file ./var/dist/inferbench-agent-aarch64-<date>.tar.gz
+# 1) 验证 canonical installer 已自动预置两个架构的完整 Agent（无需上传）
 inferbench api agent-packages --arch x86_64
+inferbench api agent-packages --arch aarch64
+# 仅在替换/轮换种子时显式上传对应架构完整独立 Agent（<= 512 MiB）：
+# inferbench api upload-agent-package --file ./inferbench-agent-aarch64-<date>.tar.gz
 
 # 2) SSH 预检（密码从权限 600 文件读取，不进入命令行历史或日志；若已配置 SSH 密钥可省略密码）
 inferbench api ssh-test --ssh-host <IP> --ssh-port 22 --ssh-user root --ssh-password-file ~/.ssh/ib_pass
@@ -87,7 +86,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 - 仅当 SSH 用户为 `root` 且未传 `--no-auto-install` 时自动执行远端安装；非 root 仅推送安装包并返回 `manual_install_command`。
 - `installed=true` 但 `agent_verified=false` 表示已安装但代理端口暂未响应（检查服务启动或防火墙）。
 - `--target-control-url` 必须填写目标节点可访问的控制面地址。若在控制面主机上直接执行 CLI 且 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800`，不传该参数会把远端 Agent 的 `control_url` 写成 `127.0.0.1`，导致节点只能连到自己而永远不会在控制面 `online`。
-- 混合架构集群先分别上传 `x86_64` 与 `aarch64` 包；`--arch` 必须与目标节点 `uname -m` 一致（`arm64` 映射为 `aarch64`）。每个节点重复执行第 2–5 步，直到 `inferbench api nodes` 中所有目标节点均为 `online`。
+- 混合架构集群由任一架构 Control installer 自动预置 `x86_64` 与 `aarch64` 完整包，无需先分别上传；`--arch` 必须与目标节点 `uname -m` 一致（`arm64` 映射为 `aarch64`）。每个节点重复执行第 2–5 步，核对 `deploy-status.package_name == inferbench-agent-<target_arch>-*` 且 `agent_verified=true`，直到 `inferbench api nodes` 中所有目标节点均为 `online`、其本机 `doctor --strict` PASS。
 
 ## 4. 离线自举纳管（无 SSH 直连场景）
 

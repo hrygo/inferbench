@@ -60,7 +60,7 @@ if BaseModel is not None:
 
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
-        kit_tar: str = "inferbench-offline-kit-x86_64.tar.gz"
+        kit_tar: str = "inferbench-installer-x86_64.tar.gz"
         token_file: str | None = None
         cluster_token: str | None = None
         node_id: str | None = None

@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 初始化交付"
-  short_description: "全环境全安装包 Day-0 安装：角色 .tar.gz 归档、offline kit、wheel/sdist、源码、macOS 分析包、env 配置、服务管理与 doctor 验收"
+  short_description: "全环境 Day-0 安装：双架构统一 installer（内嵌另一架构完整 Agent）、完整独立 Agent、wheel/sdist、源码、macOS 分析包、env、服务与 doctor 验收"
