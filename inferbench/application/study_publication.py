@@ -376,6 +376,8 @@ class StudyPublicationService:
         )
         snapshot = json.loads(journal["snapshot_json"])
         snapshot_sha = journal["snapshot_sha256"]
+        reason = str(journal["reason"])
+        actor = str(journal["actor_name"])
         phase = journal["phase"]
         if phase == "prepared":
             if self.baseline_switcher is not None and self.baseline_switcher(study, baseline) is False:
