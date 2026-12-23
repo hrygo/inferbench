@@ -484,6 +484,37 @@ def test_downloaded_artifacts_extractor_verifies_count_and_blocks_traversal(
         )
 
 
+def test_extractor_logs_every_nested_file_with_relative_name_and_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helper = _load_script("extract_downloaded_artifacts")
+    source = tmp_path / "zips"
+    destination = tmp_path / "out"
+    source.mkdir()
+    with zipfile.ZipFile(source / "first.zip", "w") as archive:
+        archive.writestr("one.txt", b"one")
+        archive.writestr("nested/two.txt", b"two")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "extract_downloaded_artifacts.py",
+            "--source",
+            str(source),
+            "--destination",
+            str(destination),
+            "--expected",
+            "1",
+        ],
+    )
+
+    helper.main()
+
+    stdout = capsys.readouterr().out
+    assert "Extracted 2 files from downloaded artifact ZIPs" in stdout
+    assert "Extracted files: nested/two.txt (3 bytes), one.txt (3 bytes)" in stdout
+
+
 _VERSIONED_ASSETS = (
     "inferbench-1.5.0-py3-none-any.whl",
     "inferbench-1.5.0.tar.gz",
@@ -514,5 +545,11 @@ def test_verify_release_assets_rejects_unrecognized_installer_name(tmp_path: Pat
         tmp_path / "inferbench-installer-x86_64-20261223.tar.gz.bak"
     )
 
-    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
+    with pytest.raises(
+        ValueError, match="Expected exactly one installer archive for x86_64"
+    ) as error:
         helper.verify_release_assets(tmp_path, "1.5.0")
+    message = str(error.value)
+    assert "all files:" in message
+    for name in _VERSIONED_ASSETS:
+        assert name in message

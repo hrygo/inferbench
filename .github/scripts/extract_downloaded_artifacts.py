@@ -50,6 +50,16 @@ def extract_downloaded_artifacts(
     return extracted
 
 
+def format_extracted_files(destination: Path) -> str:
+    entries = sorted(
+        (path.relative_to(destination).as_posix(), path.stat().st_size)
+        for path in destination.rglob("*")
+        if path.is_file()
+    )
+    details = ", ".join(f"{name} ({size} bytes)" for name, size in entries)
+    return f"Extracted files: {details}"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--source", type=Path, required=True)
@@ -60,14 +70,7 @@ def main() -> None:
         args.source, args.destination, expected=args.expected
     )
     print(f"Extracted {count} files from downloaded artifact ZIPs")
-    print(
-        "Extracted files: "
-        + ", ".join(
-            f"{path.name} ({path.stat().st_size} bytes)"
-            for path in sorted(args.destination.iterdir())
-            if path.is_file()
-        )
-    )
+    print(format_extracted_files(args.destination))
 
 
 if __name__ == "__main__":
