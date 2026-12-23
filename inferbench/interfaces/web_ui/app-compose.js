@@ -19,6 +19,7 @@ function initComposeUi() {
   ui.journeyScenarioNote = $("journey-scenario-note");
   ui.journeyStrategyNote = $("journey-strategy-note");
   ui.composeForm = $("compose-form");
+  ui.composeServiceBanner = $("compose-service-banner");
   ui.composeNodeCards = $("compose-node-cards");
   ui.qpNode = $("qp-node");
   ui.qpModel = $("qp-model");
@@ -431,9 +432,12 @@ function renderExecutionBlueprint() {
   ui.bpStatStages.textContent = String(stages.length);
   ui.bpStatDuration.textContent = formatDuration(totalSec);
   ui.bpStatMode.textContent = state.loadMode === "local_agent" ? "本地" : "远端";
-  ui.blueprintSummary.textContent = (node ? node.node_id : "未选节点") + " · " + (ui.qpModel.value.trim() || "未填模型");
-  ui.blueprintWarnings.hidden = Boolean(state.selectedNode);
-  if (!state.selectedNode) ui.blueprintWarnings.textContent = "请先选择一个在线节点。";
+  const activeSvc = typeof getActiveComposeService === "function" ? getActiveComposeService() : null;
+  const hasTarget = Boolean(state.selectedNode || state.selectedServiceId);
+  const targetLabel = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId ? ("服务: " + state.selectedServiceId) : (node ? node.node_id : "未选节点"));
+  ui.blueprintSummary.textContent = targetLabel + " · " + (ui.qpModel.value.trim() || "未填模型");
+  ui.blueprintWarnings.hidden = hasTarget;
+  if (!hasTarget) ui.blueprintWarnings.textContent = "请先选择一个在线节点或逻辑服务。";
   ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, true);
 }
 
@@ -442,7 +446,9 @@ function syncJourney() {
   const recipe = getSelectedRecipe();
   const checkedCount = getCheckedAtomIds().length;
   const hasScenario = Boolean(ui.qpRecipe && ui.qpRecipe.value) || checkedCount > 0;
-  const flags = [Boolean(state.selectedNode), hasScenario, hasScenario, state.flow.draftCreated, state.flow.confirmed];
+  const activeSvc = typeof getActiveComposeService === "function" ? getActiveComposeService() : null;
+  const hasTarget = Boolean(state.selectedNode || state.selectedServiceId);
+  const flags = [hasTarget, hasScenario, hasScenario, state.flow.draftCreated, state.flow.confirmed];
   let activeSet = false;
   ui.journeyStepEls.forEach((step, i) => {
     const done = Boolean(flags[i]);
@@ -456,9 +462,10 @@ function syncJourney() {
     else step.removeAttribute("aria-current");
   });
   const onlineCount = state.nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
-  if (ui.journeyNodeNote) ui.journeyNodeNote.textContent = state.selectedNode || (onlineCount ? onlineCount + " 台在线" : "无在线节点");
+  if (ui.journeyNodeNote) ui.journeyNodeNote.textContent = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId || state.selectedNode || (onlineCount ? onlineCount + " 台在线" : "无在线节点"));
   if (ui.journeyScenarioNote) ui.journeyScenarioNote.textContent = recipe ? cleanCatalogTitle(recipe.title) : (checkedCount ? ("自定义 " + checkedCount + " 项") : "模板或原子");
   if (ui.journeyStrategyNote) ui.journeyStrategyNote.textContent = (state.engine === "auto" ? "自动" : state.engine) + " · " + (state.loadMode === "local_agent" ? "本地" : "远端");
+  if (typeof renderComposeServiceBanner === "function") renderComposeServiceBanner();
   renderExecutionBlueprint();
 }
 
@@ -501,7 +508,9 @@ function selectNode(nodeId, options) {
   const opts = options || {};
   const node = state.nodes.find((n) => String(n.node_id) === String(nodeId));
   if (!node || String(node.status || "").toLowerCase() !== "online") return;
-  if (state.selectedNode !== node.node_id) {
+  const clearedSvc = !opts.keepService && Boolean(state.selectedServiceId);
+  if (clearedSvc) state.selectedServiceId = "";
+  if (state.selectedNode !== node.node_id || clearedSvc) {
     resetFlowForChoiceChange();
     state.selectedNode = node.node_id;
     probeCache = { models: [], endpoints: [] };
@@ -673,7 +682,9 @@ function cloneExperimentToCompose(data) {
   const stages = (data && data.plan && Array.isArray(data.plan.stages)) ? data.plan.stages : [];
   const first = stages[0] || {};
   resetFlowForChoiceChange();
+  state.selectedServiceId = String(first.service_id || "");
   if (first.node_id && state.nodes.some((n) => n.node_id === first.node_id && String(n.status).toLowerCase() === "online")) state.selectedNode = first.node_id;
+  else if (state.selectedServiceId && !first.node_id) state.selectedNode = "";
   if (first.model) ui.qpModel.value = String(first.model);
   if (ui.qpName) ui.qpName.value = exp.name ? exp.name + "-copy" : "";
   if (Array.isArray(first.target_urls) && first.target_urls.length) ui.qpTarget.value = first.target_urls.join(", ");
@@ -690,6 +701,11 @@ function cloneExperimentToCompose(data) {
 
 function wireComposeEvents() {
   initComposeUi();
+  if (ui.composeServiceBanner) ui.composeServiceBanner.addEventListener("click", (ev) => {
+    if (ev.target instanceof Element && ev.target.closest("#btn-clear-compose-service")) {
+      state.selectedServiceId = ""; resetFlowForChoiceChange(); renderNodeSelect(); syncJourney(); showToast("已切回单节点模式", "ok");
+    }
+  });
   ui.composeNodeCards.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-pick-node]") : null;
     if (btn) selectNode(btn.getAttribute("data-pick-node"), { stayInView: true });

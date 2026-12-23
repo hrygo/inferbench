@@ -1,30 +1,38 @@
 ---
 name: inferbench-onboarding
-description: First-time user onboarding for InferBench: configure `~/.config/inferbench/client.env` (`0600`), verify identity and connectivity, and download Agent Skills.
+description: First-time user onboarding for InferBench via pure Remote API + offline Agent Skills zip (zero local CLI required), including root AGENTS.md placement and identity verification.
 ---
 
 # InferBench Onboarding
 
-Use this skill when a new operator or agent joins an existing InferBench Control Plane with a personal token.
+Use this skill when a new operator or local AI agent joins an existing InferBench Control Plane using the offline Skills bundle (`inferbench-agent-skills.zip`) and personal access token distributed by the administrator.
 
-## Auth & Transport
+## Auth & Transport (Pure Remote API — Zero Local CLI)
 
+- Control Plane URL env: `INFERBENCH_CONTROL_URL` (use the LAN/reachable URL, not `127.0.0.1` when running on a separate user workstation)
 - Personal token env: `INFERBENCH_TOKEN`
-- Header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
-- Discovery: `GET /v1/agent/manifest` and `GET /v1/agent/bundle`
+- Auth header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
+- Discovery endpoints: `GET /v1/agent/manifest` and `GET /v1/agent/bundle`
 
 ## Quick Setup Flow
 
-1. Configure your personal client environment (`0600`):
+1. Unpack the `inferbench-agent-skills.zip` sent by the administrator in your working directory, and place `AGENTS.md` at the working directory root (`./AGENTS.md`):
    ```bash
-   inferbench setup --control-url http://<host>:8800 --token-file <TOKEN_FILE>
+   mkdir -p .agents/skills \
+     && unzip -qo inferbench-agent-skills.zip -d .agents/skills \
+     && mv -f .agents/skills/AGENTS.md ./AGENTS.md
    ```
-   Or pass `--token-stdin` so the token never appears in shell history or process argv.
-2. Verify identity and connectivity:
-   - `inferbench doctor --strict`
-   - `inferbench api me` (`GET /v1/me`)
-   - `inferbench api nodes` (`GET /v1/nodes`)
-3. Download Agent Skills (optional for remote agents):
-   - `GET /v1/agent/bundle`
+2. Export the reachable Control Plane URL and your personal access token (replace `<YOUR_PERSONAL_TOKEN>`):
+   ```bash
+   export INFERBENCH_CONTROL_URL='http://<control-plane-host>:8800'
+   export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'
+   ```
+   Optionally persist these two lines in `~/.config/inferbench/client.env` (`chmod 600`) so future shells can source it.
+3. Verify connectivity and identity via pure Remote API:
+   ```bash
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/me"
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+   ```
+   Once `GET /v1/me` returns your username and role, your local AI agent can use the installed skills directly against the Remote API without installing any local `inferbench` CLI.
 
-See [references/onboarding-guide.md](references/onboarding-guide.md) for environment lookup order and troubleshooting.
+See [references/onboarding-guide.md](references/onboarding-guide.md) for environment persistence, loopback-address checks, and troubleshooting.

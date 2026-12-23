@@ -807,6 +807,87 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
             p1_cid_after = next(c["cluster_id"] for c in g2["clusters"] if "P1" in c["node_ids"])
             self.assertEqual(p1_cid_before, p1_cid_after)
 
+    def test_p0_5_registrar_stores_server_normalized_fingerprint(self) -> None:
+        calls: list[tuple[str, str, Any]] = []
+
+        def fake_req(method: str, url: str, body: Any, headers: dict[str, str], timeout: float) -> tuple[int, str]:
+            calls.append((method, url, body))
+            if method == "POST" and url.endswith("/topology"):
+                return 200, json.dumps({"ok": True, "fingerprint": "fp_server_canonical", "changed": True})
+            return 200, json.dumps({"ok": True, "topology_sync_needed": False})
+
+        reg = ControlPlaneRegistrar(
+            control_url="http://127.0.0.1:8800",
+            cluster_token="tok_a",
+            node_id="HG-09",
+            agent_port=8810,
+            vendor="hygon",
+            capabilities_fn=lambda: {"arch": "x86_64", "vendor": "hygon", "card_count": 8},
+            topology_fn=lambda: {"node_id": "HG-09", "fingerprint": "fp_local_raw", "services": [], "containers": []},
+            topology_push_every=1,
+            request_fn=fake_req,
+        )
+        self.assertTrue(reg.register_once())
+        self.assertEqual(reg._last_topology_fingerprint, "fp_server_canonical")
+        self.assertTrue(reg.heartbeat_once())
+        hb_calls = [b for m, u, b in calls if m == "POST" and u.endswith("/heartbeat")]
+        self.assertEqual(len(hb_calls), 1)
+        self.assertEqual(hb_calls[0]["topology_fingerprint"], "fp_server_canonical")
+        topo_calls = [u for m, u, _b in calls if m == "POST" and u.endswith("/topology")]
+        self.assertEqual(len(topo_calls), 1)
+
+    def test_p1_2_refresh_all_topologies_syncs_services_once(self) -> None:
+        class _FakeProbeTransport:
+            def probe_topology(self, node: Any, *, refresh: bool = True) -> dict[str, Any]:
+                return {
+                    "node_id": node.node_id,
+                    "host_ip": node.host_ip,
+                    "services": [
+                        {
+                            "instance_id": f"{node.node_id}:sglang:30000",
+                            "node_id": node.node_id,
+                            "engine": "sglang",
+                            "role": "unified",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": f"http://{node.host_ip}:30000",
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                }
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(
+                state_dir=Path(td),
+                cluster_token="tok_batch",
+                transport=_FakeProbeTransport(),  # type: ignore[arg-type]
+            )
+            svc.register_node({"node_id": "N-1", "host_ip": "203.0.113.51", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.register_node({"node_id": "N-2", "host_ip": "203.0.113.52", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+
+            sync_calls = 0
+            orig_sync = svc.sync_services_from_topology
+
+            def _counted_sync() -> dict[str, Any]:
+                nonlocal sync_calls
+                sync_calls += 1
+                return orig_sync()
+
+            svc.sync_services_from_topology = _counted_sync  # type: ignore[method-assign]
+            res = svc.refresh_all_topologies()
+            self.assertEqual(len(res["refreshed"]), 2)
+            self.assertTrue(all(r["ok"] and r["changed"] for r in res["refreshed"]))
+            self.assertEqual(sync_calls, 1)
+            self.assertIn("services_sync", res)
+            self.assertEqual(res["services_sync"]["created"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

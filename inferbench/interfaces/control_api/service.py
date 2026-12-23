@@ -396,13 +396,16 @@ class ControlPlaneService:
         )
         return res
 
-    def ingest_node_topology(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    def ingest_node_topology(
+        self, node_id: str, payload: dict[str, Any], *, sync_services: bool = True
+    ) -> dict[str, Any]:
         res = self.topology.ingest_snapshot(node_id, payload)
         if res.get("changed"):
-            try:
-                res["services_sync"] = self.sync_services_from_topology()
-            except Exception as exc:
-                res["services_sync"] = {"error": str(exc)}
+            if sync_services:
+                try:
+                    res["services_sync"] = self.sync_services_from_topology()
+                except Exception as exc:
+                    res["services_sync"] = {"error": str(exc)}
             self._publish_event(
                 {
                     "type": "topology_changed",
@@ -477,7 +480,7 @@ class ControlPlaneService:
         def _probe_one(node: Any) -> dict[str, Any]:
             try:
                 raw = self.transport.probe_topology(node, refresh=True)
-                ing = self.ingest_node_topology(node.node_id, raw)
+                ing = self.ingest_node_topology(node.node_id, raw, sync_services=False)
                 return {"node_id": node.node_id, "ok": True, "changed": ing["changed"], "revision_no": ing["revision_no"]}
             except Exception as exc:
                 return {"node_id": node.node_id, "ok": False, "error": str(exc)}
@@ -487,8 +490,17 @@ class ControlPlaneService:
         else:
             with ThreadPoolExecutor(max_workers=min(8, len(online))) as pool:
                 results = list(pool.map(_probe_one, online))
+        services_sync: dict[str, Any] | None = None
+        if any(r.get("ok") and r.get("changed") for r in results):
+            try:
+                services_sync = self.sync_services_from_topology()
+            except Exception as exc:
+                services_sync = {"error": str(exc)}
         graph = self.topology.build_global_topology()
-        return {"refreshed": results, "summary": graph.get("summary", {})}
+        out: dict[str, Any] = {"refreshed": results, "summary": graph.get("summary", {})}
+        if services_sync is not None:
+            out["services_sync"] = services_sync
+        return out
 
     def _default_agent_package_dirs(self) -> tuple[Path, ...]:
         candidates: list[Path] = []
@@ -793,9 +805,25 @@ class ControlPlaneService:
         for n in self.fleet.list_nodes():
             d = n.to_dict()
             lease = self.repo.get_lease(n.node_id)
-            d["active_lease"] = lease.to_dict() if lease else None
-            d["lease_holder"] = (lease.owner_name or lease.holder) if lease else ""
-            d["lease_expires_at"] = lease.expires_at if lease else ""
+            scopes = self.service_repo.list_lease_scopes_for_node(n.node_id, now_iso=now_iso)
+            d["active_lease_scopes"] = [sc.to_dict() for sc in scopes]
+            if lease is not None:
+                d["active_lease"] = lease.to_dict()
+                d["lease_holder"] = lease.owner_name or lease.holder
+                d["lease_expires_at"] = lease.expires_at
+                active_run_id = lease.run_id
+            elif scopes:
+                d["active_lease"] = scopes[0].to_dict()
+                d["lease_holder"] = ", ".join(
+                    sorted({sc.owner_name or sc.holder or "unknown" for sc in scopes})
+                )
+                d["lease_expires_at"] = max(sc.expires_at for sc in scopes)
+                active_run_id = scopes[0].run_id
+            else:
+                d["active_lease"] = None
+                d["lease_holder"] = ""
+                d["lease_expires_at"] = ""
+                active_run_id = ""
             plan_targets = self.repo.list_plan_targets(node_id=n.node_id)
             d["plan_reservations"] = plan_targets
             d["planned_by"] = sorted(
@@ -805,7 +833,7 @@ class ControlPlaneService:
             if snap:
                 d["telemetry_summary"] = self.fleet_observer.build_node_summary(
                     snap,
-                    active_run_id=lease.run_id if lease else "",
+                    active_run_id=active_run_id,
                 )
             else:
                 d["telemetry_summary"] = None
@@ -825,6 +853,16 @@ class ControlPlaneService:
             raise ValueError(
                 f"Node {node_id} currently holds an active lease for run {active_lease.run_id} "
                 f"(owner={owner}, experiment={active_lease.experiment_id or 'unknown'}); "
+                "abort or wait before removing."
+            )
+        active_scopes = self.service_repo.list_lease_scopes_for_node(node_id, now_iso=now_iso)
+        if active_scopes:
+            sc = active_scopes[0]
+            owner = sc.owner_name or sc.holder or "unknown"
+            scope_desc = f"devices={list(sc.device_scope)}" if sc.device_scope is not None else "exclusive"
+            raise ValueError(
+                f"Node {node_id} currently holds an active scoped lease for run {sc.run_id} "
+                f"(owner={owner}, experiment={sc.experiment_id or 'unknown'}, scope={scope_desc}); "
                 "abort or wait before removing."
             )
         self.fleet.delete_node(node_id)
@@ -1210,7 +1248,13 @@ class ControlPlaneService:
         stages = self.repo.list_run_stages(run_id)
         if stage_seq is not None:
             stages = [s for s in stages if s.seq_no == stage_seq]
-        node_ids = tuple(sorted({s.node_id for s in stages if s.node_id}))
+        node_id_set = {s.node_id for s in stages if s.node_id}
+        plan = self.repo.get_latest_plan(run.experiment_id)
+        if plan is not None:
+            for ps in plan.stages:
+                if stage_seq is None or ps.seq_no == stage_seq:
+                    node_id_set.update(ps.effective_node_ids())
+        node_ids = tuple(sorted(node_id_set))
 
         def _iso_to_ns(raw: str | None) -> int | None:
             if not raw:

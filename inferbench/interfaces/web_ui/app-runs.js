@@ -108,13 +108,14 @@ function renderLedger() {
     const name = String(exp.name || "未命名实验");
     const status = String(exp.status || "UNKNOWN");
     const up = status.toUpperCase();
+    const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
     const actions = [];
-    if (up === "DRAFT") {
+    if (up === "DRAFT" && controllable) {
       actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
       actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
-    } else if (up === "CONFIRMED" || up === "RUNNING") {
+    } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
       actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
-    } else {
+    } else if (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING") {
       actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
     }
     actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
@@ -273,24 +274,41 @@ function renderDetail(data) {
   ui.detailVerdictWrap.innerHTML = verdict ? ('<span class="badge badge--' + gateTone(verdict) + '">总门禁 ' + esc(verdict) + '</span>') : "";
   ui.detailTitle.textContent = exp.name || expId || "实验运行详情";
 
+  const firstPlanStage = planStages[0] || {};
+  const serviceId = String(firstPlanStage.service_id || "");
+  const svcObj = serviceId && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)
+    ? SVC_STATE.items.find((s) => String(s.service_id) === serviceId) : null;
+  const svcLabel = svcObj ? String(svcObj.display_name || svcObj.service_id) : serviceId;
+  const uniqTargetNodes = Array.from(new Set(planStages.flatMap((s) => {
+    const tns = Array.isArray(s.target_nodes) ? s.target_nodes : [];
+    return tns.concat(s.node_id ? [s.node_id] : []);
+  }).filter(Boolean)));
+
   const metaBits = [];
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
+  if (svcLabel) metaBits.push('<span>推理服务 ' + esc(svcLabel) + '</span>');
+  if (uniqTargetNodes.length > 1) metaBits.push('<span>成员节点 ' + esc(uniqTargetNodes.join(", ")) + '</span>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
   ui.detailMeta.innerHTML = metaBits.join("");
 
   // Contextual Action Bar inside Drawer
+  const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
   const btns = [];
-  if (statusUp === "DRAFT") {
+  if (statusUp === "DRAFT" && controllable) {
     btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">确认并启动</span></button>');
     btns.push('<button class="btn btn--ghost btn--small" type="button" data-drawer-abort="' + esc(expId) + '"><span class="btn-label">放弃草稿</span></button>');
-  } else if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
+  } else if ((statusUp === "RUNNING" || statusUp === "CONFIRMED") && controllable) {
     btns.push('<button class="btn btn--danger btn--small" type="button" data-drawer-abort="' + esc(expId) + '">' + iconSvg("ic-stop", "ui-icon--xs") + '<span class="btn-label">中止实验</span></button>');
   }
   btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">' + iconSvg("ic-clone", "ui-icon--xs") + '<span class="btn-label">复用配置新建</span></button>');
   if (latestRun) {
     btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
+  }
+  if (!controllable && (statusUp === "DRAFT" || statusUp === "RUNNING" || statusUp === "CONFIRMED")) {
+    const ownerLabel = exp.owner_name || actorLabel(exp.created_by) || "创建人";
+    btns.push('<span class="detail-readonly-note">仅创建人（' + esc(ownerLabel) + '）或管理员可启停</span>');
   }
   ui.detailActions.innerHTML = btns.join("");
 
@@ -308,7 +326,7 @@ function renderDetail(data) {
     ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
   } else if (!latestRun && planStages.length) {
     ui.detailKpis.hidden = false;
-    const uniqNodes = Array.from(new Set(planStages.map((s) => s.node_id).filter(Boolean))).join(", ") || "—";
+    const uniqNodes = uniqTargetNodes.join(", ") || "—";
     ui.detailKpis.innerHTML = [
       ["计划阶段", planStages.length + " 个"],
       ["预计耗时", formatDuration(plan.estimated_duration_sec)],
@@ -431,24 +449,32 @@ async function openActionDialog(kind, expId) {
   const uniq = (arr) => Array.from(new Set(arr.filter(Boolean))).join("、");
   ui.actionKicker.textContent = isConfirm ? "待确认操作 · 启动实验" : (droppingDraft ? "确认操作 · 放弃草稿" : "危险操作 · 中止实验");
   ui.actionKicker.className = isConfirm ? "dialog-kicker" : "dialog-kicker dialog-kicker--danger";
+  ui.actionDialog.dataset.tone = isConfirm ? "accent" : "danger";
+  const headIcon = $("action-head-icon");
+  if (headIcon) headIcon.setAttribute("href", isConfirm ? "#ic-play" : "#ic-alert");
   ui.actionTitle.textContent = isConfirm ? "确认启动这个实验？" : (droppingDraft ? "放弃这个实验草稿？" : "确认中止这个实验？");
   ui.actionCopy.textContent = isConfirm
     ? "确认后节点将按计划阶段执行压测；启动前不产生任何流量。"
     : (droppingDraft
       ? "放弃后仅释放规划占用，不会启动任何压测，也不会向节点发送流量。"
       : "中止会请求节点停止后续阶段，已产出的阶段指标会保留在记录中。");
+  const allTargetNodes = stages.flatMap((s) => (Array.isArray(s.target_nodes) ? s.target_nodes : []).concat(s.node_id ? [s.node_id] : []));
+  const dlgSvcId = stages[0] && stages[0].service_id ? String(stages[0].service_id) : "";
+  const dlgSvcObj = dlgSvcId && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)
+    ? SVC_STATE.items.find((s) => String(s.service_id) === dlgSvcId) : null;
   const facts = [
     ["实验", exp.name || expId],
     ["实验 ID", exp.experiment_id || expId],
+    ...(dlgSvcId ? [["逻辑服务", dlgSvcObj ? String(dlgSvcObj.display_name || dlgSvcObj.service_id) : dlgSvcId]] : []),
     ["阶段数", stages.length ? stages.length + " 个" : "—"],
-    ["目标节点", uniq(stages.map((s) => s.node_id)) || "—"],
+    ["目标节点", uniq(allTargetNodes) || (dlgSvcId ? "外部网关（免锁）" : "—")],
     ["模型", uniq(stages.map((s) => s.model)) || "—"],
     ["预计时长", formatDuration(plan.estimated_duration_sec)],
     ["资源版本", "v" + (exp.resource_version !== undefined ? exp.resource_version : "—")]
   ];
   ui.actionFacts.innerHTML = facts.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join("");
   ui.actionError.hidden = true;
-  ui.btnActionSubmit.className = isConfirm ? "btn btn--primary" : "btn btn--danger";
+  ui.btnActionSubmit.className = isConfirm ? "btn btn--primary btn--small" : "btn btn--danger btn--small";
   ui.btnActionSubmit.textContent = isConfirm ? "确认并启动" : (droppingDraft ? "确认放弃" : "确认中止");
   ui.btnActionCancel.textContent = isConfirm ? "先不启动" : (droppingDraft ? "保留草稿" : "保留运行");
   ui.btnActionSubmit.disabled = false;

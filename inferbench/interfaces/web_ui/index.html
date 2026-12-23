@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r25" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r33" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -255,6 +255,39 @@
       <circle cx="10.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
       <circle cx="18.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
     </symbol>
+    <symbol id="ic-user" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="12" cy="8.2" r="3.8" />
+      <circle cx="12" cy="8.2" r="3.8" />
+      <path d="M5 19.6a7 7 0 0 1 14 0" />
+    </symbol>
+    <symbol id="ic-users" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="9.4" cy="8.6" r="3.4" />
+      <circle cx="9.4" cy="8.6" r="3.4" />
+      <path d="M3.6 19.4a5.8 5.8 0 0 1 11.6 0" />
+      <circle cx="16.4" cy="9.4" r="2.5" />
+      <path d="M16.8 14.5a4.4 4.4 0 0 1 3.6 4.3" />
+    </symbol>
+    <symbol id="ic-user-plus" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="9.6" cy="8.4" r="3.5" />
+      <circle cx="9.6" cy="8.4" r="3.5" />
+      <path d="M3.8 19.4a5.8 5.8 0 0 1 11.6 0" />
+      <path d="M18.4 8.2v5.6M15.6 11h5.6" />
+    </symbol>
+    <symbol id="ic-rotate-key" viewBox="0 0 24 24">
+      <path d="M19.8 11.6a7.8 7.8 0 1 0-2.2 5.4" />
+      <path d="M19.8 6.8v4.8H15" />
+      <circle cx="10.8" cy="12" r="2.2" />
+      <path d="M13 12h4.2" />
+    </symbol>
+    <symbol id="ic-package" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 3.6 4.4 7.8v8.4L12 20.4l7.6-4.2V7.8L12 3.6Z" />
+      <path d="M12 3.6 4.4 7.8v8.4L12 20.4l7.6-4.2V7.8L12 3.6Z" />
+      <path d="M4.4 7.8 12 12l7.6-4.2M12 12v8.4M8.2 5.7l7.6 4.2" />
+    </symbol>
+    <symbol id="ic-power" viewBox="0 0 24 24">
+      <path d="M12 4.2v7.2" />
+      <path d="M7.4 6.8a7.4 7.4 0 1 0 9.2 0" />
+    </symbol>
   </svg>
 
   <a class="skip-link" href="#main-content">跳到主内容</a>
@@ -446,24 +479,30 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button class="sidebar-status-card" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
-          <div class="sidebar-card-top">
+        <button class="sidebar-status-strip" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
+          <span class="sidebar-status-top">
             <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
             <strong class="sidebar-health-title" id="sidebar-health-title">等待连接</strong>
             <svg class="ui-icon ui-icon--xs sidebar-health-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
-          </div>
-          <div class="sidebar-card-meta">
+          </span>
+          <span class="sidebar-status-meta">
             <span class="sidebar-health-sub" id="sidebar-health-copy">访问令牌</span>
             <span class="sidebar-updated" id="last-updated" title="最近数据同步时间">—</span>
-          </div>
-          <div class="sidebar-card-user" id="sidebar-user" hidden>
-            <span class="sidebar-user-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
-            <span class="sidebar-user-name" id="sidebar-user-name"></span>
-            <span class="sidebar-user-role" id="sidebar-user-role">当前用户</span>
-          </div>
+          </span>
         </button>
-        <button class="btn btn--ghost btn--small" id="btn-open-users" type="button" hidden style="width:100%;margin-top:8px;justify-content:center;">
-          <span class="btn-label">账号与 CLI 配置</span>
+        <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" hidden title="账号、远程接入与用户管理">
+          <span class="sidebar-account-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
+          <span class="sidebar-account-body" id="sidebar-user">
+            <span class="sidebar-account-top">
+              <strong class="sidebar-account-name" id="sidebar-user-name"></strong>
+              <span class="sidebar-role-pill" id="sidebar-user-role">普通用户</span>
+            </span>
+            <span class="sidebar-account-action">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use id="sidebar-account-icon" href="#ic-key"></use></svg>
+              <span class="btn-label">账号与远程接入</span>
+            </span>
+          </span>
+          <svg class="ui-icon ui-icon--xs sidebar-account-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
         </button>
       </div>
     </aside>
@@ -721,6 +760,7 @@
                 </button>
               </div>
 
+              <div id="compose-service-banner" class="compose-service-banner" hidden role="status" aria-live="polite"></div>
               <div id="compose-node-cards" class="node-picker-grid" role="radiogroup" aria-label="选择目标节点"></div>
               <div class="sr-sync">
                 <label for="qp-node">目标节点</label>
@@ -1209,233 +1249,281 @@
   </dialog>
 
   <!-- Dialog 2: Confirm / Abort Action Modal -->
-  <dialog id="action-dialog" class="action-dialog" closedby="any" aria-labelledby="action-title">
-    <div class="action-card">
-      <p class="dialog-kicker" id="action-kicker">确认操作</p>
-      <h2 id="action-title">确认启动实验？</h2>
-      <p id="action-copy" class="action-copy"></p>
-      <dl id="action-facts" class="action-facts"></dl>
-      <p id="action-error" class="form-error" role="alert" hidden></p>
-      <div class="action-actions">
-        <button class="btn btn--ghost" id="btn-action-cancel" type="button">取消</button>
-        <button class="btn btn--primary" id="btn-action-submit" type="button">确认并启动</button>
+  <dialog id="action-dialog" class="action-dialog modal--sm" data-tone="accent" closedby="any" aria-labelledby="action-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" id="action-head-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use id="action-head-icon" href="#ic-play"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <p class="dialog-kicker" id="action-kicker">确认操作</p>
+            <h2 id="action-title">确认启动实验？</h2>
+          </div>
+        </div>
+        <button class="dialog-close-btn" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body modal-body--compact">
+        <p id="action-copy" class="action-copy"></p>
+        <dl id="action-facts" class="action-facts"></dl>
+        <p id="action-error" class="form-error" role="alert" hidden></p>
       </div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-action-cancel" type="button">取消</button>
+          <button class="btn btn--primary btn--small" id="btn-action-submit" type="button">确认并启动</button>
+        </div>
+      </footer>
     </div>
   </dialog>
 
   <!-- Dialog 3: Three-Mode Node Onboarding Dialog -->
-  <dialog id="add-node-dialog" class="action-dialog node-dialog" closedby="any" aria-labelledby="add-node-title">
-    <div class="action-card node-dialog-card">
-      <div class="dialog-head">
-        <div>
-          <h2 id="add-node-title">添加算力节点</h2>
+  <dialog id="add-node-dialog" class="action-dialog modal--lg" closedby="any" aria-labelledby="add-node-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-server"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="add-node-title">添加算力节点</h2>
+            <p class="modal-head-sub">支持 SSH 远程推送、直接注册或生成离线自举命令。</p>
+          </div>
         </div>
         <button class="dialog-close-btn" id="btn-add-node-x" type="button" aria-label="关闭窗口">
           <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
-      </div>
+      </header>
 
-      <div class="dialog-tabs" id="add-node-mode-tabs" role="tablist" aria-label="接入方式">
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-ssh" data-node-mode="ssh" aria-selected="true">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-          <span>SSH 一键部署</span>
-        </button>
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-manual" data-node-mode="manual" aria-selected="false">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-server"></use></svg>
-          <span>手动注册</span>
-        </button>
-        <button class="dialog-tab" type="button" role="tab" id="tab-node-bootstrap" data-node-mode="bootstrap" aria-selected="false">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-          <span>离线自举命令</span>
-        </button>
-      </div>
-
-      <form id="add-node-form" class="node-form" novalidate>
-        <div class="form-grid node-form-grid">
-          <div class="form-field">
-            <label for="node-id-input">节点 ID <span class="req-mark" aria-hidden="true">*</span></label>
-            <input id="node-id-input" name="node_id" type="text" required placeholder="如 HG-234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-          </div>
-          <div class="form-field">
-            <label for="node-ip-input">IP / 主机地址 <span class="req-mark" aria-hidden="true">*</span></label>
-            <input id="node-ip-input" name="host_ip" type="text" required placeholder="如 10.10.20.234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-          </div>
-          <div class="form-field">
-            <label for="node-port-input">Agent 端口</label>
-            <input id="node-port-input" name="agent_port" type="number" min="1" max="65535" value="8810" required />
-          </div>
-          <div class="form-field" data-mode-exclude="bootstrap">
-            <label for="node-cards-input">卡数</label>
-            <input id="node-cards-input" name="card_count" type="number" min="0" max="256" value="8" required />
-          </div>
-          <div class="form-field">
-            <span class="field-label">芯片厂商</span>
-            <div class="segmented segmented--compact" role="radiogroup" aria-label="芯片厂商" id="node-vendor-seg">
-              <label class="seg-option"><input type="radio" name="vendor_seg" value="hygon" checked /><span>海光</span></label>
-              <label class="seg-option"><input type="radio" name="vendor_seg" value="ascend" /><span>昇腾</span></label>
-              <label class="seg-option"><input type="radio" name="vendor_seg" value="nvidia" /><span>英伟达</span></label>
-            </div>
-            <select id="node-vendor-input" name="vendor" class="sr-sync" aria-hidden="true" tabindex="-1">
-              <option value="hygon">海光</option>
-              <option value="ascend">昇腾</option>
-              <option value="nvidia">英伟达</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <span class="field-label">CPU 架构</span>
-            <div class="segmented segmented--compact" role="radiogroup" aria-label="CPU 架构" id="node-arch-seg">
-              <label class="seg-option"><input type="radio" name="arch_seg" value="x86_64" checked /><span>x86_64</span></label>
-              <label class="seg-option"><input type="radio" name="arch_seg" value="aarch64" /><span>aarch64</span></label>
-            </div>
-            <select id="node-arch-input" name="arch" class="sr-sync" aria-hidden="true" tabindex="-1">
-              <option value="x86_64">x86_64</option>
-              <option value="aarch64">aarch64</option>
-            </select>
-          </div>
-          <div class="form-field" data-mode-exclude="bootstrap">
-            <label for="node-hostname-input">主机名 <span class="field-optional">可选</span></label>
-            <input id="node-hostname-input" name="hostname" type="text" placeholder="留空同节点 ID" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-          </div>
-          <div class="form-field" data-mode-exclude="bootstrap">
-            <label for="node-listen-ports-input">推理端口 <span class="field-optional">可选</span></label>
-            <input id="node-listen-ports-input" name="listening_ports" type="text" placeholder="如 30000,8000" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-          </div>
-        </div>
-
-        <!-- Mode: SSH Push & Auto Install -->
-        <div class="deploy-section" id="node-deploy-section">
-          <label class="node-checkbox sr-sync">
-            <input id="node-deploy-toggle" type="checkbox" checked />
-            <span>SSH 推送安装包</span>
-          </label>
-          <div id="node-deploy-fields" class="deploy-panel">
-            <div class="form-grid">
-              <div class="form-field">
-                <label for="node-ssh-user">SSH 用户</label>
-                <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
-              </div>
-              <div class="form-field">
-                <label for="node-ssh-password">SSH 密码 <span class="field-optional">可选</span></label>
-                <div class="input-with-toggle">
-                  <input id="node-ssh-password" name="ssh_password" type="password" placeholder="留空使用控制机 SSH 密钥/agent" autocomplete="new-password" />
-                  <button class="input-toggle-btn" type="button" aria-pressed="false" aria-label="显示 SSH 密码" data-password-toggle="node-ssh-password">
-                    <svg class="ui-icon ui-icon--sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye"></use></svg>
-                    <svg class="ui-icon ui-icon--sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye-off"></use></svg>
-                  </button>
-                </div>
-              </div>
-              <div class="form-field">
-                <label for="node-ssh-port">SSH 端口</label>
-                <input id="node-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" />
-              </div>
-              <div class="form-field">
-                <label for="node-remote-dir">远端目录</label>
-                <input id="node-remote-dir" name="remote_dir" type="text" value="/tmp/inferbench-deploy" autocomplete="off" spellcheck="false" />
-              </div>
-              <div class="form-field form-field--wide">
-                <label for="node-control-url">控制面回调地址</label>
-                <input id="node-control-url" name="control_url" type="text" inputmode="url" placeholder="目标节点可达的控制面地址（含端口）" autocomplete="off" spellcheck="false" />
-              </div>
-              <div class="form-field form-field--wide">
-                <div class="field-label-row">
-                  <label for="node-package-select">Agent 安装包</label>
-                  <button class="field-action" id="btn-upload-agent-pkg" type="button">
-                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
-                    <span class="btn-label">上传安装包</span>
-                  </button>
-                  <input id="node-package-file" type="file" accept=".run,.gz,.tar.gz" hidden />
-                </div>
-                <select id="node-package-select" name="package_path">
-                  <option value="">自动匹配当前架构（优先 .run）</option>
-                </select>
-                <p class="field-hint" id="node-package-hint">扫描可用安装包中…</p>
-              </div>
-            </div>
-            <div class="deploy-test-row">
-              <button class="btn btn--secondary btn--small" id="btn-test-ssh" type="button">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-radar"></use></svg>
-                <span class="btn-label">测试 SSH 连通性</span>
-              </button>
-              <span class="inline-feedback" id="ssh-test-status" role="status" aria-live="polite"></span>
-            </div>
-            <label class="node-checkbox">
-              <input id="node-auto-install" type="checkbox" disabled />
-              <span>推送后自动执行安装（仅 root 可用）</span>
-            </label>
-            <p class="field-hint" id="node-auto-install-hint">root 自动安装；普通用户推送后提供 sudo 命令。</p>
-          </div>
-        </div>
-
-        <!-- Mode: Offline Bootstrap Command -->
-        <div class="bootstrap-section" id="node-bootstrap-section" hidden>
-          <div class="form-grid">
-            <div class="form-field form-field--wide">
-              <label for="bs-control-url">控制面地址</label>
-              <input id="bs-control-url" type="text" inputmode="url" placeholder="如 http://10.10.20.230:8800" autocomplete="off" spellcheck="false" />
-            </div>
-            <div class="form-field form-field--wide">
-              <label for="bs-kit-tar">离线包文件名</label>
-              <input id="bs-kit-tar" type="text" value="inferbench-offline-kit-x86_64.tar.gz" autocomplete="off" spellcheck="false" />
-            </div>
-          </div>
-          <div class="bootstrap-output-box">
-            <div class="bootstrap-output-head">
-              <span>上传离线包后在目标节点执行</span>
-              <button class="btn btn--secondary btn--small" id="btn-copy-bootstrap" type="button">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                <span class="btn-label">复制命令</span>
-              </button>
-            </div>
-            <pre id="bootstrap-cmd-preview" translate="no">正在生成命令…</pre>
-          </div>
-        </div>
-
-        <label class="node-checkbox" id="node-auto-select-wrap">
-          <input id="node-auto-select" type="checkbox" checked />
-          <span>添加后自动用于实验编排</span>
-        </label>
-
-        <div id="add-node-steps" class="deploy-steps" hidden aria-live="polite"></div>
-        <p id="add-node-progress" class="deploy-progress" role="status" aria-live="polite" hidden></p>
-        <p id="add-node-error" class="form-error" role="alert" hidden></p>
-        <details id="add-node-log-wrap" class="deploy-log" hidden>
-          <summary>查看远端输出日志</summary>
-          <pre id="add-node-log" translate="no"></pre>
-        </details>
-
-        <div class="action-actions">
-          <button class="btn btn--ghost" id="btn-add-node-cancel" type="button">取消</button>
-          <button class="btn btn--primary" id="btn-add-node-submit" type="submit">
-            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
-            <span class="btn-label">推送并安装 Agent</span>
+      <div class="modal-tabs-bar">
+        <div class="dialog-tabs" id="add-node-mode-tabs" role="tablist" aria-label="接入方式">
+          <button class="dialog-tab" type="button" role="tab" id="tab-node-ssh" data-node-mode="ssh" aria-selected="true">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+            <span>SSH 一键部署</span>
+          </button>
+          <button class="dialog-tab" type="button" role="tab" id="tab-node-manual" data-node-mode="manual" aria-selected="false">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-server"></use></svg>
+            <span>手动注册</span>
+          </button>
+          <button class="dialog-tab" type="button" role="tab" id="tab-node-bootstrap" data-node-mode="bootstrap" aria-selected="false">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+            <span>离线自举命令</span>
           </button>
         </div>
+      </div>
+
+      <form id="add-node-form" class="modal-form-shell" novalidate>
+        <div class="modal-body modal-body--form">
+          <div class="modal-grid-6">
+            <div class="form-field col-2">
+              <label for="node-id-input">节点 ID <span class="req-mark" aria-hidden="true">*</span></label>
+              <input id="node-id-input" name="node_id" type="text" required placeholder="如 HG-234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            </div>
+            <div class="form-field col-3">
+              <label for="node-ip-input">IP / 主机地址 <span class="req-mark" aria-hidden="true">*</span></label>
+              <input id="node-ip-input" name="host_ip" type="text" required placeholder="如 10.10.20.234" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            </div>
+            <div class="form-field col-1">
+              <label for="node-port-input">端口</label>
+              <input id="node-port-input" name="agent_port" type="number" min="1" max="65535" value="8810" required />
+            </div>
+            <div class="form-field col-3">
+              <span class="field-label">芯片厂商</span>
+              <div class="segmented segmented--cols-3" role="radiogroup" aria-label="芯片厂商" id="node-vendor-seg">
+                <label class="seg-option"><input type="radio" name="vendor_seg" value="hygon" checked /><span>海光</span></label>
+                <label class="seg-option"><input type="radio" name="vendor_seg" value="ascend" /><span>昇腾</span></label>
+                <label class="seg-option"><input type="radio" name="vendor_seg" value="nvidia" /><span>英伟达</span></label>
+              </div>
+              <select id="node-vendor-input" name="vendor" class="sr-sync" aria-hidden="true" tabindex="-1">
+                <option value="hygon">海光</option>
+                <option value="ascend">昇腾</option>
+                <option value="nvidia">英伟达</option>
+              </select>
+            </div>
+            <div class="form-field col-2">
+              <span class="field-label">CPU 架构</span>
+              <div class="segmented segmented--compact" role="radiogroup" aria-label="CPU 架构" id="node-arch-seg">
+                <label class="seg-option"><input type="radio" name="arch_seg" value="x86_64" checked /><span>x86_64</span></label>
+                <label class="seg-option"><input type="radio" name="arch_seg" value="aarch64" /><span>aarch64</span></label>
+              </div>
+              <select id="node-arch-input" name="arch" class="sr-sync" aria-hidden="true" tabindex="-1">
+                <option value="x86_64">x86_64</option>
+                <option value="aarch64">aarch64</option>
+              </select>
+            </div>
+            <div class="form-field col-1" data-mode-exclude="bootstrap">
+              <label for="node-cards-input">卡数</label>
+              <input id="node-cards-input" name="card_count" type="number" min="0" max="256" value="8" required />
+            </div>
+            <div class="form-field col-3" data-mode-exclude="bootstrap">
+              <label for="node-hostname-input">主机名 <span class="field-optional">可选</span></label>
+              <input id="node-hostname-input" name="hostname" type="text" placeholder="留空同节点 ID" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            </div>
+            <div class="form-field col-3" data-mode-exclude="bootstrap">
+              <label for="node-listen-ports-input">推理端口 <span class="field-optional">可选</span></label>
+              <input id="node-listen-ports-input" name="listening_ports" type="text" placeholder="如 30000,8000" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+            </div>
+          </div>
+
+          <!-- Mode: SSH Push & Auto Install -->
+          <div class="deploy-section" id="node-deploy-section">
+            <label class="node-checkbox sr-sync">
+              <input id="node-deploy-toggle" type="checkbox" checked />
+              <span>SSH 推送安装包</span>
+            </label>
+            <div id="node-deploy-fields" class="deploy-panel">
+              <div class="deploy-panel-head">
+                <span class="deploy-panel-title">SSH 远程推送凭据与安装包</span>
+                <div class="deploy-test-row">
+                  <span class="inline-feedback" id="ssh-test-status" role="status" aria-live="polite"></span>
+                  <button class="btn btn--secondary btn--small" id="btn-test-ssh" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-radar"></use></svg>
+                    <span class="btn-label">测试 SSH</span>
+                  </button>
+                </div>
+              </div>
+              <div class="modal-grid-6">
+                <div class="form-field col-2">
+                  <label for="node-ssh-user">SSH 用户</label>
+                  <input id="node-ssh-user" name="ssh_user" type="text" placeholder="root 或普通用户" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" />
+                </div>
+                <div class="form-field col-3">
+                  <label for="node-ssh-password">SSH 密码 <span class="field-optional">可选</span></label>
+                  <div class="input-with-toggle">
+                    <input id="node-ssh-password" name="ssh_password" type="password" placeholder="留空使用控制机 SSH 密钥/agent" autocomplete="new-password" />
+                    <button class="input-toggle-btn" type="button" aria-pressed="false" aria-label="显示 SSH 密码" data-password-toggle="node-ssh-password">
+                      <svg class="ui-icon ui-icon--sm icon-eye" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye"></use></svg>
+                      <svg class="ui-icon ui-icon--sm icon-eye-off" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-eye-off"></use></svg>
+                    </button>
+                  </div>
+                </div>
+                <div class="form-field col-1">
+                  <label for="node-ssh-port">端口</label>
+                  <input id="node-ssh-port" name="ssh_port" type="number" min="1" max="65535" value="22" />
+                </div>
+                <div class="form-field col-4">
+                  <label for="node-control-url">控制面回调地址</label>
+                  <input id="node-control-url" name="control_url" type="text" inputmode="url" placeholder="目标节点可达的控制面地址（含端口）" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="form-field col-2">
+                  <label for="node-remote-dir">远端目录</label>
+                  <input id="node-remote-dir" name="remote_dir" type="text" value="/tmp/inferbench-deploy" autocomplete="off" spellcheck="false" />
+                </div>
+                <div class="form-field col-6">
+                  <div class="field-label-row">
+                    <label for="node-package-select">Agent 安装包</label>
+                    <button class="field-action" id="btn-upload-agent-pkg" type="button">
+                      <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+                      <span class="btn-label">上传安装包</span>
+                    </button>
+                    <input id="node-package-file" type="file" accept=".run,.gz,.tar.gz" hidden />
+                  </div>
+                  <select id="node-package-select" name="package_path">
+                    <option value="">自动匹配当前架构（优先 .run）</option>
+                  </select>
+                  <p class="field-hint" id="node-package-hint">扫描可用安装包中…</p>
+                </div>
+              </div>
+              <div class="deploy-install-row">
+                <label class="node-checkbox">
+                  <input id="node-auto-install" type="checkbox" disabled />
+                  <span>推送后自动执行安装（仅 root 可用）</span>
+                </label>
+                <p class="field-hint" id="node-auto-install-hint">root 自动安装；普通用户推送后提供 sudo 命令。</p>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mode: Offline Bootstrap Command -->
+          <div class="bootstrap-section" id="node-bootstrap-section" hidden>
+            <div class="form-grid">
+              <div class="form-field">
+                <label for="bs-control-url">控制面地址</label>
+                <input id="bs-control-url" type="text" inputmode="url" placeholder="如 http://10.10.20.230:8800" autocomplete="off" spellcheck="false" />
+              </div>
+              <div class="form-field">
+                <label for="bs-kit-tar">离线包文件名</label>
+                <input id="bs-kit-tar" type="text" value="inferbench-offline-kit-x86_64.tar.gz" autocomplete="off" spellcheck="false" />
+              </div>
+            </div>
+            <div class="bootstrap-output-box">
+              <div class="bootstrap-output-head">
+                <span>上传离线包后在目标节点执行</span>
+                <button class="btn btn--secondary btn--small" id="btn-copy-bootstrap" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                  <span class="btn-label">复制命令</span>
+                </button>
+              </div>
+              <pre id="bootstrap-cmd-preview" translate="no">正在生成命令…</pre>
+            </div>
+          </div>
+
+          <div id="add-node-steps" class="deploy-steps" hidden aria-live="polite"></div>
+          <p id="add-node-progress" class="deploy-progress" role="status" aria-live="polite" hidden></p>
+          <p id="add-node-error" class="form-error" role="alert" hidden></p>
+          <details id="add-node-log-wrap" class="deploy-log" hidden>
+            <summary>查看远端输出日志</summary>
+            <pre id="add-node-log" translate="no"></pre>
+          </details>
+        </div>
+
+        <footer class="modal-footer">
+          <label class="node-checkbox modal-footer-meta" id="node-auto-select-wrap">
+            <input id="node-auto-select" type="checkbox" checked />
+            <span>添加后自动用于实验编排</span>
+          </label>
+          <div class="modal-footer-actions">
+            <button class="btn btn--ghost btn--small" id="btn-add-node-cancel" type="button">取消</button>
+            <button class="btn btn--primary btn--small" id="btn-add-node-submit" type="submit">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+              <span class="btn-label">推送并安装 Agent</span>
+            </button>
+          </div>
+        </footer>
       </form>
     </div>
   </dialog>
 
   <!-- Dialog 4: Destructive Node Removal Modal -->
-  <dialog id="node-delete-dialog" class="action-dialog" closedby="any" aria-labelledby="node-delete-title">
-    <div class="action-card">
-      <p class="dialog-kicker dialog-kicker--danger">移除节点</p>
-      <h2 id="node-delete-title">确认移除该节点？</h2>
-      <p class="action-copy">节点将从算力清单中移除；有活跃实验租约的节点受保护不会被误删。</p>
-      <dl id="node-delete-facts" class="action-facts"></dl>
-      <p id="node-delete-error" class="form-error" role="alert" hidden></p>
-      <div class="action-actions">
-        <button class="btn btn--ghost" id="btn-node-delete-cancel" type="button">保留节点</button>
-        <button class="btn btn--danger" id="btn-node-delete-submit" type="button">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
-          <span class="btn-label">确认移除</span>
+  <dialog id="node-delete-dialog" class="action-dialog modal--sm" data-tone="danger" closedby="any" aria-labelledby="node-delete-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem modal-emblem--danger" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-trash"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <p class="dialog-kicker dialog-kicker--danger">危险操作 · 移除节点</p>
+            <h2 id="node-delete-title">确认移除该节点？</h2>
+          </div>
+        </div>
+        <button class="dialog-close-btn" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
+      </header>
+      <div class="modal-body modal-body--compact">
+        <p class="action-copy">节点将从算力清单中移除；存在活跃实验租约的节点受保护，不会被误删。</p>
+        <dl id="node-delete-facts" class="action-facts"></dl>
+        <p id="node-delete-error" class="form-error" role="alert" hidden></p>
       </div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-node-delete-cancel" type="button">保留节点</button>
+          <button class="btn btn--danger btn--small" id="btn-node-delete-submit" type="button">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
+            <span class="btn-label">确认移除</span>
+          </button>
+        </div>
+      </footer>
     </div>
   </dialog>
 
   <!-- Dialog 5: Node Real-Time Observability Drawer -->
   <dialog id="node-observe-dialog" class="detail-dialog node-observe-dialog" closedby="any" aria-labelledby="node-obs-title">
     <div class="detail-shell">
-      <header class="detail-header">
+      <header class="detail-header detail-header--obs">
         <div class="detail-header-copy">
           <h2 id="node-obs-title">节点实时观测</h2>
           <div id="node-obs-meta" class="detail-meta"></div>
@@ -1462,126 +1550,362 @@
   </dialog>
 
   <!-- Dialog 6: Register Logical Inference Service -->
-  <dialog id="add-service-dialog" class="action-dialog node-dialog" closedby="any" aria-labelledby="add-service-title">
-    <div class="action-card node-dialog-card">
-      <div class="dialog-head">
-        <div>
-          <h2 id="add-service-title">登记逻辑推理服务</h2>
+  <dialog id="add-service-dialog" class="action-dialog modal--md" closedby="any" aria-labelledby="add-service-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem modal-emblem--cyan" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-layers"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="add-service-title">登记逻辑推理服务</h2>
+            <p class="modal-head-sub">将外部网关、路由或单机推理入口纳管至统一目录。</p>
+          </div>
         </div>
         <button class="dialog-close-btn" id="btn-add-service-x" type="button" aria-label="关闭窗口">
           <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
-      </div>
-      <form id="add-service-form" class="node-form" novalidate>
-        <div class="form-grid node-form-grid">
-          <div class="form-field">
-            <label for="svc-name-input">服务名称 <span class="req-mark" aria-hidden="true">*</span></label>
-            <input id="svc-name-input" type="text" required placeholder="如 prod-deepseek-gateway" autocomplete="off" />
+      </header>
+      <form id="add-service-form" class="modal-form-shell" novalidate>
+        <div class="modal-body modal-body--form">
+          <div class="form-grid">
+            <div class="form-field">
+              <label for="svc-name-input">服务名称 <span class="req-mark" aria-hidden="true">*</span></label>
+              <input id="svc-name-input" type="text" required placeholder="如 prod-deepseek-gateway" autocomplete="off" />
+            </div>
+            <div class="form-field">
+              <label for="svc-model-input">模型名</label>
+              <input id="svc-model-input" type="text" placeholder="如 DeepSeek-V4-Flash" autocomplete="off" />
+            </div>
+            <div class="form-field form-field--wide">
+              <label for="svc-entry-input">入口地址（逗号或空格分隔）<span class="req-mark" aria-hidden="true">*</span></label>
+              <input id="svc-entry-input" type="text" inputmode="url" required placeholder="host:port 完整推理入口 URL" autocomplete="off" spellcheck="false" />
+            </div>
+            <div class="form-field">
+              <label for="svc-kind-input">拓扑类型</label>
+              <select id="svc-kind-input">
+                <option value="gateway">外部网关</option>
+                <option value="router">路由 / 分布式</option>
+                <option value="direct">直连单机</option>
+              </select>
+            </div>
+            <div class="form-field">
+              <label for="svc-policy-input">隔离策略</label>
+              <select id="svc-policy-input">
+                <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
+                <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
+              </select>
+              <p class="field-hint">仅当成员卡号具备权威归属（smi/device_mount）时生效，否则自动降级整机锁。</p>
+            </div>
+            <div class="form-field" id="svc-status-field" hidden>
+              <label for="svc-status-input">服务状态</label>
+              <select id="svc-status-input">
+                <option value="active">active（启用）</option>
+                <option value="stale">stale（过期）</option>
+                <option value="archived">archived（已归档）</option>
+              </select>
+            </div>
+            <div class="form-field form-field--wide">
+              <label for="svc-members-input">成员节点 ID <span class="field-optional">逗号分隔，可选</span></label>
+              <input id="svc-members-input" type="text" placeholder="如 node-1,node-2" autocomplete="off" spellcheck="false" />
+              <p class="field-hint">外部网关留空；路由或直连服务至少填写一个在线节点 ID。</p>
+            </div>
           </div>
-          <div class="form-field">
-            <label for="svc-model-input">模型名</label>
-            <input id="svc-model-input" type="text" placeholder="如 DeepSeek-V4-Flash" autocomplete="off" />
-          </div>
-          <div class="form-field">
-            <label for="svc-kind-input">拓扑类型</label>
-            <select id="svc-kind-input">
-              <option value="gateway">外部网关</option>
-              <option value="router">路由 / 分布式</option>
-              <option value="direct">直连单机</option>
-            </select>
-          </div>
-          <div class="form-field form-field--wide">
-            <label for="svc-entry-input">入口地址（逗号或空格分隔）<span class="req-mark" aria-hidden="true">*</span></label>
-            <input id="svc-entry-input" type="text" inputmode="url" required placeholder="host:port 完整推理入口 URL" autocomplete="off" spellcheck="false" />
-          </div>
-          <div class="form-field">
-            <label for="svc-policy-input">隔离策略</label>
-            <select id="svc-policy-input">
-              <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
-              <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
-            </select>
-          </div>
-          <div class="form-field">
-            <label for="svc-members-input">成员节点 ID（逗号分隔，可选）</label>
-            <input id="svc-members-input" type="text" placeholder="如 node-1,node-2" autocomplete="off" spellcheck="false" />
-          </div>
+          <p id="add-service-error" class="form-error" role="alert" hidden></p>
         </div>
-        <p id="add-service-error" class="form-error" role="alert" hidden></p>
-        <div class="action-actions">
-          <button class="btn btn--ghost" id="btn-add-service-cancel" type="button">取消</button>
-          <button class="btn btn--primary" id="btn-add-service-submit" type="submit">
-            <span class="btn-label">保存服务</span>
-          </button>
-        </div>
+        <footer class="modal-footer">
+          <div class="modal-footer-actions">
+            <button class="btn btn--ghost btn--small" id="btn-add-service-cancel" type="button">取消</button>
+            <button class="btn btn--primary btn--small" id="btn-add-service-submit" type="submit">
+              <span class="btn-label">保存服务</span>
+            </button>
+          </div>
+        </footer>
       </form>
     </div>
   </dialog>
 
-  <dialog class="action-dialog" id="users-dialog" aria-labelledby="users-dialog-title">
-    <div class="action-card" style="max-width:680px;">
-      <div class="action-head">
-        <div>
-          <h2 id="users-dialog-title">账号、CLI 配置与用户管理</h2>
-          <p class="field-hint">查看当前身份、一键配置本机 CLI，管理员可签发/轮换/停用个人访问令牌。</p>
+  <!-- Dialog 6b: Confirm Archive / Remove Logical Inference Service -->
+  <dialog id="service-delete-dialog" class="action-dialog modal--sm" data-tone="danger" closedby="any" aria-labelledby="service-delete-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem modal-emblem--danger" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-trash"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <p class="dialog-kicker dialog-kicker--danger" id="service-delete-kicker">确认操作 · 移除服务</p>
+            <h2 id="service-delete-title">确认移除该推理服务？</h2>
+          </div>
         </div>
-        <button class="btn btn--ghost btn--small" id="btn-users-close-x" type="button" aria-label="关闭">✕</button>
+        <button class="dialog-close-btn" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body modal-body--compact">
+        <p class="action-copy" id="service-delete-copy">存在活跃实验租约的服务受保护，无法移除。</p>
+        <dl id="service-delete-facts" class="action-facts"></dl>
+        <p id="service-delete-error" class="form-error" role="alert" hidden></p>
       </div>
-      <div style="display:flex;flex-direction:column;gap:14px;padding:4px 0 12px;">
-        <div style="padding:10px 12px;border:1px solid var(--border-subtle,rgba(128,128,128,.2));border-radius:10px;">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-            <div>
-              <strong id="users-me-name">当前用户</strong>
-              <div class="field-hint" id="users-me-role">—</div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-service-delete-cancel" type="button">取消</button>
+          <button class="btn btn--danger btn--small" id="btn-service-delete-submit" type="button">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-trash"></use></svg>
+            <span class="btn-label">确认移除</span>
+          </button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
+  <!-- Dialog 7: Account, Remote API Onboarding & User Management Workbench -->
+  <dialog class="action-dialog modal--xl users-dialog" id="users-dialog" closedby="any" aria-labelledby="users-dialog-title">
+    <div class="modal-shell users-dialog-shell">
+      <header class="modal-header users-dialog-head">
+        <div class="modal-head-main users-head-main">
+          <span class="modal-emblem users-head-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use id="users-head-icon" href="#ic-users"></use></svg>
+          </span>
+          <div class="modal-head-copy users-head-copy">
+            <h2 id="users-dialog-title">用户与访问控制</h2>
+            <p class="modal-head-sub users-head-sub" id="users-dialog-sub">管理成员个人访问令牌，并通过分发密钥与 Agent Skills 包指引用户接入。</p>
+          </div>
+        </div>
+        <button class="dialog-close-btn" id="btn-users-close-x" type="button" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+
+      <div class="modal-tabs-bar users-tabs-wrap" id="users-tabs-wrap" hidden>
+        <div class="dialog-tabs users-tabs" id="users-tabs" role="tablist" aria-label="用户管理视图">
+          <button class="dialog-tab" type="button" role="tab" id="tab-users-directory" data-users-tab="directory" aria-selected="true">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-users"></use></svg>
+            <span>用户与令牌</span>
+            <span class="users-tab-count" id="users-tab-count">0</span>
+          </button>
+          <button class="dialog-tab" type="button" role="tab" id="tab-users-account" data-users-tab="account" aria-selected="false">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+            <span>远程接入与 Skills</span>
+          </button>
+        </div>
+      </div>
+
+      <div class="modal-body modal-body--canvas users-dialog-body">
+        <!-- Pane A: Admin User & Token Directory -->
+        <section class="users-pane" id="users-admin-panel" data-users-pane="directory" hidden>
+          <div class="users-kpi-strip" aria-label="用户统计">
+            <div class="users-kpi-cell">
+              <span>全部成员</span>
+              <strong id="users-kpi-total">0</strong>
             </div>
-            <div style="display:flex;gap:6px;flex-wrap:wrap;">
-              <button class="btn btn--secondary btn--small" id="btn-users-copy-cli" type="button">复制 CLI 配置命令</button>
-              <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">下载 Agent Skills (.zip)</button>
+            <div class="users-kpi-cell users-kpi-cell--ok">
+              <span>启用中</span>
+              <strong id="users-kpi-active">0</strong>
+            </div>
+            <div class="users-kpi-cell users-kpi-cell--muted">
+              <span>已停用</span>
+              <strong id="users-kpi-disabled">0</strong>
             </div>
           </div>
-          <pre id="users-cli-cmd" style="margin:8px 0 0;padding:8px 10px;border-radius:8px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
-        </div>
 
-        <div id="users-admin-panel" hidden>
-          <div id="users-issued-box" hidden style="padding:10px 12px;border:1px solid var(--accent,#2563eb);border-radius:10px;margin-bottom:12px;">
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
-              <strong id="users-issued-title">新签发令牌（仅显示一次）</strong>
-              <div style="display:flex;gap:6px;">
-                <button class="btn btn--primary btn--small" id="btn-users-copy-token" type="button">复制令牌</button>
-                <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-cmd" type="button">复制完整 setup 命令</button>
+          <!-- One-Time Token Vault -->
+          <section class="token-vault" id="users-issued-box" aria-live="polite" hidden>
+            <div class="token-vault-head">
+              <div class="token-vault-title-wrap">
+                <span class="token-vault-icon" aria-hidden="true">
+                  <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-key"></use></svg>
+                </span>
+                <div>
+                  <div class="token-vault-eyebrow">
+                    <strong id="users-issued-title">新签发令牌</strong>
+                    <span class="token-once-pill">仅显示一次</span>
+                  </div>
+                  <p class="token-vault-sub">下载 Skills 包 (.zip) 后，与本令牌及下方安装指引一并发给成员（建议令牌单独私发），关闭后无法再次查看明文。</p>
+                </div>
+              </div>
+              <button class="dialog-close-btn" id="btn-users-dismiss-issued" type="button" aria-label="收起令牌提示" title="我已保存，收起">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+              </button>
+            </div>
+
+            <div class="token-secret-row">
+              <code class="token-secret-value" id="users-issued-token" translate="no"></code>
+              <div class="token-secret-actions">
+                <button class="btn btn--ghost btn--small" id="btn-users-toggle-secret" type="button" aria-pressed="true" title="显示或隐藏明文">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use id="users-secret-eye-icon" href="#ic-eye-off"></use></svg>
+                  <span class="btn-label">隐藏</span>
+                </button>
+                <button class="btn btn--primary btn--small" id="btn-users-copy-token" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                  <span class="btn-label">复制令牌</span>
+                </button>
               </div>
             </div>
-            <pre id="users-issued-token" style="margin:8px 0 4px;padding:6px 8px;border-radius:6px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
-            <pre id="users-issued-cmd" style="margin:4px 0 0;padding:6px 8px;border-radius:6px;overflow:auto;font-size:12px;background:var(--surface-2,rgba(128,128,128,.1));"></pre>
+
+            <div class="users-terminal-card users-terminal-card--compact">
+              <div class="users-terminal-head">
+                <span class="users-terminal-label">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+                  <span>用户安装指引（不含明文令牌）</span>
+                </span>
+                <div class="users-terminal-actions">
+                  <button class="btn btn--secondary btn--small" id="btn-users-copy-issued-guide" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                    <span class="btn-label">复制安装指引</span>
+                  </button>
+                  <button class="btn btn--secondary btn--small" id="btn-users-issued-download-skills" type="button">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+                    <span class="btn-label">下载 Skills 包 (.zip)</span>
+                  </button>
+                </div>
+              </div>
+              <div class="users-url-bar">
+                <label for="users-issued-control-url">用户可达控制面地址</label>
+                <input id="users-issued-control-url" type="url" placeholder="填写用户机可访问的控制面完整地址（含协议与端口）" autocomplete="off" spellcheck="false" />
+              </div>
+              <p class="users-url-warn" id="users-issued-url-warn" role="status" hidden>当前为本机回环地址（127.0.0.1 / localhost），外机用户无法直接访问；请在上方改为局域网/内网可达地址（或启动控制面时设置 <code>INFERBENCH_ADVERTISED_CONTROL_URL</code>）。</p>
+              <pre id="users-issued-guide" translate="no"></pre>
+              <p class="users-terminal-note">分发方式：下载 <code>inferbench-agent-skills.zip</code> 与个人令牌一并发给用户；建议用户将包内 <code>AGENTS.md</code> 放到工作目录根目录，并替换 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 后执行。</p>
+            </div>
+          </section>
+
+          <!-- Directory Toolbar -->
+          <div class="users-toolbar">
+            <div class="filter-bar filter-bar--compact" id="users-status-filters" role="group" aria-label="按用户状态筛选">
+              <button type="button" data-user-filter="all" aria-pressed="true">全部 <span data-user-count="all">0</span></button>
+              <button type="button" data-user-filter="active" aria-pressed="false">启用 <span data-user-count="active">0</span></button>
+              <button type="button" data-user-filter="disabled" aria-pressed="false">已停用 <span data-user-count="disabled">0</span></button>
+            </div>
+            <div class="users-toolbar-right">
+              <label class="users-search-box">
+                <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                <span class="visually-hidden">搜索用户名或备注</span>
+                <input id="users-search" type="search" placeholder="搜索用户名或备注…" autocomplete="off" spellcheck="false" />
+              </label>
+              <button class="btn btn--secondary btn--small" id="btn-users-jump-skills" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-package"></use></svg>
+                <span class="btn-label">分发 Skills 包</span>
+              </button>
+              <button class="btn btn--primary btn--small" id="btn-users-toggle-create" type="button" aria-expanded="false">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-user-plus"></use></svg>
+                <span class="btn-label">新增用户</span>
+              </button>
+            </div>
           </div>
 
-          <form id="users-create-form" style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
-            <input class="input" id="users-create-name" type="text" placeholder="新用户名（如 alice）" required style="flex:1;min-width:140px;">
-            <input class="input" id="users-create-note" type="text" placeholder="备注（可选，如 评测团队）" style="flex:1;min-width:160px;">
-            <button class="btn btn--primary" id="btn-users-create" type="submit"><span class="btn-label">创建用户</span></button>
-          </form>
-          <div class="feedback" id="users-status" aria-live="polite"></div>
-          <div id="users-list" style="max-height:280px;overflow:auto;margin-top:8px;"></div>
+          <!-- Collapsible Create-User Drawer -->
+          <div class="users-create-drawer" id="users-create-panel" hidden>
+            <form id="users-create-form" class="users-create-form" novalidate>
+              <div class="users-create-grid">
+                <div class="form-field">
+                  <label for="users-create-name">用户名 <span class="req-mark" aria-hidden="true">*</span></label>
+                  <input id="users-create-name" type="text" placeholder="如 alice 或 zhangsan" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" required />
+                </div>
+                <div class="form-field">
+                  <label for="users-create-note">备注 <span class="field-optional">可选</span></label>
+                  <input id="users-create-note" type="text" placeholder="如 推理评测组 / 算法工程师" autocomplete="off" />
+                </div>
+              </div>
+              <div class="users-create-foot">
+                <span class="users-create-hint">创建后立即签发个人访问令牌，默认赋予普通用户权限。</span>
+                <div class="users-create-btns">
+                  <button class="btn btn--ghost btn--small" id="btn-users-create-cancel" type="button">取消</button>
+                  <button class="btn btn--primary btn--small" id="btn-users-create" type="submit">
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+                    <span class="btn-label">创建并签发令牌</span>
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+
+          <p class="inline-feedback users-feedback" id="users-status" role="status" aria-live="polite" hidden></p>
+          <div class="users-list" id="users-list" role="list" aria-label="成员列表"></div>
+        </section>
+
+        <!-- Pane B: Current Account, Pure Remote API & Agent Skills Onboarding -->
+        <section class="users-pane" id="users-account-panel" data-users-pane="account">
+          <div class="account-hero">
+            <div class="account-hero-left">
+              <span class="account-hero-avatar" id="users-me-avatar" aria-hidden="true"></span>
+              <div class="account-hero-info">
+                <div class="account-hero-name-row">
+                  <strong id="users-me-name">当前用户</strong>
+                  <span class="user-role-tag" id="users-me-role-badge">普通用户</span>
+                </div>
+                <p class="account-hero-desc" id="users-me-role">—</p>
+              </div>
+            </div>
+            <button class="btn btn--secondary btn--small" id="btn-users-switch-token" type="button">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
+              <span class="btn-label">更换访问令牌</span>
+            </button>
+          </div>
+
+          <div class="account-resource-card">
+            <div class="account-resource-main">
+              <span class="account-resource-icon" aria-hidden="true">
+                <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-package"></use></svg>
+              </span>
+              <div>
+                <strong>Agent Skills 工具包 (.zip)</strong>
+                <p>下载 <code>inferbench-agent-skills.zip</code> 分发给成员或在本机解压安装；建议将包内 <code>AGENTS.md</code> 放到工作目录根目录。</p>
+              </div>
+            </div>
+            <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">
+              <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+              <span class="btn-label">下载 Skills 包 (.zip)</span>
+            </button>
+          </div>
+
+          <div class="users-terminal-card">
+            <div class="users-terminal-head">
+              <span class="users-terminal-label">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+                <span>Skills 安装与远程接入指引（纯 Remote API，零 CLI）</span>
+              </span>
+              <button class="btn btn--secondary btn--small" id="btn-users-copy-guide" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
+                <span class="btn-label">复制安装指引</span>
+              </button>
+            </div>
+            <div class="users-url-bar">
+              <label for="users-account-control-url">控制面可达地址</label>
+              <input id="users-account-control-url" type="url" placeholder="填写用户机可访问的控制面完整地址（含协议与端口）" autocomplete="off" spellcheck="false" />
+            </div>
+            <p class="users-url-warn" id="users-account-url-warn" role="status" hidden>当前为本机回环地址（127.0.0.1 / localhost），跨机接入时请在上方改为局域网/内网可达地址。</p>
+            <pre id="users-onboarding-guide" translate="no"></pre>
+            <p class="users-terminal-note">将收到的 <code>inferbench-agent-skills.zip</code> 解压至 <code>.agents/skills</code>，把包内 <code>AGENTS.md</code> 放到工作目录根目录，并将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后执行。</p>
+          </div>
+        </section>
+      </div>
+
+      <footer class="modal-footer users-dialog-foot">
+        <span class="modal-footer-meta users-foot-security">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-shield-check"></use></svg>
+          <span>访问令牌仅保留在当前浏览器标签页，关闭即销毁</span>
+        </span>
+        <div class="modal-footer-actions">
+          <button class="btn btn--ghost btn--small" id="btn-users-close" type="button">关闭</button>
         </div>
-      </div>
-      <div class="action-actions">
-        <button class="btn btn--ghost" id="btn-users-close" type="button">关闭</button>
-      </div>
+      </footer>
     </div>
   </dialog>
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r27"></script>
-  <script src="./app-compose.js?v=20261222r22"></script>
+  <script src="./app-core.js?v=20261222r33"></script>
+  <script src="./app-compose.js?v=20261222r31"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
   <script src="./app-node-observe.js?v=20261222r27"></script>
-  <script src="./app-runs.js?v=20261222r11"></script>
+  <script src="./app-runs.js?v=20261222r33"></script>
   <script src="./app-nodes.js?v=20261222r27"></script>
-  <script src="./app-services.js?v=20261222r27"></script>
-  <script src="./app-topology.js?v=20261222r24"></script>
+  <script src="./app-services.js?v=20261222r31"></script>
+  <script src="./app-topology.js?v=20261222r31"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-users.js?v=20261222r27"></script>
-  <script src="./app-workspace.js?v=20261222r27"></script>
-  <script src="./app.js?v=20261222r27"></script>
+  <script src="./app-users.js?v=20261222r33"></script>
+  <script src="./app-workspace.js?v=20261222r33"></script>
+  <script src="./app.js?v=20261222r28"></script>
 </body>
 </html>

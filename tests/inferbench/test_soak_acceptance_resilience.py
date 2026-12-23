@@ -9,7 +9,7 @@ from typing import Any
 from unittest.mock import patch
 
 import inferbench.adapters.loadgen.httpx_engine as httpx_mod
-from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen
+from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen, _clone_for_cycle
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.loadgen.resilience import (
     PoissonPacer,
@@ -211,9 +211,24 @@ class SoakAcceptanceResilienceTests(unittest.TestCase):
             self.assertEqual(cp_meta["start_seq"], 8)
             self.assertGreater(cp_meta["next_seq"], 8)
             self.assertGreaterEqual(cp_meta["saved_count"], 1)
-            # Resumed traces start at cycle 2 (_c2) with stable deterministic req_ids
-            self.assertTrue(res_resume.traces)
-            self.assertTrue(any("_c2" in tr.req_id for tr in res_resume.traces))
+            # Resumed sequence numbers map to the same deterministic cyclic request IDs.
+            # Whether the short deadline also reaches a later cycle is timing-dependent;
+            # validate every observed trace against its expected sequence mapping instead.
+            planned_resume = BUILTIN_PROFILES["soak_endurance"](spec_resume)
+            expected_resume_ids = {
+                _clone_for_cycle(
+                    planned_resume[seq % len(planned_resume)], seq // len(planned_resume)
+                ).req_id
+                for seq in range(cp_meta["start_seq"], cp_meta["next_seq"])
+            }
+            actual_resume_ids = {tr.req_id for tr in res_resume.traces}
+            self.assertTrue(actual_resume_ids)
+            self.assertLessEqual(actual_resume_ids, expected_resume_ids)
+            first_seq = cp_meta["start_seq"]
+            first_resumed_id = _clone_for_cycle(
+                planned_resume[first_seq % len(planned_resume)], first_seq // len(planned_resume)
+            ).req_id
+            self.assertIn(first_resumed_id, actual_resume_ids)
             self.assertEqual(res_resume.normalized.extra["soak_drift"]["evidence_tier"], "framework_smoke")
             self.assertTrue(res_resume.normalized.extra["soak_resource_audit"]["clean_exit"])
 
