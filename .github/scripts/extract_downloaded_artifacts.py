@@ -60,6 +60,14 @@ def main() -> None:
         args.source, args.destination, expected=args.expected
     )
     print(f"Extracted {count} files from downloaded artifact ZIPs")
+    print(
+        "Extracted files: "
+        + ", ".join(
+            f"{path.name} ({path.stat().st_size} bytes)"
+            for path in sorted(args.destination.iterdir())
+            if path.is_file()
+        )
+    )
 
 
 if __name__ == "__main__":
