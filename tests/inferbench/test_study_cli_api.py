@@ -182,14 +182,19 @@ def test_rest_resume_token_scorecard_axes_and_trace(tmp_path):
     svc, client = _rest_client(tmp_path)
     h = {"X-Cluster-Token": "tok", "X-Actor": "human"}
     assert client.post("/v1/studies", headers=h, json=_spec_data()).status_code == 201
-    assert client.post("/v1/studies/STU-REST/confirm", headers={**h, "If-Match": "1", "Idempotency-Key": "ck"}, json={}).status_code == 202
+    submitted = client.post("/v1/studies/STU-REST/confirm", headers={**h, "If-Match": "1", "Idempotency-Key": "ck"}, json={})
+    assert submitted.status_code == 202 and submitted.json()["status"] == "queued"
+    confirmed = client.get(f"/v1/jobs/{submitted.json()['job_id']}/wait", headers=h)
+    assert confirmed.status_code == 200 and confirmed.json()["status"] == "completed"
     arm = next(a for a in svc.study_repo.get_study("STU-REST").arms if a.label == "B0")
     wait = svc.study_orchestrator.wait_at_arm_gate("STU-REST", arm.arm_id, expected_version=3, fingerprint_hash="fp")
     ver = wait["resource_version"]
     r = client.post("/v1/studies/STU-REST/resume?token=forged", headers={**h, "If-Match": str(ver), "Idempotency-Key": "bad"}, json={})
     assert r.status_code == 403 and r.json()["detail"]["code"] == "FORBIDDEN"
     r = client.post("/v1/studies/STU-REST/resume", headers={**h, "If-Match": str(ver), "Idempotency-Key": "ok"}, json={"token": wait["gate_token"]})
-    assert r.status_code == 202 and r.json()["result"]["status"] == "RUNNING" and r.json()["job_id"]
+    assert r.status_code == 202 and r.json()["job_id"]
+    completed = client.get(f"/v1/jobs/{r.json()['job_id']}/wait", headers=h)
+    assert completed.status_code == 200 and completed.json()["result"]["status"] == "RUNNING"
     r = client.get("/v1/studies/STU-REST/scorecard", headers=h, params={"pareto_axes": "goodput_tok_s_per_gpu:maximize,s2b_tpot_p95_ms:minimize"})
     assert r.status_code == 200 and len(r.json()["pareto_views"][0]["axes"]) == 2
     r = client.get("/v1/studies/STU-REST/arms/B0/trace", headers=h)

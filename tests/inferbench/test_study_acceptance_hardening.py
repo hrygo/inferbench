@@ -100,6 +100,69 @@ def test_preflight_rejects_nan_or_empty_cooldown_and_never_claims_execution_with
     assert repo.get_study("STU-EXEC").find_arm("B0").status.value == "EXECUTING"
 
 
+def test_control_plane_injects_study_runner_and_async_job_failure_is_durable(tmp_path):
+    import threading
+    import time
+
+    from inferbench.domain.study import PreflightCheck
+    from inferbench.interfaces.control_api.routes_studies import _run_job
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+
+    calls = []
+    svc = ControlPlaneService(state_dir=tmp_path / "cp", study_runner=lambda arm: calls.append(arm.arm_id))
+    class PassingPreflight:
+        def run_preflight(self, arm, **kwargs):
+            return [PreflightCheck("checks", True, "", "ok")]
+    svc.study_orchestrator.preflight = PassingPreflight()
+    spec = {"study_id": "STU-INJECT", "name": "inject", "suite_spec": {"atoms": ["a"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "challenger"}]}]}]}
+    svc.study_service.create(spec)
+    result = svc.study_orchestrator.preflight_arm("STU-INJECT", "B0")
+    assert result["passed"] is True and len(calls) == 1
+    assert svc.study_repo.get_study("STU-INJECT").find_arm("B0").status.value == "EXECUTING"
+
+    class JobRepo:
+        def __init__(self):
+            self.jobs = {}
+        def list_jobs(self):
+            return list(self.jobs.values())
+        def upsert_job(self, job_id, record, updated_at=None):
+            self.jobs[job_id] = dict(record)
+    class JobService:
+        def __init__(self):
+            self.repo = JobRepo()
+            self._lock = threading.RLock()
+            self._jobs = {}
+    jobs = JobService()
+    queued = _run_job(jobs, "STU-INJECT", "confirm", "key", lambda: 1 / 0)
+    assert queued["status"] == "queued" and queued["job_id"]
+    limit = time.monotonic() + 2.0
+    while time.monotonic() < limit and jobs.repo.jobs[queued["job_id"]]["status"] != "failed":
+        time.sleep(0.01)
+    failed = jobs.repo.jobs[queued["job_id"]]
+    assert failed["status"] == "failed" and "ZeroDivisionError" in failed["error"]
+    bound = JobService()
+    first = _run_job(bound, "STU-INJECT", "confirm", "key-bound", lambda: {"ok": True}, request_fingerprint="body-a")
+    assert first["status"] == "queued"
+    with pytest.raises(ValueError, match="different request body or If-Match"):
+        _run_job(bound, "STU-INJECT", "confirm", "key-bound", lambda: {"ok": True}, request_fingerprint="body-b")
+
+
+def test_failed_adoption_receipt_is_retryable_same_key_but_success_replays(tmp_path):
+    from inferbench.adapters.ledger.study_adoption import publish_study_adoption
+
+    db = tmp_path / "receipts.sqlite3"
+    study = {"study_id": "STU-RETRY", "name": "retry", "publication_status": "SEALED", "s4_verification_status": "PASSED", "sealed_summary_sha256": "c" * 64}
+    calls = []
+    def transport(document, key):
+        calls.append(key)
+        return (503, {"detail": "busy"}) if len(calls) == 1 else (200, {"ok": True})
+    failed = publish_study_adoption(study, "c" * 64, "retry-key", transport=transport, receipt_db_path=db)
+    retried = publish_study_adoption(study, "c" * 64, "retry-key", transport=transport, receipt_db_path=db)
+    replay = publish_study_adoption(study, "c" * 64, "retry-key", transport=transport, receipt_db_path=db)
+    assert failed.ok is False and retried.ok is True and retried.short_circuited is False
+    assert replay.ok is True and replay.short_circuited is True and len(calls) == 2
+
+
 def test_yaml_roundtrip_preserves_quoted_comment_and_numeric_looking_strings():
     from inferbench.interfaces.cli.study_yaml import dump_yaml, load_yaml
 

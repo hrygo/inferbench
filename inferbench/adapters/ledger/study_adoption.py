@@ -7,11 +7,12 @@ import json
 import os
 import re
 import sqlite3
-import tempfile
 import threading
 from collections.abc import Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
+from functools import wraps
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -34,7 +35,8 @@ def _receipts_path(path: str | Path | None = None) -> Path:
     configured = os.environ.get("INFERBENCH_STUDY_ADOPTION_RECEIPTS_PATH", "").strip()
     if configured:
         return Path(configured)
-    return Path(tempfile.gettempdir()) / "inferbench-study-publication-receipts.sqlite3"
+    state_home = os.environ.get("XDG_STATE_HOME", "").strip() or str(Path.home() / ".local" / "state")
+    return Path(state_home) / "inferbench" / "study-publication-receipts.sqlite3"
 
 
 def _receipt_conn(path: str | Path | None = None) -> sqlite3.Connection:
@@ -48,8 +50,26 @@ def _receipt_conn(path: str | Path | None = None) -> sqlite3.Connection:
     return conn
 
 
+@contextmanager
+def _receipt_session(path: str | Path | None = None):
+    conn = _receipt_conn(path)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
+
+
+def _serialized(func: Any) -> Any:
+    @wraps(func)
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        with _RECEIPTS_LOCK:
+            return func(*args, **kwargs)
+    return guarded
+
+
 def _load_receipt(key: str, path: str | Path | None = None) -> tuple[str, "PublishResult"] | None:
-    with _RECEIPTS_LOCK, _receipt_conn(path) as conn:
+    with _receipt_session(path) as conn:
         row = conn.execute(
             "SELECT fingerprint, result_json FROM study_publication_receipts WHERE receipt_key=?", (key,)
         ).fetchone()
@@ -65,7 +85,7 @@ def _load_receipt(key: str, path: str | Path | None = None) -> tuple[str, "Publi
 
 def _store_receipt(key: str, fingerprint: str, result: "PublishResult", path: str | Path | None = None) -> None:
     encoded = json.dumps(result.to_dict(), ensure_ascii=False, sort_keys=True)
-    with _RECEIPTS_LOCK, _receipt_conn(path) as conn:
+    with _receipt_session(path) as conn:
         conn.execute(
             "INSERT INTO study_publication_receipts(receipt_key,fingerprint,result_json) VALUES (?,?,?) "
             "ON CONFLICT(receipt_key) DO UPDATE SET fingerprint=excluded.fingerprint, result_json=excluded.result_json",
@@ -98,7 +118,7 @@ class PublishResult:
 
 
 def clear_study_publication_receipts(path: str | Path | None = None) -> None:
-    with _RECEIPTS_LOCK, _receipt_conn(path) as conn:
+    with _receipt_session(path) as conn:
         conn.execute("DELETE FROM study_publication_receipts")
 
 
@@ -180,6 +200,7 @@ def _default_study_publisher(
         raise RuntimeError(f"study adoption portal unreachable: {exc}") from exc
 
 
+@_serialized
 def publish_study_adoption(
     study: Any,
     sealed_summary_sha256: str,
@@ -191,7 +212,7 @@ def publish_study_adoption(
     timeout_sec: float = 15.0,
     receipt_db_path: str | Path | None = None,
 ) -> PublishResult:
-    """Publish one sealed Study revision. The caller persists the result; retries short-circuit."""
+    """Publish one sealed Study revision. Successful retries short-circuit; failed attempts remain retryable."""
     key = str(idempotency_key or "").strip()
     digest = str(sealed_summary_sha256 or "").strip().lower()
     if not key:
@@ -211,16 +232,17 @@ def publish_study_adoption(
         old_fp, old_result = prior
         if old_fp != fingerprint:
             raise ValueError("Idempotency-Key was already used for a different study revision")
-        return PublishResult(
-            old_result.ok,
-            old_result.idempotency_key,
-            old_result.sealed_summary_sha256,
-            old_result.status,
-            old_result.http_status,
-            old_result.response,
-            old_result.error,
-            True,
-        )
+        if old_result.ok:
+            return PublishResult(
+                old_result.ok,
+                old_result.idempotency_key,
+                old_result.sealed_summary_sha256,
+                old_result.status,
+                old_result.http_status,
+                old_result.response,
+                old_result.error,
+                True,
+            )
     document = build_study_adoption_document(s, digest, key)
     document["document_sha256"] = hashlib.sha256(
         json.dumps(document, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -268,6 +290,7 @@ def publish_study_adoption(
     return result
 
 
+@_serialized
 def publish_study_rollback(
     study: Any, idempotency_key: str, *, transport: Any | None = None, portal_url: str = "", portal_token: str = "",
     timeout_sec: float = 15.0, receipt_db_path: str | Path | None = None,
@@ -284,16 +307,17 @@ def publish_study_rollback(
         old_fp, old = prior
         if old_fp != fingerprint:
             raise ValueError("rollback Idempotency-Key was already bound to a different study snapshot")
-        return PublishResult(
-            old.ok,
-            old.idempotency_key,
-            old.sealed_summary_sha256,
-            old.status,
-            old.http_status,
-            old.response,
-            old.error,
-            True,
-        )
+        if old.ok:
+            return PublishResult(
+                old.ok,
+                old.idempotency_key,
+                old.sealed_summary_sha256,
+                old.status,
+                old.http_status,
+                old.response,
+                old.error,
+                True,
+            )
     doc = _sanitize_text_tree({
         "contract_version": "inferbench.study-rollback/v1",
         "study_id": s.get("study_id"),

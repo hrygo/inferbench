@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 import uuid
@@ -151,41 +152,54 @@ def _job_response(rec: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _request_fingerprint(payload: Any) -> str:
+    raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def _run_job(
     service: Any, study_id: str, action: str, idempotency_key: str | None, fn: Any, *,
-    actor: str = "human", lease_ttl_sec: int | None = None,
+    actor: str = "human", lease_ttl_sec: int | None = None, precheck: Any = None, request_fingerprint: str = "",
 ) -> dict[str, Any]:
+    job_id = new_study_id("STJ")
+    now = _now()
+    rec: dict[str, Any] = {
+        "job_id": job_id, "study_id": study_id, "action": action, "experiment_id": "",
+        "idempotency_key": str(idempotency_key or ""), "actor": actor, "lease_ttl_sec": lease_ttl_sec,
+        "status": "queued", "result": None, "error": None, "created_at": now, "updated_at": now,
+    }
+    def persist(record: dict[str, Any]) -> None:
+        record["updated_at"] = _now()
+        service.repo.upsert_job(job_id, record, updated_at=record["updated_at"])
+        cache = getattr(service, "_jobs", None)
+        if isinstance(cache, dict):
+            cache[job_id] = dict(record)
+    def execute() -> None:
+        rec.update(status="running")
+        persist(rec)
+        try:
+            result = fn()
+            rec.update(status="completed", result=result)
+        except Exception as exc:
+            from inferbench.domain.policies import redact_text
+            rec.update(status="failed", error=redact_text(f"{type(exc).__name__}: {exc}"))
+        persist(rec)
     with getattr(service, "_lock", _JOB_LOCK):
         prior = _find_existing_job(service, study_id, action, idempotency_key)
         if prior is not None:
+            stored_fp = str(prior.get("request_fingerprint") or "")
+            if request_fingerprint and stored_fp and stored_fp != request_fingerprint:
+                raise ValueError("Idempotency-Key was reused with a different request body or If-Match")
             prior["idempotent"] = True
             return _job_response(prior)
-        result = fn()
-        job_id = new_study_id("STJ")
-        rec = {
-            "job_id": job_id,
-            "study_id": study_id,
-            "action": action,
-            "experiment_id": "",
-            "idempotency_key": str(idempotency_key or ""),
-            "actor": actor,
-            "lease_ttl_sec": lease_ttl_sec,
-            "status": "completed",
-            "result": result,
-            "created_at": _now(),
-            "updated_at": _now(),
-        }
-        service.repo.upsert_job(job_id, rec, updated_at=_now())
-        return _job_response(
-            {
-                **rec,
-                **(
-                    {"resource_version": result.get("resource_version")}
-                    if isinstance(result, dict) and "resource_version" in result
-                    else {}
-                ),
-            }
-        )
+        if precheck is not None:
+            precheck()
+        if request_fingerprint:
+            rec["request_fingerprint"] = request_fingerprint
+        persist(rec)
+        submitted = dict(rec)
+    threading.Thread(target=execute, name=f"inferbench-{job_id}", daemon=True).start()
+    return _job_response(submitted)
 
 
 def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_dependencies: list[Any] | None = None) -> Any:
@@ -345,7 +359,20 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 )
                 return {"study": study.to_dict(), "resource_version": study.resource_version, "status": "RUNNING"}
 
-            return _run_job(service, study_id, "confirm", idempotency_key, confirm, actor=actor, lease_ttl_sec=lease_ttl)
+            def preconfirm() -> None:
+                bundle = service.study_repo.get_study(study_id)
+                cur = bundle.study
+                if cur.status == StudyStatus.RUNNING:
+                    if cur.resource_version != expected:
+                        raise OptimisticLockError("study resource_version mismatch")
+                    return
+                if cur.status not in (StudyStatus.DRAFT, StudyStatus.PREFLIGHT):
+                    raise ValueError("confirm requires a DRAFT/PREFLIGHT study")
+                if cur.resource_version != expected:
+                    raise OptimisticLockError("study resource_version mismatch")
+
+            return _run_job(service, study_id, "confirm", idempotency_key, confirm, actor=actor, lease_ttl_sec=lease_ttl, precheck=preconfirm,
+                            request_fingerprint=_request_fingerprint({"if_match": expected, "body": data, "actor": actor}))
         except Exception as exc:
             _fail(exc)
 
@@ -381,7 +408,37 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                     "status": study.status.value,
                 }
 
-            return _run_job(service, study_id, "resume", idempotency_key, do_resume, actor=actor, lease_ttl_sec=lease_ttl)
+            def preresume() -> None:
+                from inferbench.domain.study import PendingGateKind
+
+                bundle = service.study_repo.get_study(study_id)
+                cur = bundle.study
+                if cur.status != StudyStatus.WAITING_GATE:
+                    raise ValueError("study is not WAITING_GATE")
+                if cur.resource_version != expected:
+                    raise OptimisticLockError("study resource_version mismatch")
+                token = data.get("token") or request.headers.get("X-Gate-Token")
+                if cur.pending_gate_kind == PendingGateKind.ARM_SWITCH:
+                    arm = bundle.find_arm(data.get("target_arm_ref") or cur.pending_target_id or "")
+                    if arm is None:
+                        raise KeyError(data.get("target_arm_ref") or cur.pending_target_id or "")
+                    if not token or not cur.gate_token_hash:
+                        raise PermissionError("gate_token required for arm switch gate")
+                    fp = str((arm.preflight_report or {}).get("_gate_expected_fingerprint_hash", ""))
+                    if not service.study_orchestrator.verify_gate_token(
+                        token, study_id=study_id, arm_id=arm.arm_id, stored_hash=cur.gate_token_hash, expected_fingerprint_hash=fp,
+                    ):
+                        raise PermissionError("invalid or expired gate_token")
+                elif cur.pending_gate_kind == PendingGateKind.WAIVER_REQUIRED:
+                    target = {a.arm_id for a in bundle.arms if a.wave_id == cur.pending_target_id}
+                    if not any(w.arm_id is None or w.arm_id in target for w in bundle.waivers):
+                        raise PermissionError("a waiver scoped to the pending target is required before resuming this gate")
+                elif cur.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
+                    if not any(a.wave_id == cur.pending_target_id for a in bundle.arms) and not data.get("approved_wave_arms"):
+                        raise ValueError("approved_wave_arms is required for an empty proposed wave")
+
+            return _run_job(service, study_id, "resume", idempotency_key, do_resume, actor=actor, lease_ttl_sec=lease_ttl, precheck=preresume,
+                            request_fingerprint=_request_fingerprint({"if_match": expected, "body": data, "actor": actor, "token": data.get("token") or request.headers.get("X-Gate-Token")}))
         except Exception as exc:
             _fail(exc)
 
@@ -403,6 +460,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 idempotency_key,
                 lambda: service.study_orchestrator.retry_arm(study_id, arm_ref, expected_version=expected, actor_name=actor),
                 actor=actor,
+                request_fingerprint=_request_fingerprint({"if_match": expected, "arm_ref": arm_ref, "actor": actor}),
             )
         except Exception as exc:
             _fail(exc)
@@ -530,6 +588,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 idempotency_key,
                 lambda: service.study_service.assemble_finals(study_id, expected_version=expected, actor_name=actor),
                 actor=actor,
+                request_fingerprint=_request_fingerprint({"if_match": expected, "actor": actor}),
             )
         except Exception as exc:
             _fail(exc)
@@ -556,6 +615,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 idempotency_key,
                 lambda: service.study_orchestrator.trigger_s4(study_id, arm_ref, expected_version=expected, actor_name=actor),
                 actor=actor,
+                request_fingerprint=_request_fingerprint({"if_match": expected, "arm_ref": arm_ref, "actor": actor}),
             )
         except Exception as exc:
             _fail(exc)

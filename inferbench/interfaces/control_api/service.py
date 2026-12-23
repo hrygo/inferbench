@@ -110,6 +110,10 @@ class ControlPlaneService:
         max_cached_exports: int = 200,
         auto_start_fleet_observer: bool = False,
         telemetry_sync_interval_sec: float = 15.0,
+        study_runner: Any | None = None,
+        study_lease_acquirer: Any | None = None,
+        study_is_node_busy: Any | None = None,
+        study_gate_token_ttl_sec: int = 900,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -189,7 +193,11 @@ class ControlPlaneService:
         self.study_orchestrator = StudyOrchestrator(
             self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
             comparator=self.study_comparator,
+            runner=study_runner,
             lease_releaser=self._release_study_leases,
+            lease_acquirer=study_lease_acquirer,
+            is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
+            gate_token_ttl_sec=study_gate_token_ttl_sec,
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
         self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
