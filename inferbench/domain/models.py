@@ -431,6 +431,13 @@ class AtomSpec:
     primary_metrics: tuple[str, ...] = ()
     tuning_knobs: tuple[str, ...] = ()
     stage_templates: tuple[AtomStageTemplate, ...] = ()
+    routing_sensitivity: str = "stateless_load"
+
+    @property
+    def routing_fallback_mode(self) -> str:
+        from inferbench.domain.routing_policy import SENSITIVITY_DEFAULT_FALLBACK
+
+        return SENSITIVITY_DEFAULT_FALLBACK.get(self.routing_sensitivity, "best_effort")
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -444,6 +451,8 @@ class AtomSpec:
             "primary_metrics": list(self.primary_metrics),
             "tuning_knobs": list(self.tuning_knobs),
             "stage_templates": [t.to_dict() for t in self.stage_templates],
+            "routing_sensitivity": self.routing_sensitivity,
+            "routing_fallback_mode": self.routing_fallback_mode,
         }
 
 

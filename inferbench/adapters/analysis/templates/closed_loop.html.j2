@@ -31,5 +31,15 @@
     {% endfor %}
     </tbody>
   </table>
+  {% set routing_lines = [] %}
+  {% for p in report.perf_comparisons %}{% if routing_summary(p) %}{% set _ = routing_lines.append(p) %}{% endif %}{% endfor %}
+  {% if routing_lines %}
+  <h2>Routing Summary</h2>
+  <ul>
+  {% for p in routing_lines %}
+    <li><code>{{ p.run_id }}</code>: {{ routing_summary(p) }}</li>
+  {% endfor %}
+  </ul>
+  {% endif %}
 </body>
 </html>

@@ -35,6 +35,7 @@ from inferbench.domain.protocol import assert_experiment_transition
 
 _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
+_MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
 
 
 class OptimisticLockError(RuntimeError):
@@ -74,6 +75,9 @@ class SqliteExperimentRepo:
             conn.executescript(ddl)
             if ddl_004:
                 conn.executescript(ddl_004)
+            cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
+            if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
+                conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
             # Existing single-file control-plane databases predate the lightweight
             # owner/lock metadata. Additive ALTERs keep upgrades in place.
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")

@@ -32,6 +32,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
 
     spec = compose_experiment_spec(
         node_id=args.node_id,
+        service_id=args.service_id,
         atom_ids=tuple(args.atom or ()),
         recipe_id=args.recipe or None,
         model=args.model,
@@ -40,6 +41,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
         target_port=int(args.target_port),
         target_urls=tuple(args.target_url or ()),
         name=args.name or None,
+        topology_auto=bool(args.topology_auto),
     )
     if args.output:
         out_path = Path(args.output)
@@ -68,7 +70,14 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p_atoms_show.set_defaults(func=cmd_atoms)
 
     p_comp = sub.add_parser("compose", help="Compose an experiment spec from atomic experiments and/or a scenario recipe")
-    p_comp.add_argument("--node-id", required=True)
+    p_comp.add_argument("--node-id", default="")
+    p_comp.add_argument("--service-id", default="", help="Inference service ID (topology-aware routing target)")
+    p_comp.add_argument(
+        "--topology-auto",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable topology-aware routing resolution (default: enabled; use --no-topology-auto to disable)",
+    )
     p_comp.add_argument("--recipe", default="", help="Pre-built scenario recipe ID")
     p_comp.add_argument("--atom", action="append", default=[], help="Atomic experiment ID (repeatable)")
     p_comp.add_argument("--model", default="DeepSeek-V4-Flash")

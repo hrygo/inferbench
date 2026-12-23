@@ -9,7 +9,8 @@ falls back to the zero-dependency built-in `httpx` runner.
 
 from __future__ import annotations
 
-from typing import Any, Collection, Sequence
+from dataclasses import replace as _replace
+from typing import Any, Collection, Mapping, Sequence
 
 from inferbench.application.atom_catalog_extended import (
     EXTENDED_ATOM_CATALOG,
@@ -32,6 +33,7 @@ from inferbench.domain.models import (
     LoadMode,
     ScenarioRecipe,
 )
+from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
 
 ATOM_CATEGORIES: dict[str, str] = {
     "preflight_health": "环境探测、探活与基准冒烟",
@@ -507,6 +509,11 @@ SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
     **EXTENDED_SCENARIO_RECIPES,
 }
 
+ATOM_CATALOG = {
+    _aid: _replace(_spec, routing_sensitivity=ATOM_ROUTING_SENSITIVITY[_aid])
+    for _aid, _spec in ATOM_CATALOG.items()
+}
+
 
 def get_atom(atom_id: str) -> AtomSpec:
     if atom_id not in ATOM_CATALOG:
@@ -610,9 +617,13 @@ def compose_experiment_spec(
     overrides: dict[str, dict[str, Any]] | None = None,
     intensity: str = "standard",
     execution_policy: dict[str, Any] | None = None,
+    topology_auto: bool = True,
+    routing_overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compose a plan_experiment()-compatible spec from atom_ids and/or a scenario recipe."""
 
+    if not str(node_id or "").strip() and not str(service_id or "").strip():
+        raise ValueError("compose_experiment_spec requires node_id or service_id")
     LoadMode(load_mode)
     if engine != "auto":
         LoadGenEngine(engine)
@@ -622,6 +633,11 @@ def compose_experiment_spec(
         raise ValueError(f"Unsupported intensity {intensity!r}; supported={sorted(_INTENSITY_SCALES)}")
     scale = _INTENSITY_SCALES[intensity_key]
     policy = _normalize_execution_policy(execution_policy, recipe_id=recipe_id)
+    from inferbench.domain.routing_policy import normalize_legacy_routing_inputs
+
+    routing_input = dict(routing_overrides or {})
+    routing_input["topology_auto"] = bool(topology_auto)
+    resolved_routing_overrides, routing_warnings = normalize_legacy_routing_inputs(routing_input)
 
     selected_ids: list[str] = []
     recipe_obj: ScenarioRecipe | None = None
@@ -689,6 +705,9 @@ def compose_experiment_spec(
                     extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
+            extra["routing_sensitivity"] = atom.routing_sensitivity
+            for _rk, _rv in resolved_routing_overrides.items():
+                extra.setdefault(_rk, _rv)
 
             is_probe = tmpl.profile == "env_probe"
             def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
@@ -732,7 +751,13 @@ def compose_experiment_spec(
         if recipe_obj is not None
         else f"Composed atomic experiment ({len(selected_ids)} atoms): {', '.join(selected_ids)}"
     )
-    return {
+    routing_payload = {
+        "topology_auto": bool(resolved_routing_overrides.get("topology_auto", True)),
+        "explicit_overrides": {
+            k: v for k, v in resolved_routing_overrides.items() if k != "topology_auto"
+        },
+    }
+    out = {
         "name": name or default_name,
         "description": description or default_desc,
         "notes": (
@@ -756,3 +781,7 @@ def compose_experiment_spec(
             "execution_policy": policy,
         },
     }
+    out["target"] = {"node_id": str(node_id or ""), "service_id": str(service_id or "")}
+    out["routing"] = routing_payload
+    out["warnings"] = list(routing_warnings)
+    return out

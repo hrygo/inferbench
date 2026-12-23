@@ -7,7 +7,7 @@ import json
 from datetime import datetime, timezone
 from typing import Any, Mapping
 
-from inferbench.application.topology_service import TopologyService
+from inferbench.application.topology_service import TopologyService, derive_cluster_routing_metadata
 from inferbench.domain.inference_service import (
     VALID_SERVICE_STATUSES,
     InferenceService,
@@ -374,6 +374,28 @@ class InferenceServiceRegistry:
                 cluster_id=cluster_id,
             )
             effective_status = "archived" if existing is not None and existing.status == "archived" else "active"
+            routing_meta = derive_cluster_routing_metadata(
+                [instances_by_id.get(i) or {} for i in member_ids], architecture
+            )
+            if "effective_dp_size" in overrides:
+                try:
+                    routing_meta["effective_dp_size"] = max(1, int(overrides["effective_dp_size"]))
+                except (TypeError, ValueError):
+                    pass
+            elif "dp_size" in overrides:
+                routing_meta["effective_dp_size"] = eff_dp
+            for key in ("dp_routing_owner", "attn_dp_size", "routing_wire_protocol", "dp_detection_source"):
+                if key in overrides and overrides[key] not in (None, ""):
+                    if key == "attn_dp_size":
+                        try:
+                            routing_meta[key] = max(1, int(overrides[key]))
+                        except (TypeError, ValueError):
+                            pass
+                    else:
+                        routing_meta[key] = str(overrides[key])
+            if overrides.get("discovered_at") not in (None, ""):
+                routing_meta["discovered_at"] = str(overrides["discovered_at"])
+            discovered_snapshot["routing_warnings"] = list(routing_meta.get("routing_warnings") or ())
             svc = InferenceService(
                 service_id=service_id,
                 display_name=display_name,
@@ -392,6 +414,12 @@ class InferenceServiceRegistry:
                 created_at=existing.created_at if existing else now_iso,
                 updated_at=now_iso,
                 last_seen_at=now_iso,
+                dp_routing_owner=str(routing_meta.get("dp_routing_owner") or "unknown"),
+                effective_dp_size=int(routing_meta.get("effective_dp_size") or 1),
+                attn_dp_size=int(routing_meta.get("attn_dp_size") or 1),
+                routing_wire_protocol=str(routing_meta.get("routing_wire_protocol") or "none"),
+                dp_detection_source=str(routing_meta.get("dp_detection_source") or "unknown"),
+                discovered_at=routing_meta.get("discovered_at"),
             )
             self._service_repo.upsert_service(svc)
             if existing is None:
@@ -469,6 +497,31 @@ class InferenceServiceRegistry:
             or ("gateway" if source == ServiceSource.EXTERNAL_GATEWAY else "composite")
         ).strip()
         dp_size = max(1, int(payload.get("dp_size") or 1))
+        if target_kind in (TargetKind.GATEWAY, TargetKind.ROUTER):
+            default_owner = "external_router"
+        elif dp_size > 1:
+            default_owner = "client_routed"
+        else:
+            default_owner = "none"
+        routing_owner = str(payload.get("dp_routing_owner") or default_owner).strip().lower()
+        if routing_owner not in ("none", "client_routed", "service_internal", "external_router", "unknown"):
+            routing_owner = "unknown"
+        default_wire = (
+            "session_header"
+            if routing_owner in ("service_internal", "external_router")
+            else ("json_body" if routing_owner == "client_routed" and dp_size > 1 else "none")
+        )
+        routing_wire = str(payload.get("routing_wire_protocol") or default_wire).strip().lower()
+        if routing_wire not in ("none", "json_body", "http_header", "session_header"):
+            routing_wire = "none"
+        try:
+            effective_dp = max(1, int(payload.get("effective_dp_size") or dp_size))
+            attn_dp = max(1, int(payload.get("attn_dp_size") or 1))
+        except (TypeError, ValueError):
+            effective_dp, attn_dp = dp_size, 1
+        detection_source = str(payload.get("dp_detection_source") or "manual").strip().lower()
+        if detection_source not in ("server_info", "get_server_info", "cli_flags", "manual", "unknown"):
+            detection_source = "manual"
 
         explicit_id = str(payload.get("service_id") or "").strip()
         if explicit_id:
@@ -502,6 +555,12 @@ class InferenceServiceRegistry:
             created_at=now_iso,
             updated_at=now_iso,
             last_seen_at=now_iso,
+            dp_routing_owner=routing_owner,
+            effective_dp_size=effective_dp,
+            attn_dp_size=attn_dp,
+            routing_wire_protocol=routing_wire,
+            dp_detection_source=detection_source,
+            discovered_at=str(payload.get("discovered_at") or now_iso),
         )
         self._service_repo.upsert_service(svc)
         return self._serialize_service(svc, now_iso=now_iso, include_node_status=True)
@@ -611,6 +670,22 @@ class InferenceServiceRegistry:
                 "updated_at": now_iso,
             }
         )
+        routing_patch: dict[str, Any] = {}
+        for key in ("dp_routing_owner", "routing_wire_protocol", "dp_detection_source", "discovered_at"):
+            if key in payload and payload[key] is not None:
+                routing_patch[key] = str(payload[key]) if key != "discovered_at" else (str(payload[key]) or None)
+                overrides[key] = routing_patch[key]
+        for key in ("effective_dp_size", "attn_dp_size"):
+            if key in payload and payload[key] is not None:
+                try:
+                    routing_patch[key] = max(1, int(payload[key]))
+                    overrides[key] = routing_patch[key]
+                except (TypeError, ValueError):
+                    pass
+        if routing_patch:
+            updated = InferenceService(
+                **{**updated.__dict__, **routing_patch, "user_overrides": overrides}
+            )
         self._service_repo.upsert_service(updated)
         return self._serialize_service(updated, now_iso=now_iso, include_node_status=True)
 

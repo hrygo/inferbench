@@ -4,14 +4,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Callable, Protocol, Sequence
+from typing import Callable, Mapping, Protocol, Sequence
 
 from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
 from inferbench.domain.inference_service import (
     AUTHORITATIVE_DEVICE_SOURCES,
     InferenceService,
     IsolationPolicy,
-    TargetKind,
 )
 from inferbench.domain.models import (
     ActorKind,
@@ -26,6 +25,11 @@ from inferbench.domain.models import (
     StageSpec,
 )
 from inferbench.domain.protocol import canonical_json_sha256, generate_id
+from inferbench.domain.routing_policy import (
+    normalize_legacy_routing_inputs,
+    policy_from_stage_extra,
+    resolve_routing_policy,
+)
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import (
@@ -49,6 +53,21 @@ class PlanValidationResult:
 
 class PlanExperimentUseCase:
     """Validates target topology/services/leases/engines and persists an immutable DRAFT plan."""
+
+    @staticmethod
+    def _routing_sensitivity_for(st: StageSpec) -> str:
+        from inferbench.application.atom_catalog import ATOM_CATALOG
+        from inferbench.application.engine_capabilities import profile_atom_id
+        from inferbench.domain.routing_policy import ROUTING_SENSITIVITIES
+
+        atom_id = str(st.extra_params.get("atom_id") or "").strip() or profile_atom_id(st.profile)
+        atom = ATOM_CATALOG.get(atom_id)
+        if atom is not None:
+            return atom.routing_sensitivity
+        explicit = str(st.extra_params.get("routing_sensitivity") or "").strip()
+        if explicit in ROUTING_SENSITIVITIES:
+            return explicit
+        return "stateless_load"
 
     def __init__(
         self,
@@ -206,14 +225,50 @@ class PlanExperimentUseCase:
                     f"(fail-closed: non-authoritative device attribution on {', '.join(unqualified)})"
                 )
 
-        # Auto-inject PR #29 dp_routing.py flat extra_params unless explicitly overridden.
-        enriched_extra = dict(st.extra_params)
-        if svc.target_kind == TargetKind.DIRECT and svc.dp_size > 1:
-            enriched_extra.setdefault("dp_rank_mode", "auto")
-            enriched_extra.setdefault("dp_size", int(svc.dp_size))
-        elif svc.target_kind in (TargetKind.GATEWAY, TargetKind.ROUTER):
-            enriched_extra.setdefault("dp_rank_mode", "gateway")
-            enriched_extra.setdefault("is_gateway", True)
+        # Topology-aware routing resolution: zero I/O, deterministic, built from the
+        # persisted service metadata plus any explicit (normalized) user overrides.
+        raw_extra = dict(st.extra_params)
+        sensitivity = self._routing_sensitivity_for(st)
+        try:
+            routing_overrides, legacy_warnings = normalize_legacy_routing_inputs(raw_extra)
+        except ValueError as exc:
+            raise ValueError(f"Stage {st.stage_name!r}: {exc}") from exc
+        for lw in legacy_warnings:
+            warnings.append(f"Stage {st.stage_name!r}: {lw}")
+        routing_decision = resolve_routing_policy(
+            routing_sensitivity=sensitivity,
+            dp_routing_owner=svc.dp_routing_owner,
+            effective_dp_size=svc.effective_dp_size,
+            attn_dp_size=svc.attn_dp_size,
+            routing_wire_protocol=svc.routing_wire_protocol,
+            entry_urls=svc.effective_entry_urls(),
+            explicit_overrides=routing_overrides,
+            target_kind=svc.target_kind.value,
+            architecture=svc.architecture,
+        )
+        snapshot = svc.discovered_snapshot if isinstance(svc.discovered_snapshot, Mapping) else {}
+        for dw in snapshot.get("routing_warnings") or ():
+            if str(dw).strip():
+                warnings.append(f"Stage {st.stage_name!r} topology warning: {dw}")
+        for rw in routing_decision.warnings:
+            warnings.append(f"Stage {st.stage_name!r}: {rw}")
+        enriched_extra = dict(raw_extra)
+        for legacy_key in ("dp_rank_mode", "dp_rank_wire_mode", "is_gateway", "dp_size"):
+            enriched_extra.pop(legacy_key, None)
+        resolved_policy = routing_decision.policy
+        enriched_extra["routing_sensitivity"] = sensitivity
+        enriched_extra["routing_policy"] = resolved_policy.to_dict()
+        enriched_extra["routing_resolution_source"] = routing_decision.resolution_source
+        enriched_extra["routing_topology_auto"] = bool(routing_overrides.get("topology_auto", True))
+        enriched_extra["routing_warnings"] = list(routing_decision.warnings)
+        if (
+            resolved_policy.injects_dp_rank
+            and int(st.concurrency) < int(resolved_policy.effective_dp_size)
+        ):
+            warnings.append(
+                f"Stage {st.stage_name!r} global_concurrency={int(st.concurrency)} is smaller than "
+                f"effective_dp_size={resolved_policy.effective_dp_size}; some DP ranks may receive no traffic."
+            )
         if member_roles:
             enriched_extra.setdefault("service_member_roles", member_roles)
         if member_metrics_urls:
@@ -283,7 +338,14 @@ class PlanExperimentUseCase:
                 st_resolved.profile,
                 st_resolved.engine.value,
                 atom_id=str(enriched_extra.get("atom_id") or "") or None,
+                routing_policy=policy_from_stage_extra(enriched_extra),
+                routing_sensitivity=str(enriched_extra.get("routing_sensitivity") or "") or None,
             )
+            if cap.routing_degraded:
+                enriched_extra["routing_degraded"] = True
+                warnings.append(
+                    f"Stage {st_resolved.stage_name!r} routing_degraded on engine {st_resolved.engine.value!r}: {cap.reason}"
+                )
             if (
                 st_resolved.load_mode == LoadMode.LOCAL_AGENT
                 and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value

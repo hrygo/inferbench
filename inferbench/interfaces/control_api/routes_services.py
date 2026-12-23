@@ -38,6 +38,19 @@ def build_services_router(
     def sync_services() -> dict[str, Any]:
         return service.sync_services_from_topology()
 
+    @router.post("/v1/services/{service_id}/rediscover", dependencies=admin_deps)
+    @router.post("/api/v1/services/{service_id}/rediscover", dependencies=admin_deps)
+    def rediscover_service(service_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
+        try:
+            api_key = str((body or {}).get("api_key") or "").strip()
+            return service.rediscover_service(service_id, api_key=api_key)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ServiceConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @router.get("/v1/services/{service_id}")
     def get_service(service_id: str) -> dict[str, Any]:
         try:

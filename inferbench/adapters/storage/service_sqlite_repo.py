@@ -22,6 +22,7 @@ from inferbench.domain.inference_service import (
 from inferbench.domain.protocol import generate_id
 
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
+_MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
 
 
 class SqliteServiceRepo:
@@ -52,6 +53,12 @@ class SqliteServiceRepo:
         ddl = _MIGRATION_004.read_text(encoding="utf-8")
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
+            cols = {
+                str(row[1])
+                for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()
+            }
+            if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
+                conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
 
     def upsert_service(self, service: InferenceService) -> InferenceService:
         with self._write_lock, self._connect() as conn:
@@ -61,8 +68,10 @@ class SqliteServiceRepo:
                     service_id, display_name, source, target_kind, architecture, dp_size,
                     isolation_policy, status, entry_urls_json, models_json,
                     user_overrides_json, discovered_snapshot_json, topology_fingerprint,
-                    created_at, updated_at, last_seen_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    created_at, updated_at, last_seen_at,
+                    dp_routing_owner, effective_dp_size, attn_dp_size,
+                    routing_wire_protocol, dp_detection_source, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(service_id) DO UPDATE SET
                     display_name = excluded.display_name,
                     source = excluded.source,
@@ -77,7 +86,13 @@ class SqliteServiceRepo:
                     discovered_snapshot_json = excluded.discovered_snapshot_json,
                     topology_fingerprint = excluded.topology_fingerprint,
                     updated_at = excluded.updated_at,
-                    last_seen_at = excluded.last_seen_at
+                    last_seen_at = excluded.last_seen_at,
+                    dp_routing_owner = excluded.dp_routing_owner,
+                    effective_dp_size = excluded.effective_dp_size,
+                    attn_dp_size = excluded.attn_dp_size,
+                    routing_wire_protocol = excluded.routing_wire_protocol,
+                    dp_detection_source = excluded.dp_detection_source,
+                    discovered_at = excluded.discovered_at
                 """,
                 (
                     service.service_id,
@@ -96,6 +111,12 @@ class SqliteServiceRepo:
                     service.created_at,
                     service.updated_at,
                     service.last_seen_at,
+                    service.dp_routing_owner,
+                    int(service.effective_dp_size),
+                    int(service.attn_dp_size),
+                    service.routing_wire_protocol,
+                    service.dp_detection_source,
+                    service.discovered_at,
                 ),
             )
             conn.execute(
@@ -469,6 +490,17 @@ class SqliteServiceRepo:
             created_at=str(row["created_at"] or ""),
             updated_at=str(row["updated_at"] or ""),
             last_seen_at=str(row["last_seen_at"]) if row["last_seen_at"] else None,
+            dp_routing_owner=str(row["dp_routing_owner"] or "unknown") if "dp_routing_owner" in row.keys() else "unknown",
+            effective_dp_size=max(
+                1,
+                int(row["effective_dp_size"] or 1)
+                if "effective_dp_size" in row.keys() and row["effective_dp_size"] is not None
+                else int(row["dp_size"] or 1),
+            ),
+            attn_dp_size=max(1, int(row["attn_dp_size"] or 1)) if "attn_dp_size" in row.keys() else 1,
+            routing_wire_protocol=str(row["routing_wire_protocol"] or "none") if "routing_wire_protocol" in row.keys() else "none",
+            dp_detection_source=str(row["dp_detection_source"] or "unknown") if "dp_detection_source" in row.keys() else "unknown",
+            discovered_at=str(row["discovered_at"]) if "discovered_at" in row.keys() and row["discovered_at"] else None,
         )
 
     @staticmethod

@@ -20,10 +20,13 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 | 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api node-topology-refresh --node-id <id>` |
 | 列出逻辑推理服务 | `GET /v1/services` | `inferbench api services [--source <s>] [--target-kind <k>] [--node-id <id>]` |
 | 查看单个逻辑服务 | `GET /v1/services/{service_id}` | `inferbench api service --service-id <sid>` |
+| 重新发现服务路由拓扑 | `POST /v1/services/{service_id}/rediscover` | `inferbench api rediscover-service --service-id <sid>` |
 | 登记逻辑服务（网关/多机） | `POST /v1/services` | `inferbench api register-service --service-json <file>` |
 | 更新逻辑服务 | `PATCH /v1/services/{service_id}` | `inferbench api update-service --service-id <sid> --service-json <file>` |
 | 删除/归档逻辑服务 | `DELETE /v1/services/{service_id}` | `inferbench api delete-service --service-id <sid>` |
 | 从全局拓扑同步服务（管理员） | `POST /v1/services/sync` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sync-services` |
+
+> 手动 URL 服务（无节点成员）的 `rediscover` 会直接探测入口 URL 的管理端点；服务不持久化推理凭据，若管理端点返回 `401/403`，可在仅本次请求的 JSON body 中传入可选 `api_key`（只用于本次内存探测，不落盘、不记录、不回显），否则保留原路由元数据并返回鉴权边界告警。
 
 （注：`POST /v1/nodes/{node_id}/topology` 为 Node Agent 内部上报接口，同样仅接受管理员 Token；常规操作使用上述 5 个只读/刷新命令。）
 

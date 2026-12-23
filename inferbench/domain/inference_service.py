@@ -151,6 +151,23 @@ class InferenceService:
     created_at: str = ""
     updated_at: str = ""
     last_seen_at: str | None = None
+    dp_routing_owner: str = "unknown"
+    effective_dp_size: int = 0
+    attn_dp_size: int = 1
+    routing_wire_protocol: str = "none"
+    dp_detection_source: str = "unknown"
+    discovered_at: str | None = None
+
+    def __post_init__(self) -> None:
+        # Legacy records / positional constructions that predate the orthogonal
+        # routing fields get the documented safe effective-DP default.
+        if int(self.effective_dp_size or 0) <= 0:
+            object.__setattr__(self, "effective_dp_size", max(1, int(self.dp_size or 1)))
+        object.__setattr__(self, "attn_dp_size", max(1, int(self.attn_dp_size or 1)))
+
+    @property
+    def needs_rediscovery(self) -> bool:
+        return int(self.effective_dp_size) > 1 and self.dp_routing_owner == "unknown"
 
     def effective_entry_urls(self) -> tuple[str, ...]:
         override_urls = self.user_overrides.get("entry_urls")
@@ -181,6 +198,13 @@ class InferenceService:
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "last_seen_at": self.last_seen_at,
+            "dp_routing_owner": self.dp_routing_owner,
+            "effective_dp_size": int(self.effective_dp_size),
+            "attn_dp_size": int(self.attn_dp_size),
+            "routing_wire_protocol": self.routing_wire_protocol,
+            "dp_detection_source": self.dp_detection_source,
+            "discovered_at": self.discovered_at,
+            "needs_rediscovery": self.needs_rediscovery,
         }
 
     @classmethod
@@ -188,6 +212,28 @@ class InferenceService:
         raw_members = data.get("members") or ()
         raw_urls = data.get("entry_urls") or ()
         raw_models = data.get("models") or ()
+        legacy_dp = max(1, int(data.get("dp_size") or 1))
+        raw_effective = data.get("effective_dp_size")
+        try:
+            effective_dp = int(raw_effective) if raw_effective is not None else legacy_dp
+        except (TypeError, ValueError):
+            effective_dp = legacy_dp
+        effective_dp = max(1, effective_dp)
+        try:
+            attn_dp = max(1, int(data.get("attn_dp_size") or 1))
+        except (TypeError, ValueError):
+            attn_dp = 1
+        owner = str(data.get("dp_routing_owner") or "unknown").strip().lower()
+        if owner not in ("none", "client_routed", "service_internal", "external_router", "unknown"):
+            owner = "unknown"
+        wire = str(data.get("routing_wire_protocol") or "none").strip().lower()
+        if wire not in ("none", "json_body", "http_header", "session_header"):
+            wire = "none"
+        source = str(data.get("dp_detection_source") or "unknown").strip().lower()
+        if source not in ("server_info", "get_server_info", "cli_flags", "manual", "unknown"):
+            source = "unknown"
+        raw_discovered = data.get("discovered_at")
+        discovered_at = str(raw_discovered).strip() if raw_discovered else None
         return cls(
             service_id=str(data.get("service_id") or "").strip(),
             display_name=str(data.get("display_name") or "").strip(),
@@ -196,7 +242,7 @@ class InferenceService:
             entry_urls=tuple(dict.fromkeys(str(u).strip() for u in raw_urls if str(u).strip())),
             models=tuple(dict.fromkeys(str(m).strip() for m in raw_models if str(m).strip())),
             architecture=str(data.get("architecture") or "standalone").strip(),
-            dp_size=max(1, int(data.get("dp_size") or 1)),
+            dp_size=legacy_dp,
             members=tuple(ServiceMember.from_dict(m) for m in raw_members if isinstance(m, Mapping)),
             isolation_policy=IsolationPolicy(
                 str(data.get("isolation_policy") or IsolationPolicy.EXCLUSIVE_NODES.value).strip()
@@ -208,4 +254,10 @@ class InferenceService:
             created_at=str(data.get("created_at") or "").strip(),
             updated_at=str(data.get("updated_at") or "").strip(),
             last_seen_at=str(data["last_seen_at"]).strip() if data.get("last_seen_at") else None,
+            dp_routing_owner=owner,
+            effective_dp_size=effective_dp,
+            attn_dp_size=attn_dp,
+            routing_wire_protocol=wire,
+            dp_detection_source=source,
+            discovered_at=discovered_at,
         )

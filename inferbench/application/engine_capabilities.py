@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Collection, Mapping
 
 from inferbench.domain.models import AtomSpec, LoadGenEngine
+from inferbench.domain.routing_classification import PROFILE_TO_ATOM_ID as _PROFILE_TO_ATOM_ID
+from inferbench.domain.routing_policy import DPRoutingPolicy
 
 
 @dataclass(frozen=True)
@@ -18,6 +20,8 @@ class EngineCapabilitySpec:
     telemetry_level: str  # "per_request" | "aggregate"
     semantic_completeness: str  # "full" | "generic_subset"
     known_limitations: tuple[str, ...] = ()
+    supports_per_request_dp_routing: bool = False
+    supports_session_affinity: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -27,6 +31,8 @@ class EngineCapabilitySpec:
             "telemetry_level": self.telemetry_level,
             "semantic_completeness": self.semantic_completeness,
             "known_limitations": list(self.known_limitations),
+            "supports_per_request_dp_routing": self.supports_per_request_dp_routing,
+            "supports_session_affinity": self.supports_session_affinity,
         }
 
 
@@ -42,6 +48,7 @@ class AtomEngineCapability:
     missing_patterns: tuple[str, ...] = ()
     reason: str = ""
     limitations: tuple[str, ...] = ()
+    routing_degraded: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -53,6 +60,7 @@ class AtomEngineCapability:
             "missing_patterns": list(self.missing_patterns),
             "reason": self.reason,
             "limitations": list(self.limitations),
+            "routing_degraded": self.routing_degraded,
         }
 
 
@@ -67,6 +75,8 @@ class EngineResolutionDecision:
     telemetry_level: str  # "per_request" | "aggregate"
     reason: str
     limitations: tuple[str, ...] = ()
+    routing_degraded: bool = False
+    warnings: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -77,6 +87,8 @@ class EngineResolutionDecision:
             "telemetry_level": self.telemetry_level,
             "reason": self.reason,
             "limitations": list(self.limitations),
+            "routing_degraded": self.routing_degraded,
+            "warnings": list(self.warnings),
         }
 
 
@@ -102,28 +114,6 @@ ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = {
     "soak_endurance_stability": ("soak_duration_rolling_windows", "circuit_breaker_retry"),
 }
 
-_PROFILE_TO_ATOM_ID: dict[str, str] = {
-    "env_probe": "env_probe_and_liveness",
-    "smoke": "baseline_smoke",
-    "prefix_cold_warm": "prefix_cold_warm_pair",
-    "prefix_ratio_matrix": "prefix_ratio_matrix",
-    "coding_long_horizon": "coding_multiturn_session",
-    "coding_branching_tree": "coding_branching_tree",
-    "spec_decode_code_edit": "spec_decode_code_edit",
-    "prefill_decode_interference": "prefill_decode_interference",
-    "long_context": "context_length_ladder",
-    "ab": "goodput_concurrency_sweep",
-    "tool_call_gate": "tool_call_structured_gate",
-    "intel": "intel_5d_eval",
-    "heavy_tail_replay": "heavy_tail_trace_replay",
-    "reasoning_cot_asymmetric": "reasoning_cot_asymmetric",
-    "kv_cache_eviction_thrash": "kv_cache_eviction_thrash",
-    "rag_shared_knowledge_qa": "rag_shared_knowledge_qa",
-    "poisson_burst_arrival": "poisson_burst_arrival",
-    "structured_json_constrained": "structured_json_constrained",
-    "soak_endurance": "soak_endurance_stability",
-}
-
 _ALL_HTTPX_PATTERNS: tuple[str, ...] = tuple(
     sorted({pat for pats in ATOM_REQUIRED_TRAFFIC_PATTERNS.values() for pat in pats})
 )
@@ -140,6 +130,8 @@ ENGINE_CAPABILITY_MATRIX: dict[str, EngineCapabilitySpec] = {
         known_limitations=(
             "Single-process Python asyncio ceiling at extreme concurrency unless worker_processes > 1.",
         ),
+        supports_per_request_dp_routing=True,
+        supports_session_affinity=True,
     ),
     LoadGenEngine.EVALSCOPE.value: EngineCapabilitySpec(
         engine=LoadGenEngine.EVALSCOPE.value,
@@ -182,7 +174,7 @@ def get_engine_capability(engine: str) -> EngineCapabilitySpec:
     return ENGINE_CAPABILITY_MATRIX[eng]
 
 
-def evaluate_atom_engine_capability(atom: AtomSpec, engine: str) -> AtomEngineCapability:
+def _evaluate_atom_engine_semantics(atom: AtomSpec, engine: str) -> AtomEngineCapability:
     """Evaluate semantic compatibility between an AtomSpec and a LoadGenEngine."""
 
     eng = LoadGenEngine(str(engine).strip().lower()).value
@@ -248,7 +240,7 @@ def evaluate_atom_engine_capability(atom: AtomSpec, engine: str) -> AtomEngineCa
     )
 
 
-def evaluate_profile_engine_capability(
+def _evaluate_profile_engine_semantics(
     profile: str,
     engine: str,
     *,
@@ -306,13 +298,109 @@ def evaluate_profile_engine_capability(
     )
 
 
+def engine_routing_capabilities(engine: str) -> tuple[bool, bool]:
+    """Return (supports_per_request_dp_routing, supports_session_affinity)."""
+    spec = ENGINE_CAPABILITY_MATRIX.get(str(engine or "").strip().lower())
+    if spec is None:
+        return (False, False)
+    return (spec.supports_per_request_dp_routing, spec.supports_session_affinity)
+
+
+def profile_atom_id(profile: str) -> str:
+    """Resolve the semantic atom id associated with a built-in traffic profile."""
+    return _PROFILE_TO_ATOM_ID.get(str(profile or "").strip(), "")
+
+
+def routing_capability_gaps(
+    engine: str,
+    routing_policy: DPRoutingPolicy | None,
+    routing_sensitivity: str = "",
+) -> tuple[str, ...]:
+    """Declare which routing capability bits an engine lacks for a resolved policy."""
+    if routing_policy is None:
+        return ()
+    supports_dp, supports_session = engine_routing_capabilities(engine)
+    gaps: list[str] = []
+    if routing_policy.injects_dp_rank and not supports_dp:
+        gaps.append("supports_per_request_dp_routing")
+    needs_affinity = (
+        routing_policy.injects_dp_rank
+        or routing_policy.injects_session_header
+        or routing_policy.url_routing_mode == "crc32_session_route"
+    )
+    if routing_sensitivity == "session_affinity_required" and needs_affinity and not supports_session:
+        gaps.append("supports_session_affinity")
+    return tuple(gaps)
+
+
+def _apply_routing_capability(
+    cap: AtomEngineCapability,
+    *,
+    engine: str,
+    routing_policy: DPRoutingPolicy | None,
+    routing_sensitivity: str,
+) -> AtomEngineCapability:
+    gaps = routing_capability_gaps(engine, routing_policy, routing_sensitivity)
+    if not gaps:
+        return cap
+    return replace(
+        cap,
+        can_auto_route=False,
+        routing_degraded=True,
+        reason=(
+            f"{cap.reason} Routing capability missing on engine {engine!r}: {', '.join(gaps)}."
+        ),
+        limitations=cap.limitations + (f"missing routing capability: {', '.join(gaps)}",),
+    )
+
+
+def evaluate_atom_engine_capability(
+    atom: AtomSpec,
+    engine: str,
+    *,
+    routing_policy: DPRoutingPolicy | None = None,
+    routing_sensitivity: str | None = None,
+) -> AtomEngineCapability:
+    base = _evaluate_atom_engine_semantics(atom, engine)
+    sens = str(routing_sensitivity or atom.routing_sensitivity or "stateless_load")
+    return _apply_routing_capability(
+        base,
+        engine=str(engine or "").strip().lower(),
+        routing_policy=routing_policy,
+        routing_sensitivity=sens,
+    )
+
+
+def evaluate_profile_engine_capability(
+    profile: str,
+    engine: str,
+    *,
+    atom_id: str | None = None,
+    routing_policy: DPRoutingPolicy | None = None,
+    routing_sensitivity: str | None = None,
+) -> AtomEngineCapability:
+    base = _evaluate_profile_engine_semantics(profile, engine, atom_id=atom_id)
+    sens = str(routing_sensitivity or "stateless_load").strip().lower()
+    if not routing_sensitivity:
+        sens = "stateless_load"
+    return _apply_routing_capability(
+        base,
+        engine=str(engine or "").strip().lower(),
+        routing_policy=routing_policy,
+        routing_sensitivity=sens,
+    )
+
+
 def resolve_atom_engine_decision(
     atom: AtomSpec,
     *,
     requested_engine: str = "auto",
     available_engines: Collection[str] | None = None,
+    routing_policy: DPRoutingPolicy | None = None,
+    routing_sensitivity: str | None = None,
 ) -> EngineResolutionDecision:
     """Resolve the execution engine for an atom with strict semantic auto-routing."""
+    sens = str(routing_sensitivity or atom.routing_sensitivity or "stateless_load").strip().lower()
 
     if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
         return EngineResolutionDecision(
@@ -326,7 +414,15 @@ def resolve_atom_engine_decision(
 
     req = str(requested_engine or "auto").strip().lower()
     if req != "auto":
-        cap = evaluate_atom_engine_capability(atom, req)
+        cap = evaluate_atom_engine_capability(
+            atom, req, routing_policy=routing_policy, routing_sensitivity=sens
+        )
+        routing_warnings = (
+            (
+                f"Engine {cap.engine!r} lacks routing capability required by atom {atom.atom_id!r}: "
+                f"{cap.reason}"
+            ),
+        ) if cap.routing_degraded else ()
         return EngineResolutionDecision(
             atom_id=atom.atom_id,
             requested_engine=req,
@@ -334,20 +430,30 @@ def resolve_atom_engine_decision(
             semantic_scope=cap.semantic_scope,
             telemetry_level=cap.telemetry_level,
             reason=(
-                f"Explicitly requested {cap.engine!r}: {cap.reason}"
-                if cap.semantic_scope == "full"
-                else f"Explicitly requested {cap.engine!r} (degraded to generic): {cap.reason}"
+                f"Explicitly requested {cap.engine!r} (routing_degraded): {cap.reason}"
+                if cap.routing_degraded
+                else (
+                    f"Explicitly requested {cap.engine!r}: {cap.reason}"
+                    if cap.semantic_scope == "full"
+                    else f"Explicitly requested {cap.engine!r} (degraded to generic): {cap.reason}"
+                )
             ),
             limitations=cap.limitations,
+            routing_degraded=cap.routing_degraded,
+            warnings=routing_warnings,
         )
 
     avail_set = {str(e).strip().lower() for e in (available_engines or ())}
     skipped_reasons: list[str] = []
     for cand in atom.preferred_engines:
         cand_norm = LoadGenEngine(str(cand).strip().lower()).value
-        cap = evaluate_atom_engine_capability(atom, cand_norm)
+        cap = evaluate_atom_engine_capability(
+            atom, cand_norm, routing_policy=routing_policy, routing_sensitivity=sens
+        )
         if not cap.can_auto_route:
-            skipped_reasons.append(f"{cand_norm}:generic_only")
+            skipped_reasons.append(
+                f"{cand_norm}:routing_capability" if cap.routing_degraded else f"{cand_norm}:generic_only"
+            )
             continue
         if cand_norm == LoadGenEngine.HTTPX.value or cand_norm in avail_set:
             reason = cap.reason
@@ -361,11 +467,32 @@ def resolve_atom_engine_decision(
                 telemetry_level=cap.telemetry_level,
                 reason=reason,
                 limitations=cap.limitations,
+                routing_degraded=cap.routing_degraded,
             )
         skipped_reasons.append(f"{cand_norm}:unavailable")
 
     fb = LoadGenEngine(atom.fallback_engine).value
-    fb_cap = evaluate_atom_engine_capability(atom, fb)
+    fb_cap = evaluate_atom_engine_capability(
+        atom, fb, routing_policy=routing_policy, routing_sensitivity=sens
+    )
+    if fb_cap.routing_degraded:
+        message = (
+            f"No available engine satisfies routing capabilities required by {atom.atom_id!r} "
+            f"(sensitivity={sens}): {fb_cap.reason}"
+        )
+        if sens == "session_affinity_required":
+            raise ValueError(message)
+        return EngineResolutionDecision(
+            atom_id=atom.atom_id,
+            requested_engine="auto",
+            engine=fb,
+            semantic_scope=fb_cap.semantic_scope,
+            telemetry_level=fb_cap.telemetry_level,
+            reason=f"Auto-routed to fallback {fb!r} with routing_degraded: {fb_cap.reason}",
+            limitations=fb_cap.limitations,
+            routing_degraded=True,
+            warnings=(message,),
+        )
     suffix = f" Skipped candidates: {', '.join(skipped_reasons)}." if skipped_reasons else ""
     return EngineResolutionDecision(
         atom_id=atom.atom_id,

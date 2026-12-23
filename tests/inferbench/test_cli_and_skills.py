@@ -69,6 +69,7 @@ class TestCliAndSkills(unittest.TestCase):
                 "update_service",
                 "delete_service",
                 "sync_services",
+                "rediscover_service",
                 "get_job",
                 "wait_job",
                 "create_export",
