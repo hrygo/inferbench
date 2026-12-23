@@ -208,6 +208,69 @@ function renderMetrics() {
   ui.metricRunningSub.textContent = counts.running ? "执行中" : "空闲";
 }
 
+function recipeSchematicSvg(recipe) {
+  const key = String((recipe && (recipe.recipe_id || recipe.title)) || "").toLowerCase();
+  if (/soak|stability|长稳|浸泡|24h/.test(key)) {
+    return '<svg class="recipe-art" viewBox="0 0 84 36" aria-hidden="true" focusable="false">' +
+      '<path d="M4 26h76" stroke="currentColor" stroke-opacity="0.14" stroke-width="1" stroke-dasharray="2 3" />' +
+      '<path d="M4 18h14l4-8 5 14 5-10 4 4h14l4-6 5 10 4-4h17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" />' +
+      '<circle cx="78" cy="18" r="2.4" fill="currentColor" />' +
+    '</svg>';
+  }
+  if (/long|ctx|context|kv|长文|上下文/.test(key)) {
+    return '<svg class="recipe-art" viewBox="0 0 84 36" aria-hidden="true" focusable="false">' +
+      '<rect x="4" y="6" width="16" height="24" rx="3" fill="currentColor" fill-opacity="0.14" stroke="currentColor" stroke-width="1.2" />' +
+      '<rect x="24" y="6" width="24" height="24" rx="3" fill="currentColor" fill-opacity="0.22" stroke="currentColor" stroke-width="1.2" />' +
+      '<rect x="52" y="6" width="28" height="24" rx="3" fill="currentColor" fill-opacity="0.08" stroke="currentColor" stroke-width="1.2" stroke-dasharray="3 2" />' +
+      '<path d="M10 18h4M30 18h12M60 18h12" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />' +
+    '</svg>';
+  }
+  if (/smoke|quick|health|冒烟|摸底|快速/.test(key)) {
+    return '<svg class="recipe-art" viewBox="0 0 84 36" aria-hidden="true" focusable="false">' +
+      '<circle cx="18" cy="18" r="11" fill="currentColor" fill-opacity="0.12" stroke="currentColor" stroke-width="1.3" />' +
+      '<path d="m13.5 18.2 3.1 3.1 6-6.2" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />' +
+      '<path d="M36 13h40M36 21h28" stroke="currentColor" stroke-opacity="0.42" stroke-width="2" stroke-linecap="round" />' +
+      '<path d="M36 13h22" stroke="currentColor" stroke-width="2" stroke-linecap="round" />' +
+    '</svg>';
+  }
+  if (/sweep|concurrency|throughput|吞吐|并发|阶梯|极限/.test(key)) {
+    return '<svg class="recipe-art" viewBox="0 0 84 36" aria-hidden="true" focusable="false">' +
+      '<rect x="6" y="22" width="11" height="10" rx="2" fill="currentColor" fill-opacity="0.24" />' +
+      '<rect x="22" y="16" width="11" height="16" rx="2" fill="currentColor" fill-opacity="0.42" />' +
+      '<rect x="38" y="11" width="11" height="21" rx="2" fill="currentColor" fill-opacity="0.64" />' +
+      '<rect x="54" y="6" width="11" height="26" rx="2" fill="currentColor" fill-opacity="0.88" />' +
+      '<path d="M10 19 C26 17 42 9 76 5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />' +
+      '<circle cx="76" cy="5" r="2.3" fill="currentColor" />' +
+    '</svg>';
+  }
+  return '<svg class="recipe-art" viewBox="0 0 84 36" aria-hidden="true" focusable="false">' +
+    '<path d="M12 18h60" stroke="currentColor" stroke-opacity="0.26" stroke-width="1.4" stroke-dasharray="3 3" />' +
+    '<rect x="6" y="11" width="14" height="14" rx="4" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.3" />' +
+    '<rect x="35" y="11" width="14" height="14" rx="4" fill="currentColor" fill-opacity="0.28" stroke="currentColor" stroke-width="1.3" />' +
+    '<rect x="64" y="11" width="14" height="14" rx="4" fill="currentColor" fill-opacity="0.16" stroke="currentColor" stroke-width="1.3" />' +
+    '<circle cx="42" cy="18" r="2.2" fill="currentColor" />' +
+  '</svg>';
+}
+
+function overviewEmptySvg(kind) {
+  if (kind === "nodes") {
+    return '<svg class="overview-empty-svg" viewBox="0 0 120 68" aria-hidden="true" focusable="false">' +
+      '<rect x="18" y="10" width="84" height="20" rx="6" fill="var(--surface-card)" stroke="var(--border-strong)" stroke-width="1.2" />' +
+      '<circle cx="30" cy="20" r="3" fill="var(--accent)" fill-opacity="0.55" />' +
+      '<path d="M40 20h34M82 20h10" stroke="var(--border-strong)" stroke-width="2" stroke-linecap="round" />' +
+      '<rect x="18" y="38" width="84" height="20" rx="6" fill="var(--surface-subtle)" stroke="var(--border-default)" stroke-width="1.2" stroke-dasharray="4 3" />' +
+      '<circle cx="30" cy="48" r="3" fill="var(--ink-tertiary)" fill-opacity="0.35" />' +
+      '<path d="M40 48h26" stroke="var(--border-default)" stroke-width="2" stroke-linecap="round" />' +
+    '</svg>';
+  }
+  return '<svg class="overview-empty-svg" viewBox="0 0 120 68" aria-hidden="true" focusable="false">' +
+    '<rect x="16" y="8" width="88" height="52" rx="8" fill="var(--surface-card)" stroke="var(--border-default)" stroke-width="1.2" />' +
+    '<path d="M26 44 C42 42 52 24 68 26 S86 20 96 16" fill="none" stroke="var(--accent)" stroke-width="1.8" stroke-linecap="round" stroke-opacity="0.65" />' +
+    '<circle cx="68" cy="26" r="3" fill="var(--accent)" />' +
+    '<path d="M26 50h68" stroke="var(--border-default)" stroke-width="1.2" stroke-linecap="round" />' +
+  '</svg>';
+}
+
 function renderOverviewRecipes() {
   if (!ui.overviewRecipes) return;
   const recipes = (catalogCache.recipes || []).slice(0, 4);
@@ -215,12 +278,14 @@ function renderOverviewRecipes() {
     ui.overviewRecipes.innerHTML = '<p class="empty-note">暂无场景模板。</p>';
     return;
   }
-  ui.overviewRecipes.innerHTML = recipes.map((r) => {
+  ui.overviewRecipes.innerHTML = recipes.map((r, idx) => {
     const count = Array.isArray(r.atom_ids) ? r.atom_ids.length : 0;
     const title = cleanCatalogTitle(r.title || r.recipe_id);
-    return '<button class="quick-recipe-card" type="button" data-quick-recipe="' + esc(r.recipe_id) + '" title="' + esc(r.title || "") + '">' +
-      '<div><strong>' + esc(title) + '</strong><p>' + esc(r.target_use_case || r.description || "") + '</p></div>' +
-      '<div class="quick-recipe-meta"><span>' + count + ' 项原子</span><span>去编排' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</span></div>' +
+    const tone = ["accent", "cyan", "indigo", "success"][idx % 4];
+    return '<button class="quick-recipe-card" type="button" data-recipe-tone="' + tone + '" data-quick-recipe="' + esc(r.recipe_id) + '" title="' + esc(r.title || "") + '">' +
+      '<div class="quick-recipe-visual">' + recipeSchematicSvg(r) + '<span class="quick-recipe-count">' + count + ' 原子</span></div>' +
+      '<div class="quick-recipe-copy"><strong>' + esc(title) + '</strong><p>' + esc(r.target_use_case || r.description || "") + '</p></div>' +
+      '<div class="quick-recipe-meta"><span>一键载入编排</span><span>去编排' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</span></div>' +
     '</button>';
   }).join("");
 }
@@ -326,9 +391,10 @@ function renderOverview() {
   ui.overviewRecent.innerHTML = recent.length ? recent.map((exp) => {
     const id = String(exp.experiment_id || "");
     const st = String(exp.status || "UNKNOWN");
-    const quickBtn = st.toUpperCase() === "DRAFT" && canCtrl(exp)
+    const stUpper = st.toUpperCase();
+    const quickBtn = stUpper === "DRAFT" && canCtrl(exp)
       ? '<button class="btn btn--accent btn--small" type="button" data-overview-confirm="' + esc(id) + '">启动</button>' : '<span></span>';
-    return '<div class="overview-run">' +
+    return '<div class="overview-run" data-status="' + esc(stUpper) + '">' +
       '<button class="overview-run-main" type="button" data-overview-detail="' + esc(id) + '">' +
         '<span class="overview-run-name">' + esc(exp.name || "未命名实验") + '</span>' +
         '<span class="overview-run-id">' + esc(id) + '</span>' +
@@ -338,18 +404,38 @@ function renderOverview() {
       quickBtn +
       '<span class="overview-run-chevron" aria-hidden="true">' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</span>' +
     '</div>';
-  }).join("") : '<p class="empty-note">暂无实验记录。</p>';
+  }).join("") : (
+    '<div class="overview-empty-card">' +
+      overviewEmptySvg("runs") +
+      '<strong>暂无实验记录</strong>' +
+      '<span>从上方场景模板或编排台发起首份基准评测。</span>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">新建实验</span></button>' +
+    '</div>'
+  );
 
   ui.overviewFleetNote.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 在线 · " + onlineCards + " 卡可用") : "";
   ui.overviewFleet.innerHTML = nodes.length ? nodes.slice(0, 4).map((n) => {
     const st = String(n.status || "unknown").toLowerCase();
     const caps = n.capabilities && typeof n.capabilities === "object" ? n.capabilities : {};
+    const cards = Number.isFinite(Number(n.card_count)) ? Math.max(0, Number(n.card_count)) : 0;
     const detail = [vendorLabel(n.vendor), caps.card_model, n.card_count !== undefined ? n.card_count + " 卡" : ""].filter(Boolean).join(" · ");
+    const pipsCount = Math.min(8, Math.max(0, cards));
+    const pips = pipsCount > 0
+      ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + '</span>'
+      : '';
     return '<button class="overview-node' + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '">' +
       '<span class="overview-node-head"><span class="overview-node-id">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
       '<span class="overview-node-meta">' + esc(detail) + '</span>' +
+      pips +
     '</button>';
-  }).join("") : '<p class="empty-note">暂无节点。</p>';
+  }).join("") : (
+    '<div class="overview-empty-card overview-empty-card--wide">' +
+      overviewEmptySvg("nodes") +
+      '<strong>暂未接入算力节点</strong>' +
+      '<span>' + (admin ? '前往节点页通过 SSH 一键部署或离线自举接入。' : '请联系管理员接入在线算力节点。') + '</span>' +
+      (admin ? '<button class="btn btn--secondary btn--small" type="button" data-view-target="nodes">' + iconSvg("ic-server", "ui-icon--xs") + '<span class="btn-label">管理节点</span></button>' : '') +
+    '</div>'
+  );
 }
 
 function renderAll() {
@@ -415,12 +501,13 @@ function hideConnectError() {
 function openConnectScreen() {
   delete document.documentElement.dataset.boot;
   hideConnectError();
+  document.body.classList.add("is-connect-view");
   ui.connectScreen.hidden = false;
   ui.mainContent.hidden = true;
   ui.btnConnectBack.hidden = !state.connected;
   ui.tokenInput.value = getToken();
-  ui.connectProgress.textContent = state.connected ? "已连接，可更换令牌" : "等待凭据";
-  ui.connectProgressDot.className = "connect-progress-dot" + (state.connected ? " is-ok" : "");
+  if (ui.connectProgress) ui.connectProgress.textContent = state.connected ? "已登录，可更换令牌" : "输入令牌即可登录";
+  if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot" + (state.connected ? " is-ok" : "");
   void probePublicHealth();
   window.requestAnimationFrame(() => { ui.tokenInput.focus(); ui.tokenInput.select(); });
 }
@@ -431,14 +518,14 @@ async function attemptConnect(rawToken, auto) {
   hideConnectError();
   if (!token) {
     delete document.documentElement.dataset.boot;
-    showConnectError("请输入访问令牌后再连接。");
+    showConnectError("请输入访问令牌后再验证。");
     ui.tokenInput.focus();
     return false;
   }
   ui.btnSaveToken.disabled = true;
   setBtnLabel(ui.btnSaveToken, "验证中…");
-  ui.connectProgress.textContent = auto ? "正在恢复会话…" : "正在验证令牌…";
-  ui.connectProgressDot.className = "connect-progress-dot is-busy";
+  if (ui.connectProgress) ui.connectProgress.textContent = auto ? "正在恢复会话…" : "正在验证令牌…";
+  if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot is-busy";
   try {
     const [health, nodes, me, exps] = await Promise.all([
       fetchJson("/v1/health", {}, token),
@@ -455,7 +542,7 @@ async function attemptConnect(rawToken, auto) {
     if (typeof setCurrentPrincipal === "function") setCurrentPrincipal(me || { name: state.currentUser || "user", role: "user", is_admin: false });
     ui.btnRefresh.disabled = false;
     ui.btnConnectBack.hidden = true;
-    ui.connectProgressDot.className = "connect-progress-dot is-ok";
+    if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot is-ok";
     const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, String(window.location.hash || "").replace(/^#/, ""));
     if (!hasHash && !auto) {
       const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
@@ -463,6 +550,7 @@ async function attemptConnect(rawToken, auto) {
     }
     renderAll();
     setView(state.view, { skipHistory: hasHash, preserveScroll: true });
+    document.body.classList.remove("is-connect-view");
     ui.connectScreen.hidden = true;
     ui.mainContent.hidden = false;
     delete document.documentElement.dataset.boot;
@@ -473,10 +561,11 @@ async function attemptConnect(rawToken, auto) {
     return true;
   } catch (err) {
     delete document.documentElement.dataset.boot;
+    document.body.classList.add("is-connect-view");
     ui.connectScreen.hidden = false;
     ui.mainContent.hidden = true;
-    ui.connectProgressDot.className = "connect-progress-dot is-fail";
-    ui.connectProgress.textContent = state.connected ? "新令牌无效，保留原连接" : "验证失败";
+    if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot is-fail";
+    if (ui.connectProgress) ui.connectProgress.textContent = state.connected ? "新令牌无效，保留原连接" : "验证失败";
     if (!state.connected) {
       setHealthIdle("未连接");
       ui.btnRefresh.disabled = true;
@@ -486,7 +575,7 @@ async function attemptConnect(rawToken, auto) {
     return false;
   } finally {
     ui.btnSaveToken.disabled = false;
-    setBtnLabel(ui.btnSaveToken, "连接并载入");
+    setBtnLabel(ui.btnSaveToken, "验证并进入工作区");
   }
 }
 
@@ -549,12 +638,12 @@ async function handleManualRefresh() {
 
 function wireWorkspaceEvents() {
   initWorkspaceUi();
-  ui.btnReprobeHealth.addEventListener("click", () => { void probePublicHealth(); });
+  if (ui.btnReprobeHealth) ui.btnReprobeHealth.addEventListener("click", () => { void probePublicHealth(); });
   ui.connectForm.addEventListener("submit", (ev) => { ev.preventDefault(); void attemptConnect(ui.tokenInput.value, false); });
   ui.tokenInput.addEventListener("input", () => { if (!ui.connectError.hidden) hideConnectError(); });
   ui.btnOpenConnect.addEventListener("click", openConnectScreen);
   ui.btnActivityConnect.addEventListener("click", openConnectScreen);
-  ui.btnConnectBack.addEventListener("click", () => { ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
+  ui.btnConnectBack.addEventListener("click", () => { document.body.classList.remove("is-connect-view"); ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
   ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
   ui.healthPill.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
   if (ui.btnSidebarToggle) {
