@@ -144,6 +144,8 @@ def derive_cluster_routing_metadata(
             pass
         warnings.extend(res.warnings)
         ext = m.get("ext") or {}
+        if res.conflict:
+            has_dp_conflict = True
         if ext.get("dp_topology_conflict"):
             has_dp_conflict = True
             for w in ext.get("dp_warnings") or ():
@@ -173,6 +175,9 @@ def derive_cluster_routing_metadata(
                 discovered_at = ts
     known_engines = {e for e in engines if e != "unknown"}
     if has_dp_conflict:
+        # Conservative fallback required by design section 2.2: a conflict never
+        # guesses a wider width, even when discovery already collapsed the fields.
+        effective_dp_size = 1
         owner, wire = "unknown", "none"
     elif has_router or has_pd:
         owner, wire = "external_router", "session_header"

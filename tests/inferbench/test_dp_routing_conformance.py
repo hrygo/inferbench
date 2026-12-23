@@ -242,3 +242,133 @@ def test_failed_gate0_probe_preserves_stage_a_attn_metadata(probe_result) -> Non
     meta = attach_routing_metadata({}, prepared)
     assert meta["attn_dp_size"] == 4
     assert meta["dp_rank_routing"]["attn_dp_size"] == 4
+
+
+def test_conflicting_dp_and_attn_observations_fall_back_to_effective_one() -> None:
+    from inferbench.application.topology_service import derive_cluster_routing_metadata
+    from inferbench.domain.topology import compute_effective_dp_size
+
+    res = compute_effective_dp_size(4, 8)
+    assert res.effective_dp_size == 1 and res.conflict and res.warnings
+
+    # Discovery-collapsed shape: dp_size already reduced to 1, attn_dp_size kept
+    # at the observed 8 with the conflict flag set by the collector.
+    conflict_member = {
+        "node_id": "n1",
+        "engine": "sglang",
+        "role": "unified",
+        "parallelism": {"dp_size": 1, "attn_dp_size": 8},
+        "ext": {
+            "dp_topology_conflict": True,
+            "dp_warnings": ["topology dp conflict"],
+            "dp_detection_source": "server_info",
+        },
+    }
+    meta = derive_cluster_routing_metadata([conflict_member], "standalone")
+    assert meta["effective_dp_size"] == 1
+    assert meta["dp_routing_owner"] == "unknown"
+    assert meta["routing_wire_protocol"] == "none"
+    assert meta["routing_warnings"]
+
+    # A raw unequal pair without the discovery flag is a conflict as well.
+    raw_member = {
+        "node_id": "n1",
+        "engine": "sglang",
+        "role": "unified",
+        "parallelism": {"dp_size": 4, "attn_dp_size": 8},
+        "ext": {},
+    }
+    raw = derive_cluster_routing_metadata([raw_member], "standalone")
+    assert raw["effective_dp_size"] == 1
+    assert raw["dp_routing_owner"] == "unknown"
+    assert raw["routing_wire_protocol"] == "none"
+
+
+def test_collector_conflict_survives_into_service_routing_metadata() -> None:
+    import json
+    from pathlib import Path
+
+    from inferbench.adapters.collectors.inference_discovery import collect_node_topology
+    from inferbench.application.topology_service import derive_cluster_routing_metadata
+
+    responses = {
+        "http://127.0.0.1:30000/v1/models": (200, json.dumps({"data": [{"id": "DeepSeek-R1"}]})),
+        "http://127.0.0.1:30000/health": (200, "{}"),
+        "http://127.0.0.1:30000/server_info": (
+            200,
+            json.dumps({"version": "0.5.0", "dp_size": 4, "attn_dp_size": 8, "tp_size": 8}),
+        ),
+        "http://127.0.0.1:30000/metrics": (
+            200,
+            "# HELP sglang:num_running_reqs r\nsglang:num_running_reqs 4\n",
+        ),
+    }
+
+    def fake_get(url: str, _timeout: float) -> tuple[int, str]:
+        if url in responses:
+            return responses[url]
+        raise ConnectionRefusedError(url)
+
+    snap = collect_node_topology(
+        node_id="HG-01",
+        host_ip="10.0.0.1",
+        process_entries=[(30000, 555, "python3", ["python3", "-m", "sglang.launch_server", "--tp-size", "8"])],
+        http_get=fake_get,
+        fs_root=Path("/nonexistent-fs-root"),
+    )
+    svc = snap.services[0]
+    assert (svc.parallelism.dp_size, svc.parallelism.attn_dp_size) == (1, 8)
+    assert svc.ext.get("dp_topology_conflict") is True
+    meta = derive_cluster_routing_metadata([svc.to_dict()], "standalone")
+    assert meta["effective_dp_size"] == 1
+    assert meta["dp_routing_owner"] == "unknown"
+    assert meta["routing_wire_protocol"] == "none"
+
+def test_strict_routing_abort_marks_failed_stage_tainted(tmp_path) -> None:
+    from types import SimpleNamespace
+
+    from inferbench.application.atom_catalog import compose_experiment_spec
+    from inferbench.domain.models import ActorKind, ExperimentStatus, StageStatus
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+    from tests.inferbench.test_engine_capability_matrix import _StubTransport
+
+    class _AbortRouter:
+        def availability(self, engine_type):
+            return SimpleNamespace(available=True, version="", source="", detail="")
+
+        def run(self, spec, *, work_dir, job_id="", progress_cb=None):
+            raise RoutingAbortedError(
+                "strict DP routing rejection abort threshold reached",
+                shard_metrics={
+                    "shard_id": 0,
+                    "state": "ABORTED",
+                    "aborted": True,
+                    "tainted": True,
+                    "dp_rank_distribution": {"0": 3},
+                },
+            )
+
+        def stop(self, engine_type, job_id):
+            return True
+
+    svc = ControlPlaneService(
+        state_dir=tmp_path / "ctrl",
+        transport=_StubTransport(),
+        loadgen_router=_AbortRouter(),
+    )
+    svc.register_node({"node_id": "node-a", "host_ip": "203.0.113.10"})
+    spec = compose_experiment_spec(node_id="node-a", atom_ids=["baseline_smoke"], engine="httpx")
+    planned = svc.plan_experiment(spec)
+    svc.orchestrator._max_retries = 0
+    run = svc.orchestrator.confirm_and_run(
+        planned["experiment"]["experiment_id"],
+        expected_version=1,
+        idempotency_key="idem-routing-abort-1",
+        actor=ActorKind.HUMAN,
+    )
+    assert run.status == ExperimentStatus.FAILED
+    stage = svc.repo.list_run_stages(run.run_id)[0]
+    assert stage.status == StageStatus.FAILED
+    assert stage.error is not None and stage.error.code == "DP_ROUTING_ABORTED"
+    assert stage.metrics["tainted"] is True
+    assert stage.metrics["state"] == "ABORTED"

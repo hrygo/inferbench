@@ -1149,6 +1149,7 @@ class AutonomousRunUseCase:
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
 
         last_err: ErrorEnvelope | None = None
+        last_failure_metrics: dict[str, Any] = {}
         for attempt in range(max_retries + 1):
             if lease_guard is not None and lease_guard.lost_event.is_set():
                 last_err = ErrorEnvelope(
@@ -1197,6 +1198,7 @@ class AutonomousRunUseCase:
                 if spec.load_mode == LoadMode.LOCAL_AGENT
                 else f"{run_id}_{spec.seq_no}"
             )
+            last_failure_metrics = {}
             try:
                 sample_before: Any = None
                 agg_before: Any = None
@@ -1483,12 +1485,31 @@ class AutonomousRunUseCase:
             except NodeTransportError as exc:
                 last_err = exc.envelope
             except Exception as exc:
-                last_err = ErrorEnvelope(
-                    layer=ErrorLayer.CONTROL_PLANE,
-                    code="STAGE_EXECUTION_ERROR",
-                    message=str(exc),
-                    retryable=False,
-                )
+                shard_metrics = getattr(exc, "shard_metrics", None)
+                if isinstance(shard_metrics, dict) and (
+                    shard_metrics.get("aborted") or shard_metrics.get("tainted")
+                ):
+                    # Strict DP routing rejection reached its abort threshold: the
+                    # parent stops remaining shards and marks this stage failed+tainted.
+                    last_failure_metrics = dict(shard_metrics)
+                    last_failure_metrics["tainted"] = True
+                    last_err = ErrorEnvelope(
+                        layer=ErrorLayer.CONTROL_PLANE,
+                        code="DP_ROUTING_ABORTED",
+                        message=str(exc),
+                        retryable=False,
+                        hint=(
+                            "Strict DP routing rejection aborted the stage; "
+                            "do not treat its metrics as a clean benchmark result."
+                        ),
+                    )
+                else:
+                    last_err = ErrorEnvelope(
+                        layer=ErrorLayer.CONTROL_PLANE,
+                        code="STAGE_EXECUTION_ERROR",
+                        message=str(exc),
+                        retryable=False,
+                    )
             finally:
                 if lease_guard is not None and lease_abort_cb is not None:
                     lease_guard.clear_abort(lease_abort_cb)
@@ -1514,6 +1535,7 @@ class AutonomousRunUseCase:
             status=StageStatus.FAILED,
             retry_count=max_retries,
             gate_verdict=GateVerdict.FAIL,
+            metrics=dict(last_failure_metrics),
             error=last_err,
             ended_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
         )

@@ -1244,6 +1244,7 @@ class HttpxAsyncLoadGen:
                     retried_without_stream_options = False
                     continue
                 if outcome.action == "aborted":
+                    stop_ev.set()
                     raise RoutingAbortedError(
                         "strict DP routing rejection abort threshold reached",
                         shard_metrics=executor.shard_metrics(),
@@ -1460,6 +1461,7 @@ class HttpxAsyncLoadGen:
                         retried_without_so = False
                         continue
                     if outcome.action == "aborted":
+                        stop_ev.set()
                         raise RoutingAbortedError(
                             "strict DP routing rejection abort threshold reached",
                             shard_metrics=executor.shard_metrics(),
