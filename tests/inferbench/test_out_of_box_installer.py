@@ -422,6 +422,59 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             self.assertEqual((kits / x86.name).read_bytes(), x86.read_bytes())
             self.assertEqual((kits / arm.name).read_bytes(), arm.read_bytes())
 
+    def test_control_installer_seeds_role_tar_gz_archives(self) -> None:
+        import re
+
+        control = _CONTROL.read_text(encoding="utf-8")
+        match = re.search(
+            r"^# >>> agent-kits-seeding\n(.*?)^# <<< agent-kits-seeding\n",
+            control,
+            re.MULTILINE | re.DOTALL,
+        )
+        assert match is not None
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            src = root / "src"
+            kits = root / "kits"
+            src.mkdir()
+            x86 = src / "inferbench-installer-x86_64-20261223.tar.gz"
+            arm = src / "inferbench-installer-aarch64-20261223.tar.gz"
+            agent_arm = src / "inferbench-agent-aarch64-20261224.tar.gz"
+            control_arm = src / "inferbench-control-aarch64-20261224.tar.gz"
+            for path in (x86, arm, agent_arm, control_arm):
+                path.write_bytes(path.name.encode("utf-8"))
+            helper = root / "seed.sh"
+            helper.write_text(
+                "#!/usr/bin/env bash\nset -euo pipefail\n"
+                + match.group(1)
+                + '\nseed_agent_kits "$1" "$2" "$3"\n',
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["bash", str(helper), str(kits), str(src), ""],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                sorted(path.name for path in kits.iterdir()),
+                sorted([x86.name, arm.name]),
+            )
+            self.assertEqual((kits / x86.name).read_bytes(), x86.read_bytes())
+            self.assertEqual((kits / arm.name).read_bytes(), arm.read_bytes())
+
+    def test_control_installer_hint_and_unified_installer_use_tar_gz_seed(self) -> None:
+        control = _CONTROL.read_text(encoding="utf-8")
+        unified = _UNIFIED.read_text(encoding="utf-8")
+        self.assertIn('if [[ "$KIT_BASE" == *.run ]]; then', control)
+        self.assertIn(
+            'INSTALLER_HINT="sudo bash deploy/install-inferbench.sh --kit-tar ./${KIT_BASE} --mode agent"',
+            control,
+        )
+        self.assertIn('INFERBENCH_INSTALLER_PATH="${INFERBENCH_INSTALLER_PATH:-$KIT_TAR}"', unified)
+        self.assertIn('INFERBENCH_INSTALLER_DIR="${INFERBENCH_INSTALLER_DIR:-$(dirname -- "$KIT_TAR")}"', unified)
 
 if __name__ == "__main__":
     unittest.main()

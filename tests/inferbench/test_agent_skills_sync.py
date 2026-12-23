@@ -221,12 +221,12 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertTrue(matrix_path.is_file(), "missing installation scenario matrix")
         matrix = matrix_path.read_text(encoding="utf-8")
         for token in (
-            "inferbench-installer-x86_64-<date>.run",
-            "inferbench-installer-aarch64-<date>.run",
-            "inferbench-control-x86_64-<date>.run",
-            "inferbench-control-aarch64-<date>.run",
-            "inferbench-agent-x86_64-<date>.run",
-            "inferbench-agent-aarch64-<date>.run",
+            "inferbench-installer-x86_64-<date>.tar.gz",
+            "inferbench-installer-aarch64-<date>.tar.gz",
+            "inferbench-control-x86_64-<date>.tar.gz",
+            "inferbench-control-aarch64-<date>.tar.gz",
+            "inferbench-agent-x86_64-<date>.tar.gz",
+            "inferbench-agent-aarch64-<date>.tar.gz",
             "inferbench-offline-kit-x86_64-<date>.tar.gz",
             "inferbench-offline-kit-aarch64-<date>.tar.gz",
             "inferbench-<version>-py3-none-any.whl",

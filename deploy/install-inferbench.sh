@@ -394,7 +394,9 @@ install_control() {
   [[ "${PRINT_ADMIN_TOKEN:-0}" -eq 1 ]] && args+=(--print-admin-token)
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
   [[ -n "$TOKEN_SOURCE" ]] && args+=(--token-file "$TOKEN_SOURCE")
-  bash "${SCRATCH_DIR}/deploy/install-control.sh" "${args[@]}"
+  INFERBENCH_INSTALLER_PATH="${INFERBENCH_INSTALLER_PATH:-$KIT_TAR}" \
+  INFERBENCH_INSTALLER_DIR="${INFERBENCH_INSTALLER_DIR:-$(dirname -- "$KIT_TAR")}" \
+    bash "${SCRATCH_DIR}/deploy/install-control.sh" "${args[@]}"
 }
 
 install_agent() {

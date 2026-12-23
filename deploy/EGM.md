@@ -4,7 +4,7 @@
 
 InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、角色安装器 `deploy/install-control.sh` / `deploy/bootstrap-agent.sh` 与通用服务控制器 `deploy/inferbench-service.sh` 组成。安装器解包版本目录、原子切换 `current`、写入受保护的环境文件，并在 systemd 或纯进程模式下启动服务、做健康检查和失败回滚。
 
-`build-kit --emit-run` 在自包含离线包外生成三个 SHA-256 校验 `.run`：主入口 `inferbench-installer-<arch>-<build>.run`（内嵌统一安装器）以及兼容入口 `inferbench-control-*.run` / `inferbench-agent-*.run`。三个入口内嵌同一份离线 kit，目标机不需要宿主 Python、pip、curl 或外网。
+`build-kit --emit-role-archives` 在自包含离线包外生成三个角色 `.tar.gz` 归档：主入口 `inferbench-installer-<arch>-<build>.tar.gz`（含统一安装器）以及 `inferbench-control-*.tar.gz` / `inferbench-agent-*.tar.gz`。三个归档内含同一份离线 kit payload，解压后执行对应 `deploy/` 脚本并传 `--kit-tar <archive>`，目标机不需要宿主 Python、pip、curl 或外网。GitHub Release 流程只构建并发布这些角色归档，不再生成或发布 `.run`；`build-kit --emit-run` 保留为本地兼容能力，在角色归档外额外生成三个 SHA-256 自校验 `.run` 包装器。
 
 `deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中直接执行 `.run`，验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
 
@@ -17,7 +17,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - `deploy/bootstrap-agent.sh`：目标节点安装/升级入口，必需 `--control-url`、token（`--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN`）与 `--kit-tar`；支持 `--node-id`、`--host-ip`、`--vendor`、`--port`、`--install-root`、`--work-dir`、`--env-dir`、`--dsh-group`、`--keep-releases`、`--service-manager`、`--python-bin`、`--version`、`--allow-non-root`。
 - `deploy/inferbench-service.sh`：安装为 `<install-root>/bin/inferbench-service`；接口 `inferbench-service <control|agent> <start|stop|restart|status|logs> [line-count]`，自动按安装时记录使用 systemd 或进程托管。
 - `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
-- `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
+- `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把本地构建的统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
 - `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
 - macOS ARM64 分析包内的 `ANALYSIS_QUICKSTART.md` / `bundle_manifest.json`：分别记录解压、离线分析、K8s 仿真命令与 `schema`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、`has_bundled_runtime`、`has_pydeps`、`file_count`、`files`；不包含 `install-inferbench.sh` 与 systemd 模板。
 
@@ -28,7 +28,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - `.run` shell 头先校验内嵌 payload 的 SHA-256，再只解出自包含 kit 内对应安装脚本；校验失败不得执行任何安装逻辑。暂存目录在成功、失败和校验失败后均清理。
 - `--verify-only` 只校验 payload 后退出；其余参数传给安装脚本。`--emit-run` 仅允许默认自包含 kit，源码模式必须拒绝。
 - 主 `.run` 的 mode 为 `all`，内嵌 `deploy/install-inferbench.sh`；兼容 role `.run` 分别内嵌控制面与 Agent 安装脚本。
-- 校验通过并调用内层安装器前，自解压壳导出 `INFERBENCH_INSTALLER_DIR` 与 `INFERBENCH_INSTALLER_PATH`（原安装器物理目录与路径）。`install-control.sh` 把当前安装器与同目录每架构最新的 `inferbench-installer-<arch>*.run`（回退 `inferbench-agent-<arch>*.run`）硬链/复制到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），并把 `INFERBENCH_AGENT_PACKAGES_DIR` 持久化到 `control.env`；直接 `--kit-tar` 安装时登记同目录 `.run` 或 offline kit `.tar.gz`。`--verify-only` 不产生任何副作用。
+- 校验通过并调用内层安装器前，自解压壳导出 `INFERBENCH_INSTALLER_DIR` 与 `INFERBENCH_INSTALLER_PATH`（原安装器物理目录与路径）；直接使用角色 `.tar.gz` 归档时 `install-inferbench.sh` 把当前 `--kit-tar` 作为安装器路径传给 `install-control.sh`。`install-control.sh` 把当前安装包与同目录每架构最新的 `inferbench-installer-<arch>*.tar.gz` 或 `.run`（缺失时回退 `inferbench-agent-<arch>*.tar.gz`/`.run`）硬链/复制到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），并把 `INFERBENCH_AGENT_PACKAGES_DIR` 持久化到 `control.env`；直接 `--kit-tar` 安装 offline kit 时登记该 offline kit。`--verify-only` 只适用于本地可选的 `.run` 包装器，不产生任何副作用。
 
 ### 安装、启动与回滚
 
@@ -42,7 +42,7 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - 默认 `--mode all` 依次安装控制面与本地 Agent：控制安装器生成或复用 token，统一入口从 `control.env` 读取后通过受限临时文件交给 Agent；Agent 通过 loopback 访问控制面，并以对外 `advertise-host` 注册。两者健康后统一入口轮询 `/v1/nodes` 确认节点 `online`，再执行 `inferbench doctor` 并要求 `control_plane=PASS`，否则返回非零。
 - `--mode agent` 同样在本地 Agent 健康后轮询控制面 `/v1/nodes`，确认目标节点已注册；`--mode control` 仅安装控制面。`--service-manager none` 仅用于静态铺包，不启动服务也不做运行时关联检查。
 - Control 重装默认复用 `control.env` 中的 token，仅在缺失且未显式传入时生成随机 token；systemd 管理只使用 `systemctl restart`，不得使用 `enable --now`。
-- 远程 SSH `deploy-agent` 对 `.run` 节点安装包必须显式追加 `--mode agent`：`inferbench-agent-*.run` 接受该参数，统一 `inferbench-installer-*.run` 若缺省会默认 `--mode all` 并在算力节点上误装控制面。`.tar.gz` 路径解出 `deploy/bootstrap-agent.sh` 后直接调用，语义等价。
+- 远程 SSH `deploy-agent` 对 Release 的角色 `.tar.gz` 安装包先解出 `deploy/bootstrap-agent.sh`，再以 `--kit-tar <archive> --mode agent` 调用；角色归档与 offline kit 均适用。本地兼容的 `.run` 路径必须显式追加 `--mode agent`：`inferbench-agent-*.run` 接受该参数，统一 `inferbench-installer-*.run` 若缺省会默认 `--mode all` 并在算力节点上误装控制面。
 
 ### systemd 模板
 
@@ -75,13 +75,14 @@ InferBench 的离线安装面由统一入口 `deploy/install-inferbench.sh`、�
 - 安装器以 root（或明确授权的自定义路径）写 `${INSTALL_ROOT}/releases/`、`current`、`bin/inferbench`、`bin/inferbench-service`、`run/`、`logs/`、环境文件、可选 `/usr/local/bin/inferbench`、systemd unit 与 DSH skills 符号链接；控制面安装还会在 `${INSTALL_ROOT}/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项）硬链或复制同架构/同目录的 Agent 安装包（源文件无写入）。
 - systemd 模式修改服务管理器状态；process 模式启动/停止脱离终端的本机进程并写 pid/log。回滚会重新启动旧版本。
 - `verify-installer-k8s.sh` 构建并删除自有本地镜像，在当前 kube context 创建并删除自有唯一 namespace；`verify-k8s.sh` 则在活动 context 的 `inferbench-lab` namespace 中 apply/restart/scale 资源、exec Control Pod、写删 `verify_state.json` 并修改 SQLite 状态。运行前须确认集群归属。
-- K8s 业务镜像构建阶段会联网解析并缓存 wheelhouse，运行阶段离线安装；安装包 `.run` 与离线 kit 的目标机安装过程不访问网络。
+- K8s 业务镜像构建阶段会联网解析并缓存 wheelhouse，运行阶段离线安装；角色 `.tar.gz` 归档、offline kit（以及本地兼容的 `.run`）目标机安装过程不访问网络。
 
 ## Verification
 
 - Shell syntax: `bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh deploy/k8s/verify-installer-k8s.sh`
 - Packaging/unit: `pytest -q tests/inferbench/test_self_extracting_installer.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_ssh_node_deployer.py tests/inferbench/test_wave10_operational_readiness.py tests/inferbench/test_agent_robustness.py`
-- 构建 `.run`: `inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`
-- 本机 Kubernetes 安装包闭环：`INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh`
+- 构建离线 kit 与角色归档（Release 流程）：`inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-role-archives`
+- 构建本地兼容 `.run`：`inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`
+- 本机 Kubernetes `.run` 安装包闭环（需本地先构建 `.run`）：`INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh`
 - 本机 Kubernetes 业务闭环：`bash deploy/k8s/verify-k8s.sh`
 - macOS ARM64 离线分析包：`inferbench build-analysis-bundle --repo-root . --output-dir dist`（在 `macos-15` ARM64 runner 上构建；Release 工作流会解包后执行 `./bin/inferbench --version`、`analyze`、`warehouse migrate`/`ingest`/`inspect` 冒烟，并 `bash -n` 校验 `deploy/k8s` 脚本）

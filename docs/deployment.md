@@ -4,17 +4,17 @@ InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP /
 
 ## 发行包与适用环境总览
 
-GitHub Release 固定发布 11 个安装/分发包 + `SHA256SUMS`，按目标环境选择：
+GitHub Release 固定发布 11 个安装/分发包 + `SHA256SUMS`（不再包含 `.run` 自解压安装器），按目标环境选择：
 
 | 包 | 平台 / 架构 | 用途 |
 |---|---|---|
 | `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
 | `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev` |
 | `inferbench-offline-kit-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | 气隙全功能离线包：便携 Python、工具链、全部 8 个 Skills、deploy 脚本、离线分析与证据仓、统一 500 题题库表与智力测试基线 |
-| `inferbench-installer-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | **首选主安装器**：`--mode all`（控制面 + 本机 Agent）/ `control` / `agent`，自动适配 systemd / process |
-| `inferbench-control-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容控制面单角色入口 |
-| `inferbench-agent-x86_64-<date>.run` / `aarch64` | Linux `x86_64` / `aarch64` | 兼容 Agent 单角色入口；也可作为 `agent-packages` 上传包 |
-| `inferbench-analysis-macos-arm64-<date>.tar.gz` | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面、`.run` 或 launchd/systemd |
+| `inferbench-installer-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | **首选主安装归档**：解压后执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`（默认 `all`，安装控制面 + 本机 Agent），自动适配 systemd / process |
+| `inferbench-control-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | 控制面单角色自包含归档：解压后执行 `deploy/install-control.sh --kit-tar <archive>` |
+| `inferbench-agent-x86_64-<date>.tar.gz` / `aarch64` | Linux `x86_64` / `aarch64` | Agent 单角色自包含归档：解压后执行 `deploy/bootstrap-agent.sh --kit-tar <archive> ...`；也可作为 `agent-packages` 上传包 |
+| `inferbench-analysis-macos-arm64-<date>.tar.gz` | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面或 launchd/systemd |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 校验清单（`sha256sum --check SHA256SUMS`；macOS 用 `shasum -a 256 -c SHA256SUMS`） |
 
 完整的「环境 × 包 × 角色 × 初始化命令 × 验收 × 回滚」矩阵见 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](../.agents/skills/inferbench-init/references/installation-scenario-matrix.md)。
@@ -38,7 +38,7 @@ python -m pip install "./inferbench-<version>-py3-none-any.whl[dev]"   # 或按�
 inferbench --version
 ```
 
-wheel/sdist 由调用方启动进程与准备 `dsh-client.env`；需要气隙开箱即用、`inferbench-service` 服务托管与 `doctor --strict` 6/6 时请使用下面的离线 `.run` / offline kit。
+wheel/sdist 由调用方启动进程与准备 `dsh-client.env`；需要气隙开箱即用、`inferbench-service` 服务托管与 `doctor --strict` 6/6 时请使用下面的角色 `.tar.gz` 归档或 offline kit。
 
 ## 配置只放本地环境
 
@@ -169,25 +169,26 @@ inferbench doctor
 离线工具有两种形态：`--source-only` 用于开发测试与快速打包；默认的 `--self-contained` 会为每个架构准备便携 Python 运行时、核心依赖与便携外部压测客户端。构建通常需要网络来下载运行时与 wheel；目标机部署与运行不依赖宿主 Python / pip 或外网，默认使用包内的 Python 3.14 运行时与 `pydeps/`。
 
 ```bash
-inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --external-tools portable
+inferbench build-kit --repo-root . --output-dir ./var/kits --arch multi --emit-role-archives --external-tools portable
 ```
 
-产物为 `inferbench-offline-kit-<arch>-<date>.tar.gz`。追加 `--emit-run` 会为每个架构额外生成三个内嵌同一离线包的 SHA-256 自校验安装器：
+产物为 `inferbench-offline-kit-<arch>-<date>.tar.gz`，追加 `--emit-role-archives` 会为每个架构额外生成三个角色归档：
 
-- `inferbench-installer-<arch>-<date>.run`：主入口，内置统一安装器（推荐）。
-- `inferbench-control-<arch>-<date>.run`：兼容的控制面单角色入口。
-- `inferbench-agent-<arch>-<date>.run`：兼容的执行面单角色入口。
+- `inferbench-installer-<arch>-<date>.tar.gz`：主入口，解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装（推荐）。
+- `inferbench-control-<arch>-<date>.tar.gz`：控制面单角色入口，解压后执行 `deploy/install-control.sh --kit-tar <archive>`。
+- `inferbench-agent-<arch>-<date>.tar.gz`：执行面单角色入口，解压后执行 `deploy/bootstrap-agent.sh --kit-tar <archive>`。
 
-`.run` 仅允许默认自包含模式生成，搭配 `--source-only` 或缺少自带运行时会直接失败。`bash <name>.run --verify-only` 只校验载荷，不执行安装。
+Release 流程只构建并发布上述角色 `.tar.gz` 归档，不再生成或发布 `.run` 自解压安装器。`.run` 仅保留为可选的本地构建兼容能力（`build-kit --emit-run`，默认自包含模式；搭配 `--source-only` 或缺少自带运行时将直接失败）。
 
-用 `.run` 安装控制面（`--mode all` / `--mode control`）时，安装器会把**同一目录**下每架构最新的 `inferbench-installer-<arch>-*.run`（缺失时回退 `inferbench-agent-<arch>-*.run`）以及当前正在执行的 `.run` 登记到 `<install-root>/kits`，并把 `INFERBENCH_AGENT_PACKAGES_DIR` 写入 `control.env`。混合架构集群（如 `x86_64` 控制面 + `aarch64` 算力节点）只需把两个架构的 `.run` 放在同一目录，执行控制面架构安装器后即可直接通过 SSH 向目标架构推送 Agent；缺失某架构包时 Web UI 会提示上传对应 `inferbench-installer-<arch>-*.run`。直接用 `--kit-tar` 安装时，同目录的 `.run` 或 offline kit `.tar.gz` 也会被登记。
+用角色 `.tar.gz` 归档安装控制面（通过解压后的 `deploy/install-inferbench.sh --kit-tar <archive>`）时，安装器会把当前归档与**同一目录**下每架构最新的 `inferbench-installer-<arch>-*.tar.gz`（缺失时回退 `inferbench-agent-<arch>-*.tar.gz`）登记到 `<install-root>/kits`，并把 `INFERBENCH_AGENT_PACKAGES_DIR` 写入 `control.env`。混合架构集群（如 `x86_64` 控制面 + `aarch64` 算力节点）只需把两个架构的角色归档放在同一目录，执行控制面架构的安装流程后即可直接通过 SSH 向目标架构推送 Agent；缺失某架构包时 Web UI 会提示上传对应 `inferbench-installer-<arch>-*.tar.gz`。直接用 `--kit-tar` 安装 offline kit 时，该 offline kit 也会被登记；本地构建的 `.run` 兼容入口仍遵循同一登记规则。
 
 ### 单机开箱即用（控制面 + 执行面）
 
 默认 `--mode all` 会安装控制面和本机 Agent，自动生成或复用 token、启动两个服务、等待 Agent 注册并执行控制面就绪检查；任何一步失败都会返回非零：
 
 ```bash
-sudo bash inferbench-installer-x86_64-<date>.run
+tar -xzf inferbench-installer-x86_64-<date>.tar.gz
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz
 inferbench doctor
 ```
 
@@ -196,7 +197,9 @@ inferbench doctor
 控制面单机部署：
 
 ```bash
-sudo bash inferbench-installer-x86_64-<date>.run --mode control --advertise-host <CONTROL_IP>
+tar -xzf inferbench-installer-x86_64-<date>.tar.gz
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz \
+  --mode control --advertise-host <CONTROL_IP>
 ```
 
 也可直接从 tar 包安装：
@@ -212,22 +215,25 @@ sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-offline-kit-x86_64
 非 root 用户可使用完全自定义目录（状态、环境和日志默认落在安装根目录内）：
 
 ```bash
-./inferbench-installer-x86_64-<date>.run --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
+tar -xzf inferbench-installer-x86_64-<date>.tar.gz
+bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz \
+  --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
 ```
 
 `--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点都必须按架构单独安装一次 Agent。可以在控制机生成带 Token 的单行引导命令后到目标节点执行：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
-  --kit-tar inferbench-installer-x86_64-<date>.run \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-或直接把主安装器与权限 `600` 的 token 文件复制到目标节点：
+或直接把 Agent 角色归档与权限 `600` 的 token 文件复制到目标节点，解压后执行：
 
 ```bash
-sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
-  --control-url http://<control-host>:8800 \
+tar -xzf inferbench-agent-x86_64-<date>.tar.gz
+sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-x86_64-<date>.tar.gz \
+  --mode agent --control-url http://<control-host>:8800 \
   --token-file /root/inferbench.token \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
@@ -236,7 +242,7 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
 
 独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 
-通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。远程执行 `.run` 会统一附加 `--mode agent`；`inferbench-installer-*.run`、`inferbench-agent-*.run` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
+通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。远程执行角色归档会自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 安装；`inferbench-installer-*.tar.gz`、`inferbench-agent-*.tar.gz` 与 `inferbench-offline-kit-*.tar.gz` 均可作为节点安装包上传（<= 512 MiB），细节见 `inferbench-fleet` 技能。
 
 ## macOS ARM64 离线分析包
 
@@ -254,7 +260,7 @@ cd "$HOME/inferbench-analysis"
 ```
 
 - **自包含**：包内 `runtime/` 为 macOS ARM64 的 Python 3.14 运行时，`pydeps/` 为 `pydantic` / `jinja2` 分析依赖，`bin/inferbench` 启动器自动设置 `PYTHONPATH` 并转发参数；目标机不需要宿主 Python、pip、外网或管理员权限。
-- **仅分析面**：包含 `inferbench` 包、`deploy/k8s/` 仿真脚本、`docs/architecture/inference-optimization/specs/1221/` 规格、统一 500 题题库表与当前智力测试基线，以及 `inferbench-analysis` / `inferbench-qa` 两个 Skills；刻意不包含 `deploy/install-inferbench.sh`、systemd 模板与 `.run` 安装器，不写系统目录，也不注册 launchd/systemd 后台服务。
+- **仅分析面**：包含 `inferbench` 包、`deploy/k8s/` 仿真脚本、`docs/architecture/inference-optimization/specs/1221/` 规格、统一 500 题题库表与当前智力测试基线，以及 `inferbench-analysis` / `inferbench-qa` 两个 Skills；刻意不包含 `deploy/install-inferbench.sh`、Linux 角色归档、systemd 模板或本地 `.run` 安装器，不写系统目录，也不注册 launchd/systemd 后台服务。
 - **清单与校验**：`bundle_manifest.json` 记录 `schema=inferbench.analysis-bundle.v1`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、依赖列表与归档文件清单；构建后自动解包自检，Release 工作流再校验内容并跑通真实离线分析与证据仓摄入。
 - **重新构建**（需要 `uv` 下载运行时与 wheel，产物可重复生成）：
 
@@ -278,7 +284,7 @@ bash deploy/k8s/run-1221-ab-k8s.sh --quick
 
 包内 `.dockerignore` 已排除 `runtime/`、`pydeps/` 与文档，避免仿真镜像构建时把运行时上传进 Docker 上下文。Docker Desktop Kubernetes 与首次拉取基础镜像所需的网络是前置条件；`run-1221-ab-k8s.sh` 需要宿主 `docker`、`kubectl` 与 `python3`。
 
-`deploy/k8s/verify-installer-k8s.sh` 虽然随包分发，但它需要 Linux 侧 `build-kit --emit-run` 产出的 `.run`，macOS 分析包不附带该安装器，因此该脚本应在 Linux 构建产物或源码仓库中配合 `.run` 运行。
+`deploy/k8s/verify-installer-k8s.sh` 虽然随包分发，但它需要 Linux 侧本地可选能力 `build-kit --emit-run` 产出的 `.run`（Release 不发布 `.run`），macOS 分析包不附带该安装器，因此该脚本应在 Linux 构建产物或源码仓库中配合本地构建的 `.run` 运行。
 
 ## 端口与网络
 
@@ -300,10 +306,10 @@ kubectl delete namespace inferbench-lab
 
 Apple Silicon macOS 工作站同样可以作为该仿真的宿主：解压 `inferbench-analysis-macos-arm64-<date>.tar.gz` 后按其 `ANALYSIS_QUICKSTART.md` 将 `runtime/bin` 加入 `PATH`，再运行上述脚本；控制面与 Agent 始终运行在 Docker Desktop 提供的 Linux arm64 容器内。
 
-安装包本身也有一键 Kubernetes 验收，覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
+本地可选的自解压安装包也有一键 Kubernetes 验收（Release 不发布 `.run`，需先在 Linux 侧用 `build-kit --emit-run` 构建），覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
 
 ```bash
-INFERBENCH_RUN_INSTALLER=$PWD/var/kits/inferbench-installer-aarch64-<date>.run \
+INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run \
   bash deploy/k8s/verify-installer-k8s.sh
 ```
 

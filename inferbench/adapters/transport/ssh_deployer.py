@@ -184,9 +184,9 @@ def resolve_agent_package(
     else:
         detail = "控制面尚未检测到任何预置安装包"
     dirs_text = ", ".join(str(d) for d in search_dirs[:3])
-    hint_name = f"inferbench-installer-{want_arch}-*.run"
+    hint_name = f"inferbench-installer-{want_arch}-*.tar.gz"
     raise FileNotFoundError(
-        f"未找到 {want_arch} 架构的 Agent 安装包（.run / .tar.gz）：{detail}。"
+        f"未找到 {want_arch} 架构的 Agent 安装包（角色 .tar.gz 归档）：{detail}。"
         f"请在 Web UI 点击「上传安装包」上传 {hint_name}，或放入：{dirs_text}"
     )
 

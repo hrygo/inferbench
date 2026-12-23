@@ -286,6 +286,9 @@ def test_build_role_archives_include_self_description_and_control_assets(tmp_pat
         assert manifest["installer_script"] == expected_installer
         assert built.archive_path.name in quickstart
         assert expected_installer in quickstart
+        assert ".run" not in quickstart
+        assert "--kit-tar" in quickstart
+        assert all(not name.endswith(".run") for name in names)
         if role == "control":
             assert "004_inference_services.sql" in quickstart
             assert "inferbench doctor --strict" in quickstart
