@@ -76,6 +76,11 @@ def test_poll_gate_ready_resets_on_switch_and_auto_resumes_only_requested(tmp_pa
     assert refused["ready"] is False and refused["reason"] == "lease_conflict"
     assert repo.get_study(sid).study.status == StudyStatus.WAITING_GATE
     orch.lease_acquirer = None
+    orch.poll_gate_ready(sid, node_id="n2", current_fingerprint_hash="fp-1", auto_resume_if_idle=True)
+    refused_no_lease = orch.poll_gate_ready(sid, node_id="n2", current_fingerprint_hash="fp-1", auto_resume_if_idle=True)
+    assert refused_no_lease["ready"] is False and refused_no_lease["reason"] == "lease_acquirer_unavailable"
+    assert repo.get_study(sid).study.status == StudyStatus.WAITING_GATE
+    orch.lease_acquirer = lambda *_: True
     warm = orch.poll_gate_ready(sid, node_id="n2", current_fingerprint_hash="fp-1", auto_resume_if_idle=True)
     assert warm["ready"] is False and warm["stable_match_count"] == 1
     resumed = orch.poll_gate_ready(sid, node_id="n2", current_fingerprint_hash="fp-1", auto_resume_if_idle=True)

@@ -30,6 +30,8 @@ def _summary(**overrides):
         "engine": "httpx", "profile": "ab", "load_mode": "remote", "model": "m", "concurrency": 4,
         "total_requests": 100, "ok_count": 100, "error_count": 0, "wall_sec": 10.0,
         "ttft_p50_ms": 80.0, "ttft_p95_ms": 100.0, "tpot_p95_ms": 20.0, "agg_output_tps": 500.0,
+        "s2b_tpot_p95_ms": 20.0,
+        "s2b_hot_cache_hit_rate": 0.95, "s3_short_ttft_p95_regression_pct": 0.0,
         "hbm_peak_pct": 50.0, "ram_peak_pct": 50.0, "retracted_delta": 0, "ttft_gt_120s_count": 0,
         "empty_content_count": 0, "tag_leak_count": 0, "semantic_scope": "full", "telemetry_level": "per_request",
     }
@@ -125,7 +127,7 @@ def test_guardrail_policy_p0_p1_split_and_legacy_compatibility():
     ev = evaluate_safety_gates(norm, policy=policy)
     assert ev.p0_safety is not None and ev.p0_safety.verdict.value == "PASS"
     assert ev.p1_slo is not None and ev.p1_slo.verdict.value == "PASS"
-    yellow = evaluate_safety_gates(PerfComparator._dict_to_normalized(_summary(tpot_p95_ms=47.0)), policy=policy)
+    yellow = evaluate_safety_gates(PerfComparator._dict_to_normalized(_summary(s2b_tpot_p95_ms=47.0)), policy=policy)
     assert yellow.p1_slo.verdict.value == "WARN" and yellow.p0_safety.verdict.value == "PASS"
     bad = evaluate_safety_gates(PerfComparator._dict_to_normalized(_summary(empty_content_count=1)), policy=policy)
     assert bad.p0_safety.verdict.value == "FAIL"
@@ -158,8 +160,8 @@ def test_dict_to_normalized_keeps_missing_quality_counters_none():
 
 def test_comparability_guard_waivers_and_unknown_legacy():
     guard = ComparabilityGuard()
-    base = {"suite_checksum": "a" * 64, "hardware_class_fingerprint": "h1", "node_identity": "n1"}
-    cand = {"suite_checksum": "b" * 64, "hardware_class_fingerprint": "h2", "node_identity": "n2"}
+    base = {"suite_checksum": "a" * 64, "hardware_class_fingerprint": "h1", "node_identity": "n1", "semantic_scope": "full"}
+    cand = {"suite_checksum": "b" * 64, "hardware_class_fingerprint": "h2", "node_identity": "n2", "semantic_scope": "full"}
     mismatch = guard.compare(base, cand, require_same_node=True)
     assert mismatch.status == ComparabilityStatus.MISMATCH
     waived = guard.compare(

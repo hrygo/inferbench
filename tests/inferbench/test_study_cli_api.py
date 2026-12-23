@@ -204,6 +204,8 @@ def _full_summary(**overrides):
         "engine": "httpx", "profile": "ab", "load_mode": "remote", "model": "m", "concurrency": 4,
         "total_requests": 100, "ok_count": 100, "error_count": 0, "wall_sec": 10.0,
         "ttft_p50_ms": 80.0, "ttft_p95_ms": 100.0, "tpot_p95_ms": 20.0, "agg_output_tps": 500.0,
+        "s2b_tpot_p95_ms": 20.0,
+        "s2b_hot_cache_hit_rate": 0.95, "s3_short_ttft_p95_regression_pct": 0.0,
         "hbm_peak_pct": 50.0, "ram_peak_pct": 50.0, "retracted_delta": 0, "ttft_gt_120s_count": 0,
         "empty_content_count": 0, "tag_leak_count": 0, "semantic_scope": "full", "telemetry_level": "per_request",
         "suite_checksum": "a" * 64, "hardware_class_fingerprint": "h1", "node_identity": "n1",
@@ -244,7 +246,7 @@ def test_aggregate_returns_bundle_shape_completed_arms_and_preserves_unknown_leg
     assert out["study"]["status"] == "COMPLETED" and out["study"]["study_id"].startswith("STU-")
     assert out["resource_version"] == out["study"]["resource_version"] == 8
     assert {a["status"] for a in out["arms"]} == {"COMPLETED"}
-    assert [r["comparability"] for r in out["scorecard"]["rows"]] == ["MATCH", "MATCH"]
+    assert [r["comparability"] for r in out["scorecard"]["rows"]] == ["MATCH", "MISMATCH"]
     unknown = svc.study_service.aggregate({"name": "u", "arms": [
         {"run_id": "r3", "label": "A0", "role": "control"},
         {"run_id": "r4", "label": "B0", "role": "challenger"},
