@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0 — 2026-12-23
+
+- Multi-vendor telemetry and topology: add full Hygon, Ascend 910B3 and NVIDIA GPU telemetry, health and topology collection; harden NUMA, PID, port and Prometheus parsing; add logical InferenceService models, REST API and a Services Web UI, with multi-node atomic leases and device-scoped isolation.
+- Installation, onboarding and RBAC: close the end-to-end install, upgrade, user lifecycle and Skills journeys; add persistent personal admin tokens, `inferbench setup`, user management CLI/Web UI, top-level `AGENTS.md`, and ship all 10 Agent Skills (51 tools) in every offline kit.
+- Evidence and load generation: add per-request external-engine evidence lineage with explicit aggregate downgrades, resumable soak acceptance and resource audits, vLLM native-addon preflight, and an httpx2 client throughput ceiling and worker-process scaling benchmark.
+- Installer and release hardening: report installer progress throughout offline installs, seed both-architecture agent packages from a unified `.run`, avoid admin-token prompts without a controlling terminal, authenticate bootstrap agent health probes, and align release verification with the expanded distribution set.
+
 ## 1.1.0 — 2026-12-22
 
 - Release and CI hardening: split Python builds from isolated-extra tests, pin all Actions by commit SHA, apply least-privilege workflow permissions and reproducible build timestamps, add native ARM64 offline-kit E2E gates, and generate per-asset platform/purpose release notes from the actual published files.

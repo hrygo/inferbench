@@ -235,6 +235,11 @@ def test_release_inventory_documents_every_published_asset() -> None:
         assert len(matches) == 1, asset
         assert matches[0].count("|") >= 4, matches[0]
 
+    kit_row = next(row for row in rows if "offline-kit" in row)
+    assert "10 个 Agent Skills" in kit_row
+    assert "AGENTS.md" in kit_row
+    assert "8 个 Skills" not in inventory
+
     macos_row = next(row for row in rows if "macos-arm64" in row)
     assert "macOS ARM64 / Apple Silicon" in macos_row
     assert "不含原生控制面" in macos_row
