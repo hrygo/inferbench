@@ -59,6 +59,14 @@ class StudyLifecycleMixin:
                 "UPDATE study_arms SET status='ABORTED', updated_at=? WHERE study_id=? AND status IN ('SWITCHING','PREFLIGHT','BLOCKED','EXECUTING')",
                 (_study.utc_now(), study_id),
             )
-            if active or arms_cur.rowcount:
+            waves_cur = conn.execute(
+                "UPDATE study_waves SET status='ABORTED', updated_at=? WHERE status IN ('RUNNING','PROPOSED') "
+                "AND track_id IN (SELECT track_id FROM study_tracks WHERE study_id=?)", (_study.utc_now(), study_id),
+            )
+            tracks_cur = conn.execute(
+                "UPDATE study_tracks SET status='ABORTED', updated_at=? WHERE study_id=? AND status='RUNNING'",
+                (_study.utc_now(), study_id),
+            )
+            if active or arms_cur.rowcount or waves_cur.rowcount or tracks_cur.rowcount:
                 conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (_study.utc_now(), study_id))
         return active

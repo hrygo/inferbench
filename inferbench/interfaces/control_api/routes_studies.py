@@ -282,8 +282,6 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 dry_run=bool(dry_run),
                 atoms=data.get("atoms"),
             )
-            if not dry_run:
-                service._publish_event({"event_type": "study.arm.preflight_done", "study_id": study_id, "actor": _parse_actor(x_actor), **out})
             return out
         except Exception as exc:
             _fail(exc)
@@ -307,6 +305,8 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
             def confirm() -> dict[str, Any]:
                 bundle = service.study_repo.get_study(study_id)
                 study = bundle.study
+                from_status = study.status.value
+                pending_gate_kind = study.pending_gate_kind.value
                 if study.status == StudyStatus.RUNNING:
                     if study.resource_version != expected:
                         raise OptimisticLockError("study resource_version mismatch")
@@ -335,6 +335,8 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                     {
                         "event_type": "study.status_changed",
                         "study_id": study_id,
+                        "from_status": from_status,
+                        "pending_gate_kind": pending_gate_kind,
                         "to_status": "RUNNING",
                         "resource_version": study.resource_version,
                         "actor": actor,

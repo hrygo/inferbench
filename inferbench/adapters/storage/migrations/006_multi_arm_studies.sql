@@ -95,7 +95,7 @@ CREATE TABLE IF NOT EXISTS study_arms (
 
 CREATE TABLE IF NOT EXISTS study_arm_runs (
     arm_id TEXT NOT NULL REFERENCES study_arms(arm_id) ON DELETE RESTRICT,
-    run_id TEXT NOT NULL UNIQUE,
+    run_id TEXT NOT NULL,
     attempt_no INTEGER NOT NULL DEFAULT 1 CHECK (attempt_no >= 1),
     replicate_idx INTEGER NOT NULL DEFAULT 1 CHECK (replicate_idx >= 1),
     run_kind TEXT NOT NULL DEFAULT 'primary' CHECK (run_kind IN ('primary','retry','s4_verification','backfill')),

@@ -1436,11 +1436,11 @@ class ControlPlaneService:
         planned = self.plan_experiment(spec, actor=actor, owner_name=owner_name)
         return {"composed_spec": spec, **planned}
 
-    def list_experiments(self) -> list[dict[str, Any]]:
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
         for exp in self.repo.list_experiments():
-            if exp.experiment_id in linked:
+            if exp.experiment_id in linked and not include_study_arms:
                 continue
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)

@@ -310,15 +310,14 @@ class MultiArmComparator:
             else:
                 ttft = norm.ttft_p95_ms
                 tpot = norm.tpot_p95_ms
-                ttft_ok = ttft is None or (not isinstance(ttft, bool) and math.isfinite(float(ttft)) and float(ttft) <= 2000.0)
-                tpot_ok = tpot is None or (not isinstance(tpot, bool) and math.isfinite(float(tpot)) and float(tpot) <= 50.0)
+                ttft_ok = ttft is not None and not isinstance(ttft, bool) and math.isfinite(float(ttft)) and float(ttft) <= 2000.0
+                tpot_ok = tpot is not None and not isinstance(tpot, bool) and math.isfinite(float(tpot)) and float(tpot) <= 50.0
                 if ttft_ok and tpot_ok:
                     if direct_goodput is not None:
                         metrics["goodput_tok_s_per_gpu"] = direct_goodput
                     elif tokens is not None:
                         metrics["goodput_tok_s_per_gpu"] = round(tokens / (wall * gpus), 4)
-        s2b_tpot = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
-        metrics["s2b_tpot_p95_ms"] = norm.tpot_p95_ms if s2b_tpot is None else s2b_tpot
+        metrics["s2b_tpot_p95_ms"] = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
         return metrics, norm
 
     def _evaluate_arm(
@@ -352,6 +351,10 @@ class MultiArmComparator:
         p0_violations: list[str] = []
         all_green = True
         any_red = False
+        if stage_filter:
+            summaries = [s for s in summaries if str(s.get("stage") or s.get("stage_name") or s.get("phase") or "") == str(stage_filter)]
+            if not summaries:
+                return {"arm_id": arm.arm_id, "label": arm.label, "role": arm.role.value, "verdict": ArmVerdict.INCOMPARABLE.value, "metrics": {}, "p0_violations": [], "replicas": 0, "required_replicates": study.suite_spec.replicates, "ci_status": INSUFFICIENT, "stat_status": "INSUFFICIENT_REPLICATES", "warnings": []}, warnings
         for summary in summaries:
             metrics, norm = self._metrics_from_summary(summary, arm, study)
             ev = evaluate_safety_gates(norm, policy=study.guardrail_policy)
@@ -390,12 +393,13 @@ class MultiArmComparator:
                     if arm.role == ArmRole.QUALITY_ANCHOR and arm.lightweight_atoms
                     else None
                 )
+                track_kind = next((t.track_kind for t in bundle.tracks if any(w.track_id == t.track_id and w.wave_id == arm.wave_id for w in bundle.waves)), "")
                 res = self.guard.compare(
                     other,
                     summary,
                     arm_id=arm.arm_id,
                     waivers=waivers,
-                    require_same_node=study.hardware_alignment.value == "same_host_serial",
+                    require_same_node=study.hardware_alignment.value == "same_host_serial" or track_kind == "finals",
                     subset_checksum=subset,
                     baseline_suite_checksum=study.suite_spec.suite_checksum,
                     subset_atoms=arm.lightweight_atoms if subset is not None else None,
@@ -506,7 +510,7 @@ class MultiArmComparator:
             tied = False
             any_ci = False
             any_separated = False
-            for metric in ("goodput_tok_s_per_gpu", "tpot_p95_ms"):
+            for metric in ("goodput_tok_s_per_gpu", "s2b_tpot_p95_ms", "tpot_p95_ms"):
                 bv = base_row["metrics"].get(metric)
                 cv = row["metrics"].get(metric)
                 if not isinstance(bv, (int, float)) or not isinstance(cv, (int, float)):
@@ -529,7 +533,7 @@ class MultiArmComparator:
                 ci_basis = None
                 request_ci = None
                 replicate_min = min(len(base_vals), len(cand_vals))
-                prefer_request = replicate_min < 5 and metric == "tpot_p95_ms" and bool(base_traces) and bool(cand_traces)
+                prefer_request = replicate_min < 5 and metric in ("tpot_p95_ms", "s2b_tpot_p95_ms") and bool(base_traces) and bool(cand_traces)
                 if not prefer_request and replicate_min >= 5:
                     ci_b = bootstrap_mean_ci(base_vals)
                     ci_c = bootstrap_mean_ci(cand_vals)
@@ -624,7 +628,9 @@ class MultiArmComparator:
             return strict
 
         winners = [a for a in eligible if all(a is b or dom(a, b) for b in eligible)]
-        if len(winners) == 1 and not any_tied:
+        challengers = [r for r in eligible if not base or r["arm_id"] != base.arm_id]
+        statistically_clear = bool(challengers) and all(r.get("stat_status") == "SEPARATED" for r in challengers)
+        if len(winners) == 1 and not any_tied and statistically_clear:
             return StudyFinalVerdict.SINGLE_WINNER.value, f"dominant arm {winners[0]['label']}", None
         # Dual-pool: lowest-latency arm and highest-SLO-goodput arm may be distinct, for any K >= 2.
         if len(eligible) >= 2 and not any_tied:

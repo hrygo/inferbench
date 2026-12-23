@@ -20,6 +20,7 @@ from inferbench.domain.study import (
     new_study_id,
 )
 from inferbench.domain.wave_rules import proposed_arms_for_rules
+from inferbench.ports.errors import OptimisticLockError
 
 
 class UnresolvedParentReference(ValueError):
@@ -54,6 +55,8 @@ class WavePromoter:
         expected_version: int | None = None,
     ) -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
+        if expected_version is not None and int(expected_version) != bundle.study.resource_version:
+            raise OptimisticLockError("study resource_version mismatch")
         wave = next((w for w in bundle.waves if w.wave_id == wave_id), None)
         if wave is None:
             raise KeyError(wave_id)
@@ -101,6 +104,8 @@ class WavePromoter:
             }
         cur = self.repo.get_study(study_id).study
         ver = cur.resource_version if expected_version is None else expected_version
+        if cur.status == StudyStatus.WAITING_GATE:
+            return {"proposed": False, "blocked": True, "reason": "study_already_waiting_gate", "study_id": study_id, "status": cur.status.value, "resource_version": cur.resource_version}
         next_no = max((w.wave_no for w in bundle.waves if w.track_id == track.track_id), default=0) + 1
         new_wave = StudyWave(
             new_study_id("WAV"),
@@ -112,22 +117,14 @@ class WavePromoter:
         )
         self.repo.add_wave(study_id, track.track_id, new_wave, arms, expected_study_version=ver)
         cur = self.repo.get_study(study_id).study
-        if cur.status != StudyStatus.WAITING_GATE:
-            study = self.repo.transition_study(
-                study_id,
-                expected_version=cur.resource_version,
-                new_status=StudyStatus.WAITING_GATE,
-                pending_gate_kind=PendingGateKind.WAVE_APPROVAL,
-                pending_target_id=new_wave.wave_id,
-                updates={"gate_token_hash": None},
-            )
-        else:
-            study = self.repo.update_study(
-                study_id,
-                expected_version=cur.resource_version,
-                updates={"pending_gate_kind": PendingGateKind.WAVE_APPROVAL, "pending_target_id": new_wave.wave_id,
-                         "gate_token_hash": None},
-            )
+        study = self.repo.transition_study(
+            study_id,
+            expected_version=cur.resource_version,
+            new_status=StudyStatus.WAITING_GATE,
+            pending_gate_kind=PendingGateKind.WAVE_APPROVAL,
+            pending_target_id=new_wave.wave_id,
+            updates={"gate_token_hash": None},
+        )
         self._emit(
             "study.wave_proposed",
             {

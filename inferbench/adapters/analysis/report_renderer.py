@@ -178,12 +178,16 @@ class ReportRenderer:
             xv, yv = m.get(metrics[0]), m.get(metrics[1] if len(metrics) > 1 else metrics[0])
             if not isinstance(xv, (int, float)) or not isinstance(yv, (int, float)):
                 continue
-            fill = "none" if p.get("hollow") or p.get("ghost") else "#2563eb"
+            fill = "#9ca3af" if p.get("ghost") else ("none" if p.get("hollow") else "#2563eb")
             stroke = "#9ca3af" if p.get("ghost") else ("#6b7280" if p.get("hollow") else "#1d4ed8")
             dash = " stroke-dasharray=\"6 4\"" if p.get("ghost") or p.get("hollow") else ""
             opacity = "0.55" if p.get("ghost") or p.get("hollow") else "1"
+            violations = ", ".join(str(v) for v in (p.get("p0_violations") or []))
+            deltas = ", ".join(f"{k}: {v}%" for k, v in (p.get("delta_pct") or {}).items() if v is not None)
+            badge = f" ⛔ {violations}" if violations else ""
+            delta_text = f"<text x=\"{px(float(xv)) + 9:.1f}\" y=\"{py(float(yv)) + 7:.1f}\" font-size=\"10\" fill=\"#b91c1c\">{html.escape(deltas)}</text>" if deltas else ""
             glyphs.append(f"<circle cx=\"{px(float(xv)):.1f}\" cy=\"{py(float(yv)):.1f}\" r=\"6\" fill=\"{fill}\" stroke=\"{stroke}\" opacity=\"{opacity}\"{dash}/>"
-                           f"<text x=\"{px(float(xv)) + 9:.1f}\" y=\"{py(float(yv)) - 8:.1f}\" font-size=\"12\">{html.escape(str(p.get('label') or p.get('arm_id')))}</text>")
+                           f"<text x=\"{px(float(xv)) + 9:.1f}\" y=\"{py(float(yv)) - 8:.1f}\" font-size=\"12\"{' fill=\"#b91c1c\"' if violations else ''}>{html.escape(str(p.get('label') or p.get('arm_id')) + badge)}</text>{delta_text}")
         axis_text = " vs ".join(html.escape(str(a)) for a in metrics)
         return ("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"640\" height=\"390\" role=\"img\" aria-label=\"Pareto frontier\">"
                 f"<text x=\"12\" y=\"18\" font-size=\"13\">{axis_text}</text>" + "".join(glyphs) + "</svg>")
@@ -199,8 +203,7 @@ class ReportRenderer:
         for row in data.get("rows") or []:
             m = row.get("metrics") or {}
             link = f"{trace_base}/{data.get('study_id')}/arms/{row.get('arm_id')}/trace"
-            tp = m.get("s2b_tpot_p95_ms")
-            tp = m.get("tpot_p95_ms", "not_measured") if tp is None else tp
+            tp = m.get("s2b_tpot_p95_ms", "not_measured")
             lines.append(f"| {row.get('label', row.get('arm_id'))} | {row.get('role', '')} | {row.get('verdict', 'PENDING')} | {m.get('goodput_tok_s_per_gpu', 'not_measured')} | {tp} | [requests.jsonl.gz]({link}) |")
         lines.extend(["", "## Ghost Pareto Overlay (inline SVG)", "", self.render_pareto_svg(data), ""])
         return "\n".join(lines)
@@ -212,7 +215,7 @@ class ReportRenderer:
         for r in rows:
             vals = (r.get("label") or r.get("arm_id"), r.get("role", ""), r.get("verdict", "PENDING"),
                     (r.get("metrics") or {}).get("goodput_tok_s_per_gpu", "not_measured"),
-                    ((r.get("metrics") or {}).get("s2b_tpot_p95_ms") if (r.get("metrics") or {}).get("s2b_tpot_p95_ms") is not None else (r.get("metrics") or {}).get("tpot_p95_ms", "not_measured")))
+                    (r.get("metrics") or {}).get("s2b_tpot_p95_ms", "not_measured"))
             tds = "".join(f"<td>{html.escape(str(v))}</td>" for v in vals)
             href = f"{trace_base}/{data.get('study_id')}/arms/{r.get('arm_id')}/trace"
             cell_parts.append(f"<tr>{tds}<td><a href=\"{html.escape(href)}\">requests.jsonl.gz</a></td></tr>")

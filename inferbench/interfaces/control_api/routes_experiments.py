@@ -52,8 +52,8 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
         return service.list_atom_catalog(category=category)
 
     @router.get("/v1/experiments")
-    def list_experiments() -> list[dict[str, Any]]:
-        return service.list_experiments()
+    def list_experiments(include_study_arms: bool = Query(default=False)) -> list[dict[str, Any]]:
+        return service.list_experiments(include_study_arms=include_study_arms)
 
     @router.post("/v1/experiments/plan")
     def plan_experiment(

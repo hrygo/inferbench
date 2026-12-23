@@ -389,6 +389,9 @@
       "path": "/v1/experiments",
       "cli_subcommand": "experiments",
       "skill": "inferbench-operator",
+      "query_params": {
+        "include_study_arms": "optional boolean; true expands experiments linked to Study arms (default hides them)"
+      },
       "description": "List experiments recorded in the control plane ledger, including creator display name and target nodes."
     },
     {

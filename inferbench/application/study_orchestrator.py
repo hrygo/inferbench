@@ -25,6 +25,7 @@ from inferbench.domain.study import (
     StudyStatus,
     StudyWaiver,
     WaiverCode,
+    WaveStatus,
     utc_now,
 )
 from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
@@ -322,8 +323,10 @@ class StudyOrchestrator:
             return resumed
         if study.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
             wave_id = str(study.pending_target_id or "")
-
-            existing_wave_arms = [a for a in self.repo.get_study(study_id).arms if a.wave_id == wave_id]
+            wave = next((w for w in bundle.waves if w.wave_id == wave_id), None)
+            if wave is None:
+                raise KeyError(wave_id)
+            existing_wave_arms = [a for a in bundle.arms if a.wave_id == wave_id]
             if approved_wave_arms and not existing_wave_arms:
                 arms = [
                     a
@@ -333,6 +336,16 @@ class StudyOrchestrator:
                     )
                 ]
                 self.repo.add_arms(study_id, wave_id, arms, expected_study_version=expected_version)
+            existing_wave_arms = [a for a in self.repo.get_study(study_id).arms if a.wave_id == wave_id]
+            if not existing_wave_arms:
+                raise ValueError("approved_wave_arms is required for an empty proposed wave")
+            cur = self.repo.get_study(study_id).study
+            if wave.status == WaveStatus.PROPOSED:
+                self.repo.update_wave(study_id, wave_id, expected_study_version=cur.resource_version, updates={"status": WaveStatus.RUNNING})
+            for arm in existing_wave_arms:
+                if arm.status == ArmStatus.PENDING:
+                    cur = self.repo.get_study(study_id).study
+                    self.repo.update_arm(study_id, arm.arm_id, expected_study_version=cur.resource_version, updates={"status": ArmStatus.SWITCHING})
             cur = self.repo.get_study(study_id).study
             out_study = self.repo.transition_study(
                 study_id,
@@ -348,8 +361,11 @@ class StudyOrchestrator:
             PendingGateKind.TRACK_WINNER,
             PendingGateKind.S4_FALLBACK,
         ):
-            if study.pending_gate_kind == PendingGateKind.WAIVER_REQUIRED and not bundle.waivers:
-                raise PermissionError("waiver is required before resuming this gate")
+            if study.pending_gate_kind == PendingGateKind.WAIVER_REQUIRED:
+                target_arms = {a.arm_id for a in bundle.arms if a.wave_id == study.pending_target_id}
+                matching = [w for w in bundle.waivers if w.arm_id is None or w.arm_id in target_arms]
+                if not matching:
+                    raise PermissionError("a waiver scoped to the pending target is required before resuming this gate")
             out_study = self.repo.transition_study(
                 study_id,
                 expected_version=expected_version,
@@ -417,7 +433,11 @@ class StudyOrchestrator:
         report = {"passed": passed, "checks": [c.to_dict() for c in checks], "dry_run": dry_run}
         if dry_run:
             return {"arm_id": arm.arm_id, "dry_run": True, "checks": report["checks"], "passed": passed}
-        if bundle.study.status in (StudyStatus.DRAFT, StudyStatus.WAITING_GATE):
+        if bundle.study.status == StudyStatus.WAITING_GATE:
+            raise ValueError("cannot run preflight while a gate is pending; resume the gate with its token first")
+        if bundle.study.status not in (StudyStatus.DRAFT, StudyStatus.PREFLIGHT, StudyStatus.RUNNING):
+            raise ValueError("study status does not allow arm preflight")
+        if bundle.study.status == StudyStatus.DRAFT:
             self.repo.transition_study(
                 study_id, expected_version=bundle.study.resource_version, new_status=StudyStatus.PREFLIGHT
             )
@@ -461,7 +481,7 @@ class StudyOrchestrator:
                 self.repo.transition_study(
                     study_id, expected_version=cur.resource_version, new_status=StudyStatus.RUNNING
                 )
-        self._emit("study.arm.preflight_done", {"study_id": study_id, "arm_id": arm.arm_id, "passed": passed})
+        self._emit("study.arm.preflight_done", {"study_id": study_id, "arm_id": arm.arm_id, "label": arm.label, "passed": passed, "checks": report["checks"], "dry_run": bool(dry_run)})
         return {"arm_id": arm.arm_id, "passed": passed, "checks": report["checks"]}
 
     def retry_arm(self, study_id: str, arm_ref: str, *, expected_version: int, actor_name: str = "human") -> dict[str, Any]:
@@ -476,11 +496,8 @@ class StudyOrchestrator:
         if arm.retry_count >= self.max_retries:
             raise ValueError("arm retry limit reached")
         if bundle.study.status == StudyStatus.WAITING_GATE:
-            self.repo.transition_study(
-                study_id, expected_version=expected_version, new_status=StudyStatus.RUNNING,
-                updates={"gate_token_hash": None},
-            )
-        elif bundle.study.status not in (StudyStatus.RUNNING, StudyStatus.PREFLIGHT):
+            raise ValueError("cannot retry an arm while a gate is pending")
+        if bundle.study.status not in (StudyStatus.RUNNING, StudyStatus.PREFLIGHT):
             raise ValueError("study status does not allow arm retry")
         cur = self.repo.get_study(study_id)
         arm2 = self.repo.update_arm(
@@ -568,8 +585,20 @@ class StudyOrchestrator:
             raise KeyError(arm_ref)
         if arm.verdict not in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW):
             raise ValueError("S4 requires a compliant arm")
-        if bundle.study.status not in (StudyStatus.COMPLETED, StudyStatus.WAITING_GATE, StudyStatus.RUNNING):
-            raise ValueError("study must be COMPLETED or at s4_fallback gate")
+        allowed = bundle.study.status == StudyStatus.COMPLETED or (
+            bundle.study.status == StudyStatus.RUNNING
+            and bundle.study.s4_verification_status == S4VerificationStatus.PENDING
+        ) or (
+            bundle.study.status == StudyStatus.WAITING_GATE
+            and bundle.study.pending_gate_kind == PendingGateKind.S4_FALLBACK
+        )
+        if not allowed:
+            raise ValueError("study must be COMPLETED, a pending S4 run, or at s4_fallback gate")
+        if any(r.is_active and r.run_kind == "s4_verification" for r in bundle.arm_runs):
+            raise ValueError("an S4 verification run is already active")
+        winner_ids = set(bundle.study.winner_arm_ids)
+        if winner_ids and arm.arm_id not in winner_ids and arm.arm_id != bundle.study.pending_target_id:
+            raise ValueError("S4 may only verify the locked winner or the approved fallback target")
         study = self.repo.transition_study(
             study_id,
             expected_version=expected_version,
@@ -602,6 +631,10 @@ class StudyOrchestrator:
         ver = bundle.study.resource_version if expected_version is None else expected_version
         if int(ver) != bundle.study.resource_version:
             raise OptimisticLockError("study resource_version mismatch")
+        if bundle.study.s4_verification_status != S4VerificationStatus.PENDING:
+            raise ValueError("S4 result requires a pending verification")
+        if not any(r.is_active and r.run_kind == "s4_verification" for r in bundle.arm_runs):
+            raise ValueError("S4 result requires an active s4_verification run")
         status = S4VerificationStatus.PASSED if passed else S4VerificationStatus.FAILED
         updated = self.repo.update_study(
             study_id, expected_version=bundle.study.resource_version, updates={"s4_verification_status": status}
@@ -623,14 +656,10 @@ class StudyOrchestrator:
                     )
             return cur
         winner_ids = set(bundle.study.winner_arm_ids)
-        fallback = next(
-            (
-                a.arm_id
-                for a in bundle.arms
-                if a.arm_id not in winner_ids and a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)
-            ),
-            bundle.study.winner_arm_ids[0] if bundle.study.winner_arm_ids else None,
-        )
+        fallback = next((
+            a.arm_id for a in bundle.arms
+            if a.arm_id not in winner_ids and a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)
+        ), None)
         return self.repo.transition_study(
             study_id,
             expected_version=cur.resource_version,
@@ -720,11 +749,13 @@ class StudyOrchestrator:
         )
         if not auto_resume_if_idle:
             return {"ready": True, "auto_resumed": False}
+        if self.lease_acquirer is None:
+            self._clear_stable_ready(study_id)
+            return {"ready": False, "auto_resumed": False, "reason": "lease_acquirer_unavailable"}
         try:
-            if self.lease_acquirer:
-                granted = self.lease_acquirer(study_id, arm.arm_id)
-                if granted is False:
-                    raise LeaseConflictError("hard lease acquisition was refused")
+            granted = self.lease_acquirer(study_id, arm.arm_id)
+            if not granted:
+                raise LeaseConflictError("hard lease acquisition was refused")
             if study.pending_gate_kind == PendingGateKind.ARM_SWITCH:
                 self._complete_arm_switch_resume(
                     study_id, expected_version=study.resource_version, target_arm_ref=arm.arm_id

@@ -239,16 +239,16 @@ async function studyAction(action) {
     const waiverCode = ($("study-waiver-code") && $("study-waiver-code").value.trim()) || "COMPARABILITY_SUITE_MISMATCH";
     let url = "", options = { method: "POST", headers };
     if (action === "validate") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/validate"; options = { method: "POST", headers: { "X-Actor": "human", "Content-Type": "application/json" } }; }
-    else if (action === "preflight") { if (!arm) throw new Error("preflight 需要 arm"); url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/preflight?dry_run=true"; options.body = JSON.stringify({}); }
+    else if (action === "preflight" || action === "preflight-dry-run") { if (!arm) throw new Error("preflight 需要 arm"); url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/preflight" + (action === "preflight-dry-run" ? "?dry_run=true" : ""); options.body = JSON.stringify({ node_ids: (($("study-node-ids") && $("study-node-ids").value) || "").split(",").map((x) => x.trim()).filter(Boolean), atoms: (($("study-atoms") && $("study-atoms").value) || "").split(",").map((x) => x.trim()).filter(Boolean) }); }
     else if (action === "scorecard") { await loadStudyScorecard(studyId, false); return; }
-    else if (action === "confirm") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/confirm"; options.body = "{}"; }
-    else if (action === "resume") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/resume"; options.body = JSON.stringify({ target_arm_ref: arm || null, token: token || null }); }
+    else if (action === "confirm") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/confirm"; options.body = JSON.stringify({ switch_mode_override: (($("study-switch-mode") && $("study-switch-mode").value.trim()) || null), auto_resume_if_idle: Boolean($("study-auto-resume") && $("study-auto-resume").checked) }); }
+    else if (action === "resume") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/resume"; options.body = JSON.stringify({ target_arm_ref: arm || null, token: token || null, switch_mode_override: (($("study-switch-mode") && $("study-switch-mode").value.trim()) || null), approved_wave_arms: (JSON.parse((($("study-approved-wave-arms") && $("study-approved-wave-arms").value.trim()) || "[]")) || null) }); }
     else if (action === "retry") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/retry"; }
     else if (action === "skip") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/skip"; options.body = JSON.stringify({ reason }); }
     else if (action === "abort") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/abort"; options.body = JSON.stringify({ reason }); }
-    else if (action === "waiver") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/waivers"; options.body = JSON.stringify({ waiver_code: waiverCode, reason, arm_ref: arm || null }); }
-    else if (action === "select-winner") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/tracks/" + encodeURIComponent(track) + "/select-winner"; options.body = JSON.stringify({ winner_arm_refs: winner.split(",").map((x) => x.trim()).filter(Boolean), reason }); }
-    else if (action === "finals") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/finals"; }
+    else if (action === "waiver") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/waivers"; options.body = JSON.stringify({ waiver_code: waiverCode, reason, arm_ref: arm || null, auto_resume: Boolean($("study-auto-resume") && $("study-auto-resume").checked) }); }
+    else if (action === "select-winner") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/tracks/" + encodeURIComponent(track) + "/select-winner"; const finalType = (($("study-final-verdict-type") && $("study-final-verdict-type").value.trim()) || null); const rawRouting = (($("study-routing-policy") && $("study-routing-policy").value.trim()) || ""); options.body = JSON.stringify({ winner_arm_refs: [...new Set(winner.split(",").map((x) => x.trim()).filter(Boolean))], reason, final_verdict_type: finalType, routing_split_policy: rawRouting ? JSON.parse(rawRouting) : null }); }
+    else if (action === "finals") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/finals"; options.body = JSON.stringify({ inherit_track_winners: true }); }
     else if (action === "s4") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/s4"; options.body = JSON.stringify({ arm_ref: arm }); }
     else if (action === "promote-seal" || action === "promote-publish" || action === "promote-all") {
       url = "/v1/studies/" + encodeURIComponent(studyId) + "/promote"; const phase = action === "promote-seal" ? "seal" : (action === "promote-publish" ? "publish" : "all");
@@ -273,7 +273,7 @@ async function createStudyFromEditor() {
   const raw = $("study-yaml") ? $("study-yaml").value : "";
   try {
     const spec = parseStudyYaml(raw);
-    const created = await fetchJson("/v1/studies", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(spec) });
+    const created = await fetchJson("/v1/studies", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify({ ...spec, validate: true }) });
     studyUi.current = String(created.study.study_id); studySetMessage("已创建 Study " + studyUi.current, false);
     await loadStudies();
   } catch (err) { studySetMessage(friendlyError(err), true); }

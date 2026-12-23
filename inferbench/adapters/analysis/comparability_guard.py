@@ -232,7 +232,24 @@ class ComparabilityGuard:
                 unknown = True
             else:
                 unknown = True
-        if self.policy.require_same_suite_checksum and base_suite and cand_suite and base_suite != cand_suite:
+        anchor = str(baseline_suite_checksum) if baseline_suite_checksum else ""
+        candidate_anchor = str(subset_checksum) if subset_checksum is not None else anchor
+        anchor_mismatch = bool(anchor) and (
+            (base_actual is not None and base_actual != anchor)
+            or (cand_suite is not None and candidate_anchor and cand_suite != candidate_anchor)
+        )
+        if self.policy.require_same_suite_checksum and anchor_mismatch:
+            waived_now = WaiverCode.COMPARABILITY_SUITE_MISMATCH.value in waived
+            warnings.append(
+                ComparabilityWarning(
+                    WaiverCode.COMPARABILITY_SUITE_MISMATCH.value,
+                    "suite checksum differs from the Study anchor",
+                    arm_id,
+                    "suite_checksum",
+                    waived_now,
+                )
+            )
+        elif self.policy.require_same_suite_checksum and base_suite and cand_suite and base_suite != cand_suite:
             waived_now = WaiverCode.COMPARABILITY_SUITE_MISMATCH.value in waived
             warnings.append(
                 ComparabilityWarning(
@@ -302,7 +319,13 @@ class ComparabilityGuard:
         if self.policy.forbid_mixed_semantic_scope:
             bs = str(_extract_dict(baseline).get("semantic_scope") or "")
             cs = str(_extract_dict(candidate).get("semantic_scope") or "")
-            if bs and cs and bs != cs:
+            if not bs or not cs:
+                warnings.append(ComparabilityWarning(
+                    "COMPARABILITY_UNKNOWN_LEGACY", "semantic_scope unavailable in legacy summary",
+                    arm_id, "semantic_scope",
+                ))
+                unknown = True
+            elif bs != cs:
                 waived_now = WaiverCode.GENERIC_SCOPE_OVERRIDE.value in waived
                 warnings.append(
                     ComparabilityWarning(

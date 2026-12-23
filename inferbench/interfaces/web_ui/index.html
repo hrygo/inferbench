@@ -1556,6 +1556,7 @@
             <div class="study-actions">
               <button class="btn btn--secondary" type="button" data-study-action="validate">静态校验</button>
               <button class="btn btn--secondary" type="button" data-study-action="preflight">臂 Preflight</button>
+              <button class="btn btn--secondary" type="button" data-study-action="preflight-dry-run">Preflight Dry Run</button>
               <button class="btn btn--primary" type="button" data-study-action="confirm">确认启动</button>
               <button class="btn btn--secondary" type="button" data-study-action="resume">Resume</button>
               <button class="btn btn--secondary" type="button" data-study-action="retry">重试臂</button>
@@ -1580,6 +1581,13 @@
                 <label>reason <input id="study-reason" placeholder="审批 / 故障说明" autocomplete="off"></label>
                 <label>waiver <select id="study-waiver-code"><option>COMPARABILITY_SUITE_MISMATCH</option><option>COMPARABILITY_ENV_MISMATCH</option><option>GENERIC_SCOPE_OVERRIDE</option><option>FINALS_WINDOW_EXPIRED</option></select></label>
                 <label>gate_token <input id="study-token" type="password" autocomplete="off" placeholder="from callback / SSE"></label>
+                <label>node_ids <input id="study-node-ids" placeholder="node-1,node-2" autocomplete="off"></label>
+                <label>atoms <input id="study-atoms" placeholder="a,b" autocomplete="off"></label>
+                <label>switch mode <input id="study-switch-mode" placeholder="default / rolling" autocomplete="off"></label>
+                <label><input id="study-auto-resume" type="checkbox"> auto_resume_if_idle</label>
+                <label>approved Wave arms (JSON) <input id="study-approved-wave-arms" placeholder='[{"label":"B1","role":"challenger"}]' autocomplete="off"></label>
+                <label>final_verdict_type <select id="study-final-verdict-type"><option value="">auto</option><option>SINGLE_WINNER</option><option>DUAL_POOL_COMPLEMENTARY</option><option>INCONCLUSIVE</option></select></label>
+                <label>routing_split_policy (JSON) <input id="study-routing-policy" placeholder='{"c_star":4,"low_concurrency_arm":"A0","high_concurrency_arm":"B0","high_concurrency_min":5}' autocomplete="off"></label>
               </div>
             </details>
             <div class="study-scorecard-wrap">

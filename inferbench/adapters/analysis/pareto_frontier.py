@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any, Mapping, Sequence
 
@@ -28,7 +29,8 @@ class ParetoPoint:
         if value is None and name == "s2b_tpot_p95_ms":
             value = self.metrics.get("tpot_p95_ms")
         try:
-            return None if value is None else float(value)
+            parsed = None if value is None else float(value)
+            return parsed if parsed is not None and math.isfinite(parsed) else None
         except (TypeError, ValueError):
             return None
 

@@ -39,6 +39,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("BEGIN IMMEDIATE")
         try:
             with conn:
                 yield conn
@@ -245,7 +246,10 @@ class StudySqliteRepo(StudyLifecycleMixin):
                         track.updated_at,
                     ),
                 )
+            track_ids = {t.track_id for t in tracks}
             for wave in waves:
+                if wave.track_id not in track_ids:
+                    raise ValueError("wave track does not belong to study")
                 conn.execute(
                     "INSERT INTO study_waves (wave_id,track_id,wave_no,name,status,spawn_rules_json,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?)",
                     (
@@ -431,6 +435,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
                 _study.StudyStatus.ROLLED_BACK,
             ):
                 fields.setdefault("finished_at", now)
+            elif old.value in {"COMPLETED", "PROMOTED", "ROLLED_BACK", "FAILED", "ABORTED"}:
+                fields["finished_at"] = None
             assignments = ", ".join(f"{k}=?" for k in fields)
             conn.execute(
                 f"UPDATE studies SET {assignments}, resource_version=resource_version+1 WHERE study_id=?",
@@ -684,16 +690,10 @@ class StudySqliteRepo(StudyLifecycleMixin):
                 "SELECT COALESCE(MAX(attempt_no),0) AS n FROM study_arm_runs WHERE arm_id=? AND replicate_idx=? AND run_kind=?",
                 (arm_run.arm_id, arm_run.replicate_idx, arm_run.run_kind),
             ).fetchone()
-            attempt = int(arm_run.attempt_no)
-            exists = conn.execute(
-                "SELECT 1 FROM study_arm_runs WHERE arm_id=? AND attempt_no=? AND replicate_idx=? AND run_kind=?",
-                (arm_run.arm_id, attempt, arm_run.replicate_idx, arm_run.run_kind),
-            ).fetchone()
-            if attempt < 1 or exists:
-                attempt = int(max_row["n"]) + 1
+            attempt = int(max_row["n"]) + 1
             if arm_run.is_active:
                 conn.execute(
-                    "UPDATE study_arm_runs SET is_active = 0 WHERE arm_id=? AND replicate_idx=? AND run_kind=? AND is_active=1",
+                    "UPDATE study_arm_runs SET status='ABORTED', is_active = 0 WHERE arm_id=? AND replicate_idx=? AND run_kind=? AND is_active=1",
                     (arm_run.arm_id, arm_run.replicate_idx, arm_run.run_kind),
                 )
             conn.execute(

@@ -164,6 +164,8 @@ class GuardrailPolicy:
         if self.hbm_peak_pct_max > HBM_PEAK_PCT_LIMIT or self.ram_peak_pct_max > RAM_PEAK_PCT_LIMIT:
             raise ValueError("P0 safety floor cannot be loosened")
         quality = p0_quality_gates if p0_quality_gates is not None else kwargs.get("quality_gates")
+        if quality is not None and not isinstance(quality, dict):
+            raise ValueError("p0_quality_gates must be an object")
         if quality is not None:
             quality = {str(k): v for k, v in dict(quality).items() if v is not None}
         for flat in ("tag_leak_count_max", "ufffd_count_max", "empty_content_count_max", "dp_accept_spread_max", "lcb45_delta_vs_quality_anchor_min"):
@@ -173,22 +175,22 @@ class GuardrailPolicy:
                 if kwargs[flat] is not None:
                     quality[flat] = kwargs[flat]
         if quality is not None:
-            if not isinstance(quality, dict):
-                raise ValueError("p0_quality_gates must be an object")
             for count_key in ("tag_leak_count_max", "empty_content_count_max", "ufffd_count_max"):
                 if count_key in quality:
                     number(count_key, quality[count_key], integer=True, minimum=0, maximum=0)
             for key in ("dp_accept_spread_max",):
                 if key in quality:
-                    number(key, quality[key], minimum=0.0)
+                    number(key, quality[key], minimum=0.0, maximum=0.8)
             if "lcb45_delta_vs_quality_anchor_min" in quality:
-                number("lcb45_delta_vs_quality_anchor_min", quality["lcb45_delta_vs_quality_anchor_min"])
+                number("lcb45_delta_vs_quality_anchor_min", quality["lcb45_delta_vs_quality_anchor_min"], minimum=-1.0)
             for key, value in quality.items():
                 if key in {"tag_leak_count_max", "empty_content_count_max", "ufffd_count_max", "dp_accept_spread_max", "lcb45_delta_vs_quality_anchor_min"}:
                     continue
                 parsed = number(str(key), value, minimum=0.0 if str(key).endswith("_max") else None)
                 quality[str(key)] = parsed
             quality = {str(k): v for k, v in quality.items()}
+            if not quality:
+                quality = None
         object.__setattr__(self, "quality_gates", freeze(quality) if quality is not None else None)
         defaults = {
             "s2b_tpot_p95_ms": {"green_max": 45.0, "yellow_max": 50.0},
@@ -218,6 +220,8 @@ class GuardrailPolicy:
             for k, v in band.items():
                 band[k] = float(number(f"{key}.{k}", v, minimum=0.0))
             effective = {**defaults.get(key, {}), **band}
+            if any(k.endswith("_min") for k in effective) and any(k.endswith("_max") for k in effective):
+                raise ValueError(f"{key} SLO target mixes min and max directions after defaults")
             if any(k.endswith("_min") for k in effective):
                 green = float(effective.get("green_min", effective.get("yellow_min")))
                 yellow = float(effective.get("yellow_min", green))
@@ -409,11 +413,10 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
     level = "GREEN"
     for metric, band in policy.p1_slo_targets.items():
         actual = extra.get(metric)
-        if actual is None and metric == "s2b_tpot_p95_ms":
-            actual = result.tpot_p95_ms
-        if actual is None and metric == "s2b_hot_cache_hit_rate":
-            actual = result.cache_hit_rate
         if actual is None:
+            p1_checks.append(GateCheck(metric, False, None, "not_measured", "PENDING"))
+            if level == "GREEN":
+                level = "PENDING"
             continue
         val = float(actual)
         if "green_max" in band or "yellow_max" in band:

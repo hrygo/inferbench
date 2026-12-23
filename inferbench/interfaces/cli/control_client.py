@@ -384,8 +384,9 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
             "POST", f"/v1/services/{urllib.parse.quote(service_id)}/rediscover"
         )
 
-    def list_experiments(self) -> list[dict[str, Any]]:
-        return self.request_json("GET", "/v1/experiments")
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
+        suffix = "?include_study_arms=true" if include_study_arms else ""
+        return self.request_json("GET", f"/v1/experiments{suffix}")
 
     def list_atoms(self, *, category: str | None = None) -> dict[str, Any]:
         suffix = f"?category={urllib.parse.quote(category)}" if category else ""

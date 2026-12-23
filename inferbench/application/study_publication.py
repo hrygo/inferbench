@@ -74,7 +74,7 @@ class StudyPublicationService:
                 )
             raise ValueError("seal requires StudyStatus.COMPLETED")
         if (
-            study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED)
+            study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED, PublicationStatus.FAILED)
             and not supersedes_summary_sha256
         ):
             return (
@@ -153,8 +153,10 @@ class StudyPublicationService:
         prepared = dict(updates or {})
         if study.status != StudyStatus.COMPLETED:
             raise ValueError("seal requires StudyStatus.COMPLETED")
-        if prepared and study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED) and not supersedes_summary_sha256:
+        if prepared and study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED, PublicationStatus.FAILED) and not supersedes_summary_sha256:
             raise ValueError("sealed study revision is immutable without supersedes_summary_sha256")
+        if prepared and phase == "publish":
+            raise ValueError("publish cannot mutate sealed Study content; seal again with a supersedes revision first")
         if phase in ("publish", "all"):
             if study.publication_status not in (PublicationStatus.SEALED, PublicationStatus.FAILED) and phase == "publish":
                 raise ValueError("publish requires publication_status SEALED or FAILED")

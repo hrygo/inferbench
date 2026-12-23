@@ -51,7 +51,7 @@ def _lease_ts(value: Any) -> datetime:
 
 
 def _lease_iso(value: datetime) -> str:
-    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
 
 
 def _validated_lease_window(lease: Lease) -> None:
