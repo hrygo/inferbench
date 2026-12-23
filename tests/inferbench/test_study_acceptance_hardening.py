@@ -211,6 +211,75 @@ def test_control_plane_default_runner_executes_real_experiment_and_completes_stu
         svc.shutdown()
 
 
+def test_control_plane_s4_appends_verification_plan_to_winner_experiment_end_to_end(tmp_path):
+    import time
+    from dataclasses import replace
+
+    from inferbench.adapters.loadgen.router import LoadGenRouter
+    from inferbench.domain.models import LoadGenEngine
+    from inferbench.domain.study import PreflightCheck, StudyStatus
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+    from tests.inferbench.test_application_usecases import _FakeTransport
+    from tests.inferbench.test_control_api_and_autonomous_run import _FastLoadGen
+
+    class CompleteTelemetryTransport(_FakeTransport):
+        def collect_metrics(self, node, **kwargs):
+            return replace(super().collect_metrics(node, **kwargs), host_ram_pct=40.0)
+
+    class CompleteLoadGen(_FastLoadGen):
+        def run(self, spec, **kwargs):
+            result = super().run(spec, **kwargs)
+            normalized = replace(result.normalized, extra={
+                "s2b_tpot_p95_ms": 22.0, "s2b_hot_cache_hit_rate": 0.95, "s3_short_ttft_p95_regression_pct": 5.0,
+            })
+            return replace(result, normalized=normalized)
+
+    svc = ControlPlaneService(state_dir=tmp_path / "cp-s4-success", transport=CompleteTelemetryTransport(), loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: CompleteLoadGen()}))
+    try:
+        svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon", "arch": "x86_64"})
+        svc.create_service({"service_id": "svc-s4", "display_name": "svc-s4", "source": "composite", "target_kind": "direct", "entry_urls": ["http://203.0.113.234:8000"], "members": [{"node_id": "node-4", "role": "decode", "physical_device_indices": [0]}]})
+
+        class PassingPreflight:
+            def run_preflight(self, arm, **kwargs):
+                return [PreflightCheck("ok", True, "", "ok")]
+
+        svc.study_orchestrator.preflight = PassingPreflight()
+        svc.study_service.create({"study_id": "STU-S4-E2E", "name": "s4", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-s4"}]}]}]})
+        assert svc.study_orchestrator.preflight_arm("STU-S4-E2E", "B0")["passed"] is True
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            bundle = svc.study_repo.get_study("STU-S4-E2E")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_GREEN"
+        experiment_id = arm.experiment_id
+        cur = bundle.study.resource_version
+        svc.study_repo.transition_study("STU-S4-E2E", expected_version=cur, new_status=StudyStatus.ANALYZING)
+        svc.study_repo.transition_study("STU-S4-E2E", expected_version=cur + 1, new_status=StudyStatus.COMPLETED, updates={"winner_arm_ids": [arm.arm_id]})
+        bundle = svc.study_repo.get_study("STU-S4-E2E")
+        out = svc.study_orchestrator.trigger_s4("STU-S4-E2E", arm.arm_id, expected_version=bundle.study.resource_version)
+        assert out["run_kind"] == "s4_verification" and out["run_id"] != "S4RUN" and not out["run_id"].startswith("S4RUN-")
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            bundle = svc.study_repo.get_study("STU-S4-E2E")
+            if bundle.study.s4_verification_status.value == "PASSED":
+                break
+            time.sleep(0.02)
+        assert bundle.study.status.value == "COMPLETED" and bundle.study.s4_verification_status.value == "PASSED"
+        s4_run = next(run for run in bundle.arm_runs if run.run_id == out["run_id"])
+        assert s4_run.run_kind == "s4_verification" and s4_run.status == "COMPLETED" and not s4_run.is_active
+        assert svc.repo.get_experiment(experiment_id).status.value == "COMPLETED"
+        plan = svc.repo.get_latest_plan(experiment_id)
+        assert plan is not None and plan.plan_version == 2 and len(plan.stages) == 2
+        assert plan.stages[0].extra_params["duration_sec"] == 1800 and plan.stages[1].prompt_tokens == 180000
+        evidence = bundle.find_arm(arm.arm_id).verdict_detail["s4_verification"]
+        assert evidence["passed"] is True and evidence["run_id"] == s4_run.run_id and evidence["summary"]["overall_verdict"] == "PASS"
+    finally:
+        svc.shutdown()
+
+
 def test_real_study_runner_retries_failed_arm_as_new_run_on_same_experiment(tmp_path):
     import time
 
@@ -351,6 +420,100 @@ def test_control_plane_retries_failed_real_experiment_and_reopens_same_experimen
         assert arm.verdict_detail["summary"]["ram_peak_pct"] == 40.0
     finally:
         svc.shutdown()
+
+
+def test_real_s4_runner_appends_verification_plan_and_falls_back_on_failed_soak(tmp_path):
+    import time
+
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from tests.inferbench.test_study_workflow import _s4_seed
+
+    repo, bundle, _version = _s4_seed(tmp_path, "STU-S4-REAL")
+    sid = bundle.study.study_id
+    winner, runner_up = bundle.arms[0], bundle.arms[1]
+    repo.update_arm(sid, winner.arm_id, expected_study_version=bundle.study.resource_version, updates={"service_id": "svc-s4", "experiment_id": "EXP-S4", "status": "COMPLETED"})
+    repo.update_arm(sid, runner_up.arm_id, expected_study_version=repo.get_study(sid).study.resource_version, updates={"service_id": "svc-s4", "experiment_id": "EXP-S4-FALLBACK", "status": "COMPLETED"})
+    plan_calls, confirm_calls = [], []
+
+    def plan(payload, *, actor, owner_name, experiment_id=None):
+        plan_calls.append((payload, experiment_id))
+        return {"experiment": {"experiment_id": experiment_id}}
+
+    def confirm(experiment_id, **kwargs):
+        confirm_calls.append((experiment_id, kwargs))
+        index = len(confirm_calls)
+        return {"job_id": f"JOB-S4-{index}", "run_id": f"RUN-S4-{index}", "status": "running"}
+
+    jobs = {
+        "JOB-S4-1": {"job_id": "JOB-S4-1", "run_id": "RUN-S4-1", "status": "completed", "run": {"run_id": "RUN-S4-1", "status": "COMPLETED", "summary": {"overall_verdict": "FAIL", "stage_count": 2}}},
+        "JOB-S4-2": {"job_id": "JOB-S4-2", "run_id": "RUN-S4-2", "status": "completed", "run": {"run_id": "RUN-S4-2", "status": "COMPLETED", "summary": {"overall_verdict": "PASS", "stage_count": 2}}},
+    }
+    runner = ExperimentStudyRunner(repo, plan=plan, confirm=confirm, get_job=lambda job_id: jobs[job_id], poll_interval_sec=0.01)
+    orch = StudyOrchestrator(repo, secret="s4-secret", runner=runner)
+    try:
+        version = repo.get_study(sid).study.resource_version
+        out = orch.trigger_s4(sid, winner.arm_id, expected_version=version)
+        assert out["run_id"] == "RUN-S4-1" and out["run_kind"] == "s4_verification"
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            after = repo.get_study(sid)
+            if after.study.s4_verification_status.value == "FAILED":
+                break
+            time.sleep(0.01)
+        assert after.study.status.value == "WAITING_GATE"
+        assert after.study.s4_verification_status.value == "FAILED"
+        assert after.study.pending_gate_kind.value == "s4_fallback"
+        assert after.study.pending_target_id == runner_up.arm_id
+        s4_run = next(r for r in after.arm_runs if r.run_id == "RUN-S4-1")
+        assert s4_run.run_kind == "s4_verification" and s4_run.status == "FAILED" and not s4_run.is_active
+        evidence = after.find_arm(winner.arm_id).verdict_detail["s4_verification"]
+        assert evidence["passed"] is False and evidence["experiment_id"] == "EXP-S4" and evidence["summary"]["overall_verdict"] == "FAIL"
+        payload, target_experiment = plan_calls[0]
+        assert target_experiment == "EXP-S4"
+        soak, coding = payload["stages"]
+        assert soak["profile"] == "soak_endurance" and soak["concurrency"] == 8 and soak["extra_params"]["duration_sec"] == 1800
+        assert coding["profile"] == "coding_long_horizon" and coding["prompt_tokens"] == 180000 and coding["concurrency"] == 1
+        experiment_id, kwargs = confirm_calls[0]
+        assert experiment_id == "EXP-S4" and kwargs["idempotency_key"].endswith(":s4:1") and kwargs["allow_terminal_existing"] is True
+
+        retried = orch.trigger_s4(sid, runner_up.arm_id, expected_version=repo.get_study(sid).study.resource_version)
+        assert retried["run_id"] == "RUN-S4-2"
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            after = repo.get_study(sid)
+            if after.study.s4_verification_status.value == "PASSED":
+                break
+            time.sleep(0.01)
+        assert after.study.status.value == "COMPLETED" and after.study.winner_arm_ids == [runner_up.arm_id]
+        assert after.find_arm(runner_up.arm_id).verdict_detail["s4_verification"]["passed"] is True
+        assert confirm_calls[1][1]["idempotency_key"].endswith(f"{runner_up.arm_id}:s4:1")
+    finally:
+        runner.close()
+
+
+def test_real_s4_runner_recovers_completed_verification_after_restart(tmp_path):
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from tests.inferbench.test_study_workflow import _s4_seed
+    repo, bundle, _ = _s4_seed(tmp_path, "STU-S4-REC")
+    sid = bundle.study.study_id
+    winner = bundle.arms[0]
+    repo.update_arm(sid, winner.arm_id, expected_study_version=bundle.study.resource_version, updates={"service_id": "svc-r", "experiment_id": "EXP-R", "status": "COMPLETED"})
+    job = {"job_id": "JOB-R", "run_id": "RUN-R", "experiment_id": "EXP-R", "idempotency_key": f"study:{sid}:{winner.arm_id}:s4:1", "status": "running"}
+    runner = ExperimentStudyRunner(repo, plan=lambda *a, **k: {"experiment": {"experiment_id": "EXP-R"}}, confirm=lambda *a, **k: {"job_id": "JOB-R", "run_id": "RUN-R"}, get_job=lambda _id: job, poll_interval_sec=0.05)
+    orch = StudyOrchestrator(repo, secret="s4-rec", runner=runner)
+    try:
+        out = orch.trigger_s4(sid, winner.arm_id, expected_version=repo.get_study(sid).study.resource_version)
+        assert out["run_id"] == "RUN-R"
+    finally:
+        runner.close()
+    job.update(status="completed", run={"run_id": "RUN-R", "status": "COMPLETED", "summary": {"overall_verdict": "PASS", "stage_count": 2}})
+    recovered = ExperimentStudyRunner(repo, plan=lambda *a, **k: {}, confirm=lambda *a, **k: {}, get_job=lambda _id: job, list_jobs=lambda: [job])
+    assert recovered.recover() == 1
+    after = repo.get_study(sid)
+    assert after.study.status.value == "COMPLETED" and after.study.s4_verification_status.value == "PASSED"
+    assert after.find_arm(winner.arm_id).verdict_detail["s4_verification"]["run_id"] == "RUN-R"
 
 
 def test_real_study_runner_recovers_persisted_completed_job_after_restart(tmp_path):

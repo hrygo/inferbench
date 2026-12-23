@@ -12,6 +12,18 @@ from inferbench.domain.models import ActorKind
 from inferbench.domain.study import ArmRole, ArmStatus, ArmVerdict, StudyArm, StudyArmRun, utc_now
 from inferbench.ports.errors import OptimisticLockError
 
+S4_ATOM_IDS = ("soak_endurance_stability", "coding_multiturn_session")
+S4_OVERRIDES = {
+    "soak_endurance_stability": {
+        "concurrency": 8, "num_requests": 120, "max_tokens": 256,
+        "extra_params": {"duration_sec": 1800, "window_sec": 120, "request_rate": 1.5},
+    },
+    "coding_multiturn_session": {
+        "prompt_tokens": 180000, "concurrency": 1, "num_requests": 4, "max_tokens": 256,
+        "extra_params": {"turns_per_user": 4, "tool_pause_ms": 0},
+    },
+}
+
 
 class ExperimentStudyRunner:
     """Create one real Experiment per arm, attach its Run, and reconcile terminal results."""
@@ -110,12 +122,40 @@ class ExperimentStudyRunner:
     def __call__(self, arm: StudyArm) -> dict[str, Any]:
         return self.launch(arm)
 
-    def _start_reconciler(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job_id: str) -> None:
+    def launch_s4(self, study_id: str, arm_id: str) -> dict[str, Any]:
+        """Start the design-mandated S4 verification on the arm's existing Experiment."""
+        bundle, arm = self._current(study_id, arm_id)
+        if not arm.service_id or not arm.experiment_id:
+            raise ValueError("S4 requires the winner arm's real Experiment")
+        attempt = sum(1 for run in bundle.arm_runs if run.run_kind == "s4_verification" and run.arm_id == arm_id) + 1
+        spec = compose_experiment_spec(
+            node_id="", service_id=arm.service_id, atom_ids=list(S4_ATOM_IDS), overrides=S4_OVERRIDES,
+            engine="auto", load_mode="remote", name=f"{bundle.study.name} / {arm.label} / S4 verification",
+            description="S4: 1800s soak at concurrency 8 plus 180K-token long-context coding verification",
+        )
+        planned = self._plan(spec, actor=ActorKind.DSH_AGENT, owner_name=bundle.study.owner_name or "study", experiment_id=arm.experiment_id)
+        if str((planned.get("experiment") or {}).get("experiment_id") or "") != arm.experiment_id:
+            raise RuntimeError("S4 verification plan was not appended to the arm's existing Experiment")
+        job = self._confirm(
+            arm.experiment_id, expected_version=1, idempotency_key=f"study:{study_id}:{arm_id}:s4:{attempt}",
+            actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec, allow_terminal_existing=True,
+        )
+        run_id = str(job.get("run_id") or (job.get("run") or {}).get("run_id") or "")
+        job_id = str(job.get("job_id") or "")
+        if not run_id or not job_id:
+            raise RuntimeError("S4 confirmation returned no durable job/run identity")
+        self._attach(study_id, arm_id, run_id, run_kind="s4_verification")
+        self._start_reconciler(study_id, arm_id, arm.experiment_id, run_id, job_id, s4=True)
+        self._emit("study.s4.execution_started", {"study_id": study_id, "arm_id": arm_id, "experiment_id": arm.experiment_id, "run_id": run_id, "job_id": job_id})
+        return {"ok": True, "experiment_id": arm.experiment_id, "run_id": run_id, "job_id": job_id}
+
+    def _start_reconciler(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job_id: str, *, s4: bool = False) -> None:
         with self._lock:
             previous = self._threads.get(run_id)
             if previous is not None and previous.is_alive():
                 return
-            thread = threading.Thread(target=self._reconcile, args=(study_id, arm_id, experiment_id, run_id, job_id), daemon=True, name=f"study-arm-{run_id}")
+            target = self._reconcile_s4 if s4 else self._reconcile
+            thread = threading.Thread(target=target, args=(study_id, arm_id, experiment_id, run_id, job_id), daemon=True, name=f"study-arm-{run_id}")
             self._threads[run_id] = thread
         thread.start()
 
@@ -209,6 +249,50 @@ class ExperimentStudyRunner:
             self.last_errors.append(f"{type(exc).__name__}: {exc}")
             self._emit("study.arm.execution_reconcile_failed", {"study_id": study_id, "arm_id": arm_id, "run_id": run_id, "error": f"{type(exc).__name__}: {exc}"})
 
+    def _finish_s4(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job: Mapping[str, Any]) -> None:
+        status = str(job.get("status") or "")
+        run = job.get("run") if isinstance(job.get("run"), Mapping) else {}
+        summary = run.get("summary") if isinstance(run, Mapping) else None
+        passed = status == "completed" and isinstance(summary, Mapping) and str(summary.get("overall_verdict") or "").upper() == "PASS"
+        detail: dict[str, Any] = {"job_status": status, "job_id": str(job.get("job_id") or "")}
+        if isinstance(summary, Mapping):
+            detail["summary"] = dict(summary)
+        if job.get("error"):
+            detail["error"] = str(job["error"])[:1000]
+        last: Exception | None = None
+        for _ in range(6):
+            bundle, _arm = self._current(study_id, arm_id)
+            if bundle.study.status.value != "RUNNING" or bundle.study.s4_verification_status.value != "PENDING":
+                return
+            if not any(run.run_id == run_id and run.run_kind == "s4_verification" and run.is_active for run in bundle.arm_runs):
+                return
+            winner_ids = set(bundle.study.winner_arm_ids)
+            fallback = None if passed else next((a.arm_id for a in bundle.arms if a.arm_id not in winner_ids and a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)), None)
+            try:
+                self.repo.complete_s4_execution(study_id, arm_id, run_id, expected_study_version=bundle.study.resource_version, passed=passed, detail=detail, fallback_target_id=fallback)
+                self._emit("study.s4.execution_finished", {"study_id": study_id, "arm_id": arm_id, "experiment_id": experiment_id, "run_id": run_id, "passed": passed})
+                return
+            except OptimisticLockError as exc:
+                last = exc
+                time.sleep(0.02)
+        raise RuntimeError(f"could not reconcile S4 result after concurrent updates: {last}")
+
+    def _reconcile_s4(self, study_id: str, arm_id: str, experiment_id: str, run_id: str, job_id: str) -> None:
+        deadline = time.monotonic() + self.max_wait_sec
+        try:
+            while not self._stop.is_set():
+                job = self._get_job(job_id)
+                if str(job.get("status") or "") in {"completed", "failed", "aborted"}:
+                    self._finish_s4(study_id, arm_id, experiment_id, run_id, job)
+                    return
+                if time.monotonic() >= deadline:
+                    self._finish_s4(study_id, arm_id, experiment_id, run_id, {"job_id": job_id, "status": "failed", "error": "S4 verification timed out"})
+                    return
+                self._stop.wait(self.poll_interval_sec)
+        except Exception as exc:
+            self.last_errors.append(f"{type(exc).__name__}: {exc}")
+            self._emit("study.s4.execution_reconcile_failed", {"study_id": study_id, "arm_id": arm_id, "run_id": run_id, "error": f"{type(exc).__name__}: {exc}"})
+
     def close(self, timeout_sec: float = 2.0) -> None:
         self._stop.set()
         deadline = time.monotonic() + timeout_sec
@@ -232,12 +316,34 @@ class ExperimentStudyRunner:
             return parts[1], parts[2]
         return None
 
+    @staticmethod
+    def _study_s4_job_identity(job: Mapping[str, Any]) -> tuple[str, str] | None:
+        key = str(job.get("idempotency_key") or "")
+        parts = key.split(":")
+        if len(parts) == 5 and parts[0] == "study" and parts[3] == "s4" and parts[4].isdigit():
+            return parts[1], parts[2]
+        return None
+
     def recover(self) -> int:
         """Resume reconciliation for real Study jobs after control-plane startup/restart."""
         if self._list_jobs is None:
             return 0
         recovered = 0
         for job in self._list_jobs():
+            s4_identity = self._study_s4_job_identity(job)
+            if s4_identity is not None:
+                study_id, arm_id = s4_identity
+                run_id = str(job.get("run_id") or "")
+                job_id = str(job.get("job_id") or "")
+                experiment_id = str(job.get("experiment_id") or "")
+                bundle = self.repo.get_study(study_id)
+                if run_id and job_id and experiment_id and bundle.study.s4_verification_status.value == "PENDING" and any(run.run_id == run_id and run.run_kind == "s4_verification" and run.is_active for run in bundle.arm_runs):
+                    if str(job.get("status") or "") in {"completed", "failed", "aborted"}:
+                        self._finish_s4(study_id, arm_id, experiment_id, run_id, job)
+                    else:
+                        self._start_reconciler(study_id, arm_id, experiment_id, run_id, job_id, s4=True)
+                    recovered += 1
+                continue
             identity = self._study_job_identity(job)
             if identity is None:
                 continue

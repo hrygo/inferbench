@@ -274,6 +274,36 @@ class SqliteExperimentRepo:
             ).fetchone()
         return self._row_to_experiment(row) if row else None
 
+    def append_plan(self, plan: ExperimentPlan, *, expected_experiment_version: int) -> ExperimentPlan:
+        """Append immutable plan revision for a follow-up Run owned by the same Experiment."""
+        with self._write_lock, self._connect() as conn:
+            exp_row = conn.execute("SELECT resource_version FROM experiments WHERE experiment_id=?", (plan.experiment_id,)).fetchone()
+            if exp_row is None:
+                raise KeyError(f"Experiment not found: {plan.experiment_id}")
+            if int(exp_row["resource_version"]) != int(expected_experiment_version):
+                raise OptimisticLockError(
+                    f"Version mismatch for {plan.experiment_id}: expected={expected_experiment_version}, actual={exp_row['resource_version']}"
+                )
+            version = int(conn.execute(
+                "SELECT COALESCE(MAX(plan_version),0)+1 AS v FROM experiment_plans WHERE experiment_id=?", (plan.experiment_id,)
+            ).fetchone()["v"])
+            stored = ExperimentPlan(
+                plan_id=plan.plan_id, experiment_id=plan.experiment_id, plan_version=version,
+                stages=plan.stages, estimated_duration_sec=plan.estimated_duration_sec,
+                checksum_sha256=plan.checksum_sha256, created_at=plan.created_at, notes=plan.notes,
+            )
+            conn.execute(
+                "INSERT INTO experiment_plans (plan_id,experiment_id,plan_version,plan_json,estimated_duration_sec,checksum_sha256,created_at) VALUES (?,?,?,?,?,?,?)",
+                (stored.plan_id, stored.experiment_id, stored.plan_version, json.dumps(stored.to_dict(), ensure_ascii=False), stored.estimated_duration_sec, stored.checksum_sha256, stored.created_at),
+            )
+            for node_id in sorted({nid for stage in stored.stages for nid in stage.effective_node_ids() if nid}):
+                conn.execute(
+                    "INSERT INTO plan_targets (experiment_id,plan_id,node_id,owner_name,created_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(experiment_id,node_id) DO UPDATE SET plan_id=excluded.plan_id, owner_name=excluded.owner_name, created_at=excluded.created_at",
+                    (stored.experiment_id, stored.plan_id, node_id, "", stored.created_at),
+                )
+        return stored
+
     def list_experiments(self, *, status: ExperimentStatus | None = None) -> list[Experiment]:
         with self._connect() as conn:
             if status is not None:

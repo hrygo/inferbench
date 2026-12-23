@@ -1363,6 +1363,7 @@ class ControlPlaneService:
         *,
         actor: ActorKind = ActorKind.HUMAN,
         owner_name: str = "",
+        experiment_id: str = "",
     ) -> dict[str, Any]:
         self.fleet.reconcile_stale_nodes()
         raw_stages = payload.get("stages") or []
@@ -1417,6 +1418,7 @@ class ControlPlaneService:
             actor=actor,
             owner_name=owner_name,
             notes=str(payload.get("notes", "")),
+            experiment_id=experiment_id or None,
         )
         target_nodes = sorted({nid for stage in res.plan.stages for nid in stage.effective_node_ids()})
         self._publish_event(

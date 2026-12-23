@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import secrets
 
+from inferbench.adapters.storage.study_state_guards import _loads
 from inferbench.domain import study as _study
 
 
@@ -27,6 +28,56 @@ class StudyLifecycleMixin:
             arm_row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
             run_row = conn.execute("SELECT * FROM study_arm_runs WHERE arm_id=? AND run_id=?", (arm_id, run_id)).fetchone()
         return self._row_to_arm(arm_row), self._row_to_arm_run(run_row)
+
+    def complete_s4_execution(self, study_id: str, arm_id: str, run_id: str, *, expected_study_version: int, passed: bool, detail: dict, fallback_target_id: str | None = None):
+        """Atomically persist real S4 Run outcome, arm evidence, and Study gate/verdict."""
+        with self._write_lock, self._connect() as conn:
+            row = self._ensure_version(conn, study_id, expected_study_version)
+            if row["status"] != "RUNNING" or row["s4_verification_status"] != "PENDING":
+                raise ValueError("S4 completion requires a RUNNING Study with pending verification")
+            run = conn.execute(
+                "SELECT ar.* FROM study_arm_runs ar JOIN study_arms a ON a.arm_id=ar.arm_id "
+                "WHERE ar.run_id=? AND ar.arm_id=? AND a.study_id=? AND ar.run_kind='s4_verification'",
+                (run_id, arm_id, study_id),
+            ).fetchone()
+            if run is None or run["status"] != "RUNNING" or not run["is_active"]:
+                raise ValueError("S4 completion requires an active s4_verification run")
+            arm = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
+            if arm is None:
+                raise ValueError("S4 arm not found")
+            now = _study.utc_now()
+            status = _study.S4VerificationStatus.PASSED if passed else _study.S4VerificationStatus.FAILED
+            run_status = "COMPLETED" if passed else "FAILED"
+            conn.execute("UPDATE study_arm_runs SET status=?, is_active=0 WHERE arm_id=? AND run_id=?", (run_status, arm_id, run_id))
+            arm_detail = _loads(arm["verdict_detail_json"], {})
+            if not isinstance(arm_detail, dict):
+                arm_detail = {}
+            arm_detail = dict(arm_detail)
+            arm_detail["s4_verification"] = {**dict(detail), "passed": bool(passed), "status": status.value, "run_id": run_id, "experiment_id": arm["experiment_id"]}
+            conn.execute("UPDATE study_arms SET verdict_detail_json=?, updated_at=? WHERE arm_id=? AND study_id=?", (json.dumps(arm_detail, ensure_ascii=False, sort_keys=True), now, arm_id, study_id))
+            if passed:
+                winners = _loads(row["winner_arm_ids_json"], [])
+                if arm_id not in winners:
+                    conn.execute("UPDATE studies SET winner_arm_ids_json=? WHERE study_id=?", (json.dumps([arm_id]), study_id))
+                conn.execute(
+                    "UPDATE studies SET status='COMPLETED', pending_gate_kind='none', pending_target_id=NULL, "
+                    "s4_verification_status=?, resource_version=resource_version+1, updated_at=?, finished_at=? WHERE study_id=?",
+                    (status.value, now, now, study_id),
+                )
+            else:
+                if fallback_target_id:
+                    fb = conn.execute("SELECT arm_id, verdict FROM study_arms WHERE arm_id=? AND study_id=?", (fallback_target_id, study_id)).fetchone()
+                    if fb is None or fb["verdict"] not in (_study.ArmVerdict.PASS_GREEN.value, _study.ArmVerdict.PASS_YELLOW.value) or fallback_target_id in _loads(row["winner_arm_ids_json"], []):
+                        raise ValueError("S4 fallback must be a compliant non-winner arm")
+                conn.execute(
+                    "UPDATE studies SET status='WAITING_GATE', pending_gate_kind='s4_fallback', pending_target_id=?, "
+                    "s4_verification_status=?, resource_version=resource_version+1, updated_at=? WHERE study_id=?",
+                    (fallback_target_id, status.value, now, study_id),
+                )
+            study_row = conn.execute("SELECT * FROM studies WHERE study_id=?", (study_id,)).fetchone()
+            arm_row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
+            run_row = conn.execute("SELECT * FROM study_arm_runs WHERE arm_id=? AND run_id=?", (arm_id, run_id)).fetchone()
+        return self._row_to_study(study_row), self._row_to_arm(arm_row), self._row_to_arm_run(run_row)
 
     def get_or_create_gate_secret(self) -> str:
         with self._write_lock, self._connect() as conn:
