@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.analysis.comparability_guard import compute_hardware_class_fingerprint, extract_node_identity
 from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 from inferbench.adapters.collectors.arm_preflight import ArmPreflight
 from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
@@ -45,6 +46,7 @@ from inferbench.application.service_leases import (
     build_plan_lease_scopes,
     release_agent_leases_reverse,
 )
+from inferbench.application.study_execution import ExperimentStudyRunner
 from inferbench.application.study_gate_watcher import StudyGateWatcher
 from inferbench.application.study_orchestrator import StudyOrchestrator
 from inferbench.application.study_publication import StudyPublicationService
@@ -199,10 +201,17 @@ class ControlPlaneService:
         self.study_repo = StudySqliteRepo(self.repo)
         self.study_comparator = MultiArmComparator()
         self.study_validator = StudyValidator({"sglang": SGLangValidationRule()})
+        self.study_runner = study_runner if study_runner is not None else ExperimentStudyRunner(
+            self.study_repo, plan=self.plan_experiment, confirm=self.confirm_experiment_async, get_job=self.get_job,
+            list_jobs=lambda: self.repo.list_jobs(),
+            arm_metadata=self._study_arm_environment_metadata,
+            verdict_evaluator=self._evaluate_study_arm_verdict,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
         self.study_orchestrator = StudyOrchestrator(
             self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
             comparator=self.study_comparator,
-            runner=study_runner,
+            runner=self.study_runner,
             lease_releaser=self._release_study_leases,
             lease_acquirer=study_lease_acquirer,
             is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
@@ -245,6 +254,47 @@ class ControlPlaneService:
         if not nodes or not urls:
             return None
         return str(nodes[0]), str(urls[0])
+
+    def _study_arm_environment_metadata(self, arm: Any) -> dict[str, Any]:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return {}
+        service = self.service_registry.get_service(service_id)
+        node_ids = list(service.get("member_node_ids") or [])
+        if not node_ids:
+            return {}
+        fingerprints: list[str | None] = []
+        for node_id in node_ids:
+            node = self.repo.get_node(node_id)
+            if node is None:
+                fingerprints.append(None)
+                continue
+            fields: dict[str, Any] = {"vendor": node.vendor.value}
+            caps = node.capabilities
+            count = int((caps.card_count if caps is not None else 0) or node.card_count or 0)
+            if count > 0:
+                fields["card_count"] = count
+            if caps is not None and caps.card_model:
+                fields["card_model"] = caps.card_model
+            if caps is not None and caps.hbm_per_card_gib > 0 and count > 0:
+                fields["hbm_gib"] = round(float(caps.hbm_per_card_gib) * count, 6)
+            fingerprints.append(compute_hardware_class_fingerprint(fields) if len(fields) >= 3 else None)
+        metadata: dict[str, Any] = {}
+        if fingerprints and fingerprints[0] and len(set(fingerprints)) == 1:
+            metadata["hardware_class_fingerprint"] = fingerprints[0]
+        if len(node_ids) == 1:
+            metadata["node_identity"] = extract_node_identity({"node_id": str(node_ids[0])})
+        return metadata
+
+    def _evaluate_study_arm_verdict(self, study: Any, arm: Any, summary: Mapping[str, Any]) -> str:
+        bundle = self.study_repo.get_study(study.study_id)
+        card = self.study_comparator.evaluate_study(
+            bundle, baseline_arm_id=arm.arm_id, run_summaries={arm.arm_id: [dict(summary)]}
+        )
+        row = next((item for item in card.rows if item.get("arm_id") == arm.arm_id), None)
+        if row is None:
+            raise ValueError("comparator produced no row for completed Study arm")
+        return str(row["verdict"])
 
     def _probe_study_gate_fingerprint(self, endpoint: str, arm: Any) -> dict[str, Any] | None:
         from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver
@@ -391,6 +441,9 @@ class ControlPlaneService:
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
         self.study_gate_watcher.stop()
+        close_runner = getattr(self.study_runner, "close", None)
+        if close_runner is not None:
+            close_runner()
         self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
@@ -2003,6 +2056,10 @@ class ControlPlaneService:
         if agent_release_targets:
             self._release_agent_leases(agent_release_targets)
         return reconciled
+
+    def recover_study_arm_executions(self) -> int:
+        recover = getattr(self.study_runner, "recover", None)
+        return int(recover()) if recover is not None else 0
 
     def reconcile_orphaned_exports(self) -> list[str]:
         """Fail closed on asynchronous exports interrupted by a Control Plane restart."""

@@ -1,12 +1,33 @@
 """Lifecycle and runtime-secret persistence mixin for the SQLite Study repository."""
 from __future__ import annotations
 
+import json
 import secrets
 
 from inferbench.domain import study as _study
 
 
 class StudyLifecycleMixin:
+    def complete_arm_execution(self, study_id: str, arm_id: str, run_id: str, *, expected_study_version: int, arm_status: str, verdict: str, verdict_detail: dict, run_status: str):
+        from inferbench.adapters.storage.study_state_guards import assert_status_update
+
+        if run_status not in {"COMPLETED", "FAILED", "ABORTED"}:
+            raise ValueError("invalid terminal arm-run status")
+        with self._write_lock, self._connect() as conn:
+            self._ensure_version(conn, study_id, expected_study_version)
+            new_arm_status = assert_status_update(conn, "arm", arm_id, study_id, arm_status)
+            ar = conn.execute("SELECT ar.* FROM study_arm_runs ar JOIN study_arms a ON a.arm_id=ar.arm_id WHERE ar.run_id=? AND ar.arm_id=? AND a.study_id=?", (run_id, arm_id, study_id)).fetchone()
+            if ar is None or ar["run_kind"] != "primary" or ar["status"] != "RUNNING":
+                raise ValueError("arm execution run is not an active primary run")
+            va = _study.ArmVerdict(verdict)
+            now = _study.utc_now()
+            conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(verdict_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))
+            conn.execute("UPDATE study_arm_runs SET status=?, is_active=0 WHERE arm_id=? AND run_id=?", (run_status, arm_id, run_id))
+            conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (now, study_id))
+            arm_row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
+            run_row = conn.execute("SELECT * FROM study_arm_runs WHERE arm_id=? AND run_id=?", (arm_id, run_id)).fetchone()
+        return self._row_to_arm(arm_row), self._row_to_arm_run(run_row)
+
     def get_or_create_gate_secret(self) -> str:
         with self._write_lock, self._connect() as conn:
             row = conn.execute("SELECT secret FROM study_runtime_secrets WHERE name='gate_hmac'").fetchone()

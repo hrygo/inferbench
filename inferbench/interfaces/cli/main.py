@@ -96,10 +96,11 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
     )
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
-    if reconciled or reconciled_exports:
+    recovered_arms = svc.recover_study_arm_executions()
+    if reconciled or reconciled_exports or recovered_arms:
         print(
             f"Reconciled {len(reconciled)} orphaned job(s) and "
-            f"{len(reconciled_exports)} export(s) after restart",
+            f"{len(reconciled_exports)} export(s) and {recovered_arms} Study arm execution(s) after restart",
             file=sys.stderr,
         )
     skills_dir = str(getattr(args, "skills_dir", "") or "").strip()

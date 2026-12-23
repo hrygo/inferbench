@@ -100,6 +100,143 @@ def test_preflight_rejects_nan_or_empty_cooldown_and_never_claims_execution_with
     assert repo.get_study("STU-EXEC").find_arm("B0").status.value == "EXECUTING"
 
 
+def test_real_study_runner_plans_confirms_attaches_run_and_reconciles_arm(tmp_path):
+    import time
+
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import PreflightCheck
+
+    repo = StudySqliteRepo(tmp_path / "execution.sqlite3")
+    spec = {"study_id": "STU-RUN", "name": "run", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-a"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+    checks = []
+    def plan(payload, *, actor, owner_name):
+        checks.append((payload, actor.value, owner_name))
+        return {"experiment": {"experiment_id": "EXP-REAL"}}
+    def confirm(experiment_id, **kwargs):
+        checks.append((experiment_id, kwargs))
+        return {"job_id": "JOB-REAL", "run_id": "RUN-REAL", "status": "running"}
+    jobs = iter([{"job_id": "JOB-REAL", "run_id": "RUN-REAL", "status": "running"}, {"job_id": "JOB-REAL", "run_id": "RUN-REAL", "status": "completed", "run": {"run_id": "RUN-REAL", "status": "COMPLETED", "summary": {"overall_verdict": "PASS", "stage_count": 1}}}])
+    runner = ExperimentStudyRunner(repo, plan=plan, confirm=confirm, get_job=lambda job_id: next(jobs), poll_interval_sec=0.01,
+                                   arm_metadata=lambda arm: {"hardware_class_fingerprint": "hw1", "node_identity": "node-one"})
+    class Preflight:
+        def run_preflight(self, arm, **kwargs):
+            return [PreflightCheck("ok", True, "", "ok")]
+    orch = StudyOrchestrator(repo, preflight=Preflight(), runner=runner)
+    try:
+        dispatched = orch.preflight_arm("STU-RUN", "B0")
+        assert dispatched["passed"] is True, (dispatched, repo.get_study("STU-RUN").find_arm("B0").preflight_report)
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            bundle = repo.get_study("STU-RUN")
+            if bundle.find_arm("B0").status.value == "COMPLETED":
+                break
+            time.sleep(0.01)
+        bundle = repo.get_study("STU-RUN")
+        arm = bundle.find_arm("B0")
+        assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_GREEN"
+        assert arm.experiment_id == "EXP-REAL" and arm.verdict_detail["summary"]["overall_verdict"] == "PASS"
+        assert arm.verdict_detail["summary"]["suite_checksum"] == bundle.study.suite_spec.suite_checksum
+        assert arm.verdict_detail["summary"]["hardware_class_fingerprint"] == "hw1"
+        assert arm.verdict_detail["summary"]["node_identity"] == "node-one"
+        assert len(bundle.arm_runs) == 1 and bundle.arm_runs[0].run_id == "RUN-REAL" and bundle.arm_runs[0].status == "COMPLETED"
+        assert bundle.study.status.value == "RUNNING" and runner.last_errors == []
+        assert checks[0][0]["stages"] and checks[0][1:] == ("dsh_agent", "study")
+        assert checks[1][0] == "EXP-REAL" and checks[1][1]["idempotency_key"] == f"study:STU-RUN:{arm.arm_id}:primary"
+    finally:
+        runner.close()
+
+
+def test_control_plane_default_runner_executes_real_experiment_and_completes_study_arm(tmp_path):
+    import time
+
+    from inferbench.adapters.loadgen.router import LoadGenRouter
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.domain.models import LoadGenEngine
+    from inferbench.domain.study import PreflightCheck
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+    from tests.inferbench.test_application_usecases import _FakeTransport
+    from tests.inferbench.test_control_api_and_autonomous_run import _FastLoadGen
+
+    class CompleteTelemetryTransport(_FakeTransport):
+        def collect_metrics(self, node, **kwargs):
+            from dataclasses import replace
+            sample = super().collect_metrics(node, **kwargs)
+            return replace(sample, host_ram_pct=40.0)
+
+    class CompleteLoadGen(_FastLoadGen):
+        def run(self, spec, **kwargs):
+            from dataclasses import replace
+            result = super().run(spec, **kwargs)
+            normalized = replace(result.normalized, extra={
+                "s2b_tpot_p95_ms": 22.0, "s2b_hot_cache_hit_rate": 0.95, "s3_short_ttft_p95_regression_pct": 5.0,
+            })
+            return replace(result, normalized=normalized)
+
+    svc = ControlPlaneService(state_dir=tmp_path / "cp-run", transport=CompleteTelemetryTransport(), loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: CompleteLoadGen()}))
+    try:
+        assert isinstance(svc.study_runner, ExperimentStudyRunner)
+        svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon", "arch": "x86_64"})
+        svc.create_service({"service_id": "svc-real", "display_name": "svc-real", "source": "composite", "target_kind": "direct", "entry_urls": ["http://203.0.113.234:8000"], "members": [{"node_id": "node-4", "role": "decode", "physical_device_indices": [0]}]})
+        class Preflight:
+            def run_preflight(self, arm, **kwargs):
+                return [PreflightCheck("ok", True, "", "ok")]
+        svc.study_orchestrator.preflight = Preflight()
+        svc.study_service.create({"study_id": "STU-AUTO", "name": "auto", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-real"}]}]}]})
+        dispatched = svc.study_orchestrator.preflight_arm("STU-AUTO", "B0")
+        assert dispatched["passed"] is True
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            bundle = svc.study_repo.get_study("STU-AUTO")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_GREEN"
+        assert arm.experiment_id and arm.verdict_detail["summary"]["overall_verdict"] == "PASS"
+        assert arm.verdict_detail["summary"]["suite_checksum"] == bundle.study.suite_spec.suite_checksum
+        assert arm.verdict_detail["summary"]["node_identity"]
+        assert arm.verdict_detail["summary"]["ram_peak_pct"] == 40.0
+        assert len(bundle.arm_runs) == 1 and bundle.arm_runs[0].status == "COMPLETED"
+        assert svc.repo.get_experiment(arm.experiment_id) is not None
+        card = svc.study_service.scorecard("STU-AUTO")
+        row = next(item for item in card["rows"] if item["arm_id"] == arm.arm_id)
+        assert row["verdict"] == arm.verdict.value == "PASS_GREEN"
+        assert row["metrics"]["_p1_level"] == "GREEN"
+    finally:
+        svc.shutdown()
+
+
+def test_real_study_runner_recovers_persisted_completed_job_after_restart(tmp_path):
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyArmRun, StudyStatus
+
+    repo = StudySqliteRepo(tmp_path / "recover.sqlite3")
+    spec = {"study_id": "STU-REC", "name": "rec", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-a"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+    repo.transition_study("STU-REC", expected_version=1, new_status=StudyStatus.PREFLIGHT)
+    arm_id = arms[0].arm_id
+    for before in ("SWITCHING", "PREFLIGHT", "EXECUTING"):
+        arm = repo.update_arm("STU-REC", arm_id, expected_study_version=repo.get_study("STU-REC").study.resource_version, updates={"status": before})
+    arm = repo.update_arm("STU-REC", arm_id, expected_study_version=repo.get_study("STU-REC").study.resource_version, updates={"experiment_id": "EXP-REC"})
+    repo.attach_arm_run(StudyArmRun(arm_id=arm_id, run_id="RUN-REC", status="RUNNING", is_active=True), expected_study_version=repo.get_study("STU-REC").study.resource_version)
+    job = {"job_id": "JOB-REC", "experiment_id": "EXP-REC", "run_id": "RUN-REC", "idempotency_key": f"study:STU-REC:{arm_id}:primary", "status": "completed", "run": {"run_id": "RUN-REC", "status": "COMPLETED", "summary": {"overall_verdict": "WARN"}}}
+    runner = ExperimentStudyRunner(repo, plan=lambda *a, **k: {}, confirm=lambda *a, **k: {}, get_job=lambda job_id: job, list_jobs=lambda: [job])
+    assert runner.recover() == 1
+    recovered = repo.get_study("STU-REC")
+    arm = recovered.find_arm(arm_id)
+    assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_YELLOW"
+    assert arm.verdict_detail["summary"]["overall_verdict"] == "WARN"
+    assert recovered.arm_runs[0].status == "COMPLETED"
+
+
 def test_rollback_retry_reuses_stable_caller_bound_idempotency_key():
     from dataclasses import replace
 
