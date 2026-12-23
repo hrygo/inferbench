@@ -62,12 +62,12 @@ const STAGE_METRICS = [
 ];
 
 const INSIGHT_DEFS = [
-  ["cold_vs_warm_speedup", "Cold/Warm 加速", "x"],
-  ["best_goodput_rps", "最佳 Goodput", "rps"],
-  ["single_stream_tps_max", "单流 TPS 峰值", "tps"],
-  ["bg_decode_itl_p95_ms", "BG Decode ITL P95", "ms"],
-  ["burst_prefill_ttft_p95_ms", "Burst Prefill TTFT P95", "ms"],
-  ["tool_call_valid_rate", "ToolCall 合格率", "rate"]
+  ["cold_vs_warm_speedup", "冷热缓存加速", "x", "Warm 相对 Cold 加速比"],
+  ["best_goodput_rps", "最佳有效吞吐", "rps", "达标 Goodput"],
+  ["single_stream_tps_max", "单流峰值速度", "tps", "单并发生成速率"],
+  ["bg_decode_itl_p95_ms", "后台解码 ITL P95", "ms", "并发干扰下字间延迟"],
+  ["burst_prefill_ttft_p95_ms", "突发首字 TTFT P95", "ms", "突发请求首字延迟"],
+  ["tool_call_valid_rate", "工具调用合格率", "rate", "ToolCall 解析通过率"]
 ];
 
 const EXP_LABELS = {

@@ -125,16 +125,26 @@ function init() {
   });
 
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
-  ui.tokenInput.value = getToken();
+  const savedToken = getToken();
+  ui.tokenInput.value = savedToken;
   ui.qpTarget.value = getLastTargetsText();
   ui.btnRefresh.disabled = true;
-  setHealthIdle("未连接");
-  void probePublicHealth();
 
-  if (ui.tokenInput.value) {
+  if (savedToken) {
+    document.documentElement.dataset.boot = "restoring";
     ui.connectProgress.textContent = "正在恢复连接…";
-    void attemptConnect(ui.tokenInput.value, true);
+    void attemptConnect(savedToken, true);
+  } else {
+    delete document.documentElement.dataset.boot;
+    setHealthIdle("未连接");
+    void probePublicHealth();
   }
+
+  window.requestAnimationFrame(() => {
+    window.requestAnimationFrame(() => {
+      delete document.documentElement.dataset.booting;
+    });
+  });
 }
 
 init();

@@ -42,24 +42,54 @@ function shellSingleQuote(value) {
 function buildOnboardingGuide() {
   const origin = controlOrigin();
   return [
-    "# 1) 在工作目录解压管理员发送的 inferbench-agent-skills.zip",
-    "#    建议将包内 AGENTS.md 放到工作目录根目录，技能目录放到 .agents/skills/",
-    "mkdir -p .agents/skills \\",
-    "  && unzip -qo inferbench-agent-skills.zip -d .agents/skills \\",
-    "  && mv -f .agents/skills/AGENTS.md ./AGENTS.md",
+    "# 1. 解压 Skills",
+    "mkdir -p .agents/skills && unzip -qo inferbench-agent-skills.zip -d .agents/skills && mv -f .agents/skills/AGENTS.md ./AGENTS.md",
     "",
-    "# 2) 配置控制面地址与个人访问令牌（将 <YOUR_PERSONAL_TOKEN> 替换为管理员发送的密钥）",
+    "# 2. 配置环境变量（替换 <YOUR_PERSONAL_TOKEN>）",
     "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
     "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'",
     "",
-    "# 3) 校验连通性与身份（返回个人用户名与角色即接入成功）",
+    "# 3. 校验连通性",
     "curl -fsS -H \"X-Cluster-Token: $INFERBENCH_TOKEN\" \"$INFERBENCH_CONTROL_URL/v1/me\""
   ].join("\n");
+}
+
+function highlightShellGuide(text) {
+  return String(text || "").split("\n").map((line) => {
+    if (!line) return "";
+    if (/^\s*#/.test(line)) {
+      return '<span class="sh-comment">' + esc(line) + '</span>';
+    }
+    const tokenRe = /('[^']*'|"[^"]*"|\$[A-Z_][A-Z0-9_]*|\b(?:export|mkdir|unzip|mv|curl)\b|\b(?:INFERBENCH_CONTROL_URL|INFERBENCH_TOKEN)\b|\s-[A-Za-z]+|&&)/g;
+    let out = "";
+    let last = 0;
+    let m;
+    while ((m = tokenRe.exec(line)) !== null) {
+      if (m.index > last) out += esc(line.slice(last, m.index));
+      const tok = m[0];
+      if (tok[0] === "'" || tok[0] === '"') {
+        const inner = esc(tok).replace(/(&lt;YOUR_PERSONAL_TOKEN&gt;)/g, '<span class="sh-placeholder">$1</span>');
+        out += '<span class="sh-str">' + inner + '</span>';
+      } else if (tok[0] === "$" || /^INFERBENCH_/.test(tok)) {
+        out += '<span class="sh-var">' + esc(tok) + '</span>';
+      } else if (tok === "&&") {
+        out += '<span class="sh-op">' + esc(tok) + '</span>';
+      } else if (/^\s-/.test(tok)) {
+        out += tok[0] + '<span class="sh-flag">' + esc(tok.slice(1)) + '</span>';
+      } else {
+        out += '<span class="sh-cmd">' + esc(tok) + '</span>';
+      }
+      last = tokenRe.lastIndex;
+    }
+    if (last < line.length) out += esc(line.slice(last));
+    return out;
+  }).join("\n");
 }
 
 function syncControlUrlViews(sourceEl) {
   const origin = controlOrigin();
   const guide = buildOnboardingGuide();
+  const guideHtml = highlightShellGuide(guide);
   const loopback = isLoopbackOrigin(origin);
   ["users-issued-control-url", "users-account-control-url"].forEach((id) => {
     const input = $(id);
@@ -70,9 +100,9 @@ function syncControlUrlViews(sourceEl) {
     if (warn) warn.hidden = !loopback;
   });
   const issuedGuide = $("users-issued-guide");
-  if (issuedGuide) issuedGuide.textContent = guide;
+  if (issuedGuide) issuedGuide.innerHTML = guideHtml;
   const accGuide = $("users-onboarding-guide");
-  if (accGuide) accGuide.textContent = guide;
+  if (accGuide) accGuide.innerHTML = guideHtml;
 }
 
 function userAvatarTone(name) {
