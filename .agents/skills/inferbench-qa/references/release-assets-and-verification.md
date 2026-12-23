@@ -26,7 +26,7 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 �
 
 ## 3. 发布前终检命令
 
-以下第 1–2 项是默认必跑门禁；第 3–4 项属于 Docker / QEMU 运行态重型校验，仅在用户明确要求后执行，执行后按 `SKILL.md` 约定向 `var/verification-state/inferbench-qa.jsonl` 追加记录。
+以下第 1–2 项是默认必跑门禁；第 3–5 项属于 Docker / QEMU / Kubernetes 运行态重型校验，仅在用户明确要求后执行，执行后按 `SKILL.md` 约定向 `var/verification-state/inferbench-qa.jsonl` 追加记录。
 
 ```bash
 # 1) 资产集合与完整性
