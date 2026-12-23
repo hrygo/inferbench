@@ -251,8 +251,71 @@ def test_rollback_stale_failed_publish_and_success(tmp_path):
     calls["rollback"] = True
     rolled = svc.rollback(sid, expected_version=ver, reason="latency regression", actor="ops")
     assert rolled["study"]["status"] == "ROLLED_BACK"
-    assert rolled["baseline_arm_id"] == b.arms[0].arm_id and calls["switches"] == [b.arms[0].arm_id] * 2
+    assert rolled["baseline_arm_id"] == b.arms[0].arm_id and calls["switches"] == [b.arms[0].arm_id]
+    journal = repo.get_rollback_journal(sid)
+    assert journal["phase"] == "completed" and journal["baseline_arm_id"] == b.arms[0].arm_id
     assert "study.rolled_back" in events and len(rolled["snapshot_sha256"]) == 64
+
+
+def test_rollback_crash_after_external_publish_resumes_same_key_and_idempotent_completion(tmp_path):
+    from tests.inferbench.test_study_workflow import _publication
+    repo, b, svc, _events, calls = _publication(tmp_path, "STU-RB-CRASH")
+    sid = b.study.study_id
+    promoted = svc.promote(sid, expected_version=2, phase="all", idempotency_key="publish")
+    version = promoted["resource_version"]
+    keys = []
+    def rollback_publish(study, key):
+        keys.append(key)
+        return {"ok": True}
+    svc.rollback_publisher = rollback_publish
+    original_advance = repo.advance_rollback_journal
+    def crash_before_record(study_id, **kwargs):
+        if kwargs["to_phase"] == "published":
+            raise RuntimeError("simulated crash after external publish")
+        return original_advance(study_id, **kwargs)
+    repo.advance_rollback_journal = crash_before_record
+    try:
+        with pytest.raises(RuntimeError, match="simulated crash"):
+            svc.rollback(sid, expected_version=version, reason="regression")
+        bundle = repo.get_study(sid)
+        assert bundle.study.status.value == "PROMOTED"
+        assert repo.get_rollback_journal(sid)["phase"] == "baseline_switched"
+        assert len(calls["switches"]) == 1 and len(keys) == 1
+    finally:
+        repo.advance_rollback_journal = original_advance
+    rolled = svc.rollback(sid, expected_version=version, reason="regression")
+    assert rolled["study"]["status"] == "ROLLED_BACK"
+    assert len(calls["switches"]) == 1 and len(keys) == 2 and keys[0] == keys[1]
+    assert repo.get_rollback_journal(sid)["phase"] == "completed"
+    replay = svc.rollback(sid, expected_version=version, reason="regression")
+    assert replay["idempotent"] is True and replay["study"]["status"] == "ROLLED_BACK"
+    assert len(keys) == 2 and len(calls["switches"]) == 1
+
+
+def test_rollback_cas_conflict_after_external_success_can_reconcile_without_repeating_actions(tmp_path):
+    from inferbench.ports.errors import OptimisticLockError
+    from tests.inferbench.test_study_workflow import _publication
+    repo, b, svc, _events, calls = _publication(tmp_path, "STU-RB-CONFLICT")
+    sid = b.study.study_id
+    promoted = svc.promote(sid, expected_version=2, phase="all", idempotency_key="publish")
+    version = promoted["resource_version"]
+    original_complete = repo.complete_study_rollback
+    def conflicting_complete(study_id, **kwargs):
+        repo.update_study(sid, expected_version=kwargs["expected_version"], updates={"verdict_rationale": "concurrent review note"})
+        return original_complete(study_id, **kwargs)
+    repo.complete_study_rollback = conflicting_complete
+    try:
+        with pytest.raises(OptimisticLockError):
+            svc.rollback(sid, expected_version=version, reason="latency regression")
+        assert repo.get_study(sid).study.status.value == "PROMOTED"
+        journal = repo.get_rollback_journal(sid)
+        assert journal["phase"] == "published" and "OptimisticLockError" in journal["last_error"]
+        assert len(calls["switches"]) == 1
+    finally:
+        repo.complete_study_rollback = original_complete
+    rolled = svc.rollback(sid, expected_version=version + 1, reason="latency regression")
+    assert rolled["study"]["status"] == "ROLLED_BACK" and rolled["resource_version"] == version + 2
+    assert len(calls["switches"]) == 1 and repo.get_rollback_journal(sid)["phase"] == "completed"
 
 
 def test_wait_gate_sse_redacts_token_and_resume_binds_fingerprint_without_blank_token_bypass(tmp_path):

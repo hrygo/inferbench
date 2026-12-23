@@ -6,6 +6,7 @@ import secrets
 
 from inferbench.adapters.storage.study_state_guards import _loads
 from inferbench.domain import study as _study
+from inferbench.ports.errors import OptimisticLockError
 
 
 class StudyLifecycleMixin:
@@ -87,6 +88,66 @@ class StudyLifecycleMixin:
             secret = secrets.token_hex(32)
             conn.execute("INSERT INTO study_runtime_secrets(name, secret) VALUES ('gate_hmac', ?)", (secret,))
             return secret
+
+    def get_rollback_journal(self, study_id: str):
+        with self._connect() as conn:
+            return conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+
+    def begin_study_rollback(self, study_id: str, *, expected_version: int, baseline_arm_id: str, reason: str, actor: str, stable_key: str, rollback_key_hash: str, snapshot: dict, snapshot_sha256: str):
+        with self._write_lock, self._connect() as conn:
+            row = self._ensure_version(conn, study_id, expected_version)
+            if row["status"] != "PROMOTED" or row["rollback_baseline_arm_id"] != baseline_arm_id:
+                raise ValueError("rollback intent requires the promoted Study and its configured baseline")
+            existing = conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+            if existing is not None:
+                if existing["stable_key"] != stable_key or existing["baseline_arm_id"] != baseline_arm_id:
+                    raise ValueError("a different rollback is already recorded for this Study")
+                return existing
+            now = _study.utc_now()
+            conn.execute(
+                "INSERT INTO study_rollback_journal (study_id,target_version,baseline_arm_id,reason,actor_name,stable_key,rollback_key_hash,snapshot_json,snapshot_sha256,phase,last_error,created_at,updated_at) "
+                "VALUES (?,?,?,?,?,?,?,?,?,'prepared','',?,?)",
+                (study_id, int(expected_version), baseline_arm_id, reason, actor, stable_key, rollback_key_hash, json.dumps(snapshot, ensure_ascii=False, sort_keys=True), snapshot_sha256, now, now),
+            )
+            return conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+
+    def advance_rollback_journal(self, study_id: str, *, expected_version: int, from_phase: str, to_phase: str):
+        allowed = {"prepared": {"baseline_switched", "published"}, "baseline_switched": {"published"}}
+        with self._write_lock, self._connect() as conn:
+            self._ensure_version(conn, study_id, expected_version)
+            row = conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+            if row is None:
+                raise ValueError("rollback intent is missing")
+            if row["phase"] == to_phase:
+                return row
+            if row["phase"] != from_phase or to_phase not in allowed.get(from_phase, set()):
+                raise ValueError(f"invalid rollback journal transition: {row['phase']} -> {to_phase}")
+            conn.execute("UPDATE study_rollback_journal SET phase=?,last_error='',updated_at=? WHERE study_id=?", (to_phase, _study.utc_now(), study_id))
+            return conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+
+    def record_rollback_error(self, study_id: str, error: str) -> None:
+        with self._write_lock, self._connect() as conn:
+            conn.execute("UPDATE study_rollback_journal SET last_error=?,updated_at=? WHERE study_id=?", (str(error)[:1000], _study.utc_now(), study_id))
+
+    def complete_study_rollback(self, study_id: str, *, expected_version: int, baseline_arm_id: str, reason: str):
+        with self._write_lock, self._connect() as conn:
+            row = self._ensure_version(conn, study_id, expected_version)
+            journal = conn.execute("SELECT * FROM study_rollback_journal WHERE study_id=?", (study_id,)).fetchone()
+            if journal is None or journal["phase"] != "published" or journal["baseline_arm_id"] != baseline_arm_id:
+                raise ValueError("rollback completion requires published external compensation progress")
+            old = _study.StudyStatus(row["status"])
+            _study.assert_study_transition(old, _study.StudyStatus.ROLLED_BACK)
+            now = _study.utc_now()
+            cur = conn.execute(
+                "UPDATE studies SET status='ROLLED_BACK', pending_gate_kind='none', pending_target_id=NULL, "
+                "rollback_baseline_arm_id=?, verdict_rationale=?, resource_version=resource_version+1, updated_at=? "
+                "WHERE study_id=? AND resource_version=?",
+                (baseline_arm_id, reason, now, study_id, expected_version),
+            )
+            if cur.rowcount != 1:
+                raise OptimisticLockError("Study changed while committing rollback")
+            conn.execute("UPDATE study_rollback_journal SET phase='completed',last_error='',updated_at=?,completed_at=? WHERE study_id=?", (now, now, study_id))
+            return self._row_to_study(conn.execute("SELECT * FROM studies WHERE study_id=?", (study_id,)).fetchone())
 
     def delete_study(self, study_id: str, *, expected_study_version: int) -> None:
         with self._write_lock, self._connect() as conn:

@@ -277,6 +277,8 @@ class StudyPublicationService:
             return self._rollback_locked(study_id, expected_version=expected_version, reason=reason, actor=actor, idempotency_key=idempotency_key)
 
     def _rollback_locked(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human", idempotency_key: str = "") -> dict[str, Any]:
+        if hasattr(self.repo, "begin_study_rollback"):
+            return self._rollback_journaled(study_id, expected_version=expected_version, reason=reason, actor=actor, idempotency_key=idempotency_key)
         bundle = self.repo.get_study(study_id)
         study = bundle.study
         if study.status != StudyStatus.PROMOTED:
@@ -334,4 +336,73 @@ class StudyPublicationService:
             "snapshot": snapshot,
             "snapshot_sha256": snapshot_sha,
             "resource_version": rolled.resource_version,
+        }
+
+    def _rollback_journaled(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human", idempotency_key: str = "") -> dict[str, Any]:
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        stable_key = idempotency_key.strip() or f"rollback:{study_id}:{study.sealed_summary_sha256 or ''}:{study.rollback_baseline_arm_id or ''}"
+        rollback_key_hash = hashlib.sha256(stable_key.encode("utf-8")).hexdigest()[:16]
+        journal = self.repo.get_rollback_journal(study_id)
+        if journal is not None and journal["phase"] == "completed":
+            if journal["stable_key"] != stable_key:
+                raise ValueError("Study was rolled back with a different idempotency key")
+            baseline = bundle.find_arm(journal["baseline_arm_id"])
+            if baseline is None:
+                raise KeyError(journal["baseline_arm_id"])
+            return {
+                "study": study.to_dict(), "baseline_arm_id": baseline.arm_id, "baseline": baseline.to_dict(),
+                "snapshot": json.loads(journal["snapshot_json"]), "snapshot_sha256": journal["snapshot_sha256"],
+                "resource_version": study.resource_version, "idempotent": True,
+            }
+        if study.status != StudyStatus.PROMOTED:
+            raise ValueError("rollback requires StudyStatus.PROMOTED")
+        if study.resource_version != int(expected_version):
+            raise OptimisticLockError("study resource_version mismatch")
+        baseline_id = study.rollback_baseline_arm_id
+        if not baseline_id:
+            raise ValueError("rollback_baseline_arm_id is required before rollback")
+        baseline = bundle.find_arm(baseline_id)
+        if baseline is None:
+            raise KeyError(baseline_id)
+        snapshot = {
+            "study_id": study_id, "baseline_arm_id": baseline.arm_id, "baseline_label": baseline.label,
+            "sealed_summary_sha256": study.sealed_summary_sha256, "reason": reason, "actor": actor, "rolled_back_at": utc_now(),
+        }
+        snapshot_sha = hashlib.sha256(json.dumps(snapshot, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest()
+        journal = self.repo.begin_study_rollback(
+            study_id, expected_version=expected_version, baseline_arm_id=baseline.arm_id, reason=reason, actor=actor,
+            stable_key=stable_key, rollback_key_hash=rollback_key_hash, snapshot=snapshot, snapshot_sha256=snapshot_sha,
+        )
+        snapshot = json.loads(journal["snapshot_json"])
+        snapshot_sha = journal["snapshot_sha256"]
+        phase = journal["phase"]
+        if phase == "prepared":
+            if self.baseline_switcher is not None and self.baseline_switcher(study, baseline) is False:
+                error = "baseline switch failed"
+                self.repo.record_rollback_error(study_id, error)
+                raise RuntimeError(error)
+            journal = self.repo.advance_rollback_journal(study_id, expected_version=expected_version, from_phase="prepared", to_phase="baseline_switched")
+            phase = journal["phase"]
+        if phase == "baseline_switched":
+            if self.rollback_publisher is not None:
+                outcome = self.rollback_publisher(study, f"rollback:{study_id}:{rollback_key_hash}")
+                outcome_dict = self._result_dict(outcome) if outcome is not None else {"ok": True}
+                if outcome_dict.get("ok") is False:
+                    error = "rollback publication failed: " + str(outcome_dict.get("error") or "")
+                    self.repo.record_rollback_error(study_id, error)
+                    raise RuntimeError(error)
+            journal = self.repo.advance_rollback_journal(study_id, expected_version=expected_version, from_phase="baseline_switched", to_phase="published")
+            phase = journal["phase"]
+        if phase != "published":
+            raise RuntimeError(f"rollback journal has unexpected phase: {phase}")
+        try:
+            rolled = self.repo.complete_study_rollback(study_id, expected_version=expected_version, baseline_arm_id=baseline.arm_id, reason=reason)
+        except Exception as exc:
+            self.repo.record_rollback_error(study_id, f"{type(exc).__name__}: {exc}")
+            raise
+        self._emit("study.rolled_back", {"study_id": study_id, "baseline_arm_id": baseline.arm_id, "snapshot_sha256": snapshot_sha, "resource_version": rolled.resource_version})
+        return {
+            "study": rolled.to_dict(), "baseline_arm_id": baseline.arm_id, "baseline": baseline.to_dict(),
+            "snapshot": snapshot, "snapshot_sha256": snapshot_sha, "resource_version": rolled.resource_version,
         }

@@ -122,3 +122,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_study_arm_runs_active ON study_arm_runs(ar
 CREATE UNIQUE INDEX IF NOT EXISTS idx_studies_publish_idem ON studies(publish_idempotency_key) WHERE publish_idempotency_key IS NOT NULL AND publish_idempotency_key != '';
 CREATE TABLE IF NOT EXISTS study_runtime_secrets (name TEXT PRIMARY KEY, secret TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_study_waivers_study ON study_waivers(study_id);
+
+-- Durable, crash-resumable rollback intent. External baseline/publication actions
+-- use stable keys; local terminal transition and journal completion commit together.
+CREATE TABLE IF NOT EXISTS study_rollback_journal (
+    study_id TEXT PRIMARY KEY REFERENCES studies(study_id) ON DELETE RESTRICT,
+    target_version INTEGER NOT NULL,
+    baseline_arm_id TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    actor_name TEXT NOT NULL,
+    stable_key TEXT NOT NULL,
+    rollback_key_hash TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL,
+    snapshot_sha256 TEXT NOT NULL,
+    phase TEXT NOT NULL CHECK (phase IN ('prepared','baseline_switched','published','completed')),
+    last_error TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
