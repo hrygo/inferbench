@@ -310,9 +310,10 @@ def test_offline_kit_and_installer_ship_agents_md_and_all_ten_skills(tmp_path: P
 
     repo_root = Path(__file__).resolve().parents[2]
     install_ctrl = (repo_root / "deploy" / "install-control.sh").read_text(encoding="utf-8")
-    assert "${INSTALL_HOME}/.agents/AGENTS.md" in install_ctrl
-    assert "${USER_SKILLS_DIR}/AGENTS.md" in install_ctrl
-    assert "${DSH_SKILLS_TARGET}/AGENTS.md" in install_ctrl
+    assert 'link_skills_bundle "${INSTALL_HOME}/.agents/skills" "$INSTALL_OWNER" "${INSTALL_HOME}/.agents"' in install_ctrl
+    assert 'link_skills_bundle "$DSH_SKILLS_TARGET"' in install_ctrl
+    assert 'ln -sfn "${CUR_LINK}/AGENTS.md" "${skills_dir}/AGENTS.md"' in install_ctrl
+    assert 'ln -sfn "${CUR_LINK}/AGENTS.md" "${parent_agents_dir}/AGENTS.md"' in install_ctrl
     assert 'ADMIN_LABEL="${INSTALL_USER:-initial-admin}"' in install_ctrl
 
     app_users_js = (repo_root / "inferbench" / "interfaces" / "web_ui" / "app-users.js").read_text(encoding="utf-8")

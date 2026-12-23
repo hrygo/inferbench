@@ -164,6 +164,7 @@ def _manifest(root: Path | None) -> dict[str, Any]:
         "skills": skills,
         "endpoints": {
             "manifest": "/v1/agent/manifest",
+            "agents_md": "/v1/agent/agents-md",
             "skill": "/v1/agent/skills/{name}",
             "tool_contract": "/v1/agent/tool-contract",
             "bundle": "/v1/agent/bundle",
@@ -171,7 +172,7 @@ def _manifest(root: Path | None) -> dict[str, Any]:
         },
         "usage": [
             "Send your personal token as X-Cluster-Token or Authorization: Bearer.",
-            "Read skills[].path for SKILL.md and references, or download /v1/agent/bundle as zip.",
+            "Read /v1/agent/agents-md and skills[].path for AGENTS.md, SKILL.md and references, or download /v1/agent/bundle as zip.",
             "Call the Control Plane using /v1/agent/tool-contract or /openapi.json.",
         ],
     }
@@ -186,6 +187,21 @@ def build_agent_router(*, auth_dependencies: list[Any], skills_dir: Path | str |
     @router.get("/v1/agent/manifest")
     def agent_manifest() -> dict[str, Any]:
         return _manifest(_resolve_skills_root(skills_dir))
+
+    @router.get("/v1/agent/agents-md")
+    def agent_agents_md() -> dict[str, Any]:
+        root = _resolve_skills_root(skills_dir)
+        agents_md = _resolve_agents_md(root)
+        if agents_md is None:
+            raise HTTPException(
+                status_code=404,
+                detail="AGENTS.md is not available on this Control Plane",
+            )
+        return {
+            "available": True,
+            "filename": "AGENTS.md",
+            "content": agents_md.read_text(encoding="utf-8"),
+        }
 
     @router.get("/v1/agent/skills/{name}")
     def agent_skill(name: str) -> dict[str, Any]:

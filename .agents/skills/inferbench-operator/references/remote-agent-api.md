@@ -28,6 +28,9 @@ AUTH="X-Cluster-Token: $INFERBENCH_TOKEN"
 # 控制面能力、skills 索引、工具契约与 OpenAPI 地址
 curl -sS -H "$AUTH" "$BASE/v1/agent/manifest"
 
+# AGENTS.md 指南正文
+curl -sS -H "$AUTH" "$BASE/v1/agent/agents-md"
+
 # 单个 skill 的 SKILL.md 与 references（JSON files[]）
 curl -sS -H "$AUTH" "$BASE/v1/agent/skills/inferbench-operator"
 

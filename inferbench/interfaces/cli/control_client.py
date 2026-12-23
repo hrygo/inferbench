@@ -165,17 +165,24 @@ class ControlPlaneHttpClient:
             raise ControlApiError(0, str(exc.reason)) from exc
 
     def download_file(self, path: str, output_path: Path, *, timeout_sec: float = 300.0) -> Path:
-        req = urllib.request.Request(f"{self.base_url}{path}", headers=self._headers(), method="GET")
+        raw = self.download_bytes(path, timeout_sec=timeout_sec)
         output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(raw)
+        return output_path
+
+    def download_bytes(self, path: str, *, timeout_sec: float = 60.0) -> bytes:
+        req = urllib.request.Request(f"{self.base_url}{path}", headers=self._headers(), method="GET")
         try:
             with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
-                output_path.write_bytes(resp.read())
-            return output_path
+                return resp.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
             raise ControlApiError(exc.code, detail or exc.reason) from exc
         except urllib.error.URLError as exc:
             raise ControlApiError(0, str(exc.reason)) from exc
+
+    def fetch_agent_bundle_bytes(self, *, timeout_sec: float = 60.0) -> bytes:
+        return self.download_bytes("/v1/agent/bundle", timeout_sec=timeout_sec)
 
     def upload_bytes(
         self,
