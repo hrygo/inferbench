@@ -468,8 +468,13 @@ class ControlPlaneService:
             self._publish_event({"type": "services_synced", **res})
         return res
 
-    def rediscover_service(self, service_id: str) -> dict[str, Any]:
-        """Synchronously re-probe member nodes and refresh persisted routing topology fields."""
+    def rediscover_service(self, service_id: str, *, api_key: str = "") -> dict[str, Any]:
+        """Synchronously re-probe member nodes and refresh persisted routing topology fields.
+
+        The optional inference api_key is used only for the manual-URL probe of
+        a service without node members. It is never persisted, logged, or
+        echoed in response warnings.
+        """
         import dataclasses as _dc
         from datetime import datetime, timezone
 
@@ -535,7 +540,22 @@ class ControlPlaneService:
 
                 urls = svc.effective_entry_urls()
                 if urls:
-                    pr = HttpRoutingProbe().probe(urls[0], timeout_sec=3.0)
+                    engine_hint = str(
+                        getattr(svc, "engine", "")
+                        or (svc.discovered_snapshot or {}).get("engine")
+                        or (svc.user_overrides or {}).get("engine")
+                        or ""
+                    ).strip()
+                    if not engine_hint and str(svc.architecture or "").lower() in (
+                        "sglang", "vllm", "mindie",
+                    ):
+                        engine_hint = str(svc.architecture)
+                    pr = HttpRoutingProbe().probe(
+                        urls[0],
+                        timeout_sec=3.0,
+                        engine=engine_hint,
+                        api_key=str(api_key or ""),
+                    )
                     if pr.reachable and not pr.skipped_due_auth and not pr.conflict:
                         owner = pr.dp_routing_owner
                         if owner in ("unknown", "none") and int(pr.effective_dp_size) > 1:
@@ -554,9 +574,20 @@ class ControlPlaneService:
                         )
                         self.service_repo.upsert_service(updated)
                         probed += 1
+                    elif pr.skipped_due_auth:
+                        warnings.append(
+                            f"entry URL probe returned HTTP {pr.status_code}: manual URL services "
+                            "store no inference credentials; pass optional api_key in this "
+                            "rediscovery request (in memory only) or allow the management probe"
+                        )
+                    elif pr.conflict:
+                        warnings.append(
+                            "entry URL probe reported conflicting dp_size/attn_dp_size; "
+                            "kept previous routing metadata"
+                        )
                     else:
                         warnings.append(
-                            "entry URL routing probe unavailable or auth-denied; kept previous routing metadata"
+                            "entry URL routing probe unavailable; kept previous routing metadata"
                         )
             except Exception as exc:
                 warnings.append(f"entry URL routing probe failed: {type(exc).__name__}")

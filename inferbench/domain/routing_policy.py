@@ -49,6 +49,7 @@ class DPRoutingPolicy:
 
     dp_routing_owner: str = "unknown"
     effective_dp_size: int = 1
+    attn_dp_size: int = 1
     routing_mode: str = "disabled"
     wire_mode: str = "none"
     url_routing_mode: str = "single"
@@ -60,6 +61,7 @@ class DPRoutingPolicy:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "effective_dp_size", max(1, int(self.effective_dp_size or 1)))
+        object.__setattr__(self, "attn_dp_size", max(1, int(self.attn_dp_size or 1)))
         object.__setattr__(self, "dp_routing_owner", _pick(self.dp_routing_owner, DP_ROUTING_OWNERS, "unknown"))
         object.__setattr__(self, "routing_mode", _pick(self.routing_mode, ROUTING_MODES, "disabled"))
         object.__setattr__(self, "wire_mode", _pick(self.wire_mode, WIRE_MODES, "none"))
@@ -89,6 +91,7 @@ class DPRoutingPolicy:
         return {
             "dp_routing_owner": self.dp_routing_owner,
             "effective_dp_size": int(self.effective_dp_size),
+            "attn_dp_size": int(self.attn_dp_size),
             "routing_mode": self.routing_mode,
             "wire_mode": self.wire_mode,
             "url_routing_mode": self.url_routing_mode,
@@ -107,6 +110,7 @@ class DPRoutingPolicy:
         return cls(
             dp_routing_owner=str(raw.get("dp_routing_owner") or "unknown"),
             effective_dp_size=int(raw.get("effective_dp_size") or 1),
+            attn_dp_size=int(raw.get("attn_dp_size") or 1),
             routing_mode=str(raw.get("routing_mode") or "disabled"),
             wire_mode=str(raw.get("wire_mode") or "none"),
             url_routing_mode=str(raw.get("url_routing_mode") or "single"),
@@ -406,6 +410,7 @@ def resolve_routing_policy(
     policy = DPRoutingPolicy(
         dp_routing_owner=owner,
         effective_dp_size=eff,
+        attn_dp_size=attn,
         routing_mode=routing_mode,
         wire_mode=wire_mode,
         url_routing_mode=url_mode,

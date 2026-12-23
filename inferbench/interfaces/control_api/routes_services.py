@@ -40,9 +40,10 @@ def build_services_router(
 
     @router.post("/v1/services/{service_id}/rediscover", dependencies=admin_deps)
     @router.post("/api/v1/services/{service_id}/rediscover", dependencies=admin_deps)
-    def rediscover_service(service_id: str) -> dict[str, Any]:
+    def rediscover_service(service_id: str, body: dict[str, Any] | None = None) -> dict[str, Any]:
         try:
-            return service.rediscover_service(service_id)
+            api_key = str((body or {}).get("api_key") or "").strip()
+            return service.rediscover_service(service_id, api_key=api_key)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except ServiceConflictError as exc:

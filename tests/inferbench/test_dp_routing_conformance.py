@@ -162,3 +162,33 @@ def test_metrics_merge_and_skew_starvation() -> None:
     assert merged["dp_rank_distribution"] == {"0": 2, "1": 1, "unrouted": 3}
     assert merged["dp_rank_fallback_count"] == 1 and merged["shards_tainted"] == [0]
     assert merged["shards_fallback_count"] == 1 and merged["routing_degraded"] and merged["tainted"]
+
+
+def test_attn_dp_size_survives_stage_a_without_gate0_probe() -> None:
+    from inferbench.adapters.loadgen.runtime_routing import (
+        PreparedRouting,
+        attach_routing_metadata,
+    )
+
+    resolved = resolve_routing_policy(
+        routing_sensitivity="stateless_load", dp_routing_owner="client_routed",
+        effective_dp_size=4, attn_dp_size=4, routing_wire_protocol="json_body",
+    )
+    assert resolved.policy.attn_dp_size == 4
+    executor = RoutingExecutor(resolved.policy)
+    prepared = PreparedRouting(
+        executor=executor,
+        policy=resolved.policy,
+        routing_sensitivity="stateless_load",
+        resolution_source=resolved.resolution_source,
+        warnings=list(resolved.warnings),
+        gate0_probe=None,
+    )
+    meta = attach_routing_metadata({}, prepared)
+    assert meta["attn_dp_size"] == 4
+    assert meta["dp_rank_routing"]["attn_dp_size"] == 4
+
+    probe = {"attn_dp_size": 2, "effective_dp_size": 2, "dp_routing_owner": "client_routed"}
+    prepared.gate0_probe = probe
+    meta = attach_routing_metadata({}, prepared)
+    assert meta["attn_dp_size"] == 2

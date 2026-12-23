@@ -159,18 +159,6 @@ class WireProtocolStrategy:
         return classify_routing_rejection(status_code, error_body)
 
 
-class _JsonBodyWire(WireProtocolStrategy):
-    pass
-
-
-class _HttpHeaderWire(WireProtocolStrategy):
-    pass
-
-
-class _NoWire(WireProtocolStrategy):
-    pass
-
-
 WIRE_STRATEGIES: dict[str, WireProtocolStrategy] = {
     "json_body": WireProtocolStrategy("json_body"),
     "http_header": WireProtocolStrategy("http_header"),

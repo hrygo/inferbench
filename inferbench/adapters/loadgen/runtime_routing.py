@@ -457,8 +457,14 @@ def attach_routing_metadata(
     out["tainted"] = bool(out.get("tainted", False))
     out["dp_routing_owner"] = policy.dp_routing_owner
     out["effective_dp_size"] = int(policy.effective_dp_size)
-    out["attn_dp_size"] = int(
-        (prepared.gate0_probe or {}).get("attn_dp_size", 1) or 1
+    probe_attn = (prepared.gate0_probe or {}).get("attn_dp_size")
+    out["attn_dp_size"] = max(
+        1,
+        int(
+            probe_attn
+            if probe_attn is not None
+            else getattr(policy, "attn_dp_size", 1) or 1
+        ),
     )
     if prepared.gate0_probe is not None:
         out["gate0_probe"] = dict(prepared.gate0_probe)

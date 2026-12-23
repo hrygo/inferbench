@@ -144,6 +144,8 @@ class RoutingExecutor:
         self.dp_rank_fallback_count = 0
         self.url_route_fallback_count = 0
         self.routing_retry_overhead_ms = 0.0
+        # Number of wire-level routing injections attempted, not logical requests:
+        # prepare() increments again for URL/DP retry attempts that re-send fields.
         self.injected_count = 0
         self.routed_completed = 0
         self.unrouted_completed = 0
@@ -262,8 +264,6 @@ class RoutingExecutor:
             if seq is None:
                 seq = self.allocate_seq()
             key = self._session_key(req)
-            if key and self.policy.injects_session_header and self.policy.session_id_header is not None:
-                pass
             needs_key = self._requires_session_key()
             if self.routing_sensitivity == "session_affinity_required" and needs_key and not key:
                 raise MissingSessionKeyError(
@@ -569,9 +569,6 @@ class RoutingExecutor:
                 "mode": p.routing_mode,
                 "target_kind": self.legacy_target_kind,
                 "detected_dp_size": int(p.effective_dp_size),
-                "session_id_header": p.session_id_header,
-                "routing_mode": p.routing_mode,
-                "wire_mode": p.wire_mode,
                 "injected_count": int(self.injected_count),
                 "fallback_count": int(self.dp_rank_fallback_count),
                 "disabled_after_rejection": bool(self.fallback_active),
@@ -587,19 +584,8 @@ class RoutingExecutor:
 
     def stage_metrics(self) -> dict[str, Any]:
         with self._lock:
-            p = self.policy
-            snap = self.shard_metrics()
             return {
                 **self.routing_metadata(),
-                "dp_rank_distribution": snap["dp_rank_distribution"],
-                "dp_rank_fallback_count": snap["dp_rank_fallback_count"],
-                "url_route_fallback_count": snap["url_route_fallback_count"],
-                "routing_retry_overhead_ms": snap["routing_retry_overhead_ms"],
-                "tainted": snap["tainted"],
-                "taint_reason": snap["taint_reason"],
-                "routing_degraded": snap["routing_degraded"],
-                "routed_completed": snap["routed_completed"],
-                "unrouted_completed": snap["unrouted_completed"],
-                "dp_routing_owner": p.dp_routing_owner,
-                "effective_dp_size": int(p.effective_dp_size),
+                "routed_completed": int(self.routed_completed),
+                "unrouted_completed": int(self.unrouted_completed),
             }
