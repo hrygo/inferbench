@@ -227,3 +227,37 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
     with pytest.raises(ValueError, match="Unsafe path"):
         sync_remote_skills_bundle(_BadZipClient(), tmp_path / "zipslip" / "skills")
 
+
+def test_setup_sync_replaces_existing_external_symlinks_safely(tmp_path: Path) -> None:
+    """Running `inferbench setup` on a control host with installer symlinks must not fail or mutate `/opt/...`."""
+    opt_current = tmp_path / "opt-current"
+    (opt_current / ".agents" / "skills" / "inferbench-operator").mkdir(parents=True)
+    orig_agents = opt_current / "AGENTS.md"
+    orig_skill = opt_current / ".agents" / "skills" / "inferbench-operator" / "SKILL.md"
+    orig_agents.write_text("# Original Opt AGENTS\n", encoding="utf-8")
+    orig_skill.write_text("# Original Opt Skill\n", encoding="utf-8")
+
+    skills_dir = tmp_path / "user-home" / ".agents" / "skills"
+    skills_dir.mkdir(parents=True)
+    (skills_dir / "AGENTS.md").symlink_to(orig_agents)
+    (skills_dir / "inferbench-operator").symlink_to(opt_current / ".agents" / "skills" / "inferbench-operator")
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("AGENTS.md", "# Synced AGENTS\n")
+        zf.writestr("inferbench-operator/SKILL.md", "# Synced Skill\n")
+
+    class _Client:
+        def fetch_agent_bundle_bytes(self) -> bytes:
+            return buf.getvalue()
+
+    res = sync_remote_skills_bundle(_Client(), skills_dir)
+    assert res["synced"] is True
+    assert res["skill_count"] == 1
+    assert not (skills_dir / "AGENTS.md").is_symlink()
+    assert (skills_dir / "AGENTS.md").read_text(encoding="utf-8") == "# Synced AGENTS\n"
+    assert not (skills_dir / "inferbench-operator").is_symlink()
+    assert (skills_dir / "inferbench-operator" / "SKILL.md").read_text(encoding="utf-8") == "# Synced Skill\n"
+    # Original installer-managed targets must remain completely untouched.
+    assert orig_agents.read_text(encoding="utf-8") == "# Original Opt AGENTS\n"
+    assert orig_skill.read_text(encoding="utf-8") == "# Original Opt Skill\n"

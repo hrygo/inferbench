@@ -541,13 +541,15 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
       DOCTOR_HOME="$(getent passwd "$DOCTOR_USER" | cut -d: -f6 || true)"
     fi
     if [[ "${EUID:-$(id -u)}" -eq 0 && -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" && -n "$DOCTOR_HOME" && -f "${DOCTOR_HOME}/.config/inferbench/client.env" ]] && command -v su >/dev/null 2>&1; then
-      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "HOME='${DOCTOR_HOME}' '${INSTALL_ROOT}/bin/inferbench' doctor")"; then
-        printf '%s\n' "$DOCTOR_OUT" >&2
+      DOCTOR_HOME_Q="'${DOCTOR_HOME//\'/\'\\\'\'}'"
+      DOCTOR_BIN_Q="'${INSTALL_ROOT//\'/\'\\\'\'}/bin/inferbench'"
+      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "HOME=${DOCTOR_HOME_Q} ${DOCTOR_BIN_Q} doctor")"; then
+        [[ -n "$DOCTOR_OUT" ]] && printf '%s\n' "$DOCTOR_OUT" >&2
         echo "ERROR: installed services failed readiness checks as ${DOCTOR_USER}" >&2
         exit 1
       fi
     elif ! DOCTOR_OUT="$("${INSTALL_ROOT}/bin/inferbench" doctor --token-file "$TOKEN_SOURCE")"; then
-      printf '%s\n' "$DOCTOR_OUT" >&2
+      [[ -n "$DOCTOR_OUT" ]] && printf '%s\n' "$DOCTOR_OUT" >&2
       echo "ERROR: installed services failed readiness checks" >&2
       exit 1
     fi

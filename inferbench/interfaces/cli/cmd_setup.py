@@ -70,6 +70,15 @@ def _write_user_env_file(target: Path, control_url: str, token: str, skills_dir:
     os.replace(tmp, target)
 
 
+def _clear_symlink_chain(skills_root: Path, rel: Path) -> None:
+    """Unlink pre-existing symlinks inside ``skills_root`` (e.g. from install-control.sh)."""
+    cur = skills_root
+    for part in rel.parts:
+        cur = cur / part
+        if cur.is_symlink():
+            cur.unlink()
+
+
 def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) -> dict[str, Any]:
     """Download `/v1/agent/bundle` and safely extract `AGENTS.md` + `inferbench-*` skills."""
     raw = client.fetch_agent_bundle_bytes()
@@ -82,12 +91,15 @@ def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) 
         for info in archive.infolist():
             if info.is_dir():
                 continue
+            if stat.S_ISLNK(info.external_attr >> 16):
+                raise ValueError(f"Unsafe symlink in remote skills bundle: {info.filename}")
             rel = Path(info.filename)
             if rel.is_absolute() or ".." in rel.parts:
                 raise ValueError(f"Unsafe path in remote skills bundle: {info.filename}")
             if rel.as_posix() == "AGENTS.md":
                 # Mirror the documented `unzip -d .agents/skills` layout: the user then
                 # moves AGENTS.md to the working-directory root (PR #42 onboarding flow).
+                _clear_symlink_chain(skills_root, Path("AGENTS.md"))
                 dest = (skills_root / "AGENTS.md").resolve()
                 if not dest.is_relative_to(skills_root):
                     raise ValueError(f"Unsafe AGENTS.md target: {info.filename}")
@@ -97,6 +109,7 @@ def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) 
                 continue
             if not rel.parts or not rel.parts[0].startswith("inferbench-"):
                 continue
+            _clear_symlink_chain(skills_root, rel)
             dest = (skills_root / rel).resolve()
             if not dest.is_relative_to(skills_root):
                 raise ValueError(f"Unsafe skill path in bundle: {info.filename}")
