@@ -1,197 +1,165 @@
-# 1222 · DeepSeek-V4-Flash 线上 AB 双版本、多组正交对照与 AI 网关方案
+# 1222 · DeepSeek-V4-Flash 线上 AB 双路线实验总纲
 
-> **适用日期**：2026-12-22 ｜ **模型**：`deepseek-v4-flash`（FP8-w8a8，`ctx=262144`）｜ **引擎**：SGLang `0.5.18` · `fp8_e4m3` KV · 海光 BW1100（4 卡/实例）
-> **线上拓扑**：`A（纯 TP4 + DSpark b=2）` 与 `B（调优 DP4+EP4 + DSpark b=3）` 双版本并行在服。原版 `DP4+EP4 + b=5` 已退役，仅作为附录历史基线留存。
-> **配套校验工具**：[gate0_and_preflight_1222.py](file://gate0_and_preflight_1222.py)（Gate-0 线协议探测、`/get_server_info` 指纹断言、`POST /flush_cache` 校验）
+> **版本**：`v2.0（正式发版）` ｜ **生效日期**：2026-12-22
+> **适用规格**：`deepseek-v4-flash`（FP8-w8a8，`ctx=262144`）｜ SGLang `0.5.18+dtk2604` ｜ `fp8_e4m3` KV ｜ 海光 BW1100（4 卡/实例）
+> **文档定位**：本文为 **1 主 + 3 子**实验体系的总纲，界定“总—分—总”实验逻辑、各实验臂的参数改动、对照目的与预期目标，以及终局收敛标准。具体启动命令、调优操作与路由实现见配套子文档。
+
+### 文档与工具索引
+
+| 体系角色 | 文件链接 | 涵盖内容 |
+| :--- | :--- | :--- |
+| **子文档 1** | [TP-Only（纯 TP4）参数调优与对照实施手册](./1222-sub1-tp-only-tuning-runbook-2026-12-22.md) | `A0/A1/A2/A3` 及 Wave 2 逐臂参数、启动脚本、压测 SOP 与 `#33614` 应急预案 |
+| **子文档 2** | [DP4+EP4 参数调优与对照实施手册](./1222-sub2-dp4ep4-tuning-runbook-2026-12-22.md) | `Gate-0` 探测、`B0/B1/B2/B3/DP-Prod` 逐臂参数（含 `4×` 分块换算）与上线验收 |
+| **子文档 3** | [DP-Rank 前缀亲和与推理服务侧路由架构设计](./1222-dp-rank-affinity-service-side-plan-2026-12-22.md) | 系统分层边界、引擎内 `prefix_match_bounded` 算法、`sgl-router` 集群化与收敛手册 |
+| **校验工具** | [gate0_and_preflight_1222.py](./specs/1222/gate0_and_preflight_1222.py) | `Gate-0` 三步异 Rank 负对照探测、`/get_server_info` 全臂指纹断言、`POST /flush_cache` 校验 |
 
 ---
 
-## 一、系统架构与分层职责
+## 第一部分【总】：实验逻辑、架构边界与统一标尺
+
+### 1.1 双路线现状与“总—分—总”设计逻辑
+线上两条部署路线具备互补的架构特性（基线数据见附录 A/B）：
+- **路线一 · `TP-Only`（纯 `TP4`）**：单一共享 KV 池（`~4.06M tok`），无跨 Rank 锁步偏斜，稳态解码延迟低；当前瓶颈为 `105K C=8` 热 `TPOT P95 = 71.62 ms`（高于 `≤ 50 ms` 目标），同时单实例 KV 容量相对有限，在 `0.5.18` 上需防范 `#33614` 跨卡采样缺陷。
+- **路线二 · `DP4+EP4`**：4 路独立 KV 池（`~13.51M tok`，**3.3× 容量**），天然免疫 `#33614`，长文冷 Prefill 耗时仅为纯 TP4 的一半以下（`23.7 s` vs `55.8 s`）；此前热 `TPOT P95` 劣化至 `462.39 ms`，源于跨 Rank 缓存漂移、`b=3` 接受率偏斜与大分块锁步阻塞三项可调因素叠加。
+
+为在公平、科学的口径下选出生产最优解，本方案采用**“总—分—总”**三段式推进：
+1. **【总】统一标尺**：锁定公共不变量、AI 网关解耦边界与统一对称测试套件（涵盖 `S2c` 长文高并发 KV 墙场景）。
+2. **【分】独立寻优**：两条路线各自开展严格单变量正交对照，互不干扰，分别收敛出路线内最优版本 **`TP-Best`** 与 **`DP-Prod`**。
+3. **【总】同台收敛**：将 `TP-Best` 与 `DP-Prod` 置于同一台 4 卡宿主机、同一时间窗内背靠背全套复测，按定量门禁完成终局选型、`S4` 长稳摸顶与证据仓入库。
 
 ```mermaid
 flowchart TB
-  subgraph APP["Agent Harness 层"]
-    H1["透传跨轮稳定 session_id<br/>保持 system prompt 前缀顺序稳定<br/>不感知 dp_size，不注入 routed_dp_rank"]
+  subgraph T1["【总】统一前置与标尺"]
+    U0["锁定公共不变量 · 同 4 卡独占串行 · assert-arm · /flush_cache<br/>统一测试套件 S1/S2a/S2b/S2c(KV墙)/S3/Q1/T1 · 统一 P0/P1 判据"]
   end
 
-  subgraph GW["AI 网关层"]
-    G1["1. 安全白名单：仅透传 /v1/*<br/>2. 实例黏性：同一 session_id 锁定单一上游<br/>3. 仅对 B 上游注入 routed_dp_rank（按 Gate-0 确认协议）<br/>4. 熔断回退：DPRoutingUnavailable 剥离重试 + 功能开关"]
+  subgraph F1["【分 · 路线一】TP-Only 独立寻优（子文档 1）"]
+    A1["Wave 1：A0(基线锚) / A1(chunk=4096) / A2(lpm) / A3(无投机质量锚)"]
+    A2["Wave 2：按 A1/A2 落点条件探测 chunk=2048、b=3 或 mrr=24(bs=96)"]
+    AB["产出：TP-Best"]
+    A1 --> A2 --> AB
   end
 
-  subgraph A["在服 A 版本（主力 · 纯 TP4）"]
-    A1["dp=1 · ep=1 · DSpark b=2<br/>chunk=8192 · mrr=16 · mem=0.85<br/>共享单一 KV 缓存池"]
+  subgraph F2["【分 · 路线二】DP4+EP4 独立寻优（子文档 2）"]
+    B0["Gate-0：三步异 Rank 负对照探测线协议"]
+    B1["Wave 1：B0(b=3+亲和) / B1(无投机+亲和)"]
+    B2["Wave 2 单变量深调：B2(b=2) → B3(chunk=2048/rank)"]
+    BP["上线化闭环：DP-Prod (引擎内 prefix_match_bounded)"]
+    B0 --> B1 --> B2 --> BP
   end
 
-  subgraph B["在服 B 版本（并行 · 调优 DP4+EP4）"]
-    B1["dp=4 · ep=4 · DSpark b=3<br/>chunk=4096/rank · mrr=32 · mem=0.85<br/>4 路独立 KV 缓存池，依赖网关 routed_dp_rank"]
+  subgraph T2["【总】双最优同台对决与终局收敛"]
+    PK["Finals：TP-Best vs DP-Prod 同机同窗背靠背全套复测"]
+    S4["终胜臂独跑 S4 (30m Soak + 180K 摸顶)"]
+    DB["封存 InferBench rev2 → /tuning 台账采纳归档"]
+    PK --> S4 --> DB
   end
 
-  H1 --> G1
-  G1 -->|主流量 / 延迟敏感| A1
-  G1 -->|并行流量 / 亲和验证| B1
+  U0 --> A1
+  U0 --> B0
+  AB --> PK
+  BP --> PK
 ```
 
----
+### 1.2 系统分层与职责边界
+- **Agent Harness 层**：生成并透传跨轮稳定的 `X-Session-Id`，保持 System Prompt 前缀顺序一致，不感知底层并行拓扑。
+- **AI 网关层（引擎无关）**：承担 4 项标准职责——`/v1/*` 路径白名单、基于 `X-Session-Id` 的实例级会话黏性、原样透传 `X-Session-Id`、分上游基础观测；不感知 `dp_size`，不参与 Rank 级路由。
+- **推理服务侧**：`TP-Only` 多实例扩容前置 `sgl-router --policy cache_aware`；`DP4+EP4` 压测期由直连压测客户端注入 `routed_dp_rank`，生产态由引擎内置 `--load-balance-method prefix_match_bounded` 闭环（详见[子文档 3](./1222-dp-rank-affinity-service-side-plan-2026-12-22.md)）。
 
-## 二、公共不变量与多组正交对照方案
+### 1.3 全局不变量与统一对称测试套件
+- **公共不变量（全臂锁定）**：`kv_cache_dtype=fp8_e4m3`、`page_size=256`、`mem_fraction_static=0.85`、`cuda_graph_max_bs_decode=64`（仅 `TP-Only` 探测 `mrr=24` 时同步放宽至 `96`）、`enable_mixed_chunk=False`、`chat_template=None`、`context_length=262144`、`dist_timeout=1800`、`watchdog_timeout=600`。
+- **测量与隔离纪律**：性能套件统一开启 `ignore_eos=True` 锁定生成长度（`Q1` 保持 `False`）；每次切换实验臂均严格执行 `Recreate` 停机、30s 冷却、残留显存 `< 1%` 核验、`assert-arm` 指纹断言与 `flush-cache` 清空缓存。本轮 `S2b` 采用 `20 轮 / max_tokens=128` 统一口径，与附录 A 历史口径（`30 轮 / max_tokens=256`）分列记录、不混比绝对值。
 
-> **本轮调整目的**：在锁定公共不变量与零混淆测量的前提下，压低 A 版本热解码尾延迟至 `≤ 50 ms`、验证 `lpm` 调度与无投机质量金标准，并在 AI 网关层实测并落地 B 版本的 `routed_dp_rank` 亲和路由，以支撑线上 AB 双版本最终收敛。
-
-### 2.1 公共不变量与臂间隔离规程
-
-- **全臂锁定公共不变量**：`kv_cache_dtype=fp8_e4m3`、`page_size=256`、`mem_fraction_static=0.85`、`cuda_graph_max_bs_decode=64`、`enable_mixed_chunk=False`、`chat_template=None`、`context_length=262144`、`dist_timeout=1800`、`watchdog_timeout=600`。
-- **臂间隔离规程**：同一 4 卡宿主机独占串行执行；臂间执行 Pod `Recreate`、30 s 冷却并校验残留显存 `< 1%`；每臂开跑前调用 `gate0_and_preflight_1222.py assert-arm` 逐字段断言 `/get_server_info`，任意参数不匹配立即中止；每个冷启动阶段前调用 `flush-cache` 校验 `sglang:kv_evictable_tokens == 0`。
-
-### 2.2 Gate-0：`routed_dp_rank` 线协议前置探测（20 秒）
-
-在 B 实例上执行 `python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py gate0 --url http://<B_POD_IP>:8000`，依次探测两种注入方式（每次探测前执行 `POST /flush_cache`，连发 2 次相同 `>16K` 前缀请求，`max_tokens=16, temperature=0`）：
-- **Mode A**：请求 JSON 顶层 `"routed_dp_rank": 0`；
-- **Mode B**：HTTP Header `x-data-parallel-rank: 0`。
-
-以 `call#2` 的 `usage.prompt_tokens_details.cached_tokens` 显著命中且无 `400 / 409 / 503` 为生效判据，锁定生效协议供 `B0 / B1` 与 AI 网关统一使用。若两种方式均不生效，直接跳过 `B0`，仅保留 `B1` 验证无投机 `DP4+EP4`。
-
-### 2.3 Wave 1：正交核心矩阵（5 全量臂 + 1 轻量质量锚）
-
-```mermaid
-flowchart LR
-  G0["Gate-0 (20s)<br/>探测 B 端 routed_dp_rank 线协议"] --> W1["Wave 1 (~3.5h)<br/>A0/A1/A2/B0/B1 全量 + A3 轻量锚<br/>assert-arm 指纹断言 + /flush_cache"]
-  W1 --> DEC{"Wave 1 因果裁决"}
-  DEC -->|"A1 4096 仍在 50-60ms"| W2A1["Wave 2 · A-Best<br/>合体最优项 + 探 chunk=2048"]
-  DEC -->|"A1 ≤45ms & 无质量退化"| W2A2["Wave 2 · A-Best<br/>合体最优项 + 探 TP4 b=3 / mrr=24"]
-  DEC -->|"B0/B1 亲和后具备竞争力"| W2B["Wave 2 · B-Best<br/>DP4+EP4 b=2 + mrr=24 + 最优策略"]
-  DEC -->|"B0/B1 仍全面落后"| SKIP["淘汰 B 路线"]
-  W2A1 & W2A2 & W2B --> S4["终胜臂独跑 S4<br/>30m Soak + 180K 摸顶 → rev2 入库"]
-```
-
-| 臂编号 | 执行模式 | 拓扑 | `DSpark` | `chunk/rank` | `mrr` | `schedule_policy` | `routed_dp_rank` | 本轮标识与严格单变量因果目标 |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **A0** | 全量 | 纯 `TP4` | `b=2` | `8192` | `16` | `fcfs` | 无 | 共同基准锚（当前在服 A 配置） |
-| **A1** | 全量 | 纯 `TP4` | `b=2` | **`4096`** | `16` | `fcfs` | 无 | **`[本轮调整]`** vs `A0`：验证 `chunk 8192→4096` 对热 `TPOT/ITL P95` 与单路冷 `TTFT` 的影响 |
-| **A2** | 全量 | 纯 `TP4` | `b=2` | `8192` | `16` | **`lpm`** | 无 | **`[本轮调整]`** vs `A0`：在超卖队列 `S3 (C=24)` 下验证 `lpm` 前缀复用收益与短请求公平性 |
-| **A3** | 轻量 | 纯 `TP4` | **`OFF`** | `8192` | `16` | `fcfs` | 无 | **`[本轮调整]`** vs `A0`：无投机质量与确定性金标准（仅跑 `Q1` 全量 + `S1/S2` 单轮） |
-| **B0** | 全量* | `DP4+EP4` | `b=3` | `4096` | `32` | `fcfs` | **Gate-0 协议** | **`[本轮调整]`** vs `A0` 与历史无亲和 B：量化启用真实 `routed_dp_rank` 后的 B 性能上限 |
-| **B1** | 全量 | `DP4+EP4` | **`OFF`** | `4096` | `32` | `fcfs` | **Gate-0 协议** | **`[本轮调整]`** vs `B0`：验证 `DP-Attn` 无投机配置消除 4-Rank 偏斜后的高并发 Goodput |
-
-*\*若 Gate-0 判定当前镜像不支持任何 `routed_dp_rank` 线协议，跳过 `B0`，仅执行 `B1`。*
-
-### 2.4 Wave 2：条件触发决胜分支
-
-| 触发条件 | Wave 2 执行臂 | 验证目标 |
+| 套件 | 场景定义 | 核心验证目标 |
 | :--- | :--- | :--- |
-| `A1 (chunk=4096)` 热 `ITL/TPOT P95` 位于 `50–60 ms` | `A-Best` 对照 `chunk=2048` vs `4096` | 确认是否需继续下探分块以达 `≤ 50 ms` |
-| `A1 (chunk=4096)` 热 `ITL/TPOT P95 ≤ 45 ms` 且 `A0` 质量无退化 | `A-Best` 合体 Wave 1 正收益项，单点探测 `TP4 + b=3` 或 `mrr=24` | 评估单 Rank 更高投机步长/并发甜点与 `Parity-Burst` 稳定性 |
-| `B0` 或 `B1` 启用亲和后热解码接近达标或高并发显著领先 | `B-Best`：`DP4+EP4 + b=2 + mrr=24 +` 最优 `policy` + Gate-0 协议 | 确认 B 路线最终帕累托边界 |
-| `B0 / B1` 仍全面落后于 A 路线 | 跳过 `B-Best` | 直接收敛至 `A-Best` |
-
-Wave 2 决出的终胜臂独占执行 **`S4`（30 分钟 Soak + `180K` 极限长文）**。
-
----
-
-## 三、统一对称测试负载与遥测规范
-
-所有性能阶段（`S1 / S2a / S2b / S3`）强制 **`ignore_eos=True`** 锁死输出长度，消除自然停机波动对 `wall_tps` 与 `TPOT` 的干扰；仅 `Q1` 智力套件保持 `ignore_eos=False`。
-
-| 套件 | 负载配置 | 核心采集指标 |
-| :--- | :--- | :--- |
-| **S1 · 全并发 Goodput 扫频** | `4K ctx`、`ignore_eos=True`、`max_tokens=256`、全臂统一 `C = 1, 8, 16, 24, 32`、每档前 `POST /flush_cache` | SLA 合规 Goodput（`req/s`、`tok/s`）、`ITL P50/P95`、`TPOT P50/P95`、`TTFT P50/P95` |
-| **S2a · 单路冷 Prefill** | `C=1`、`POST /flush_cache`、`64K` 冷 Prompt、`max_tokens=64`、`ignore_eos=True`，重复 3 次 | 剥离并发惊群后的真实单路冷 `TTFT` |
-| **S2b · 长程编码热主场景** | `64K → 105K`、`C=8`、`20` 轮、`delta=1333`、`delay=0.5s`、`ignore_eos=True`、`max_tokens=128`、固定 `session_id`（B 臂带 Gate-0 协议） | 热 `ITL P95`、热 `TPOT P50/P95`、热前缀命中率、固定长度 `wall_tps` |
-| **S3 · 超卖多前缀混合干扰** | 总并发 `C=24 > mrr(16)`（B 臂可同步加测 `C=40 > mrr(32)`）：4 组不同 `32K` 前缀 × 4 路 + 8 路独立 `2K` 短请求，`ignore_eos=True` | 真实激活等待队列下的长请求命中率、短请求 `TTFT P95`（公平性/防饿死）、活跃流 `ITL P95` |
-| **S4 · 长稳与极限（仅终胜臂）** | `soak_1800s_c8` + `coding_180k (C=1, 4)` | 跨时 `TTFT` 漂移、HBM 水位稳定性 |
-| **Q1 · 五维智力与并发一致性** | `ignore_eos=False`；`General60` + `Agentic12` + `LCB45` + `Multi-Needle (8K/32K/65K)` + `Parity (c=1)` + `Parity-Burst (C=8, 32 samples)` | `IntelSandboxScorer v2.1` 真实判分、覆盖 `#33614` 跨卡采样缺陷、`</think>` / `U+FFFD` / 空响应 / 截断 |
-| **T1 · 全程资源遥测** | 禁用 `--no-env-sample`；宿主机 `hy-smi`（HBM / GPU% / 温度，1–2 s 采样）+ 主机 RAM + `/dev/shm` + 每阶段 `/metrics` 差值 | HBM 峰值、温度降频检查、`/dev/shm` 膨胀、`num_retracted_reqs`、4-Rank `spec_accept_length` 极差 |
+| **S1** | 短文全并发 Goodput 扫频（`4K`, `C=1..32`） | 刻画低/高并发区间的 SLA 合规吞吐与延迟曲线 |
+| **S2a** | 单路冷 Prefill（`64K`, `C=1`） | 剥离并发干扰，量化缩减 `chunked_prefill_size` 对冷 `TTFT` 的真实代价 |
+| **S2b** | 长程编码热主场景（`64K→105K`, `C=8`, `20` 轮） | 线上主力负载，检验热 `TPOT/ITL P95 ≤ 50 ms`（绿 `≤ 45 ms`）与热命中率 `≥ 85%` |
+| **S2c** | 长文高并发 KV 墙压力场（`32–48` 活跃 `64K–105K` 会话，`4.5M–6.0M tok` 工作集） | 跨越 `TP4` `4.06M tok` L1 KV 上限，量化 `DP4+EP4` `13.51M tok` 大 KV 池抗驱逐红利 |
+| **S3** | 超卖多前缀混合干扰（`C=24/32` 长短混合） | 激活等待队列，检验 `lpm` 缓存复用增益与短请求防饿死（`TTFT P95` 恶化 `≤ 20%`） |
+| **S4** | 长稳与极限摸顶（终胜臂独占：`30m Soak` + `180K`） | 验证长时间高负载运行无 `TTFT` 漂移、无 HBM 泄漏 |
+| **Q1** | 五维智力 + `Parity-Burst (C=8, 32 samples)` | 以 `A3` 为无投机质量金标准，拦截 `</think>` 泄漏、`U+FFFD`、截断与 `#33614` 并发采样异常 |
+| **T1** | 全程资源遥测（`hy-smi` + RAM + `/dev/shm` + `/metrics`） | 持续监控 HBM 峰值（`≤ 92%`）、`num_retracted_reqs == 0`、4-Rank 接受率极差（`≤ 0.8`） |
 
 ---
 
-## 四、AI 网关实施规范 **`[本轮调整]`**
+## 第二部分【分 · 路线一】：TP-Only（纯 TP4）实验设计
 
-### 4.1 路由与会话黏性 **`[本轮调整]`**
-- 将 `A`、`B` 注册为两个独立上游。
-- 按 `session_id` 执行实例级黏性路由，同一会话全程锁定在同一上游实例，禁止跨 `A/B` 漂移。
+> **核心命题**：在保持单 KV 池低延迟与高命中优势的基础上，通过缩减 Prefill 分块与优化队列调度，将热解码尾延迟压入 `≤ 45 ms`，并确认零 `#33614` 质量与稳定性退化。
+> **实施手册**：逐臂启动命令、环境变量与操作步骤见 [子文档 1](./1222-sub1-tp-only-tuning-runbook-2026-12-22.md)。
 
-### 4.2 Rank 级前缀亲和注入与熔断（仅 B 上游）**`[本轮调整]`**
-- **A 上游（`dp_size=1`）**：不注入 `routed_dp_rank`。
-- **B 上游（`dp_size=4`）**：按 Gate-0 确认生效的线协议（JSON 顶层 `routed_dp_rank` 或 HTTP Header `x-data-parallel-rank`）注入确定性 `crc32` 哈希取模值，并提供独立功能开关支持零重启关闭：
+### 2.1 路线一逐臂参数改动、对照目的与预期目标
 
-```python
-import zlib
+| 阶段 / 实验臂 | 主要修改参数（相对基线锚） | 对照对象与目的 | 预期目标 |
+| :--- | :--- | :--- | :--- |
+| **Wave 1 · `A0`** | 无改动（`b=2, chunk=8192, mrr=16, fcfs`） | 建立统一口径（`ignore_eos=True`）下的纯 `TP4` 基准锚 | 复现高命中率（`≥ 95%`）与低 `TPOT P50`（`~19 ms`），标定 `P95` 基线 |
+| **Wave 1 · `A1`** | `--chunked-prefill-size`: **`8192 → 4096`** | vs `A0`：验证缩短单次 Prefill 分块对消除同批 Decode 插入阻塞的效果 | `S2b` 热 `TPOT/ITL P95` 降至 **`≤ 50 ms`（目标 `≤ 45 ms`）**，`S2a` 单路冷 `TTFT` 增幅 `< 10%` |
+| **Wave 1 · `A2`** | `--schedule-policy`: **`fcfs → lpm`** | vs `A0`：验证超卖队列 `S3 (C=24 > mrr=16)` 下最长前缀优先调度的复用增益与公平性 | `S3` 长请求缓存命中率提升，且短请求 `TTFT P95` 较 `fcfs` **恶化 `≤ 20%`** |
+| **Wave 1 · `A3`**（轻量） | 移除 `--speculative-*`（**`DSpark OFF`**） | vs `A0`：剥离投机解码，建立全实验的无投机智力与确定性金标准 | 产出 `LCB45` / `General60` / `Parity` 金标准，验证 `A0` 相对 `A3` 落后 `< 2` 题且无格式退化 |
+| **Wave 2 · `TP-Best-chunk2048`**（条件） | 基于 `A1` (+`A2`)，下探 `--chunked-prefill-size`: **`4096 → 2048`** | 仅当 `A1` 热 `TPOT P95` 处于 `50–60 ms` 时触发，验证进一步缩块收益 | 将热 `TPOT P95` 压入 `≤ 50 ms` 安全线，同时确认冷 `TTFT` 代价可控 |
+| **Wave 2 · `TP-Best-b3` / `mrr24`**（条件） | 探测 `b=2 → 3`（`mrr=16, bs=64`）；或 `mrr=16 → 24`（**同步放宽 `bs=64 → 96`**） | 仅当 `A1 ≤ 45 ms` 且 `A0` 无质量退化时触发，探索纯 `TP4` 更高吞吐与并发甜点 | 量化更高投机步长或并发上限的 Goodput 收益，确认 `Parity-Burst` 零 `#33614` 异常且 HBM `≤ 88%` |
 
-# 仅对 B 上游（dp_size=4）且开关开启时注入；WIRE_MODE 取自 Gate-0 探测结果
-if upstream == "B" and ENABLE_ROUTED_DP_RANK and session_id:
-    rank = zlib.crc32(session_id.encode("utf-8")) % 4
-    if WIRE_MODE == "json_body":
-        payload["routed_dp_rank"] = rank
-    elif WIRE_MODE == "http_header":
-        headers["x-data-parallel-rank"] = str(rank)
-
-resp = send_to_upstream(upstream, payload, headers=headers)
-
-# 容错熔断：后端不支持或目标 Rank 不可用时，剥离字段/头重试一次
-if resp.status_code in (400, 409, 503) and "DPRoutingUnavailable" in resp.text:
-    payload.pop("routed_dp_rank", None)
-    headers.pop("x-data-parallel-rank", None)
-    resp = send_to_upstream(upstream, payload, headers=headers)
-```
-
-- 使用 `zlib.crc32` 保证跨进程、多副本网关映射一致；禁止使用受 `PYTHONHASHSEED` 影响的内置 `hash()`。
-- 绕过网关直连 B 实例 `:8000` 执行压测时，压测客户端须按 Gate-0 相同协议注入目标 Rank。
-
-### 4.3 安全白名单 **`[本轮调整]`**
-- 网关对外仅透传 `/v1/*`，屏蔽 `/metrics`、`/get_server_info`、`/hicache/*`。
-
-### 4.4 分上游监控指标 **`[本轮调整]`**
-- 按 `upstream=A / B` 独立采集：请求量、`TTFT`、`ITL P50/P95`、`TPOT P50/P95`、超时/取消数、`finish_reason`、输入/输出 Token、`prompt_cache_hit_rate`、`DPRoutingUnavailable` 重试次数。
-
-### 4.5 前置校验与快检命令
-
-```bash
-# 1) Gate-0：探测 B 端 routed_dp_rank 线协议（json_body vs http_header）
-python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
-  gate0 --url "http://<B_POD_OR_GW_ADDR>"
-
-# 2) Assert-Arm：开跑前校验目标实例 /get_server_info 与臂定义完全一致（例：A1 / B0）
-python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
-  assert-arm --url "http://<POD_IP>:8000" --arm A1
-
-# 3) Flush-Cache：冷启动阶段前清空 RadixCache 并核验 kv_evictable_tokens == 0
-python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_1222.py \
-  flush-cache --url "http://<POD_IP>:8000"
-```
+路线一汇总全部正收益且通过 P0/P1 校验的最优配置，定型为 **`TP-Best`**，进入第四部分同台对决。
 
 ---
 
-## 五、淘汰红线、收敛判据与入库闭环
+## 第三部分【分 · 路线二】：DP4+EP4 实验设计
 
-### 5.1 P0 淘汰红线与复核触发
-1. `</think>` 泄漏 `> 0`、`U+FFFD > 0` 或空 `content > 0`（直接淘汰）。
-2. `sglang:num_retracted_reqs > 0` 或非偶发错误率 `> 0.5%`（直接淘汰）。
-3. `hy-smi` HBM 显存峰值 `> 92%`（绿区 `≤ 88%`）。
-4. B 臂 4-Rank `avg_spec_accept_length` 极差 `> 0.8`。
-5. `LCB45` 得分低于无投机金标准 `A3` 达 `≥ 2` 题时，**触发逐题 Diff 人工复核**，区分系统性格式/截断/乱码故障与边界推理波动。
+> **核心命题**：通过严格单变量逐层解除“跨 Rank 缓存漂移 → `b=3` 接受率偏斜 → 大分块跨 Rank 锁步阻塞”三道约束，验证 `DP4+EP4` 在保留 `13.51M tok`（3.3×）大 KV 池与冷 Prefill 优势的同时，将热 `TPOT P95` 压入 `≤ 50 ms` 的工程可行性。
+> **实施手册**：9 项必留 DP+DeepEP 参数、`4×` 分块换算与操作步骤见 [子文档 2](./1222-sub2-dp4ep4-tuning-runbook-2026-12-22.md)。
 
-### 5.2 P1 胜出与收敛决策
-- **目标水位**：`S2b (105K C=8)` 热 `ITL/TPOT P95 ≤ 50 ms`（绿 `≤ 45 ms`）、热命中率 `≥ 85%`、`Parity c=1` 与 `Parity-Burst C=8` 稳定一致；`S3` 超卖混合场景下 `lpm` 不得使短请求 `TTFT P95` 较 `fcfs` 恶化超过 `20%`。
-- **全量收敛至 `A-Best`**：`A-Best` 满足 P0+P1 且在 `C ≤ 16` 同硬件 Goodput 全面优于 `B0 / B1`。
-- **保留 A/B 分流**：仅当 `B0 / B1` 同样满足 `ITL/TPOT P95 ≤ 50 ms` 且在 `C = 24–32` Goodput 领先 `A-Best` `≥ 30%`（或业务对单路冷 Prefill 强敏感）时保留双池分流。
+### 3.1 路线二逐臂参数改动、对照目的与预期目标
 
-### 5.3 B 版本按需降级阈值（未触发不调整）
+| 阶段 / 实验臂 | 主要修改参数（相对上一阶） | 对照对象与目的 | 预期目标 |
+| :--- | :--- | :--- | :--- |
+| **前置 · `Gate-0`** | 不改引擎参数；客户端分别测试 `routed_dp_rank`（JSON）与 `x-data-parallel-rank`（Header） | 通过**三步异 Rank 负对照**（`rank=0` 预热 → `rank=1` 必 MISS → `rank=0` 必 HIT）验证线协议真实生效 | 锁定压测期唯一有效的 Rank 注入协议；若引擎不支持则直接切至 `DP-Prod` 镜像开展 B 臂对照 |
+| **Wave 1 · `B0`** | 保持 `1221B` 参数（`b=3, chunk=4096/rank, mrr=32`），**仅新增压测侧均匀 `routed_dp_rank` 亲和（`2-2-2-2`）** | vs 历史无亲和 B：纯粹剥离跨 Rank 缓存漂移这一单一变量 | 热前缀命中率拉升至 `≥ 95%`，标定仅解决亲和后 `b=3` 的延迟上限 |
+| **Wave 1 · `B1`** | 相对 `B0` 移除 `--speculative-*`（**`DSpark OFF`**，保持亲和、`chunk=4096/rank, mrr=32`） | vs `B0`：剥离 DSpark 4-Rank 接受率偏斜引发的 EP 锁步拖尾 | 测出无投机纯 `DP4+EP4` 的解码延迟底线与高并发吞吐，定位热解码延迟的核心成因 |
+| **Wave 2 · `B2`**（单变量） | 相对 `B0` 仅改 `--speculative-dspark-block-size`: **`3 → 2`**（保持 `mrr=32, chunk=4096/rank` + 亲和） | vs `B0`：量化降低投机步长对收窄 4-Rank 接受率极差与降低验证开销的收益，保持 `mrr=32` 高并发容量不变 | 4-Rank 接受率极差收敛至 `≤ 0.4`（绿区），热 `TPOT P50/P95` 较 `B0` 显著下降 |
+| **Wave 2 · `B3`**（单变量） | 相对 `B2` 仅改 `--chunked-prefill-size`: **`16384 → 8192`**（实效 **`4096 → 2048/rank`**，保持 `b=2, mrr=32` + 亲和） | vs `B2`：量化腰斩单次 Prefill 分块对缓解跨 Rank 锁步阻塞（1 Rank Prefill、3 Rank Decode 陪等）的收益 | 热 `TPOT P95` 压降至 **`≤ 50 ms`（目标 `≤ 45 ms`）**，且 `S2a` 单路冷 `TTFT` 代价可控 |
+| **阶段 3 · `DP-Prod`**（生产闭环） | 基于 `DP-Best`（`B0–B3` 胜出者，视 `A2` 结果复核 `lpm`），将 `--load-balance-method` 设为 **`prefix_match_bounded`**，完全脱离外部 `routed_dp_rank` 注入 | vs `DP-Best`：验证引擎内原生亲和（`X-Session-Id` 优先 + 固定前缀窗口单调兜底 + 按长度分级溢出）可无损替代外部注入 | ① 热 `TPOT P95` 与命中率相对 `DP-Best` 偏差 `≤ 3%`；② 6K 共享 System Prompt 均匀分布 4 Rank；③ 长文零乒乓冷 Prefill，高并发溢出 `num_retracted_reqs == 0` |
 
-| 告警条件 | 处置动作 |
+路线二通过生产态闭环验收的最优配置，定型为 **`DP-Prod`**，进入第四部分同台对决。
+
+---
+
+## 第四部分【总】：双最优同台对决与终局收敛
+
+### 4.1 同台背靠背复测规程（`TP-Best` vs `DP-Prod`）
+两条路线分别定型后，在同一台 4 卡宿主机、同一时间窗内连续背靠背执行完整对称复测（`S1 / S2a / S2b / S2c / S3 / Q1 / T1`），杜绝跨天或异机数据拼凑。对决中 `DP-Prod` 以真实生产态（仅透传 `X-Session-Id`）迎战 `TP-Best`：
+
+| 对比维度 | 核心指标 | `TP-Best`（纯 TP4） | `DP-Prod`（`DP4+EP4`） | 裁决参考 |
+| :--- | :--- | :--- | :--- | :--- |
+| **短文吞吐 (`S1`)** | `C=1..16` / `C=24..32` SLA Goodput | 待同台填报 | 待同台填报 | 低并发看 `C ≤ 16`，高并发看 `C=24–32` 优势是否 `≥ 30%` |
+| **冷启动 (`S2a`)** | `64K C=1` 单路冷 `TTFT P50` | 待同台填报 | 待同台填报 | 越低越优 |
+| **长程热解码 (`S2b`)** | `105K C=8` 热 `TPOT P50/P95` / 命中率 | 待同台填报 | 待同台填报 | 均须满足 `P95 ≤ 50 ms`（绿 `≤ 45 ms`）、命中率 `≥ 85%` |
+| **长文 KV 墙 (`S2c`)** | `4.5M–6.0M tok` 工作集驱逐率 / 命中率 / `TPOT P95` | 待同台填报 | 待同台填报 | 量化 `DP4+EP4` `13.51M tok` 大 KV 池抗驱逐红利 |
+| **混合公平性 (`S3`)** | `C=24/32` 长请求命中率 / 短请求 `TTFT P95` | 待同台填报 | 待同台填报 | 无短请求饿死、无 `num_retracted_reqs` |
+| **质量与一致性 (`Q1`)** | `LCB45` vs `A3` / `Parity-Burst C=8` / 泄漏 | 待同台填报 | 待同台填报 | 零 `</think>` 泄漏、零 `U+FFFD`、零 `#33614` 异常 |
+| **资源水位 (`T1`)** | HBM 峰值 / 4-Rank 极差 / `num_retracted_reqs` | 待同台填报 | 待同台填报 | HBM `≤ 92%`（绿 `≤ 88%`）、极差 `≤ 0.8`、抢占 `== 0` |
+
+### 4.2 P0 淘汰红线与终局收敛决策矩阵
+**P0 淘汰红线（命中任一项即淘汰）**：
+1. `</think>` 泄漏、`U+FFFD` 或空 `content > 0`；
+2. `num_retracted_reqs > 0` 或非偶发请求错误率 `> 0.5%`；
+3. `hy-smi` HBM 峰值 `> 92%`；
+4. DP 4-Rank `avg_spec_accept_length` 极差 `> 0.8`；
+5. `LCB45` 落后 `A3` 达 `≥ 2` 题（触发逐题 Diff 人工复核）。
+
+| 同台对决结论 | 线上终局收敛动作 |
 | :--- | :--- |
-| 4-Rank `avg_spec_accept_length` 极差 `> 0.8` | 将 `DSPARK_BLOCK_SIZE` 降至 `2` |
-| 启用 `routed_dp_rank` 后热 `TPOT P95` 仍超 `50 ms` | 将 `max_running_requests` 从 `32` 下调至 `24`（`6/rank`） |
-| `sglang:num_retracted_reqs` 增量 `> 0` | 显式追加 `--schedule-conservativeness 3.0`（实效 `0.9`） |
-| `hy-smi` HBM 显存峰值 `> 92%` | 先将 `cuda_graph_max_bs` 从 `64` 降至 `32`，再将 `mem_fraction_static` 从 `0.85` 降至 `0.82` |
+| **`TP-Best` 胜出**<br/>（`TP-Best` 达标且 `C ≤ 16` 全面领先；`DP-Prod` 热解码未达 `≤ 50 ms`，或在 `S1 (C=24–32)` / `S2c` 优势 `< 30%`） | **全量收敛至 `TP-Best`**：下线 B 实例，释放 4 卡扩容双 NUMA `TP-Best`，前置 `sgl-router --policy cache_aware` |
+| **`DP-Prod` 胜出**<br/>（`DP-Prod` 热 `TPOT P95 ≤ 50 ms`，且在 `S1 (C=24–32)` 或 `S2c` KV 墙领先 `≥ 30%`，或在 `C ≤ 16` 持平且兼具大 KV 池与冷 Prefill 优势） | **以 `DP-Prod`（`prefix_match_bounded`）为主力扩量**：AI 网关零改造直连，淘汰 `total_tokens` 裸跑配置 |
+| **双路线互补**<br/>（`TP-Best` 在 `C ≤ 16` 延迟明显更优，且 `DP-Prod` 在 `C=24–32` / `S2c` 吞吐领先 `≥ 30%` 且均满足 `≤ 50 ms`） | **保留双池分流**：AI 网关按业务 SLA 分流（低并发极速延迟走 `TP-Best`，高并发与海量长会话走 `DP-Prod`），两池各自在推理侧闭环缓存亲和 |
 
-### 5.4 数据回流与入库闭环
-- 实验回传包入库 **`InferBench` 证据仓**，封存新不可变修订 **`EXP-2026W52-1221AB:rev2`**（`supersedes_summary_sha256` 指向 `rev1` 摘要 `0749cb31a8a5f627c8258cc7272a454a741ff3d6ae98d2f4f7fdf7f9659317aa`）。
-- 经 `tuning-evidence-publication/v2` 刷新周报 PostgreSQL `/tuning` 台账后，执行 `adopt_experiment` 完成终态配置采纳与归档。
+### 4.3 终胜臂 `S4` 摸顶与证据仓归档
+终胜臂独占执行 **`S4`（`soak_1800s_c8` + `coding_180k C=1, 4`）** → 回传结果入库 **`InferBench` 证据仓**，封存不可变修订 **`EXP-2026W52-1221AB:rev2`**（`supersedes_summary_sha256` 指向 `rev1` 摘要 `0749cb31...`）→ 通过 `tuning-evidence-publication/v2` 刷新 PostgreSQL `/tuning` 台账并执行 `adopt_experiment` 完成闭环。
 
 ---
 
-## 附录 A：已核验三臂实测基线
+## 附录 A：已核验三臂实测基线（历史参考）
 
-> 原版 `REF-NODE`（`DP4+EP4 + b=5`）已退役，作为历史对照基线保留。
+> 原版 `REF-NODE`（`DP4+EP4 + b=5`）已退役；本表历史长文口径为 `30 轮 / max_tokens=256`，仅作背景参考。
 
 | 场景 | 指标 | **A 版本（纯 TP4）** | **B 版本（DP4+EP4，无亲和）** | **已退役原版（历史基线）** |
 | :--- | :--- | :--- | :--- | :--- |
@@ -200,26 +168,13 @@ python3 docs/architecture/inference-optimization/specs/1222/gate0_and_preflight_
 | 长文 `105K C=8` | 热 `TPOT P50 / P95` | `18.95 / 71.62 ms` | `71.91 / 462.39 ms` | `111.70 / 882.75 ms` |
 | 长文 `105K C=8` | 热前缀命中率 | `97.9%` | `90.1%` | `78.8%` |
 | `General60`（`v2.1`） | 得分 / `E2E P95` | `48/60 (80.0%)` / `3.44 s` | `48/60 (80.0%)` / `4.81 s` | `47/60 (78.3%)` / `5.05 s` |
-| `LCB45` / `Parity`（`v2.1`） | 实测得分 | 待补采 | 待补采 | `30/45`（`trunc=1`）/ `4/6`（`mm=2, trunc=3`） |
 | 4-Rank 接受率极差 | `spec_accept_length` 极差 | 单 Rank 无极差（`2.9`） | `0.44`（黄） | `1.275–1.975`（红） |
 | `num_retracted_reqs` / 泄漏 | 稳定性与内容安全 | `0` / `0` | `0` / `0` | `0` / `0` |
 
-> **口径说明**：`A` 与 `B` 长文输入一致（`30 轮 / delta=1333 / delay=0.5s / max_tokens=256`）；已退役原版长文为 `12 轮 / delta=3200 / delay=3.0s / max_tokens=512`。短文 `4K` 三臂 `max_tokens` 均为 `512`。
-
 ## 附录 B：缓存命中与延迟根因拆解（HIT vs MISS）
 
-| 场景 / 组别 | **HIT（命中缓存）** | **MISS（未命中缓存）** | 结论 |
+| 场景 / 组别 | **HIT（命中缓存）** | **MISS（未命中缓存）** | 诊断结论 |
 | :--- | :--- | :--- | :--- |
-| 已退役原版 · `105K C=8` | `n=80`｜`TPOT 116.3 / 882.8 ms` | `n=16`｜`TPOT 363.3 / 800.5 ms` | 命中缓存后热解码仍塌陷 |
-| B 版本（无亲和）· `105K C=8` | `n=224`｜`TPOT 65.2 / 427.5 ms` | `n=16`｜`TPOT 23.4 / 322.2 ms` | 命中后仍慢于 A 稳态 3–6× |
+| 已退役原版 · `105K C=8` | `n=80`｜`TPOT 116.3 / 882.8 ms` | `n=16`｜`TPOT 363.3 / 800.5 ms` | 命中缓存后热解码仍严重塌陷 |
+| B 版本（无亲和）· `105K C=8` | `n=224`｜`TPOT 65.2 / 427.5 ms` | `n=16`｜`TPOT 23.4 / 322.2 ms` | 命中后仍慢于 A 稳态 3–6×，需逐层剥离 `b=3` 与分块锁步根因 |
 | A 版本 · `105K C=8` | `n=236`｜`TPOT 19.3 / 64.3 ms` | `n=4`｜`TPOT 279.9 / 598.6 ms` | 单 KV 池稳态显著最优 |
-
-## 附录 C：证据仓与台账索引
-
-| 资产 / 记录 | 标识 / 位置 |
-| :--- | :--- |
-| **`InferBench` 证据仓** | [inferbench_warehouse.db](file://../../../var/inferbench_warehouse.db)（`EXP-2026W52-1221AB:rev1`） |
-| **入库前 DB 备份** | [inferbench_warehouse_20261222_pre_1221ab.db](file://../../../var/backups/inferbench_warehouse_20261222_pre_1221ab.db) |
-| **v2 发布文档** | [tuning-evidence-publication-v2-EXP-2026W52-1221AB-rev1.json](file://../../../var/handback/tuning-evidence-publication-v2-EXP-2026W52-1221AB-rev1.json)（`sha256: 0749cb31...`） |
-| **PostgreSQL `/tuning` 台账** | `EXP-2026W52-1221AB`（`status=verified_pass`、`technical_gate=CONDITIONAL`、`summary_revision=1`） |
-| **实测审计报告** | [1221_three_arm_final_delivery_report_20261222.md](./1221_three_arm_final_delivery_report_20261222.md) |
