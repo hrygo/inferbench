@@ -406,3 +406,16 @@ def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> 
         text = (REPO_ROOT / relative).read_text(encoding="utf-8")
         assert 'packages[0]["arch"] == arch' in text, relative
         assert 'assert all(package["arch"] == arch for package in packages)' not in text, relative
+
+
+def test_cross_arch_verifier_polls_deploy_status_past_single_wait_cap() -> None:
+    text = (REPO_ROOT / "deploy" / "verify-cross-arch-agent.sh").read_text(encoding="utf-8")
+    assert 'while [[ "$deploy_status" == "running"' in text
+    assert "inferbench api deploy-status --deploy-id" in text
+
+
+def test_ci_wheel_smoke_does_not_cache_pip_without_checkout() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    smoke_job = _job(workflow, "inferbench")
+    assert "if: matrix.extra == 'dev'" in smoke_job
+    assert "cache-dependency-path:" not in smoke_job
