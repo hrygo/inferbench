@@ -168,14 +168,16 @@ class HttpRoutingProbe:
                 attn = dp_res.attn_dp_size
             eff = dp_res.effective_dp_size
             owner = "none" if eff <= 1 else desc.owner_when_multi
+            declared_wire = str(
+                info.get("routing_wire_protocol") or info.get("wire_mode") or info.get("wire_protocol") or ""
+            ).strip().lower()
+            declared_ok = False
             if eff <= 1:
                 wire = "none"
             else:
-                declared = str(
-                    info.get("routing_wire_protocol") or info.get("wire_mode") or info.get("wire_protocol") or ""
-                ).strip().lower()
-                if declared and declared in _VALID_WIRE:
-                    wire = declared
+                declared_ok = bool(declared_wire and declared_wire in _VALID_WIRE)
+                if declared_ok:
+                    wire = declared_wire
                 elif wire_mode and str(wire_mode).strip().lower() in _VALID_WIRE:
                     wire = str(wire_mode).strip().lower()
                 else:
@@ -187,6 +189,7 @@ class HttpRoutingProbe:
                 effective_dp_size=eff,
                 attn_dp_size=attn,
                 wire_mode=wire,
+                wire_mode_declared=declared_ok,
                 detection_source="get_server_info" if legacy else "server_info",
                 warnings=tuple(dp_res.warnings),
                 conflict=bool(dp_res.conflict),

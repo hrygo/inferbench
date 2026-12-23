@@ -334,18 +334,29 @@ class PlanExperimentUseCase:
                 st_resolved = st
                 enriched_extra = dict(st.extra_params)
 
+            routing_policy = policy_from_stage_extra(enriched_extra)
+            routing_sensitivity = str(enriched_extra.get("routing_sensitivity") or "") or None
             cap = evaluate_profile_engine_capability(
                 st_resolved.profile,
                 st_resolved.engine.value,
                 atom_id=str(enriched_extra.get("atom_id") or "") or None,
-                routing_policy=policy_from_stage_extra(enriched_extra),
-                routing_sensitivity=str(enriched_extra.get("routing_sensitivity") or "") or None,
+                routing_policy=routing_policy,
+                routing_sensitivity=routing_sensitivity,
             )
             if cap.routing_degraded:
                 enriched_extra["routing_degraded"] = True
                 warnings.append(
                     f"Stage {st_resolved.stage_name!r} routing_degraded on engine {st_resolved.engine.value!r}: {cap.reason}"
                 )
+                if (
+                    routing_sensitivity == "session_affinity_required"
+                    and routing_policy is not None
+                    and routing_policy.routing_fallback_mode == "strict"
+                ):
+                    raise ValueError(
+                        f"Stage {st_resolved.stage_name!r} requires session affinity with strict routing "
+                        f"fallback, but engine {st_resolved.engine.value!r} lacks required routing capability: {cap.reason}"
+                    )
             if (
                 st_resolved.load_mode == LoadMode.LOCAL_AGENT
                 and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value

@@ -401,6 +401,13 @@ def analyze_inference_process(
         instance_id = f"{node_id}:{engine}:{port}"
     ext: dict[str, Any] = {"serving_port": int(serving_port_hint)} if serving_port_hint else {}
     ext["dp_detection_source"] = "cli_flags"
+    if engine == "vllm" and role not in ("router", "coordinator") and (
+        flags.get("--data-parallel-size-local")
+        or flags.get("--data-parallel-start-rank")
+    ):
+        # Advisory only: local/start-rank flags are also valid for some internal
+        # LB layouts, so do not infer client_routed routing from CLI shape alone.
+        ext["external_lb_cli_hint"] = True
     if dp_resolution.conflict:
         ext["dp_topology_conflict"] = True
         ext["dp_size_observed"] = max(1, raw_dp)

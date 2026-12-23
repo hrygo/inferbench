@@ -37,7 +37,7 @@ from inferbench.application.service_leases import (
     release_agent_leases_reverse,
 )
 from inferbench.application.topology_service import TopologyService
-from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy
+from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy, TargetKind
 from inferbench.domain.models import (
     ActorKind,
     Arch,
@@ -508,6 +508,38 @@ class ControlPlaneService:
             except Exception as exc:
                 warnings.append(f"topology ingest failed for node {nid}: {type(exc).__name__}")
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        explicit_owner_raw = str((svc.user_overrides or {}).get("dp_routing_owner") or "").strip().lower()
+        explicit_wire_raw = str((svc.user_overrides or {}).get("routing_wire_protocol") or "").strip().lower()
+        explicit_owner = explicit_owner_raw if explicit_owner_raw in (
+            "none", "client_routed", "service_internal", "external_router", "unknown"
+        ) else ""
+        explicit_wire = explicit_wire_raw if explicit_wire_raw in (
+            "none", "json_body", "http_header", "session_header"
+        ) else ""
+        explicit_effective: int | None = None
+        explicit_attn: int | None = None
+        for _key, _slot in (("effective_dp_size", "effective"), ("attn_dp_size", "attn")):
+            _raw = (svc.user_overrides or {}).get(_key)
+            if _raw not in (None, ""):
+                try:
+                    _value = max(1, int(_raw))
+                except (TypeError, ValueError):
+                    _value = None
+                if _value is not None and _slot == "effective":
+                    explicit_effective = _value
+                elif _value is not None:
+                    explicit_attn = _value
+        explicit_detection = str((svc.user_overrides or {}).get("dp_detection_source") or "").strip()
+        explicit_discovered = str((svc.user_overrides or {}).get("discovered_at") or "").strip()
+        gateway_like = svc.target_kind in (TargetKind.GATEWAY, TargetKind.ROUTER)
+
+        def _locked_routing(owner_value: str, wire_value: str) -> tuple[str, str]:
+            if gateway_like and not explicit_owner:
+                return "external_router", "session_header"
+            owner_out = explicit_owner or str(owner_value or "unknown")
+            wire_out = explicit_wire or str(wire_value or "none")
+            return owner_out, wire_out
+
         if probed:
             if svc.source.value == "discovered":
                 self.service_registry.sync_from_global_topology()
@@ -520,14 +552,18 @@ class ControlPlaneService:
                 members = [by_id.get(str(i), {}) for i in member_ids if str(i) in by_id]
                 if members:
                     meta = derive_cluster_routing_metadata(members, svc.architecture)
+                    locked_owner, locked_wire = _locked_routing(
+                        str(meta.get("dp_routing_owner") or svc.dp_routing_owner),
+                        str(meta.get("routing_wire_protocol") or svc.routing_wire_protocol),
+                    )
                     updated = _dc.replace(
                         svc,
-                        dp_routing_owner=str(meta.get("dp_routing_owner") or svc.dp_routing_owner),
-                        effective_dp_size=int(meta.get("effective_dp_size") or svc.effective_dp_size),
-                        attn_dp_size=int(meta.get("attn_dp_size") or svc.attn_dp_size),
-                        routing_wire_protocol=str(meta.get("routing_wire_protocol") or svc.routing_wire_protocol),
-                        dp_detection_source=str(meta.get("dp_detection_source") or svc.dp_detection_source),
-                        discovered_at=meta.get("discovered_at") or now_iso,
+                        dp_routing_owner=locked_owner,
+                        effective_dp_size=explicit_effective or int(meta.get("effective_dp_size") or svc.effective_dp_size),
+                        attn_dp_size=explicit_attn or int(meta.get("attn_dp_size") or svc.attn_dp_size),
+                        routing_wire_protocol=locked_wire,
+                        dp_detection_source=explicit_detection or str(meta.get("dp_detection_source") or svc.dp_detection_source),
+                        discovered_at=explicit_discovered or meta.get("discovered_at") or now_iso,
                         updated_at=now_iso,
                     )
                     self.service_repo.upsert_service(updated)
@@ -560,16 +596,18 @@ class ControlPlaneService:
                         owner = pr.dp_routing_owner
                         if owner in ("unknown", "none") and int(pr.effective_dp_size) > 1:
                             owner = svc.dp_routing_owner if svc.dp_routing_owner != "unknown" else "unknown"
+                        locked_owner, locked_wire = _locked_routing(
+                            owner,
+                            str(pr.wire_mode if pr.wire_mode != "none" else svc.routing_wire_protocol),
+                        )
                         updated = _dc.replace(
                             svc,
-                            dp_routing_owner=owner,
-                            effective_dp_size=int(pr.effective_dp_size),
-                            attn_dp_size=int(pr.attn_dp_size),
-                            routing_wire_protocol=(
-                                pr.wire_mode if pr.wire_mode != "none" else svc.routing_wire_protocol
-                            ),
-                            dp_detection_source=pr.detection_source or "server_info",
-                            discovered_at=now_iso,
+                            dp_routing_owner=locked_owner,
+                            effective_dp_size=explicit_effective or int(pr.effective_dp_size),
+                            attn_dp_size=explicit_attn or int(pr.attn_dp_size),
+                            routing_wire_protocol=locked_wire,
+                            dp_detection_source=explicit_detection or pr.detection_source or "server_info",
+                            discovered_at=explicit_discovered or now_iso,
                             updated_at=now_iso,
                         )
                         self.service_repo.upsert_service(updated)

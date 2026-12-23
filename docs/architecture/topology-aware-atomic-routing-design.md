@@ -81,9 +81,9 @@
 #### （2）`dp_routing_owner` 与 `routing_wire_protocol` 推导
 
 - 若 `effective_dp_size == 1` 且无外部网关/路由器标识 → `dp_routing_owner = "none"`，`routing_wire_protocol = "none"`。
-- 若入口为 SGLang Router/SMG、网关代理或 PD 分离路由器（`target_kind == "gateway"` 或架构为 PD 分离） → `dp_routing_owner = "external_router"`，`routing_wire_protocol = "session_header"`。
+- 若入口为 SGLang Router/SMG、网关代理或 PD 分离路由器（`target_kind == "gateway"` 或架构为 PD 分离） → `dp_routing_owner = "external_router"`，`routing_wire_protocol = "session_header"`。`target_kind` 为 `gateway`/`router` 时该裁决优先于历史持久化 owner；只有阶段显式 `explicit_overrides["dp_routing_owner"]` 可覆盖。重新发现/拓扑同步写入服务时：若服务级 `user_overrides` 已显式设置合法 `dp_routing_owner`，则保留该显式值（及显式 `routing_wire_protocol`）；否则锁定为 `external_router`/`session_header`。
 - 若为 vLLM 内置/混合 LB（直连且未启用外部 LB 透传标志）且 `effective_dp_size > 1` → `dp_routing_owner = "service_internal"`，`routing_wire_protocol = "session_header"`。
-- 若为 SGLang DPA / Native DP 直连无 SMG 或 vLLM External LB 单入口且 `effective_dp_size > 1` → `dp_routing_owner = "client_routed"`，`routing_wire_protocol = "json_body"`（待执行前 Gate 0 探测确认是否升级为 `"http_header"`）。
+- 若为 SGLang DPA / Native DP 直连无 SMG 或 vLLM External LB 单入口且 `effective_dp_size > 1` → `dp_routing_owner = "client_routed"`，`routing_wire_protocol = "json_body"`（待执行前 Gate 0 探测确认是否升级为 `"http_header"`）。vLLM External LB 无法由 `--data-parallel-size-local` / `--data-parallel-start-rank` 等 CLI 特征可靠判定：此类命中（且无内置 router）只写 `routing_warnings` 提示人工确认，默认 owner 保持 `service_internal`；确认是 External LB 后通过服务级显式覆盖设置 `dp_routing_owner = "client_routed"` + `routing_wire_protocol = "json_body"`。
 - 未知引擎、参数冲突或探活失败 → `dp_routing_owner = "unknown"`，`routing_wire_protocol = "none"`。
 
 ### 2.3 策略与溯源分离：`DPRoutingPolicy` vs `ResolvedRoutingDecision`
@@ -130,7 +130,7 @@
    - **触发条件**：阶段 A 未命中 Tier 1 显式锁定，且阶段 A 判定 `dp_routing_owner == "client_routed"` 且 `effective_dp_size > 1`（或用户显式开启执行前探活）。
    - **执行动作**：
      1. 优先请求 `GET /server_info`（404 回退 `GET /get_server_info`）核验实时有效 DP 宽度；若与阶段 A 持久化值不一致，以实时探测值覆写本次运行的冻结策略并记录拓扑漂移告警（不隐式修改控制面数据库）。
-     2. 若 `wire_mode` 未锁定且服务端未声明协议，发送一条最小探测请求（`max_tokens = 1`，超时默认 3 秒；默认测试 `json_body` 的 `routed_dp_rank: 0`，若显式要求探测 Header 或 `json_body` 被明确拒绝支持时再测试 `X-Data-Parallel-Rank: 0`）。
+     2. `wire_mode` 未锁定且服务端未声明协议时，**默认不发送真实推理 POST**，保留阶段 A 的 `wire_mode` 并输出拓扑告警。`RoutingProbeResult.wire_mode_declared` 仅在 `/server_info` 响应体明确给出 `routing_wire_protocol` / `wire_mode` / `wire_protocol` 时为 true（描述符默认值不算声明）。仅当阶段 `extra.gate0_wire_probe = true` 且 `wire_mode_declared == false` 时才发送一条最小探测请求（`max_tokens = 1`，超时复用 `gate0_probe_timeout_sec`、模型名复用 `spec.model`、鉴权复用 `api_key`；默认探测 `json_body` 的 `routed_dp_rank: 0`，若 `json_body` 被明确拒绝支持时再探测 `X-Data-Parallel-Rank: 0`）。
    - **结果冻结**：产出最终 `ResolvedRoutingDecision`（`resolution_source = "gate0_probe"`），写入执行审计快照并广播至所有工作分片。
 
 ### 3.2 完整拓扑路由决策矩阵（实例内 `routing_mode` 轴）
@@ -180,8 +180,8 @@
 
 裁决规则：
 - 当 `injects_dp_rank == True` 时要求 `supports_per_request_dp_routing == True`；当 `routing_sensitivity == "session_affinity_required"` 且（`injects_dp_rank` 或 `injects_session_header` 或 `url_routing_mode == "crc32_session_route"`）时要求 `supports_session_affinity == True`。
-- 自动选引擎模式（`engine = "auto"`）仅从满足所需能力位的可用引擎中择优；若无任何可用引擎满足，则按 `routing_sensitivity` 决定：`session_affinity_required` 快速失败，其余级别回退默认引擎并标注 `routing_degraded = true` + 告警。
-- 用户显式指定不满足能力位的外部引擎时，发出计划校验告警并在执行结果中标注 `routing_degraded = true`。
+- `engine = "auto"` 在组合期只按原子语义与可用性选型（此时尚未解析 Stage-A 服务拓扑路由策略），规划期不静默重选引擎，避免改变基准可比性。
+- 规划期在 Stage-A `routing_policy` 确定后复核已选引擎的路由能力：缺失所需能力位时写入 `routing_degraded = true` 并发出计划告警；其中 `session_affinity_required` 且已解析策略为 `routing_fallback_mode == "strict"` 时快速失败拦截，其余级别（含用户显式指定的外部引擎）仅保留降级告警。
 
 ### 4.3 收窄拒绝判定、状态转换表与指标口径
 
@@ -220,11 +220,13 @@
    - `round_robin` 模式按 `(shard_id + local_seq * num_shards) % effective_dp_size` 计算目标 rank（`local_seq` 从 `0` 递增），确保跨进程无碰撞。
 3. **父进程规约**：
    - 父进程汇总各分片的 `dp_rank_distribution`（键为字符串 rank 或 `"unrouted"`）、`dp_rank_fallback_count`、`url_route_fallback_count`、`shards_tainted`、`shards_fallback_count` 与 `routing_degraded`。
-   - 任一分片进入 `ABORTED` 时，父进程立即终止剩余分片并将阶段标记为失败与 `tainted = true`。
+   - 单进程路径将唯一执行器的 `shard_metrics()` 作为单分片走同一 `merge_shard_metrics()` 规约，因此同样输出 `dp_skew` 与完整分片汇总字段。
+   - 任一分片进入 `ABORTED` 时，父进程聚合所有已返回/被中止分片的 `routing_shard_metrics` 后再挂载中止异常，立即终止剩余分片并将阶段标记为失败与 `tainted = true`（保留 `aborted = true`、`state = "ABORTED"`）。
 4. **负载偏斜检测**：
    - 仅统计实际带 rank 完成的请求数 `routed_completed`（排除 `"unrouted"` 与预热请求）。
    - 样本下限默认 `dp_skew_min_samples_per_rank = 16`，即满足 `routed_completed >= effective_dp_size * 16` 时才执行偏斜判定。
    - 满足样本下限后：若存在任意 rank 计数 `min_count == 0`，**立即触发饥饿偏斜告警**（`skew_ratio = null`，列出 `zero_traffic_ranks`，不执行除零运算）；否则当 `max_count / min_count > dp_skew_ratio_threshold`（默认 `2.0`）时触发偏斜告警。
+   - `min_samples_per_rank=16` 与 `ratio_threshold=2.0` 当前仅使用领域常量默认值，不经 Stage `extra_params` 透传；出现真实调参诉求时再扩展。
 
 ---
 
@@ -232,10 +234,11 @@
 
 ### 6.1 离线 CLI 与控制面职责边界
 
-- **离线编排 CLI（`inferbench atoms compose`）**：保持纯离线、无状态、零数据库/网络依赖。
+- **离线编排 CLI（`inferbench compose`）**：保持纯离线、无状态、零数据库/网络依赖。
   - 新增 `--service-id <id>` 与 `--topology-auto` / `--no-topology-auto`（默认 `--topology-auto`）。
   - 参数校验规则：`--node-id` 与 `--service-id` 至少提供其一；仅提供 `--service-id` 时以 `service_id` 填充逻辑目标标识，下游消费方须安全处理 `node_id` 为空的情况；两者同传时保留 `node_id` 作为节点标签并以 `service_id` 作为拓扑解析主锚点。
   - 编排产出的声明式配置载荷仅记录 `target.service_id`、`routing.topology_auto`、`routing.explicit_overrides` 与静态告警。
+  - 显式路由覆盖（`routing_overrides` 中的 `routing_mode` / `wire_mode` / `routing_fallback_mode` / `dp_routing_owner` 等）仅通过控制面组合 API 载荷或阶段 `extra_params` 提供；离线 CLI 只暴露 `--service-id` 与 `--topology-auto` / `--no-topology-auto`，不另设一套重复校验的覆盖开关。
 - **控制面计划器**：根据 `service_id` 查询逻辑服务注册表，执行 §3.1 阶段 A 静态裁决与引擎能力检查，并将所有告警写入计划校验结果。
 
 ### 6.2 Control API 契约
@@ -248,7 +251,7 @@
 
 1. 未传入 `--service-id` 且未配置路由覆盖的既有实验配置，保持原有单入口直连行为。
 2. 未显式锁定且未触发 Gate 0 升级时，客户端路由默认沿用 `wire_mode = "json_body"`（`routed_dp_rank`）。
-3. 历史数据库记录升级后自动填充安全默认值（`dp_routing_owner = "unknown"`、`attn_dp_size = 1`、`routing_wire_protocol = "none"`、`dp_detection_source = "unknown"`、`discovered_at = null`），并由 `needs_rediscovery = true` 引导重新探测。
+3. 历史数据库记录升级后自动填充安全默认值（`dp_routing_owner = "unknown"`、`attn_dp_size = 1`、`routing_wire_protocol = "none"`、`dp_detection_source = "unknown"`、`discovered_at = null`）。`needs_rediscovery` 严格按 §2.1 公式派生：仅 `effective_dp_size > 1` 且 `dp_routing_owner == "unknown"` 时为 true，单卡历史记录不因此标黄。
 
 ---
 
@@ -404,9 +407,9 @@ WHERE effective_dp_size = 1 AND dp_detection_source = 'unknown';
 
 | 阶段 | 覆盖 Gap | 核心交付内容 | 退出门禁（可运行 `pytest` 命令，标注 `[new]`/`[modify]`） |
 | :--- | :--- | :--- | :--- |
-| **P0：领域策略 + 执行器重构（DRY/SOLID）** | GAP-2, GAP-3, GAP-4 | 新增 `domain/routing_policy.py`、`domain/routing_metrics.py`、`ports/routing_probe.py`、`dp_routing_probe.py`、`dp_routing_wire.py`、`dp_routing_executor.py`、`dp_shard_coordinator.py`；`domain/models.py` 为 `AtomSpec` 添加 `routing_sensitivity` 安全默认值；重构 `httpx_engine.py` 双路径接入 `RoutingExecutor` | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_dp_routing.py [modify] tests/inferbench/test_routing_executor_conformance.py [new] tests/inferbench/test_dp_shard_coordinator.py [new]` |
-| **P1：拓扑发现 + SQLite 005 + 计划层绑定** | GAP-1, GAP-2, GAP-5 | `005_inference_service_routing_fields.sql` + `service_sqlite_repo.py`；`domain/topology.py` 单一 `compute_effective_dp_size()`；`inference_discovery.py` 补 `--attn-dp-size`/`--ep` 与 `/server_info` 优先级；`engine_capabilities.py` 双入口共享路由能力检查；`planning.py` 纯离线绑定与全局并发校验；`routes_services.py` 暴露 7 字段 | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_inference_discovery.py [modify] tests/inferbench/test_planning_topology_routing.py [new] tests/inferbench/test_service_migrations.py [new] tests/inferbench/test_routes_services.py [modify]` |
-| **P2：原子编排 CLI + 报告渲染 + 契约文档** | GAP-5 | `atom_catalog.py`（必要时拆 `atom_definitions.py`）标注 19 原子；`cmd_atoms.py` 支持 `--service-id` / `--topology-auto` 与输入边界归一化；`report_renderer.py` 兼容渲染路由摘要与横幅；同步更新 `tool_contract.json` 与 `inferbench-agent-skills.md`；核验全部 4 个 CI 文件 `<= 800 LOC` | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_atom_catalog.py [modify] tests/inferbench/test_cmd_atoms.py [modify] tests/inferbench/test_report_renderer.py [modify]` |
+| **P0：领域策略 + 执行器重构（DRY/SOLID）** | GAP-2, GAP-3, GAP-4 | 新增 `domain/routing_policy.py`、`domain/routing_metrics.py`、`ports/routing_probe.py`、`dp_routing_probe.py`、`dp_routing_wire.py`、`dp_routing_executor.py`、`dp_shard_coordinator.py`；`domain/models.py` 为 `AtomSpec` 添加 `routing_sensitivity` 安全默认值；重构 `httpx_engine.py` 双路径接入 `RoutingExecutor` | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_dp_rank_routing.py tests/inferbench/test_dp_routing_conformance.py tests/inferbench/test_dp_shard_coordinator.py tests/inferbench/test_routing_probe.py` |
+| **P1：拓扑发现 + SQLite 005 + 计划层绑定** | GAP-1, GAP-2, GAP-5 | `005_inference_service_routing_fields.sql` + `service_sqlite_repo.py`；`domain/topology.py` 单一 `compute_effective_dp_size()`；`inference_discovery.py` 补 `--attn-dp-size`/`--ep` 与 `/server_info` 优先级；`engine_capabilities.py` 双入口共享路由能力检查；`planning.py` 纯离线绑定与全局并发校验；`routes_services.py` 暴露 7 字段 | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_collectors.py tests/inferbench/test_engine_capability_matrix.py tests/inferbench/test_planning_topology_routing.py tests/inferbench/test_service_migrations.py tests/inferbench/test_inference_service_registry.py tests/inferbench/test_service_rediscover.py tests/inferbench/test_multinode_and_device_leases.py tests/inferbench/test_topology_routing_acceptance.py` |
+| **P2：原子编排 CLI + 报告渲染 + 契约文档** | GAP-5 | `atom_catalog.py`（必要时拆 `atom_definitions.py`）标注 19 原子；`cmd_atoms.py` 支持 `--service-id` / `--topology-auto` 与输入边界归一化；`report_renderer.py` 兼容渲染路由摘要与横幅；同步更新 `tool_contract.json` 与 `inferbench-agent-skills.md`；核验全部 4 个 CI 文件 `<= 800 LOC` | `pytest tests/inferbench/test_clean_architecture_boundaries.py tests/inferbench/test_atomic_experiments.py tests/inferbench/test_cli_and_skills.py tests/inferbench/test_report_routing_summary.py tests/inferbench/test_topology_routing_acceptance.py tests/inferbench/test_agent_skills_sync.py` |
 
 ### 12.2 参考资料
 
