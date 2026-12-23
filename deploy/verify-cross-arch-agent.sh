@@ -11,14 +11,16 @@ set -euo pipefail
 
 X86_INSTALLER=""
 AARCH64_INSTALLER=""
+DIRECTION="all"
 OUTPUT_JSON=""
 
 usage() {
   cat <<'EOF'
-Usage: deploy/verify-cross-arch-agent.sh --x86-installer PATH --aarch64-installer PATH [--output-json PATH]
+Usage: deploy/verify-cross-arch-agent.sh [--x86-installer PATH] [--aarch64-installer PATH] [--direction all|x86-to-arm64|arm64-to-x86] [--output-json PATH]
 
 Requires Docker able to execute linux/amd64 and linux/arm64 containers. On an
-x86_64 CI host, the official docker/setup-qemu-action provides arm64 binfmt.
+x86_64 or arm64 CI host, the official docker/setup-qemu-action provides binfmt
+emulation for the opposite architecture.
 EOF
 }
 
@@ -31,23 +33,32 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --x86-installer) X86_INSTALLER="${2:-}"; shift 2 ;;
     --aarch64-installer) AARCH64_INSTALLER="${2:-}"; shift 2 ;;
+    --direction) DIRECTION="${2:-}"; shift 2 ;;
     --output-json) OUTPUT_JSON="${2:-}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 
-[[ -n "$X86_INSTALLER" && -f "$X86_INSTALLER" ]] || die "--x86-installer must point to the canonical x86_64 installer tar.gz"
-[[ -n "$AARCH64_INSTALLER" && -f "$AARCH64_INSTALLER" ]] || die "--aarch64-installer must point to the canonical aarch64 installer tar.gz"
-[[ "$(basename "$X86_INSTALLER")" == inferbench-installer-x86_64-*.tar.gz ]] || die "unexpected x86_64 installer filename"
-[[ "$(basename "$AARCH64_INSTALLER")" == inferbench-installer-aarch64-*.tar.gz ]] || die "unexpected aarch64 installer filename"
+case "$DIRECTION" in
+  all|x86-to-arm64|arm64-to-x86) ;;
+  *) die "--direction must be one of all, x86-to-arm64, arm64-to-x86 (got: $DIRECTION)" ;;
+esac
+
+if [[ "$DIRECTION" == "all" || "$DIRECTION" == "x86-to-arm64" ]]; then
+  [[ -n "$X86_INSTALLER" && -f "$X86_INSTALLER" ]] || die "--x86-installer must point to the canonical x86_64 installer tar.gz"
+  [[ "$(basename "$X86_INSTALLER")" == inferbench-installer-x86_64-*.tar.gz ]] || die "unexpected x86_64 installer filename"
+  X86_INSTALLER="$(cd "$(dirname "$X86_INSTALLER")" && pwd)/$(basename "$X86_INSTALLER")"
+fi
+if [[ "$DIRECTION" == "all" || "$DIRECTION" == "arm64-to-x86" ]]; then
+  [[ -n "$AARCH64_INSTALLER" && -f "$AARCH64_INSTALLER" ]] || die "--aarch64-installer must point to the canonical aarch64 installer tar.gz"
+  [[ "$(basename "$AARCH64_INSTALLER")" == inferbench-installer-aarch64-*.tar.gz ]] || die "unexpected aarch64 installer filename"
+  AARCH64_INSTALLER="$(cd "$(dirname "$AARCH64_INSTALLER")" && pwd)/$(basename "$AARCH64_INSTALLER")"
+fi
 command -v docker >/dev/null 2>&1 || die "docker CLI is required"
 command -v python3 >/dev/null 2>&1 || die "python3 is required for JSON assertions"
 command -v sha256sum >/dev/null 2>&1 || die "sha256sum is required"
 docker info >/dev/null 2>&1 || die "Docker daemon is not reachable"
-
-X86_INSTALLER="$(cd "$(dirname "$X86_INSTALLER")" && pwd)/$(basename "$X86_INSTALLER")"
-AARCH64_INSTALLER="$(cd "$(dirname "$AARCH64_INSTALLER")" && pwd)/$(basename "$AARCH64_INSTALLER")"
 
 # Fail explicitly if either container architecture is unavailable; never turn
 # this gate into a same-architecture or mocked pass.
@@ -55,8 +66,6 @@ X86_PREFLIGHT="$(docker run --rm --platform linux/amd64 ubuntu:24.04 uname -m 2>
 [[ "$X86_PREFLIGHT" == "x86_64" ]] || die "linux/amd64 execution is unavailable for this gate"
 ARM_PREFLIGHT="$(docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m 2>/dev/null || true)"
 [[ "$ARM_PREFLIGHT" == "aarch64" ]] || die "linux/arm64 execution is unavailable; register qemu-aarch64 binfmt before running this gate"
-ARM_PREFLIGHT="$(docker run --rm --platform linux/arm64 debian:bookworm-slim uname -m 2>/dev/null || true)"
-[[ "$ARM_PREFLIGHT" == "aarch64" ]] || die "debian linux/arm64 execution is unavailable under QEMU"
 
 SUFFIX="${GITHUB_RUN_ID:-local}-$$"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/inferbench-cross-arch.XXXXXX")"
@@ -178,9 +187,13 @@ rm -rf /tmp/inferbench-installer-extract
 
   echo "[cross-arch] preparing target SSH and automatic seeded package selection ..."
   docker exec "$control" sh -c \
-    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client' >/dev/null
+    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-client' >/dev/null &
+  local pid_ssh_client=$!
   docker exec "$target" sh -c \
-    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server' >/dev/null
+    'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server' >/dev/null &
+  local pid_ssh_server=$!
+  wait "$pid_ssh_client"
+  wait "$pid_ssh_server"
   local ssh_password="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"
   printf '%s\n' "$ssh_password" > "$WORK_DIR/ssh-password"
   chmod 600 "$WORK_DIR/ssh-password"
@@ -241,21 +254,29 @@ print(f"both nodes online: {control_arch} control -> {target_arch} agent")
   rm -f "$WORK_DIR/ssh-password"
 }
 
-run_direction "x86_64" "aarch64" "$X86_INSTALLER" "ascend"
-run_direction "aarch64" "x86_64" "$AARCH64_INSTALLER" "hygon"
+declare -a COMPLETED_DIRECTIONS=()
+if [[ "$DIRECTION" == "all" || "$DIRECTION" == "x86-to-arm64" ]]; then
+  run_direction "x86_64" "aarch64" "$X86_INSTALLER" "ascend"
+  COMPLETED_DIRECTIONS+=('{"control_arch": "x86_64", "agent_arch": "aarch64", "seeded": true, "deployed": true, "online": true, "doctor": "PASS"}')
+fi
+if [[ "$DIRECTION" == "all" || "$DIRECTION" == "arm64-to-x86" ]]; then
+  run_direction "aarch64" "x86_64" "$AARCH64_INSTALLER" "hygon"
+  COMPLETED_DIRECTIONS+=('{"control_arch": "aarch64", "agent_arch": "x86_64", "seeded": true, "deployed": true, "online": true, "doctor": "PASS"}')
+fi
 
 if [[ -n "$OUTPUT_JSON" ]]; then
   mkdir -p "$(dirname "$OUTPUT_JSON")"
+  DIRECTIONS_JSON="$(IFS=,; printf '%s' "${COMPLETED_DIRECTIONS[*]}")"
   cat > "$OUTPUT_JSON" <<EOF
 {
   "schema": "inferbench.cross_arch_agent_delivery.v1",
   "overall": "PASS",
+  "direction": "${DIRECTION}",
   "directions": [
-    {"control_arch": "x86_64", "agent_arch": "aarch64", "seeded": true, "deployed": true, "online": true, "doctor": "PASS"},
-    {"control_arch": "aarch64", "agent_arch": "x86_64", "seeded": true, "deployed": true, "online": true, "doctor": "PASS"}
+    ${DIRECTIONS_JSON}
   ]
 }
 EOF
   echo "[cross-arch] wrote evidence to $OUTPUT_JSON"
 fi
-echo "[cross-arch] PASS: both mixed-architecture delivery directions"
+echo "[cross-arch] PASS: mixed-architecture delivery (${DIRECTION})"
