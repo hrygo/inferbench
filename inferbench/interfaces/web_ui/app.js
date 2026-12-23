@@ -132,7 +132,7 @@ function init() {
 
   if (savedToken) {
     document.documentElement.dataset.boot = "restoring";
-    ui.connectProgress.textContent = "正在恢复连接…";
+    if (ui.connectProgress) ui.connectProgress.textContent = "正在恢复连接…";
     void attemptConnect(savedToken, true);
   } else {
     delete document.documentElement.dataset.boot;
