@@ -40,7 +40,7 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 
 # Unified offline distribution allowlist: ships complete control plane,
 # node agent, topology, observability, offline analysis, evidence warehouse,
-# publication exporter, and all 10 Agent Skills in one consistent package.
+# publication exporter, and all 11 Agent Skills in one consistent package.
 OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "LICENSE",
     "README.md",
@@ -63,6 +63,7 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-qa",
     ".agents/skills/inferbench-admin",
     ".agents/skills/inferbench-onboarding",
+    ".agents/skills/inferbench-study",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.csv",
@@ -118,6 +119,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     ".agents/skills/inferbench-qa/SKILL.md",
     ".agents/skills/inferbench-admin/SKILL.md",
     ".agents/skills/inferbench-onboarding/SKILL.md",
+    ".agents/skills/inferbench-study/SKILL.md",
 )
 
 
@@ -685,7 +687,7 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
 SQLite migrations (`001_init.sql` through `006_multi_arm_studies.sql`),
-`dsh_skills/tool_contract.json`, all 10 Agent Skills, `AGENTS.md`, `deploy/`,
+`dsh_skills/tool_contract.json`, all 11 Agent Skills, `AGENTS.md`, `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
 
@@ -802,7 +804,7 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`006` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`006` + 11 Agent Skills + `AGENTS.md` + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
 The canonical Release installer also embeds the opposite architecture's complete,

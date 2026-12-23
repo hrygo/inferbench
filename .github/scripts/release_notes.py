@@ -77,7 +77,7 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             purpose=(
                 "统一一体安装自包含压缩包（`.tar.gz`），含精简后的 P1 运行时、完整控制面与"
                 "节点 Agent（Web UI、migrations 001-004、dsh_skills、拓扑/可观测、离线分析、"
-                "证据仓、10 个 Agent Skills、AGENTS.md、便携 Python 与外部压测工具）；"
+                "证据仓、11 个 Agent Skills、AGENTS.md、便携 Python 与外部压测工具）；"
                 "每个 installer 内嵌另一架构的完整 Agent，提供跨架构离线部署能力；"
                 "安装后自动预置 x86_64 与 aarch64 全平台 Agent 包，供 Control 离线纳管异构节点。"
                 "附 `QUICKSTART.md` 与 "
@@ -93,7 +93,7 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             platform=_LINUX_PLATFORM[arch],
             purpose=(
                 "完整、独立自包含的计算节点 Agent 压缩包（`.tar.gz`），含精确对应架构的运行时、"
-                "依赖、便携压测工具链、10 个 Agent Skills、AGENTS.md、离线分析与证据仓及专属 "
+                "依赖、便携压测工具链、11 个 Agent Skills、AGENTS.md、离线分析与证据仓及专属 "
                 "`QUICKSTART.md`；可作为 Control 全平台种子包，或在目标节点执行 "
                 "`deploy/bootstrap-agent.sh` 完成接入。每次 Linux 发行两个架构均必备。"
             ),

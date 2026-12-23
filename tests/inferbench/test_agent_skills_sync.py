@@ -24,6 +24,7 @@ SKILL_NAMES = {
     "inferbench-init",
     "inferbench-fleet",
     "inferbench-loadgen",
+    "inferbench-study",
     "inferbench-observability",
     "inferbench-topology",
     "inferbench-analysis",
@@ -90,6 +91,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in (
             "inferbench-operator",
             "inferbench-loadgen",
+            "inferbench-study",
             "inferbench-fleet",
             "inferbench-observability",
             "inferbench-topology",
@@ -132,6 +134,21 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("inferbench-init", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-observability", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-study", _skill_text("inferbench-operator"))
+
+        study = _skill_text("inferbench-study")
+        for token in (
+            "two_arm_ab",
+            "multi_arm_matrix",
+            "ofat_orthogonal",
+            "multi_track_tournament",
+            "/v1/studies",
+            "study-create",
+            "study-validate",
+            "interactive-intake-protocol.md",
+            "study-spec-schema-and-examples.md",
+        ):
+            self.assertIn(token, study)
 
         init_skill = _skill_text("inferbench-init")
         for token in (

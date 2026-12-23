@@ -179,6 +179,35 @@
         "delete-service",
         "sync-services"
       ]
+    },
+    "studies": {
+      "skills": [
+        "inferbench-study",
+        "inferbench-operator"
+      ],
+      "cli_actions": [
+        "study-create",
+        "study-aggregate",
+        "studies",
+        "study",
+        "study-update",
+        "study-validate",
+        "study-preflight",
+        "study-confirm",
+        "study-resume",
+        "study-retry-arm",
+        "study-skip-arm",
+        "study-abort",
+        "study-waiver",
+        "study-waivers",
+        "study-scorecard",
+        "study-select-winner",
+        "study-finals",
+        "study-s4",
+        "study-promote",
+        "study-rollback",
+        "study-trace"
+      ]
     }
   },
   "tools": [
@@ -787,7 +816,7 @@
       "method": "POST",
       "path": "/v1/studies",
       "cli_subcommand": "study-create",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Create a canonical multi-arm Study spec"
     },
     {
@@ -795,7 +824,7 @@
       "method": "POST",
       "path": "/v1/studies/aggregate",
       "cli_subcommand": "study-aggregate",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Aggregate historical Runs into a Study scorecard"
     },
     {
@@ -803,7 +832,7 @@
       "method": "GET",
       "path": "/v1/studies",
       "cli_subcommand": "studies",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "List multi-arm Studies with status/topology/owner filters"
     },
     {
@@ -811,7 +840,7 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}",
       "cli_subcommand": "study",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Fetch a Study tree and resource_version"
     },
     {
@@ -819,7 +848,7 @@
       "method": "PATCH",
       "path": "/v1/studies/{study_id}",
       "cli_subcommand": "study-update",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Optimistically patch a DRAFT/WAITING_GATE Study"
     },
     {
@@ -827,7 +856,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/validate",
       "cli_subcommand": "study-validate",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Run read-only static Study validation"
     },
     {
@@ -835,7 +864,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/arms/{arm_ref}/preflight",
       "cli_subcommand": "study-preflight",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Run per-arm preflight or strict dry-run"
     },
     {
@@ -843,7 +872,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/confirm",
       "cli_subcommand": "study-confirm",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Confirm and start Study orchestration"
     },
     {
@@ -851,7 +880,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/resume",
       "cli_subcommand": "study-resume",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Resume a WAITING_GATE Study with token or wave approval"
     },
     {
@@ -859,7 +888,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/arms/{arm_ref}/retry",
       "cli_subcommand": "study-retry-arm",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Retry a BLOCKED/FAILED Study arm"
     },
     {
@@ -867,7 +896,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/arms/{arm_ref}/skip",
       "cli_subcommand": "study-skip-arm",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Skip a failed Study arm with reason"
     },
     {
@@ -875,7 +904,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/abort",
       "cli_subcommand": "study-abort",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Abort Study and cancel active arm runs"
     },
     {
@@ -883,7 +912,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/waivers",
       "cli_subcommand": "study-waiver",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Record a comparability or expiry waiver"
     },
     {
@@ -891,7 +920,7 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}/waivers",
       "cli_subcommand": "study-waivers",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "List Study waivers"
     },
     {
@@ -899,7 +928,7 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}/scorecard",
       "cli_subcommand": "study-scorecard",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Compute K-arm scorecard, CI and Pareto views"
     },
     {
@@ -907,7 +936,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/tracks/{track_ref}/select-winner",
       "cli_subcommand": "study-select-winner",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Lock Track winner and final verdict"
     },
     {
@@ -915,7 +944,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/finals",
       "cli_subcommand": "study-finals",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Assemble and confirm the Finals Track"
     },
     {
@@ -923,7 +952,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/s4",
       "cli_subcommand": "study-s4",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Trigger S4 verification for a compliant arm"
     },
     {
@@ -931,7 +960,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/promote",
       "cli_subcommand": "study-promote",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Two-phase idempotent seal/publish Study adoption"
     },
     {
@@ -939,7 +968,7 @@
       "method": "POST",
       "path": "/v1/studies/{study_id}/rollback",
       "cli_subcommand": "study-rollback",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Roll back a PROMOTED Study to its baseline arm"
     },
     {
@@ -947,7 +976,7 @@
       "method": "GET",
       "path": "/v1/studies/{study_id}/arms/{arm_ref}/trace",
       "cli_subcommand": "study-trace",
-      "skill": "inferbench-operator",
+      "skill": "inferbench-study",
       "description": "Get Study arm run/trace manifest"
     }
   ],
