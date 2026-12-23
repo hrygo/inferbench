@@ -321,7 +321,7 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
     assert "/v1/nodes/agent-packages/upload" in js
     observe_js = client.get("/app-node-observe.js").text
     assert "collector_error" in observe_js
-    assert "遥测异常" in observe_js
+    assert "加速卡采集异常" in observe_js
 
     # 2. Auth is enforced & browser package upload closes the kit-provisioning loop
     assert client.get("/v1/nodes/agent-packages?arch=x86_64").status_code == 401
