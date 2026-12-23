@@ -476,5 +476,15 @@ class TestUnifiedInstallerContract(unittest.TestCase):
         self.assertIn('INFERBENCH_INSTALLER_PATH="${INFERBENCH_INSTALLER_PATH:-$KIT_TAR}"', unified)
         self.assertIn('INFERBENCH_INSTALLER_DIR="${INFERBENCH_INSTALLER_DIR:-$(dirname -- "$KIT_TAR")}"', unified)
 
+    def test_installers_isolate_runtime_imports_from_extracted_cwd(self) -> None:
+        for script_path in (_CONTROL, _AGENT):
+            script = script_path.read_text(encoding="utf-8")
+            self.assertGreaterEqual(script.count("export PYTHONSAFEPATH=1"), 2)
+        control = _CONTROL.read_text(encoding="utf-8")
+        self.assertLess(
+            control.index("export PYTHONSAFEPATH=1"),
+            control.index("kit is missing the standalone inferbench package metadata"),
+        )
+
 if __name__ == "__main__":
     unittest.main()

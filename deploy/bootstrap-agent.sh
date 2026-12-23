@@ -316,6 +316,8 @@ else
   fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+# Do not let a source checkout used as cwd shadow the installed release package.
+export PYTHONSAFEPATH=1
 export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
 if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
@@ -411,6 +413,7 @@ cat > "${BIN_DIR}/inferbench" <<EOF
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
+export PYTHONSAFEPATH=1
 export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
