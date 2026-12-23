@@ -119,6 +119,7 @@ def _apply_gate0(
         "skipped_due_auth": bool(result.skipped_due_auth),
         "effective_dp_size": int(result.effective_dp_size),
         "attn_dp_size": int(result.attn_dp_size),
+        "wire_mode_declared": bool(getattr(result, "wire_mode_declared", False)),
     }
     if result.skipped_due_auth:
         warnings.append(
@@ -155,14 +156,21 @@ def _apply_gate0(
         new_policy = replace(policy, effective_dp_size=live_dp, attn_dp_size=live_attn)
     # Only adopt a declared wire protocol when it is compatible with current routing.
     declared_wire = str(result.wire_mode or "").strip().lower()
+    wire_declared = bool(getattr(result, "wire_mode_declared", False))
     if (
         new_policy.injects_dp_rank
+        and wire_declared
         and declared_wire in ("json_body", "http_header")
         and source != "user_override"
         and new_policy.wire_mode != declared_wire
     ):
         new_policy = replace(new_policy, wire_mode=declared_wire)
-    if bool(extra.get("gate0_wire_probe", False)) and new_policy.injects_dp_rank:
+    if new_policy.injects_dp_rank and not wire_declared and not bool(extra.get("gate0_wire_probe", False)):
+        warnings.append(
+            f"Gate-0 server did not declare routing_wire_protocol; preserving Stage-A wire_mode="
+            f"{new_policy.wire_mode} (set gate0_wire_probe=true for an opt-in active wire probe)"
+        )
+    if bool(extra.get("gate0_wire_probe", False)) and new_policy.injects_dp_rank and not wire_declared:
         try:
             wire, wire_warnings = probe.probe_wire_mode(
                 urls[0],
@@ -415,16 +423,20 @@ def attach_routing_metadata(
     out = dict(meta)
     policy = prepared.policy
     exec_snapshot = prepared.executor.stage_metrics()
-    if shard_metas is not None:
-        merged = merge_shard_metrics(shard_metas, effective_dp_size=policy.effective_dp_size)
-        injected_total = sum(int(m.get("injected_count", 0) or 0) for m in shard_metas)
-        routed_completed = int((merged.get("dp_skew") or {}).get("routed_completed", 0) or 0)
-        merged["injected_count"] = injected_total
-        merged["routed_completed"] = routed_completed
-        out.update(merged)
-        out["routing_shards"] = [dict(m) for m in shard_metas]
-    else:
-        out.update(exec_snapshot)
+    explicit_shards = shard_metas is not None
+    shard_sources = tuple(shard_metas) if explicit_shards else (prepared.executor.shard_metrics(),)
+    merged = merge_shard_metrics(shard_sources, effective_dp_size=policy.effective_dp_size)
+    injected_total = sum(int(m.get("injected_count", 0) or 0) for m in shard_sources)
+    routed_completed = int((merged.get("dp_skew") or {}).get("routed_completed", 0) or 0)
+    merged["injected_count"] = injected_total
+    merged["routed_completed"] = routed_completed
+    merged["unrouted_completed"] = sum(int(m.get("unrouted_completed", 0) or 0) for m in shard_sources)
+    if not explicit_shards:
+        # Preserve descriptive policy fields historically exposed at top level by
+        # the single-process snapshot; aggregated counters take precedence.
+        merged = {**exec_snapshot, **merged}
+    out.update(merged)
+    out["routing_shards"] = [dict(m) for m in shard_sources]
     nested = prepared.executor.routing_metadata()
     nested.update(
         {
@@ -439,6 +451,18 @@ def attach_routing_metadata(
             "tainted": bool(out.get("tainted", False)),
             "routing_degraded": bool(out.get("routing_degraded", False)),
             "effective_dp_size": int(policy.effective_dp_size),
+        }
+    )
+    nested.update(
+        {
+            "dp_skew": dict(out.get("dp_skew") or {}),
+            "routing_skew": dict(out.get("routing_skew") or {}),
+            "shards_tainted": list(out.get("shards_tainted") or []),
+            "shards_fallback_count": int(out.get("shards_fallback_count", 0) or 0),
+            "aborted_shards": list(out.get("aborted_shards") or []),
+            "taint_reasons": list(out.get("taint_reasons") or []),
+            "routed_completed": int(out.get("routed_completed", 0) or 0),
+            "unrouted_completed": int(out.get("unrouted_completed", 0) or 0),
         }
     )
     if bool(out.get("disabled_after_rejection", False)) or bool(out.get("dp_rank_fallback_count", 0)):

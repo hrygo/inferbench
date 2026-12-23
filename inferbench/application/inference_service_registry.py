@@ -18,6 +18,7 @@ from inferbench.domain.inference_service import (
     TargetKind,
     canonical_service_id,
 )
+from inferbench.domain.routing_policy import DP_ROUTING_OWNERS
 from inferbench.domain.targeting import normalize_endpoint_origin
 from inferbench.ports.services import InferenceServiceRepoPort, ServiceConflictError
 from inferbench.ports.storage import ExperimentRepoPort
@@ -395,6 +396,10 @@ class InferenceServiceRegistry:
                         routing_meta[key] = str(overrides[key])
             if overrides.get("discovered_at") not in (None, ""):
                 routing_meta["discovered_at"] = str(overrides["discovered_at"])
+            explicit_owner_override = str(overrides.get("dp_routing_owner") or "").strip().lower()
+            if eff_kind in (TargetKind.GATEWAY, TargetKind.ROUTER) and explicit_owner_override not in DP_ROUTING_OWNERS:
+                routing_meta["dp_routing_owner"] = "external_router"
+                routing_meta["routing_wire_protocol"] = "session_header"
             discovered_snapshot["routing_warnings"] = list(routing_meta.get("routing_warnings") or ())
             svc = InferenceService(
                 service_id=service_id,
@@ -532,6 +537,20 @@ class InferenceServiceRegistry:
         if self._service_repo.get_service(service_id) is not None:
             raise ServiceConflictError(f"Service already exists: {service_id}")
 
+        explicit_overrides: dict[str, Any] = {}
+        if payload.get("dp_routing_owner") not in (None, ""):
+            explicit_overrides["dp_routing_owner"] = routing_owner
+        if payload.get("routing_wire_protocol") not in (None, ""):
+            explicit_overrides["routing_wire_protocol"] = routing_wire
+        if payload.get("dp_detection_source") not in (None, ""):
+            explicit_overrides["dp_detection_source"] = detection_source
+        if payload.get("effective_dp_size") not in (None, ""):
+            explicit_overrides["effective_dp_size"] = effective_dp
+        if payload.get("attn_dp_size") not in (None, ""):
+            explicit_overrides["attn_dp_size"] = attn_dp
+        if payload.get("discovered_at") not in (None, ""):
+            explicit_overrides["discovered_at"] = str(payload["discovered_at"])
+
         svc = InferenceService(
             service_id=service_id,
             display_name=display_name,
@@ -550,7 +569,7 @@ class InferenceServiceRegistry:
                 architecture=architecture,
             ),
             status="active",
-            user_overrides={},
+            user_overrides=explicit_overrides,
             discovered_snapshot={},
             created_at=now_iso,
             updated_at=now_iso,

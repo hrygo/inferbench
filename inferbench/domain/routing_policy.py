@@ -317,10 +317,17 @@ def resolve_routing_policy(
             f"unknown routing_sensitivity={routing_sensitivity!r}; defaulted to stateless_load"
         )
     overrides = _normalize_overrides(explicit_overrides)
-    owner = _pick(overrides.get("dp_routing_owner", dp_routing_owner), DP_ROUTING_OWNERS, "unknown")
+    explicit_owner = str(overrides.get("dp_routing_owner") or "").strip().lower()
+    if explicit_owner in DP_ROUTING_OWNERS:
+        owner = explicit_owner
+    else:
+        owner = _pick(dp_routing_owner, DP_ROUTING_OWNERS, "unknown")
     wire_protocol = _pick(routing_wire_protocol, WIRE_MODES, "none")
     if target_kind in ("gateway", "router") or str(architecture).lower() in ("pd_disaggregated", "router_gateway"):
-        owner = "external_router" if owner == "unknown" else owner
+        # Gateway/router roles are authoritative over persisted probe output;
+        # only an explicit per-stage owner override may opt out.
+        if not explicit_owner:
+            owner = "external_router"
 
     try:
         eff = int(overrides.get("effective_dp_size", effective_dp_size) or 1)

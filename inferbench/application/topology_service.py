@@ -134,6 +134,7 @@ def derive_cluster_routing_metadata(
     has_router = False
     has_pd = architecture in ("pd_disaggregated", "pd_dp_disaggregated")
     has_dp_conflict = False
+    has_external_lb_hint = False
     for m in members:
         par = m.get("parallelism") or {}
         res = compute_effective_dp_size(par.get("dp_size") or 1, par.get("attn_dp_size") or 1)
@@ -156,6 +157,16 @@ def derive_cluster_routing_metadata(
         if eng:
             engines.add(eng)
         role = str(m.get("role") or "").strip().lower()
+        key_flags = m.get("key_flags") or {}
+        if bool(ext.get("external_lb_cli_hint")) or (
+            eng == "vllm"
+            and role not in ("router", "coordinator")
+            and (
+                key_flags.get("--data-parallel-size-local")
+                or key_flags.get("--data-parallel-start-rank")
+            )
+        ):
+            has_external_lb_hint = True
         if role in ("router", "coordinator"):
             has_router = True
         if str(par.get("disaggregation_mode") or "unified").lower() in ("prefill", "decode"):
@@ -189,6 +200,20 @@ def derive_cluster_routing_metadata(
         owner, wire = "client_routed", "json_body"
     else:
         owner, wire = "unknown", "none"
+    if (
+        has_external_lb_hint
+        and not has_router
+        and not has_pd
+        and not has_dp_conflict
+        and effective_dp_size > 1
+        and known_engines
+        and all(e.startswith("vllm") for e in known_engines)
+    ):
+        warnings.append(
+            "vLLM sharded CLI flags suggest an external load balancer entry; default "
+            "service_internal/session_header retained; if an External LB fronts this endpoint, "
+            "confirm with dp_routing_owner=client_routed and routing_wire_protocol=json_body"
+        )
     return {
         "dp_routing_owner": owner,
         "effective_dp_size": max(1, effective_dp_size),

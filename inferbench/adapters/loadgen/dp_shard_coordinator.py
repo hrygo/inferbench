@@ -66,11 +66,29 @@ def merge_shard_metrics(
     )
 
 
+def aggregate_aborted_shard_metrics(
+    shards: Sequence[Mapping[str, Any]],
+    *,
+    effective_dp_size: int | None = None,
+) -> dict[str, Any]:
+    """Merge all returned/aborted shards into one terminal failure snapshot."""
+    sources = tuple(shards)
+    merged = merge_shard_metrics(sources, effective_dp_size=effective_dp_size)
+    merged["injected_count"] = sum(int(m.get("injected_count", 0) or 0) for m in sources)
+    merged["routed_completed"] = int((merged.get("dp_skew") or {}).get("routed_completed", 0) or 0)
+    merged["unrouted_completed"] = sum(int(m.get("unrouted_completed", 0) or 0) for m in sources)
+    merged["aborted"] = True
+    merged["tainted"] = True
+    merged["state"] = "ABORTED"
+    return merged
+
+
 __all__ = [
     "DEFAULT_DP_SKEW_MIN_SAMPLES_PER_RANK",
     "DEFAULT_DP_SKEW_RATIO_THRESHOLD",
     "DPRoutingPolicy",
     "ShardRoutingContext",
+    "aggregate_aborted_shard_metrics",
     "build_shard_context",
     "evaluate_dp_skew",
     "merge_shard_metrics",
