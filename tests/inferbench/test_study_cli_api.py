@@ -25,7 +25,8 @@ def _api_subchoices(parser):
 def test_every_study_contract_tool_has_api_subcommand():
     from inferbench.interfaces.cli.main import build_parser
 
-    contract = json.loads(Path("inferbench/interfaces/dsh_skills/tool_contract.json").read_text(encoding="utf-8"))
+    root = Path(__file__).resolve().parents[2]
+    contract = json.loads((root / "inferbench/interfaces/dsh_skills/tool_contract.json").read_text(encoding="utf-8"))
     choices = _api_subchoices(build_parser())
     study_tools = [t for t in contract["tools"] if t["cli_subcommand"].startswith("study") or t["cli_subcommand"] == "studies"]
     assert len(study_tools) == 21
