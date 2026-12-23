@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: deepseek-v4-flash-sgl-router
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: deepseek-v4-flash-sgl-router
+  template:
+    metadata:
+      labels:
+        app: deepseek-v4-flash-sgl-router
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    app: deepseek-v4-flash-sgl-router
+                topologyKey: kubernetes.io/hostname
+      containers:
+        - name: sgl-router
+          image: <registry>/sgl-router:<verified-tag>
+          args:
+            - "--host"
+            - "0.0.0.0"
+            - "--port"
+            - "8000"
+            - "--policy"
+            - "cache_aware"
+            - "--cache-threshold"
+            - "0.5"
+            - "--balance-abs-threshold"
+            - "4"
+            - "--balance-rel-threshold"
+            - "1.5"
+            - "--eviction-interval"
+            - "60"
+            - "--max-tree-size"
+            - "67108864"
+            - "--request-timeout-secs"
+            - "3600"
+            - "--service-discovery"
+            - "--selector"
+            - "app=deepseek-v4-flash-1221a"
+            - "--service-discovery-port"
+            - "8000"
+            - "--prometheus-port"
+            - "29000"
+          ports:
+            - name: http
+              containerPort: 8000
+            - name: metrics
+              containerPort: 29000
+          readinessProbe:
+            httpGet:
+              path: /readiness
+              port: 8000
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /liveness
+              port: 8000
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "2"
+              memory: "2Gi"
+            limits:
+              cpu: "4"
+              memory: "4Gi"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deepseek-v4-flash-sgl-router
+spec:
+  selector:
+    app: deepseek-v4-flash-sgl-router
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
