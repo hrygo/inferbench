@@ -1,16 +1,57 @@
+# 1222 · DeepSeek-V4-Flash 智算平台（K8s RBAC 受限）sglang-router + Worker 编排清单
+#
+# 架构要点：
+# 1. Worker 侧必须创建 Headless Service (clusterIP: None, publishNotReadyAddresses: false)，
+#    绝不向 sglang-router 传入普通 ClusterIP Service VIP，防止 kube-proxy 二次随机转发破坏缓存亲和。
+# 2. 零 RBAC 依赖：Router Pod 内运行 dns-worker-sync Sidecar 轮询 Headless Service DNS A 记录，
+#    通过 127.0.0.1:8000 动态管理 API 自动增删 Ready Worker Pod IP（自动兼容 /workers 与 /add_worker）。
+# 3. DP4+EP4 池必须开启 `--policy cache_aware --dp-aware`；若用于纯 TP4 池，删除 `--dp-aware`
+#    并将 routing-pool 与 WORKER_HEADLESS_DNS 指向 tp4 Headless Service。
+# 4. 多副本 Router（replicas: 2）须在前端 AI 网关/Ingress 按 X-Session-Id 做一致性哈希粘性；
+#    单 Pod 调优压测期可先设 replicas: 1 消除双树变量。
+#
+# 创建 Sidecar 脚本 ConfigMap（先于本 YAML 执行）：
+#   kubectl -n <NS> create configmap deepseek-v4-flash-dns-sync \
+#     --from-file=dns_worker_sync.py=docs/architecture/inference-optimization/specs/1222/sgl-router/dns_worker_sync.py \
+#     --dry-run=client -o yaml | kubectl apply -f -
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: deepseek-v4-flash-dp4-workers
+  labels:
+    app: deepseek-v4-flash-worker
+    routing-pool: dp4ep4
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    app: deepseek-v4-flash-worker
+    routing-pool: dp4ep4
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: deepseek-v4-flash-sgl-router
+  labels:
+    app: deepseek-v4-flash-sgl-router
+    routing-pool: dp4ep4
 spec:
-  replicas: 2
+  # 单 Pod 调优压测期建议先用 1；双机高可用压测与生产期设为 2 并配合前端 AI 网关按 X-Session-Id 一致性哈希
+  replicas: 1
   selector:
     matchLabels:
       app: deepseek-v4-flash-sgl-router
+      routing-pool: dp4ep4
   template:
     metadata:
       labels:
         app: deepseek-v4-flash-sgl-router
+        routing-pool: dp4ep4
     spec:
       affinity:
         podAntiAffinity:
@@ -20,6 +61,7 @@ spec:
                 labelSelector:
                   matchLabels:
                     app: deepseek-v4-flash-sgl-router
+                    routing-pool: dp4ep4
                 topologyKey: kubernetes.io/hostname
       containers:
         - name: sgl-router
@@ -31,6 +73,9 @@ spec:
             - "8000"
             - "--policy"
             - "cache_aware"
+            # DP4+EP4 池必须保留 --dp-aware；纯 TP4 池请移除本项
+            - "--dp-aware"
+            # 默认平衡档 R_DEF；R_LONG 用 0.3/6/2.0，R_SPREAD 用 0.6/2/1.25
             - "--cache-threshold"
             - "0.5"
             - "--balance-abs-threshold"
@@ -43,11 +88,6 @@ spec:
             - "67108864"
             - "--request-timeout-secs"
             - "3600"
-            - "--service-discovery"
-            - "--selector"
-            - "app=deepseek-v4-flash-1221a"
-            - "--service-discovery-port"
-            - "8000"
             - "--prometheus-port"
             - "29000"
           ports:
@@ -59,28 +99,177 @@ spec:
             httpGet:
               path: /readiness
               port: 8000
+            initialDelaySeconds: 5
             periodSeconds: 5
+            failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /liveness
               port: 8000
+            initialDelaySeconds: 10
             periodSeconds: 10
+            failureThreshold: 3
           resources:
             requests:
               cpu: "2"
-              memory: "2Gi"
+              memory: "4Gi"
             limits:
               cpu: "4"
-              memory: "4Gi"
+              memory: "8Gi"
+        - name: dns-worker-sync
+          image: <registry>/python:3.12-slim
+          command: ["python3", "/opt/sync/dns_worker_sync.py"]
+          env:
+            - name: ROUTER_URL
+              value: "http://127.0.0.1:8000"
+            - name: WORKER_HEADLESS_DNS
+              value: "deepseek-v4-flash-dp4-workers"
+            - name: WORKER_PORT
+              value: "8000"
+            - name: SYNC_INTERVAL_SECS
+              value: "5"
+            - name: REMOVE_MISS_THRESHOLD
+              value: "2"
+            - name: ALLOW_EMPTY_DRAIN
+              value: "false"
+          volumeMounts:
+            - name: sync-script
+              mountPath: /opt/sync
+              readOnly: true
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "128Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+      volumes:
+        - name: sync-script
+          configMap:
+            name: deepseek-v4-flash-dns-sync
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: deepseek-v4-flash-sgl-router
+  labels:
+    app: deepseek-v4-flash-sgl-router
+    routing-pool: dp4ep4
 spec:
   selector:
     app: deepseek-v4-flash-sgl-router
+    routing-pool: dp4ep4
   ports:
     - name: http
       port: 8000
       targetPort: 8000
+    - name: metrics
+      port: 29000
+      targetPort: 29000
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: deepseek-v4-flash-sgl-router-pdb
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: deepseek-v4-flash-sgl-router
+      routing-pool: dp4ep4
+---
+# ==============================================================================
+# 参考片段 A：SGLang Worker Pod 关键编排要素（合入智算平台 Worker 工作负载模板）
+# - 标签必须与上方 Headless Service selector 完全一致
+# - 单机无冗余卡用 strategy.type: Recreate；跨 2 机有冗余卡槽可用 RollingUpdate(maxSurge=1, maxUnavailable=0)
+# - 必须配 startupProbe (10m) + readinessProbe (/health) + livenessProbe (宽松) + preStop (15s)
+# ==============================================================================
+# apiVersion: apps/v1
+# kind: Deployment
+# metadata:
+#   name: deepseek-v4-flash-dp4-worker
+# spec:
+#   replicas: 1                         # 单实例验证用 1 -> 单机双 NUMA 用 2 -> 双机叠加用 3~4
+#   strategy:
+#     type: Recreate                    # 单机无冗余卡严禁 RollingUpdate maxSurge=1
+#   selector:
+#     matchLabels:
+#       app: deepseek-v4-flash-worker
+#       routing-pool: dp4ep4
+#   template:
+#     metadata:
+#       labels:
+#         app: deepseek-v4-flash-worker
+#         routing-pool: dp4ep4
+#     spec:
+#       terminationGracePeriodSeconds: 300
+#       containers:
+#         - name: sglang-worker
+#           image: <registry>/sglang:0.5.18-dtk2604
+#           ports:
+#             - name: http
+#               containerPort: 8000
+#           lifecycle:
+#             preStop:
+#               exec:
+#                 command: ["sh", "-c", "sleep 15"]
+#           startupProbe:
+#             httpGet:
+#               path: /health
+#               port: 8000
+#             initialDelaySeconds: 30
+#             periodSeconds: 10
+#             failureThreshold: 60      # 最长 10 分钟，覆盖加载 + DeepEP + Graph 捕获
+#           readinessProbe:
+#             httpGet:
+#               path: /health
+#               port: 8000
+#             periodSeconds: 10
+#             timeoutSeconds: 5
+#             failureThreshold: 2       # 变 False 即从 Headless DNS 摘除并由 Sidecar 通知 Router 排空
+#           livenessProbe:
+#             httpGet:
+#               path: /health
+#               port: 8000
+#             periodSeconds: 20
+#             timeoutSeconds: 10
+#             failureThreshold: 5       # 显著宽于 readiness，防长文 Prefill 阻塞误杀
+#           resources:
+#             requests:
+#               memory: "640Gi"
+#               # 按智算平台设备插件名声明 4 张海光 BW1100 独占整卡
+#             limits:
+#               memory: "640Gi"
+#           volumeMounts:
+#             - name: models-local
+#               mountPath: /models_local
+#               readOnly: true
+#             - name: dshm
+#               mountPath: /dev/shm
+#       volumes:
+#         - name: models-local
+#           hostPath:
+#             path: /models_local
+#             type: Directory
+#         - name: dshm
+#           emptyDir:
+#             medium: Memory
+#             sizeLimit: 32Gi
+#
+# ==============================================================================
+# 参考片段 B：若后续智算平台放开 Namespace RBAC，可移除 dns-worker-sync Sidecar，
+# 在 sgl-router args 追加 `--service-discovery --service-discovery-namespace <NS>
+# --selector app=deepseek-v4-flash-worker,routing-pool=dp4ep4 --service-discovery-port 8000`
+# 并绑定以下最小权限 Role：
+# ==============================================================================
+# apiVersion: rbac.authorization.k8s.io/v1
+# kind: Role
+# metadata:
+#   name: deepseek-v4-flash-sgl-router-sd
+# rules:
+#   - apiGroups: [""]
+#     resources: ["pods", "services"]
+#     verbs: ["get", "list", "watch"]
+#   - apiGroups: ["discovery.k8s.io"]
+#     resources: ["endpointslices"]
+#     verbs: ["get", "list", "watch"]
