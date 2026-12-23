@@ -530,6 +530,7 @@ class MultiArmComparator:
                 overlaps = None
                 ci_b = None
                 ci_c = None
+                replicate_delta_ci = None
                 ci_basis = None
                 request_ci = None
                 replicate_min = min(len(base_vals), len(cand_vals))
@@ -537,9 +538,10 @@ class MultiArmComparator:
                 if not prefer_request and replicate_min >= 5:
                     ci_b = bootstrap_mean_ci(base_vals)
                     ci_c = bootstrap_mean_ci(cand_vals)
-                    if ci_b and ci_c:
-                        overlaps = not (ci_c[1] < ci_b[0] or ci_b[1] < ci_c[0])
-                        ci_basis = "replicate_bootstrap"
+                    replicate_delta_ci = paired_bootstrap_delta_ci(base_vals, cand_vals)
+                    if replicate_delta_ci is not None:
+                        overlaps = replicate_delta_ci[0] <= 0.0 <= replicate_delta_ci[1]
+                        ci_basis = "paired_replicate_bootstrap"
                         any_ci = True
                 if prefer_request:
                     request_ci = request_block_bootstrap_ci(base_traces, cand_traces, metric="tpot_ms")
@@ -558,6 +560,7 @@ class MultiArmComparator:
                     "delta_pct": delta,
                     "baseline_ci": ci_b,
                     "candidate_ci": ci_c,
+                    "replicate_delta_ci": replicate_delta_ci,
                     "ci_overlap": overlaps,
                     "request_delta_ci": request_ci,
                     "ci_basis": ci_basis,

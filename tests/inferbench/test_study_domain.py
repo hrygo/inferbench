@@ -230,6 +230,30 @@ def test_comparator_uses_request_block_bootstrap_below_five_replicates():
     assert row["ci_status"] == "available" and row["stat_status"] == "SEPARATED"
 
 
+def test_comparator_pairs_replicate_samples_for_run_level_bootstrap_ci():
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyBundle
+
+    spec = {"study_id": "CI-PAIRED", "name": "ci", "suite_spec": {"atoms": ["a"], "replicates": 5}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+        {"label": "A0", "role": "control"}, {"label": "B0", "role": "challenger"},
+    ]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    baseline = [10.0, 20.0, 30.0, 40.0, 50.0]
+    candidate = [value + 10.0 for value in baseline]
+    card = MultiArmComparator().evaluate_study(
+        StudyBundle(study, tracks, waves, arms),
+        run_summaries={
+            "A0": [_summary(tpot_p95_ms=value, s2b_tpot_p95_ms=20.0) for value in baseline],
+            "B0": [_summary(tpot_p95_ms=value, s2b_tpot_p95_ms=20.0) for value in candidate],
+        },
+    )
+    row = next(r for r in card.rows if r["label"] == "B0")
+    comp = row["comparison"]["metrics"]["tpot_p95_ms"]
+    assert comp["ci_basis"] == "paired_replicate_bootstrap"
+    assert comp["replicate_delta_ci"] == (10.0, 10.0)
+    assert comp["ci_overlap"] is False and comp["stat_status"] == "SEPARATED"
+
+
 def test_guardrail_policy_roundtrip_preserves_tightened_canonical_values():
     from inferbench.application.study_service import parse_study_spec
     from inferbench.domain.study import Study
