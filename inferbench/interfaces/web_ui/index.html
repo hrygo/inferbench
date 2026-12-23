@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r31" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r33" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1760,6 +1760,11 @@
                   </button>
                 </div>
               </div>
+              <div class="users-url-bar">
+                <label for="users-issued-control-url">用户可达控制面地址</label>
+                <input id="users-issued-control-url" type="url" placeholder="填写用户机可访问的控制面完整地址（含协议与端口）" autocomplete="off" spellcheck="false" />
+              </div>
+              <p class="users-url-warn" id="users-issued-url-warn" role="status" hidden>当前为本机回环地址（127.0.0.1 / localhost），外机用户无法直接访问；请在上方改为局域网/内网可达地址（或启动控制面时设置 <code>INFERBENCH_ADVERTISED_CONTROL_URL</code>）。</p>
               <pre id="users-issued-guide" translate="no"></pre>
               <p class="users-terminal-note">分发方式：下载 <code>inferbench-agent-skills.zip</code> 与个人令牌一并发给用户；建议用户将包内 <code>AGENTS.md</code> 放到工作目录根目录，并替换 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 后执行。</p>
             </div>
@@ -1778,6 +1783,10 @@
                 <span class="visually-hidden">搜索用户名或备注</span>
                 <input id="users-search" type="search" placeholder="搜索用户名或备注…" autocomplete="off" spellcheck="false" />
               </label>
+              <button class="btn btn--secondary btn--small" id="btn-users-jump-skills" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-package"></use></svg>
+                <span class="btn-label">分发 Skills 包</span>
+              </button>
               <button class="btn btn--primary btn--small" id="btn-users-toggle-create" type="button" aria-expanded="false">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-user-plus"></use></svg>
                 <span class="btn-label">新增用户</span>
@@ -1861,6 +1870,11 @@
                 <span class="btn-label">复制安装指引</span>
               </button>
             </div>
+            <div class="users-url-bar">
+              <label for="users-account-control-url">控制面可达地址</label>
+              <input id="users-account-control-url" type="url" placeholder="填写用户机可访问的控制面完整地址（含协议与端口）" autocomplete="off" spellcheck="false" />
+            </div>
+            <p class="users-url-warn" id="users-account-url-warn" role="status" hidden>当前为本机回环地址（127.0.0.1 / localhost），跨机接入时请在上方改为局域网/内网可达地址。</p>
             <pre id="users-onboarding-guide" translate="no"></pre>
             <p class="users-terminal-note">将收到的 <code>inferbench-agent-skills.zip</code> 解压至 <code>.agents/skills</code>，把包内 <code>AGENTS.md</code> 放到工作目录根目录，并将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后执行。</p>
           </div>
@@ -1881,17 +1895,17 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r30"></script>
+  <script src="./app-core.js?v=20261222r33"></script>
   <script src="./app-compose.js?v=20261222r31"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
   <script src="./app-node-observe.js?v=20261222r27"></script>
-  <script src="./app-runs.js?v=20261222r31"></script>
+  <script src="./app-runs.js?v=20261222r33"></script>
   <script src="./app-nodes.js?v=20261222r27"></script>
   <script src="./app-services.js?v=20261222r31"></script>
   <script src="./app-topology.js?v=20261222r31"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-users.js?v=20261222r32"></script>
-  <script src="./app-workspace.js?v=20261222r27"></script>
+  <script src="./app-users.js?v=20261222r33"></script>
+  <script src="./app-workspace.js?v=20261222r33"></script>
   <script src="./app.js?v=20261222r28"></script>
 </body>
 </html>

@@ -108,13 +108,14 @@ function renderLedger() {
     const name = String(exp.name || "未命名实验");
     const status = String(exp.status || "UNKNOWN");
     const up = status.toUpperCase();
+    const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
     const actions = [];
-    if (up === "DRAFT") {
+    if (up === "DRAFT" && controllable) {
       actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
       actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
-    } else if (up === "CONFIRMED" || up === "RUNNING") {
+    } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
       actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
-    } else {
+    } else if (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING") {
       actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
     }
     actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
@@ -281,16 +282,21 @@ function renderDetail(data) {
   ui.detailMeta.innerHTML = metaBits.join("");
 
   // Contextual Action Bar inside Drawer
+  const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
   const btns = [];
-  if (statusUp === "DRAFT") {
+  if (statusUp === "DRAFT" && controllable) {
     btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">确认并启动</span></button>');
     btns.push('<button class="btn btn--ghost btn--small" type="button" data-drawer-abort="' + esc(expId) + '"><span class="btn-label">放弃草稿</span></button>');
-  } else if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
+  } else if ((statusUp === "RUNNING" || statusUp === "CONFIRMED") && controllable) {
     btns.push('<button class="btn btn--danger btn--small" type="button" data-drawer-abort="' + esc(expId) + '">' + iconSvg("ic-stop", "ui-icon--xs") + '<span class="btn-label">中止实验</span></button>');
   }
   btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">' + iconSvg("ic-clone", "ui-icon--xs") + '<span class="btn-label">复用配置新建</span></button>');
   if (latestRun) {
     btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
+  }
+  if (!controllable && (statusUp === "DRAFT" || statusUp === "RUNNING" || statusUp === "CONFIRMED")) {
+    const ownerLabel = exp.owner_name || actorLabel(exp.created_by) || "创建人";
+    btns.push('<span class="detail-readonly-note">仅创建人（' + esc(ownerLabel) + '）或管理员可启停</span>');
   }
   ui.detailActions.innerHTML = btns.join("");
 

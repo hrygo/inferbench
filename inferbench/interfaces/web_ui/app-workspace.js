@@ -263,9 +263,10 @@ function renderOverview() {
 
   const runningExp = exps.find((e) => ["RUNNING", "CONFIRMED"].includes(String(e.status || "").toUpperCase()));
   const draftExp = exps.find((e) => String(e.status || "").toUpperCase() === "DRAFT");
+  const admin = typeof isAdmin === "function" ? isAdmin() : true;
+  const canCtrl = (exp) => (typeof canControlExperiment === "function" ? canControlExperiment(exp) : admin);
 
   if (!nodes.length) {
-    const admin = typeof isAdmin === "function" ? isAdmin() : true;
     ui.overviewHero.setAttribute("data-mood", "empty");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-alert", "ui-icon--xs") + "<span>待接入</span>";
     ui.overviewHeroTitle.textContent = admin ? "接入首台算力节点" : "等待管理员接入算力节点";
@@ -285,23 +286,30 @@ function renderOverview() {
       '<button class="btn btn--primary" type="button" data-overview-detail="' + esc(runningExp.experiment_id) + '">' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">查看实时进度</span></button>' +
       '<button class="btn btn--secondary" type="button" data-view-target="activity">' + iconSvg("ic-nav-activity", "ui-icon--xs") + '<span class="btn-label">实时活动</span></button>';
   } else if (draftExp) {
+    const ownDrafts = exps.filter((e) => String(e.status || "").toUpperCase() === "DRAFT" && canCtrl(e));
     ui.overviewHero.setAttribute("data-mood", "draft");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-clock", "ui-icon--xs") + "<span>待确认</span>";
     ui.overviewHeroTitle.textContent = counts.draft + " 份草稿待确认";
     ui.overviewHeroSub.textContent = (draftExp.name || draftExp.experiment_id) + " · 确认前不会产生压测流量。";
-    const primaryAct = counts.draft === 1
-      ? '<button class="btn btn--primary" type="button" data-overview-confirm="' + esc(draftExp.experiment_id) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">立即复核启动</span></button>'
-      : '<button class="btn btn--primary" type="button" data-hero-action="view-drafts">' + iconSvg("ic-nav-runs", "ui-icon--xs") + '<span class="btn-label">前往复核草稿</span></button>';
-    ui.overviewHeroActions.innerHTML = primaryAct +
-      '<button class="btn btn--secondary" type="button" data-overview-detail="' + esc(draftExp.experiment_id) + '">查看计划</button>';
+    const primaryAct = ownDrafts.length === 1
+      ? '<button class="btn btn--primary" type="button" data-overview-confirm="' + esc(ownDrafts[0].experiment_id) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">立即复核启动</span></button>'
+      : (ownDrafts.length > 1
+        ? '<button class="btn btn--primary" type="button" data-hero-action="view-drafts">' + iconSvg("ic-nav-runs", "ui-icon--xs") + '<span class="btn-label">前往复核草稿</span></button>'
+        : '<button class="btn btn--primary" type="button" data-overview-detail="' + esc(draftExp.experiment_id) + '">' + iconSvg("ic-nav-runs", "ui-icon--xs") + '<span class="btn-label">查看草稿计划</span></button>');
+    const secondaryAct = ownDrafts.length > 0
+      ? '<button class="btn btn--secondary" type="button" data-overview-detail="' + esc((ownDrafts[0] || draftExp).experiment_id) + '">查看计划</button>'
+      : '<button class="btn btn--secondary" type="button" data-view-target="compose">新建实验</button>';
+    ui.overviewHeroActions.innerHTML = primaryAct + secondaryAct;
   } else if (onlineCount === 0) {
     ui.overviewHero.setAttribute("data-mood", "offline");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-alert", "ui-icon--xs") + "<span>离线</span>";
     ui.overviewHeroTitle.textContent = "算力节点均离线";
-    ui.overviewHeroSub.textContent = "检查目标机 Agent 心跳或推送重装。";
+    ui.overviewHeroSub.textContent = admin
+      ? "检查目标机 Agent 心跳或推送重装。"
+      : "当前算力节点暂不可用，请联系管理员检查节点 Agent 心跳。";
     ui.overviewHeroActions.innerHTML =
-      '<button class="btn btn--primary" type="button" data-view-target="nodes">' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">排查节点</span></button>' +
-      '<button class="btn btn--secondary" type="button" data-hero-action="add-ssh">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">添加节点</span></button>';
+      '<button class="btn btn--primary" type="button" data-view-target="nodes">' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">' + (admin ? "排查节点" : "查看节点") + '</span></button>' +
+      (admin ? '<button class="btn btn--secondary" type="button" data-hero-action="add-ssh">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">添加节点</span></button>' : '');
   } else {
     ui.overviewHero.setAttribute("data-mood", "ready");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-check", "ui-icon--xs") + "<span>就绪</span>";
@@ -309,7 +317,7 @@ function renderOverview() {
     ui.overviewHeroSub.textContent = onlineCount + " 台在线，共 " + onlineCards + " 卡可用。";
     ui.overviewHeroActions.innerHTML =
       '<button class="btn btn--primary" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">新建实验</span></button>' +
-      '<button class="btn btn--secondary" type="button" data-view-target="nodes">' + iconSvg("ic-server", "ui-icon--xs") + '<span class="btn-label">管理节点</span></button>';
+      '<button class="btn btn--secondary" type="button" data-view-target="nodes">' + iconSvg("ic-server", "ui-icon--xs") + '<span class="btn-label">' + (admin ? "管理节点" : "查看节点") + '</span></button>';
   }
 
   ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
@@ -335,7 +343,7 @@ function renderOverview() {
   ui.overviewRecent.innerHTML = recent.length ? recent.map((exp) => {
     const id = String(exp.experiment_id || "");
     const st = String(exp.status || "UNKNOWN");
-    const quickBtn = st.toUpperCase() === "DRAFT"
+    const quickBtn = st.toUpperCase() === "DRAFT" && canCtrl(exp)
       ? '<button class="btn btn--accent btn--small" type="button" data-overview-confirm="' + esc(id) + '">启动</button>' : '<span></span>';
     return '<div class="overview-run">' +
       '<button class="overview-run-main" type="button" data-overview-detail="' + esc(id) + '">' +
@@ -460,7 +468,8 @@ async function attemptConnect(rawToken, auto) {
     await refreshAll();
     const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, String(window.location.hash || "").replace(/^#/, ""));
     if (!hasHash && !auto) {
-      state.view = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online") ? "overview" : "nodes";
+      const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
+      state.view = hasOnline || !(typeof isAdmin === "function" && isAdmin()) ? "overview" : "nodes";
     }
     setView(state.view, { skipHistory: hasHash, preserveScroll: true });
     await loadAtomCatalog();

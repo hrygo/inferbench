@@ -8,16 +8,31 @@ const usersState = {
   users: [],
   issuedToken: "",
   secretRevealed: true,
+  controlUrlOverride: "",
   pendingConfirm: null // { userId, action: "rotate" | "delete" }
 };
 
-function controlOrigin() {
+function defaultControlOrigin() {
   const advertised = state && state.health && state.health.control_url;
   if (advertised && typeof advertised === "string") {
     const trimmed = advertised.trim().replace(/\/+$/, "");
     if (trimmed) return trimmed;
   }
   return window.location.origin || "http://127.0.0.1:8800";
+}
+
+function controlOrigin() {
+  const manual = String(usersState.controlUrlOverride || "").trim().replace(/\/+$/, "");
+  return manual || defaultControlOrigin();
+}
+
+function isLoopbackOrigin(url) {
+  try {
+    const h = String(new URL(url).hostname || "").toLowerCase();
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]" || h === "0.0.0.0";
+  } catch (err) {
+    return false;
+  }
 }
 
 function shellSingleQuote(value) {
@@ -35,8 +50,29 @@ function buildOnboardingGuide() {
     "",
     "# 2) 配置控制面地址与个人访问令牌（将 <YOUR_PERSONAL_TOKEN> 替换为管理员发送的密钥）",
     "export INFERBENCH_CONTROL_URL=" + shellSingleQuote(origin),
-    "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'"
+    "export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'",
+    "",
+    "# 3) 校验连通性与身份（返回个人用户名与角色即接入成功）",
+    "curl -fsS -H \"X-Cluster-Token: $INFERBENCH_TOKEN\" \"$INFERBENCH_CONTROL_URL/v1/me\""
   ].join("\n");
+}
+
+function syncControlUrlViews(sourceEl) {
+  const origin = controlOrigin();
+  const guide = buildOnboardingGuide();
+  const loopback = isLoopbackOrigin(origin);
+  ["users-issued-control-url", "users-account-control-url"].forEach((id) => {
+    const input = $(id);
+    if (input && input !== sourceEl) input.value = origin;
+  });
+  ["users-issued-url-warn", "users-account-url-warn"].forEach((id) => {
+    const warn = $(id);
+    if (warn) warn.hidden = !loopback;
+  });
+  const issuedGuide = $("users-issued-guide");
+  if (issuedGuide) issuedGuide.textContent = guide;
+  const accGuide = $("users-onboarding-guide");
+  if (accGuide) accGuide.textContent = guide;
 }
 
 function userAvatarTone(name) {
@@ -123,7 +159,7 @@ function renderIssuedTokenVault() {
       : "•".repeat(Math.min(36, Math.max(16, usersState.issuedToken.length)));
   }
   if (guideEl) {
-    guideEl.textContent = buildOnboardingGuide();
+    syncControlUrlViews(null);
   }
   if (toggleBtn) {
     toggleBtn.setAttribute("aria-pressed", usersState.secretRevealed ? "true" : "false");
@@ -188,8 +224,7 @@ function renderUsersMeHeader() {
       : "可编排并执行推理压测实验、查看节点与拓扑遥测";
   }
 
-  const guideEl = $("users-onboarding-guide");
-  if (guideEl) guideEl.textContent = buildOnboardingGuide();
+  syncControlUrlViews(null);
 }
 
 function updateUsersCounts(users) {
@@ -544,6 +579,19 @@ function wireUsersEvents() {
       renderUsersList();
     });
   }
+
+  const jumpSkillsBtn = $("btn-users-jump-skills");
+  if (jumpSkillsBtn) jumpSkillsBtn.addEventListener("click", () => setUsersTab("account"));
+
+  ["users-issued-control-url", "users-account-control-url"].forEach((id) => {
+    const input = $(id);
+    if (input) {
+      input.addEventListener("input", () => {
+        usersState.controlUrlOverride = input.value || "";
+        syncControlUrlViews(input);
+      });
+    }
+  });
 
   const toggleCreateBtn = $("btn-users-toggle-create");
   if (toggleCreateBtn) toggleCreateBtn.addEventListener("click", () => toggleCreateDrawer());

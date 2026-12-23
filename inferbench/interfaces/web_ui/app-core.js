@@ -115,6 +115,14 @@ function isAdmin() {
   return Boolean(state.isAdmin);
 }
 
+function canControlExperiment(exp) {
+  if (isAdmin()) return true;
+  if (!exp || typeof exp !== "object") return false;
+  const owner = String(exp.owner_name || "").trim();
+  const me = String(state.currentUser || "").trim();
+  return Boolean(owner && me && owner === me);
+}
+
 function setCurrentUser(name) {
   const value = String(name || "").trim();
   state.currentUser = value;
