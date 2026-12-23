@@ -306,12 +306,22 @@ jobs:
       - name: Install pinned uv
         run: python -m pip install --disable-pip-version-check uv==0.14.0
 
-      - name: Download both native full-platform agent artifacts
+      - name: Download both native full-platform agent artifacts as ZIPs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-agent-*
-          path: agent-artifacts
+          path: agent-artifact-zips
           merge-multiple: true
+          skip-decompress: true
+
+      - name: Extract both native full-platform agent artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/extract_downloaded_artifacts.py \
+            --source agent-artifact-zips \
+            --destination agent-artifacts \
+            --expected 2
 
       - name: Build unified installer embedding the complete opposite-arch agent
         env:
@@ -602,12 +612,22 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Download all distribution artifacts
+      - name: Download all distribution artifacts as ZIPs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
-          path: release-assets
+          path: release-asset-zips
           merge-multiple: true
+          skip-decompress: true
+
+      - name: Extract distribution artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/extract_downloaded_artifacts.py \
+            --source release-asset-zips \
+            --destination release-assets \
+            --expected 6
 
       - name: Verify complete asset set
         env:

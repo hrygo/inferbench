@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.1 — 2026-12-23
+
+- Release publishing fix: download release artifacts as raw ZIPs and extract them with Python's `zipfile` instead of unzip-stream, whose false data-descriptor match could drop large stored installer archives before publication verification.
+
 ## 1.4.0 — 2026-12-23
 
 - MECE release artifacts: publish exactly two unified installers, two full standalone Linux agents, the macOS ARM64 analysis bundle, wheel, sdist and `SHA256SUMS`; each installer embeds the opposite-architecture complete Agent archive byte-for-byte with an embedded manifest and checksums.
