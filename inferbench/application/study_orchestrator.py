@@ -168,6 +168,7 @@ class StudyOrchestrator:
         if arm is None:
             raise KeyError(arm_ref)
         ver = bundle.study.resource_version if expected_version is None else expected_version
+        from_status = bundle.study.status
         mode = switch_mode_override or (
             arm.switch_mode.value if arm.switch_mode else bundle.study.default_switch_mode.value
         )
@@ -194,7 +195,7 @@ class StudyOrchestrator:
             },
         )
         study = self.repo.get_study(study_id).study
-        self._emit_status(study_id, StudyStatus.RUNNING, study)
+        self._emit_status(study_id, from_status, study)
         self._release(study_id, bundle.arm_runs_for(arm.arm_id))
         self._emit(
             "study.waiting_gate",
@@ -204,11 +205,11 @@ class StudyOrchestrator:
                 "pending_target_id": arm.arm_id,
                 "ready_to_resume": False,
                 "arm_id": arm.arm_id,
-                "gate_token": token.token,
+                "gate_issued": True,
                 "expected_fingerprint_hash": fingerprint_hash,
                 "expires_at": token.expires_at,
                 "switch_mode": mode,
-                "suggested_command": f"inferbench study resume --study {study_id} --arm {arm.label} --token {token.token}",
+                "suggested_command": f"inferbench study resume --study {study_id} --arm {arm.label} --token <gate_token>",
                 "resource_version": study.resource_version,
             },
         )
@@ -218,6 +219,41 @@ class StudyOrchestrator:
             "gate_token": token.token,
             "resource_version": study.resource_version,
         }
+
+    def _complete_arm_switch_resume(
+        self,
+        study_id: str,
+        *,
+        expected_version: int,
+        target_arm_ref: str | None = None,
+        switch_mode_override: str | None = None,
+    ) -> Any:
+        bundle = self.repo.get_study(study_id)
+        study = bundle.study
+        from_status = study.status
+        if study.status != StudyStatus.WAITING_GATE:
+            raise ValueError("study is not WAITING_GATE")
+        if study.pending_gate_kind != PendingGateKind.ARM_SWITCH:
+            raise ValueError("pending gate is not an arm switch")
+        arm = bundle.find_arm(target_arm_ref or study.pending_target_id or "")
+        if arm is None:
+            raise KeyError(target_arm_ref or study.pending_target_id or "")
+        study = self.repo.transition_study(
+            study_id,
+            expected_version=expected_version,
+            new_status=StudyStatus.RUNNING,
+            updates={"gate_token_hash": None},
+        )
+        if switch_mode_override:
+            self.repo.update_arm(
+                study_id,
+                arm.arm_id,
+                expected_study_version=study.resource_version,
+                updates={"switch_mode": switch_mode_override},
+            )
+        out_study = self.repo.get_study(study_id).study
+        self._emit_status(study_id, from_status, out_study)
+        return out_study
 
     def resume(
         self,
@@ -238,32 +274,26 @@ class StudyOrchestrator:
             arm = bundle.find_arm(target_arm_ref or study.pending_target_id or "")
             if arm is None:
                 raise KeyError(target_arm_ref or study.pending_target_id or "")
-            if token is not None:
-                if not self.verify_gate_token(
-                    token, study_id=study_id, arm_id=arm.arm_id, stored_hash=study.gate_token_hash
-                ):
-                    raise PermissionError("invalid or expired gate_token")
-            elif (
-                arm.switch_mode in (None, "managed_k8s", "managed_ssh")
-                and study.default_switch_mode.value != "manual_gate"
+            if not token or not study.gate_token_hash:
+                raise PermissionError("gate_token required for arm switch gate")
+            report = dict(arm.preflight_report or {})
+            if "_gate_expected_fingerprint_hash" not in report:
+                raise PermissionError("gate fingerprint binding missing")
+            expected_fp = str(report.get("_gate_expected_fingerprint_hash") or "")
+            if not self.verify_gate_token(
+                token,
+                study_id=study_id,
+                arm_id=arm.arm_id,
+                stored_hash=study.gate_token_hash,
+                expected_fingerprint_hash=expected_fp,
             ):
-                raise PermissionError("gate_token required for managed switch modes")
-            study = self.repo.transition_study(
+                raise PermissionError("invalid or expired gate_token")
+            return self._complete_arm_switch_resume(
                 study_id,
                 expected_version=expected_version,
-                new_status=StudyStatus.RUNNING,
-                updates={"gate_token_hash": None},
+                target_arm_ref=arm.arm_id,
+                switch_mode_override=switch_mode_override,
             )
-            if switch_mode_override:
-                self.repo.update_arm(
-                    study_id,
-                    arm.arm_id,
-                    expected_study_version=study.resource_version,
-                    updates={"switch_mode": switch_mode_override},
-                )
-            out_study = self.repo.get_study(study_id).study
-            self._emit_status(study_id, from_status, out_study)
-            return out_study
         if study.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
             wave_id = str(study.pending_target_id or "")
 
@@ -363,7 +393,34 @@ class StudyOrchestrator:
             self.repo.transition_study(
                 study_id, expected_version=bundle.study.resource_version, new_status=StudyStatus.PREFLIGHT
             )
+        bundle = self.repo.get_study(study_id)
+        current_arm = bundle.find_arm(arm.arm_id)
+        if current_arm is None:
+            raise KeyError(arm.arm_id)
+        if current_arm.status in (ArmStatus.PENDING, ArmStatus.BLOCKED, ArmStatus.FAILED):
+            self.repo.update_arm(
+                study_id,
+                arm.arm_id,
+                expected_study_version=bundle.study.resource_version,
+                updates={"status": ArmStatus.SWITCHING},
+            )
             bundle = self.repo.get_study(study_id)
+            current_arm = bundle.find_arm(arm.arm_id)
+        if current_arm is None:
+            raise KeyError(arm.arm_id)
+        if current_arm.status == ArmStatus.SWITCHING:
+            self.repo.update_arm(
+                study_id,
+                arm.arm_id,
+                expected_study_version=bundle.study.resource_version,
+                updates={"status": ArmStatus.PREFLIGHT},
+            )
+            bundle = self.repo.get_study(study_id)
+            current_arm = bundle.find_arm(arm.arm_id)
+        if current_arm is None:
+            raise KeyError(arm.arm_id)
+        if current_arm.status != ArmStatus.PREFLIGHT:
+            raise ValueError(f"arm cannot enter preflight from {current_arm.status.value}")
         arm = self.repo.update_arm(
             study_id,
             arm.arm_id,
@@ -600,8 +657,12 @@ class StudyOrchestrator:
         if self.is_node_busy(node_id):
             self._stable_ready.pop(study_id, None)
             return {"ready": False, "reason": "lease_conflict"}
-        expected_fp = str((arm.preflight_report or {}).get("_gate_expected_fingerprint_hash") or "")
-        if expected_fp and current_fingerprint_hash != expected_fp:
+        gate_report = dict(arm.preflight_report or {})
+        if "_gate_expected_fingerprint_hash" not in gate_report:
+            self._stable_ready.pop(study_id, None)
+            return {"ready": False, "reason": "fingerprint_mismatch"}
+        expected_fp = str(gate_report.get("_gate_expected_fingerprint_hash") or "")
+        if current_fingerprint_hash != expected_fp:
             self._stable_ready.pop(study_id, None)
             return {"ready": False, "reason": "fingerprint_mismatch"}
         key = (node_id, current_fingerprint_hash)
@@ -630,7 +691,12 @@ class StudyOrchestrator:
                 granted = self.lease_acquirer(study_id, arm.arm_id)
                 if granted is False:
                     raise LeaseConflictError("hard lease acquisition was refused")
-            self.resume(study_id, expected_version=study.resource_version)
+            if study.pending_gate_kind == PendingGateKind.ARM_SWITCH:
+                self._complete_arm_switch_resume(
+                    study_id, expected_version=study.resource_version, target_arm_ref=arm.arm_id
+                )
+            else:
+                self.resume(study_id, expected_version=study.resource_version)
             self._stable_ready.pop(study_id, None)
             return {"ready": True, "auto_resumed": True}
         except (LeaseConflictError, OptimisticLockError, PermissionError) as exc:

@@ -278,3 +278,56 @@ def test_select_winner_and_finals_return_study_payloads_and_enforce_expected_ver
     repeat = svc.study_service.assemble_finals("STU-WIN", expected_version=6)
     assert repeat["resource_version"] == 6 and len(repeat["arms"]) == 1
 
+
+def test_control_wave_events_use_event_type_and_redact_gate_tokens(tmp_path):
+    svc, _client = _rest_client(tmp_path)
+    captured = []
+    svc._event_hub.publish = lambda payload: captured.append(payload)
+    svc.wave_promoter._emit("study.wave_proposed", {"study_id": "S", "resource_version": 1})
+    assert captured[-1]["event_type"] == "study.wave_proposed" and "type" not in captured[-1]
+    svc._publish_event({
+        "event_type": "study.waiting_gate",
+        "gate_token": "v1.secret.sig",
+        "suggested_command": "inferbench study resume --token v1.secret.sig",
+        "nested": {"gate_token": "v1.other.sig", "safe": "ok"},
+    })
+    safe = captured[-1]
+    assert "gate_token" not in safe and "gate_token" not in safe["nested"]
+    assert "v1.secret.sig" not in json.dumps(safe) and "v1.other.sig" not in json.dumps(safe)
+    assert "--token <gate_token>" in safe["suggested_command"] and safe["nested"]["safe"] == "ok"
+
+
+def test_rest_promote_failure_is_structured_non_2xx_and_success_requires_ok(tmp_path):
+    from inferbench.application.study_service import parse_study_spec
+
+    svc, client = _rest_client(tmp_path)
+    spec = {**_spec_data("STU-PUB"), "status": "COMPLETED"}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    svc.study_repo.create_study(study, tracks, waves, arms)
+    calls = {"ok": False}
+
+    def publisher(study, sha, key):
+        return {"ok": calls["ok"], "error": "" if calls["ok"] else "portal unavailable", "http_status": 500}
+
+    svc.study_publication.publisher = publisher
+    h = {"X-Cluster-Token": "tok", "X-Actor": "human", "If-Match": "1", "Idempotency-Key": "pub-fail"}
+    failed = client.post("/v1/studies/STU-PUB/promote", headers=h, json={"phase": "all"})
+    assert failed.status_code == 502
+    detail = failed.json()["detail"]
+    assert detail["code"] == "STUDY_PUBLICATION_FAILED" and detail["layer"] == "execution"
+    cur = svc.study_repo.get_study("STU-PUB").study
+    assert cur.publication_status.value == "FAILED" and cur.status.value == "COMPLETED"
+    calls["ok"] = True
+    retry = client.post(
+        "/v1/studies/STU-PUB/promote",
+        headers={**h, "If-Match": str(cur.resource_version), "Idempotency-Key": "pub-retry"},
+        json={"phase": "publish"},
+    )
+    assert retry.status_code == 200 and retry.json()["ok"] is True
+    replay = client.post(
+        "/v1/studies/STU-PUB/promote",
+        headers={**h, "If-Match": str(retry.json()["resource_version"]), "Idempotency-Key": "pub-retry"},
+        json={"phase": "all"},
+    )
+    assert replay.status_code == 200 and replay.json()["ok"] is True and replay.json()["idempotent"] is True
+

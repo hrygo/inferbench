@@ -1,7 +1,6 @@
 """SQLite implementation of StudyRepoPort with shared lock and optimistic concurrency."""
 from __future__ import annotations
 
-import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -10,18 +9,14 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
+from inferbench.adapters.storage.study_state_guards import _dumps, _loads, assert_status_update
+from inferbench.adapters.storage.study_state_guards import update_wave as _update_wave
 from inferbench.domain import study as _study
 from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.routing_policy import DPRoutingPolicy
 from inferbench.ports.errors import OptimisticLockError
 
 
-def _dumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True)
-def _loads(raw: Any, default: Any) -> Any:
-    if raw is None or raw == "":
-        return default
-    return json.loads(raw)
 def _plain(value: Any) -> Any:
     return asdict(value) if is_dataclass(value) else value
 class StudySqliteRepo:
@@ -579,6 +574,7 @@ class StudySqliteRepo:
     ) -> _study.StudyTrack:
         with self._write_lock, self._connect() as conn:
             self._ensure_version(conn, study_id, expected_study_version)
+            assert_status_update(conn, "track", track_id, study_id, updates.get("status"))
             if updates.get("winner_arm_id"):
                 self._check_arm_owner(conn, study_id, str(updates["winner_arm_id"]))
             fields: dict[str, Any] = {}
@@ -602,12 +598,14 @@ class StudySqliteRepo:
             if row is None:
                 raise KeyError(track_id)
         return self._row_to_track(row)
+    update_wave = _update_wave
     def update_arm(
         self, study_id: str, arm_id: str, *, expected_study_version: int, updates: dict[str, Any]
     ) -> _study.StudyArm:
         with self._write_lock, self._connect() as conn:
             self._ensure_version(conn, study_id, expected_study_version)
             self._check_arm_owner(conn, study_id, arm_id)
+            assert_status_update(conn, "arm", arm_id, study_id, updates.get("status"))
             cols = {
                 "label": "label",
                 "seq_no": "seq_no",

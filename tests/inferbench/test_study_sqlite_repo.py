@@ -10,7 +10,15 @@ from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
 from inferbench.application.study_service import parse_study_spec
 from inferbench.domain.models import Lease
-from inferbench.domain.study import ArmStatus, StudyArmRun, StudyStatus, StudyWaiver, WaiverCode
+from inferbench.domain.study import (
+    ArmStatus,
+    StudyArmRun,
+    StudyStatus,
+    StudyWaiver,
+    TrackStatus,
+    WaiverCode,
+    WaveStatus,
+)
 from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
 
 
@@ -42,8 +50,9 @@ def test_migration_and_create_derives_checksum_and_versions(tmp_path):
     cols = [r[1] for r in sqlite3.connect(repo._db_path).execute("PRAGMA table_info(control_jobs)").fetchall()]
     assert "study_id" in cols
     old = bundle.study.resource_version
-    repo.update_arm(study.study_id, bundle.arms[1].arm_id, expected_study_version=old, updates={"status": ArmStatus.PREFLIGHT})
-    assert repo.get_study(study.study_id).study.resource_version == old + 1
+    repo.update_arm(study.study_id, bundle.arms[1].arm_id, expected_study_version=old, updates={"status": ArmStatus.SWITCHING})
+    repo.update_arm(study.study_id, bundle.arms[1].arm_id, expected_study_version=old + 1, updates={"status": ArmStatus.PREFLIGHT})
+    assert repo.get_study(study.study_id).study.resource_version == old + 2
     with pytest.raises(OptimisticLockError):
         repo.update_study(study.study_id, expected_version=old, updates={"name": "stale"})
 
@@ -131,3 +140,32 @@ def test_acquire_leases_atomic_all_or_nothing(tmp_path):
         assert conn.execute("SELECT run_id FROM leases WHERE node_id='node-2'").fetchone()[0] == "held"
     ok = [Lease("node-1", "run-a", "ika", "ctrl", "2026-12-23T00:10:00Z", "2026-12-23T01:00:00Z")]
     assert ex.acquire_leases_atomic(ok)[0].run_id == "run-a"
+
+
+def test_repo_transition_guards_are_atomic_for_arm_track_and_wave(tmp_path):
+    repo = _repo(tmp_path)
+    study, tracks, waves, arms = _create(repo)
+    sid, wid, tid, aid = study.study_id, waves[0].wave_id, tracks[0].track_id, arms[1].arm_id
+    with pytest.raises(ValueError):
+        repo.update_arm(sid, aid, expected_study_version=1, updates={"status": ArmStatus.PREFLIGHT})
+    assert repo.get_study(sid).study.resource_version == 1
+    done = repo.update_track(sid, tid, expected_study_version=1, updates={"status": TrackStatus.COMPLETED})
+    assert done.status == TrackStatus.COMPLETED
+    with pytest.raises(ValueError):
+        repo.update_track(sid, tid, expected_study_version=2, updates={"status": TrackStatus.RUNNING})
+    assert repo.get_study(sid).study.resource_version == 2
+    with pytest.raises(ValueError):
+        repo.update_wave(sid, wid, expected_study_version=2, updates={"status": WaveStatus.COMPLETED})
+    proposed = repo.update_wave(sid, wid, expected_study_version=2, updates={"status": WaveStatus.PROPOSED})
+    assert proposed.status == WaveStatus.PROPOSED
+    with pytest.raises(ValueError):
+        repo.update_wave(sid, wid, expected_study_version=3, updates={"status": WaveStatus.DRAFT})
+    with pytest.raises(ValueError):
+        repo.update_arm(sid, aid, expected_study_version=3, updates={"status": ArmStatus.EXECUTING})
+    switched = repo.update_arm(sid, aid, expected_study_version=3, updates={"status": ArmStatus.SWITCHING})
+    assert switched.status == ArmStatus.SWITCHING
+    with pytest.raises(ValueError):
+        repo.update_arm(sid, aid, expected_study_version=4, updates={"status": ArmStatus.EXECUTING})
+    preflight = repo.update_arm(sid, aid, expected_study_version=4, updates={"status": ArmStatus.PREFLIGHT})
+    assert preflight.status == ArmStatus.PREFLIGHT
+    assert repo.get_study(sid).study.resource_version == 5

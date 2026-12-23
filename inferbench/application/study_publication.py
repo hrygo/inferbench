@@ -137,6 +137,7 @@ class StudyPublicationService:
                 raise ValueError("study already promoted with a different idempotency key")
             return {
                 "study": study.to_dict(),
+                "ok": True,
                 "idempotent": True,
                 "short_circuited": True,
                 "phase": phase,

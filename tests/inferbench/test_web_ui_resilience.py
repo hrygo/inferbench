@@ -183,6 +183,45 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_publication_requires_ok_and_legacy_event_type_is_normalized(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = { console, $: () => null, loadStudy: () => {}, studySetMessage: () => {} };
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__studyTest = { handleStudyEvent, studyRequirePublishOk, studyUi };", context);
+const api = context.__studyTest;
+api.handleStudyEvent({ event_type: "study.confirmed", study_id: "OTHER", resource_version: 1 });
+api.handleStudyEvent({ type: "study.wave_proposed", study_id: "OTHER", resource_version: 2 });
+if (api.studyUi.eventLog.length !== 2) throw new Error("study event was dropped");
+if (api.studyUi.eventLog[0].event_type !== "study.wave_proposed") throw new Error("legacy type was not normalized");
+api.handleStudyEvent({ type: "telemetry_sample" });
+if (api.studyUi.eventLog.length !== 2) throw new Error("non-study event was accepted");
+let rejected = false;
+try { api.studyRequirePublishOk({ ok: false, error: "portal unavailable" }); } catch (err) { rejected = /portal unavailable/.test(err.message); }
+if (!rejected) throw new Error("ok=false publication was treated as success");
+let missing = false;
+try { api.studyRequirePublishOk(null); } catch (err) { missing = true; }
+if (!missing) throw new Error("missing publication result was treated as success");
+if (api.studyRequirePublishOk({ ok: true, idempotent: true }).ok !== true) throw new Error("ok=true was rejected");
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "study_publication_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-studies.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+        source = (_WEB_UI / "app-studies.js").read_text(encoding="utf-8")
+        self.assertIn('if (action.startsWith("promote-")) studyRequirePublishOk(result);', source)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -90,9 +90,11 @@ class ArmPreflight:
     def assert_arm_fingerprint(self, endpoint: str, engine: str, expected: dict[str, Any]) -> PreflightCheck:
         driver = self._driver(engine)
         if driver is None:
-            return PreflightCheck("assert_arm", True, "", "no runtime driver registered; static-only")
+            return PreflightCheck(
+                "assert_arm", False, "PREFLIGHT_DRIVER_MISSING", "no runtime driver registered for fingerprint assert"
+            )
         actual = driver.probe_fingerprint(endpoint)
-        if not isinstance(actual, Mapping) or not actual.get("_reachable", True):
+        if not isinstance(actual, Mapping) or actual.get("_reachable") is not True:
             return PreflightCheck(
                 "assert_arm", False, "PREFLIGHT_PARAM_DRIFT", "engine endpoint unreachable for fingerprint assert"
             )
@@ -103,9 +105,9 @@ class ArmPreflight:
             if key.startswith("_"):
                 continue
             got = actual_norm.get(key)
-            if key in ("cuda_graph_max_bs", "speculative_block_size") and got is None:
-                got = actual_norm.get(key)
-            if got is not None and got != want:
+            if got is None:
+                mismatches.append(f"{key}: expected {want!r} got missing")
+            elif got != want:
                 mismatches.append(f"{key}: expected {want!r} got {got!r}")
         if mismatches:
             return PreflightCheck("assert_arm", False, "PREFLIGHT_PARAM_DRIFT", "; ".join(mismatches))
@@ -177,10 +179,10 @@ class ArmPreflight:
             data = result.to_dict() if hasattr(result, "to_dict") else dict(result or {})
             owner = str(data.get("dp_routing_owner") or "unknown")
             good = (
-                bool(data.get("reachable", True))
+                data.get("reachable") is True
                 and not bool(data.get("conflict"))
-                and data.get("cross_rank_isolation_ok", True) is not False
-                and owner in ("client_routed", "service_internal", "none")
+                and data.get("cross_rank_isolation_ok") is True
+                and owner == "client_routed"
             )
             checks.append(
                 PreflightCheck(
@@ -201,6 +203,8 @@ class ArmPreflight:
                 warm = self.warmup_fn(endpoint, engine, int(atoms is not None))
                 if isinstance(warm, PreflightCheck):
                     checks.append(warm)
+                else:
+                    checks.append(PreflightCheck("warmup", False, "WARMUP_FAILED", "warmup returned invalid result"))
             except Exception as exc:
                 checks.append(PreflightCheck("warmup", False, "WARMUP_FAILED", str(exc)))
         else:

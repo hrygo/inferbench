@@ -100,10 +100,19 @@ class PerfComparator:
                 continue
             ttft = d.get("ttft_ms")
             tpot = d.get("tpot_ms")
-            completion_tokens = int(d.get("completion_tokens") or 0)
+            raw_tokens = d.get("completion_tokens")
+            completion_tokens: int | None = None
+            if isinstance(raw_tokens, bool):
+                completion_tokens = None
+            elif isinstance(raw_tokens, int) and raw_tokens > 0:
+                completion_tokens = raw_tokens
+            elif isinstance(raw_tokens, float) and raw_tokens.is_integer() and raw_tokens > 0:
+                completion_tokens = int(raw_tokens)
             ttft_ok = ttft is not None and float(ttft) <= slo_ttft_ms
-            tpot_ok = completion_tokens <= 1 or (tpot is not None and float(tpot) <= slo_tpot_ms)
-            if ttft_ok and tpot_ok:
+            tpot_ok = completion_tokens is not None and (
+                completion_tokens == 1 or (tpot is not None and float(tpot) <= slo_tpot_ms)
+            )
+            if ttft_ok and tpot_ok and completion_tokens is not None:
                 compliant += 1
                 compliant_tokens += completion_tokens
         eff_wall = max(0.001, float(wall_sec))

@@ -52,6 +52,9 @@ class StudyRepoPort(Protocol):
     def update_track(
         self, study_id: str, track_id: str, *, expected_study_version: int, updates: dict[str, Any]
     ) -> StudyTrack: ...
+    def update_wave(
+        self, study_id: str, wave_id: str, *, expected_study_version: int, updates: dict[str, Any]
+    ) -> StudyWave: ...
     def update_arm(
         self, study_id: str, arm_id: str, *, expected_study_version: int, updates: dict[str, Any]
     ) -> StudyArm: ...

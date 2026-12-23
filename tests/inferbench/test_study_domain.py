@@ -227,3 +227,126 @@ def test_comparator_uses_request_block_bootstrap_below_five_replicates():
     assert comp["ci_basis"] == "request_block_bootstrap" and comp["ci_overlap"] is False
     assert row["ci_status"] == "available" and row["stat_status"] == "SEPARATED"
 
+
+def test_guardrail_policy_roundtrip_preserves_tightened_canonical_values():
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import Study
+
+    policy = GuardrailPolicy(
+        p0_safety_floor={"hbm_peak_pct_max": 80.0, "ram_peak_pct_max": 70.0},
+        p0_quality_gates={"empty_content_count_max": 0, "tag_leak_count_max": 0},
+        p1_slo_targets={"goodput_tok_s_per_gpu": {"green_min": 700.0, "yellow_min": 600.0}},
+        noise_floor_pct=1.5,
+    )
+    spec = {"study_id": "GRD", "name": "g", "suite_spec": {"atoms": ["a"]},
+            "guardrail_policy": policy.to_dict(), "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control"}]}]}]}
+    study, *_ = parse_study_spec(spec)
+    assert study.guardrail_policy == policy
+    restored = Study.from_dict(study.to_dict())
+    assert restored.guardrail_policy == policy
+    assert restored.guardrail_policy.p1_slo_targets["goodput_tok_s_per_gpu"]["green_min"] == 700.0
+    assert restored.guardrail_policy.hbm_peak_pct_max == 80.0 and restored.guardrail_policy.noise_floor_pct == 1.5
+    with pytest.raises(ValueError):
+        StudySuiteSpec.from_dict({**study.suite_spec.to_dict(), "suite_checksum": "0" * 64})
+
+
+def test_arm_track_wave_transition_guards_and_rolled_back_terminal():
+    from inferbench.domain.study import (
+        ARM_TRANSITIONS,
+        TRACK_TRANSITIONS,
+        WAVE_TRANSITIONS,
+        ArmStatus,
+        TrackStatus,
+        WaveStatus,
+        assert_arm_transition,
+        assert_track_transition,
+        assert_wave_transition,
+        can_arm_transition,
+        can_study_transition,
+        can_track_transition,
+        can_wave_transition,
+    )
+
+    for old, allowed in ARM_TRANSITIONS.items():
+        for new in ArmStatus:
+            assert can_arm_transition(old, new) is (new in allowed)
+    for old, allowed in TRACK_TRANSITIONS.items():
+        for new in TrackStatus:
+            assert can_track_transition(old, new) is (new in allowed)
+    for old, allowed in WAVE_TRANSITIONS.items():
+        for new in WaveStatus:
+            assert can_wave_transition(old, new) is (new in allowed)
+    assert can_arm_transition(ArmStatus.PENDING, ArmStatus.SWITCHING)
+    with pytest.raises(ValueError):
+        assert_arm_transition(ArmStatus.PENDING, ArmStatus.PREFLIGHT)
+    with pytest.raises(ValueError):
+        assert_track_transition(TrackStatus.COMPLETED, TrackStatus.RUNNING)
+    with pytest.raises(ValueError):
+        assert_wave_transition(WaveStatus.COMPLETED, WaveStatus.RUNNING)
+    assert can_study_transition(StudyStatus.ROLLED_BACK, StudyStatus.ARCHIVED)
+    assert not can_study_transition(StudyStatus.ROLLED_BACK, StudyStatus.RUNNING)
+    assert not can_study_transition(StudyStatus.ROLLED_BACK, StudyStatus.PREFLIGHT)
+
+
+@pytest.mark.parametrize("tokens", [None, 0, -1, True, "10", 2.5])
+def test_goodput_missing_or_invalid_completion_tokens_fail_closed(tokens):
+    out = PerfComparator().compute_goodput_metrics(
+        [{"ttft_ms": 10, "tpot_ms": 10, "completion_tokens": tokens}], wall_sec=1, total_allocated_gpus=1,
+    )
+    assert out["slo_compliant_count"] == 0 and out["goodput_tok_s_per_gpu"] == 0.0
+
+
+def test_quality_anchor_actual_checksum_must_equal_expected_subset():
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyBundle
+
+    spec = {"study_id": "QA", "name": "qa", "suite_spec": {"atoms": ["a", "b"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+        {"label": "A0", "role": "control"}, {"label": "Q", "role": "quality_anchor", "lightweight_atoms": ["a"]},
+    ]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    full, subset = study.suite_spec.suite_checksum, study.suite_spec.subset_checksum(["a"])
+    env = {"hardware_class_fingerprint": "hw1", "node_identity": "n1", "semantic_scope": "full"}
+    base = _summary(suite_checksum=full, **env)
+    good = _summary(suite_checksum=subset, **env)
+    direct = ComparabilityGuard().compare(
+        base, good, subset_checksum=subset, baseline_suite_checksum=full, subset_atoms=["a"], require_same_node=True,
+    )
+    assert direct.status == ComparabilityStatus.MATCH
+    bundle = StudyBundle(study, tracks, waves, arms)
+    matched = MultiArmComparator().evaluate_study(bundle, run_summaries={"A0": base, "Q": good})
+    row = next(r for r in matched.rows if r["label"] == "Q")
+    assert row["comparability"] == "MATCH"
+    assert not any(w["code"] == "COMPARABILITY_SUITE_MISMATCH" for w in row["warnings"])
+    bad = _summary(suite_checksum=full, **env)
+    mismatch = ComparabilityGuard().compare(
+        base, bad, subset_checksum=subset, baseline_suite_checksum=full, subset_atoms=["a"], require_same_node=True,
+    )
+    assert mismatch.status == ComparabilityStatus.MISMATCH
+    wrong_base = ComparabilityGuard().compare(
+        {**base, "suite_checksum": "f" * 64}, good, subset_checksum=subset, baseline_suite_checksum=full, subset_atoms=["a"], require_same_node=True,
+    )
+    assert wrong_base.status == ComparabilityStatus.MISMATCH
+    rejected = MultiArmComparator().evaluate_study(bundle, run_summaries={"A0": base, "Q": bad})
+    rejected_row = next(r for r in rejected.rows if r["label"] == "Q")
+    assert rejected_row["comparability"] == "MISMATCH" and rejected_row["verdict"] == "INCOMPARABLE"
+
+
+def test_p1_red_is_disqualified_and_only_pass_green_is_auto_promotable():
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import StudyBundle
+
+    spec = {"study_id": "P1", "name": "p1", "suite_spec": {"atoms": ["a"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+        {"label": "A0", "role": "control"}, {"label": "B0", "role": "challenger"},
+    ]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    bundle = StudyBundle(study, tracks, waves, arms)
+    full = study.suite_spec.suite_checksum
+    env = {"hardware_class_fingerprint": "hw1", "node_identity": "n1", "semantic_scope": "full"}
+    base = _summary(suite_checksum=full, s2b_tpot_p95_ms=20.0, **env)
+    for value, expected, auto in ((60.0, "DISQUALIFIED", False), (47.0, "PASS_YELLOW", False), (20.0, "PASS_GREEN", True)):
+        cand = _summary(suite_checksum=full, s2b_tpot_p95_ms=value, **env)
+        card = MultiArmComparator().evaluate_study(bundle, run_summaries={"A0": base, "B0": cand})
+        row = next(r for r in card.rows if r["label"] == "B0")
+        assert row["verdict"] == expected and row["auto_promotable"] is auto
+

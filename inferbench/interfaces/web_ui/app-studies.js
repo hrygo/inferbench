@@ -200,6 +200,12 @@ function renderStudyScorecard() {
   const svg = $("study-svg"); if (svg) svg.innerHTML = studyParetoSvg(card);
 }
 
+function studyRequirePublishOk(result) {
+  if (result && result.ok === true) return result;
+  const detail = result && (result.error || (result.publish_result && result.publish_result.error));
+  throw new Error(detail || "Study 发布失败");
+}
+
 async function studyAction(action) {
   const studyId = studyUi.current;
   if (!studyId) { studySetMessage("请先选择一个 Study", true); return; }
@@ -237,7 +243,9 @@ async function studyAction(action) {
       options.body = JSON.stringify({ phase, winner_arm_refs: winner ? winner.split(",").map((x) => x.trim()).filter(Boolean) : [], rollback_baseline_arm_ref: baseline || null });
     } else if (action === "rollback") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/rollback"; options.body = JSON.stringify({ reason }); }
     else return;
-    const result = await fetchJson(url, options); studySetMessage(action + " 完成", false);
+    const result = await fetchJson(url, options);
+    if (action.startsWith("promote-")) studyRequirePublishOk(result);
+    studySetMessage(action + " 完成", false);
     if (result && result.result && result.result.study) studyUi.studies = studyUi.studies.map((s) => s.study_id === studyId ? result.result.study : s);
     await loadStudies(); await loadStudy(studyId);
   } catch (err) { studySetMessage(friendlyError(err), true); } finally { studyUi.busy = false; }
@@ -254,7 +262,9 @@ async function createStudyFromEditor() {
 }
 
 function handleStudyEvent(parsed) {
-  if (!parsed || !String(parsed.event_type || "").startsWith("study.")) return;
+  const eventType = String((parsed && (parsed.event_type || parsed.type)) || "");
+  if (!eventType.startsWith("study.")) return;
+  if (!parsed.event_type) parsed = Object.assign({}, parsed, { event_type: eventType });
   studyUi.eventLog.unshift(parsed); if (studyUi.eventLog.length > 60) studyUi.eventLog.pop();
   const log = $("study-events"); if (log) log.innerHTML = studyUi.eventLog.map((ev) => "<div class=\"study-event\"><code>" + studyEsc(ev.event_type) + "</code> " + studyEsc(ev.study_id || "") + " · " + studyEsc(ev.to_status || ev.pending_gate_kind || ev.arm_id || ev.wave_id || "") + "</div>").join("");
   if (String(parsed.study_id || "") === studyUi.current) { void loadStudy(studyUi.current); }

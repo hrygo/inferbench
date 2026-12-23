@@ -88,16 +88,25 @@ def test_retry_skip_and_abort_require_current_version(tmp_path):
     repo, b = _seed(tmp_path)
     orch = StudyOrchestrator(repo, secret="secret", lease_releaser=lambda *_: None)
     sid, arm = b.study.study_id, b.arms[1]
-    repo.update_arm(sid, arm.arm_id, expected_study_version=1, updates={"status": ArmStatus.BLOCKED})
+    repo.update_arm(sid, arm.arm_id, expected_study_version=1, updates={"status": ArmStatus.SWITCHING})
+    repo.update_arm(sid, arm.arm_id, expected_study_version=2, updates={"status": ArmStatus.PREFLIGHT})
+    repo.update_arm(sid, arm.arm_id, expected_study_version=3, updates={"status": ArmStatus.BLOCKED})
     with pytest.raises(OptimisticLockError):
         orch.retry_arm(sid, arm.arm_id, expected_version=1)
-    retried = orch.retry_arm(sid, arm.arm_id, expected_version=2)
+    retried = orch.retry_arm(sid, arm.arm_id, expected_version=4)
     assert retried["arm"]["status"] == "SWITCHING" and retried["arm"]["retry_count"] == 1
+    other = b.arms[0]
     cur = repo.get_study(sid)
-    repo.update_arm(sid, arm.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.FAILED})
+    repo.update_arm(sid, other.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.SWITCHING})
     cur = repo.get_study(sid)
-    skipped = orch.skip_arm(sid, arm.arm_id, expected_version=cur.study.resource_version, reason="bad config")
+    repo.update_arm(sid, other.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.PREFLIGHT})
+    cur = repo.get_study(sid)
+    repo.update_arm(sid, other.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.BLOCKED})
+    cur = repo.get_study(sid)
+    skipped = orch.skip_arm(sid, other.arm_id, expected_version=cur.study.resource_version, reason="bad config")
     assert skipped["arm"]["status"] == "SKIPPED" and skipped["arm"]["verdict"] == "INCOMPARABLE"
+    cur = repo.get_study(sid)
+    repo.update_arm(sid, arm.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.PREFLIGHT})
     cur = repo.get_study(sid)
     repo.update_arm(sid, arm.arm_id, expected_study_version=cur.study.resource_version, updates={"status": ArmStatus.EXECUTING})
     cur = repo.get_study(sid)
@@ -239,3 +248,51 @@ def test_rollback_stale_failed_publish_and_success(tmp_path):
     assert rolled["study"]["status"] == "ROLLED_BACK"
     assert rolled["baseline_arm_id"] == b.arms[0].arm_id and calls["switches"] == [b.arms[0].arm_id] * 2
     assert "study.rolled_back" in events and len(rolled["snapshot_sha256"]) == 64
+
+
+def test_wait_gate_sse_redacts_token_and_resume_binds_fingerprint_without_blank_token_bypass(tmp_path):
+    import json
+
+    repo, b = _seed(tmp_path)
+    events = []
+    orch = StudyOrchestrator(
+        repo, secret="gate-secret", event_callback=lambda event, data: events.append((event, dict(data))),
+    )
+    sid = b.study.study_id
+    arm = next(a for a in b.arms if a.label == "B0")
+    out = orch.wait_at_arm_gate(sid, arm.arm_id, expected_version=1, fingerprint_hash="fp-1")
+    token = out["gate_token"]
+    waiting = [data for event, data in events if event == "study.waiting_gate"]
+    assert waiting and waiting[-1]["gate_issued"] is True
+    assert all("gate_token" not in data for _, data in events)
+    assert token not in json.dumps(events)
+    assert waiting[-1]["expected_fingerprint_hash"] == "fp-1"
+    assert "--token <gate_token>" in waiting[-1]["suggested_command"]
+    cur = repo.get_study(sid).study
+    assert cur.default_switch_mode.value == "manual_gate"
+    for bad in (None, ""):
+        with pytest.raises(PermissionError):
+            orch.resume(sid, expected_version=cur.resource_version, token=bad, target_arm_ref=arm.arm_id)
+    assert repo.get_study(sid).study.status == StudyStatus.WAITING_GATE
+    original_hash = cur.gate_token_hash
+    forged = orch.mint_gate_token(sid, arm.arm_id, "fp-wrong")
+    changed = repo.update_study(sid, expected_version=cur.resource_version, updates={"gate_token_hash": forged.token_hash})
+    with pytest.raises(PermissionError):
+        orch.resume(sid, expected_version=changed.resource_version, token=forged.token, target_arm_ref=arm.arm_id)
+    restored = repo.update_study(sid, expected_version=changed.resource_version, updates={"gate_token_hash": original_hash})
+    resumed = orch.resume(sid, expected_version=restored.resource_version, token=token, target_arm_ref=arm.arm_id)
+    assert resumed.status == StudyStatus.RUNNING and resumed.gate_token_hash is None
+
+
+def test_managed_switch_gate_rejects_blank_token_even_when_study_default_is_manual(tmp_path):
+    repo, b = _seed(tmp_path)
+    orch = StudyOrchestrator(repo, secret="gate-secret")
+    sid = b.study.study_id
+    arm = next(a for a in b.arms if a.label == "B0")
+    out = orch.wait_at_arm_gate(
+        sid, arm.arm_id, expected_version=1, fingerprint_hash="fp-m", switch_mode_override="managed_k8s",
+    )
+    assert out["arm"]["switch_mode"] == "managed_k8s"
+    with pytest.raises(PermissionError):
+        orch.resume(sid, expected_version=out["resource_version"], target_arm_ref=arm.arm_id)
+    assert repo.get_study(sid).study.status == StudyStatus.WAITING_GATE

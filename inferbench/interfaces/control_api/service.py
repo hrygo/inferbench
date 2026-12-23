@@ -193,7 +193,7 @@ class ControlPlaneService:
         )
         self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
                                           lease_releaser=self._release_study_leases,
-                                          event_callback=lambda event, data: self._publish_event({"type": event, **data}))
+                                          event_callback=lambda event, data: self._publish_event({"event_type": event, **data}))
         self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
                                           validator=self.study_validator, orchestrator=self.study_orchestrator,
                                           promoter=self.wave_promoter, run_repo=self.repo)
@@ -339,7 +339,22 @@ class ControlPlaneService:
         self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
-        self._event_hub.publish(payload)
+        def sanitize(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: sanitize(v) for k, v in value.items() if k != "gate_token"}
+            if isinstance(value, list):
+                return [sanitize(v) for v in value]
+            if isinstance(value, tuple):
+                return tuple(sanitize(v) for v in value)
+            if isinstance(value, str):
+                return re.sub(
+                    r"(?i)(--token(?:=|\s+))\S+|\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+                    lambda m: (m.group(1) + "<gate_token>") if m.group(1) else "<gate_token>",
+                    value,
+                )
+            return value
+
+        self._event_hub.publish(sanitize(dict(payload)))
 
     def _check_control_engine(self, engine: LoadGenEngine) -> tuple[bool, str]:
         availability = self.router.availability(engine)

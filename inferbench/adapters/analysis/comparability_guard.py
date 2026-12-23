@@ -121,6 +121,16 @@ def _extract_dict(summary: Mapping[str, Any]) -> dict[str, Any]:
     return merged
 
 
+def _extract_suite_spec(summary: Mapping[str, Any]) -> StudySuiteSpec | None:
+    spec = _extract_dict(summary).get("suite_spec")
+    if not isinstance(spec, Mapping):
+        return None
+    try:
+        return StudySuiteSpec.from_dict(spec)
+    except (TypeError, ValueError):
+        return None
+
+
 def extract_suite_checksum(summary: Mapping[str, Any]) -> str | None:
     s = _extract_dict(summary)
     direct = s.get("suite_checksum")
@@ -186,12 +196,33 @@ class ComparabilityGuard:
         waivers: Iterable[Any] | None = None,
         require_same_node: bool = False,
         subset_checksum: str | None = None,
+        baseline_suite_checksum: str | None = None,
+        subset_atoms: Iterable[str] | None = None,
     ) -> ComparabilityResult:
         waived = self._codes(waivers)
         warnings: list[ComparabilityWarning] = []
         unknown = False
-        base_suite = extract_suite_checksum(baseline)
-        cand_suite = subset_checksum or extract_suite_checksum(candidate)
+        base_spec = _extract_suite_spec(baseline)
+        candidate_spec = _extract_suite_spec(candidate)
+        base_actual = extract_suite_checksum(baseline)
+        cand_suite = extract_suite_checksum(candidate)
+        base_suite = base_actual
+        if subset_checksum is not None:
+            expected_subset = str(subset_checksum)
+            atoms = [str(a) for a in subset_atoms] if subset_atoms is not None else (
+                list(candidate_spec.atoms) if candidate_spec is not None else []
+            )
+            baseline_matches_declared = (
+                baseline_suite_checksum is None or base_actual == str(baseline_suite_checksum)
+            )
+            if base_actual is None:
+                base_suite = None
+            elif not baseline_matches_declared:
+                base_suite = base_actual
+            elif base_spec is not None and atoms:
+                base_suite = base_spec.subset_checksum(atoms)
+            else:
+                base_suite = expected_subset
         if base_suite is None or cand_suite is None:
             b_plan = infer_legacy_plan_checksum(baseline, baseline_plan_checksum)
             c_plan = infer_legacy_plan_checksum(candidate, candidate_plan_checksum)
@@ -366,6 +397,8 @@ class ComparabilityGuard:
                 waivers=arm_waivers,
                 require_same_node=bool(same_node),
                 subset_checksum=subset,
+                baseline_suite_checksum=bundle.study.suite_spec.suite_checksum,
+                subset_atoms=arm.lightweight_atoms,
             )
             results[arm.arm_id] = result
             all_warnings.extend(result.warnings)

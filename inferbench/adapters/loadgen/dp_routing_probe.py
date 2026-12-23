@@ -259,9 +259,21 @@ class HttpRoutingProbe:
             if isinstance(details, dict) and cached is None:
                 cached = details.get("cached_tokens")
         if cached is None:
-            cached = usage.get("cached_tokens") or usage.get("prompt_cache_hit_tokens") or payload.get("cache_hit_tokens")
+            for key in ("cached_tokens", "prompt_cache_hit_tokens"):
+                value = usage.get(key)
+                if value is not None:
+                    cached = value
+                    break
+        if cached is None:
+            value = payload.get("cache_hit_tokens")
+            if value is not None:
+                cached = value
         if total is None:
-            total = usage.get("prompt_tokens") or usage.get("input_tokens")
+            for key in ("prompt_tokens", "input_tokens"):
+                value = usage.get(key)
+                if value is not None:
+                    total = value
+                    break
         try:
             if cached is not None and total not in (None, 0):
                 return float(cached) / float(total)

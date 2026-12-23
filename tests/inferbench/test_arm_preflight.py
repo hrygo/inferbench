@@ -17,7 +17,7 @@ class _Driver:
 
     def probe_fingerprint(self, endpoint):
         self.calls.append(("fingerprint", endpoint))
-        return {"tp_size": 4}
+        return {"tp_size": 4, "_reachable": True}
 
     def flush_and_verify_cache(self, endpoint):
         self.calls.append(("flush", endpoint))
@@ -89,7 +89,7 @@ def test_failed_gate0_stops_before_cache_flush_and_fingerprint_drift_blocks():
 
     class Drift(_Driver):
         def probe_fingerprint(self, endpoint):
-            return {"tp_size": 8}
+            return {"tp_size": 8, "_reachable": True}
 
     ok_probe = _Probe([], RoutingProbeResult(reachable=True, dp_routing_owner="client_routed", effective_dp_size=4))
     pref2 = ArmPreflight(routing_probe=ok_probe, runtime_drivers={"sglang": Drift(drift_calls)}, residual_by_node={"n1": 0.1})
@@ -134,3 +134,84 @@ def test_goodput_and_quality_metrics_contract():
     assert metrics["slo_compliant_count"] == 2 and metrics["goodput_tok_s_per_gpu"] == 2.75
     norm = perf._dict_to_normalized({"engine": "httpx", "stages": [{"metrics": {"empty_content_count": 2, "tag_leak_count": 1}}]})
     assert norm.empty_content_count == 2 and norm.tag_leak_count == 1
+
+
+def test_preflight_fails_closed_for_driver_reachability_and_missing_fingerprint():
+    missing_driver = ArmPreflight(runtime_drivers={}, residual_by_node={"n1": 0.1}).run_preflight(
+        {**_arm(), "engine": "vllm"}, node_ids=["n1"], endpoint="http://203.0.113.5:30000"
+    )
+    assert missing_driver[-1].name == "assert_arm" and not missing_driver[-1].passed
+    assert missing_driver[-1].code == "PREFLIGHT_DRIVER_MISSING"
+    class Unreachable(_Driver):
+        def probe_fingerprint(self, endpoint):
+            return {"tp_size": 4, "_reachable": False}
+    no_reachable = ArmPreflight(runtime_drivers={"sglang": Unreachable([])}, residual_by_node={"n1": 0.1}).run_preflight(
+        _arm(), node_ids=["n1"], endpoint="http://203.0.113.5:30000"
+    )
+    assert not no_reachable[-1].passed and no_reachable[-1].code == "PREFLIGHT_PARAM_DRIFT"
+    class MissingFields(_Driver):
+        def __init__(self, calls, payload):
+            super().__init__(calls)
+            self.payload = payload
+        def probe_fingerprint(self, endpoint):
+            return self.payload
+    for payload in ({"tp_size": 4}, {"_reachable": True}):
+        checks = ArmPreflight(runtime_drivers={"sglang": MissingFields([], payload)}, residual_by_node={"n1": 0.1}).run_preflight(
+            _arm(), node_ids=["n1"], endpoint="http://203.0.113.5:30000"
+        )
+        assert checks[-1].name == "assert_arm" and not checks[-1].passed
+        assert checks[-1].code == "PREFLIGHT_PARAM_DRIFT"
+
+
+def test_gate0_requires_explicit_client_routed_reachability_and_cross_rank():
+    for owner in ("service_internal", "none", "unknown"):
+        result = RoutingProbeResult(
+            reachable=True, dp_routing_owner=owner, effective_dp_size=4,
+            cross_rank_isolation_ok=True, conflict=False,
+        )
+        checks = ArmPreflight(
+            routing_probe=_Probe([], result), runtime_drivers={"sglang": _Driver([])}, residual_by_node={"n1": 0.1},
+        ).run_preflight(_arm(), node_ids=["n1"], endpoint="http://203.0.113.5:30000")
+        assert checks[-1].name == "gate0" and not checks[-1].passed and checks[-1].code == "GATE0_PROTOCOL_MISMATCH"
+    for payload in (
+        {"reachable": True, "dp_routing_owner": "client_routed", "effective_dp_size": 4, "conflict": False},
+        {"reachable": True, "dp_routing_owner": "client_routed", "effective_dp_size": 4, "conflict": False, "cross_rank_isolation_ok": None},
+        {"reachable": "yes", "dp_routing_owner": "client_routed", "effective_dp_size": 4, "conflict": False, "cross_rank_isolation_ok": True},
+    ):
+        checks = ArmPreflight(
+            routing_probe=_Probe([], payload), runtime_drivers={"sglang": _Driver([])}, residual_by_node={"n1": 0.1},
+        ).run_preflight(_arm(), node_ids=["n1"], endpoint="http://203.0.113.5:30000")
+        assert checks[-1].name == "gate0" and not checks[-1].passed and checks[-1].code == "GATE0_PROTOCOL_MISMATCH"
+    class BadWarmup:
+        def __call__(self, *args):
+            return {"passed": True}
+    green = RoutingProbeResult(
+        reachable=True, dp_routing_owner="client_routed", effective_dp_size=4,
+        cross_rank_isolation_ok=True, conflict=False,
+    )
+    warm_checks = ArmPreflight(
+        routing_probe=_Probe([], green), runtime_drivers={"sglang": _Driver([])}, residual_by_node={"n1": 0.1},
+        warmup_fn=BadWarmup(),
+    ).run_preflight(_arm(), node_ids=["n1"], endpoint="http://203.0.113.5:30000")
+    assert warm_checks[-1].name == "warmup" and not warm_checks[-1].passed
+
+
+def test_http_probe_keeps_top_level_zero_cached_tokens_as_zero():
+    assert HttpRoutingProbe._cache_ratio({"usage": {"cached_tokens": 0, "prompt_tokens": 100}}) == 0.0
+    assert HttpRoutingProbe._cache_ratio({"usage": {"prompt_cache_hit_tokens": 0, "input_tokens": 100}}) == 0.0
+    assert HttpRoutingProbe._cache_ratio({"cache_hit_tokens": 0, "prompt_tokens": 100}) == 0.0
+    calls = []
+
+    def good_request(base, method, path, *, headers=None, body=None, timeout_sec=3.0):
+        if path == "/server_info":
+            return (200, json.dumps({"dp_size": 4, "routing_wire_protocol": "json_body", "model_path": "m"}))
+        payload = json.loads(body)
+        rank = payload.get("routed_dp_rank")
+        calls.append(rank)
+        cached = 0 if rank == 1 and len(calls) == 2 else 80
+        return (200, {"usage": {"prompt_tokens": 100, "cached_tokens": cached}})
+
+    good = HttpRoutingProbe(request_fn=good_request).probe(
+        "http://203.0.113.10:30000", engine="sglang", verify_cross_rank_isolation=True,
+    )
+    assert good.cross_rank_isolation_ok is True and good.conflict is False and calls == [0, 1, 0]

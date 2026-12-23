@@ -130,11 +130,43 @@ ARM_TRANSITIONS: dict[ArmStatus, frozenset[ArmStatus]] = {
     ArmStatus.SKIPPED: frozenset(),
     ArmStatus.ABORTED: frozenset(),
 }
+TRACK_TRANSITIONS: dict[TrackStatus, frozenset[TrackStatus]] = {
+    TrackStatus.DRAFT: frozenset({TrackStatus.RUNNING, TrackStatus.COMPLETED, TrackStatus.SKIPPED, TrackStatus.FAILED, TrackStatus.ABORTED}),
+    TrackStatus.RUNNING: frozenset({TrackStatus.COMPLETED, TrackStatus.SKIPPED, TrackStatus.FAILED, TrackStatus.ABORTED}),
+    TrackStatus.COMPLETED: frozenset(),
+    TrackStatus.SKIPPED: frozenset(),
+    TrackStatus.FAILED: frozenset(),
+    TrackStatus.ABORTED: frozenset(),
+}
+WAVE_TRANSITIONS: dict[WaveStatus, frozenset[WaveStatus]] = {
+    WaveStatus.DRAFT: frozenset({WaveStatus.PROPOSED, WaveStatus.RUNNING, WaveStatus.SKIPPED, WaveStatus.ABORTED}),
+    WaveStatus.PROPOSED: frozenset({WaveStatus.RUNNING, WaveStatus.SKIPPED, WaveStatus.ABORTED}),
+    WaveStatus.RUNNING: frozenset({WaveStatus.COMPLETED, WaveStatus.FAILED, WaveStatus.SKIPPED, WaveStatus.ABORTED}),
+    WaveStatus.COMPLETED: frozenset(),
+    WaveStatus.SKIPPED: frozenset(),
+    WaveStatus.FAILED: frozenset(),
+    WaveStatus.ABORTED: frozenset(),
+}
 def can_study_transition(old: StudyStatus, new: StudyStatus) -> bool:
     return new in STUDY_TRANSITIONS.get(old, frozenset())
 def assert_study_transition(old: StudyStatus, new: StudyStatus) -> None:
     if old != new and not can_study_transition(old, new):
         raise ValueError(f"Illegal study status transition: {old.value} -> {new.value}")
+def can_arm_transition(old: ArmStatus, new: ArmStatus) -> bool:
+    return new in ARM_TRANSITIONS.get(old, frozenset())
+def assert_arm_transition(old: ArmStatus, new: ArmStatus) -> None:
+    if old != new and not can_arm_transition(old, new):
+        raise ValueError(f"Illegal arm status transition: {old.value} -> {new.value}")
+def can_track_transition(old: TrackStatus, new: TrackStatus) -> bool:
+    return new in TRACK_TRANSITIONS.get(old, frozenset())
+def assert_track_transition(old: TrackStatus, new: TrackStatus) -> None:
+    if old != new and not can_track_transition(old, new):
+        raise ValueError(f"Illegal track status transition: {old.value} -> {new.value}")
+def can_wave_transition(old: WaveStatus, new: WaveStatus) -> bool:
+    return new in WAVE_TRANSITIONS.get(old, frozenset())
+def assert_wave_transition(old: WaveStatus, new: WaveStatus) -> None:
+    if old != new and not can_wave_transition(old, new):
+        raise ValueError(f"Illegal wave status transition: {old.value} -> {new.value}")
 @dataclass(frozen=True)
 class StudySuiteSpec:
     atoms: list[str] = field(default_factory=list)
@@ -178,7 +210,7 @@ class StudySuiteSpec:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
         src = dict(data or {})
-        return cls(
+        spec = cls(
             atoms=[str(a) for a in src.get("atoms", [])],
             ignore_eos_perf=bool(src.get("ignore_eos_perf", True)),
             max_tokens_by_atom={str(k): int(v) for k, v in (src.get("max_tokens_by_atom") or {}).items()},
@@ -189,6 +221,10 @@ class StudySuiteSpec:
             telemetry_t1_enabled=bool(src.get("telemetry_t1_enabled", True)),
             telemetry_interval_sec=int(src.get("telemetry_interval_sec", 5)),
         )
+        declared = src.get("suite_checksum")
+        if declared is not None and str(declared) != spec.suite_checksum:
+            raise ValueError("suite_checksum does not match canonical suite spec")
+        return spec
 @dataclass(frozen=True)
 class RoutingSplitPolicy:
     split_concurrency_c_star: int
@@ -317,7 +353,7 @@ class StudyTrack:
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
     def to_dict(self) -> dict[str, Any]:
-        return _j(self)
+        return _j_fields(self)
 @dataclass(frozen=True)
 class StudyWave:
     wave_id: str
@@ -329,7 +365,7 @@ class StudyWave:
     created_at: str = field(default_factory=utc_now)
     updated_at: str = field(default_factory=utc_now)
     def to_dict(self) -> dict[str, Any]:
-        return _j(self)
+        return _j_fields(self)
 @dataclass(frozen=True)
 class StudyArm:
     arm_id: str
@@ -361,7 +397,7 @@ class StudyArm:
     finished_at: str | None = None
     updated_at: str = field(default_factory=utc_now)
     def to_dict(self) -> dict[str, Any]:
-        return _j(self)
+        return _j_fields(self)
 @dataclass(frozen=True)
 class StudyArmRun:
     arm_id: str
@@ -373,7 +409,7 @@ class StudyArmRun:
     is_active: bool = True
     created_at: str = field(default_factory=utc_now)
     def to_dict(self) -> dict[str, Any]:
-        return _j(self)
+        return _j_fields(self)
 @dataclass(frozen=True)
 class StudyWaiver:
     waiver_id: str
@@ -384,7 +420,7 @@ class StudyWaiver:
     actor_name: str
     created_at: str = field(default_factory=utc_now)
     def to_dict(self) -> dict[str, Any]:
-        return _j(self)
+        return _j_fields(self)
 @dataclass(frozen=True)
 class StudyBundle:
     study: Study
@@ -456,15 +492,18 @@ class StudyScorecard:
 def _j(value: Any) -> Any:
     if isinstance(value, StrEnum):
         return value.value
-    if is_dataclass(value):
-        return _j(asdict(value))
-    if hasattr(value, "to_dict"):
-        return value.to_dict()
     if isinstance(value, list):
         return [_j(v) for v in value]
     if isinstance(value, tuple):
         return [_j(v) for v in value]
     if isinstance(value, dict):
         return {str(k): _j(v) for k, v in value.items()}
+    to_dict = getattr(value, "to_dict", None)
+    if callable(to_dict):
+        return _j(to_dict())
+    if is_dataclass(value) and not isinstance(value, type):
+        return _j_fields(value)
     return value
+def _j_fields(value: Any) -> dict[str, Any]:
+    return {f.name: _j(getattr(value, f.name)) for f in fields(value)}
 __all__ = [name for name in dir() if not name.startswith("_")]

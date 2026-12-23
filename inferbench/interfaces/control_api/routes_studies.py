@@ -561,7 +561,23 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any]) -> Any:
                     actor=_parse_actor(x_actor),
                 )
 
-            return promote()
+            result = promote()
+            if result.get("ok") is False:
+                from fastapi import HTTPException
+
+                publish_result = result.get("publish_result")
+                upstream = int(publish_result.get("http_status") or 0) if isinstance(publish_result, dict) else 0
+                status = upstream if 400 <= upstream < 500 and upstream not in (401, 403) else 502
+                envelope = ErrorEnvelope(
+                    ErrorLayer.EXECUTION,
+                    "STUDY_PUBLICATION_FAILED",
+                    str(result.get("error") or "study publication failed"),
+                    status >= 500,
+                    hint="inspect publication_status and retry with the same Idempotency-Key",
+                    trace_id="study-" + uuid.uuid4().hex[:12],
+                )
+                raise HTTPException(status_code=status, detail=envelope.to_dict())
+            return result
         except Exception as exc:
             _fail(exc)
 

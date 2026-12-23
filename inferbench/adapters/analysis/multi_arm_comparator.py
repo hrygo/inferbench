@@ -354,6 +354,8 @@ class MultiArmComparator:
                     waivers=waivers,
                     require_same_node=study.hardware_alignment.value == "same_host_serial",
                     subset_checksum=subset,
+                    baseline_suite_checksum=study.suite_spec.suite_checksum,
+                    subset_atoms=arm.lightweight_atoms if subset is not None else None,
                 )
                 warnings.extend(res.warnings)
                 if res.status == ComparabilityStatus.MISMATCH and not self._mismatch_waived(res):
@@ -390,7 +392,7 @@ class MultiArmComparator:
         elif incomplete or p1_pending:
             verdict = ArmVerdict.PENDING.value
         elif any_red:
-            verdict = ArmVerdict.PASS_YELLOW.value if not p0_violations else ArmVerdict.DISQUALIFIED.value
+            verdict = ArmVerdict.DISQUALIFIED.value
         elif all_green:
             verdict = ArmVerdict.PASS_GREEN.value
         else:
@@ -406,7 +408,7 @@ class MultiArmComparator:
             "replicas": len(summaries),
             "required_replicates": study.suite_spec.replicates,
             "concurrency": int(metrics_agg.get("concurrency") or 1),
-            "auto_promotable": verdict in ("PASS_GREEN", "PASS_YELLOW") and not unknown and not blocking,
+            "auto_promotable": verdict == ArmVerdict.PASS_GREEN.value and not unknown and not blocking,
             "ci_status": "available" if len(summaries) >= 5 else INSUFFICIENT,
             "stat_status": "NOT_COMPUTED",
             "warnings": [w.to_dict() for w in warnings],
