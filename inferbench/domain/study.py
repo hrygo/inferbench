@@ -8,6 +8,7 @@ import uuid
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from datetime import datetime, timezone
 from enum import StrEnum
+from types import MappingProxyType
 from typing import Any, Mapping
 
 from inferbench.domain.policies import GuardrailPolicy
@@ -183,6 +184,9 @@ class StudySuiteSpec:
             raise ValueError("replicates must be >= 1")
         if self.warmup_requests < 0:
             raise ValueError("warmup_requests must be >= 0")
+        object.__setattr__(self, "atoms", tuple(self.atoms))
+        object.__setattr__(self, "max_tokens_by_atom", MappingProxyType(dict(self.max_tokens_by_atom)))
+        object.__setattr__(self, "rounds_by_atom", MappingProxyType(dict(self.rounds_by_atom)))
     def checksum_payload(self) -> dict[str, Any]:
         return {
             "atoms": list(self.atoms),
@@ -204,9 +208,15 @@ class StudySuiteSpec:
         blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
         return hashlib.sha256(blob.encode("utf-8")).hexdigest()
     def to_dict(self) -> dict[str, Any]:
-        data = asdict(self)
-        data["suite_checksum"] = self.suite_checksum
-        return data
+        return {
+            "atoms": list(self.atoms), "ignore_eos_perf": self.ignore_eos_perf,
+            "max_tokens_by_atom": dict(self.max_tokens_by_atom),
+            "rounds_by_atom": dict(self.rounds_by_atom), "replicates": self.replicates,
+            "warmup_requests": self.warmup_requests, "prompt_seed": self.prompt_seed,
+            "telemetry_t1_enabled": self.telemetry_t1_enabled,
+            "telemetry_interval_sec": self.telemetry_interval_sec,
+            "suite_checksum": self.suite_checksum,
+        }
     @classmethod
     def from_dict(cls, data: Mapping[str, Any] | None) -> StudySuiteSpec:
         src = dict(data or {})
@@ -496,7 +506,7 @@ def _j(value: Any) -> Any:
         return [_j(v) for v in value]
     if isinstance(value, tuple):
         return [_j(v) for v in value]
-    if isinstance(value, dict):
+    if isinstance(value, Mapping):
         return {str(k): _j(v) for k, v in value.items()}
     to_dict = getattr(value, "to_dict", None)
     if callable(to_dict):

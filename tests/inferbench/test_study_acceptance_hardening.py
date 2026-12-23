@@ -12,6 +12,18 @@ from inferbench.domain.policies import GuardrailPolicy
 from inferbench.domain.study import ParetoAxisSpec
 
 
+def test_suite_spec_nested_collections_are_deeply_immutable_and_serializable():
+    from inferbench.domain.study import StudySuiteSpec
+
+    spec = StudySuiteSpec(atoms=["a"], max_tokens_by_atom={"a": 8}, rounds_by_atom={"a": 2})
+    with pytest.raises(AttributeError):
+        spec.atoms.append("b")
+    with pytest.raises(TypeError):
+        spec.max_tokens_by_atom["a"] = 1
+    assert StudySuiteSpec.from_dict(spec.to_dict()) == spec
+    assert spec.to_dict()["atoms"] == ["a"]
+
+
 def test_default_policy_roundtrip_and_quality_floor_cannot_be_loosened():
     policy = GuardrailPolicy()
     assert policy == GuardrailPolicy.from_dict(policy.to_dict())
