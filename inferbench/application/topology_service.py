@@ -24,10 +24,10 @@ from inferbench.application.topology_graph_utils import (
     is_routable_host as _is_routable_host,
 )
 from inferbench.application.topology_graph_utils import (
-    is_wildcard_host as _is_wildcard_host,
+    is_routable_rendezvous_addr as _is_routable_rendezvous_addr,
 )
 from inferbench.application.topology_graph_utils import (
-    is_routable_rendezvous_addr as _is_routable_rendezvous_addr,
+    is_wildcard_host as _is_wildcard_host,
 )
 from inferbench.application.topology_graph_utils import (
     normalize_snapshot_hosts as _normalize_snapshot_hosts,
