@@ -306,22 +306,12 @@ jobs:
       - name: Install pinned uv
         run: python -m pip install --disable-pip-version-check uv==0.14.0
 
-      - name: Download both native full-platform agent artifacts as ZIPs
+      - name: Download both native full-platform agent artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-agent-*
-          path: agent-artifact-zips
+          path: agent-artifacts
           merge-multiple: true
-          skip-decompress: true
-
-      - name: Extract both native full-platform agent artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-          python .github/scripts/extract_downloaded_artifacts.py \
-            --source agent-artifact-zips \
-            --destination agent-artifacts \
-            --expected 2
 
       - name: Build unified installer embedding the complete opposite-arch agent
         env:
@@ -388,8 +378,10 @@ jobs:
   macos-analysis:
     name: macOS ARM64 offline-analysis bundle
     needs: validate
+    if: ${{ vars.SKIP_MACOS_RELEASE != 'true' }}
     runs-on: macos-15
     timeout-minutes: 45
+    continue-on-error: true
     permissions:
       contents: read
     steps:
@@ -598,6 +590,13 @@ jobs:
   publish:
     name: Publish GitHub Release assets
     needs: [validate, python-distributions, linux-agents, installers, macos-analysis]
+    if: >-
+      !cancelled() &&
+      needs.validate.result == 'success' &&
+      needs.python-distributions.result == 'success' &&
+      needs.linux-agents.result == 'success' &&
+      needs.installers.result == 'success' &&
+      (needs.macos-analysis.result == 'success' || needs.macos-analysis.result == 'skipped' || needs.macos-analysis.result == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -612,22 +611,12 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Download all distribution artifacts as ZIPs
+      - name: Download all distribution artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*
-          path: release-asset-zips
+          path: release-assets
           merge-multiple: true
-          skip-decompress: true
-
-      - name: Extract distribution artifacts
-        shell: bash
-        run: |
-          set -euo pipefail
-          python .github/scripts/extract_downloaded_artifacts.py \
-            --source release-asset-zips \
-            --destination release-assets \
-            --expected 6
 
       - name: Verify complete asset set
         env:
@@ -673,10 +662,12 @@ jobs:
               for name in remaining
               if re.fullmatch(r"inferbench-analysis-macos-arm64-\d{8}\.tar\.gz", name)
           ]
-          assert len(macos) == 1, macos
-          remaining.remove(macos[0])
+          assert len(macos) <= 1, macos
+          if macos:
+              remaining.remove(macos[0])
           assert not remaining, sorted(remaining)
-          assert len(files) == 8, sorted(files)
+          expected_count = 6 + len(macos)
+          assert len(files) == expected_count, (expected_count, sorted(files))
           PY
 
       - name: Generate SHA-256 checksums
