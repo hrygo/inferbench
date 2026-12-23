@@ -78,4 +78,4 @@
 1. **容器或 K8s Pod**（`$inferbench-init`）：用 canonical installer 或完整独立 Agent，追加 `--service-manager process`；用 `inferbench-service control|agent status` 与 `inferbench doctor` 验收（最小验收镜像允许 `external_toolchains=WARN`）。
 2. **静态镜像预装**：追加 `--service-manager none`；不写 manager 元数据，不能由 `inferbench-service` 管理；镜像入口改用 `inferbench serve-control` / `serve-agent`。
 3. **非 root 自定义目录**：`--install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810`；状态/环境/日志默认落在安装根内。
-4. **K8s 安装器验收**（`$inferbench-qa`）：这是可选的本地 `.run` 兼容能力（Release 不发布该格式）；确认当前 kube context 归属后，先用 `build-kit --emit-run` 本地构建，再执行 `INFERBENCH_RUN_INSTALLER=$PWD/<installer>.run bash deploy/k8s/verify-installer-k8s.sh`。脚本操作当前集群，自建并清理唯一 namespace 与镜像。
+4. **K8s 安装器验收**（`$inferbench-qa`）：确认当前 kube context 归属后，用 canonical Release installer 执行 `INFERBENCH_INSTALLER_ARCHIVE=$PWD/<installer>.tar.gz bash deploy/k8s/verify-installer-k8s.sh`。本地兼容 `.run` 是可选能力（Release 不发布该格式），需先 `build-kit --emit-run` 并改用 `INFERBENCH_RUN_INSTALLER=$PWD/<installer>.run`。脚本操作当前集群，自建并清理唯一 namespace 与镜像。

@@ -1,16 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Real Kubernetes acceptance for the unified offline installer.
+# Real Kubernetes acceptance for the unified installer.
 # Covers (1) separate control + agent pods and (2) default all-in-one mode.
-# Usage: INFERBENCH_RUN_INSTALLER=/path/to/inferbench-installer-aarch64-*.run \
-#          bash deploy/k8s/verify-installer-k8s.sh
+# Preferred canonical release installer:
+#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-aarch64-<date>.tar.gz \
+#     bash deploy/k8s/verify-installer-k8s.sh
+# Legacy local-compat self-extracting installer:
+#   INFERBENCH_RUN_INSTALLER=/path/to/inferbench-installer-aarch64-<date>.run \
+#     bash deploy/k8s/verify-installer-k8s.sh
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-INSTALLER_FILE="${INFERBENCH_RUN_INSTALLER:-}"
+CANONICAL_INSTALLER="${INFERBENCH_INSTALLER_ARCHIVE:-}"
+LEGACY_RUN_INSTALLER="${INFERBENCH_RUN_INSTALLER:-}"
 
-if [[ -z "$INSTALLER_FILE" ]]; then
-  echo "ERROR: set INFERBENCH_RUN_INSTALLER to the unified inferbench-installer-*.run artifact" >&2
+if [[ -n "$CANONICAL_INSTALLER" && -n "$LEGACY_RUN_INSTALLER" ]]; then
+  echo "ERROR: set only one of INFERBENCH_INSTALLER_ARCHIVE or INFERBENCH_RUN_INSTALLER" >&2
+  exit 2
+fi
+if [[ -n "$CANONICAL_INSTALLER" ]]; then
+  INSTALLER_FILE="$CANONICAL_INSTALLER"
+  INSTALLER_KIND="canonical"
+elif [[ -n "$LEGACY_RUN_INSTALLER" ]]; then
+  INSTALLER_FILE="$LEGACY_RUN_INSTALLER"
+  INSTALLER_KIND="legacy-run"
+else
+  echo "ERROR: set INFERBENCH_INSTALLER_ARCHIVE to a canonical inferbench-installer-<arch>-<date>.tar.gz release installer (or INFERBENCH_RUN_INSTALLER for a legacy local .run)" >&2
   exit 2
 fi
 if [[ ! -f "$INSTALLER_FILE" ]]; then
@@ -39,6 +54,60 @@ if [[ "$INSTALLER_BASENAME" != *"${EXPECTED_ARCH}"* ]]; then
   echo "ERROR: Kubernetes nodes are ${KUBE_ARCH}, but installer name is ${INSTALLER_BASENAME} (expected ${EXPECTED_ARCH})" >&2
   exit 1
 fi
+if [[ "$INSTALLER_KIND" == "canonical" ]]; then
+  if [[ ! "$INSTALLER_BASENAME" =~ ^inferbench-installer-${EXPECTED_ARCH}-[0-9]{8}\.tar\.gz$ ]]; then
+    echo "ERROR: canonical installer must match inferbench-installer-${EXPECTED_ARCH}-<date>.tar.gz: ${INSTALLER_BASENAME}" >&2
+    exit 1
+  fi
+  if [[ -f "$(dirname "$INSTALLER_FILE")/SHA256SUMS" ]]; then
+    EXPECTED_INSTALLER_SHA256="$(python3 - "$(dirname "$INSTALLER_FILE")/SHA256SUMS" "$INSTALLER_BASENAME" <<'PY'
+import pathlib
+import sys
+
+sums = pathlib.Path(sys.argv[1])
+name = sys.argv[2]
+for line in sums.read_text(encoding="utf-8").splitlines():
+    parts = line.split()
+    if len(parts) == 2 and parts[1] == name:
+        print(parts[0])
+        break
+else:
+    raise SystemExit(f"ERROR: {name} is not listed in {sums}")
+PY
+)"
+  else
+    EXPECTED_INSTALLER_SHA256=""
+  fi
+else
+  EXPECTED_INSTALLER_SHA256=""
+fi
+INSTALLER_SHA256="$(python3 - "$INSTALLER_FILE" <<'PY'
+import hashlib
+import sys
+
+digest = hashlib.sha256()
+with open(sys.argv[1], "rb") as stream:
+    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+        digest.update(chunk)
+print(digest.hexdigest())
+PY
+)"
+if [[ -n "$EXPECTED_INSTALLER_SHA256" && "$EXPECTED_INSTALLER_SHA256" != "$INSTALLER_SHA256" ]]; then
+  echo "ERROR: SHA-256 mismatch for ${INSTALLER_BASENAME}: SHA256SUMS says ${EXPECTED_INSTALLER_SHA256}, got ${INSTALLER_SHA256}" >&2
+  exit 1
+fi
+
+case "$EXPECTED_ARCH" in
+  aarch64) DEFAULT_VENDOR="ascend" ;;
+  x86_64) DEFAULT_VENDOR="hygon" ;;
+esac
+if [[ "$INSTALLER_KIND" == "canonical" ]]; then
+  POD_INSTALL_PREFIX="bash /opt/inferbench-installer/deploy/install-inferbench.sh --kit-tar /opt/${INSTALLER_BASENAME}"
+  AGENT_HOST_FLAG='--host-ip "$POD_IP"'
+else
+  POD_INSTALL_PREFIX="/opt/${INSTALLER_BASENAME}"
+  AGENT_HOST_FLAG=''
+fi
 
 STAMP="$(date +%Y%m%d%H%M%S)"
 NAMESPACE="inferbench-installer-verify-${STAMP}"
@@ -59,12 +128,16 @@ cleanup() {
 trap cleanup EXIT
 
 echo "[1/7] Building installer test image ${IMAGE} (${PLATFORM}) ..."
+BUILD_CONTEXT="${WORK_DIR}/build-context"
+mkdir -p "$BUILD_CONTEXT"
+cp -p "$INSTALLER_FILE" "${BUILD_CONTEXT}/${INSTALLER_BASENAME}"
 docker build \
   --platform "$PLATFORM" \
   -f "$ROOT/deploy/k8s/installer.Dockerfile" \
   --build-arg "INSTALLER_FILE=${INSTALLER_BASENAME}" \
+  --build-arg "INSTALLER_SHA256=${INSTALLER_SHA256}" \
   -t "$IMAGE" \
-  "$(dirname "$INSTALLER_FILE")"
+  "$BUILD_CONTEXT"
 
 echo "[2/7] Creating isolated namespace ${NAMESPACE} ..."
 kubectl create namespace "$NAMESPACE" >/dev/null
@@ -122,7 +195,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              /opt/inferbench-installer.run --mode control \\
+              ${POD_INSTALL_PREFIX} --mode control \\
                 --install-root /opt/inferbench \\
                 --advertise-host inferbench-installer-control \\
                 --token-file /run/secrets/inferbench/token \\
@@ -175,12 +248,13 @@ spec:
           args:
             - |
               set -euo pipefail
-              /opt/inferbench-installer.run --mode agent \\
+              ${POD_INSTALL_PREFIX} --mode agent \\
                 --install-root /opt/inferbench \\
                 --control-url http://inferbench-installer-control:8800 \\
                 --token-file /run/secrets/inferbench/token \\
                 --node-id k8s-agent \\
-                --vendor hygon \\
+                --vendor ${DEFAULT_VENDOR} \\
+                ${AGENT_HOST_FLAG} \\
                 --service-manager process
               exec sleep infinity
           env:
@@ -238,7 +312,7 @@ spec:
           args:
             - |
               set -euo pipefail
-              /opt/inferbench-installer.run \\
+              ${POD_INSTALL_PREFIX} \\
                 --install-root /opt/inferbench \\
                 --control-port 18800 \\
                 --agent-port 18810 \\
@@ -276,13 +350,27 @@ for dep in inferbench-installer-control inferbench-installer-agent inferbench-in
   kubectl -n "$NAMESPACE" rollout status "deploy/${dep}" --timeout=240s
 done
 
+# Canonical installers deliberately omit personal tokens from dsh-client.env, so
+# CLI calls must load the control plane's environment (cluster token + URL).
+run_control_cli() {
+  local deployment="$1"
+  shift
+  kubectl -n "$NAMESPACE" exec "deploy/${deployment}" -- bash -lc '
+set -euo pipefail
+set -a
+. /etc/inferbench/control.env
+set +a
+export INFERBENCH_CONTROL_URL="${INFERBENCH_ADVERTISED_CONTROL_URL:-http://127.0.0.1:${INFERBENCH_CONTROL_PORT:-8800}}"
+exec /opt/inferbench/bin/inferbench "$@"
+' bash "$@"
+}
+
 wait_for_node() {
   local deployment="$1"
   local node_id="$2"
   local attempt nodes_json
   for attempt in $(seq 1 45); do
-    nodes_json="$(kubectl -n "$NAMESPACE" exec "deploy/${deployment}" -- \
-      /opt/inferbench/bin/inferbench api nodes 2>/dev/null || true)"
+    nodes_json="$(run_control_cli "$deployment" api nodes 2>/dev/null || true)"
     if python3 - "$nodes_json" "$node_id" <<'PY'
 import json, sys
 try:
@@ -299,37 +387,51 @@ PY
     sleep 1
   done
   echo "ERROR: ${node_id} did not register as online with ${deployment}" >&2
-  kubectl -n "$NAMESPACE" logs "deploy/${deployment}" --tail=80 >&2 || true
+  kubectl -n "$NAMESPACE" get pods -o wide >&2 || true
+  for dep in inferbench-installer-control inferbench-installer-agent inferbench-installer-all; do
+    echo "--- logs deploy/${dep} ---" >&2
+    kubectl -n "$NAMESPACE" logs "deploy/${dep}" --tail=120 >&2 || true
+  done
   return 1
 }
 
 echo "[4/7] Verifying cross-pod control <-> agent association ..."
 wait_for_node inferbench-installer-control k8s-agent
-kubectl -n "$NAMESPACE" exec deploy/inferbench-installer-control -- \
-  /opt/inferbench/bin/inferbench doctor > "${WORK_DIR}/split-doctor.json"
-python3 - "${WORK_DIR}/split-doctor.json" <<'PY'
+if [[ "$INSTALLER_KIND" == "canonical" ]]; then
+  run_control_cli inferbench-installer-control doctor --strict > "${WORK_DIR}/split-doctor.json"
+else
+  run_control_cli inferbench-installer-control doctor > "${WORK_DIR}/split-doctor.json"
+fi
+python3 - "${WORK_DIR}/split-doctor.json" "$INSTALLER_KIND" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 checks = {item["check"]: item["status"] for item in report.get("checks", [])}
-assert checks.get("python_runtime") == "PASS", checks
-assert checks.get("core_dependencies") == "PASS", checks
-assert checks.get("client_env") == "PASS", checks
-assert checks.get("control_plane") == "PASS", checks
+required = ["python_runtime", "core_dependencies", "client_env", "control_plane"]
+if sys.argv[2] == "canonical":
+    assert report.get("overall") == "PASS", report
+    required += ["skills_and_contract", "external_toolchains"]
+for name in required:
+    assert checks.get(name) == "PASS", checks
 print("split doctor:", report.get("overall"), checks)
 PY
 
 echo "[5/7] Verifying default all-in-one mode ..."
 wait_for_node inferbench-installer-all k8s-all-in-one
-kubectl -n "$NAMESPACE" exec deploy/inferbench-installer-all -- \
-  /opt/inferbench/bin/inferbench doctor > "${WORK_DIR}/all-doctor.json"
-python3 - "${WORK_DIR}/all-doctor.json" <<'PY'
+if [[ "$INSTALLER_KIND" == "canonical" ]]; then
+  run_control_cli inferbench-installer-all doctor --strict > "${WORK_DIR}/all-doctor.json"
+else
+  run_control_cli inferbench-installer-all doctor > "${WORK_DIR}/all-doctor.json"
+fi
+python3 - "${WORK_DIR}/all-doctor.json" "$INSTALLER_KIND" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1], encoding="utf-8"))
 checks = {item["check"]: item["status"] for item in report.get("checks", [])}
-assert checks.get("python_runtime") == "PASS", checks
-assert checks.get("core_dependencies") == "PASS", checks
-assert checks.get("client_env") == "PASS", checks
-assert checks.get("control_plane") == "PASS", checks
+required = ["python_runtime", "core_dependencies", "client_env", "control_plane"]
+if sys.argv[2] == "canonical":
+    assert report.get("overall") == "PASS", report
+    required += ["skills_and_contract", "external_toolchains"]
+for name in required:
+    assert checks.get(name) == "PASS", checks
 print("all-in-one doctor:", report.get("overall"), checks)
 PY
 
@@ -347,7 +449,7 @@ kubectl -n "$NAMESPACE" exec deploy/inferbench-installer-all -- \
   inferbench-service control status
 kubectl -n "$NAMESPACE" exec deploy/inferbench-installer-all -- \
   inferbench-service agent status
-python3 - "$(kubectl -n "$NAMESPACE" exec deploy/inferbench-installer-control -- /opt/inferbench/bin/inferbench api nodes)" <<'PY'
+python3 - "$(run_control_cli inferbench-installer-control api nodes)" <<'PY'
 import json, sys
 nodes = json.loads(sys.argv[1])
 assert any(node.get("node_id") == "k8s-agent" and str(node.get("status")).lower() == "online" for node in nodes)
@@ -355,4 +457,74 @@ assert len(nodes) >= 1
 print(f"split control registered nodes: {len(nodes)}")
 PY
 
-echo "[7/7] PASS: installer control/agent association and all-in-one mode verified in Kubernetes namespace ${NAMESPACE}"
+if [[ "$INSTALLER_KIND" == "canonical" ]]; then
+  echo "Verifying seeded canonical agent bank for both architectures ..."
+  run_control_cli inferbench-installer-control api agent-packages > "${WORK_DIR}/agent-packages.json"
+  EMBEDDED_AGENT_SPEC="$(python3 - "$INSTALLER_FILE" "$EXPECTED_ARCH" <<'PY'
+import json, sys, tarfile
+from pathlib import PurePosixPath
+
+opposite = "x86_64" if sys.argv[2] == "aarch64" else "aarch64"
+with tarfile.open(sys.argv[1], "r:gz") as archive:
+    manifest = json.load(archive.extractfile("kit_manifest.json"))
+matches = [
+    item for item in manifest.get("agent_packages", [])
+    if item.get("arch") == opposite and item.get("source") == "embedded"
+]
+assert len(matches) == 1, matches
+item = matches[0]
+name = item.get("filename") or PurePosixPath(item["path"]).name
+print(name, item["size_bytes"], item["sha256"])
+PY
+)"
+  read -r EMBEDDED_AGENT_NAME EMBEDDED_AGENT_SIZE EMBEDDED_AGENT_SHA256 <<< "$EMBEDDED_AGENT_SPEC"
+  python3 - "${WORK_DIR}/agent-packages.json" "$NAMESPACE" "$EXPECTED_ARCH" "$INSTALLER_BASENAME" "$INSTALLER_SHA256" "$EMBEDDED_AGENT_NAME" "$EMBEDDED_AGENT_SIZE" "$EMBEDDED_AGENT_SHA256" <<'PY'
+import json, subprocess, sys
+
+payload_path, namespace, expected_arch, self_name, self_sha, opposite_name, opposite_size, opposite_sha = sys.argv[1:9]
+report = json.load(open(payload_path, encoding="utf-8"))
+packages = report.get("packages", []) if isinstance(report, dict) else report
+by_arch = {}
+for item in packages:
+    by_arch.setdefault(str(item.get("arch", "")), []).append(item)
+
+def only(items, predicate, label):
+    matched = [item for item in items if predicate(item)]
+    assert len(matched) == 1, (label, items)
+    return matched[0]
+
+expected_opposite = "x86_64" if expected_arch == "aarch64" else "aarch64"
+self_record = only(
+    by_arch.get(expected_arch, []),
+    lambda item: item.get("filename") == self_name,
+    f"{expected_arch} self installer",
+)
+opposite_record = only(
+    by_arch.get(expected_opposite, []),
+    lambda item: item.get("filename") == opposite_name,
+    f"{expected_opposite} embedded agent",
+)
+assert int(opposite_record.get("size_bytes") or 0) == int(opposite_size)
+
+def pod_sha256(path: str) -> str:
+    output = subprocess.check_output(
+        ["kubectl", "-n", namespace, "exec", "deploy/inferbench-installer-control", "--", "sha256sum", path],
+        text=True,
+    )
+    return output.split()[0]
+
+assert pod_sha256(str(self_record["path"])) == self_sha
+assert pod_sha256(str(opposite_record["path"])) == opposite_sha
+print(
+    "seeded agent bank:",
+    expected_arch,
+    self_name,
+    "sha256 OK;",
+    expected_opposite,
+    opposite_name,
+    "sha256 OK",
+)
+PY
+fi
+
+echo "[7/7] PASS: ${INSTALLER_KIND} installer control/agent association and all-in-one mode verified in Kubernetes namespace ${NAMESPACE}"

@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import re
 import sys
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -380,9 +381,9 @@ def test_release_workflow_emits_role_archives_without_run_installers() -> None:
     assert "--emit-run" not in workflow
     assert "--verify-only" not in workflow
     assert "--emit-role-archives" not in workflow
-    assert "assert len(macos) <= 1, macos" in publish_job
-    assert "expected_count = 6 + len(macos)" in publish_job
-    assert 'for kind in ("installer", "agent")' in publish_job
+    verify_at = publish_job.index("python .github/scripts/verify_release_assets.py")
+    assert "--directory release-assets" in publish_job[verify_at:]
+    assert '--version "$RELEASE_VERSION"' in publish_job[verify_at:]
     assert 'needs: [validate, python-distributions, linux-agents, installers, macos-analysis]' in publish_job
     assert "verify_cross_arch_agent_delivery.sh" in agents_job
     assert "verify_cross_arch_agent_delivery.sh" in installers_job
@@ -433,3 +434,85 @@ def test_ci_wheel_smoke_does_not_cache_pip_without_checkout() -> None:
     smoke_job = _job(workflow, "inferbench")
     assert "if: matrix.extra == 'dev'" in smoke_job
     assert "cache-dependency-path:" not in smoke_job
+
+
+def test_release_artifacts_bypass_streaming_unzip_and_extract_by_zipfile() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    for job_id, source, destination, expected in (
+        ("installers", "agent-artifact-zips", "agent-artifacts", "2"),
+        ("publish", "release-asset-zips", "release-assets", "6"),
+    ):
+        job = _job(workflow, job_id)
+        download_at = job.index("uses: actions/download-artifact@")
+        extract_at = job.index(
+            "python .github/scripts/extract_downloaded_artifacts.py \\"
+        )
+        assert extract_at > download_at
+        download_block = job[download_at:extract_at]
+        assert f"path: {source}" in download_block
+        assert "skip-decompress: true" in download_block
+        extract_block = job[extract_at:]
+        assert f"--source {source}" in extract_block
+        assert f"--destination {destination}" in extract_block
+        assert f"--expected {expected}" in extract_block
+
+
+def test_downloaded_artifacts_extractor_verifies_count_and_blocks_traversal(
+    tmp_path: Path,
+) -> None:
+    helper = _load_script("extract_downloaded_artifacts")
+    source = tmp_path / "zips"
+    destination = tmp_path / "out"
+    source.mkdir()
+    with zipfile.ZipFile(source / "first.zip", "w") as archive:
+        archive.writestr("one.txt", b"one")
+        archive.writestr("nested/two.txt", b"two")
+    assert helper.extract_downloaded_artifacts(source, destination, expected=1) == 2
+    assert (destination / "one.txt").read_bytes() == b"one"
+    assert (destination / "nested" / "two.txt").read_bytes() == b"two"
+
+    with pytest.raises(RuntimeError, match="Expected 2 downloaded artifact ZIPs"):
+        helper.extract_downloaded_artifacts(source, destination, expected=2)
+
+    bad_source = tmp_path / "bad-zips"
+    bad_source.mkdir()
+    with zipfile.ZipFile(bad_source / "bad.zip", "w") as archive:
+        archive.writestr("../escape.txt", b"bad")
+    with pytest.raises(RuntimeError, match="Unsafe member path"):
+        helper.extract_downloaded_artifacts(
+            bad_source, tmp_path / "bad-out", expected=1
+        )
+
+
+_VERSIONED_ASSETS = (
+    "inferbench-1.5.0-py3-none-any.whl",
+    "inferbench-1.5.0.tar.gz",
+    "inferbench-installer-x86_64-20261223.tar.gz",
+    "inferbench-agent-x86_64-20261223.tar.gz",
+    "inferbench-installer-aarch64-20261223.tar.gz",
+    "inferbench-agent-aarch64-20261223.tar.gz",
+    "inferbench-analysis-macos-arm64-20261223.tar.gz",
+)
+
+
+def test_verify_release_assets_accepts_complete_asset_set(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_assets")
+    for name in _VERSIONED_ASSETS:
+        (tmp_path / name).write_bytes(b"asset")
+
+    assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS)
+
+    (tmp_path / "inferbench-analysis-macos-arm64-20261223.tar.gz").unlink()
+    assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS[:-1])
+
+
+def test_verify_release_assets_rejects_unrecognized_installer_name(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_assets")
+    for name in _VERSIONED_ASSETS:
+        (tmp_path / name).write_bytes(b"asset")
+    (tmp_path / "inferbench-installer-x86_64-20261223.tar.gz").rename(
+        tmp_path / "inferbench-installer-x86_64-20261223.tar.gz.bak"
+    )
+
+    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
+        helper.verify_release_assets(tmp_path, "1.5.0")
