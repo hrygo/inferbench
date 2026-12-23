@@ -26,7 +26,7 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 �
 
 ## 3. 发布前终检命令
 
-以下第 1–2 项是默认必跑门禁；第 3–4 项属于 Docker / QEMU 运行态重型校验，仅在用户明确要求后执行，执行后按 `SKILL.md` 约定向 `var/verification-state/inferbench-qa.jsonl` 追加记录。
+以下第 1–2 项是默认必跑门禁；第 3–5 项属于 Docker / QEMU / Kubernetes 运行态重型校验，仅在用户明确要求后执行，执行后按 `SKILL.md` 约定向 `var/verification-state/inferbench-qa.jsonl` 追加记录。
 
 ```bash
 # 1) 资产集合与完整性
@@ -60,9 +60,15 @@ pytest -q tests/inferbench/test_release_workflow.py \
 INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-x86_64-<date>.tar.gz" \
 INFERBENCH_AGENT_ARCHIVE="$PWD/release-assets/inferbench-agent-x86_64-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
+
+# 5) 仅在用户明确要求后：本地 Docker Desktop Kubernetes 真实安装包验收
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz" \
+  bash deploy/k8s/verify-installer-k8s.sh
 ```
 
 `.github/scripts/verify_installer_docker.sh` 在独立 Docker 网络创建 3 个 Ubuntu 24.04 容器：控制面容器安装 canonical x86_64 installer 后，先断言控制面 auto-seeded 的两架构完整包存在于目录并同时被 `inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 列出（此时尚未上传任何包），再验证 all-in-one、SSH `ssh-test`/`deploy-agent` 和独立完整 Agent 容器加入。脚本最终断言 3 节点全 `online`、各自架构正确、每台容器 `doctor --strict` 与 service 状态通过；只在自建 Docker 资源内运行，不读写 kubeconfig。
+
+`deploy/k8s/verify-installer-k8s.sh` 以 `INFERBENCH_INSTALLER_ARCHIVE` 接收 canonical installer，同目录存在 `SHA256SUMS` 时先核对摘要，构建镜像时再校验完整 SHA-256；在自建隔离 namespace 中验证独立 control+agent 与 all-in-one 两种拓扑，canonical 模式要求 `doctor --strict` 6/6 `PASS` 且两架构 Agent 种子哈希与安装包内嵌字节一致（legacy `.run` 用 `INFERBENCH_RUN_INSTALLER` 兼容）。脚本退出时清理自身 namespace/镜像/临时目录，运行前必须确认 kube context 归属。
 
 CI 分两阶段复刻 Release：`linux-agents` 在 x86_64 与原生 `ubuntu-24.04-arm` 分别构建独立完整 Agent；`offline-install-smoke`（x86_64）与 `linux-installer-arm64-e2e`（原生 ARM64）消费两架构 Agent 构建两种 canonical installer，先由静态脚本验证内嵌字节完全一致，再分别运行 Docker smoke 与 `--network=none` ARM64 E2E。`cross-arch-agent-e2e` 在 x86_64 host 安装 QEMU binfmt 后真实运行两类架构容器，通过 `deploy/verify-cross-arch-agent.sh` 验证 x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent 两个方向：seed→API list→deploy→online→doctor；不能以 mock 或同架构替代。
 
