@@ -22,6 +22,7 @@ from inferbench.interfaces.control_api.schemas import (
     model_to_dict,
 )
 from inferbench.interfaces.control_api.service import ControlPlaneService
+from inferbench.ports.transport import NodeTransportError
 
 
 def _parse_actor(raw: str | None) -> ActorKind:
@@ -122,6 +123,8 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
         except (OptimisticLockError, LeaseConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NodeTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
