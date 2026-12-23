@@ -21,6 +21,12 @@ from inferbench.application.topology_graph_utils import (
     diff_snapshots as _diff_snapshots,
 )
 from inferbench.application.topology_graph_utils import (
+    is_routable_host as _is_routable_host,
+)
+from inferbench.application.topology_graph_utils import (
+    is_wildcard_host as _is_wildcard_host,
+)
+from inferbench.application.topology_graph_utils import (
     is_routable_rendezvous_addr as _is_routable_rendezvous_addr,
 )
 from inferbench.application.topology_graph_utils import (
@@ -338,52 +344,78 @@ class TopologyService:
                 )
             )
 
+        def _safe_port(raw_val: Any) -> int | None:
+            if isinstance(raw_val, bool):
+                return None
+            try:
+                val = int(raw_val)
+            except (TypeError, ValueError):
+                return None
+            return val if 1 <= val <= 65535 else None
+
         # Lookup maps: (host_ip, port), (pod_ip, port), published endpoints, Docker host_port, bootstrap_port
         by_endpoint: dict[tuple[str, int], str] = {}
         by_bootstrap: dict[tuple[str, int], str] = {}
         containers_by_cid = {c["container_id"]: c for c in all_containers if c.get("container_id")}
         for inst in all_instances:
             iid = inst["instance_id"]
-            hip = (inst.get("host_ip") or "").lower()
+            hip = (inst.get("host_ip") or "").strip().strip("[]").lower()
             ctr = containers_by_cid.get(inst.get("container_id", ""))
-            pip = ((ctr.get("k8s_pod_ip", "") if ctr else "") or "").lower()
-            listen_ports = {int(p) for p in (inst.get("listen_ports") or ())}
+            pip = ((ctr.get("k8s_pod_ip", "") if ctr else "") or "").strip().strip("[]").lower()
+            hip_routable = _is_routable_host(hip)
+            pip_routable = _is_routable_host(pip)
+            listen_ports = {
+                p for raw_p in (inst.get("listen_ports") or ()) if (p := _safe_port(raw_p)) is not None
+            }
             for p in listen_ports:
-                if hip:
+                if hip_routable:
                     by_endpoint[(hip, p)] = iid
-                if pip:
+                if pip_routable:
                     by_endpoint[(pip, p)] = iid
-            # Index published endpoint URLs (e.g. dual-NIC / secondary bind IP)
+            # Index published loadgen endpoint URLs (e.g. dual-NIC / secondary bind IP), filtering non-routable hosts
+            routable_ep_hosts: set[str] = set()
             for ep in inst.get("endpoints") or ():
-                if not isinstance(ep, Mapping):
+                if not isinstance(ep, Mapping) or not ep.get("is_loadgen_target"):
                     continue
                 ep_host, ep_port, _ = _parse_host_port(str(ep.get("url") or ""))
-                if ep_host and ep_port:
-                    by_endpoint.setdefault((ep_host.lower(), int(ep_port)), iid)
-            # Index Docker/containerd bridge host_port mappings
+                if ep_host and ep_port and _is_routable_host(ep_host):
+                    norm_ep_host = ep_host.strip().strip("[]").lower()
+                    by_endpoint.setdefault((norm_ep_host, int(ep_port)), iid)
+                    routable_ep_hosts.add(norm_ep_host)
+            bp = _safe_port((inst.get("parallelism") or {}).get("bootstrap_port"))
+            if bp is not None:
+                if hip_routable:
+                    by_bootstrap[(hip, bp)] = iid
+                if pip_routable:
+                    by_bootstrap[(pip, bp)] = iid
+                for ep_h in routable_ep_hosts:
+                    by_bootstrap.setdefault((ep_h, bp), iid)
+            # Index Docker/containerd bridge host_port mappings (TCP only, excluding loopback-only binds)
             if ctr and isinstance(ctr.get("ports"), list):
                 for pm in ctr["ports"]:
                     if not isinstance(pm, Mapping):
                         continue
-                    try:
-                        cport = int(pm.get("container_port") or 0)
-                        hport = int(pm.get("host_port") or 0)
-                    except (TypeError, ValueError):
+                    proto = str(pm.get("protocol") or "tcp").strip().lower()
+                    if proto and proto != "tcp":
                         continue
-                    if hport <= 0:
+                    cport = _safe_port(pm.get("container_port"))
+                    hport = _safe_port(pm.get("host_port"))
+                    if hport is None:
                         continue
-                    if not listen_ports or cport in listen_ports:
-                        if hip:
-                            by_endpoint.setdefault((hip, hport), iid)
-                        pm_hip = str(pm.get("host_ip") or "").strip().lower()
-                        if pm_hip and pm_hip not in ("0.0.0.0", "::", "*"):
+                    pm_hip = str(pm.get("host_ip") or "").strip().strip("[]").lower()
+                    is_wildcard_bind = _is_wildcard_host(pm_hip)
+                    if not is_wildcard_bind and not _is_routable_host(pm_hip):
+                        continue
+                    if not listen_ports or (cport is not None and cport in listen_ports):
+                        if not is_wildcard_bind:
                             by_endpoint.setdefault((pm_hip, hport), iid)
-            bp = (inst.get("parallelism") or {}).get("bootstrap_port")
-            if bp:
-                if hip:
-                    by_bootstrap[(hip, int(bp))] = iid
-                if pip:
-                    by_bootstrap[(pip, int(bp))] = iid
+                        elif hip_routable:
+                            by_endpoint.setdefault((hip, hport), iid)
+                    if bp is not None and cport == bp:
+                        if not is_wildcard_bind:
+                            by_bootstrap.setdefault((pm_hip, hport), iid)
+                        elif hip_routable:
+                            by_bootstrap.setdefault((hip, hport), iid)
 
         # Rule A: Router / Coordinator explicit upstream_targets
         for inst in all_instances:
@@ -428,33 +460,27 @@ class TopologyService:
                     verified=True,
                 )
 
-        # Rule D (pre-KV): High-confidence K8s namespace + cluster_hint grouping
-        by_hint: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for inst in all_instances:
-            hint = inst.get("cluster_hint") or ""
-            if hint:
-                by_hint.setdefault((inst.get("k8s_namespace", ""), hint), []).append(inst)
-        for _k, grp in by_hint.items():
-            for idx in range(len(grp) - 1):
-                uf.union(grp[idx]["instance_id"], grp[idx + 1]["instance_id"])
-
-        # Rule C: PD KV Transfer links (prefill -> decode)
+        # Rule C: PD KV Transfer links (prefill -> decode) — evaluated BEFORE Rule D to avoid transitive hint pollution
         prefills = [i for i in all_instances if i["role"] == "prefill"]
         decodes = [i for i in all_instances if i["role"] == "decode"]
         for p in prefills:
             p_models = set(p.get("models") or ())
             p_par = p.get("parallelism") or {}
             p_backend = (p_par.get("disaggregation_transfer_backend") or "").lower()
-            p_key = (p.get("k8s_namespace", ""), p.get("cluster_hint", ""))
+            p_ns = (p.get("k8s_namespace") or "").strip()
+            p_hint = (p.get("cluster_hint") or "").strip()
+            p_key = (p_ns, p_hint)
             for d in decodes:
                 d_models = set(d.get("models") or ())
                 d_par = d.get("parallelism") or {}
                 d_backend = (d_par.get("disaggregation_transfer_backend") or "").lower()
-                d_key = (d.get("k8s_namespace", ""), d.get("cluster_hint", ""))
+                d_ns = (d.get("k8s_namespace") or "").strip()
+                d_hint = (d.get("cluster_hint") or "").strip()
+                d_key = (d_ns, d_hint)
                 same_group = bool(p_key[1] and p_key == d_key)
                 router_linked = uf.find(p["instance_id"]) == uf.find(d["instance_id"])
                 same_model = bool(p_models and d_models and (p_models & d_models))
-                conflict_hint = bool(p.get("cluster_hint") and d.get("cluster_hint") and p["cluster_hint"] != d["cluster_hint"])
+                conflict_hint = bool(p_hint and d_hint and p_hint != d_hint)
                 if conflict_hint:
                     continue
                 if same_group or router_linked:
@@ -464,6 +490,17 @@ class TopologyService:
                 elif same_model and (p_backend or d_backend):
                     proto = p_backend or d_backend
                     _add_edge(p["instance_id"], d["instance_id"], "kv_transfer", protocol=proto, label=f"KV · {proto.upper()}", verified=False, inferred=True)
+
+        # Rule D: High-confidence K8s namespace + cluster_hint grouping
+        by_hint: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for inst in all_instances:
+            hint = (inst.get("cluster_hint") or "").strip()
+            if hint:
+                ns = (inst.get("k8s_namespace") or "").strip()
+                by_hint.setdefault((ns, hint), []).append(inst)
+        for _k, grp in by_hint.items():
+            for idx in range(len(grp) - 1):
+                uf.union(grp[idx]["instance_id"], grp[idx + 1]["instance_id"])
 
         # Build InferenceClusterTopology objects
         grouped: dict[str, list[dict[str, Any]]] = {}

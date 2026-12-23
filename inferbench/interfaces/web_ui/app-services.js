@@ -326,8 +326,9 @@ function openAddServiceDialog() {
   if (statusField) statusField.hidden = true;
   if (kindEl) { kindEl.disabled = false; kindEl.value = "gateway"; }
   if (membersEl) { membersEl.disabled = false; membersEl.value = ""; }
+  const modelEl = _svcEl("svc-model-input");
   if (_svcEl("svc-name-input")) _svcEl("svc-name-input").value = "";
-  if (_svcEl("svc-model-input")) _svcEl("svc-model-input").value = "";
+  if (modelEl) { modelEl.value = ""; modelEl.dataset.initialModels = ""; }
   if (_svcEl("svc-entry-input")) _svcEl("svc-entry-input").value = "";
   if (_svcEl("svc-policy-input")) _svcEl("svc-policy-input").value = "exclusive_nodes";
   if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
@@ -345,11 +346,13 @@ function openEditServiceDialog(serviceId) {
   const statusEl = _svcEl("svc-status-input");
   const kindEl = _svcEl("svc-kind-input");
   const membersEl = _svcEl("svc-members-input");
+  const modelEl = _svcEl("svc-model-input");
   if (title) title.textContent = "编辑逻辑推理服务";
   if (statusField) statusField.hidden = false;
   if (statusEl) statusEl.value = String(svc.status || "active");
   if (_svcEl("svc-name-input")) _svcEl("svc-name-input").value = String(svc.display_name || svc.name || "");
-  if (_svcEl("svc-model-input")) _svcEl("svc-model-input").value = Array.isArray(svc.models) ? svc.models.join(", ") : "";
+  const initModelsStr = Array.isArray(svc.models) ? svc.models.join(", ") : "";
+  if (modelEl) { modelEl.value = initModelsStr; modelEl.dataset.initialModels = initModelsStr.trim(); }
   if (_svcEl("svc-entry-input")) _svcEl("svc-entry-input").value = _svcEntryUrls(svc).join(", ");
   if (kindEl) { kindEl.disabled = false; kindEl.value = String(svc.target_kind || "gateway"); }
   if (_svcEl("svc-policy-input")) _svcEl("svc-policy-input").value = String(svc.isolation_policy || "exclusive_nodes");
@@ -393,20 +396,30 @@ async function handleCreateServiceSubmit(ev) {
 
   if (SVC_STATE.editingId) {
     const existing = (SVC_STATE.items || []).find((s) => String(s.service_id) === String(SVC_STATE.editingId));
+    const modelEl = _svcEl("svc-model-input");
+    const initModels = modelEl ? String(modelEl.dataset.initialModels || "") : "";
     const patchPayload = {
       display_name: name,
       entry_urls: entryUrls,
-      models,
       target_kind: kind,
       isolation_policy: policy,
       status: statusVal,
     };
+    if (modelRaw !== initModels) {
+      patchPayload.models = models;
+    }
     const initMem = membersEl ? String(membersEl.dataset.initialMembers || "") : "";
     if (membersRaw !== initMem) {
-      const existingByNode = new Map(
-        ((existing && Array.isArray(existing.members)) ? existing.members : []).map((m) => [String(m.node_id || ""), m]),
-      );
-      patchPayload.members = members.map((m) => existingByNode.get(m.node_id) || m);
+      const existingQueueByNode = new Map();
+      ((existing && Array.isArray(existing.members)) ? existing.members : []).forEach((m) => {
+        const key = String(m.node_id || "");
+        if (!existingQueueByNode.has(key)) existingQueueByNode.set(key, []);
+        existingQueueByNode.get(key).push(m);
+      });
+      patchPayload.members = members.map((m) => {
+        const q = existingQueueByNode.get(String(m.node_id || ""));
+        return (q && q.length) ? q.shift() : m;
+      });
     }
     if (btn) btn.disabled = true;
     try {
@@ -577,16 +590,19 @@ function wireServicesEvents() {
       }
       const restoreBtn = el.closest("[data-svc-restore]");
       if (restoreBtn) {
-        const sid = restoreBtn.getAttribute("data-svc-restore");
+        if (typeof isAdmin === "function" && !isAdmin()) return;
+        const sid = String(restoreBtn.getAttribute("data-svc-restore") || "").trim();
+        if (!sid) return;
         restoreBtn.disabled = true;
         fetchJson("/v1/services/" + encodeURIComponent(sid), {
           method: "PATCH",
           headers: { "Content-Type": "application/json", "X-Actor": "human" },
           body: JSON.stringify({ status: "active" }),
         })
-          .then(() => {
-            showToast("已恢复逻辑服务 " + sid, "ok");
-            return loadServices();
+          .then(() => loadServices())
+          .then((reloaded) => {
+            if (reloaded === false) showToast("已恢复逻辑服务 " + sid + "，但列表刷新失败", "error");
+            else showToast("已恢复逻辑服务 " + sid, "ok");
           })
           .catch((err) => showToast("恢复失败：" + friendlyError(err), "error"))
           .finally(() => { if (restoreBtn.isConnected) restoreBtn.disabled = false; });

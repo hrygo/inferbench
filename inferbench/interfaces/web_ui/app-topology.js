@@ -480,11 +480,13 @@ async function handleRefreshAllTopologies() {
     const failed = refreshed.filter((item) => !item || item.ok === false);
     const loaded = await loadGlobalTopology();
     if (!loaded) return;
-    if (typeof loadServices === "function") await loadServices();
+    const svcOk = typeof loadServices === "function" ? await loadServices() : true;
     if (!refreshed.length) {
       showToast("没有在线节点可重探", "error");
     } else if (failed.length) {
-      showToast("全网重探完成：" + (refreshed.length - failed.length) + " 成功，" + failed.length + " 失败", "error");
+      showToast("全网重探完成：" + (refreshed.length - failed.length) + " 成功，" + failed.length + " 失败" + (svcOk === false ? "（服务列表刷新失败）" : ""), "error");
+    } else if (svcOk === false) {
+      showToast("全网拓扑探测已完成，但服务列表刷新失败", "error");
     } else {
       showToast("全网拓扑探测已完成：" + refreshed.length + " 个节点", "ok");
     }
@@ -555,8 +557,13 @@ function wireTopologyEvents() {
         rfn.disabled = true;
         fetchJson("/v1/nodes/" + encodeURIComponent(nid) + "/topology/refresh", { method: "POST" })
           .then(() => loadGlobalTopology())
-          .then(() => (typeof loadServices === "function" ? loadServices() : null))
-          .then(() => showToast("节点 " + nid + " 拓扑已更新", "ok"))
+          .then((loaded) => {
+            if (!loaded) return;
+            return Promise.resolve(typeof loadServices === "function" ? loadServices() : true).then((svcOk) => {
+              if (svcOk === false) showToast("节点 " + nid + " 拓扑已更新，但服务列表刷新失败", "error");
+              else showToast("节点 " + nid + " 拓扑已更新", "ok");
+            });
+          })
           .catch((e) => showToast("重探失败：" + friendlyError(e), "error"))
           .finally(() => { if (rfn.isConnected) rfn.disabled = false; });
       }

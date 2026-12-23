@@ -985,6 +985,276 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
             self.assertIn("decode_route", edge_kinds)
             self.assertIn("kv_transfer", edge_kinds)
 
+    def test_egm_r1_loopback_udp_metrics_bootstrap_and_rule_d_ordering(self) -> None:
+        def _ep_url(host: str, port: int, path: str = "") -> str:
+            return f"http://{host}:{port}{path}"
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="tok_egm_r1")
+            for nid, ip in (
+                ("R-NEG", "203.0.113.100"),
+                ("W-LOOP", "203.0.113.101"),
+                ("W-UDP", "203.0.113.102"),
+                ("P-BOOT-NIC", "203.0.113.103"),
+                ("P-BOOT-DOC", "203.0.113.104"),
+                ("R-BOOT", "203.0.113.105"),
+                ("R-TRAN", "203.0.113.106"),
+                ("P-HINT-1", "203.0.113.107"),
+                ("P-HINT-2", "203.0.113.108"),
+                ("D-UNHINT", "203.0.113.109"),
+            ):
+                svc.register_node({"node_id": nid, "host_ip": ip, "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+
+            # 1. Loopback endpoint URL + loopback-only Docker bind + metrics endpoint + UDP Docker port must NOT stitch
+            svc.ingest_node_topology(
+                "R-NEG",
+                {
+                    "node_id": "R-NEG",
+                    "host_ip": "203.0.113.100",
+                    "services": [
+                        {
+                            "instance_id": "R-NEG:router:8000",
+                            "node_id": "R-NEG",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "listen_ports": [8000],
+                            "upstream_targets": [
+                                f"prefill:{_ep_url('127.0.0.1', 30000)}",
+                                f"decode:{_ep_url('203.0.113.101', 30081)}",
+                                f"decode:{_ep_url('203.0.113.102', 29000)}",
+                                f"decode:{_ep_url('203.0.113.102', 30082)}",
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "W-LOOP",
+                {
+                    "node_id": "W-LOOP",
+                    "host_ip": "203.0.113.101",
+                    "containers": [
+                        {
+                            "container_id": "ctr_loop_only",
+                            "name": "loop-worker",
+                            "image": "vllm:latest",
+                            "runtime": "docker",
+                            "status": "running",
+                            "ports": [{"container_port": 8000, "host_port": 30081, "host_ip": "127.0.0.1", "protocol": "tcp"}],
+                        }
+                    ],
+                    "services": [
+                        {
+                            "instance_id": "W-LOOP:sglang:8000",
+                            "node_id": "W-LOOP",
+                            "container_id": "ctr_loop_only",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "listen_ports": [8000, "bad-port"],
+                            "endpoints": [
+                                {"endpoint_id": "e_loop", "kind": "openai_api", "url": _ep_url("127.0.0.1", 30000), "is_loadgen_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "W-UDP",
+                {
+                    "node_id": "W-UDP",
+                    "host_ip": "203.0.113.102",
+                    "containers": [
+                        {
+                            "container_id": "ctr_udp_only",
+                            "name": "udp-worker",
+                            "image": "vllm:latest",
+                            "runtime": "docker",
+                            "status": "running",
+                            "ports": [{"container_port": 8000, "host_port": 30082, "protocol": "udp"}],
+                        }
+                    ],
+                    "services": [
+                        {
+                            "instance_id": "W-UDP:sglang:8000",
+                            "node_id": "W-UDP",
+                            "container_id": "ctr_udp_only",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "listen_ports": [8000],
+                            "endpoints": [
+                                {"endpoint_id": "m_only", "kind": "metrics", "url": _ep_url("203.0.113.102", 29000, "/metrics"), "is_loadgen_target": False, "is_metrics_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+
+            # 2. Secondary NIC + Docker host_port bootstrap_port indexing
+            svc.ingest_node_topology(
+                "R-BOOT",
+                {
+                    "node_id": "R-BOOT",
+                    "host_ip": "203.0.113.105",
+                    "services": [
+                        {
+                            "instance_id": "R-BOOT:router:8000",
+                            "node_id": "R-BOOT",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "listen_ports": [8000],
+                            "upstream_targets": [
+                                f"prefill:{_ep_url('203.0.113.199', 39999)}#8998",
+                                f"prefill:{_ep_url('203.0.113.104', 39999)}#38998",
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "P-BOOT-NIC",
+                {
+                    "node_id": "P-BOOT-NIC",
+                    "host_ip": "203.0.113.103",
+                    "services": [
+                        {
+                            "instance_id": "P-BOOT-NIC:sglang:30000",
+                            "node_id": "P-BOOT-NIC",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "listen_ports": [30000],
+                            "parallelism": {"bootstrap_port": 8998, "disaggregation_mode": "prefill"},
+                            "endpoints": [
+                                {"endpoint_id": "e_nic", "kind": "openai_api", "url": _ep_url("203.0.113.199", 30000), "is_loadgen_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "P-BOOT-DOC",
+                {
+                    "node_id": "P-BOOT-DOC",
+                    "host_ip": "203.0.113.104",
+                    "containers": [
+                        {
+                            "container_id": "ctr_boot_doc",
+                            "name": "boot-doc",
+                            "image": "sglang:latest",
+                            "runtime": "docker",
+                            "status": "running",
+                            "ports": [{"container_port": 8998, "host_port": 38998, "protocol": "tcp"}],
+                        }
+                    ],
+                    "services": [
+                        {
+                            "instance_id": "P-BOOT-DOC:sglang:30000",
+                            "node_id": "P-BOOT-DOC",
+                            "container_id": "ctr_boot_doc",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "listen_ports": [30000],
+                            "parallelism": {"bootstrap_port": 8998, "disaggregation_mode": "prefill"},
+                        }
+                    ],
+                },
+            )
+
+            # 3. Rule C before Rule D: P-HINT-2 (same hint as P-HINT-1, no router link) must NOT get transitive kv_transfer to D-UNHINT
+            svc.ingest_node_topology(
+                "R-TRAN",
+                {
+                    "node_id": "R-TRAN",
+                    "host_ip": "203.0.113.106",
+                    "services": [
+                        {
+                            "instance_id": "R-TRAN:router:8000",
+                            "node_id": "R-TRAN",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "listen_ports": [8000],
+                            "upstream_targets": [
+                                f"prefill:{_ep_url('203.0.113.107', 30000)}",
+                                f"decode:{_ep_url('203.0.113.109', 30000)}",
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "P-HINT-1",
+                {
+                    "node_id": "P-HINT-1",
+                    "host_ip": "203.0.113.107",
+                    "services": [
+                        {
+                            "instance_id": "P-HINT-1:sglang:30000",
+                            "node_id": "P-HINT-1",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "models": ["Model-A"],
+                            "listen_ports": [30000],
+                            "k8s_namespace": " llm ",
+                            "cluster_hint": "grp-a",
+                            "parallelism": {"disaggregation_mode": "prefill", "disaggregation_transfer_backend": "mooncake"},
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "P-HINT-2",
+                {
+                    "node_id": "P-HINT-2",
+                    "host_ip": "203.0.113.108",
+                    "services": [
+                        {
+                            "instance_id": "P-HINT-2:sglang:30000",
+                            "node_id": "P-HINT-2",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "models": ["Model-B"],
+                            "listen_ports": [30000],
+                            "k8s_namespace": "llm",
+                            "cluster_hint": "grp-a",
+                            "parallelism": {"disaggregation_mode": "prefill", "disaggregation_transfer_backend": "mooncake"},
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "D-UNHINT",
+                {
+                    "node_id": "D-UNHINT",
+                    "host_ip": "203.0.113.109",
+                    "services": [
+                        {
+                            "instance_id": "D-UNHINT:sglang:30000",
+                            "node_id": "D-UNHINT",
+                            "engine": "sglang",
+                            "role": "decode",
+                            "models": ["Model-A"],
+                            "listen_ports": [30000],
+                            "parallelism": {"disaggregation_mode": "decode", "disaggregation_transfer_backend": "mooncake"},
+                        }
+                    ],
+                },
+            )
+
+            graph = svc.topology.build_global_topology()
+            edges = graph["edges"]
+
+            # R-NEG must not connect to W-LOOP or W-UDP
+            neg_edges = [e for e in edges if e["source_id"] == "R-NEG:router:8000"]
+            self.assertEqual(neg_edges, [])
+
+            # R-BOOT must connect to both P-BOOT-NIC (secondary NIC bootstrap) and P-BOOT-DOC (Docker host_port bootstrap)
+            boot_targets = {e["target_id"] for e in edges if e["source_id"] == "R-BOOT:router:8000"}
+            self.assertEqual(boot_targets, {"P-BOOT-NIC:sglang:30000", "P-BOOT-DOC:sglang:30000"})
+
+            # P-HINT-1 -> D-UNHINT has kv_transfer (router_linked), but P-HINT-2 -> D-UNHINT must NOT have kv_transfer
+            kv_pairs = {(e["source_id"], e["target_id"]) for e in edges if e["kind"] == "kv_transfer"}
+            self.assertIn(("P-HINT-1:sglang:30000", "D-UNHINT:sglang:30000"), kv_pairs)
+            self.assertNotIn(("P-HINT-2:sglang:30000", "D-UNHINT:sglang:30000"), kv_pairs)
+
 
 if __name__ == "__main__":
     unittest.main()

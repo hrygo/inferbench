@@ -752,6 +752,180 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             self.assertEqual(updated["models"], ["DeepSeek-R1-0528"])
             self.assertNotEqual(updated["topology_fingerprint"], fp_before)
 
+    def test_egm_r1_discovered_models_override_fingerprint_leases_and_validation(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-d1", "203.0.113.91"))
+
+            # Discover a service initially with empty models
+            ctrl.ingest_node_topology(
+                "node-d1",
+                _snap(
+                    "node-d1",
+                    "203.0.113.91",
+                    [
+                        {
+                            "instance_id": "node-d1:sglang:30000",
+                            "node_id": "node-d1",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "cluster_hint": "disc-hint-1",
+                            "models": [],
+                            "listen_ports": [30000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.91", 30000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            svcs = client.get("/v1/services?source=discovered", headers=headers).json()["services"]
+            self.assertEqual(len(svcs), 1)
+            disc_id = svcs[0]["service_id"]
+            fp_initial = svcs[0]["topology_fingerprint"]
+
+            # 1. PATCH with models=[] on discovered service must NOT permanently pin empty models
+            r_empty_models = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"display_name": "Renamed Discovered", "models": []},
+                headers=headers,
+            )
+            self.assertEqual(r_empty_models.status_code, 200, r_empty_models.text)
+
+            # Subsequent topology update discovers a model -> must populate models on sync
+            ctrl.ingest_node_topology(
+                "node-d1",
+                _snap(
+                    "node-d1",
+                    "203.0.113.91",
+                    [
+                        {
+                            "instance_id": "node-d1:sglang:30000",
+                            "node_id": "node-d1",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "cluster_hint": "disc-hint-1",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.91", 30000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
+            after_sync = client.get(f"/v1/services/{disc_id}", headers=headers).json()
+            self.assertEqual(after_sync["models"], ["DeepSeek-R1"])
+
+            # 2. Non-string models rejected with 422 on both create and update
+            r_bad_models_patch = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"models": [None, 123]},
+                headers=headers,
+            )
+            self.assertEqual(r_bad_models_patch.status_code, 422)
+            r_bad_models_create = client.post(
+                "/v1/services",
+                json={
+                    "display_name": "Bad Models",
+                    "source": "external_gateway",
+                    "entry_urls": [_url("https", "gw.example.invalid")],
+                    "models": [123],
+                },
+                headers=headers,
+            )
+            self.assertEqual(r_bad_models_create.status_code, 422)
+
+            # 3. Updating entry_urls on discovered service MUST update topology_fingerprint, and re-sync keeps it stable
+            r_override_url = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"entry_urls": [_url("http", "203.0.113.91", 39000)]},
+                headers=headers,
+            )
+            self.assertEqual(r_override_url.status_code, 200, r_override_url.text)
+            fp_after_override = r_override_url.json()["topology_fingerprint"]
+            self.assertNotEqual(fp_after_override, fp_initial)
+            client.post("/v1/services/sync", headers=headers)
+            self.assertEqual(
+                client.get(f"/v1/services/{disc_id}", headers=headers).json()["topology_fingerprint"],
+                fp_after_override,
+            )
+
+            # 4. Discovered service rejects empty members with 422
+            r_empty_mem = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"members": []},
+                headers=headers,
+            )
+            self.assertEqual(r_empty_mem.status_code, 422)
+
+            # 5. Multiple concurrent device-scoped leases on the same node are ALL returned, and active leases block members/isolation_policy mutation (409)
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            exp_iso = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(timespec="seconds")
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-d1",
+                        service_id=disc_id,
+                        device_scope=(0, 1),
+                        run_id="run_multi_scope_1",
+                        experiment_id="exp_ms_1",
+                        idempotency_key="idem_ms_1",
+                        holder="alice",
+                        owner_name="alice",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    ),
+                ],
+                now_iso=now_iso,
+            )
+            ctrl.service_repo.acquire_lease_scopes(
+                [
+                    LeaseScope(
+                        node_id="node-d1",
+                        service_id=disc_id,
+                        device_scope=(2, 3),
+                        run_id="run_multi_scope_2",
+                        experiment_id="exp_ms_2",
+                        idempotency_key="idem_ms_2",
+                        holder="bob",
+                        owner_name="bob",
+                        acquired_at=now_iso,
+                        expires_at=exp_iso,
+                    ),
+                ],
+                now_iso=now_iso,
+            )
+            detail = ctrl.get_service(disc_id)
+            self.assertEqual(len(detail["active_leases"]), 2)
+            r_conflict_policy = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"isolation_policy": "device_scoped"},
+                headers=headers,
+            )
+            self.assertEqual(r_conflict_policy.status_code, 409)
+            r_conflict_members = client.patch(
+                f"/v1/services/{disc_id}",
+                json={"members": [{"node_id": "node-d1", "role": "unified", "physical_device_indices": [0, 1]}]},
+                headers=headers,
+            )
+            self.assertEqual(r_conflict_members.status_code, 409)
+
 
 if __name__ == "__main__":
     unittest.main()
