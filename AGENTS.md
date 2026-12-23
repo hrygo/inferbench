@@ -6,7 +6,7 @@
 
 ## 1. 仓库定位与架构边界
 
-- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.2.0`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
+- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.3.0`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
 - **Clean Architecture 四层**（依赖严格单向向内，由 `tests/inferbench/test_clean_architecture_boundaries.py` 静态守护）：
   - `inferbench/domain/` — 纯领域模型、状态机、策略阈值、拓扑与计算器（零框架、零 I/O）
   - `inferbench/ports/` — 结构性 `Protocol` 接口
