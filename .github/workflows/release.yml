@@ -122,15 +122,20 @@ jobs:
           assert len(sdists) == 1 and len(wheels) == 1, (sdists, wheels)
           required = {
               "inferbench/__init__.py",
-              "inferbench/EGM.md",
               "inferbench/adapters/analysis/templates/closed_loop.md.j2",
               "inferbench/adapters/storage/migrations/001_init.sql",
               "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
               "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
+              "inferbench/adapters/storage/migrations/004_inference_services.sql",
               "inferbench/interfaces/dsh_skills/tool_contract.json",
               "inferbench/interfaces/web_ui/app.js",
+              "inferbench/interfaces/web_ui/app-core.js",
+              "inferbench/interfaces/web_ui/app-runs.js",
+              "inferbench/interfaces/web_ui/app-services.js",
               "inferbench/interfaces/web_ui/index.html",
               "inferbench/interfaces/web_ui/styles.css",
+              "inferbench/interfaces/web_ui/tokens.css",
+              "inferbench/interfaces/web_ui/favicon.svg",
           }
           with tarfile.open(sdists[0]) as archive:
               sdist_names = {
@@ -255,48 +260,55 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          mapfile -t KITS < <(find release-assets -maxdepth 1 -name '*.tar.gz' -type f | LC_ALL=C sort)
+          mapfile -t KITS < <(find release-assets -maxdepth 1 -name 'inferbench-offline-kit-*.tar.gz' -type f | LC_ALL=C sort)
+          mapfile -t ALL_TARS < <(find release-assets -maxdepth 1 -name '*.tar.gz' -type f | LC_ALL=C sort)
           mapfile -t RUNS < <(find release-assets -maxdepth 1 -name '*.run' -type f | LC_ALL=C sort)
           test "${#KITS[@]}" -eq 1
+          test "${#ALL_TARS[@]}" -eq 4
           test "${#RUNS[@]}" -eq 3
           for installer in "${RUNS[@]}"; do
             bash "$installer" --verify-only
           done
-          python - "$RELEASE_ARCH" "${KITS[0]}" <<'PY'
+          python - "$RELEASE_ARCH" release-assets <<'PY'
           import json
           import sys
           import tarfile
           from pathlib import Path
 
-          arch, archive_name = sys.argv[1:]
-          archive = Path(archive_name)
-          assert archive.name.startswith(f"inferbench-offline-kit-{arch}-"), archive
-          required = {
-              "QUICKSTART.md",
-              "kit_manifest.json",
+          from inferbench.adapters.packaging.offline_kit_builder import CONTROL_PLANE_REQUIRED_PATHS
+
+          arch, assets_dir = sys.argv[1:]
+          root = Path(assets_dir)
+          required = set(CONTROL_PLANE_REQUIRED_PATHS) | {
               "runtime/bin/python3",
-              "deploy/install-inferbench.sh",
-              ".agents/skills/inferbench-analysis/SKILL.md",
-              ".agents/skills/inferbench-qa/SKILL.md",
-              "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
               "inferbench/adapters/ledger/publication_bridge.py",
               "inferbench/interfaces/cli/cmd_evidence.py",
           }
-          with tarfile.open(archive, "r:gz") as bundle:
-              names = set(bundle.getnames())
-              manifest_file = bundle.extractfile("kit_manifest.json")
-              assert manifest_file is not None
-              manifest = json.load(manifest_file)
-          missing = sorted(required - names)
-          assert not missing, f"kit is missing required files: {missing}"
-          assert manifest["arch"] == arch
-          assert manifest["self_contained"] is True
-          assert manifest["has_bundled_runtime"] is True
-          assert manifest["has_pydeps"] is True
-          assert manifest["has_tool_runtime"] is True
-          assert manifest["has_toolchains"] is True
-          assert manifest["external_tools_ready"] is True
-          assert set(manifest["bundled_external_tools"]) == {"evalscope", "sglang_bench"}
+          expected_prefixes = (
+              f"inferbench-offline-kit-{arch}-",
+              f"inferbench-installer-{arch}-",
+              f"inferbench-control-{arch}-",
+              f"inferbench-agent-{arch}-",
+          )
+          for prefix in expected_prefixes:
+              matches = sorted(root.glob(f"{prefix}*.tar.gz"))
+              assert len(matches) == 1, (prefix, matches)
+              archive = matches[0]
+              with tarfile.open(archive, "r:gz") as bundle:
+                  names = set(bundle.getnames())
+                  manifest_file = bundle.extractfile("kit_manifest.json")
+                  assert manifest_file is not None
+                  manifest = json.load(manifest_file)
+              missing = sorted(required - names)
+              assert not missing, f"{archive.name} is missing required files: {missing}"
+              assert manifest["arch"] == arch
+              assert manifest["self_contained"] is True
+              assert manifest["has_bundled_runtime"] is True
+              assert manifest["has_pydeps"] is True
+              assert manifest["has_tool_runtime"] is True
+              assert manifest["has_toolchains"] is True
+              assert manifest["external_tools_ready"] is True
+              assert set(manifest["bundled_external_tools"]) == {"evalscope", "sglang_bench"}
           PY
 
       - name: Run air-gapped ARM64 E2E acceptance before publish
@@ -572,8 +584,15 @@ jobs:
               name
               for name in files
               if name.endswith(".tar.gz")
-              and not name.startswith("inferbench-offline-kit-")
-              and not name.startswith("inferbench-analysis-macos-arm64-")
+              and not name.startswith(
+                  (
+                      "inferbench-offline-kit-",
+                      "inferbench-installer-",
+                      "inferbench-control-",
+                      "inferbench-agent-",
+                      "inferbench-analysis-macos-arm64-",
+                  )
+              )
           )
           assert len(wheels) == 1, wheels
           assert len(sdists) == 1, sdists
@@ -588,6 +607,13 @@ jobs:
               assert len(kit) == 1, (arch, kit)
               remaining.remove(kit[0])
               for role in ("installer", "control", "agent"):
+                  role_tar = [
+                      name
+                      for name in remaining
+                      if re.fullmatch(rf"inferbench-{role}-{arch}-\d{{8}}\.tar\.gz", name)
+                  ]
+                  assert len(role_tar) == 1, (arch, role, role_tar)
+                  remaining.remove(role_tar[0])
                   run = [
                       name
                       for name in remaining

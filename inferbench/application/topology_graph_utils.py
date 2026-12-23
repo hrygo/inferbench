@@ -48,16 +48,33 @@ def parse_host_port(target: str) -> tuple[str, int | None, int | None]:
     return host, port, boot_port
 
 
-def is_routable_rendezvous_addr(raw: str) -> bool:
-    """Return True only when rendezvous host is non-empty, non-loopback, and non-wildcard."""
-    host, _port, _boot = parse_host_port(str(raw or "").strip())
-    if not host or host in LOOPBACK_HOSTS:
+def is_routable_host(raw: str) -> bool:
+    """Return True only when host is non-empty, non-loopback, non-unspecified, and non-wildcard."""
+    host = str(raw or "").strip().strip("[]").lower()
+    if not host or host in LOOPBACK_HOSTS or host == "*":
         return False
     try:
         addr = ipaddress.ip_address(host)
         return not (addr.is_loopback or addr.is_unspecified)
     except ValueError:
         return True
+
+
+def is_wildcard_host(raw: str) -> bool:
+    """Return True for empty, wildcard '*', or any unspecified IPv4/IPv6 address (e.g. 0.0.0.0, ::, ::0)."""
+    host = str(raw or "").strip().strip("[]").lower()
+    if not host or host in ("0.0.0.0", "::", "*"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_unspecified
+    except ValueError:
+        return False
+
+
+def is_routable_rendezvous_addr(raw: str) -> bool:
+    """Return True only when rendezvous host is non-empty, non-loopback, and non-wildcard."""
+    host, _port, _boot = parse_host_port(str(raw or "").strip())
+    return is_routable_host(host)
 
 
 def deterministic_cluster_id(

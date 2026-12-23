@@ -251,3 +251,41 @@ def test_prepare_toolchains_allows_native_vllm_when_explicit(tmp_path) -> None:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def test_build_role_archives_include_self_description_and_control_assets(tmp_path) -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    builder = OfflineKitBuilder(repo_root)
+    kit = builder.build(arches=("x86_64",), output_dir=tmp_path / "dist")[0]
+
+    for role, expected_prefix, expected_installer in (
+        ("all", "inferbench-installer", "deploy/install-inferbench.sh"),
+        ("control", "inferbench-control", "deploy/install-control.sh"),
+        ("agent", "inferbench-agent", "deploy/bootstrap-agent.sh"),
+    ):
+        role_tar = tmp_path / "dist" / f"{expected_prefix}-x86_64-20261222.tar.gz"
+        built = builder.build_role_archive(
+            kit.archive_path,
+            role_tar,
+            role=role,
+            verify_control_plane=(role in {"all", "control"}),
+        )
+        assert built.archive_path.is_file()
+        assert len(built.sha256) == 64
+        with tarfile.open(built.archive_path, "r:gz") as tar:
+            names = set(tar.getnames())
+            assert "README.md" in names
+            assert "LICENSE" in names
+            assert "QUICKSTART.md" in names
+            assert "kit_manifest.json" in names
+            assert expected_installer in names
+            manifest = json.loads(tar.extractfile("kit_manifest.json").read().decode("utf-8"))  # type: ignore[union-attr]
+            quickstart = tar.extractfile("QUICKSTART.md").read().decode("utf-8")  # type: ignore[union-attr]
+        assert manifest["role"] == role
+        assert manifest["kit"] == expected_prefix
+        assert manifest["installer_script"] == expected_installer
+        assert built.archive_path.name in quickstart
+        assert expected_installer in quickstart
+        if role == "control":
+            assert "004_inference_services.sql" in quickstart
+            assert "inferbench doctor --strict" in quickstart

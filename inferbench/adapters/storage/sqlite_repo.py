@@ -217,7 +217,10 @@ class SqliteExperimentRepo:
                     plan.created_at,
                 ),
             )
-            for node_id in sorted({stage.node_id for stage in plan.stages if stage.node_id}):
+            target_node_ids = sorted(
+                {nid for stage in plan.stages for nid in stage.effective_node_ids() if nid}
+            )
+            for node_id in target_node_ids:
                 conn.execute(
                     """
                     INSERT INTO plan_targets (experiment_id, plan_id, node_id, owner_name, created_at)
