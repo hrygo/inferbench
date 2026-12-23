@@ -531,12 +531,12 @@ jobs:
         run: |
           set -euo pipefail
           mapfile -t INSTALLERS < <(find release-assets -maxdepth 1 -name 'inferbench-installer-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
-          mapfile -t AGENTS < <(find agent-artifacts -maxdepth 1 -name 'inferbench-agent-aarch64-*.tar.gz' -type f | LC_ALL=C sort)
+          mapfile -t X86_AGENTS < <(find agent-artifacts -maxdepth 1 -name 'inferbench-agent-x86_64-*.tar.gz' -type f | LC_ALL=C sort)
           test "${#INSTALLERS[@]}" -eq 1
-          test "${#AGENTS[@]}" -eq 1
+          test "${#X86_AGENTS[@]}" -eq 1
           bash deploy/verify-offline-kit-arm64.sh \
             --installer-tar "${INSTALLERS[0]}" \
-            --agent-tar "${AGENTS[0]}" \
+            --agent-tar "${X86_AGENTS[0]}" \
             --output-json "$RUNNER_TEMP/offline_kit_arm64_e2e_report.json"
 
       - name: Upload canonical aarch64 installer for mixed-architecture acceptance

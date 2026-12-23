@@ -502,14 +502,13 @@ echo "OK: [control] runtime and dependencies verified (arch=${HOST_ARCH})"
 # Canonical installers carry the opposite-architecture agent bank.  Validate it
 # before making any host/service changes and seed both architectures so remote
 # heterogeneous nodes can be deployed without network access or manual upload.
-PAYLOAD_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 REQUIRE_AGENT_BANK="${INFERBENCH_REQUIRE_AGENT_BANK:-0}"
 if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
   MANIFEST_AGENT_BANK="$("$RUNTIME_PYTHON" -c 'import json, sys; manifest = json.load(open(sys.argv[1], encoding="utf-8")); print("1" if manifest.get("agent_packages") else "0")' "${REL_DIR}/kit_manifest.json")"
   if [[ "$MANIFEST_AGENT_BANK" == "1" ]]; then REQUIRE_AGENT_BANK=1; fi
 fi
 if [[ "$REQUIRE_AGENT_BANK" == "1" ]]; then
-  if ! seed_full_platform_agent_bank "$PAYLOAD_ROOT" "$AGENT_KITS_DIR"; then
+  if ! seed_full_platform_agent_bank "$REL_DIR" "$AGENT_KITS_DIR"; then
     echo "ERROR: installer agent bank validation failed" >&2
     exit 1
   fi

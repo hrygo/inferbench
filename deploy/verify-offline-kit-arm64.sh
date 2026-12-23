@@ -2,8 +2,9 @@
 set -euo pipefail
 
 # Air-gapped Linux ARM64 container E2E acceptance for InferBench (Issue #20).
-# Canonical mode accepts the release aarch64 installer plus its full standalone
-# aarch64 agent, validates the embedded opposite-arch agent and checks the full
+# Canonical mode accepts the release aarch64 installer plus the full standalone
+# x86_64 agent it embeds as its opposite-arch payload, compares those original
+# bytes, and checks the full
 # payload inside a clean --network=none linux/arm64 container using only bundled
 # runtime/toolchains to execute evalscope + sglang_bench checks. The legacy
 # --kit-tar alias remains for local development compatibility only.
@@ -21,7 +22,7 @@ Usage: deploy/verify-offline-kit-arm64.sh [--installer-tar PATH --agent-tar PATH
 
 Canonical release mode:
   --installer-tar PATH  aarch64 inferbench-installer tar.gz with embedded x86_64 agent (required)
-  --agent-tar PATH      standalone aarch64 inferbench-agent tar.gz from the same release (required)
+  --agent-tar PATH      standalone x86_64 inferbench-agent tar.gz embedded in this aarch64 installer (required)
 
 Local development compatibility (not a release distribution path):
   --kit-tar PATH        legacy inferbench-offline-kit-aarch64-*.tar.gz
@@ -50,7 +51,7 @@ done
 MODE="legacy"
 if [[ -n "$INSTALLER_TAR" ]]; then
   if [[ -n "$KIT_TAR" ]]; then echo "ERROR: use --installer-tar/--agent-tar or legacy --kit-tar, not both" >&2; exit 2; fi
-  if [[ -z "$AGENT_TAR" ]]; then echo "ERROR: --installer-tar requires --agent-tar for the matching standalone agent" >&2; exit 2; fi
+  if [[ -z "$AGENT_TAR" ]]; then echo "ERROR: --installer-tar requires --agent-tar for the embedded standalone x86_64 agent" >&2; exit 2; fi
   if [[ ! -f "$INSTALLER_TAR" || ! -f "$AGENT_TAR" ]]; then echo "ERROR: canonical installer and agent archives must exist" >&2; exit 2; fi
   SOURCE_TAR="$INSTALLER_TAR"
   MODE="canonical"
@@ -104,9 +105,9 @@ echo "[verify-arm64] source=$SOURCE_ABS agent=$AGENT_ABS"
     test -f /tmp/ib-kit/kit_manifest.json
     if [ -f /kit/agent.tar.gz ]; then
       test -f /tmp/ib-kit/agent-packages/SHA256SUMS
-      count="$(find /tmp/ib-kit/agent-packages/aarch64 -maxdepth 1 -type f -name "inferbench-agent-aarch64-*.tar.gz" | wc -l | tr -d " ")"
+      count="$(find /tmp/ib-kit/agent-packages/x86_64 -maxdepth 1 -type f -name "inferbench-agent-x86_64-*.tar.gz" | wc -l | tr -d " ")"
       test "$count" -eq 1
-      nested="$(find /tmp/ib-kit/agent-packages/aarch64 -maxdepth 1 -type f -name "inferbench-agent-aarch64-*.tar.gz" -print -quit)"
+      nested="$(find /tmp/ib-kit/agent-packages/x86_64 -maxdepth 1 -type f -name "inferbench-agent-x86_64-*.tar.gz" -print -quit)"
       cmp "$nested" /kit/agent.tar.gz
       if find /tmp/ib-kit -name "*.run" -type f | grep -q .; then
         echo "ERROR: canonical installer unexpectedly contains .run members" >&2
@@ -115,7 +116,7 @@ echo "[verify-arm64] source=$SOURCE_ABS agent=$AGENT_ABS"
       mkdir -p /tmp/ib-agent
       tar -xzf /kit/agent.tar.gz -C /tmp/ib-agent
       test -x /tmp/ib-agent/runtime/bin/python3
-      /tmp/ib-kit/runtime/bin/python3 -c "import json; i=json.load(open(\"/tmp/ib-kit/kit_manifest.json\", encoding=\"utf-8\")); a=json.load(open(\"/tmp/ib-agent/kit_manifest.json\", encoding=\"utf-8\")); assert i[\"kit\"] == \"inferbench-installer\" and i[\"role\"] == \"all\" and i[\"arch\"] == \"aarch64\", i; assert len(i[\"agent_packages\"]) == 2, i; assert a[\"kit\"] == \"inferbench-agent\" and a[\"role\"] == \"agent\" and a[\"arch\"] == \"aarch64\" and a[\"self_contained\"] is True, a"
+      /tmp/ib-kit/runtime/bin/python3 -c "import json; i=json.load(open(\"/tmp/ib-kit/kit_manifest.json\", encoding=\"utf-8\")); a=json.load(open(\"/tmp/ib-agent/kit_manifest.json\", encoding=\"utf-8\")); assert i[\"kit\"] == \"inferbench-installer\" and i[\"role\"] == \"all\" and i[\"arch\"] == \"aarch64\", i; assert len(i[\"agent_packages\"]) == 2 and {(x[\"arch\"], x[\"source\"]) for x in i[\"agent_packages\"]} == {(\"aarch64\", \"self\"), (\"x86_64\", \"embedded\")}, i; assert any(x.get(\"path\") == \"agent-packages/x86_64/\" + a[\"archive\"] for x in i[\"agent_packages\"]), i; assert a[\"kit\"] == \"inferbench-agent\" and a[\"role\"] == \"agent\" and a[\"arch\"] == \"x86_64\" and a[\"self_contained\"] is True, a"
     fi
     export PYTHONPATH="/tmp/ib-kit:/tmp/ib-kit/pydeps"
     export INFERBENCH_TOOLCHAIN_ROOT="/tmp/ib-kit/toolchains"

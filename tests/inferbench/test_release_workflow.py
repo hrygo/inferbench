@@ -340,6 +340,7 @@ def test_ci_runs_offline_kit_arm64_e2e_job() -> None:
     assert "--artifact-profile installer" in job
     assert "--embedded-agent-archive" in job
     assert "--installer-tar" in job and "--agent-tar" in job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in job
     assert "deploy/verify-offline-kit-arm64.sh" in job
     assert "offline-kit-arm64-e2e-report" in job
 
@@ -357,6 +358,7 @@ def test_release_workflow_runs_arm64_offline_e2e_before_publish() -> None:
     assert "--artifact-profile installer" in installers_job
     assert "--embedded-agent-archive" in installers_job
     assert "deploy/verify-offline-kit-arm64.sh" in installers_job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in installers_job
     assert installers_job.index("deploy/verify-offline-kit-arm64.sh") < installers_job.index("uses: actions/upload-artifact@")
 
 

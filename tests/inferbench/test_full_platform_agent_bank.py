@@ -115,6 +115,9 @@ def test_missing_required_architecture_coverage_fails(tmp_path: Path) -> None:
 def test_install_control_requires_manifest_bank_coverage_before_state_changes() -> None:
     text = CONTROL_INSTALLER.read_text(encoding="utf-8")
     assert 'manifest.get("agent_packages")' in text
-    assert 'seed_full_platform_agent_bank "$PAYLOAD_ROOT" "$AGENT_KITS_DIR"' in text
+    # The installer helper may run from a temporary support-only extraction;
+    # the embedded agent bank lives in the fully extracted release staging dir.
+    assert 'seed_full_platform_agent_bank "$REL_DIR" "$AGENT_KITS_DIR"' in text
+    assert 'PAYLOAD_ROOT=' not in text
     assert 'verify_platform_agent_coverage "$AGENT_KITS_DIR"' in text
     assert text.index("seed_full_platform_agent_bank") < text.index("Starting control plane service")

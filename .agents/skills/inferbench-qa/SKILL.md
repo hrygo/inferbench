@@ -91,10 +91,10 @@ INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<date>.
 INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
-# 仅在用户明确要求后运行：Linux ARM64 离线包工具链端到端验收（--network=none）
+# 仅在用户明确要求后运行：Linux ARM64 canonical installer 工具链端到端验收（--network=none；--agent-tar 为该 aarch64 installer 内嵌的 x86_64 独立 Agent）
 bash deploy/verify-offline-kit-arm64.sh \
   --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
-  --agent-tar "$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
+  --agent-tar "$PWD/var/dist/inferbench-agent-x86_64-<date>.tar.gz" \
   --output-json /tmp/offline_kit_e2e_report.json
 
 # 仅在用户明确要求且 Linux x86_64 Docker 已注册 arm64 QEMU binfmt 时运行：两个方向真实容器交付
