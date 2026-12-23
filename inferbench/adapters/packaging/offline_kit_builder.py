@@ -35,6 +35,8 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 # node agent, topology, observability, offline analysis, evidence warehouse,
 # publication exporter, and all 10 Agent Skills in one consistent package.
 OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
+    "LICENSE",
+    "README.md",
     "AGENTS.md",
     "pyproject.toml",
     "inferbench/__init__.py",
@@ -62,6 +64,57 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "docs/architecture/inference-optimization/intel-baseline-cases.csv",
 )
 OFFLINE_KIT_EXCLUDES: frozenset[str] = frozenset()
+
+ROLE_ARCHIVE_SPECS: dict[str, tuple[str, str]] = {
+    "all": ("inferbench-installer", "deploy/install-inferbench.sh"),
+    "control": ("inferbench-control", "deploy/install-control.sh"),
+    "agent": ("inferbench-agent", "deploy/bootstrap-agent.sh"),
+}
+
+CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
+    "README.md",
+    "LICENSE",
+    "QUICKSTART.md",
+    "kit_manifest.json",
+    "pyproject.toml",
+    "deploy/install-inferbench.sh",
+    "deploy/install-control.sh",
+    "deploy/bootstrap-agent.sh",
+    "deploy/inferbench-service.sh",
+    "deploy/release_port_guard.py",
+    "deploy/systemd/inferbench-control.service.tmpl",
+    "inferbench/interfaces/dsh_skills/tool_contract.json",
+    "inferbench/interfaces/web_ui/index.html",
+    "inferbench/interfaces/web_ui/app.js",
+    "inferbench/interfaces/web_ui/app-core.js",
+    "inferbench/interfaces/web_ui/app-activity.js",
+    "inferbench/interfaces/web_ui/app-compose.js",
+    "inferbench/interfaces/web_ui/app-node-observe.js",
+    "inferbench/interfaces/web_ui/app-nodes.js",
+    "inferbench/interfaces/web_ui/app-observe.js",
+    "inferbench/interfaces/web_ui/app-runs.js",
+    "inferbench/interfaces/web_ui/app-services.js",
+    "inferbench/interfaces/web_ui/app-topology.js",
+    "inferbench/interfaces/web_ui/app-users.js",
+    "inferbench/interfaces/web_ui/app-workspace.js",
+    "inferbench/interfaces/web_ui/styles.css",
+    "inferbench/interfaces/web_ui/tokens.css",
+    "inferbench/interfaces/web_ui/favicon.svg",
+    "inferbench/adapters/storage/migrations/001_init.sql",
+    "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
+    "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
+    "inferbench/adapters/storage/migrations/004_inference_services.sql",
+    ".agents/skills/inferbench-operator/SKILL.md",
+    ".agents/skills/inferbench-init/SKILL.md",
+    ".agents/skills/inferbench-fleet/SKILL.md",
+    ".agents/skills/inferbench-loadgen/SKILL.md",
+    ".agents/skills/inferbench-observability/SKILL.md",
+    ".agents/skills/inferbench-topology/SKILL.md",
+    ".agents/skills/inferbench-analysis/SKILL.md",
+    ".agents/skills/inferbench-qa/SKILL.md",
+    ".agents/skills/inferbench-admin/SKILL.md",
+    ".agents/skills/inferbench-onboarding/SKILL.md",
+)
 
 
 @dataclass(frozen=True)
@@ -431,6 +484,238 @@ class OfflineKitBuilder:
         return file_count, ready_tools
 
     @staticmethod
+    def render_role_quickstart(*, arch: str, archive_filename: str, role: str) -> str:
+        """Render a self-contained installation and configuration guide for a role archive."""
+        if role not in ROLE_ARCHIVE_SPECS:
+            raise ValueError(f"Unsupported role archive: {role!r}")
+        prefix, installer_rel = ROLE_ARCHIVE_SPECS[role]
+        run_filename = archive_filename.removesuffix(".tar.gz") + ".run"
+        if role == "control":
+            return f"""# InferBench Control Plane Archive Quickstart ({arch})
+
+Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
+Optional self-extracting wrapper: `{run_filename}`
+
+This archive ships the complete, self-contained InferBench Control Plane including
+Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
+SQLite migrations (`001_init.sql` through `004_inference_services.sql`),
+`dsh_skills/tool_contract.json`, all 10 Agent Skills, `AGENTS.md`, `deploy/`,
+bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
+external loadgen toolchains (`toolchains/`).
+
+## 1. Verify archive integrity (optional)
+
+```bash
+sha256sum -c SHA256SUMS  # or verify against the release SHA-256 digest
+tar -tzf {archive_filename} kit_manifest.json QUICKSTART.md deploy/install-control.sh
+```
+
+## 2. Extract and install (Control Plane)
+
+```bash
+tar -xzf {archive_filename} \\
+  deploy/install-control.sh deploy/inferbench-service.sh deploy/release_port_guard.py \\
+  deploy/systemd/inferbench-control.service.tmpl QUICKSTART.md kit_manifest.json
+sudo bash deploy/install-control.sh --kit-tar {archive_filename} --advertise-host <CONTROL_IP>
+```
+
+Key installer options:
+- `--port <PORT>`: listen port (default `8800`)
+- `--state-dir <DIR>`: SQLite/export state dir (default `/var/lib/inferbench`)
+- `--env-dir <DIR>`: config dir (default `/etc/inferbench`)
+- `--service-manager auto|systemd|process|none`: auto-selects systemd on Linux hosts or process supervisor in containers
+- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 10 Skills
+- `--dsh-group <GROUP>`: group allowed to read `/etc/inferbench/dsh-client.env`
+- `--token-file <PATH>`: reuse an existing cluster token instead of auto-generating one
+
+## 3. Configuration files & secrets created
+
+- `/etc/inferbench/control.env` (0600): `INFERBENCH_CLUSTER_TOKEN`, `INFERBENCH_STATE_DIR`, `INFERBENCH_CONTROL_PORT`, `INFERBENCH_AGENT_PACKAGES_DIR`, `INFERBENCH_ADVERTISED_CONTROL_URL`, `INFERBENCH_USER_TOKENS_FILE`
+- `/etc/inferbench/users.json` (0600): hashed personal admin/user tokens (initial admin token is shown once during interactive install or via `--print-admin-token`)
+- `/etc/inferbench/dsh-client.env` (0644): client endpoint URL, `INFERBENCH_BIN`, and `INFERBENCH_SKILLS_DIR`
+- `/opt/inferbench/kits/`: seeded offline kit/installer packages used for remote node onboarding
+
+## 4. Verify Control Plane readiness
+
+```bash
+inferbench doctor --strict
+inferbench api health
+inferbench api nodes
+inferbench-service control status
+inferbench-service control logs 100
+```
+
+Open `http://<CONTROL_IP>:8800/` in a browser to access the Control Plane Web UI.
+
+## 5. Join compute nodes
+
+Read `INFERBENCH_CLUSTER_TOKEN` from `/etc/inferbench/control.env`, copy it with
+the Agent archive (`inferbench-agent-{arch}-*.tar.gz`) to each compute node, or generate
+the join command directly:
+
+```bash
+inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \\
+  --kit-tar inferbench-agent-{arch}-*.tar.gz --node-id <NODE_ID> --host-ip <NODE_IP>
+```
+
+## 6. Upgrade, rollback & troubleshooting
+
+- Re-running `deploy/install-control.sh --kit-tar <NEW_TAR>` performs a staged atomic switch, waits up to 60s on `/v1/health`, and automatically rolls back on failure.
+- Check port conflicts or logs with `inferbench-service control status` / `inferbench-service control logs 200`.
+- Restart service: `inferbench-service control restart`.
+"""
+        if role == "agent":
+            return f"""# InferBench Node Agent Archive Quickstart ({arch})
+
+Archive: `{archive_filename}` (role: `agent`, installer: `{installer_rel}`)
+Optional self-extracting wrapper: `{run_filename}`
+
+This archive ships the self-contained InferBench Node Agent with bundled Python 3.14
+runtime, dependencies, hardware collectors, and portable external loadgen toolchains.
+
+## 1. Extract and join an existing Control Plane
+
+Copy this archive and the cluster token (from `/etc/inferbench/control.env` on the
+control host) to the target compute node:
+
+```bash
+tar -xzf {archive_filename} \\
+  deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/release_port_guard.py \\
+  QUICKSTART.md kit_manifest.json
+sudo bash deploy/bootstrap-agent.sh --kit-tar {archive_filename} \\
+  --control-url http://<CONTROL_IP>:8800 \\
+  --token-file /root/inferbench.token \\
+  --node-id <NODE_ID> --host-ip <NODE_IP>
+```
+
+Key options:
+- `--port <PORT>`: Agent listen port (default `8810`)
+- `--vendor hygon|ascend|nvidia`: hardware collector backend
+- `--service-manager auto|systemd|process|none`: supervisor mode
+- `--install-root <DIR>` / `--env-dir <DIR>` / `--work-dir <DIR>`: custom paths
+
+## 2. Configuration files created
+
+- `/etc/inferbench/agent.env` (0600): `INFERBENCH_NODE_ID`, `INFERBENCH_CONTROL_URL`, `INFERBENCH_CLUSTER_TOKEN`, `INFERBENCH_AGENT_PORT`, `INFERBENCH_VENDOR`
+- `/etc/inferbench/dsh-client.env`: client discovery metadata
+
+## 3. Verify & operate
+
+```bash
+inferbench doctor --strict
+inferbench-service agent status
+inferbench-service agent logs 100
+inferbench-service agent restart
+```
+"""
+        return f"""# InferBench All-in-One Installer Archive Quickstart ({arch})
+
+Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
+Optional self-extracting wrapper: `{run_filename}`
+
+This archive ships the complete InferBench platform (Control Plane + Node Agent +
+Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
+runtime + `pydeps/` + portable external loadgen toolchains).
+
+## 1. Extract and install directly from the archive
+
+```bash
+tar -xzf {archive_filename} \\
+  deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \\
+  deploy/inferbench-service.sh deploy/release_port_guard.py \\
+  deploy/systemd/inferbench-control.service.tmpl QUICKSTART.md kit_manifest.json
+sudo bash deploy/install-inferbench.sh --kit-tar {archive_filename} --mode all
+```
+
+Modes:
+- `--mode all` (default): installs Control Plane (`8800`) and local Agent (`8810`), generates shared token, waits for registration
+- `--mode control`: installs Control Plane only (`--advertise-host <CONTROL_IP>`)
+- `--mode agent`: joins an existing Control Plane (`--control-url`, `--token-file`, `--node-id`, `--host-ip`)
+
+## 2. Configuration, verification & service ops
+
+- Config files: `/etc/inferbench/control.env` (0600), `/etc/inferbench/agent.env` (0600), `/etc/inferbench/users.json` (0600), `/etc/inferbench/dsh-client.env` (0644)
+- Verify: `inferbench doctor --strict`, `inferbench api health`, `inferbench api nodes`
+- Web UI: `http://<CONTROL_IP>:8800/`
+- Service control: `inferbench-service control status|restart|logs`, `inferbench-service agent status|restart|logs`
+
+(Reference prefix: `{prefix}`)
+"""
+
+    def build_role_archive(
+        self,
+        kit_archive: Path,
+        output_path: Path,
+        *,
+        role: str,
+        verify_control_plane: bool = True,
+    ) -> BuiltKitArtifact:
+        """Build a standalone self-describing `.tar.gz` role archive from an offline kit."""
+        if role not in ROLE_ARCHIVE_SPECS:
+            raise ValueError(f"Unsupported role archive: {role!r}; expected one of {sorted(ROLE_ARCHIVE_SPECS)}")
+        src = Path(kit_archive).resolve()
+        if not src.is_file():
+            raise FileNotFoundError(f"Offline kit archive not found: {src}")
+        out = Path(output_path).resolve()
+        out.parent.mkdir(parents=True, exist_ok=True)
+        prefix, installer_rel = ROLE_ARCHIVE_SPECS[role]
+        file_count = 0
+        arch = ""
+
+        with tarfile.open(src, "r:gz") as src_tar, tarfile.open(out, "w:gz") as dst_tar:
+            manifest_data: dict[str, Any] = {}
+            for member in src_tar.getmembers():
+                if member.name in {"QUICKSTART.md", "kit_manifest.json"}:
+                    if member.name == "kit_manifest.json":
+                        extracted = src_tar.extractfile(member)
+                        if extracted is not None:
+                            manifest_data = json.loads(extracted.read().decode("utf-8"))
+                            arch = str(manifest_data.get("arch", ""))
+                    continue
+                if member.isfile():
+                    payload = src_tar.extractfile(member)
+                    dst_tar.addfile(member, payload)
+                else:
+                    dst_tar.addfile(member)
+                file_count += 1
+
+            quickstart_md = self.render_role_quickstart(
+                arch=arch or "unknown",
+                archive_filename=out.name,
+                role=role,
+            )
+            qs_bytes = quickstart_md.encode("utf-8")
+            qs_info = tarfile.TarInfo(name="QUICKSTART.md")
+            qs_info.size = len(qs_bytes)
+            qs_info.mode = 0o644
+            dst_tar.addfile(qs_info, io.BytesIO(qs_bytes))
+            file_count += 1
+
+            manifest_data["kit"] = prefix
+            manifest_data["role"] = role
+            manifest_data["archive"] = out.name
+            manifest_data["installer_script"] = installer_rel
+            manifest_data["quickstart"] = "QUICKSTART.md"
+            manifest_data["file_count"] = file_count + 1
+            meta_bytes = (json.dumps(manifest_data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            meta_info = tarfile.TarInfo(name="kit_manifest.json")
+            meta_info.size = len(meta_bytes)
+            meta_info.mode = 0o644
+            dst_tar.addfile(meta_info, io.BytesIO(meta_bytes))
+            file_count += 1
+
+        self._verify_archive_extracts_cleanly(out, verify_control_plane=verify_control_plane)
+        sha = hashlib.sha256(out.read_bytes()).hexdigest()
+        return BuiltKitArtifact(
+            arch=arch,
+            archive_path=out,
+            sha256=sha,
+            file_count=file_count,
+            self_contained=bool(manifest_data.get("self_contained")),
+            external_tools=tuple(manifest_data.get("bundled_external_tools") or ()),
+        )
+
+    @staticmethod
     def _render_quickstart(*, arch: str, kit_filename: str) -> str:
         installer_filename = (
             kit_filename.removesuffix(".tar.gz")
@@ -441,10 +726,17 @@ class OfflineKitBuilder:
 
 Archive: `{kit_filename}`
 
-## 1. One-command installation
+## 1. Install directly from the tar.gz archive (recommended)
 
-When the kit was built with `--emit-run`, `{installer_filename}` is the primary
-self-extracting installer. It verifies its embedded SHA-256 before running.
+```bash
+tar -xzf {kit_filename} deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/release_port_guard.py deploy/systemd/inferbench-control.service.tmpl
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all
+inferbench doctor --strict
+```
+
+When built with `--emit-run`, standalone role archives (`inferbench-installer-{arch}-*.tar.gz`,
+`inferbench-control-{arch}-*.tar.gz`, `inferbench-agent-{arch}-*.tar.gz`) are also
+produced alongside optional self-extracting `.run` wrappers (`{installer_filename}`).
 
 ### All-in-one host (control plane + local agent)
 
@@ -599,9 +891,22 @@ This offline kit ships the full platform including offline analysis, evidence wa
             raise ValueError(f"CRLF line endings detected in {path}")
 
     @staticmethod
-    def _verify_archive_extracts_cleanly(archive_path: Path) -> None:
+    def _verify_archive_extracts_cleanly(
+        archive_path: Path,
+        *,
+        verify_control_plane: bool = False,
+    ) -> None:
         with tempfile.TemporaryDirectory() as td:
             with tarfile.open(archive_path, "r:gz") as tar:
                 tar.extractall(path=td, filter="data")  # noqa: S202
-            if not (Path(td) / "kit_manifest.json").is_file():
+            root = Path(td)
+            if not (root / "kit_manifest.json").is_file():
                 raise RuntimeError("Self-check failed: kit_manifest.json missing after extraction")
+            if not (root / "QUICKSTART.md").is_file():
+                raise RuntimeError("Self-check failed: QUICKSTART.md missing after extraction")
+            if verify_control_plane:
+                missing = [rel for rel in CONTROL_PLANE_REQUIRED_PATHS if not (root / rel).is_file()]
+                if missing:
+                    raise RuntimeError(
+                        f"Control-plane archive self-check failed ({archive_path.name}); missing: {missing}"
+                    )

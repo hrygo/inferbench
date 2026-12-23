@@ -320,7 +320,27 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
             wheelhouse_dirs=wh_dirs,
             external_tools=external_tools,
         )
+    role_archive_outputs: dict[str, list[str]] = {}
     sfx_outputs: dict[str, list[str]] = {}
+    if args.emit_run or args.emit_role_archives:
+        for b in built:
+            stem = b.archive_path.name.removesuffix(".tar.gz").replace("inferbench-offline-kit", "")
+            created_archives: list[str] = []
+            for role, filename_prefix in (
+                ("all", "inferbench-installer"),
+                ("control", "inferbench-control"),
+                ("agent", "inferbench-agent"),
+            ):
+                out_tar = output_dir / f"{filename_prefix}{stem}.tar.gz"
+                builder.build_role_archive(
+                    b.archive_path,
+                    out_tar,
+                    role=role,
+                    verify_control_plane=bool(b.self_contained and role in {"all", "control"}),
+                )
+                created_archives.append(str(out_tar))
+            role_archive_outputs[b.arch] = created_archives
+
     if args.emit_run:
         from inferbench.adapters.packaging.self_extract import build_self_extracting_installer
 
@@ -358,6 +378,14 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                     "file_count": b.file_count,
                     "self_contained": b.self_contained,
                     "external_tools": list(b.external_tools),
+                    **(
+                        {
+                            "role_archives": role_archive_outputs[b.arch],
+                            "primary_archive": role_archive_outputs[b.arch][0],
+                        }
+                        if b.arch in role_archive_outputs
+                        else {}
+                    ),
                     **(
                         {
                             "self_extracting_installers": sfx_outputs[b.arch],
@@ -734,11 +762,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_kit.add_argument("--tool-python-version", default=TOOL_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--allow-sdist", action="store_true")
     p_kit.add_argument(
+        "--emit-role-archives",
+        action="store_true",
+        help=(
+            "Also emit standalone self-describing .tar.gz archives for installer, control, "
+            "and agent roles (automatically enabled when --emit-run is passed)"
+        ),
+    )
+    p_kit.add_argument(
         "--emit-run",
         action="store_true",
         help=(
-            "Also emit SHA-256-verified self-extracting installers: primary "
-            "inferbench-installer-*.run plus legacy control/agent wrappers (requires bundled runtime)"
+            "Also emit standalone role .tar.gz archives plus optional SHA-256-verified "
+            "self-extracting .run installers (requires bundled runtime)"
         ),
     )
     p_kit.set_defaults(func=_cmd_build_kit)
