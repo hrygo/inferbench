@@ -43,6 +43,8 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/agent/skills/{name}"),
     ("GET", "/v1/agent/tool-contract"),
     ("GET", "/v1/agent/bundle"),
+    # Design-doc compatibility alias for the /v1 rediscover tool.
+    ("POST", "/api/v1/services/{service_id}/rediscover"),
 }
 
 
@@ -275,7 +277,7 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 45)
+        self.assertEqual(len(contract["tools"]), 46)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
@@ -299,7 +301,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("51 个 Control Plane 工具", overview)
+        self.assertIn("52 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)

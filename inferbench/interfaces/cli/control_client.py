@@ -370,6 +370,11 @@ class ControlPlaneHttpClient:
     def sync_services(self) -> dict[str, Any]:
         return self.request_json("POST", "/v1/services/sync")
 
+    def rediscover_service(self, service_id: str) -> dict[str, Any]:
+        return self.request_json(
+            "POST", f"/v1/services/{urllib.parse.quote(service_id)}/rediscover"
+        )
+
     def list_experiments(self) -> list[dict[str, Any]]:
         return self.request_json("GET", "/v1/experiments")
 

@@ -468,6 +468,107 @@ class ControlPlaneService:
             self._publish_event({"type": "services_synced", **res})
         return res
 
+    def rediscover_service(self, service_id: str) -> dict[str, Any]:
+        """Synchronously re-probe member nodes and refresh persisted routing topology fields."""
+        import dataclasses as _dc
+        from datetime import datetime, timezone
+
+        svc = self.service_repo.get_service(service_id)
+        if svc is None:
+            raise KeyError(f"Service not found: {service_id}")
+        warnings: list[str] = []
+        probed = 0
+        for nid in svc.member_node_ids():
+            node = self.repo.get_node(nid)
+            if node is None:
+                warnings.append(f"node {nid} is not registered; kept previous routing metadata")
+                continue
+            try:
+                raw = self.transport.probe_topology(node, refresh=True)
+            except Exception as exc:
+                code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+                if code in (401, 403):
+                    warnings.append(
+                        f"management endpoint returned HTTP {code} for node {nid}; kept previous routing metadata"
+                    )
+                else:
+                    warnings.append(f"topology probe failed for node {nid}: {type(exc).__name__}")
+                continue
+            if isinstance(raw, Mapping) and raw.get("error"):
+                warnings.append(f"topology probe returned an error for node {nid}; kept previous routing metadata")
+                continue
+            try:
+                self.ingest_node_topology(nid, raw, sync_services=False)
+                probed += 1
+            except Exception as exc:
+                warnings.append(f"topology ingest failed for node {nid}: {type(exc).__name__}")
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        if probed:
+            if svc.source.value == "discovered":
+                self.service_registry.sync_from_global_topology()
+            else:
+                from inferbench.application.topology_service import derive_cluster_routing_metadata
+
+                graph = self.topology.build_global_topology()
+                by_id = {str(i.get("instance_id")): i for i in graph.get("instances") or ()}
+                member_ids = tuple(m.instance_id for m in svc.members if m.instance_id)
+                members = [by_id.get(str(i), {}) for i in member_ids if str(i) in by_id]
+                if members:
+                    meta = derive_cluster_routing_metadata(members, svc.architecture)
+                    updated = _dc.replace(
+                        svc,
+                        dp_routing_owner=str(meta.get("dp_routing_owner") or svc.dp_routing_owner),
+                        effective_dp_size=int(meta.get("effective_dp_size") or svc.effective_dp_size),
+                        attn_dp_size=int(meta.get("attn_dp_size") or svc.attn_dp_size),
+                        routing_wire_protocol=str(meta.get("routing_wire_protocol") or svc.routing_wire_protocol),
+                        dp_detection_source=str(meta.get("dp_detection_source") or svc.dp_detection_source),
+                        discovered_at=meta.get("discovered_at") or now_iso,
+                        updated_at=now_iso,
+                    )
+                    self.service_repo.upsert_service(updated)
+                else:
+                    warnings.append("no live topology instance matched this service; kept previous routing metadata")
+        elif not svc.member_node_ids():
+            # Manual endpoint service without node membership: probe its entry URL directly.
+            try:
+                from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
+
+                urls = svc.effective_entry_urls()
+                if urls:
+                    pr = HttpRoutingProbe().probe(urls[0], timeout_sec=3.0)
+                    if pr.reachable and not pr.skipped_due_auth and not pr.conflict:
+                        owner = pr.dp_routing_owner
+                        if owner in ("unknown", "none") and int(pr.effective_dp_size) > 1:
+                            owner = svc.dp_routing_owner if svc.dp_routing_owner != "unknown" else "unknown"
+                        updated = _dc.replace(
+                            svc,
+                            dp_routing_owner=owner,
+                            effective_dp_size=int(pr.effective_dp_size),
+                            attn_dp_size=int(pr.attn_dp_size),
+                            routing_wire_protocol=(
+                                pr.wire_mode if pr.wire_mode != "none" else svc.routing_wire_protocol
+                            ),
+                            dp_detection_source=pr.detection_source or "server_info",
+                            discovered_at=now_iso,
+                            updated_at=now_iso,
+                        )
+                        self.service_repo.upsert_service(updated)
+                        probed += 1
+                    else:
+                        warnings.append(
+                            "entry URL routing probe unavailable or auth-denied; kept previous routing metadata"
+                        )
+            except Exception as exc:
+                warnings.append(f"entry URL routing probe failed: {type(exc).__name__}")
+        res = self.service_registry.get_service(service_id)
+        res["rediscovery"] = {
+            "performed": bool(probed),
+            "probed_nodes": int(probed),
+            "warnings": warnings,
+        }
+        self._publish_event({"type": "service_rediscovered", "service_id": service_id, "probed_nodes": probed})
+        return res
+
     def list_topology_changes(self, *, node_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
         return self.topology.list_changes(node_id=node_id, limit=limit)
 
@@ -1189,6 +1290,8 @@ class ControlPlaneService:
             overrides=payload.get("overrides") or None,
             intensity=str(payload.get("intensity") or "standard"),
             execution_policy=payload.get("execution_policy") or None,
+            topology_auto=bool(payload.get("topology_auto", True)),
+            routing_overrides=payload.get("routing_overrides") or None,
         )
         if not bool(payload.get("create_draft", True)):
             return {"composed_spec": spec}

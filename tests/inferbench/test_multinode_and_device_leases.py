@@ -410,8 +410,12 @@ def test_planning_fail_closed_downgrade_and_dp_routing_injection(tmp_path: Path)
     st1 = res1.plan.stages[0]
     assert st1.isolation_policy == "exclusive_nodes"
     assert any("fail-closed" in w for w in res1.warnings)
-    assert st1.extra_params.get("dp_rank_mode") == "auto"
-    assert st1.extra_params.get("dp_size") == 4
+    rp1 = st1.extra_params["routing_policy"]
+    assert rp1["dp_routing_owner"] == "unknown"
+    assert rp1["effective_dp_size"] == 4
+    assert rp1["routing_mode"] == "disabled"
+    assert st1.extra_params["routing_resolution_source"] == "safe_default"
+    assert any("unknown" in w for w in res1.warnings)
 
     res2 = planner.execute(
         name="gw-pd-plan",
@@ -430,8 +434,10 @@ def test_planning_fail_closed_downgrade_and_dp_routing_injection(tmp_path: Path)
     assert st2.isolation_policy == "device_scoped"
     assert st2.member_node_ids == ("node-1", "node-2")
     assert st2.member_devices == {"node-1": (0, 1, 2, 3), "node-2": (4, 5, 6, 7)}
-    assert st2.extra_params.get("dp_rank_mode") == "gateway"
-    assert st2.extra_params.get("is_gateway") is True
+    rp2 = st2.extra_params["routing_policy"]
+    assert rp2["dp_routing_owner"] == "external_router"
+    assert rp2["routing_mode"] == "disabled"
+    assert st2.extra_params["routing_sensitivity"] == "stateless_load"
 
 
 def test_multinode_agent_acquire_rollback_and_blackbox_gateway(tmp_path: Path) -> None:

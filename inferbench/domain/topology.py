@@ -314,10 +314,60 @@ class DiscoveredEndpoint:
 
 
 @dataclass(frozen=True)
+class EffectiveDPResolution:
+    """Outcome of the one authoritative effective-DP-width derivation."""
+
+    effective_dp_size: int = 1
+    attn_dp_size: int = 1
+    conflict: bool = False
+    warnings: tuple[str, ...] = ()
+
+
+def compute_effective_dp_size(
+    dp_size: int | None = 1,
+    attn_dp_size: int | None = 1,
+    *,
+    legacy: bool = False,
+) -> EffectiveDPResolution:
+    """Derive effective DP width without ever multiplying dp_size by attn_dp_size.
+
+    Priority (topology-aware-atomic-routing-design section 2.2):
+    1. modern /server_info separated fields (dp_size + attn_dp_size);
+    2. legacy /get_server_info aggregate dp_size (legacy=True);
+    3. CLI flags are already collapsed into the same two fields by discovery.
+    Conflicts between two >1 observations conservatively fall back to 1.
+    """
+    try:
+        dp = max(1, int(dp_size or 1))
+    except (TypeError, ValueError):
+        dp = 1
+    try:
+        attn = max(1, int(attn_dp_size or 1))
+    except (TypeError, ValueError):
+        attn = 1
+    if legacy:
+        # /get_server_info dp_size is already the aggregate effective width.
+        return EffectiveDPResolution(effective_dp_size=dp, attn_dp_size=attn, conflict=False, warnings=())
+    if dp > 1 and attn > 1 and dp != attn:
+        warning = (
+            f"topology dp conflict: dp_size={dp} and attn_dp_size={attn} are both >1 and unequal; "
+            "effective_dp_size conservatively falls back to 1 (verify startup flags or override manually)"
+        )
+        return EffectiveDPResolution(
+            effective_dp_size=1, attn_dp_size=attn, conflict=True, warnings=(warning,)
+        )
+    effective = dp if dp > 1 else (attn if attn > 1 else 1)
+    return EffectiveDPResolution(
+        effective_dp_size=effective, attn_dp_size=attn, conflict=False, warnings=()
+    )
+
+
+@dataclass(frozen=True)
 class ParallelismSpec:
     tp_size: int = 1
     pp_size: int = 1
     dp_size: int = 1
+    attn_dp_size: int = 1
     ep_size: int = 1
     dp_rank: int | None = None
     dp_local_size: int | None = None
@@ -337,7 +387,7 @@ class ParallelismSpec:
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> ParallelismSpec:
         v = _known_values(cls, data)
-        for ik in ("tp_size", "pp_size", "dp_size", "ep_size", "nnodes"):
+        for ik in ("tp_size", "pp_size", "dp_size", "attn_dp_size", "ep_size", "nnodes"):
             if ik in v and v[ik] is not None:
                 v[ik] = max(1, int(v[ik]))
         if "node_rank" in v and v["node_rank"] is not None:

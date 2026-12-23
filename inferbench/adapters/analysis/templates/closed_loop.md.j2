@@ -10,6 +10,15 @@
 {% else %}
 - None
 {% endfor %}
+{% set routing_lines = [] %}
+{% for p in report.perf_comparisons %}{% if routing_summary(p) %}{% set _ = routing_lines.append(p) %}{% endif %}{% endfor %}
+{% if routing_lines %}
+
+## Routing Summary
+{% for p in routing_lines %}
+- `{{ p.run_id }}`: {{ routing_summary(p) }}
+{% endfor %}
+{% endif %}
 
 ## Performance Gate Verdicts
 {% for p in report.perf_comparisons %}

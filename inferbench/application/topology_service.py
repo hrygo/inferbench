@@ -49,6 +49,7 @@ from inferbench.domain.topology import (
     NodeTopologySnapshot,
     TopologyEdge,
     canonical_topology_fingerprint,
+    compute_effective_dp_size,
 )
 from inferbench.ports.storage import ExperimentRepoPort
 
@@ -109,6 +110,89 @@ def _classify_cluster_architecture(
     if ("router" in roles or "coordinator" in roles) and len(members) > 1:
         return "router_pool"
     return "standalone"
+
+
+_ROUTING_SOURCE_PRIORITY = {
+    "server_info": 4,
+    "get_server_info": 3,
+    "cli_flags": 2,
+    "manual": 1,
+    "unknown": 0,
+}
+
+
+def derive_cluster_routing_metadata(
+    members: list[dict[str, Any]] | tuple[dict[str, Any], ...],
+    architecture: str,
+) -> dict[str, Any]:
+    """Derive the orthogonal DP ownership / wire protocol metadata for one cluster."""
+    effective_dp_size = 1
+    attn_dp_size = 1
+    warnings: list[str] = []
+    sources: set[str] = set()
+    engines: set[str] = set()
+    has_router = False
+    has_pd = architecture in ("pd_disaggregated", "pd_dp_disaggregated")
+    has_dp_conflict = False
+    for m in members:
+        par = m.get("parallelism") or {}
+        res = compute_effective_dp_size(par.get("dp_size") or 1, par.get("attn_dp_size") or 1)
+        effective_dp_size = max(effective_dp_size, res.effective_dp_size)
+        try:
+            attn_dp_size = max(attn_dp_size, int(par.get("attn_dp_size") or 1))
+        except (TypeError, ValueError):
+            pass
+        warnings.extend(res.warnings)
+        ext = m.get("ext") or {}
+        if ext.get("dp_topology_conflict"):
+            has_dp_conflict = True
+            for w in ext.get("dp_warnings") or ():
+                warnings.append(str(w))
+        src = str(ext.get("dp_detection_source") or "unknown").strip().lower()
+        sources.add(src if src in _ROUTING_SOURCE_PRIORITY else "unknown")
+        eng = str(m.get("engine") or "").strip().lower()
+        if eng:
+            engines.add(eng)
+        role = str(m.get("role") or "").strip().lower()
+        if role in ("router", "coordinator"):
+            has_router = True
+        if str(par.get("disaggregation_mode") or "unified").lower() in ("prefill", "decode"):
+            has_pd = True
+    detection_source = max(
+        sources or {"unknown"}, key=lambda s: _ROUTING_SOURCE_PRIORITY.get(s, 0)
+    )
+    discovered_at = ""
+    for m in members:
+        ts = str(m.get("discovered_at") or "").strip()
+        if ts and ts > discovered_at:
+            discovered_at = ts
+    if not discovered_at:
+        for m in members:
+            ts = str((m.get("ext") or {}).get("discovered_at") or "").strip()
+            if ts and ts > discovered_at:
+                discovered_at = ts
+    known_engines = {e for e in engines if e != "unknown"}
+    if has_dp_conflict:
+        owner, wire = "unknown", "none"
+    elif has_router or has_pd:
+        owner, wire = "external_router", "session_header"
+    elif effective_dp_size <= 1:
+        owner, wire = ("none", "none") if known_engines else ("unknown", "none")
+    elif known_engines and all(e.startswith("vllm") for e in known_engines):
+        owner, wire = "service_internal", "session_header"
+    elif known_engines and all(e.startswith("sglang") for e in known_engines):
+        owner, wire = "client_routed", "json_body"
+    else:
+        owner, wire = "unknown", "none"
+    return {
+        "dp_routing_owner": owner,
+        "effective_dp_size": max(1, effective_dp_size),
+        "attn_dp_size": max(1, attn_dp_size),
+        "routing_wire_protocol": wire,
+        "dp_detection_source": detection_source,
+        "discovered_at": discovered_at or None,
+        "routing_warnings": list(dict.fromkeys(warnings)),
+    }
 
 
 class TopologyService:
@@ -290,6 +374,7 @@ class TopologyService:
                     sd["host_ip"] = node.host_ip
                     sd["freshness"] = fresh
                     sd["lifecycle_state"] = lc
+                    sd["discovered_at"] = snap.collected_at
                     if s.role == "exporter":
                         exporters.append(sd)
                     else:

@@ -177,6 +177,7 @@ def cmd_api(args: argparse.Namespace) -> int:
             }
             if args.service_id:
                 payload["service_id"] = args.service_id
+            payload["topology_auto"] = bool(args.topology_auto)
             if args.isolation_policy:
                 payload["isolation_policy"] = args.isolation_policy
             _print_json(client.compose_experiment(payload))
@@ -271,6 +272,8 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.delete_service(args.service_id))
         elif action == "sync-services":
             _print_json(client.sync_services())
+        elif action == "rediscover-service":
+            _print_json(client.rediscover_service(args.service_id))
         elif action == "job":
             _print_json(client.get_job(args.job_id))
         elif action == "wait":
@@ -374,6 +377,9 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_comp = api_sub.add_parser("compose", help="POST /v1/experiments/compose")
     p_api_comp.add_argument("--node-id", default="")
     p_api_comp.add_argument("--service-id", default="")
+    p_api_comp.add_argument(
+        "--topology-auto", action=argparse.BooleanOptionalAction, default=True
+    )
     p_api_comp.add_argument("--isolation-policy", default="")
     p_api_comp.add_argument("--recipe", default="")
     p_api_comp.add_argument("--atom", action="append", default=[])
@@ -562,6 +568,12 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dsvc.set_defaults(func=cmd_api)
 
     api_sub.add_parser("sync-services", help="POST /v1/services/sync").set_defaults(func=cmd_api)
+
+    p_api_resvc = api_sub.add_parser(
+        "rediscover-service", help="POST /v1/services/{service_id}/rediscover"
+    )
+    p_api_resvc.add_argument("--service-id", required=True)
+    p_api_resvc.set_defaults(func=cmd_api)
 
     p_api_job = api_sub.add_parser("job", help="GET /v1/jobs/{job_id}")
     p_api_job.add_argument("--job-id", required=True)

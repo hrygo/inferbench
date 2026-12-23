@@ -1,0 +1,164 @@
+"""Conformance tests for topology-aware atomic routing domain + executor contracts."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from inferbench.adapters.loadgen.dp_routing_executor import (
+    MissingSessionKeyError,
+    RoutingAbortedError,
+    RoutingExecutor,
+    RoutingResponse,
+)
+from inferbench.adapters.loadgen.dp_routing_wire import classify_routing_rejection
+from inferbench.domain.routing_metrics import evaluate_dp_skew, merge_shard_routing_metrics
+from inferbench.domain.routing_policy import (
+    DPRoutingPolicy,
+    canonical_crc32,
+    crc32_session_route,
+    normalize_entry_urls,
+    normalize_legacy_routing_inputs,
+    resolve_routing_policy,
+    rr_rank,
+)
+
+
+def _req(uid: str = "u-1"):
+    return SimpleNamespace(
+        req_id="r1",
+        user_id=uid,
+        worker_url="http://a.example.invalid/v1/chat/completions",
+        payload={"messages": [{"role": "user", "content": "hi"}]},
+    )
+
+
+def test_policy_derived_capabilities_and_normalization() -> None:
+    p = DPRoutingPolicy(
+        dp_routing_owner="client_routed", effective_dp_size=4,
+        routing_mode="hash_modulo", wire_mode="json_body",
+    )
+    assert p.injects_dp_rank and not p.injects_session_header
+    p2 = DPRoutingPolicy(
+        dp_routing_owner="external_router", routing_mode="session_header_only",
+        wire_mode="session_header",
+    )
+    assert not p2.injects_dp_rank and p2.injects_session_header
+    assert normalize_entry_urls([
+        "HTTP://B.Example.INVALID:80/v1/", "http://a.example.invalid:443/v1",
+        "http://b.example.invalid/v1", "https://c.example.invalid:443/x",
+    ]) == (
+        "http://a.example.invalid:443/v1", "http://b.example.invalid/v1",
+        "https://c.example.invalid/x",
+    )
+
+
+def test_matrix_and_url_axis() -> None:
+    client = resolve_routing_policy(
+        routing_sensitivity="stateless_load", dp_routing_owner="client_routed",
+        effective_dp_size=4, routing_wire_protocol="json_body", entry_urls=["http://b.example/v1", "http://a.example/v1"],
+    )
+    assert client.policy.routing_mode == "round_robin"
+    assert client.policy.routing_fallback_mode == "best_effort"
+    assert client.policy.url_routing_mode == "round_robin"
+    assert client.resolution_source == "multi_endpoint"
+
+    aff = resolve_routing_policy(
+        routing_sensitivity="session_affinity_required", dp_routing_owner="client_routed",
+        effective_dp_size=4, routing_wire_protocol="http_header", entry_urls=["http://b.example/v1", "http://a.example/v1"],
+    )
+    assert aff.policy.routing_mode == "hash_modulo"
+    assert aff.policy.routing_fallback_mode == "strict"
+    assert aff.policy.wire_mode == "http_header"
+    assert aff.policy.url_routing_mode == "crc32_session_route"
+
+    internal = resolve_routing_policy(
+        routing_sensitivity="session_affinity_required", dp_routing_owner="service_internal", effective_dp_size=4,
+    )
+    assert (internal.policy.routing_mode, internal.policy.wire_mode) == ("session_header_only", "session_header")
+
+    unknown = resolve_routing_policy(
+        routing_sensitivity="session_affinity_required", dp_routing_owner="unknown", effective_dp_size=4,
+    )
+    assert (unknown.policy.routing_mode, unknown.policy.wire_mode) == ("disabled", "none")
+    assert unknown.warnings
+    assert rr_rank(1, 0, 3, 4) == 1 and rr_rank(1, 1, 3, 4) == 0
+
+
+def test_crc32_and_routing_rejection_narrowing() -> None:
+    assert canonical_crc32("u-1") == __import__("zlib").crc32(b"u-1") & 0xFFFFFFFF
+    urls = ("http://a.example/v1", "http://b.example/v1")
+    assert crc32_session_route("u-1", urls) == urls[canonical_crc32("u-1") % 2]
+    assert classify_routing_rejection(422, '{"detail":{"code":"DPRoutingUnavailable","message":"routed_dp_rank not supported"}}')
+    assert classify_routing_rejection(422, '{"detail":"x-data-parallel-rank unexpected keyword"}')
+    assert not classify_routing_rejection(503, "service unavailable")
+    assert not classify_routing_rejection(422, '{"detail":"type error: int expected"}')
+    cfg, warns = normalize_legacy_routing_inputs({"dp_rank_mode": "auto", "dp_size": 4})
+    assert cfg.get("effective_dp_size") == 4 and warns
+    with pytest.raises(ValueError):
+        normalize_legacy_routing_inputs({"dp_rank_mode": "auto", "topology_auto": False})
+
+
+def test_executor_dp_fallback_then_disabled_and_url_fallback() -> None:
+    policy = DPRoutingPolicy(
+        dp_routing_owner="client_routed", effective_dp_size=4,
+        routing_mode="round_robin", wire_mode="json_body",
+        routing_fallback_mode="best_effort", url_routing_mode="round_robin",
+    )
+    ex = RoutingExecutor(policy, urls=["http://b.example/v1", "http://a.example/v1"], routing_sensitivity="stateless_load")
+    calls = []
+    def send(att):
+        calls.append((att.url, att.body.get("routed_dp_rank"), att.headers.get("X-Session-Id")))
+        if len(calls) == 1:
+            return RoutingResponse(422, '{"detail":"routed_dp_rank not supported"}')
+        return RoutingResponse(200)
+    _res, outcome = ex.execute(_req(), send)
+    assert outcome.state == "DISABLED_FALLBACK"
+    assert calls[0][0] == calls[1][0] and calls[1][1] is None
+    m = ex.shard_metrics()
+    assert m["dp_rank_fallback_count"] == 1 and m["dp_rank_distribution"] == {"unrouted": 1}
+    # Subsequent requests are not injected at all.
+    ex.execute(_req("u-2"), send)
+    assert calls[-1][1] is None and ex.dp_rank_distribution["unrouted"] >= 2
+
+    ex2 = RoutingExecutor(policy, urls=["http://b.example/v1", "http://a.example/v1"], routing_sensitivity="stateless_load")
+    seq: list[str] = []
+    def send2(att):
+        seq.append(att.url)
+        if len(seq) == 1:
+            return RoutingResponse(503, "upstream unavailable")
+        return RoutingResponse(200)
+    ex2.execute(_req(), send2)
+    assert len(seq) == 2 and seq[0] != seq[1]
+    assert ex2.url_route_fallback_count == 1
+
+
+def test_executor_strict_aborts_and_affinity_fails_fast() -> None:
+    strict = DPRoutingPolicy(
+        dp_routing_owner="client_routed", effective_dp_size=4,
+        routing_mode="hash_modulo", wire_mode="json_body", routing_fallback_mode="strict",
+    )
+    ex = RoutingExecutor(strict, routing_sensitivity="session_affinity_required")
+    with pytest.raises(MissingSessionKeyError):
+        ex.execute(_req(uid=""), lambda att: RoutingResponse(200))
+    for i in range(2):
+        _r, outcome = ex.execute(_req(f"u-{i}"), lambda att: RoutingResponse(422, '{"detail":"routed_dp_rank not supported"}'))
+        assert outcome.tainted and outcome.state in ("ACTIVE", "TAINTED")
+    with pytest.raises(RoutingAbortedError) as ei:
+        ex.execute(_req("u-3"), lambda att: RoutingResponse(422, '{"detail":"routed_dp_rank not supported"}'))
+    assert ei.value.shard_metrics["state"] == "ABORTED"
+
+
+def test_metrics_merge_and_skew_starvation() -> None:
+    skew = evaluate_dp_skew({"0": 40, "1": 0}, 2)
+    assert skew["evaluated"] and skew["skewed"] and skew["zero_traffic_ranks"] == [1] and skew["skew_ratio"] is None
+    assert not evaluate_dp_skew({"0": 5, "1": 0}, 2)["evaluated"]
+    merged = merge_shard_routing_metrics([
+        {"shard_id": 0, "dp_rank_distribution": {"0": 2, "1": 1}, "dp_rank_fallback_count": 1,
+         "tainted": True, "taint_reason": "dp_routing_rejected", "state": "DISABLED_FALLBACK", "fallback_active": True, "routing_degraded": True},
+        {"shard_id": 1, "dp_rank_distribution": {"unrouted": 3}, "state": "ACTIVE"},
+    ], effective_dp_size=2)
+    assert merged["dp_rank_distribution"] == {"0": 2, "1": 1, "unrouted": 3}
+    assert merged["dp_rank_fallback_count"] == 1 and merged["shards_tainted"] == [0]
+    assert merged["shards_fallback_count"] == 1 and merged["routing_degraded"] and merged["tainted"]

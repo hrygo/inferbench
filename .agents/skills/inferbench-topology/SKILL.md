@@ -20,6 +20,7 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 | 单节点即时拉取刷新（管理员） | `POST /v1/nodes/{node_id}/topology/refresh` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api node-topology-refresh --node-id <id>` |
 | 列出逻辑推理服务 | `GET /v1/services` | `inferbench api services [--source <s>] [--target-kind <k>] [--node-id <id>]` |
 | 查看单个逻辑服务 | `GET /v1/services/{service_id}` | `inferbench api service --service-id <sid>` |
+| 重新发现服务路由拓扑 | `POST /v1/services/{service_id}/rediscover` | `inferbench api rediscover-service --service-id <sid>` |
 | 登记逻辑服务（网关/多机） | `POST /v1/services` | `inferbench api register-service --service-json <file>` |
 | 更新逻辑服务 | `PATCH /v1/services/{service_id}` | `inferbench api update-service --service-id <sid> --service-json <file>` |
 | 删除/归档逻辑服务 | `DELETE /v1/services/{service_id}` | `inferbench api delete-service --service-id <sid>` |

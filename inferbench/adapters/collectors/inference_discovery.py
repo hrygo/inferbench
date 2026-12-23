@@ -48,6 +48,7 @@ from inferbench.domain.topology import (
     NodeTopologySnapshot,
     ParallelismSpec,
     canonical_topology_fingerprint,
+    compute_effective_dp_size,
 )
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -87,6 +88,7 @@ _FLAG_KEEP = frozenset({
     "--pp-size", "--pp", "-pp", "--pipeline-parallel-size", "--dp-size", "--dp", "-dp", "--data-parallel-size",
     "--data-parallel-size-local", "--data-parallel-rank", "--data-parallel-start-rank", "--data-parallel-address",
     "--data-parallel-rpc-port", "--dp-rank", "--ep-size", "--enable-expert-parallel", "--nnodes", "--node-rank",
+    "--attn-dp-size", "--ep",
     "--dist-init-addr", "--head-addr", "--master-addr", "--disaggregation-mode", "--disaggregation-bootstrap-port",
     "--disaggregation-transfer-backend", "--kv-transfer-config", "--mem-fraction-static", "--gpu-memory-utilization",
     "--max-model-len", "--context-length", "--chunked-prefill-size", "--enable-prefix-caching",
@@ -333,12 +335,22 @@ def analyze_inference_process(
 
     tp_size = _parse_int(flags.get("--tp-size") or flags.get("--tp") or flags.get("-tp") or flags.get("--tensor-parallel-size"), 1) or 1
     pp_size = _parse_int(flags.get("--pp-size") or flags.get("--pp") or flags.get("-pp") or flags.get("--pipeline-parallel-size"), 1) or 1
-    dp_size = _parse_int(flags.get("--dp-size") or flags.get("--dp") or flags.get("-dp") or flags.get("--data-parallel-size"), 1) or 1
+    raw_dp_candidates = [
+        _parse_int(flags.get(k))
+        for k in ("--dp-size", "--dp", "-dp", "--data-parallel-size")
+    ]
+    raw_dp = next((v for v in raw_dp_candidates if v is not None), 1) or 1
+    attn_dp_observed = _parse_int(flags.get("--attn-dp-size"), 1) or 1
+    dp_resolution = compute_effective_dp_size(dp_size=raw_dp, attn_dp_size=attn_dp_observed)
+    dp_size = dp_resolution.effective_dp_size
+    alias_values = {v for v in raw_dp_candidates if v and v > 1}
+    if len(alias_values) > 1:
+        dp_size = 1
     dp_rank = _parse_int(flags.get("--dp-rank") or flags.get("--data-parallel-rank") or flags.get("--data-parallel-start-rank"))
     dp_local = _parse_int(flags.get("--data-parallel-size-local"))
-    ep_size = _parse_int(flags.get("--ep-size"), 1) or 1
+    ep_size = _parse_int(flags.get("--ep-size") or flags.get("--ep"), 1) or 1
     if flags.get("--enable-expert-parallel") == "true" and ep_size == 1:
-        ep_size = max(tp_size * dp_size, 1)
+        ep_size = max(tp_size * max(1, raw_dp), 1)
     nnodes = _resolve_nnodes(flags, env_map)
     node_rank = _parse_int(flags.get("--node-rank") or env_map.get("RANK"), 0) or 0
     dist_init_addr = flags.get("--dist-init-addr") or flags.get("--head-addr") or flags.get("--master-addr") or ""
@@ -352,6 +364,7 @@ def analyze_inference_process(
     bootstrap_port = _parse_int(flags.get("--disaggregation-bootstrap-port"))
     par = ParallelismSpec(
         tp_size=max(1, tp_size), pp_size=max(1, pp_size), dp_size=max(1, dp_size), ep_size=max(1, ep_size),
+        attn_dp_size=max(1, dp_resolution.attn_dp_size),
         dp_rank=dp_rank, dp_local_size=dp_local, node_rank=max(0, node_rank), nnodes=max(1, nnodes),
         dist_init_addr=dist_init_addr, head_addr=dist_init_addr.split(":")[0] if dist_init_addr else "",
         disaggregation_mode=role if role in ("prefill", "decode", "router", "coordinator") else "unified",
@@ -387,6 +400,17 @@ def analyze_inference_process(
     else:
         instance_id = f"{node_id}:{engine}:{port}"
     ext: dict[str, Any] = {"serving_port": int(serving_port_hint)} if serving_port_hint else {}
+    ext["dp_detection_source"] = "cli_flags"
+    if dp_resolution.conflict:
+        ext["dp_topology_conflict"] = True
+        ext["dp_size_observed"] = max(1, raw_dp)
+        ext["attn_dp_size_observed"] = max(1, attn_dp_observed)
+        ext["dp_warnings"] = list(dp_resolution.warnings)
+    if len(alias_values) > 1:
+        ext["dp_topology_conflict"] = True
+        ext["dp_warnings"] = list(ext.get("dp_warnings") or ()) + [
+            f"topology dp conflict: conflicting data-parallel CLI aliases {sorted(alias_values)}"
+        ]
     return InferenceServiceInstance(
         instance_id=instance_id, node_id=node_id, engine=engine, role=role, deployment_pattern=pattern,
         models=models, served_model_names=models, pid=pid, process_name=process_name,
@@ -716,27 +740,62 @@ def _probe_instance_endpoints(
                 break
 
         if inst.engine in ("sglang", "unknown"):
-            code, body, _lat = _call("/get_server_info", serve_port)
+            ext = dict(inst.ext)
+
+            def _apply_server_payload(info: Mapping[str, Any], *, source: str, legacy: bool) -> None:
+                nonlocal engine_version, par, runtime_config
+                engine_version = str(info.get("version") or info.get("sglang_version") or engine_version)
+                p_dict = par.to_dict()
+                if legacy:
+                    resolution = compute_effective_dp_size(info.get("dp_size"), 1, legacy=True)
+                else:
+                    resolution = compute_effective_dp_size(
+                        info.get("dp_size"), info.get("attn_dp_size")
+                    )
+                p_dict["dp_size"] = resolution.effective_dp_size
+                if not legacy:
+                    p_dict["attn_dp_size"] = resolution.attn_dp_size
+                for k in ("tp_size", "ep_size", "pp_size"):
+                    if info.get(k):
+                        p_dict[k] = int(info[k])
+                if info.get("disaggregation_mode"):
+                    p_dict["disaggregation_mode"] = str(info["disaggregation_mode"]).lower()
+                if info.get("disaggregation_bootstrap_port"):
+                    p_dict["bootstrap_port"] = int(info["disaggregation_bootstrap_port"])
+                    p_dict["bootstrap_host"] = pub_host
+                par = ParallelismSpec.from_dict(p_dict)
+                ext["dp_detection_source"] = source
+                if resolution.conflict:
+                    ext["dp_topology_conflict"] = True
+                    ext["dp_size_observed"] = info.get("dp_size")
+                    ext["attn_dp_size_observed"] = info.get("attn_dp_size")
+                    ext["dp_warnings"] = list(resolution.warnings)
+                else:
+                    ext.pop("dp_topology_conflict", None)
+                for rkey in _RUNTIME_CONFIG_KEYS:
+                    if rkey in info and info[rkey] is not None:
+                        runtime_config[rkey] = info[rkey]
+
+            probed = False
+            code, body, _lat = _call("/server_info", serve_port)
             if code is not None and 200 <= code < 300:
                 try:
                     info = json.loads(body)
                     if isinstance(info, Mapping):
-                        engine_version = str(info.get("version") or info.get("sglang_version") or engine_version)
-                        p_dict = par.to_dict()
-                        for k in ("tp_size", "dp_size", "ep_size", "pp_size"):
-                            if info.get(k):
-                                p_dict[k] = int(info[k])
-                        if info.get("disaggregation_mode"):
-                            p_dict["disaggregation_mode"] = str(info["disaggregation_mode"]).lower()
-                        if info.get("disaggregation_bootstrap_port"):
-                            p_dict["bootstrap_port"] = int(info["disaggregation_bootstrap_port"])
-                            p_dict["bootstrap_host"] = pub_host
-                        par = ParallelismSpec.from_dict(p_dict)
-                        for rkey in _RUNTIME_CONFIG_KEYS:
-                            if rkey in info and info[rkey] is not None:
-                                runtime_config[rkey] = info[rkey]
+                        _apply_server_payload(info, source="server_info", legacy=False)
+                        probed = True
                 except (json.JSONDecodeError, ValueError, TypeError):
-                    pass
+                    probed = False
+            if not probed:
+                code, body, _lat = _call("/get_server_info", serve_port)
+                if code is not None and 200 <= code < 300:
+                    try:
+                        info = json.loads(body)
+                        if isinstance(info, Mapping):
+                            _apply_server_payload(info, source="get_server_info", legacy=True)
+                    except (json.JSONDecodeError, ValueError, TypeError):
+                        pass
+            inst_ext = dict(ext)
 
         if inst.role in ("router", "coordinator"):
             for wpath in ("/workers", "/list_workers"):
@@ -790,12 +849,14 @@ def _probe_instance_endpoints(
         ))
 
     role = par.disaggregation_mode if par.disaggregation_mode in ("prefill", "decode") else inst.role
+    final_ext = dict(inst_ext) if "inst_ext" in locals() else dict(inst.ext)
     updated = InferenceServiceInstance(**{
         **inst.__dict__, "engine_version": engine_version, "role": role,
         "deployment_pattern": _classify_deployment_pattern(role, par),
         "models": tuple(models), "served_model_names": tuple(models), "parallelism": par,
         "endpoints": tuple(endpoints), "upstream_targets": tuple(upstreams),
         "runtime_config": runtime_config, "health_status": health_status, "fingerprint": "",
+        "ext": final_ext,
     })
     fp = canonical_topology_fingerprint(updated.to_dict())[:16]
     return InferenceServiceInstance(**{**updated.__dict__, "fingerprint": fp})
