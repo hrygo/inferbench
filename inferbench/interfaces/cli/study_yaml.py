@@ -214,7 +214,7 @@ def load_yaml(text: str) -> Any:
         if "\t" in raw[: len(raw) - len(raw.lstrip())]:
             raise ValueError("YAML indentation must use spaces")
         cleaned = _strip_comment(raw)
-        if not cleaned.strip() or cleaned.lstrip().startswith("---"):
+        if not cleaned.strip() or cleaned.strip() in ("---", "..."):
             continue
         lines.append((len(cleaned) - len(cleaned.lstrip(" ")), cleaned.strip()))
     if not lines:
@@ -239,6 +239,7 @@ def _needs_quotes(s: str) -> bool:
         or s.lower() in ("true", "false", "null", "~")
         or any(ch in s for ch in ":#{}[],&*!|>'\"%@`\n\r")
         or s[0] in "-?"
+        or re.fullmatch(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?", s) is not None
     )
 
 

@@ -91,14 +91,25 @@ function studyReadYamlBlock(lines, state, indent) {
   return obj;
 }
 
+function studyStripYamlComment(line) {
+  let quote = "";
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (quote) { if (ch === quote && line[i - 1] !== "\\") quote = ""; continue; }
+    if (ch === "\"" || ch === "'") { quote = ch; continue; }
+    if (ch === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+
 function parseStudyYaml(text) {
   const raw = String(text || "");
   if (!raw.trim()) throw new Error("请输入 Canonical Study Spec");
   try { return JSON.parse(raw); } catch (_jsonErr) { /* YAML subset below */ }
   const lines = [];
   raw.replace(/\r\n?/g, "\n").split("\n").forEach((line) => {
-    const trimmed = line.trim(); if (!trimmed || trimmed.startsWith("---")) return;
-    lines.push({ indent: line.length - line.replace(/^ +/, "").length, text: trimmed.replace(/\s+#.*$/, "") });
+    const trimmed = line.trim(); if (!trimmed || trimmed === "---" || trimmed === "...") return;
+    lines.push({ indent: line.length - line.replace(/^ +/, "").length, text: studyStripYamlComment(trimmed).trim() });
   });
   if (!lines.length) throw new Error("Study Spec 为空");
   const state = { pos: 0 }; const data = studyReadYamlBlock(lines, state, lines[0].indent);

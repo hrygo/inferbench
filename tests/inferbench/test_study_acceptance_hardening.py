@@ -43,3 +43,53 @@ def test_nan_pareto_measurement_is_not_a_nondominated_point():
     bad = ParetoPoint("bad", 1, {"goodput_tok_s_per_gpu": math.nan, "s2b_tpot_p95_ms": 10.0})
     good = ParetoPoint("good", 1, {"goodput_tok_s_per_gpu": 100.0, "s2b_tpot_p95_ms": 10.0})
     assert pareto_frontier([bad, good], axes) == [good]
+
+
+def test_sglang_rejects_invalid_numeric_missing_dp_chunk_and_nonzero_flush_evidence():
+    from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver, SGLangValidationRule
+
+    rule = SGLangValidationRule()
+    bad = rule.validate_static({"max_running_requests": "abc"}, {"dp_size": 1})
+    assert "INVALID_NUMERIC_PARAM" in {f.code for f in bad}
+    missing_chunk = rule.validate_static({"dp_size": 4, "enable_dp_attention": True, "max_running_requests": 8}, {})
+    assert "DP_CHUNK_SCALE_MISMATCH" in {f.code for f in missing_chunk}
+    residual = SGLangRuntimeDriver(request_fn=lambda *_: (200, {"cached_tokens": 0, "evictable_tokens": 42})).flush_and_verify_cache("http://203.0.113.1:30000")
+    assert residual.passed is False and residual.code == "CACHE_NOT_FLUSHED"
+
+
+def test_preflight_rejects_nan_or_empty_cooldown_and_never_claims_execution_without_runner(tmp_path):
+    from inferbench.adapters.collectors.arm_preflight import ArmPreflight
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import PreflightCheck
+
+    probe = ArmPreflight(residual_by_node={"n1": math.nan})
+    assert probe.check_cooldown(["n1"]).passed is False
+    assert probe.check_cooldown([]).passed is False
+    repo = StudySqliteRepo(tmp_path / "study.sqlite3")
+    spec = {"study_id": "STU-EXEC", "name": "exec", "suite_spec": {"atoms": ["a"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "challenger"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+
+    class PassingPreflight:
+        def run_preflight(self, arm, **kwargs):
+            return [PreflightCheck("checks", True, "", "ok")]
+
+    no_runner = StudyOrchestrator(repo, preflight=PassingPreflight())
+    result = no_runner.preflight_arm("STU-EXEC", "B0")
+    assert result["passed"] is False
+    blocked = repo.get_study("STU-EXEC").find_arm("B0")
+    assert blocked.status.value == "BLOCKED" and "no Study arm runner" in blocked.preflight_report["execution_dispatch_error"]
+    calls = []
+    with_runner = StudyOrchestrator(repo, preflight=PassingPreflight(), runner=lambda arm: calls.append(arm.arm_id))
+    dispatched = with_runner.preflight_arm("STU-EXEC", "B0")
+    assert dispatched["passed"] is True and calls == [blocked.arm_id]
+    assert repo.get_study("STU-EXEC").find_arm("B0").status.value == "EXECUTING"
+
+
+def test_yaml_roundtrip_preserves_quoted_comment_and_numeric_looking_strings():
+    from inferbench.interfaces.cli.study_yaml import dump_yaml, load_yaml
+
+    value = {"name": "alpha # beta", "label": "001", "note": "a --- b", "count": 3}
+    assert load_yaml(dump_yaml(value)) == value

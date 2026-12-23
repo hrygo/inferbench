@@ -260,7 +260,7 @@ def test_aggregate_returns_bundle_shape_completed_arms_and_preserves_unknown_leg
 
 
 def test_select_winner_and_finals_return_study_payloads_and_enforce_expected_version(tmp_path):
-    from inferbench.domain.study import ArmVerdict
+    from inferbench.domain.study import ArmStatus, ArmVerdict
     from inferbench.ports.errors import OptimisticLockError
 
     svc, _client = _rest_client(tmp_path)
@@ -270,6 +270,7 @@ def test_select_winner_and_finals_return_study_payloads_and_enforce_expected_ver
     created = svc.study_service.create(spec)
     b0 = next(a for a in created["arms"] if a["label"] == "B0")
     svc.study_repo.update_arm("STU-WIN", b0["arm_id"], expected_study_version=1, updates={
+        "status": ArmStatus.COMPLETED,
         "verdict": ArmVerdict.PASS_GREEN,
         "verdict_detail": {"metrics": {"goodput_tok_s_per_gpu": 600.0}, "scorecard": {"auto_promotable": True, "comparability": "MATCH"}},
     })

@@ -508,7 +508,7 @@ class StudyService:
             arm = bundle.find_arm(ref)
             if arm is None:
                 raise KeyError(ref)
-            if arm.verdict not in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW):
+            if arm.status != ArmStatus.COMPLETED or arm.verdict not in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW):
                 raise ValueError(f"arm {arm.label} is not compliant: {arm.verdict.value}")
             detail = arm.verdict_detail or {}
             score_row = detail.get("scorecard") if isinstance(detail.get("scorecard"), Mapping) else {}
@@ -522,6 +522,8 @@ class StudyService:
             if not in_track:
                 raise ValueError(f"arm {arm.label} does not belong to track {track.name}")
             ids.append(arm.arm_id)
+        if len(set(ids)) != len(ids):
+            raise ValueError("winner_arm_refs must contain unique arms")
         fv = final_verdict_type or ("SINGLE_WINNER" if len(ids) == 1 else "DUAL_POOL_COMPLEMENTARY")
         StudyFinalVerdict(fv)
         if StudyFinalVerdict(fv) == StudyFinalVerdict.INCONCLUSIVE:
@@ -530,6 +532,8 @@ class StudyService:
             len(ids) > 1 and fv == StudyFinalVerdict.SINGLE_WINNER.value
         ):
             raise ValueError("final_verdict_type is inconsistent with winner_arm_refs")
+        if fv == StudyFinalVerdict.DUAL_POOL_COMPLEMENTARY.value and len(ids) != 2:
+            raise ValueError("DUAL_POOL_COMPLEMENTARY requires exactly two unique winner arms")
         updates: dict[str, Any] = {
             "winner_arm_ids": ids,
             "final_verdict_type": StudyFinalVerdict(fv),
@@ -538,7 +542,16 @@ class StudyService:
         if routing_split_policy:
             from inferbench.domain.study import RoutingSplitPolicy
 
-            updates["routing_split_policy"] = RoutingSplitPolicy(**dict(routing_split_policy))
+            domain_policy = RoutingSplitPolicy(**dict(routing_split_policy))
+            if domain_policy.split_concurrency_c_star < 1 or domain_policy.hysteresis_band < 0:
+                raise ValueError("routing_split_policy has invalid concurrency boundaries")
+            if domain_policy.low_concurrency_arm_id not in ids or domain_policy.high_concurrency_arm_id not in ids:
+                raise ValueError("routing_split_policy arms must be selected winners")
+            if domain_policy.fallback_arm_id and domain_policy.fallback_arm_id not in ids:
+                raise ValueError("routing_split_policy fallback must be a selected winner")
+            updates["routing_split_policy"] = domain_policy
+        elif fv == StudyFinalVerdict.DUAL_POOL_COMPLEMENTARY.value:
+            raise ValueError("DUAL_POOL_COMPLEMENTARY requires routing_split_policy")
         study = self.repo.update_study(study_id, expected_version=expected_version, updates=updates)
         track2 = self.repo.update_track(
             study_id,
@@ -578,7 +591,8 @@ class StudyService:
                 "finals",
                 TrackStatus.DRAFT,
                 policy=TrackPolicy(
-                    require_same_host_same_window_hours=24
+                    require_same_host_same_window_hours=float(study.comparability_policy.finals_max_window_hours),
+                    inherit_track_winners=[t.name for t in bundle.tracks if t.track_kind == "exploration"],
                 ),
             )
             self.repo.add_track(study_id, finals, expected_study_version=ver)
@@ -599,21 +613,7 @@ class StudyService:
                 continue
             winner = bundle.find_arm(track.winner_arm_id) if track.winner_arm_id else None
             if winner is None:
-                candidates = [
-                    a
-                    for a in bundle.arms
-                    if a.verdict in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW)
-                    and any(w.wave_id == a.wave_id and w.track_id == track.track_id for w in bundle.waves)
-                ]
-                if candidates:
-                    winner = max(
-                        candidates,
-                        key=lambda a: float(
-                            (a.verdict_detail.get("metrics") or {}).get("goodput_tok_s_per_gpu") or 0.0
-                        ),
-                    )
-            if winner is None:
-                continue
+                raise ValueError(f"exploration track {track.name} has no locked winner for Finals")
             finals_arms.append(
                 StudyArm(
                     arm_id=new_study_id("ARM"),

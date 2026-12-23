@@ -19,6 +19,7 @@ from inferbench.domain.study import (
     ArmStatus,
     ArmVerdict,
     PendingGateKind,
+    PreflightCheck,
     S4VerificationStatus,
     StudyArm,
     StudyArmRun,
@@ -423,7 +424,7 @@ class StudyOrchestrator:
         if arm is None:
             raise KeyError(arm_ref)
         if self.preflight is None:
-            checks = []
+            checks = [PreflightCheck("preflight", False, "PREFLIGHT_UNAVAILABLE", "no preflight adapter configured")]
         else:
             checks = self.preflight.run_preflight(
                 arm, node_ids=node_ids, endpoint=endpoint, dry_run=dry_run,
@@ -443,8 +444,6 @@ class StudyOrchestrator:
             )
         bundle = self.repo.get_study(study_id)
         current_arm = bundle.find_arm(arm.arm_id)
-        if current_arm is None:
-            raise KeyError(arm.arm_id)
         if current_arm.status in (ArmStatus.PENDING, ArmStatus.BLOCKED, ArmStatus.FAILED):
             self.repo.update_arm(
                 study_id,
@@ -454,8 +453,6 @@ class StudyOrchestrator:
             )
             bundle = self.repo.get_study(study_id)
             current_arm = bundle.find_arm(arm.arm_id)
-        if current_arm is None:
-            raise KeyError(arm.arm_id)
         if current_arm.status == ArmStatus.SWITCHING:
             self.repo.update_arm(
                 study_id,
@@ -465,16 +462,33 @@ class StudyOrchestrator:
             )
             bundle = self.repo.get_study(study_id)
             current_arm = bundle.find_arm(arm.arm_id)
-        if current_arm is None:
-            raise KeyError(arm.arm_id)
         if current_arm.status != ArmStatus.PREFLIGHT:
             raise ValueError(f"arm cannot enter preflight from {current_arm.status.value}")
+        if passed and self.runner is None:
+            report["execution_dispatch_error"] = "no Study arm runner configured"
+            report["passed"] = passed = False
         arm = self.repo.update_arm(
             study_id,
             arm.arm_id,
             expected_study_version=bundle.study.resource_version,
             updates={"status": ArmStatus.EXECUTING if passed else ArmStatus.BLOCKED, "preflight_report": report},
         )
+        if passed:
+            try:
+                outcome = self.runner(arm)
+                failed_dispatch = outcome is False or (
+                    isinstance(outcome, Mapping) and (outcome.get("ok") is False or bool(outcome.get("error")))
+                )
+                if failed_dispatch:
+                    raise RuntimeError(str(outcome.get("error") if isinstance(outcome, Mapping) else "runner rejected arm"))
+            except Exception as exc:
+                report["execution_dispatch_error"] = f"{type(exc).__name__}: {exc}"
+                report["passed"] = passed = False
+                arm = self.repo.update_arm(
+                    study_id, arm.arm_id,
+                    expected_study_version=self.repo.get_study(study_id).study.resource_version,
+                    updates={"status": ArmStatus.FAILED, "preflight_report": report},
+                )
         if passed:
             cur = self.repo.get_study(study_id).study
             if cur.status == StudyStatus.PREFLIGHT:

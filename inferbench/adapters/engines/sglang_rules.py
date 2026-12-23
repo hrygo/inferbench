@@ -61,6 +61,18 @@ def _int(value: Any, default: int = 0) -> int:
         return default
 
 
+def _positive_int(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number) or number < 1 or not number.is_integer():
+        return None
+    return int(number)
+
+
 class SGLangValidationRule:
     engine = "sglang"
 
@@ -69,18 +81,34 @@ class SGLangValidationRule:
         effective = normalize_server_info(effective_server_info)
         merged = merge_effective_params(cli, effective)
         findings: list[RuleFinding] = []
-        dp_size = max(1, _int(merged.get("dp_size"), 1))
+        dp_raw = merged.get("dp_size", 1)
+        dp_size = _positive_int(dp_raw)
+        if dp_size is None:
+            findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", f"dp_size must be a positive integer, got {dp_raw!r}"))
+            dp_size = 1
         enable_dp = bool(merged.get("enable_dp_attention"))
         mrr = merged.get("max_running_requests")
         cuda_graph_max_bs = merged.get("cuda_graph_max_bs")
         speculative_algorithm = merged.get("speculative_algorithm")
+        spec_int = _positive_int(merged.get("speculative_block_size"))
         if speculative_algorithm is None:
             spec_multiplier = 1
+        elif spec_int is None:
+            findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", "speculative_block_size must be a positive integer when speculation is enabled"))
+            spec_multiplier = 1
         else:
-            spec_multiplier = _int(merged.get("speculative_block_size"), 0) + 1
+            spec_multiplier = spec_int + 1
         if mrr is not None:
-            per_rank = math.ceil(_int(mrr) / dp_size) if enable_dp else _int(mrr)
-            if cuda_graph_max_bs is not None and per_rank * spec_multiplier > _int(cuda_graph_max_bs):
+            mrr_int = _positive_int(mrr)
+            cuda_int = _positive_int(cuda_graph_max_bs) if cuda_graph_max_bs is not None else None
+            if mrr_int is None:
+                findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", f"max_running_requests must be a positive integer, got {mrr!r}"))
+            if cuda_graph_max_bs is not None and cuda_int is None:
+                findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", f"cuda_graph_max_bs must be a positive integer, got {cuda_graph_max_bs!r}"))
+            if mrr_int is None:
+                mrr_int = 0
+            per_rank = math.ceil(mrr_int / dp_size) if enable_dp else mrr_int
+            if cuda_int is not None and per_rank * spec_multiplier > cuda_int:
                 findings.append(
                     RuleFinding(
                         "error",
@@ -101,7 +129,13 @@ class SGLangValidationRule:
         if enable_dp:
             cli_chunk = cli.get("chunked_prefill_size")
             eff_chunk = effective.get("chunked_prefill_size")
-            if cli_chunk is not None and eff_chunk is not None and _int(cli_chunk) != _int(eff_chunk) * dp_size:
+            cli_chunk_int = _positive_int(cli_chunk)
+            eff_chunk_int = _positive_int(eff_chunk)
+            if cli_chunk is not None and eff_chunk is not None and cli_chunk_int is None:
+                findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", f"chunked_prefill_size must be a positive integer, got {cli_chunk!r}"))
+            if eff_chunk is not None and eff_chunk_int is None:
+                findings.append(RuleFinding("error", "INVALID_NUMERIC_PARAM", "", f"effective chunked_prefill_size must be a positive integer, got {eff_chunk!r}"))
+            if cli_chunk_int is None or eff_chunk_int is None or cli_chunk_int != eff_chunk_int * dp_size:
                 findings.append(
                     RuleFinding(
                         "error",
@@ -193,41 +227,27 @@ class SGLangRuntimeDriver:
         status, body = self._request("POST", base + "/flush_cache", {})
         if status is None or not (200 <= status < 300):
             return PreflightCheck("flush_cache", False, "CACHE_NOT_FLUSHED", f"POST /flush_cache returned {status}")
-        remaining = None
+        keys = ("cached_tokens", "kv_cache_used_tokens", "evictable_tokens", "cache_tokens_remaining", "remaining_kv_tokens", "num_cached_tokens")
+        reported: list[tuple[str, Any]] = []
         if isinstance(body, Mapping):
-            for key in (
-                "cached_tokens",
-                "kv_cache_used_tokens",
-                "evictable_tokens",
-                "cache_tokens_remaining",
-                "remaining_kv_tokens",
-            ):
-                if key in body:
-                    remaining = body[key]
-                    break
+            reported.extend((k, body[k]) for k in keys if k in body)
             nested = body.get("cache") or body.get("data")
-            if remaining is None and isinstance(nested, Mapping):
-                for key in ("cached_tokens", "kv_cache_used_tokens", "evictable_tokens"):
-                    if key in nested:
-                        remaining = nested[key]
-                        break
-        if remaining is None:
+            if isinstance(nested, Mapping):
+                reported.extend((k, nested[k]) for k in keys if k in nested)
+        if not reported:
             status2, info = self._request("GET", base + "/get_server_info")
             if status2 == 200 and isinstance(info, Mapping):
-                for key in ("cached_tokens", "kv_cache_used_tokens", "evictable_tokens", "num_cached_tokens"):
-                    if key in info:
-                        remaining = info[key]
-                        break
-        if remaining is not None:
+                reported.extend((k, info[k]) for k in keys if k in info)
+        if not reported:
+            return PreflightCheck("flush_cache", False, "CACHE_FLUSH_UNVERIFIED", "cache flush did not report remaining KV usage")
+        for key, remaining in reported:
             try:
                 amount = float(remaining)
                 ok = not isinstance(remaining, bool) and math.isfinite(amount) and amount == 0.0
             except (TypeError, ValueError, OverflowError):
                 ok = False
             if not ok:
-                return PreflightCheck("flush_cache", False, "CACHE_NOT_FLUSHED", f"evictable KV remains {remaining}")
-        else:
-            return PreflightCheck("flush_cache", False, "CACHE_FLUSH_UNVERIFIED", "cache flush did not report remaining KV usage")
+                return PreflightCheck("flush_cache", False, "CACHE_NOT_FLUSHED", f"{key} remains {remaining}")
         return PreflightCheck("flush_cache", True, "", "cache flush accepted")
 
     def extract_metrics(self, payload: dict[str, Any]) -> dict[str, Any]:

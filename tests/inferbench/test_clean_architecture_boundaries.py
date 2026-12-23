@@ -159,6 +159,12 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "interfaces" / "cli" / "study_yaml.py",
             INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-studies.js",
             INFERBENCH_ROOT / "adapters" / "ledger" / "study_adoption.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_lifecycle_repo.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_state_guards.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api_study.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "study_http_client.py",
+            INFERBENCH_ROOT / "ports" / "study_repo.py",
+            INFERBENCH_ROOT / "ports" / "study_comparator.py",
         )
         violations: list[str] = []
         for path in checked:

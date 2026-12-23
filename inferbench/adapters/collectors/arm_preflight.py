@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import shutil
 import subprocess
 from collections.abc import Callable, Mapping, Sequence
@@ -65,12 +66,12 @@ class ArmPreflight:
 
     def check_cooldown(self, node_ids: Sequence[str], *, max_residual_vram_pct: float = 1.0) -> PreflightCheck:
         if not node_ids:
-            return PreflightCheck("cooldown", True, "", "no nodes to check")
+            return PreflightCheck("cooldown", False, "COOLDOWN_UNKNOWN", "at least one target node is required")
         violations: list[str] = []
         unknown: list[str] = []
         for node_id in node_ids:
             pct = self._probe_residual_pct(str(node_id))
-            if pct is None:
+            if pct is None or not math.isfinite(pct) or pct < 0 or pct > 100:
                 unknown.append(str(node_id))
             elif pct >= max_residual_vram_pct:
                 violations.append(f"{node_id}={pct:.2f}%")
@@ -109,6 +110,9 @@ class ArmPreflight:
                 mismatches.append(f"{key}: expected {want!r} got missing")
             elif got != want:
                 mismatches.append(f"{key}: expected {want!r} got {got!r}")
+        for key, got in actual_norm.items():
+            if not str(key).startswith("_") and key not in expected_norm:
+                mismatches.append(f"{key}: unexpected actual value {got!r}")
         if mismatches:
             return PreflightCheck("assert_arm", False, "PREFLIGHT_PARAM_DRIFT", "; ".join(mismatches))
         return PreflightCheck("assert_arm", True, "", "fingerprint " + _sha256(actual_norm))
@@ -148,8 +152,9 @@ class ArmPreflight:
         if dry_run:
             return [PreflightCheck("dry_run", True, "", "dry-run preflight has no side effects")]
         engine = arm.engine if isinstance(arm, StudyArm) else str(arm.get("engine", "sglang"))
-        expected = (
-            arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {})
+        expected = merge_effective_params(
+            arm.cli_params if isinstance(arm, StudyArm) else dict(arm.get("cli_params") or {}),
+            arm.effective_server_info if isinstance(arm, StudyArm) else dict(arm.get("effective_server_info") or {}),
         )
         checks: list[PreflightCheck] = []
         cooldown = self.check_cooldown(node_ids)
