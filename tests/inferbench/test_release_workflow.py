@@ -383,7 +383,9 @@ def test_ci_mixed_architecture_delivery_uses_real_qemu_and_both_directions() -> 
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
     job = _job(workflow, "cross-arch-agent-e2e")
     assert "needs: [offline-install-smoke, linux-installer-arm64-e2e]" in job
-    assert "qemu-user-static" in job and "binfmt-support" in job
+    assert "uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130" in job
+    assert "platforms: arm64" in job
+    assert "--platform linux/arm64 ubuntu:24.04 uname -m" in job
     assert "--platform linux/arm64" in job
     assert "deploy/verify-cross-arch-agent.sh" in job
     assert "--x86-installer" in job and "--aarch64-installer" in job

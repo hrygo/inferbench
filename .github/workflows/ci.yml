@@ -578,13 +578,15 @@ jobs:
           path: installer-artifacts
           merge-multiple: true
 
-      - name: Install QEMU binfmt support for real cross-architecture containers
+      - name: Set up QEMU for real cross-architecture containers
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: arm64
+
+      - name: Verify QEMU runs ARM64 containers on this runner
         shell: bash
         run: |
           set -euo pipefail
-          sudo apt-get update -qq
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq qemu-user-static binfmt-support
-          sudo update-binfmts --enable qemu-aarch64 || true
           docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m | grep -qx aarch64
 
       - name: Verify x86_64 Control to aarch64 Agent and aarch64 Control to x86_64 Agent
