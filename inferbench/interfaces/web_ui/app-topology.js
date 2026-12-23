@@ -480,6 +480,7 @@ async function handleRefreshAllTopologies() {
     const failed = refreshed.filter((item) => !item || item.ok === false);
     const loaded = await loadGlobalTopology();
     if (!loaded) return;
+    if (typeof loadServices === "function") await loadServices();
     if (!refreshed.length) {
       showToast("没有在线节点可重探", "error");
     } else if (failed.length) {
@@ -554,6 +555,7 @@ function wireTopologyEvents() {
         rfn.disabled = true;
         fetchJson("/v1/nodes/" + encodeURIComponent(nid) + "/topology/refresh", { method: "POST" })
           .then(() => loadGlobalTopology())
+          .then(() => (typeof loadServices === "function" ? loadServices() : null))
           .then(() => showToast("节点 " + nid + " 拓扑已更新", "ok"))
           .catch((e) => showToast("重探失败：" + friendlyError(e), "error"))
           .finally(() => { if (rfn.isConnected) rfn.disabled = false; });

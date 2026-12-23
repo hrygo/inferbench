@@ -338,19 +338,46 @@ class TopologyService:
                 )
             )
 
-        # Lookup maps: (host_ip, port), (pod_ip, port), (host_ip, bootstrap_port)
+        # Lookup maps: (host_ip, port), (pod_ip, port), published endpoints, Docker host_port, bootstrap_port
         by_endpoint: dict[tuple[str, int], str] = {}
         by_bootstrap: dict[tuple[str, int], str] = {}
-        pod_ip_by_cid = {c["container_id"]: c.get("k8s_pod_ip", "") for c in all_containers if c.get("k8s_pod_ip")}
+        containers_by_cid = {c["container_id"]: c for c in all_containers if c.get("container_id")}
         for inst in all_instances:
             iid = inst["instance_id"]
             hip = (inst.get("host_ip") or "").lower()
-            pip = (pod_ip_by_cid.get(inst.get("container_id", ""), "") or "").lower()
-            for p in inst.get("listen_ports") or ():
+            ctr = containers_by_cid.get(inst.get("container_id", ""))
+            pip = ((ctr.get("k8s_pod_ip", "") if ctr else "") or "").lower()
+            listen_ports = {int(p) for p in (inst.get("listen_ports") or ())}
+            for p in listen_ports:
                 if hip:
-                    by_endpoint[(hip, int(p))] = iid
+                    by_endpoint[(hip, p)] = iid
                 if pip:
-                    by_endpoint[(pip, int(p))] = iid
+                    by_endpoint[(pip, p)] = iid
+            # Index published endpoint URLs (e.g. dual-NIC / secondary bind IP)
+            for ep in inst.get("endpoints") or ():
+                if not isinstance(ep, Mapping):
+                    continue
+                ep_host, ep_port, _ = _parse_host_port(str(ep.get("url") or ""))
+                if ep_host and ep_port:
+                    by_endpoint.setdefault((ep_host.lower(), int(ep_port)), iid)
+            # Index Docker/containerd bridge host_port mappings
+            if ctr and isinstance(ctr.get("ports"), list):
+                for pm in ctr["ports"]:
+                    if not isinstance(pm, Mapping):
+                        continue
+                    try:
+                        cport = int(pm.get("container_port") or 0)
+                        hport = int(pm.get("host_port") or 0)
+                    except (TypeError, ValueError):
+                        continue
+                    if hport <= 0:
+                        continue
+                    if not listen_ports or cport in listen_ports:
+                        if hip:
+                            by_endpoint.setdefault((hip, hport), iid)
+                        pm_hip = str(pm.get("host_ip") or "").strip().lower()
+                        if pm_hip and pm_hip not in ("0.0.0.0", "::", "*"):
+                            by_endpoint.setdefault((pm_hip, hport), iid)
             bp = (inst.get("parallelism") or {}).get("bootstrap_port")
             if bp:
                 if hip:
@@ -401,6 +428,16 @@ class TopologyService:
                     verified=True,
                 )
 
+        # Rule D (pre-KV): High-confidence K8s namespace + cluster_hint grouping
+        by_hint: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for inst in all_instances:
+            hint = inst.get("cluster_hint") or ""
+            if hint:
+                by_hint.setdefault((inst.get("k8s_namespace", ""), hint), []).append(inst)
+        for _k, grp in by_hint.items():
+            for idx in range(len(grp) - 1):
+                uf.union(grp[idx]["instance_id"], grp[idx + 1]["instance_id"])
+
         # Rule C: PD KV Transfer links (prefill -> decode)
         prefills = [i for i in all_instances if i["role"] == "prefill"]
         decodes = [i for i in all_instances if i["role"] == "decode"]
@@ -427,16 +464,6 @@ class TopologyService:
                 elif same_model and (p_backend or d_backend):
                     proto = p_backend or d_backend
                     _add_edge(p["instance_id"], d["instance_id"], "kv_transfer", protocol=proto, label=f"KV · {proto.upper()}", verified=False, inferred=True)
-
-        # Rule D: High-confidence K8s namespace + cluster_hint grouping
-        by_hint: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for inst in all_instances:
-            hint = inst.get("cluster_hint") or ""
-            if hint:
-                by_hint.setdefault((inst.get("k8s_namespace", ""), hint), []).append(inst)
-        for _k, grp in by_hint.items():
-            for idx in range(len(grp) - 1):
-                uf.union(grp[idx]["instance_id"], grp[idx + 1]["instance_id"])
 
         # Build InferenceClusterTopology objects
         grouped: dict[str, list[dict[str, Any]]] = {}

@@ -888,6 +888,103 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
             self.assertIn("services_sync", res)
             self.assertEqual(res["services_sync"]["created"], 2)
 
+    def test_audit_dual_nic_and_docker_host_port_stitching(self) -> None:
+        def _ep_url(host: str, port: int) -> str:
+            return f"http://{host}:{port}"
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="tok_stitch")
+            svc.register_node({"node_id": "R-01", "host_ip": "203.0.113.60", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.register_node({"node_id": "P-NIC", "host_ip": "203.0.113.61", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+            svc.register_node({"node_id": "D-DOCKER", "host_ip": "203.0.113.62", "vendor": "hygon", "arch": "x86_64", "card_count": 8})
+
+            svc.ingest_node_topology(
+                "R-01",
+                {
+                    "node_id": "R-01",
+                    "host_ip": "203.0.113.60",
+                    "services": [
+                        {
+                            "instance_id": "R-01:sglang_router:8000",
+                            "node_id": "R-01",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [8000],
+                            "upstream_targets": [
+                                f"prefill:{_ep_url('203.0.113.99', 30000)}",
+                                f"decode:{_ep_url('203.0.113.62', 30080)}",
+                            ],
+                            "endpoints": [
+                                {"endpoint_id": "r1", "kind": "openai_api", "url": _ep_url("203.0.113.60", 8000), "is_loadgen_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "P-NIC",
+                {
+                    "node_id": "P-NIC",
+                    "host_ip": "203.0.113.61",
+                    "services": [
+                        {
+                            "instance_id": "P-NIC:sglang:30000",
+                            "node_id": "P-NIC",
+                            "engine": "sglang",
+                            "role": "prefill",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [30000],
+                            "parallelism": {"disaggregation_mode": "prefill", "disaggregation_transfer_backend": "mooncake"},
+                            "endpoints": [
+                                {"endpoint_id": "p1", "kind": "openai_api", "url": _ep_url("203.0.113.99", 30000), "is_loadgen_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+            svc.ingest_node_topology(
+                "D-DOCKER",
+                {
+                    "node_id": "D-DOCKER",
+                    "host_ip": "203.0.113.62",
+                    "containers": [
+                        {
+                            "container_id": "ctr_decode_01",
+                            "name": "sglang-decode",
+                            "image": "lmsysorg/sglang:latest",
+                            "runtime": "docker",
+                            "status": "running",
+                            "ports": [{"container_port": 8000, "host_port": 30080, "protocol": "tcp"}],
+                        }
+                    ],
+                    "services": [
+                        {
+                            "instance_id": "D-DOCKER:sglang:8000",
+                            "node_id": "D-DOCKER",
+                            "container_id": "ctr_decode_01",
+                            "engine": "sglang",
+                            "role": "decode",
+                            "models": ["DeepSeek-R1"],
+                            "listen_ports": [8000],
+                            "parallelism": {"disaggregation_mode": "decode", "disaggregation_transfer_backend": "mooncake"},
+                            "endpoints": [
+                                {"endpoint_id": "d1", "kind": "openai_api", "url": _ep_url("172.17.0.5", 8000), "is_loadgen_target": True}
+                            ],
+                        }
+                    ],
+                },
+            )
+            graph = svc.topology.build_global_topology()
+            self.assertEqual(graph["summary"]["cluster_count"], 1)
+            cls = graph["clusters"][0]
+            self.assertEqual(cls["architecture"], "pd_disaggregated")
+            self.assertEqual(set(cls["node_ids"]), {"R-01", "P-NIC", "D-DOCKER"})
+            edge_kinds = {e["kind"] for e in graph["edges"]}
+            self.assertIn("prefill_route", edge_kinds)
+            self.assertIn("decode_route", edge_kinds)
+            self.assertIn("kv_transfer", edge_kinds)
+
 
 if __name__ == "__main__":
     unittest.main()

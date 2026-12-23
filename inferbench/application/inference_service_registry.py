@@ -12,6 +12,7 @@ from inferbench.domain.inference_service import (
     VALID_SERVICE_STATUSES,
     InferenceService,
     IsolationPolicy,
+    LeaseScope,
     ServiceMember,
     ServiceSource,
     TargetKind,
@@ -53,6 +54,20 @@ def _validate_urls(raw_urls: Any) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _parse_members(raw_members: Any) -> tuple[ServiceMember, ...]:
+    if not isinstance(raw_members, (list, tuple)):
+        raise ValueError("members must be a list")
+    out: list[ServiceMember] = []
+    for item in raw_members:
+        if not isinstance(item, Mapping):
+            raise ValueError("Each member must be an object")
+        member = ServiceMember.from_dict(item)
+        if not member.node_id:
+            raise ValueError("member.node_id is required")
+        out.append(member)
+    return tuple(out)
+
+
 def _derive_fingerprint(payload: Mapping[str, Any]) -> str:
     blob = json.dumps(payload, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
@@ -74,15 +89,48 @@ class InferenceServiceRegistry:
         self._topology = topology_service
         self._stale_archive_ttl_sec = max(60, int(stale_archive_ttl_sec))
 
+    @staticmethod
+    def _demanded_node_scopes(service: InferenceService) -> dict[str, LeaseScope]:
+        """Compute the per-node LeaseScope that ``service`` requires for conflict checking."""
+        by_node: dict[str, list[ServiceMember]] = {}
+        for m in service.members:
+            if m.node_id:
+                by_node.setdefault(m.node_id, []).append(m)
+        scopes: dict[str, LeaseScope] = {}
+        for nid, mems in by_node.items():
+            if service.isolation_policy == IsolationPolicy.DEVICE_SCOPED and all(
+                bool(m.physical_device_indices) for m in mems
+            ):
+                devs = tuple(sorted({int(d) for m in mems for d in m.physical_device_indices}))
+                scopes[nid] = LeaseScope(node_id=nid, device_scope=devs, run_id="__probe__")
+            else:
+                scopes[nid] = LeaseScope(node_id=nid, device_scope=None, run_id="__probe__")
+        return scopes
+
     def _active_leases_for_service(self, service: InferenceService, now_iso: str) -> list[dict[str, Any]]:
         leases: list[dict[str, Any]] = []
         seen: set[tuple[str, str]] = set()
         for sc in self._service_repo.list_lease_scopes_for_service(service.service_id, now_iso=now_iso):
             leases.append(sc.to_dict())
             seen.add((sc.node_id, sc.run_id))
-        for nid in service.member_node_ids():
+
+        demanded = self._demanded_node_scopes(service)
+        for nid, req_scope in demanded.items():
+            node_scopes = self._service_repo.list_lease_scopes_for_node(nid, now_iso=now_iso)
+            scoped_run_ids = {sc.run_id for sc in node_scopes}
+            for sc in node_scopes:
+                if (nid, sc.run_id) in seen:
+                    continue
+                if req_scope.conflicts_with(sc):
+                    leases.append(sc.to_dict())
+                    seen.add((nid, sc.run_id))
             legacy = self._node_repo.get_lease(nid)
-            if legacy is not None and legacy.expires_at > now_iso and (nid, legacy.run_id) not in seen:
+            if (
+                legacy is not None
+                and legacy.expires_at > now_iso
+                and legacy.run_id not in scoped_run_ids
+                and (nid, legacy.run_id) not in seen
+            ):
                 leases.append(
                     {
                         "scope_id": "",
@@ -98,6 +146,7 @@ class InferenceServiceRegistry:
                         "expires_at": legacy.expires_at,
                     }
                 )
+                seen.add((nid, legacy.run_id))
         return leases
 
     def _serialize_service(
@@ -267,6 +316,12 @@ class InferenceServiceRegistry:
                 dict.fromkeys(str(u).strip() for u in (overrides.get("entry_urls") or ()) if str(u).strip())
             )
             merged_urls = override_urls if override_urls else tuple(dict.fromkeys(entry_urls))
+            override_models = overrides.get("models")
+            effective_models = (
+                tuple(dict.fromkeys(str(m).strip() for m in override_models if str(m).strip()))
+                if isinstance(override_models, list)
+                else tuple(models)
+            )
             override_members = overrides.get("members")
             effective_members = tuple(members)
             if isinstance(override_members, list):
@@ -282,7 +337,7 @@ class InferenceServiceRegistry:
                 source=ServiceSource.DISCOVERED,
                 target_kind=eff_kind,
                 entry_urls=merged_urls,
-                models=tuple(models),
+                models=effective_models,
                 architecture=architecture,
                 dp_size=eff_dp,
                 members=effective_members,
@@ -359,8 +414,7 @@ class InferenceServiceRegistry:
         entry_urls = _validate_urls(payload.get("entry_urls") or ())
         if not entry_urls:
             raise ValueError("At least one valid http/https entry_url is required")
-        raw_members = payload.get("members") or ()
-        members = tuple(ServiceMember.from_dict(m) for m in raw_members if isinstance(m, Mapping))
+        members = _parse_members(payload.get("members") or ())
         if source == ServiceSource.COMPOSITE and not members:
             raise ValueError("composite service requires at least one member")
         policy = IsolationPolicy(
@@ -443,12 +497,19 @@ class InferenceServiceRegistry:
             entry_urls = validated
             overrides["entry_urls"] = list(validated)
 
+        models = svc.models
+        if "models" in payload and payload["models"] is not None:
+            raw_models = payload["models"]
+            if not isinstance(raw_models, (list, tuple)):
+                raise ValueError("models must be a list of strings")
+            models = tuple(dict.fromkeys(str(m).strip() for m in raw_models if str(m).strip()))
+            overrides["models"] = list(models)
+
         members = svc.members
         if "members" in payload and payload["members"] is not None:
-            raw_members = payload["members"]
-            if not isinstance(raw_members, list):
-                raise ValueError("members must be a list")
-            members = tuple(ServiceMember.from_dict(m) for m in raw_members if isinstance(m, Mapping))
+            members = _parse_members(payload["members"])
+            if svc.source == ServiceSource.COMPOSITE and not members:
+                raise ValueError("composite service requires at least one member")
             if svc.source == ServiceSource.DISCOVERED:
                 overrides["members"] = [m.to_dict() for m in members]
 
@@ -459,6 +520,12 @@ class InferenceServiceRegistry:
                 raise ValueError(f"Unsupported status: {cand!r}")
             status = cand
 
+        topology_fingerprint = svc.topology_fingerprint
+        if svc.source != ServiceSource.DISCOVERED:
+            topology_fingerprint = _derive_fingerprint(
+                {"entry_urls": entry_urls, "members": [m.to_dict() for m in members], "dp_size": dp_size}
+            )
+
         updated = InferenceService(
             **{
                 **svc.__dict__,
@@ -467,7 +534,9 @@ class InferenceServiceRegistry:
                 "isolation_policy": policy,
                 "dp_size": dp_size,
                 "entry_urls": entry_urls,
+                "models": models,
                 "members": members,
+                "topology_fingerprint": topology_fingerprint,
                 "status": status,
                 "user_overrides": overrides,
                 "updated_at": now_iso,

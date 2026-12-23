@@ -195,11 +195,17 @@ function renderServices() {
     const editBtn = adminAllowed
       ? '<button class="btn btn--secondary btn--small" type="button" data-svc-edit="' + esc(sid) + '">编辑</button>'
       : "";
-    const isDiscoveredActive = String(svc.source || "") === "discovered" && String(svc.status || "").toLowerCase() !== "archived";
-    const delLabel = isDiscoveredActive ? "归档" : "移除";
-    const delBtn = adminAllowed
-      ? '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>'
-      : "";
+    const isDiscovered = String(svc.source || "") === "discovered";
+    const isArchived = String(svc.status || "").toLowerCase() === "archived";
+    let actionBtn = "";
+    if (adminAllowed) {
+      if (isDiscovered && isArchived) {
+        actionBtn = '<button class="btn btn--secondary btn--small" type="button" data-svc-restore="' + esc(sid) + '">恢复</button>';
+      } else {
+        const delLabel = isDiscovered ? "归档" : "移除";
+        actionBtn = '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>';
+      }
+    }
     return '<article class="node-card service-card" role="listitem" data-service-id="' + esc(sid) + '">' +
       '<div class="node-card-head">' +
         '<div class="node-card-title">' +
@@ -224,7 +230,7 @@ function renderServices() {
           iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">以此服务发起压测</span>' +
         '</button>' +
         editBtn +
-        delBtn +
+        actionBtn +
       '</div>' +
     '</article>';
   }).join("");
@@ -390,15 +396,17 @@ async function handleCreateServiceSubmit(ev) {
     const patchPayload = {
       display_name: name,
       entry_urls: entryUrls,
+      models,
       target_kind: kind,
       isolation_policy: policy,
       status: statusVal,
     };
-    if (models.length) patchPayload.models = models;
-    const isDiscovered = existing && String(existing.source || "") === "discovered";
     const initMem = membersEl ? String(membersEl.dataset.initialMembers || "") : "";
-    if (!isDiscovered || membersRaw !== initMem) {
-      patchPayload.members = members;
+    if (membersRaw !== initMem) {
+      const existingByNode = new Map(
+        ((existing && Array.isArray(existing.members)) ? existing.members : []).map((m) => [String(m.node_id || ""), m]),
+      );
+      patchPayload.members = members.map((m) => existingByNode.get(m.node_id) || m);
     }
     if (btn) btn.disabled = true;
     try {
@@ -565,6 +573,23 @@ function wireServicesEvents() {
       const editBtn = el.closest("[data-svc-edit]");
       if (editBtn) {
         openEditServiceDialog(editBtn.getAttribute("data-svc-edit"));
+        return;
+      }
+      const restoreBtn = el.closest("[data-svc-restore]");
+      if (restoreBtn) {
+        const sid = restoreBtn.getAttribute("data-svc-restore");
+        restoreBtn.disabled = true;
+        fetchJson("/v1/services/" + encodeURIComponent(sid), {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json", "X-Actor": "human" },
+          body: JSON.stringify({ status: "active" }),
+        })
+          .then(() => {
+            showToast("已恢复逻辑服务 " + sid, "ok");
+            return loadServices();
+          })
+          .catch((err) => showToast("恢复失败：" + friendlyError(err), "error"))
+          .finally(() => { if (restoreBtn.isConnected) restoreBtn.disabled = false; });
         return;
       }
       const delBtn = el.closest("[data-svc-delete]");
