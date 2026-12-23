@@ -22,6 +22,9 @@ NODE_ID=""
 HOST_IP=""
 VENDOR=""
 DSH_GROUP=""
+INSTALL_USER=""
+ROTATE_INSTALL_USER_TOKEN="0"
+PRINT_ADMIN_TOKEN="0"
 PYTHON_BIN=""
 SERVICE_MANAGER="auto"
 KEEP_RELEASES="3"
@@ -52,6 +55,9 @@ Control options (all/control):
   --state-dir <DIR>             Control state directory
   --advertise-host <HOST>       Host/IP written into the control URL
   --dsh-group <GROUP>           Group allowed to read dsh-client.env
+  --install-user <USER>         Non-root user to receive personal admin token & skills
+  --rotate-install-user-token   Rotate existing --install-user token if client.env is missing
+  --print-admin-token           Print newly generated admin token to stdout (CI fallback)
 
 Agent options (all/agent):
   --control-url <URL>           Existing control URL (required for --mode agent)
@@ -103,6 +109,7 @@ while [[ $# -gt 0 ]]; do
     --vendor) require_arg "$1" "${2:-}"; VENDOR="$2"; shift 2 ;;
     --dsh-group) require_arg "$1" "${2:-}"; DSH_GROUP="$2"; shift 2 ;;
     --install-user) require_arg "$1" "${2:-}"; INSTALL_USER="$2"; shift 2 ;;
+    --rotate-install-user-token) ROTATE_INSTALL_USER_TOKEN="1"; shift 1 ;;
     --print-admin-token) PRINT_ADMIN_TOKEN="1"; shift 1 ;;
     --python-bin) require_arg "$1" "${2:-}"; PYTHON_BIN="$2"; shift 2 ;;
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; shift 2 ;;
@@ -383,6 +390,7 @@ install_control() {
   [[ -n "$ADVERTISE_HOST" ]] && args+=(--advertise-host "$ADVERTISE_HOST")
   [[ -n "$DSH_GROUP" ]] && args+=(--dsh-group "$DSH_GROUP")
   [[ -n "${INSTALL_USER:-}" ]] && args+=(--install-user "$INSTALL_USER")
+  [[ "${ROTATE_INSTALL_USER_TOKEN:-0}" -eq 1 ]] && args+=(--rotate-install-user-token)
   [[ "${PRINT_ADMIN_TOKEN:-0}" -eq 1 ]] && args+=(--print-admin-token)
   [[ -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
   [[ -n "$TOKEN_SOURCE" ]] && args+=(--token-file "$TOKEN_SOURCE")
@@ -528,8 +536,12 @@ if [[ "$SERVICE_MANAGER" != "none" ]]; then
   ASSOCIATION_JSON="$(show_association "$CONTROL_LOCAL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"
   if [[ -x "${INSTALL_ROOT}/bin/inferbench" ]]; then
     DOCTOR_USER="${INSTALL_USER:-${SUDO_USER:-}}"
-    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" ]] && command -v su >/dev/null 2>&1; then
-      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "${INSTALL_ROOT}/bin/inferbench doctor" 2>&1)"; then
+    DOCTOR_HOME=""
+    if [[ -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" ]]; then
+      DOCTOR_HOME="$(getent passwd "$DOCTOR_USER" | cut -d: -f6 || true)"
+    fi
+    if [[ "${EUID:-$(id -u)}" -eq 0 && -n "$DOCTOR_USER" && "$DOCTOR_USER" != "root" && -n "$DOCTOR_HOME" && -f "${DOCTOR_HOME}/.config/inferbench/client.env" ]] && command -v su >/dev/null 2>&1; then
+      if ! DOCTOR_OUT="$(su -s /bin/sh "$DOCTOR_USER" -c "HOME='${DOCTOR_HOME}' '${INSTALL_ROOT}/bin/inferbench' doctor")"; then
         printf '%s\n' "$DOCTOR_OUT" >&2
         echo "ERROR: installed services failed readiness checks as ${DOCTOR_USER}" >&2
         exit 1

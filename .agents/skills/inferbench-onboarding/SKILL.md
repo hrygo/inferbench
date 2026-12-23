@@ -12,7 +12,7 @@ Use this skill when a new operator or local AI agent joins an existing InferBenc
 - Control Plane URL env: `INFERBENCH_CONTROL_URL` (use the LAN/reachable URL, not `127.0.0.1` when running on a separate user workstation)
 - Personal token env: `INFERBENCH_TOKEN`
 - Auth header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
-- Discovery endpoints: `GET /v1/agent/manifest` and `GET /v1/agent/bundle`
+- Discovery endpoints: `GET /v1/agent/manifest`, `GET /v1/agent/agents-md` and `GET /v1/agent/bundle`
 
 ## Quick Setup Flow
 
