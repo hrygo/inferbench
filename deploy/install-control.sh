@@ -140,6 +140,115 @@ seed_agent_kits() {
     fi
   done
 }
+
+validate_embedded_agent_bank() {
+  local root="$1"
+  local bank="${root}/agent-packages"
+  local sums="${bank}/SHA256SUMS"
+  local line="" sum rel name arch path actual seen=" "
+  AGENT_BANK_ENTRIES=()
+  AGENT_BANK_SHA256S=()
+  if [[ ! -d "$bank" || -L "$bank" ]]; then
+    echo "ERROR: installer is missing the embedded all-platform agent bank ${bank}" >&2
+    return 1
+  fi
+  if [[ ! -f "$sums" || -L "$sums" ]]; then
+    echo "ERROR: embedded agent bank is missing SHA256SUMS" >&2
+    return 1
+  fi
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    echo "ERROR: sha256sum is required to verify the embedded agent bank" >&2
+    return 1
+  fi
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -n "$line" ]] || continue
+    if [[ ! "$line" =~ ^([0-9a-f]{64})\ \ ([A-Za-z0-9._/-]+)$ ]]; then
+      echo "ERROR: malformed embedded agent SHA256SUMS line: ${line}" >&2
+      return 1
+    fi
+    sum="${BASH_REMATCH[1]}"
+    rel="${BASH_REMATCH[2]}"
+    if [[ "$rel" == /* || "/$rel/" == *"/../"* || "/$rel/" == *"/./"* || "$rel" == *"//"* ]]; then
+      echo "ERROR: unsafe embedded agent path: ${rel}" >&2
+      return 1
+    fi
+    if [[ ! "$rel" =~ ^(x86_64|aarch64)/[A-Za-z0-9._-]+$ ]]; then
+      echo "ERROR: unexpected embedded agent archive path: ${rel}" >&2
+      return 1
+    fi
+    arch="${rel%%/*}"
+    name="${rel#*/}"
+    if [[ ! "$name" =~ ^inferbench-agent-${arch}-[0-9]{8}\.tar\.gz$ ]]; then
+      echo "ERROR: unexpected embedded agent archive name: ${rel}" >&2
+      return 1
+    fi
+    path="${bank}/${rel}"
+    if [[ ! -f "$path" || -L "$path" ]]; then
+      echo "ERROR: embedded agent archive missing or not a regular file: ${rel}" >&2
+      return 1
+    fi
+    actual="$(sha256sum "$path" | awk '{print $1}')"
+    if [[ "$actual" != "$sum" ]]; then
+      echo "ERROR: embedded agent SHA-256 mismatch: ${rel}" >&2
+      return 1
+    fi
+    if [[ "$seen" == *" ${arch} "* ]]; then
+      echo "ERROR: duplicate embedded agent architecture: ${arch}" >&2
+      return 1
+    fi
+    seen="${seen}${arch} "
+    AGENT_BANK_ENTRIES+=("$rel")
+    AGENT_BANK_SHA256S+=("$sum")
+  done < "$sums"
+  if (( ${#AGENT_BANK_ENTRIES[@]} == 0 )); then
+    echo "ERROR: embedded agent bank contains no packages" >&2
+    return 1
+  fi
+}
+
+seed_full_platform_agent_bank() {
+  local root="$1" dest_dir="$2" rel src dest expected actual idx
+  if ! validate_embedded_agent_bank "$root"; then return 1; fi
+  if ! mkdir -p "$dest_dir" 2>/dev/null; then
+    echo "ERROR: cannot create agent package directory ${dest_dir}" >&2
+    return 1
+  fi
+  for idx in "${!AGENT_BANK_ENTRIES[@]}"; do
+    rel="${AGENT_BANK_ENTRIES[$idx]}"
+    expected="${AGENT_BANK_SHA256S[$idx]}"
+    src="${root}/agent-packages/${rel}"
+    seed_agent_package_file "$src" "$dest_dir"
+    dest="${dest_dir}/${rel##*/}"
+    if [[ ! -f "$dest" || -L "$dest" ]]; then
+      echo "ERROR: failed to seed embedded agent package: ${rel}" >&2
+      return 1
+    fi
+    actual="$(sha256sum "$dest" | awk '{print $1}')"
+    if [[ "$actual" != "$expected" ]]; then
+      echo "ERROR: seeded agent package failed SHA-256 verification: ${rel}" >&2
+      return 1
+    fi
+  done
+}
+
+verify_platform_agent_coverage() {
+  local dest_dir="$1" path name arch found_x86=0 found_aarch64=0
+  for path in "${dest_dir}"/*; do
+    [[ -f "$path" && ! -L "$path" ]] || continue
+    name="${path##*/}"
+    case "$name" in
+      *.tar.gz|*.run) ;;
+      *) continue ;;
+    esac
+    arch="$(kit_arch_from_name "$name")"
+    if [[ "$arch" == "x86_64" ]]; then found_x86=1; fi
+    if [[ "$arch" == "aarch64" ]]; then found_aarch64=1; fi
+  done
+  if (( found_x86 == 0 || found_aarch64 == 0 )); then
+    echo "ERROR: agent package bank is not all-platform (x86_64=${found_x86}, aarch64=${found_aarch64}) in ${dest_dir}" >&2
+    return 1
+  fi
+}
 # <<< agent-kits-seeding
 
 while [[ $# -gt 0 ]]; do
@@ -389,6 +498,37 @@ if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
 fi
 
 echo "OK: [control] runtime and dependencies verified (arch=${HOST_ARCH})"
+
+# Canonical installers carry the opposite-architecture agent bank.  Validate it
+# before making any host/service changes and seed both architectures so remote
+# heterogeneous nodes can be deployed without network access or manual upload.
+PAYLOAD_ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+REQUIRE_AGENT_BANK="${INFERBENCH_REQUIRE_AGENT_BANK:-0}"
+if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
+  MANIFEST_AGENT_BANK="$("$RUNTIME_PYTHON" -c 'import json, sys; manifest = json.load(open(sys.argv[1], encoding="utf-8")); print("1" if manifest.get("agent_packages") else "0")' "${REL_DIR}/kit_manifest.json")"
+  if [[ "$MANIFEST_AGENT_BANK" == "1" ]]; then REQUIRE_AGENT_BANK=1; fi
+fi
+if [[ "$REQUIRE_AGENT_BANK" == "1" ]]; then
+  if ! seed_full_platform_agent_bank "$PAYLOAD_ROOT" "$AGENT_KITS_DIR"; then
+    echo "ERROR: installer agent bank validation failed" >&2
+    exit 1
+  fi
+fi
+INSTALLER_SOURCE_DIR="${INFERBENCH_INSTALLER_DIR:-}"
+if [[ -z "$INSTALLER_SOURCE_DIR" ]]; then
+  INSTALLER_SOURCE_DIR="$(dirname -- "$KIT_TAR")"
+fi
+seed_agent_kits "$AGENT_KITS_DIR" "$INSTALLER_SOURCE_DIR" "${INFERBENCH_INSTALLER_PATH:-}"
+if [[ -z "${INFERBENCH_INSTALLER_PATH:-}" ]]; then
+  case "$(basename -- "$KIT_TAR")" in
+    inferbench-offline-kit-*.tar.gz|inferbench-installer-*.tar.gz) seed_agent_package_file "$KIT_TAR" "$AGENT_KITS_DIR" ;;
+  esac
+fi
+if [[ "$REQUIRE_AGENT_BANK" == "1" ]] && ! verify_platform_agent_coverage "$AGENT_KITS_DIR"; then
+  echo "ERROR: installer did not seed complete x86_64 and aarch64 agent packages" >&2
+  exit 1
+fi
+
 if [[ -z "$CLUSTER_TOKEN" && -f "$ENV_FILE" ]]; then
   CLUSTER_TOKEN="$("$RUNTIME_PYTHON" - "$ENV_FILE" <<'PY'
 import shlex, sys
@@ -871,19 +1011,6 @@ fi
 
 if [[ -n "${DSH_SKILLS_TARGET:-}" ]]; then
   link_skills_bundle "$DSH_SKILLS_TARGET"
-fi
-
-# Seed agent installers (sibling .run files and/or the offline kit tar) into the
-# control-plane kits directory so remote node deployment works out of the box.
-INSTALLER_SOURCE_DIR="${INFERBENCH_INSTALLER_DIR:-}"
-if [[ -z "$INSTALLER_SOURCE_DIR" ]]; then
-  INSTALLER_SOURCE_DIR="$(dirname -- "$KIT_TAR")"
-fi
-seed_agent_kits "$AGENT_KITS_DIR" "$INSTALLER_SOURCE_DIR" "${INFERBENCH_INSTALLER_PATH:-}"
-if [[ -z "${INFERBENCH_INSTALLER_PATH:-}" ]]; then
-  case "$(basename -- "$KIT_TAR")" in
-    inferbench-offline-kit-*.tar.gz) seed_agent_package_file "$KIT_TAR" "$AGENT_KITS_DIR" ;;
-  esac
 fi
 
 # Prune older releases beyond KEEP_RELEASES while preserving current & newly activated release.

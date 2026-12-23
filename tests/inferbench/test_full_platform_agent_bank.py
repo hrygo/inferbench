@@ -1,0 +1,120 @@
+"""Control-plane installation must validate and seed both platform agents."""
+
+from __future__ import annotations
+
+import hashlib
+import subprocess
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+CONTROL_INSTALLER = REPO_ROOT / "deploy" / "install-control.sh"
+
+
+def _seeding_block() -> str:
+    text = CONTROL_INSTALLER.read_text(encoding="utf-8")
+    start = text.index("# >>> agent-kits-seeding")
+    end = text.index("# <<< agent-kits-seeding") + len("# <<< agent-kits-seeding")
+    return text[start:end]
+
+
+def _write(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _make_bank(root: Path, arches: tuple[str, ...] = ("aarch64",)) -> Path:
+    bank = root / "agent-packages"
+    lines = []
+    for arch in arches:
+        relative = f"{arch}/inferbench-agent-{arch}-20261223.tar.gz"
+        payload = f"complete {arch} agent payload\n".encode()
+        _write(bank / relative, payload)
+        lines.append(f"{hashlib.sha256(payload).hexdigest()}  {relative}\n")
+    _write(bank / "SHA256SUMS", "".join(lines).encode())
+    return bank
+
+
+def _run_seed(tmp_path: Path, local_bytes: bytes = b"x86 local installer") -> subprocess.CompletedProcess[str]:
+    local = tmp_path / "inferbench-installer-x86_64-20261223.tar.gz"
+    _write(local, local_bytes)
+    dest = tmp_path / "kits"
+    script = tmp_path / "seed.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\n"
+        "set -euo pipefail\n"
+        + _seeding_block()
+        + '\nmkdir -p "$3"\nseed_full_platform_agent_bank "$2" "$3"\n'
+        + '\nseed_agent_package_file "$1" "$3" >/dev/null\n'
+        + '\nverify_platform_agent_coverage "$3"\n',
+        encoding="utf-8",
+    )
+    return subprocess.run(
+        ["bash", str(script), str(local), str(tmp_path), str(dest)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_installer_bank_seeds_complete_opposite_arch_and_local_pair(tmp_path: Path) -> None:
+    _make_bank(tmp_path)
+    result = _run_seed(tmp_path)
+    assert result.returncode == 0, result.stderr
+    names = {path.name for path in (tmp_path / "kits").iterdir()}
+    assert names == {
+        "inferbench-installer-x86_64-20261223.tar.gz",
+        "inferbench-agent-aarch64-20261223.tar.gz",
+    }
+
+
+def test_tampered_embedded_agent_fails_sha256_validation_before_seeding(tmp_path: Path) -> None:
+    _make_bank(tmp_path)
+    agent = tmp_path / "agent-packages" / "aarch64" / "inferbench-agent-aarch64-20261223.tar.gz"
+    agent.write_bytes(agent.read_bytes() + b"tamper")
+    result = _run_seed(tmp_path)
+    assert result.returncode != 0
+    assert "SHA-256 mismatch" in result.stderr
+    assert not (tmp_path / "kits" / agent.name).exists()
+
+
+@pytest.mark.parametrize(
+    "bad_relative",
+    ["../escape.tar.gz", "aarch64/../../escape.tar.gz", "/tmp/escape.tar.gz", "arm/inferbench-agent-arm-20261223.tar.gz"],
+)
+def test_malformed_or_unsafe_bank_paths_are_rejected(tmp_path: Path, bad_relative: str) -> None:
+    _write(
+        tmp_path / "agent-packages" / "SHA256SUMS",
+        f"{'a' * 64}  {bad_relative}\n".encode(),
+    )
+    result = _run_seed(tmp_path)
+    assert result.returncode != 0
+    assert "ERROR" in result.stderr
+
+
+def test_missing_required_architecture_coverage_fails(tmp_path: Path) -> None:
+    _make_bank(tmp_path)
+    result = _run_seed(tmp_path)
+    assert result.returncode == 0
+    # Remove the seeded opposite-arch agent and prove a local-only directory is
+    # not mistaken for complete all-platform coverage.
+    (tmp_path / "kits" / "inferbench-agent-aarch64-20261223.tar.gz").unlink()
+    script = tmp_path / "verify.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + _seeding_block()
+        + '\nverify_platform_agent_coverage "$1"\n',
+        encoding="utf-8",
+    )
+    verify = subprocess.run(["bash", str(script), str(tmp_path / "kits")], capture_output=True, text=True)
+    assert verify.returncode != 0
+    assert "not all-platform" in verify.stderr
+
+
+def test_install_control_requires_manifest_bank_coverage_before_state_changes() -> None:
+    text = CONTROL_INSTALLER.read_text(encoding="utf-8")
+    assert 'manifest.get("agent_packages")' in text
+    assert 'seed_full_platform_agent_bank "$PAYLOAD_ROOT" "$AGENT_KITS_DIR"' in text
+    assert 'verify_platform_agent_coverage "$AGENT_KITS_DIR"' in text
+    assert text.index("seed_full_platform_agent_bank") < text.index("Starting control plane service")
