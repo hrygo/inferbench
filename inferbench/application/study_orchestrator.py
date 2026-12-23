@@ -6,7 +6,9 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
@@ -63,14 +65,35 @@ class StudyOrchestrator:
         self.preflight = preflight
         self.comparator = comparator
         self.runner = runner
-        self._secret = (secret or secrets.token_hex(32)).encode("utf-8")
+        if secret is not None:
+            self._secret = str(secret).encode("utf-8")
+        else:
+            getter = getattr(repo, "get_or_create_gate_secret", None)
+            if callable(getter):
+                resolved = str(getter())
+            else:
+                resolved = str(getattr(repo, "_study_gate_secret", "") or "")
+                if not resolved and repo is not None:
+                    resolved = secrets.token_hex(32)
+                    try:
+                        repo._study_gate_secret = resolved
+                    except Exception:
+                        pass
+                if not resolved:
+                    resolved = os.environ.get("INFERBENCH_STUDY_GATE_SECRET", "") or secrets.token_hex(32)
+            self._secret = resolved.encode("utf-8")
         self.lease_releaser = lease_releaser
         self.event_callback = event_callback
         self.is_node_busy = is_node_busy or (lambda _node: False)
         self.lease_acquirer = lease_acquirer
         self.max_retries = int(max_retries)
         self.gate_token_ttl_sec = int(gate_token_ttl_sec)
-        self._stable_ready: dict[str, int] = {}
+        self._stable_ready: dict[str, Any] = {}
+        self._state_lock = threading.RLock()
+
+    def _clear_stable_ready(self, study_id: str) -> None:
+        with self._state_lock:
+            self._stable_ready.pop(study_id, None)
 
     def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_callback:
@@ -264,6 +287,7 @@ class StudyOrchestrator:
         approved_wave_arms: list[dict[str, Any]] | None = None,
         target_arm_ref: str | None = None,
         switch_mode_override: str | None = None,
+        actor_name: str = "human",
     ) -> Any:
         bundle = self.repo.get_study(study_id)
         study = bundle.study
@@ -288,12 +312,14 @@ class StudyOrchestrator:
                 expected_fingerprint_hash=expected_fp,
             ):
                 raise PermissionError("invalid or expired gate_token")
-            return self._complete_arm_switch_resume(
+            resumed = self._complete_arm_switch_resume(
                 study_id,
                 expected_version=expected_version,
                 target_arm_ref=arm.arm_id,
                 switch_mode_override=switch_mode_override,
             )
+            self._emit("study.resumed", {"study_id": study_id, "actor": actor_name, "resource_version": resumed.resource_version})
+            return resumed
         if study.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
             wave_id = str(study.pending_target_id or "")
 
@@ -315,6 +341,7 @@ class StudyOrchestrator:
                 updates={"gate_token_hash": None},
             )
             self._emit_status(study_id, from_status, out_study)
+            self._emit("study.resumed", {"study_id": study_id, "actor": actor_name, "resource_version": out_study.resource_version})
             return out_study
         if study.pending_gate_kind in (
             PendingGateKind.WAIVER_REQUIRED,
@@ -338,6 +365,7 @@ class StudyOrchestrator:
             updates={"gate_token_hash": None},
         )
         self._emit_status(study_id, from_status, out_study)
+        self._emit("study.resumed", {"study_id": study_id, "actor": actor_name, "resource_version": out_study.resource_version})
         return out_study
 
     @staticmethod
@@ -436,7 +464,7 @@ class StudyOrchestrator:
         self._emit("study.arm.preflight_done", {"study_id": study_id, "arm_id": arm.arm_id, "passed": passed})
         return {"arm_id": arm.arm_id, "passed": passed, "checks": report["checks"]}
 
-    def retry_arm(self, study_id: str, arm_ref: str, *, expected_version: int) -> dict[str, Any]:
+    def retry_arm(self, study_id: str, arm_ref: str, *, expected_version: int, actor_name: str = "human") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         if bundle.study.resource_version != int(expected_version):
             raise OptimisticLockError("study resource_version mismatch")
@@ -449,7 +477,8 @@ class StudyOrchestrator:
             raise ValueError("arm retry limit reached")
         if bundle.study.status == StudyStatus.WAITING_GATE:
             self.repo.transition_study(
-                study_id, expected_version=expected_version, new_status=StudyStatus.RUNNING
+                study_id, expected_version=expected_version, new_status=StudyStatus.RUNNING,
+                updates={"gate_token_hash": None},
             )
         elif bundle.study.status not in (StudyStatus.RUNNING, StudyStatus.PREFLIGHT):
             raise ValueError("study status does not allow arm retry")
@@ -466,9 +495,10 @@ class StudyOrchestrator:
                 expected_version=self.repo.get_study(study_id).study.resource_version,
                 new_status=StudyStatus.RUNNING,
             )
+        self._emit("study.arm.retry_requested", {"study_id": study_id, "arm_id": arm.arm_id, "actor": actor_name})
         return {"study": self.repo.get_study(study_id).study.to_dict(), "arm": arm2.to_dict()}
 
-    def skip_arm(self, study_id: str, arm_ref: str, *, expected_version: int, reason: str = "") -> dict[str, Any]:
+    def skip_arm(self, study_id: str, arm_ref: str, *, expected_version: int, reason: str = "", actor_name: str = "human") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         if bundle.study.resource_version != int(expected_version):
             raise OptimisticLockError("study resource_version mismatch")
@@ -489,6 +519,7 @@ class StudyOrchestrator:
             },
         )
         cur = self.repo.get_study(study_id).study
+        self._emit("study.arm.skipped", {"study_id": study_id, "arm_id": arm.arm_id, "actor": actor_name, "reason": reason})
         return {"study": cur.to_dict(), "arm": arm2.to_dict()}
 
     def abort_study(
@@ -499,26 +530,23 @@ class StudyOrchestrator:
             raise OptimisticLockError("study resource_version mismatch")
         active_runs: list[StudyArmRun] = [r for r in bundle.arm_runs if r.is_active]
         if hasattr(self.repo, "cancel_active_arm_runs"):
-            self.repo.cancel_active_arm_runs(study_id)
+            self.repo.cancel_active_arm_runs(study_id, expected_study_version=expected_version)
         else:
             for arm in bundle.arms:
                 if arm.status in (ArmStatus.EXECUTING, ArmStatus.PREFLIGHT, ArmStatus.SWITCHING, ArmStatus.BLOCKED):
-                    try:
-                        self.repo.update_arm(
-                            study_id,
-                            arm.arm_id,
-                            expected_study_version=self.repo.get_study(study_id).study.resource_version,
-                            updates={"status": ArmStatus.ABORTED},
-                        )
-                    except Exception:
-                        pass
+                    self.repo.update_arm(
+                        study_id,
+                        arm.arm_id,
+                        expected_study_version=self.repo.get_study(study_id).study.resource_version,
+                        updates={"status": ArmStatus.ABORTED},
+                    )
         cur = self.repo.get_study(study_id)
         if cur.study.status not in (StudyStatus.ABORTED, StudyStatus.ARCHIVED):
             study = self.repo.transition_study(
                 study_id,
                 expected_version=cur.study.resource_version,
                 new_status=StudyStatus.ABORTED,
-                updates={"verdict_rationale": reason},
+                updates={"verdict_rationale": reason, "gate_token_hash": None},
             )
         else:
             study = cur.study
@@ -531,7 +559,7 @@ class StudyOrchestrator:
             "aborted_runs": [r.run_id for r in active_runs],
         }
 
-    def trigger_s4(self, study_id: str, arm_ref: str, *, expected_version: int) -> dict[str, Any]:
+    def trigger_s4(self, study_id: str, arm_ref: str, *, expected_version: int, actor_name: str = "human") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         if bundle.study.resource_version != int(expected_version):
             raise OptimisticLockError("study resource_version mismatch")
@@ -559,6 +587,7 @@ class StudyOrchestrator:
         )
         run = self.repo.attach_arm_run(run, expected_study_version=study.resource_version)
         study = self.repo.get_study(study_id).study
+        self._emit("study.s4.started", {"study_id": study_id, "arm_id": arm.arm_id, "run_id": run.run_id, "actor": actor_name})
         return {
             "study": study.to_dict(),
             "arm_id": arm.arm_id,
@@ -574,11 +603,13 @@ class StudyOrchestrator:
         if int(ver) != bundle.study.resource_version:
             raise OptimisticLockError("study resource_version mismatch")
         status = S4VerificationStatus.PASSED if passed else S4VerificationStatus.FAILED
-        self.repo.update_study(
+        updated = self.repo.update_study(
             study_id, expected_version=bundle.study.resource_version, updates={"s4_verification_status": status}
         )
         if hasattr(self.repo, "finish_s4_runs"):
-            self.repo.finish_s4_runs(study_id, "COMPLETED" if passed else "FAILED")
+            self.repo.finish_s4_runs(
+                study_id, "COMPLETED" if passed else "FAILED", expected_study_version=updated.resource_version
+            )
         cur = self.repo.get_study(study_id).study
         if passed:
             if cur.status != StudyStatus.COMPLETED:
@@ -651,24 +682,27 @@ class StudyOrchestrator:
         study = bundle.study
         if study.status != StudyStatus.WAITING_GATE:
             return {"ready": False, "status": study.status.value}
+        if study.pending_gate_kind != PendingGateKind.ARM_SWITCH:
+            return {"ready": False, "status": "unsupported_gate_kind", "pending_gate_kind": study.pending_gate_kind.value}
         arm = bundle.find_arm(study.pending_target_id or "")
         if arm is None or arm.status != ArmStatus.SWITCHING:
             return {"ready": False, "status": "not_switching"}
         if self.is_node_busy(node_id):
-            self._stable_ready.pop(study_id, None)
+            self._clear_stable_ready(study_id)
             return {"ready": False, "reason": "lease_conflict"}
         gate_report = dict(arm.preflight_report or {})
         if "_gate_expected_fingerprint_hash" not in gate_report:
-            self._stable_ready.pop(study_id, None)
+            self._clear_stable_ready(study_id)
             return {"ready": False, "reason": "fingerprint_mismatch"}
         expected_fp = str(gate_report.get("_gate_expected_fingerprint_hash") or "")
         if current_fingerprint_hash != expected_fp:
-            self._stable_ready.pop(study_id, None)
+            self._clear_stable_ready(study_id)
             return {"ready": False, "reason": "fingerprint_mismatch"}
         key = (node_id, current_fingerprint_hash)
-        prev = self._stable_ready.get(study_id)
-        count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("key") == key else 1
-        self._stable_ready[study_id] = {"key": key, "count": count}
+        with self._state_lock:
+            prev = self._stable_ready.get(study_id)
+            count = int(prev.get("count", 0)) + 1 if isinstance(prev, dict) and prev.get("key") == key else 1
+            self._stable_ready[study_id] = {"key": key, "count": count}
         if count < 2:
             return {
                 "ready": False,
@@ -697,10 +731,10 @@ class StudyOrchestrator:
                 )
             else:
                 self.resume(study_id, expected_version=study.resource_version)
-            self._stable_ready.pop(study_id, None)
+            self._clear_stable_ready(study_id)
             return {"ready": True, "auto_resumed": True}
         except (LeaseConflictError, OptimisticLockError, PermissionError) as exc:
-            self._stable_ready.pop(study_id, None)
+            self._clear_stable_ready(study_id)
             self._emit("study.waiting_gate", {"study_id": study_id, "arm_id": arm.arm_id, "error": str(exc)})
             return {"ready": False, "auto_resumed": False, "reason": "lease_conflict"}
 

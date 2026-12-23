@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import math
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
+from types import MappingProxyType
 from typing import Any
 
 from inferbench.domain.models import GateVerdict, NormalizedBenchResult
@@ -103,17 +105,60 @@ class GuardrailPolicy:
     p1_slo_targets: dict[str, dict[str, float]]
     noise_floor_pct: float
 
+    @staticmethod
+    def _comparable(value: Any) -> Any:
+        if isinstance(value, MappingProxyType):
+            return {str(k): GuardrailPolicy._comparable(v) for k, v in value.items()}
+        if isinstance(value, dict):
+            return {str(k): GuardrailPolicy._comparable(v) for k, v in value.items()}
+        return value
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, GuardrailPolicy):
+            return NotImplemented
+        return all(
+            self._comparable(getattr(self, f.name)) == self._comparable(getattr(other, f.name))
+            for f in fields(self)
+        )
+
     def __init__(self, p0_safety_floor: Any = None, p0_quality_gates: Any = None,
                  p1_slo_targets: dict[str, dict[str, float]] | None = None,
                  noise_floor_pct: float = 3.0, **kwargs: Any) -> None:
+        def number(name: str, value: Any, *, integer: bool = False, minimum: float | None = None,
+                   maximum: float | None = None) -> float | int:
+            if isinstance(value, bool):
+                raise ValueError(f"{name} must be a finite number, not bool")
+            try:
+                num = float(value)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"{name} must be a finite number") from exc
+            if not math.isfinite(num):
+                raise ValueError(f"{name} must be finite")
+            if integer:
+                if not num.is_integer():
+                    raise ValueError(f"{name} must be an integer")
+                num = int(num)
+            if minimum is not None and num < minimum:
+                raise ValueError(f"{name} must be >= {minimum}")
+            if maximum is not None and num > maximum:
+                raise ValueError(f"{name} must be <= {maximum}")
+            return num
+
+        def freeze(value: Any) -> Any:
+            if isinstance(value, dict):
+                return MappingProxyType({str(k): freeze(v) for k, v in value.items()})
+            return value
+
+        if p0_safety_floor is not None and not isinstance(p0_safety_floor, dict):
+            raise ValueError("p0_safety_floor must be an object")
         floor = dict(p0_safety_floor or {})
         def pick(name: str, default: Any) -> Any:
             return kwargs[name] if name in kwargs else floor.get(name, default)
-        object.__setattr__(self, "error_count_max", int(pick("error_count_max", 0)))
-        object.__setattr__(self, "retracted_delta_max", int(pick("retracted_delta_max", 0)))
-        object.__setattr__(self, "ttft_gt_120s_count_max", int(pick("ttft_gt_120s_count_max", 0)))
-        object.__setattr__(self, "hbm_peak_pct_max", float(pick("hbm_peak_pct_max", 92.0)))
-        object.__setattr__(self, "ram_peak_pct_max", float(pick("ram_peak_pct_max", 85.0)))
+        object.__setattr__(self, "error_count_max", int(number("error_count_max", pick("error_count_max", 0), integer=True, minimum=0, maximum=0)))
+        object.__setattr__(self, "retracted_delta_max", int(number("retracted_delta_max", pick("retracted_delta_max", 0), integer=True, minimum=0, maximum=0)))
+        object.__setattr__(self, "ttft_gt_120s_count_max", int(number("ttft_gt_120s_count_max", pick("ttft_gt_120s_count_max", 0), integer=True, minimum=0, maximum=0)))
+        object.__setattr__(self, "hbm_peak_pct_max", float(number("hbm_peak_pct_max", pick("hbm_peak_pct_max", 92.0), minimum=0.0, maximum=HBM_PEAK_PCT_LIMIT)))
+        object.__setattr__(self, "ram_peak_pct_max", float(number("ram_peak_pct_max", pick("ram_peak_pct_max", 85.0), minimum=0.0, maximum=RAM_PEAK_PCT_LIMIT)))
         if self.error_count_max > 0 or self.retracted_delta_max > 0 or self.ttft_gt_120s_count_max > 0:
             raise ValueError("P0 safety floor cannot be loosened")
         if self.hbm_peak_pct_max > HBM_PEAK_PCT_LIMIT or self.ram_peak_pct_max > RAM_PEAK_PCT_LIMIT:
@@ -128,19 +173,76 @@ class GuardrailPolicy:
                 if kwargs[flat] is not None:
                     quality[flat] = kwargs[flat]
         if quality is not None:
-            if int(quality.get("tag_leak_count_max", 0)) > 0 or int(quality.get("empty_content_count_max", 0)) > 0 or int(quality.get("ufffd_count_max", 0)) > 0:
-                raise ValueError("P0 quality integer ceilings cannot be loosened above zero")
-        object.__setattr__(self, "quality_gates", quality)
+            if not isinstance(quality, dict):
+                raise ValueError("p0_quality_gates must be an object")
+            for count_key in ("tag_leak_count_max", "empty_content_count_max", "ufffd_count_max"):
+                if count_key in quality:
+                    number(count_key, quality[count_key], integer=True, minimum=0, maximum=0)
+            for key in ("dp_accept_spread_max",):
+                if key in quality:
+                    number(key, quality[key], minimum=0.0)
+            if "lcb45_delta_vs_quality_anchor_min" in quality:
+                number("lcb45_delta_vs_quality_anchor_min", quality["lcb45_delta_vs_quality_anchor_min"])
+            for key, value in quality.items():
+                if key in {"tag_leak_count_max", "empty_content_count_max", "ufffd_count_max", "dp_accept_spread_max", "lcb45_delta_vs_quality_anchor_min"}:
+                    continue
+                parsed = number(str(key), value, minimum=0.0 if str(key).endswith("_max") else None)
+                quality[str(key)] = parsed
+            quality = {str(k): v for k, v in quality.items()}
+        object.__setattr__(self, "quality_gates", freeze(quality) if quality is not None else None)
         defaults = {
             "s2b_tpot_p95_ms": {"green_max": 45.0, "yellow_max": 50.0},
             "s2b_hot_cache_hit_rate": {"green_min": 0.90, "yellow_min": 0.85},
-            "s3_short_ttft_p95_regression_pct": {"yellow_max": 20.0},
+            "s3_short_ttft_p95_regression_pct": {"green_max": 20.0, "yellow_max": 20.0},
         }
         merged = {k: dict(v) for k, v in defaults.items()}
-        for key, val in (p1_slo_targets or {}).items():
-            merged[str(key)] = dict(val) if isinstance(val, dict) else {"green_max": float(val)}
-        object.__setattr__(self, "p1_slo_targets", merged)
-        object.__setattr__(self, "noise_floor_pct", float(noise_floor_pct))
+        for raw_key, val in (p1_slo_targets or {}).items():
+            key = str(raw_key)
+            if not key.strip():
+                raise ValueError("p1 SLO metric name must be non-empty")
+            if isinstance(val, dict):
+                band = dict(val)
+                if not band:
+                    raise ValueError(f"{key} SLO target cannot be empty")
+            elif isinstance(val, (int, float)) and not isinstance(val, bool):
+                default_band = defaults.get(key, {})
+                higher_is_better = any(k.endswith("_min") for k in default_band) or key.endswith("_min") or key.endswith("_rate")
+                band = {"green_min" if higher_is_better else "green_max": val}
+            else:
+                raise ValueError(f"{key} SLO target must be a numeric threshold or band")
+            allowed = {"green_min", "yellow_min", "green_max", "yellow_max"}
+            if set(band) - allowed:
+                raise ValueError(f"{key} SLO target has unknown band keys")
+            if any(k.endswith("_min") for k in band) and any(k.endswith("_max") for k in band):
+                raise ValueError(f"{key} SLO target mixes min and max directions")
+            for k, v in band.items():
+                band[k] = float(number(f"{key}.{k}", v, minimum=0.0))
+            effective = {**defaults.get(key, {}), **band}
+            if any(k.endswith("_min") for k in effective):
+                green = float(effective.get("green_min", effective.get("yellow_min")))
+                yellow = float(effective.get("yellow_min", green))
+                if green < yellow:
+                    raise ValueError(f"{key} min SLO requires green >= yellow")
+            elif any(k.endswith("_max") for k in effective):
+                green = float(effective.get("green_max", effective.get("yellow_max")))
+                yellow = float(effective.get("yellow_max", green))
+                if green > yellow:
+                    raise ValueError(f"{key} max SLO requires green <= yellow")
+            if key in defaults:
+                base = defaults[key]
+                if any(k.endswith("_min") for k in base):
+                    base_green = float(base.get("green_min", base.get("yellow_min")))
+                    base_yellow = float(base.get("yellow_min", base_green))
+                    if green < base_green or yellow < base_yellow:
+                        raise ValueError("P1 SLO targets cannot be loosened")
+                else:
+                    base_green = float(base.get("green_max", base.get("yellow_max")))
+                    base_yellow = float(base.get("yellow_max", base_green))
+                    if green > base_green or yellow > base_yellow:
+                        raise ValueError("P1 SLO targets cannot be loosened")
+            merged[key] = {**effective, **({"green_min": green, "yellow_min": yellow} if any(k.endswith("_min") for k in effective) else {"green_max": green, "yellow_max": yellow})}
+        object.__setattr__(self, "p1_slo_targets", freeze(merged))
+        object.__setattr__(self, "noise_floor_pct", float(number("noise_floor_pct", noise_floor_pct, minimum=0.0)))
 
     @property
     def p0_safety_floor(self) -> dict[str, Any]:
@@ -150,11 +252,11 @@ class GuardrailPolicy:
 
     @property
     def p0_quality_gates(self) -> dict[str, Any] | None:
-        return self.quality_gates
+        return None if self.quality_gates is None else {k: dict(v) if isinstance(v, MappingProxyType) else v for k, v in self.quality_gates.items()}
 
     def to_dict(self) -> dict[str, Any]:
-        return {"p0_safety_floor": self.p0_safety_floor, "p0_quality_gates": dict(self.quality_gates or {}),
-                "p1_slo_targets": self.p1_slo_targets, "noise_floor_pct": self.noise_floor_pct}
+        return {"p0_safety_floor": self.p0_safety_floor, "p0_quality_gates": self.p0_quality_gates or {},
+                "p1_slo_targets": {k: dict(v) for k, v in self.p1_slo_targets.items()}, "noise_floor_pct": self.noise_floor_pct}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> GuardrailPolicy:
@@ -334,8 +436,11 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
     checks = tuple(p0 + p1_checks)
     if not p0_ok:
         return GateEvaluation(GateVerdict.FAIL, checks, "FAIL_GUARDRAIL", p0_eval, p1_eval)
-    overall = GateVerdict.PASS if level == "GREEN" else GateVerdict.WARN
-    return GateEvaluation(overall, checks, f"PASS_{level}", p0_eval, p1_eval)
+    if level == "RED":
+        return GateEvaluation(GateVerdict.FAIL, checks, "FAIL_P1_SLO", p0_eval, p1_eval)
+    if level in ("YELLOW", "PENDING"):
+        return GateEvaluation(GateVerdict.WARN, checks, f"{level}_P1_SLO", p0_eval, p1_eval)
+    return GateEvaluation(GateVerdict.PASS, checks, "PASS", p0_eval, p1_eval)
 
 
 def evaluate_s1_topology_ab(

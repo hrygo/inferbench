@@ -95,19 +95,19 @@ def test_archive_and_delete_protect_run_backed_studies(tmp_path):
     archived = repo.archive_study("STU-ARCH", expected_study_version=1)
     assert archived.status == StudyStatus.ARCHIVED
     with pytest.raises(ValueError):
-        repo.delete_study("STU-ARCH")
+        repo.delete_study("STU-ARCH", expected_study_version=archived.resource_version)
     ver = repo.get_study("STU-T").study.resource_version
     repo.archive_study("STU-T", expected_study_version=ver)
     assert repo.get_study("STU-T").study.status == StudyStatus.ARCHIVED
     repo.attach_arm_run(StudyArmRun(arms[1].arm_id, "r1", 1, 1, "primary", "COMPLETED", True), expected_study_version=repo.get_study("STU-T").study.resource_version)
     with pytest.raises(ValueError):
-        repo.delete_study("STU-T")
+        repo.delete_study("STU-T", expected_study_version=repo.get_study("STU-T").study.resource_version)
 
 
 def test_lease_release_and_purge_clean_both_tables(tmp_path):
     repo = _repo(tmp_path)
     ex = repo._experiment_repo
-    lease = Lease("node-1", "run-1", "ik1", "ctrl", "2026-12-23T00:00:00Z", "2026-12-23T01:00:00Z")
+    lease = Lease("node-1", "run-1", "ik1", "ctrl", "2099-12-23T00:00:00Z", "2099-12-23T01:00:00Z")
     ex.acquire_lease(lease)
     with sqlite3.connect(repo._db_path) as conn:
         conn.execute("INSERT INTO lease_scopes (scope_id,node_id,service_id,run_id,experiment_id,idempotency_key,holder,owner_name,acquired_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)", ("s1", "node-1", "", "run-1", "e1", "ik1", "ctrl", "ctrl", lease.acquired_at, lease.expires_at))
@@ -115,11 +115,11 @@ def test_lease_release_and_purge_clean_both_tables(tmp_path):
     with sqlite3.connect(repo._db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM leases").fetchone()[0] == 0
         assert conn.execute("SELECT COUNT(*) FROM lease_scopes").fetchone()[0] == 0
-    old = Lease("node-2", "run-2", "ik2", "ctrl", "2026-12-23T00:00:00Z", "2026-12-23T00:30:00Z")
+    old = Lease("node-2", "run-2", "ik2", "ctrl", "2099-12-23T00:00:00Z", "2099-12-23T00:30:00Z")
     ex.acquire_lease(old)
     with sqlite3.connect(repo._db_path) as conn:
         conn.execute("INSERT INTO lease_scopes (scope_id,node_id,service_id,run_id,experiment_id,idempotency_key,holder,owner_name,acquired_at,expires_at) VALUES (?,?,?,?,?,?,?,?,?,?)", ("s2", "node-2", "", "run-2", "e1", "ik2", "ctrl", "ctrl", old.acquired_at, old.expires_at))
-    assert ex.purge_expired_leases("2026-12-23T01:00:00Z") == 1
+    assert ex.purge_expired_leases("2099-12-23T01:00:00Z") == 1
     with sqlite3.connect(repo._db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM lease_scopes").fetchone()[0] == 0
 
@@ -127,18 +127,18 @@ def test_lease_release_and_purge_clean_both_tables(tmp_path):
 def test_acquire_leases_atomic_all_or_nothing(tmp_path):
     repo = _repo(tmp_path)
     ex = repo._experiment_repo
-    held = Lease("node-2", "held", "ikh", "other", "2026-12-23T00:00:00Z", "2026-12-23T02:00:00Z")
+    held = Lease("node-2", "held", "ikh", "other", "2099-12-23T00:00:00Z", "2099-12-23T02:00:00Z")
     ex.acquire_lease(held)
     leases = [
-        Lease("node-2", "run-b", "ikb", "ctrl", "2026-12-23T00:10:00Z", "2026-12-23T01:00:00Z"),
-        Lease("node-1", "run-a", "ika", "ctrl", "2026-12-23T00:10:00Z", "2026-12-23T01:00:00Z"),
+        Lease("node-2", "run-b", "ikb", "ctrl", "2099-12-23T00:10:00Z", "2099-12-23T01:00:00Z"),
+        Lease("node-1", "run-a", "ika", "ctrl", "2099-12-23T00:10:00Z", "2099-12-23T01:00:00Z"),
     ]
     with pytest.raises(LeaseConflictError):
         ex.acquire_leases_atomic(leases)
     with sqlite3.connect(repo._db_path) as conn:
         assert conn.execute("SELECT COUNT(*) FROM leases WHERE node_id='node-1'").fetchone()[0] == 0
         assert conn.execute("SELECT run_id FROM leases WHERE node_id='node-2'").fetchone()[0] == "held"
-    ok = [Lease("node-1", "run-a", "ika", "ctrl", "2026-12-23T00:10:00Z", "2026-12-23T01:00:00Z")]
+    ok = [Lease("node-1", "run-a", "ika", "ctrl", "2099-12-23T00:10:00Z", "2099-12-23T01:00:00Z")]
     assert ex.acquire_leases_atomic(ok)[0].run_id == "run-a"
 
 

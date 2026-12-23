@@ -14,9 +14,20 @@ def _strip_comment(line: str) -> str:
     while i < len(line):
         ch = line[i]
         if quote:
-            if ch == quote and (i == 0 or line[i - 1] != "\\"):
+            if quote == "'" and ch == "'":
+                if i + 1 < len(line) and line[i + 1] == "'":
+                    i += 2
+                    continue
                 quote = None
-        elif ch in ("'", '"'):
+            elif quote == '"' and ch == '"':
+                slashes = 0
+                j = i - 1
+                while j >= 0 and line[j] == "\\":
+                    slashes += 1
+                    j -= 1
+                if slashes % 2 == 0:
+                    quote = None
+        elif ch in ("'", '"') and (i == 0 or line[i - 1] in " \t[{,:"):
             quote = ch
         elif ch in "[{":
             depth += 1
@@ -26,6 +37,10 @@ def _strip_comment(line: str) -> str:
             return line[:i].rstrip()
         i += 1
     return line.rstrip()
+
+
+def _is_dash_item(text: str) -> bool:
+    return text == "-" or text.startswith("- ") or text.startswith("-\t")
 
 
 def _split_top(text: str, sep: str) -> list[str]:
@@ -134,10 +149,10 @@ def _value(text: str) -> Any:
 def _load_block(lines: list[tuple[int, str]], pos: int, indent: int) -> tuple[Any, int]:
     if pos >= len(lines):
         return None, pos
-    is_list = lines[pos][1].startswith("-") and (len(lines[pos][1]) == 1 or lines[pos][1][1].isspace())
+    is_list = _is_dash_item(lines[pos][1])
     if is_list:
         out_list: list[Any] = []
-        while pos < len(lines) and lines[pos][0] == indent and lines[pos][1].startswith("-"):
+        while pos < len(lines) and lines[pos][0] == indent and _is_dash_item(lines[pos][1]):
             rest = lines[pos][1][1:].lstrip()
             pos += 1
             if not rest:
@@ -169,7 +184,7 @@ def _load_block(lines: list[tuple[int, str]], pos: int, indent: int) -> tuple[An
     out: dict[str, Any] = {}
     while pos < len(lines) and lines[pos][0] == indent:
         text = lines[pos][1]
-        if text.startswith("-"):
+        if _is_dash_item(text):
             break
         idx = _find_colon(text)
         if idx < 0:

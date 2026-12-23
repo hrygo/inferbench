@@ -29,7 +29,7 @@ def _ver(svc: Any, study_id: str) -> int:
 def _parse_run_label(text: str, fallback: str) -> tuple[str, str]:
     raw = str(text).strip()
     if ":" in raw:
-        run_id, label = raw.rsplit(":", 1)
+        run_id, _, label = raw.partition(":")
         return run_id.strip(), label.strip() or fallback
     return raw, fallback
 
@@ -282,25 +282,26 @@ def _cmd_promote(args: argparse.Namespace) -> int:
     bundle = svc.study_repo.get_study(args.study)
     updates: dict[str, Any] = {}
     if args.winner:
-        updates["winner_arm_ids"] = [bundle.find_arm(w).arm_id for w in args.winner if bundle.find_arm(w) is not None]
-        if not updates["winner_arm_ids"]:
-            raise KeyError(args.winner[0])
+        winner_ids: list[str] = []
+        for ref in args.winner:
+            arm = bundle.find_arm(ref)
+            if arm is None:
+                raise KeyError(ref)
+            winner_ids.append(arm.arm_id)
+        updates["winner_arm_ids"] = winner_ids
     if args.rollback_baseline:
         base = bundle.find_arm(args.rollback_baseline)
         if base is None:
             raise KeyError(args.rollback_baseline)
         updates["rollback_baseline_arm_id"] = base.arm_id
-    ver = bundle.study.resource_version
-    if updates:
-        updated = svc.study_repo.update_study(args.study, expected_version=ver, updates=updates)
-        ver = updated.resource_version
     result = svc.study_publication.promote(
         args.study,
-        expected_version=ver,
+        expected_version=bundle.study.resource_version,
         phase=args.phase or "all",
         idempotency_key=args.idempotency_key or "",
         supersedes_summary_sha256=args.supersedes or None,
         actor=args.actor or "human",
+        updates=updates,
     )
     _print_json(result)
     return 0 if result.get("ok", True) else 1
@@ -363,7 +364,7 @@ def register_study_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p.add_argument("--endpoint", default="")
     p.add_argument("--atom", action="append", default=[])
     p.set_defaults(func=_cmd_preflight)
-    p = _common(ss.add_parser("run", help="Start Study orchestration"))
+    p = _common(ss.add_parser("confirm", aliases=["run"], help="Confirm and start Study orchestration"))
     p.add_argument("--study", required=True)
     p.add_argument("--switch-mode", default="")
     p.add_argument("--auto-resume-if-idle", action="store_true")

@@ -547,10 +547,22 @@ class SealedRevision:
 
 def _as_rev_dict(value: Any) -> Any:
     if hasattr(value, "to_dict"):
-        return value.to_dict()
+        return _as_rev_dict(value.to_dict())
     if isinstance(value, Mapping):
-        return dict(value)
+        return {k: _as_rev_dict(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_rev_dict(v) for v in value]
+    if _dc_rev is not None and is_dataclass_rev(value) and not isinstance(value, type):
+        return {f.name: _as_rev_dict(getattr(value, f.name)) for f in fields_rev(value)}
     return value
+
+
+from dataclasses import fields as fields_rev  # noqa: E402
+from dataclasses import is_dataclass as is_dataclass_rev  # noqa: E402
+
+
+def _rev_json_default(value: Any) -> Any:
+    raise TypeError(f"unsupported study revision value type: {type(value).__name__}")
 
 
 def seal_study_revision(
@@ -580,7 +592,7 @@ def seal_study_revision(
     for key in ("tracks", "waves", "arms", "arm_runs", "waivers"):
         if isinstance(b, Mapping) and key in b:
             payload[key] = _sanitize_study_value(_as_rev_dict(b.get(key)))
-    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str).encode(
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_rev_json_default).encode(
         "utf-8"
     )
     digest = _hashlib_rev.sha256(canonical).hexdigest()

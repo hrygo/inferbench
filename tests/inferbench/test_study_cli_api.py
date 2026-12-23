@@ -85,7 +85,8 @@ def test_control_plane_http_client_study_mixin_paths_and_headers():
     client.list_studies(status="RUNNING")
     assert client.calls[-1][1] == "/v1/studies?status=RUNNING"
     client.resume_study("S", expected_version=5, token="a b")
-    assert client.calls[-1][1] == "/v1/studies/S/resume?token=a%20b"
+    assert client.calls[-1][1] == "/v1/studies/S/resume"
+    assert client.calls[-1][2]["body"] == {"token": "a b"}
 
 
 def test_cmd_api_routes_study_action_to_client():
@@ -223,7 +224,10 @@ def test_inline_backfill_create_marks_arms_completed_and_preserves_comparability
     assert {a["status"] for a in out["arms"]} == {"COMPLETED"}
     assert next(a for a in out["arms"] if a["label"] == "B0")["verdict_detail"]["comparability"] == "MATCH"
     unknown = svc.study_service.create({
-        **{**spec, "study_id": "STU-BF2", "run_summaries": {"A0": old, "B0": {**old, "agg_output_tps": 600.0}}},
+        **{**spec, "study_id": "STU-BF2", "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+            {"label": "A0", "role": "control", "backfill_run_id": "r1-bf2"},
+            {"label": "B0", "role": "challenger", "backfill_run_id": "r2-bf2"},
+        ]}]}], "run_summaries": {"A0": old, "B0": {**old, "agg_output_tps": 600.0}}},
         "name": "bf2",
     })
     b0 = next(a for a in unknown["arms"] if a["label"] == "B0")
@@ -330,4 +334,3 @@ def test_rest_promote_failure_is_structured_non_2xx_and_success_requires_ok(tmp_
         json={"phase": "all"},
     )
     assert replay.status_code == 200 and replay.json()["ok"] is True and replay.json()["idempotent"] is True
-

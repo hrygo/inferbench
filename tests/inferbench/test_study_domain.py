@@ -218,8 +218,8 @@ def test_comparator_uses_request_block_bootstrap_below_five_replicates():
             "B0": [_summary(agg_output_tps=600.0, wall_sec=10.0, total_allocated_gpus=1, tpot_p95_ms=40.0), _summary(agg_output_tps=600.0, wall_sec=10.0, total_allocated_gpus=1, tpot_p95_ms=40.0)],
         },
         traces={
-            "A0": [{"template_id": "t", "tpot_ms": 20.0} for _ in range(8)],
-            "B0": [{"template_id": "t", "tpot_ms": 40.0} for _ in range(8)],
+            "A0": [{"template_id": "t", "tpot_ms": 20.0} for _ in range(16)],
+            "B0": [{"template_id": "t", "tpot_ms": 40.0} for _ in range(16)],
         },
     )
     row = next(r for r in card.rows if r["label"] == "B0")
@@ -349,4 +349,3 @@ def test_p1_red_is_disqualified_and_only_pass_green_is_auto_promotable():
         card = MultiArmComparator().evaluate_study(bundle, run_summaries={"A0": base, "B0": cand})
         row = next(r for r in card.rows if r["label"] == "B0")
         assert row["verdict"] == expected and row["auto_promotable"] is auto
-

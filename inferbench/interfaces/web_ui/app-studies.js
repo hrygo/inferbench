@@ -4,7 +4,7 @@ const STUDY_STATUS_LABELS = {
   DRAFT: "草稿", PREFLIGHT: "预检中", RUNNING: "运行中", WAITING_GATE: "等待门禁", ANALYZING: "分析中",
   COMPLETED: "已完成", PROMOTED: "已晋级", ROLLED_BACK: "已回滚", FAILED: "失败", ABORTED: "已中止", ARCHIVED: "已归档"
 };
-const studyUi = { studies: [], current: "", scorecard: null, eventLog: [], busy: false };
+const studyUi = { studies: [], current: "", scorecard: null, eventLog: [], busy: false, pendingIdempotency: {} };
 
 function studyEsc(value) {
   return String(value === null || value === undefined ? "" : value)
@@ -194,7 +194,7 @@ function renderStudyScorecard() {
   if (!card) { host.innerHTML = "<div class=\"study-muted\">暂无记分卡</div>"; const svg = $("study-svg"); if (svg) svg.innerHTML = ""; return; }
   const rows = (card.rows || []).map((row) => {
     const m = row.metrics || {};
-    return "<tr><td>" + studyEsc(row.label || row.arm_id) + "</td><td>" + studyEsc(row.role || "") + "</td><td class=\"study-verdict study-verdict-" + studyEsc(row.verdict || "PENDING") + "\">" + studyEsc(row.verdict || "PENDING") + "</td><td>" + studyEsc(m.goodput_tok_s_per_gpu === undefined ? "not_measured" : m.goodput_tok_s_per_gpu) + "</td><td>" + studyEsc(m.s2b_tpot_p95_ms === undefined ? (m.tpot_p95_ms === undefined ? "not_measured" : m.tpot_p95_ms) : m.s2b_tpot_p95_ms) + "</td><td>" + studyEsc(m.error_count === undefined ? "—" : m.error_count) + "</td></tr>";
+    return "<tr><td>" + studyEsc(row.label || row.arm_id) + "</td><td>" + studyEsc(row.role || "") + "</td><td class=\"study-verdict study-verdict-" + studyEsc(row.verdict || "PENDING") + "\">" + studyEsc(row.verdict || "PENDING") + "</td><td>" + studyEsc(m.goodput_tok_s_per_gpu == null ? "not_measured" : m.goodput_tok_s_per_gpu) + "</td><td>" + studyEsc(m.s2b_tpot_p95_ms == null ? (m.tpot_p95_ms == null ? "not_measured" : m.tpot_p95_ms) : m.s2b_tpot_p95_ms) + "</td><td>" + studyEsc(m.error_count == null ? "—" : m.error_count) + "</td></tr>";
   }).join("");
   host.innerHTML = "<div class=\"study-card-head\"><b>终局裁决: " + studyEsc(card.final_verdict || "PENDING") + "</b><span>CI: " + studyEsc(card.ci_status || "not_available") + "</span><span>baseline: " + studyEsc(card.baseline_arm_id || "—") + "</span></div><div class=\"study-table-wrap\"><table class=\"study-table\"><thead><tr><th>Arm</th><th>Role</th><th>Verdict</th><th>Goodput tok/s/GPU</th><th>TPOT P95 ms</th><th>Error</th></tr></thead><tbody>" + (rows || "<tr><td colspan=\"6\">暂无臂数据</td></tr>") + "</tbody></table></div>";
   const svg = $("study-svg"); if (svg) svg.innerHTML = studyParetoSvg(card);
@@ -204,6 +204,17 @@ function studyRequirePublishOk(result) {
   if (result && result.ok === true) return result;
   const detail = result && (result.error || (result.publish_result && result.publish_result.error));
   throw new Error(detail || "Study 发布失败");
+}
+
+function studyIdempotencyKey(action, studyId, version, body) {
+  const text = [action, studyId, version, String(body || "")].join("|");
+  let h1 = 2166136261, h2 = 2246822519;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ code, 16777619) >>> 0;
+    h2 = Math.imul(h2 ^ code, 3266489917) >>> 0;
+  }
+  return "ui-" + h1.toString(16).padStart(8, "0") + h2.toString(16).padStart(8, "0");
 }
 
 async function studyAction(action) {
@@ -218,7 +229,7 @@ async function studyAction(action) {
       const detail = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
       version = Number(detail.study.resource_version || version); current && Object.assign(current, detail.study);
     }
-    const headers = { "Content-Type": "application/json", "X-Actor": "human", "If-Match": String(version), "Idempotency-Key": "ui-" + Date.now() + "-" + Math.random().toString(36).slice(2, 8) };
+    const headers = { "Content-Type": "application/json", "X-Actor": "human", "If-Match": String(version) };
     const arm = ($("study-arm") && $("study-arm").value.trim()) || "";
     const track = ($("study-track") && $("study-track").value.trim()) || "";
     const winner = ($("study-winner") && $("study-winner").value.trim()) || arm;
@@ -228,9 +239,10 @@ async function studyAction(action) {
     const waiverCode = ($("study-waiver-code") && $("study-waiver-code").value.trim()) || "COMPARABILITY_SUITE_MISMATCH";
     let url = "", options = { method: "POST", headers };
     if (action === "validate") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/validate"; options = { method: "POST", headers: { "X-Actor": "human", "Content-Type": "application/json" } }; }
+    else if (action === "preflight") { if (!arm) throw new Error("preflight 需要 arm"); url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/preflight?dry_run=true"; options.body = JSON.stringify({}); }
     else if (action === "scorecard") { await loadStudyScorecard(studyId, false); return; }
     else if (action === "confirm") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/confirm"; options.body = "{}"; }
-    else if (action === "resume") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/resume" + (token ? "?token=" + encodeURIComponent(token) : ""); options.body = JSON.stringify({ target_arm_ref: arm || null }); }
+    else if (action === "resume") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/resume"; options.body = JSON.stringify({ target_arm_ref: arm || null, token: token || null }); }
     else if (action === "retry") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/retry"; }
     else if (action === "skip") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/arms/" + encodeURIComponent(arm) + "/skip"; options.body = JSON.stringify({ reason }); }
     else if (action === "abort") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/abort"; options.body = JSON.stringify({ reason }); }
@@ -243,11 +255,17 @@ async function studyAction(action) {
       options.body = JSON.stringify({ phase, winner_arm_refs: winner ? winner.split(",").map((x) => x.trim()).filter(Boolean) : [], rollback_baseline_arm_ref: baseline || null });
     } else if (action === "rollback") { url = "/v1/studies/" + encodeURIComponent(studyId) + "/rollback"; options.body = JSON.stringify({ reason }); }
     else return;
+    const operation = action + "|" + studyId + "|" + String(options.body || "");
+    if (!["validate", "scorecard"].includes(action)) {
+      if (!studyUi.pendingIdempotency[operation]) studyUi.pendingIdempotency[operation] = studyIdempotencyKey(action, studyId, version, options.body);
+      headers["Idempotency-Key"] = studyUi.pendingIdempotency[operation];
+    }
     const result = await fetchJson(url, options);
     if (action.startsWith("promote-")) studyRequirePublishOk(result);
+    delete studyUi.pendingIdempotency[operation];
     studySetMessage(action + " 完成", false);
     if (result && result.result && result.result.study) studyUi.studies = studyUi.studies.map((s) => s.study_id === studyId ? result.result.study : s);
-    await loadStudies(); await loadStudy(studyId);
+    await loadStudies();
   } catch (err) { studySetMessage(friendlyError(err), true); } finally { studyUi.busy = false; }
 }
 
@@ -257,7 +275,7 @@ async function createStudyFromEditor() {
     const spec = parseStudyYaml(raw);
     const created = await fetchJson("/v1/studies", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(spec) });
     studyUi.current = String(created.study.study_id); studySetMessage("已创建 Study " + studyUi.current, false);
-    await loadStudies(); await loadStudy(studyUi.current);
+    await loadStudies();
   } catch (err) { studySetMessage(friendlyError(err), true); }
 }
 

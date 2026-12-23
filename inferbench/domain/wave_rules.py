@@ -2,14 +2,28 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
 VALID_OPS = ("lt", "lte", "gt", "gte", "eq", "in")
+_ARM_FIELDS = frozenset({
+    "arm_id", "seq_no", "label", "role", "switch_mode", "parent_arm_id", "parent_label",
+    "parent_ref", "service_id", "engine", "cli_params", "effective_server_info",
+    "routing_sensitivity_override", "lightweight_atoms", "purpose", "expected_goal",
+})
 
 
 def _is_scalar(value: Any) -> bool:
     return value is None or isinstance(value, (str, int, float, bool))
+
+
+def _is_number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(float(value))
+
+
+def _valid_wave_no(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 1
 
 
 def validate_rule_ast(node: Any) -> None:
@@ -41,6 +55,8 @@ def validate_rule_ast(node: Any) -> None:
     if op == "in":
         if not isinstance(value, list) or not all(_is_scalar(v) for v in value):
             raise ValueError("op=in requires a list of scalar values")
+    elif op in ("lt", "lte", "gt", "gte") and not _is_number(value):
+        raise ValueError(f"op={op} requires a finite numeric scalar")
     elif not _is_scalar(value) or isinstance(value, list):
         raise ValueError(f"op={op} requires a scalar value")
 
@@ -49,10 +65,46 @@ def validate_spawn_rules(rules: Sequence[Mapping[str, Any]]) -> None:
     for rule in rules:
         if not isinstance(rule, Mapping):
             raise ValueError("spawn rule must be an object")
+        if set(rule) - {"when", "propose_arms"}:
+            raise ValueError("spawn rule has unexpected keys")
         validate_rule_ast(rule.get("when"))
         arms = rule.get("propose_arms")
         if not isinstance(arms, list) or not arms:
             raise ValueError("spawn rule requires propose_arms")
+        labels: set[str] = set()
+        for arm in arms:
+            if not isinstance(arm, Mapping):
+                raise ValueError("propose_arms entries must be objects")
+            if set(arm) - _ARM_FIELDS:
+                raise ValueError("propose_arms entry has unexpected keys")
+            label = arm.get("label")
+            if not isinstance(label, str) or not label.strip():
+                raise ValueError("propose_arms entry requires a non-empty string label")
+            if label in labels:
+                raise ValueError(f"duplicate proposed arm label: {label}")
+            labels.add(label)
+            if "role" in arm and arm["role"] not in ("control", "challenger", "quality_anchor", "finalist"):
+                raise ValueError("propose_arms entry has invalid role")
+            if "engine" in arm and (not isinstance(arm["engine"], str) or not arm["engine"].strip()):
+                raise ValueError("propose_arms entry has invalid engine")
+            for key in ("cli_params", "effective_server_info", "parent_ref"):
+                if key in arm and arm[key] is not None and not isinstance(arm[key], Mapping):
+                    raise ValueError(f"propose_arms entry {key} must be an object")
+            atoms = arm.get("lightweight_atoms")
+            if atoms is not None and (
+                not isinstance(atoms, list) or not all(isinstance(a, str) and a.strip() for a in atoms)
+            ):
+                raise ValueError("propose_arms lightweight_atoms must be a list of strings")
+            ref = arm.get("parent_ref")
+            if isinstance(ref, Mapping):
+                kind = ref.get("kind")
+                track = ref.get("track")
+                if kind not in ("track_winner", "wave_winner") or not isinstance(track, str) or not track.strip():
+                    raise ValueError("propose_arms parent_ref has invalid kind or track")
+                if kind == "wave_winner":
+                    wave_nos = ref.get("wave_nos")
+                    if not isinstance(wave_nos, list) or not wave_nos or not all(_valid_wave_no(n) for n in wave_nos):
+                        raise ValueError("parent_ref wave_nos must contain positive integers")
 
 
 def evaluate_leaf(
@@ -79,6 +131,8 @@ def evaluate_leaf(
             return actual in expected
         if op == "eq":
             return actual == expected
+        if not _is_number(actual) or not _is_number(expected):
+            return False
         if op == "lt":
             return float(actual) < float(expected)
         if op == "lte":
@@ -145,11 +199,17 @@ def parent_edges(
             target_arm = by_id.get(str(arm["parent_arm_id"]))
             if target_arm is None:
                 raise ValueError("parent_arm_id target does not exist")
-            edges[label].add(str(target_arm.get("label")))
+            target_label = target_arm.get("label")
+            if not isinstance(target_label, str) or not target_label.strip():
+                raise ValueError("parent_arm_id target has no label")
+            edges[label].add(target_label)
         ref = arm.get("parent_ref")
         if isinstance(ref, Mapping):
             kind = ref.get("kind")
-            track = str(ref.get("track", ""))
+            raw_track = ref.get("track", "")
+            if not isinstance(raw_track, str) or not raw_track.strip():
+                raise ValueError("parent_ref track must be a non-empty string")
+            track = raw_track
             if kind == "track_winner":
                 if track_wave_labels is not None and track not in track_wave_labels:
                     raise ValueError(f"parent_ref track does not exist: {track}")
@@ -158,15 +218,15 @@ def parent_edges(
                         edges[label].update(labels)
             elif kind == "wave_winner":
                 wave_nos = ref.get("wave_nos")
-                if not isinstance(wave_nos, list) or not wave_nos:
-                    raise ValueError("wave_winner parent_ref requires wave_nos")
+                if not isinstance(wave_nos, list) or not wave_nos or not all(_valid_wave_no(n) for n in wave_nos):
+                    raise ValueError("wave_winner parent_ref requires positive integer wave_nos")
                 if track_wave_labels is not None:
                     if track not in track_wave_labels:
                         raise ValueError(f"parent_ref track does not exist: {track}")
                     for wn in wave_nos:
-                        if int(wn) not in track_wave_labels[track]:
+                        if wn not in track_wave_labels[track]:
                             raise ValueError(f"parent_ref wave does not exist: {track}#{wn}")
-                        edges[label].update(track_wave_labels[track][int(wn)])
+                        edges[label].update(track_wave_labels[track][wn])
             else:
                 raise ValueError(f"unsupported parent_ref kind: {kind!r}")
     return edges

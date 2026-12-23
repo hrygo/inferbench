@@ -199,7 +199,9 @@ class ReportRenderer:
         for row in data.get("rows") or []:
             m = row.get("metrics") or {}
             link = f"{trace_base}/{data.get('study_id')}/arms/{row.get('arm_id')}/trace"
-            lines.append(f"| {row.get('label', row.get('arm_id'))} | {row.get('role', '')} | {row.get('verdict', 'PENDING')} | {m.get('goodput_tok_s_per_gpu', 'not_measured')} | {m.get('s2b_tpot_p95_ms', m.get('tpot_p95_ms', 'not_measured'))} | [requests.jsonl.gz]({link}) |")
+            tp = m.get("s2b_tpot_p95_ms")
+            tp = m.get("tpot_p95_ms", "not_measured") if tp is None else tp
+            lines.append(f"| {row.get('label', row.get('arm_id'))} | {row.get('role', '')} | {row.get('verdict', 'PENDING')} | {m.get('goodput_tok_s_per_gpu', 'not_measured')} | {tp} | [requests.jsonl.gz]({link}) |")
         lines.extend(["", "## Ghost Pareto Overlay (inline SVG)", "", self.render_pareto_svg(data), ""])
         return "\n".join(lines)
 
@@ -210,7 +212,7 @@ class ReportRenderer:
         for r in rows:
             vals = (r.get("label") or r.get("arm_id"), r.get("role", ""), r.get("verdict", "PENDING"),
                     (r.get("metrics") or {}).get("goodput_tok_s_per_gpu", "not_measured"),
-                    (r.get("metrics") or {}).get("s2b_tpot_p95_ms", (r.get("metrics") or {}).get("tpot_p95_ms", "not_measured")))
+                    ((r.get("metrics") or {}).get("s2b_tpot_p95_ms") if (r.get("metrics") or {}).get("s2b_tpot_p95_ms") is not None else (r.get("metrics") or {}).get("tpot_p95_ms", "not_measured")))
             tds = "".join(f"<td>{html.escape(str(v))}</td>" for v in vals)
             href = f"{trace_base}/{data.get('study_id')}/arms/{r.get('arm_id')}/trace"
             cell_parts.append(f"<tr>{tds}<td><a href=\"{html.escape(href)}\">requests.jsonl.gz</a></td></tr>")

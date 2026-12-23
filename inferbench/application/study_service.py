@@ -18,6 +18,7 @@ from inferbench.domain.study import (
     HardwareAlignmentMode,
     ParetoAxisSpec,
     PendingGateKind,
+    RoutingSplitPolicy,
     SpawnRuleSpec,
     Study,
     StudyArm,
@@ -326,18 +327,31 @@ class StudyService:
         if unknown:
             raise ValueError(f"unsupported or immutable study fields: {sorted(unknown)}")
         conv: dict[str, Any] = dict(updates)
+        enum_fields = {
+            "topology_mode": StudyTopologyMode,
+            "default_switch_mode": ArmSwitchMode,
+            "hardware_alignment": HardwareAlignmentMode,
+            "final_verdict_type": StudyFinalVerdict,
+        }
+        for field_name, enum_type in enum_fields.items():
+            if field_name in conv and conv[field_name] is not None and not isinstance(conv[field_name], enum_type):
+                conv[field_name] = enum_type(str(conv[field_name]))
         if "suite_spec" in conv and isinstance(conv["suite_spec"], Mapping):
             conv["suite_spec"] = StudySuiteSpec.from_dict(conv["suite_spec"])
         if "guardrail_policy" in conv and isinstance(conv["guardrail_policy"], Mapping):
             conv["guardrail_policy"] = GuardrailPolicy.from_dict(dict(conv["guardrail_policy"]))
+        if "pareto_axes_json" in conv:
+            import json
+
+            raw_axes = conv.pop("pareto_axes_json")
+            if "pareto_axes" not in conv:
+                conv["pareto_axes"] = json.loads(raw_axes)
         if "pareto_axes" in conv:
             conv["pareto_axes"] = [
                 ParetoAxisSpec.from_dict(a) if isinstance(a, Mapping) else a for a in conv["pareto_axes"]
             ]
-        if "pareto_axes_json" in conv and "pareto_axes" not in conv:
-            import json
-
-            conv["pareto_axes"] = [ParetoAxisSpec.from_dict(a) for a in json.loads(conv.pop("pareto_axes_json"))]
+        if "routing_split_policy" in conv and isinstance(conv["routing_split_policy"], Mapping):
+            conv["routing_split_policy"] = RoutingSplitPolicy(**dict(conv["routing_split_policy"]))
         if "comparability_policy" in conv and isinstance(conv["comparability_policy"], Mapping):
             conv["comparability_policy"] = ComparabilityPolicy(
                 **{
@@ -392,6 +406,7 @@ class StudyService:
         tracks_in = spec.get("tracks")
         if not tracks_in:
             parsed_arms = []
+            seen_labels: set[str] = set()
             for idx, item in enumerate(raw_arms):
                 if isinstance(item, str):
                     label, run_id = f"ARM-{idx + 1}", item
@@ -402,6 +417,9 @@ class StudyService:
                     role = str(item.get("role") or ("control" if idx == 0 else "challenger"))
                 if not run_id:
                     raise ValueError("aggregate arm requires run_id")
+                if label in seen_labels:
+                    raise ValueError(f"duplicate arm label in aggregate: {label}")
+                seen_labels.add(label)
                 parsed_arms.append(
                     {
                         "label": label,
@@ -452,20 +470,17 @@ class StudyService:
                 },
             )
         latest = self.repo.get_study(study.study_id).study
-        final = (
-            StudyStatus.COMPLETED
-            if card.get("final_verdict") != StudyFinalVerdict.PENDING.value
-            else StudyStatus.COMPLETED
-        )
-        study2 = self.repo.transition_study(
-            study.study_id,
-            expected_version=latest.resource_version,
-            new_status=final,
-            updates={
-                "final_verdict_type": StudyFinalVerdict(card.get("final_verdict", "INCONCLUSIVE")),
-                "verdict_rationale": str((card.get("verdict_detail") or {}).get("rationale", "")),
-            },
-        )
+        final_updates = {
+            "final_verdict_type": StudyFinalVerdict(card.get("final_verdict", "INCONCLUSIVE")),
+            "verdict_rationale": str((card.get("verdict_detail") or {}).get("rationale", "")),
+        }
+        if card.get("final_verdict") == StudyFinalVerdict.PENDING.value:
+            study2 = self.repo.update_study(study.study_id, expected_version=latest.resource_version, updates=final_updates)
+        else:
+            study2 = self.repo.transition_study(
+                study.study_id, expected_version=latest.resource_version, new_status=StudyStatus.COMPLETED,
+                updates=final_updates,
+            )
         bundle = self.repo.get_study(study.study_id).to_dict()
         bundle["scorecard"] = card
         bundle["resource_version"] = study2.resource_version
@@ -547,7 +562,7 @@ class StudyService:
             raise KeyError(wave_ref)
         return self.promoter.evaluate_and_propose(study_id, wave.wave_id, expected_version=expected_version)
 
-    def assemble_finals(self, study_id: str, *, expected_version: int | None = None) -> dict[str, Any]:
+    def assemble_finals(self, study_id: str, *, expected_version: int | None = None, actor_name: str = "human") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         study = bundle.study
         if expected_version is not None and study.resource_version != expected_version:

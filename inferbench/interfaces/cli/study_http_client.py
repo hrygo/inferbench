@@ -55,8 +55,10 @@ class StudyHttpClientMixin:
         return self.request_json("POST", f"/v1/studies/{_q(study_id)}/confirm", body=dict(payload or {}), extra_headers=self._study_headers(expected_version, idempotency_key))
 
     def resume_study(self, study_id: str, *, expected_version: int, idempotency_key: str = "", token: str | None = None, payload: dict[str, Any] | None = None) -> dict[str, Any]:
-        query = f"?token={_q(token)}" if token else ""
-        return self.request_json("POST", f"/v1/studies/{_q(study_id)}/resume{query}", body=dict(payload or {}), extra_headers=self._study_headers(expected_version, idempotency_key))
+        body = dict(payload or {})
+        if token:
+            body["token"] = token
+        return self.request_json("POST", f"/v1/studies/{_q(study_id)}/resume", body=body, extra_headers=self._study_headers(expected_version, idempotency_key))
 
     def retry_study_arm(self, study_id: str, arm_ref: str, *, expected_version: int, idempotency_key: str = "") -> dict[str, Any]:
         return self.request_json("POST", f"/v1/studies/{_q(study_id)}/arms/{_q(arm_ref)}/retry", extra_headers=self._study_headers(expected_version, idempotency_key))

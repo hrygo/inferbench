@@ -65,7 +65,7 @@ class StudyValidator:
         out = ValidationResult()
         self._validate_topology(study, tracks, waves, arms, out)
         self._validate_rules_and_dag(tracks, waves, arms, out)
-        self._validate_ofat(study, arms, out)
+        self._validate_ofat(study, tracks, arms, out)
         self._validate_engine(arms, out)
         return out
 
@@ -174,15 +174,18 @@ class StudyValidator:
                 base.pop(k, None)
         return base
 
-    def _validate_ofat(self, study: Study, arms: Sequence[StudyArm], out: ValidationResult) -> None:
+    def _validate_ofat(self, study: Study, tracks: Sequence[StudyTrack], arms: Sequence[StudyArm], out: ValidationResult) -> None:
         if study.topology_mode != StudyTopologyMode.OFAT_ORTHOGONAL:
             return
         by_id = {a.arm_id: a for a in arms}
-        by_label = {a.label: a for a in arms}
+        track_by_ref = {t.track_id: t for t in tracks}
+        track_by_ref.update({t.name: t for t in tracks})
         for arm in arms:
             parent = by_id.get(arm.parent_arm_id) if arm.parent_arm_id else None
             if parent is None and arm.parent_ref and arm.parent_ref.get("kind") == "track_winner":
-                parent = by_label.get(str(arm.parent_ref.get("track")))
+                track = track_by_ref.get(str(arm.parent_ref.get("track")))
+                if track is not None and track.winner_arm_id:
+                    parent = by_id.get(track.winner_arm_id)
             if parent is None:
                 continue
             mine, theirs = self._resolved(arm), self._resolved(parent)

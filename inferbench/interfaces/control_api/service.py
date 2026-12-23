@@ -10,6 +10,7 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -199,26 +200,30 @@ class ControlPlaneService:
                                           promoter=self.wave_promoter, run_repo=self.repo)
         self.study_publication = StudyPublicationService(
             self.study_repo, self.study_comparator, sealer=seal_study_revision,
-            publisher=publish_study_adoption, rollback_publisher=publish_study_rollback,
+            publisher=partial(publish_study_adoption, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
+            rollback_publisher=partial(publish_study_rollback, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
             event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
         )
 
     def _release_study_leases(self, study_id: str, runs: Any) -> None:
+        failures: list[str] = []
         for run in runs:
             run_id = getattr(run, "run_id", "")
             if not run_id:
                 continue
             try:
                 self.service_repo.release_lease_scopes(run_id)
-            except Exception:
-                pass
+            except Exception as exc:
+                failures.append(f"scope release {run_id}: {exc}")
             for node in self.repo.list_nodes():
                 lease = self.repo.get_lease(node.node_id)
                 if lease is not None and lease.run_id == run_id:
                     try:
                         self.repo.release_lease(node.node_id, run_id=run_id)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        failures.append(f"lease release {node.node_id}/{run_id}: {exc}")
+        if failures:
+            raise RuntimeError("failed to release study leases: " + "; ".join(failures))
 
     def authenticate_token(self, token: str | None) -> Principal | None:
         """Resolve a Control Plane access token without exposing the token value."""

@@ -106,6 +106,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
     "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
     "inferbench/adapters/storage/migrations/004_inference_services.sql",
+    "inferbench/adapters/storage/migrations/005_inference_service_routing_fields.sql",
     "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql",
     ".agents/skills/inferbench-operator/SKILL.md",
     ".agents/skills/inferbench-init/SKILL.md",
@@ -683,7 +684,7 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
-SQLite migrations (`001_init.sql` through `004_inference_services.sql`),
+SQLite migrations (`001_init.sql` through `006_multi_arm_studies.sql`),
 `dsh_skills/tool_contract.json`, all 10 Agent Skills, `AGENTS.md`, `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
@@ -801,7 +802,7 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`006` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
 The canonical Release installer also embeds the opposite architecture's complete,

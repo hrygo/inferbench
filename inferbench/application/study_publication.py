@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import threading
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -35,6 +36,7 @@ class StudyPublicationService:
         self.rollback_publisher = rollback_publisher
         self.baseline_switcher = baseline_switcher
         self.event_callback = event_callback
+        self._rollback_lock = threading.RLock()
 
     def _emit(self, event: str, data: dict[str, Any]) -> None:
         if self.event_callback:
@@ -126,6 +128,7 @@ class StudyPublicationService:
         idempotency_key: str = "",
         supersedes_summary_sha256: str | None = None,
         actor: str = "human",
+        updates: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if phase not in ("seal", "publish", "all"):
             raise ValueError("phase must be seal, publish, or all")
@@ -147,6 +150,23 @@ class StudyPublicationService:
             }
         if study.resource_version != int(expected_version):
             raise OptimisticLockError("study resource_version mismatch")
+        prepared = dict(updates or {})
+        if study.status != StudyStatus.COMPLETED:
+            raise ValueError("seal requires StudyStatus.COMPLETED")
+        if prepared and study.publication_status in (PublicationStatus.SEALED, PublicationStatus.PUBLISHED) and not supersedes_summary_sha256:
+            raise ValueError("sealed study revision is immutable without supersedes_summary_sha256")
+        if phase in ("publish", "all"):
+            if study.publication_status not in (PublicationStatus.SEALED, PublicationStatus.FAILED) and phase == "publish":
+                raise ValueError("publish requires publication_status SEALED or FAILED")
+            if study.s4_verification_status not in (S4VerificationStatus.NOT_REQUIRED, S4VerificationStatus.PASSED):
+                raise PermissionError("publish blocked: S4 verification is not PASSED or NOT_REQUIRED")
+            if phase == "publish" and not str(study.sealed_summary_sha256 or ""):
+                raise ValueError("sealed_summary_sha256 is missing")
+        if prepared:
+            study = self.repo.update_study(
+                study_id, expected_version=study.resource_version, updates=prepared
+            )
+            expected_version = study.resource_version
         if phase in ("seal", "all"):
             seal_out, study, bundle = self._seal(study_id, expected_version, supersedes_summary_sha256)
             if phase == "seal":
@@ -231,6 +251,10 @@ class StudyPublicationService:
         return out
 
     def rollback(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human") -> dict[str, Any]:
+        with self._rollback_lock:
+            return self._rollback_locked(study_id, expected_version=expected_version, reason=reason, actor=actor)
+
+    def _rollback_locked(self, study_id: str, *, expected_version: int, reason: str, actor: str = "human") -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
         study = bundle.study
         if study.status != StudyStatus.PROMOTED:
@@ -264,11 +288,9 @@ class StudyPublicationService:
             outcome_dict = self._result_dict(outcome_pub) if outcome_pub is not None else {"ok": True}
             if outcome_dict.get("ok") is False:
                 raise RuntimeError("rollback publication failed: " + str(outcome_dict.get("error") or ""))
-        cur = self.repo.get_study(study_id).study
-        ver = cur.resource_version
         rolled = self.repo.transition_study(
             study_id,
-            expected_version=ver,
+            expected_version=expected_version,
             new_status=StudyStatus.ROLLED_BACK,
             updates={"rollback_baseline_arm_id": baseline.arm_id, "verdict_rationale": reason},
         )

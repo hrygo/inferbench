@@ -151,7 +151,8 @@ def extract_hardware_class_fingerprint(summary: Mapping[str, Any]) -> str | None
     if direct:
         return str(direct)
     fields = _normalise_fingerprint_fields(s)
-    return compute_hardware_class_fingerprint(fields) if len(fields) >= 2 else None
+    core = {"vendor", "card_model", "card_count", "hbm_gib"}
+    return compute_hardware_class_fingerprint(fields) if len(fields) >= 3 and core & set(fields) else None
 
 
 def extract_node_identity(summary: Mapping[str, Any]) -> str | None:
@@ -289,6 +290,14 @@ class ComparabilityGuard:
                     )
                 )
             elif not bn or not cn:
+                warnings.append(
+                    ComparabilityWarning(
+                        "COMPARABILITY_UNKNOWN_LEGACY",
+                        "node identity unavailable for same-host comparison",
+                        arm_id,
+                        "node_identity",
+                    )
+                )
                 unknown = True
         if self.policy.forbid_mixed_semantic_scope:
             bs = str(_extract_dict(baseline).get("semantic_scope") or "")
@@ -353,8 +362,8 @@ class ComparabilityGuard:
         )
         if baseline is None:
             return [], {}
-        base_summary = _first_summary(run_summaries.get(baseline.arm_id) or run_summaries.get(baseline.label))
-        if not base_summary:
+        base_seq = _as_summaries(run_summaries.get(baseline.arm_id) or run_summaries.get(baseline.label))
+        if not base_seq:
             return [
                 ComparabilityWarning("COMPARABILITY_UNKNOWN_LEGACY", "baseline run summary missing", baseline.arm_id)
             ], {
@@ -390,18 +399,30 @@ class ComparabilityGuard:
             subset = None
             if arm.role == ArmRole.QUALITY_ANCHOR and arm.lightweight_atoms:
                 subset = bundle.study.suite_spec.subset_checksum(arm.lightweight_atoms)
-            result = self.compare(
-                base_summary,
-                seq[0],
-                arm_id=arm.arm_id,
-                waivers=arm_waivers,
-                require_same_node=bool(same_node),
-                subset_checksum=subset,
-                baseline_suite_checksum=bundle.study.suite_spec.suite_checksum,
-                subset_atoms=arm.lightweight_atoms,
+            arm_warnings: list[ComparabilityWarning] = []
+            statuses: list[ComparabilityStatus] = []
+            for idx, candidate_summary in enumerate(seq):
+                result = self.compare(
+                    base_seq[idx % len(base_seq)],
+                    candidate_summary,
+                    arm_id=arm.arm_id,
+                    waivers=arm_waivers,
+                    require_same_node=bool(same_node),
+                    subset_checksum=subset,
+                    baseline_suite_checksum=bundle.study.suite_spec.suite_checksum,
+                    subset_atoms=arm.lightweight_atoms,
+                )
+                arm_warnings.extend(result.warnings)
+                statuses.append(result.status)
+            status = (
+                ComparabilityStatus.MISMATCH if ComparabilityStatus.MISMATCH in statuses
+                else ComparabilityStatus.UNKNOWN_LEGACY if ComparabilityStatus.UNKNOWN_LEGACY in statuses
+                else ComparabilityStatus.MATCH
             )
-            results[arm.arm_id] = result
-            all_warnings.extend(result.warnings)
+            results[arm.arm_id] = ComparabilityResult(
+                status, tuple(arm_warnings), status == ComparabilityStatus.UNKNOWN_LEGACY
+            )
+            all_warnings.extend(arm_warnings)
         return all_warnings, results
 
 

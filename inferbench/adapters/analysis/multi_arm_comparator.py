@@ -90,7 +90,7 @@ def request_block_bootstrap_ci(
     seed: int = 20261222,
     block_size: int = 8,
 ) -> tuple[float, float] | None:
-    """Block-resample by template_id (fallback request id bucket), comparing candidate-baseline means."""
+    """Block-resample request blocks and CI the candidate-baseline P95 difference."""
 
     def blocks(rows: Sequence[Mapping[str, Any]], prefix: str) -> dict[str, list[float]]:
         out: dict[str, list[float]] = {}
@@ -101,7 +101,13 @@ def request_block_bootstrap_ci(
                 continue
             template = str(row.get("template_id") or "default")
             key = f"{template}:{idx // width}"
-            out.setdefault(key, []).append(float(val))
+            try:
+                number = float(val)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(number):
+                continue
+            out.setdefault(key, []).append(number)
         return out
 
     b_blocks, c_blocks = blocks(baseline_traces, "b"), blocks(candidate_traces, "c")
@@ -109,12 +115,16 @@ def request_block_bootstrap_ci(
         return None
     rng = random.Random(seed)
     keys_b, keys_c = sorted(b_blocks), sorted(c_blocks)
+    if len(keys_b) < 2 or len(keys_c) < 2:
+        return None
     samples: list[float] = []
     for _ in range(n_resamples):
         bv = [v for _ in keys_b for v in b_blocks[keys_b[rng.randrange(len(keys_b))]]]
         cv = [v for _ in keys_c for v in c_blocks[keys_c[rng.randrange(len(keys_c))]]]
-        if bv and cv:
-            samples.append(sum(cv) / len(cv) - sum(bv) / len(bv))
+        if len(bv) >= 2 and len(cv) >= 2:
+            bp, cp = _pct(bv, 0.95), _pct(cv, 0.95)
+            if bp is not None and cp is not None:
+                samples.append(cp - bp)
     if not samples:
         return None
     alpha = (1.0 - confidence) / 2.0
@@ -186,6 +196,8 @@ class MultiArmComparator:
             "warnings": all_warnings,
             "rationale": rationale,
         }
+        if split_policy is not None:
+            detail["routing_split_policy"] = split_policy.__dict__.copy()
         return StudyScorecard(
             study.study_id,
             base.arm_id if base else None,
@@ -260,22 +272,53 @@ class MultiArmComparator:
         for k, v in (norm.extra or {}).items():
             if isinstance(v, (int, float)) and not isinstance(v, bool):
                 metrics.setdefault(k, v)
-        direct_goodput = src.get("goodput_tok_s_per_gpu")
-        if direct_goodput is not None:
-            metrics["goodput_tok_s_per_gpu"] = float(direct_goodput)
-        else:
-            gpus = metrics.get("total_allocated_gpus")
-            wall = max(0.001, float(norm.wall_sec or 0.0))
-            tokens = metrics.get("completion_tokens_total")
-            if tokens is None and norm.agg_output_tps is not None:
-                tokens = float(norm.agg_output_tps) * float(norm.wall_sec or 0.0)
-            if gpus and tokens is not None and norm.error_count == 0:
-                metrics["goodput_tok_s_per_gpu"] = round(float(tokens) / (wall * float(gpus)), 4)
+        def positive(value: Any) -> float | None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            num = float(value)
+            return num if math.isfinite(num) and num > 0 else None
+
+        def nonnegative(value: Any) -> float | None:
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return None
+            num = float(value)
+            return num if math.isfinite(num) and num >= 0 else None
+
+        wall = positive(metrics.get("wall_sec"))
+        gpus = positive(metrics.get("total_allocated_gpus"))
+        tokens = nonnegative(metrics.get("completion_tokens_total"))
+        if tokens is None and norm.agg_output_tps is not None and wall is not None:
+            tokens = nonnegative(float(norm.agg_output_tps) * wall)
+        gp_info = src.get("goodput") if isinstance(src.get("goodput"), Mapping) else {}
+        if not gp_info and isinstance((norm.extra or {}).get("goodput"), Mapping):
+            gp_info = (norm.extra or {})["goodput"]
+        compliant_tokens = nonnegative(src.get("slo_compliant_tokens"))
+        if compliant_tokens is None:
+            compliant_tokens = nonnegative(gp_info.get("slo_compliant_tokens"))
+        slo_count = gp_info.get("slo_compliant_count", src.get("slo_compliant_count"))
+        direct_goodput = nonnegative(src.get("goodput_tok_s_per_gpu"))
+        metrics["goodput_tok_s_per_gpu"] = None
+        if norm.error_count == 0 and wall is not None and gpus is not None:
+            if compliant_tokens is not None:
+                metrics["goodput_tok_s_per_gpu"] = round(compliant_tokens / (wall * gpus), 4)
+            elif isinstance(slo_count, int) and not isinstance(slo_count, bool) and slo_count >= 0:
+                total_requests = int(norm.total_requests or metrics.get("total_requests") or 0)
+                if slo_count == 0:
+                    metrics["goodput_tok_s_per_gpu"] = 0.0
+                elif tokens is not None and slo_count == total_requests:
+                    metrics["goodput_tok_s_per_gpu"] = round(tokens / (wall * gpus), 4)
             else:
-                metrics["goodput_tok_s_per_gpu"] = None
-        metrics["s2b_tpot_p95_ms"] = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
-        if metrics["s2b_tpot_p95_ms"] is None and "s2b" in str(getattr(arm, "label", "")).lower():
-            metrics["s2b_tpot_p95_ms"] = norm.tpot_p95_ms
+                ttft = norm.ttft_p95_ms
+                tpot = norm.tpot_p95_ms
+                ttft_ok = ttft is None or (not isinstance(ttft, bool) and math.isfinite(float(ttft)) and float(ttft) <= 2000.0)
+                tpot_ok = tpot is None or (not isinstance(tpot, bool) and math.isfinite(float(tpot)) and float(tpot) <= 50.0)
+                if ttft_ok and tpot_ok:
+                    if direct_goodput is not None:
+                        metrics["goodput_tok_s_per_gpu"] = direct_goodput
+                    elif tokens is not None:
+                        metrics["goodput_tok_s_per_gpu"] = round(tokens / (wall * gpus), 4)
+        s2b_tpot = src.get("s2b_tpot_p95_ms", (norm.extra or {}).get("s2b_tpot_p95_ms"))
+        metrics["s2b_tpot_p95_ms"] = norm.tpot_p95_ms if s2b_tpot is None else s2b_tpot
         return metrics, norm
 
     def _evaluate_arm(
@@ -522,7 +565,8 @@ class MultiArmComparator:
             else:
                 row["ci_status"] = "available"
                 comp["ci_status"] = "available"
-            comp["stat_status"] = STAT_TIED if tied else ("SEPARATED" if any_separated else "NOT_SEPARATED")
+            # A tie on one secondary metric must not mask a separated primary metric.
+            comp["stat_status"] = "SEPARATED" if any_separated else (STAT_TIED if tied else "NOT_SEPARATED")
             row["stat_status"] = comp["stat_status"]
             row["comparison"] = comp
 
@@ -582,23 +626,32 @@ class MultiArmComparator:
         winners = [a for a in eligible if all(a is b or dom(a, b) for b in eligible)]
         if len(winners) == 1 and not any_tied:
             return StudyFinalVerdict.SINGLE_WINNER.value, f"dominant arm {winners[0]['label']}", None
-        # Dual-pool: one arm better on cost-ish tpot at low concurrency, another on goodput at high concurrency.
-        if len(eligible) == 2 and not any_tied:
-            a, b = eligible
-
+        # Dual-pool: lowest-latency arm and highest-SLO-goodput arm may be distinct, for any K >= 2.
+        if len(eligible) >= 2 and not any_tied:
             def val(r: dict[str, Any], key: str) -> float | None:
                 v = r["metrics"].get(key)
-                return float(v) if isinstance(v, (int, float)) else None
+                if isinstance(v, bool) or not isinstance(v, (int, float)):
+                    return None
+                num = float(v)
+                return num if math.isfinite(num) and num >= 0 else None
 
-            at, bt = (
-                val(a, "s2b_tpot_p95_ms") or val(a, "tpot_p95_ms"),
-                val(b, "s2b_tpot_p95_ms") or val(b, "tpot_p95_ms"),
-            )
-            ag, bg = val(a, "goodput_tok_s_per_gpu"), val(b, "goodput_tok_s_per_gpu")
-            if at is not None and bt is not None and ag is not None and bg is not None:
-                low = a if at < bt else b if bt < at else None
-                high = a if ag > bg else b if bg > ag else None
-                if low is not None and high is not None and low["arm_id"] != high["arm_id"]:
+            def tpot(r: dict[str, Any]) -> float | None:
+                primary = val(r, "s2b_tpot_p95_ms")
+                return primary if primary is not None else val(r, "tpot_p95_ms")
+
+            latency = [(r, tpot(r)) for r in eligible]
+            throughput = [(r, val(r, "goodput_tok_s_per_gpu")) for r in eligible]
+            latency = [(r, v) for r, v in latency if v is not None]
+            throughput = [(r, v) for r, v in throughput if v is not None]
+            if latency and throughput:
+                low, low_tpot = min(latency, key=lambda pair: (pair[1], pair[0]["arm_id"]))
+                high, high_gp = max(throughput, key=lambda pair: (pair[1], pair[0]["arm_id"]))
+                high_tpot = tpot(high)
+                low_gp = val(low, "goodput_tok_s_per_gpu")
+                if (
+                    low["arm_id"] != high["arm_id"] and high_tpot is not None and low_gp is not None
+                    and low_tpot < high_tpot and low_gp < high_gp
+                ):
                     c_star = max(1, int(high["metrics"].get("concurrency") or 1) - 1)
                     policy = RoutingSplitPolicy(c_star, low["arm_id"], high["arm_id"], 2, high["arm_id"])
                     return (

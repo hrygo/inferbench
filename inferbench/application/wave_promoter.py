@@ -77,6 +77,7 @@ class WavePromoter:
                 new_status=StudyStatus.WAITING_GATE,
                 pending_gate_kind=PendingGateKind.WAIVER_REQUIRED,
                 pending_target_id=wave_id,
+                updates={"gate_token_hash": None},
             )
             self._emit(
                 "study.waiting_gate",
@@ -118,12 +119,14 @@ class WavePromoter:
                 new_status=StudyStatus.WAITING_GATE,
                 pending_gate_kind=PendingGateKind.WAVE_APPROVAL,
                 pending_target_id=new_wave.wave_id,
+                updates={"gate_token_hash": None},
             )
         else:
             study = self.repo.update_study(
                 study_id,
                 expected_version=cur.resource_version,
-                updates={"pending_gate_kind": PendingGateKind.WAVE_APPROVAL, "pending_target_id": new_wave.wave_id},
+                updates={"pending_gate_kind": PendingGateKind.WAVE_APPROVAL, "pending_target_id": new_wave.wave_id,
+                         "gate_token_hash": None},
             )
         self._emit(
             "study.wave_proposed",

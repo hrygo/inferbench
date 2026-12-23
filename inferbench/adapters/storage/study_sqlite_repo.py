@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
+from inferbench.adapters.storage.study_lifecycle_repo import StudyLifecycleMixin
 from inferbench.adapters.storage.study_state_guards import _dumps, _loads, assert_status_update
 from inferbench.adapters.storage.study_state_guards import update_wave as _update_wave
 from inferbench.domain import study as _study
@@ -19,7 +20,7 @@ from inferbench.ports.errors import OptimisticLockError
 
 def _plain(value: Any) -> Any:
     return asdict(value) if is_dataclass(value) else value
-class StudySqliteRepo:
+class StudySqliteRepo(StudyLifecycleMixin):
     def __init__(self, target: SqliteExperimentRepo | Path | str, *, write_lock: threading.RLock | None = None) -> None:
         if isinstance(target, SqliteExperimentRepo):
             self._experiment_repo = target
@@ -264,6 +265,15 @@ class StudySqliteRepo:
     def _insert_arm(self, conn: sqlite3.Connection, arm: _study.StudyArm, study_id: str) -> None:
         if arm.study_id != study_id:
             raise ValueError("arm does not belong to study")
+        wave = conn.execute(
+            "SELECT w.wave_id FROM study_waves w JOIN study_tracks t ON t.track_id=w.track_id "
+            "WHERE w.wave_id=? AND t.study_id=?", (arm.wave_id, study_id),
+        ).fetchone()
+        if wave is None:
+            raise ValueError("arm wave does not belong to study")
+        self._check_arm_owner(conn, study_id, arm.parent_arm_id)
+        if arm.parent_arm_id == arm.arm_id:
+            raise ValueError("arm cannot be its own parent")
         conn.execute(
             "INSERT INTO study_arms (arm_id,study_id,wave_id,seq_no,label,role,status,switch_mode,parent_arm_id,parent_ref_json,service_id,engine,cli_params_json,effective_server_info_json,routing_policy_json,routing_sensitivity_override,lightweight_atoms_json,backfill_run_id,purpose,expected_goal,experiment_id,preflight_report_json,verdict,verdict_detail_json,retry_count,started_at,finished_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
             (
@@ -393,27 +403,27 @@ class StudySqliteRepo:
             old = _study.StudyStatus(row["status"])
             _study.assert_study_transition(old, new_status)
             upd = dict(updates or {})
-            for wid in upd.get("winner_arm_ids", []):
+            winner_ids = upd.get("winner_arm_ids") or []
+            if not isinstance(winner_ids, list):
+                raise ValueError("winner_arm_ids must be a list")
+            for wid in winner_ids:
                 self._check_arm_owner(conn, study_id, str(wid))
             if upd.get("rollback_baseline_arm_id"):
                 self._check_arm_owner(conn, study_id, str(upd["rollback_baseline_arm_id"]))
             fields = self._update_fields(upd)
             fields["status"] = new_status.value
             fields["pending_gate_kind"] = pending_gate_kind.value
-            fields["pending_target_id"] = (
-                pending_target_id
-                if new_status == _study.StudyStatus.WAITING_GATE
-                else (
-                    upd.get("pending_target_id", row["pending_target_id"])
-                    if new_status == _study.StudyStatus.WAITING_GATE
-                    else None
+            if new_status != _study.StudyStatus.WAITING_GATE:
+                fields["gate_token_hash"] = None
+            if new_status == _study.StudyStatus.WAITING_GATE:
+                fields["pending_target_id"] = (
+                    pending_target_id if pending_target_id is not None else upd.get("pending_target_id", row["pending_target_id"])
                 )
-            )
+            else:
+                fields["pending_target_id"] = None
             now = _study.utc_now()
             fields["updated_at"] = now
-            if new_status == _study.StudyStatus.WAITING_GATE:
-                pass
-            elif new_status in (
+            if new_status in (
                 _study.StudyStatus.COMPLETED,
                 _study.StudyStatus.PROMOTED,
                 _study.StudyStatus.FAILED,
@@ -475,8 +485,12 @@ class StudySqliteRepo:
                 out[json_map[k]] = _dumps(v.to_dict() if hasattr(v, "to_dict") else _plain(v))
         return out
     def update_study(self, study_id: str, *, expected_version: int, updates: dict[str, Any]) -> _study.Study:
+        if "status" in updates:
+            raise ValueError("status requires guarded state-machine transitions")
         with self._write_lock, self._connect() as conn:
-            self._ensure_version(conn, study_id, expected_version)
+            current = self._ensure_version(conn, study_id, expected_version)
+            if "topology_mode" in updates and current["status"] != _study.StudyStatus.DRAFT.value:
+                raise ValueError("topology_mode can only be patched while the study is DRAFT")
             if updates.get("winner_arm_ids"):
                 for wid in updates["winner_arm_ids"]:
                     self._check_arm_owner(conn, study_id, str(wid))
@@ -606,6 +620,11 @@ class StudySqliteRepo:
             self._ensure_version(conn, study_id, expected_study_version)
             self._check_arm_owner(conn, study_id, arm_id)
             assert_status_update(conn, "arm", arm_id, study_id, updates.get("status"))
+            parent_id = updates.get("parent_arm_id")
+            if "parent_arm_id" in updates:
+                if parent_id == arm_id:
+                    raise ValueError("arm cannot be its own parent")
+                self._check_arm_owner(conn, study_id, parent_id)
             cols = {
                 "label": "label",
                 "seq_no": "seq_no",
@@ -749,48 +768,3 @@ class StudySqliteRepo:
                 study_id, expected_version=expected_study_version, new_status=_study.StudyStatus.ARCHIVED
             )
         return self.transition_study(study_id, expected_version=expected_study_version, new_status=_study.StudyStatus.ARCHIVED)
-    def delete_study(self, study_id: str) -> None:
-        with self._write_lock, self._connect() as conn:
-            row = conn.execute("SELECT status FROM studies WHERE study_id=?", (study_id,)).fetchone()
-            if row is None:
-                raise KeyError(study_id)
-            has_runs = conn.execute(
-                "SELECT 1 FROM study_arm_runs ar JOIN study_arms a ON a.arm_id=ar.arm_id WHERE a.study_id=? LIMIT 1",
-                (study_id,),
-            ).fetchone()
-            if has_runs or row["status"] in ("PROMOTED", "ROLLED_BACK", "ARCHIVED"):
-                raise ValueError(
-                    "study with arm runs or promoted/rolled back cannot be physically deleted; archive instead"
-                )
-            conn.execute("DELETE FROM study_waivers WHERE study_id=?", (study_id,))
-            conn.execute("DELETE FROM study_arms WHERE study_id=?", (study_id,))
-            conn.execute(
-                "DELETE FROM study_waves WHERE track_id IN (SELECT track_id FROM study_tracks WHERE study_id=?)",
-                (study_id,),
-            )
-            conn.execute("DELETE FROM study_tracks WHERE study_id=?", (study_id,))
-            conn.execute("DELETE FROM studies WHERE study_id=?", (study_id,))
-    def finish_s4_runs(self, study_id: str, status: str) -> int:
-        with self._write_lock, self._connect() as conn:
-            cur = conn.execute(
-                "UPDATE study_arm_runs SET status=?, is_active=0 WHERE run_kind='s4_verification' "
-                "AND is_active=1 AND arm_id IN (SELECT arm_id FROM study_arms WHERE study_id=?)", (status, study_id),
-            )
-            if cur.rowcount:
-                conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (_study.utc_now(), study_id))
-        return cur.rowcount
-    def cancel_active_arm_runs(self, study_id: str) -> list[_study.StudyArmRun]:
-        with self._write_lock, self._connect() as conn:
-            rows = conn.execute("SELECT ar.* FROM study_arm_runs ar JOIN study_arms a ON a.arm_id=ar.arm_id WHERE a.study_id=? AND ar.is_active=1", (study_id,)).fetchall()
-            active = [self._row_to_arm_run(r) for r in rows]
-            for run in active:
-                conn.execute(
-                    "UPDATE study_arm_runs SET status='ABORTED', is_active=0 WHERE arm_id=? AND attempt_no=? AND replicate_idx=? AND run_kind=?",
-                    (run.arm_id, run.attempt_no, run.replicate_idx, run.run_kind),
-                )
-            conn.execute(
-                "UPDATE study_arms SET status='ABORTED', updated_at=? WHERE study_id=? AND status IN ('SWITCHING','PREFLIGHT','BLOCKED','EXECUTING')",
-                (_study.utc_now(), study_id),
-            )
-            conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (_study.utc_now(), study_id))
-        return active

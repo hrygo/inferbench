@@ -117,7 +117,7 @@ def create_control_fastapi_app(
         build_services_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
     )
     app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
-    app.include_router(build_studies_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_studies_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps))
     app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
     app.include_router(
         build_users_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)

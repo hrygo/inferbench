@@ -220,11 +220,14 @@ class SGLangRuntimeDriver:
                         break
         if remaining is not None:
             try:
-                ok = float(remaining) <= 0.0
-            except (TypeError, ValueError):
+                amount = float(remaining)
+                ok = not isinstance(remaining, bool) and math.isfinite(amount) and amount == 0.0
+            except (TypeError, ValueError, OverflowError):
                 ok = False
             if not ok:
                 return PreflightCheck("flush_cache", False, "CACHE_NOT_FLUSHED", f"evictable KV remains {remaining}")
+        else:
+            return PreflightCheck("flush_cache", False, "CACHE_FLUSH_UNVERIFIED", "cache flush did not report remaining KV usage")
         return PreflightCheck("flush_cache", True, "", "cache flush accepted")
 
     def extract_metrics(self, payload: dict[str, Any]) -> dict[str, Any]:
