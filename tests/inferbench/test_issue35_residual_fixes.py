@@ -48,6 +48,15 @@ def test_install_control_rejects_nonexistent_explicit_install_user(tmp_path: Pat
     assert "does not exist or has no home directory" in proc.stderr
 
 
+def test_install_control_refreshes_runtime_paths_after_release_move() -> None:
+    script = (REPO_ROOT / "deploy" / "install-control.sh").read_text(encoding="utf-8")
+    move_at = script.index('REL_DIR="$FINAL_REL_DIR"')
+    refresh_at = script.index('export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps', move_at)
+    provision_at = script.index('PROVISION_OUT="$("$RUNTIME_PYTHON"', move_at)
+    assert refresh_at < provision_at
+    assert 'export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"' in script[refresh_at:provision_at]
+
+
 def test_install_control_upgrade_provisions_install_user_admin_idempotently(tmp_path: Path) -> None:
     """Root-installed users.json + subsequent --install-user upgrade paths."""
     install_ctrl = (REPO_ROOT / "deploy" / "install-control.sh").read_text(encoding="utf-8")

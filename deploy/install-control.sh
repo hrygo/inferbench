@@ -522,6 +522,13 @@ chmod -R a+rX "$REL_DIR"
 mv -T "$REL_DIR" "$FINAL_REL_DIR"
 REL_DIR="$FINAL_REL_DIR"
 STAGE_DIR=""
+# Refresh runtime paths after the staging directory moves. The provisioning
+# step below needs the bundled inferbench package visible to this interpreter.
+export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
+if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
+  export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
+fi
 ln -sfn "$REL_DIR" "${CUR_LINK}.next"
 mv -Tf "${CUR_LINK}.next" "$CUR_LINK"
 if [[ -z "$PYTHON_BIN" ]]; then
