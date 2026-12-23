@@ -304,7 +304,7 @@ bash deploy/k8s/run-1221-ab-k8s.sh --quick
 
 包内 `.dockerignore` 已排除 `runtime/`、`pydeps/` 与文档，避免仿真镜像构建时把运行时上传进 Docker 上下文。Docker Desktop Kubernetes 与首次拉取基础镜像所需的网络是前置条件；`run-1221-ab-k8s.sh` 需要宿主 `docker`、`kubectl` 与 `python3`。
 
-`deploy/k8s/verify-installer-k8s.sh` 虽然随包分发，但它需要 Linux 侧本地可选能力 `build-kit --emit-run` 产出的 `.run`（Release 不发布 `.run`），macOS 分析包不附带该安装器，因此该脚本应在 Linux 构建产物或源码仓库中配合本地构建的 `.run` 运行。
+`deploy/k8s/verify-installer-k8s.sh` 接收 canonical Release 发布的 `inferbench-installer-<arch>-<date>.tar.gz`（`INFERBENCH_INSTALLER_ARCHIVE=...`）；同目录存在 `SHA256SUMS` 时先核对安装包摘要，镜像构建时再核对完整 SHA-256。macOS 分析包内含该脚本但不含 Linux 安装包，需另备对应架构的 release 归档；本地兼容 `.run` 仍可用 `INFERBENCH_RUN_INSTALLER=...` 运行。
 
 ## 端口与网络
 
@@ -326,14 +326,14 @@ kubectl delete namespace inferbench-lab
 
 Apple Silicon macOS 工作站同样可以作为该仿真的宿主：解压 `inferbench-analysis-macos-arm64-<date>.tar.gz` 后按其 `ANALYSIS_QUICKSTART.md` 将 `runtime/bin` 加入 `PATH`，再运行上述脚本；控制面与 Agent 始终运行在 Docker Desktop 提供的 Linux arm64 容器内。
 
-本地可选的自解压安装包也有一键 Kubernetes 验收（Release 不发布 `.run`，需先在 Linux 侧用 `build-kit --emit-run` 构建），覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
+canonical Release 安装包也有一键 Kubernetes 验收，覆盖“独立 Control Pod + 独立 Agent Pod”和“默认 all-in-one Pod”两种拓扑：
 
 ```bash
-INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run \
+INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz \
   bash deploy/k8s/verify-installer-k8s.sh
 ```
 
-该脚本只创建并清理自己的唯一 namespace、Secret 与 Docker 镜像；Pod 内使用无 systemd 的进程托管模式，验证跨 Pod 注册、服务状态、Web UI、`doctor` 与 all-in-one 开箱即用流程。
+本地兼容 `.run` 仍可把 `INFERBENCH_INSTALLER_ARCHIVE` 换成 `INFERBENCH_RUN_INSTALLER=.../inferbench-installer-aarch64-<date>.run`。canonical 模式要求三个 Deployment 就绪、独立 Control 与 all-in-one 的 `doctor --strict` 6 项全部 `PASS`，并校验 Control 预置的两架构 Agent 种子与 installer manifest 中的文件名、大小和内嵌 SHA-256 一致；legacy `.run` 保留原有 `doctor` 四项断言。该脚本只创建并清理自己的唯一 namespace、Secret 与 Docker 镜像；Pod 内使用无 systemd 的进程托管模式，验证跨 Pod 注册、服务状态、Web UI、`doctor` 与 all-in-one 开箱即用流程。
 
 ## 升级与回滚
 

@@ -8,9 +8,9 @@ InferBench 的离线安装面由 canonical 统一入口 `deploy/install-inferben
 
 GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两架构上述完整 Agent（各 1）、macOS ARM64 分析包、wheel、sdist、`SHA256SUMS`。不再发布独立 `offline-kit` 或 `control` 角色归档，也不生成/发布 `.run`。`build-kit` 默认 profile 仍是本地开发兼容的 legacy 路径；`--emit-role-archives`、`--emit-run` 仅本地验证，Release 流程不使用。`.github/scripts/verify_cross_arch_agent_delivery.sh` 对归档做真实 SHA-256/字节级断言；`deploy/verify-cross-arch-agent.sh` 在 Linux x86_64 Docker + arm64 QEMU binfmt 中真实运行双向 Control→Agent 交付。
 
-`deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中直接执行 `.run`，验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
+`deploy/k8s/` 保存镜像构建文件、本地 Kubernetes 仿真清单和两套验收脚本：`verify-k8s.sh` 验证控制面/Agent 业务闭环，`verify-installer-k8s.sh` 在隔离 namespace 中执行 canonical Release 的 `.tar.gz` installer（校验 SHA-256，同时兼容本地 `.run`），验证分离控制面/Agent 与默认 all-in-one 两种安装拓扑。
 
-`inferbench build-analysis-bundle` 是唯一的非 Linux 发行形态：产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`，面向 Apple Silicon macOS 的离线分析与本机 K8s 仿真宿主。它不调用本目录的安装器，不生成 `.run`、systemd 模板或 launchd 配置，也不写系统目录；真实的 Control Plane / Node Agent 仍运行在 Docker Desktop Kubernetes 的 Linux arm64 容器内。包内 `deploy/k8s/`、`docs/architecture/inference-optimization/specs/1221/`、统一 500 题题库表与当前智力测试基线供仿真宿主使用，`.dockerignore` 将 `runtime/`、`pydeps/` 排除出镜像构建上下文。`verify-installer-k8s.sh` 依赖 `.run`，不在 macOS 分析包内，需在 Linux 构建产物或源码仓库中运行。
+`inferbench build-analysis-bundle` 是唯一的非 Linux 发行形态：产出 `inferbench-analysis-macos-arm64-<date>.tar.gz`，面向 Apple Silicon macOS 的离线分析与本机 K8s 仿真宿主。它不调用本目录的安装器，不生成 `.run`、systemd 模板或 launchd 配置，也不写系统目录；真实的 Control Plane / Node Agent 仍运行在 Docker Desktop Kubernetes 的 Linux arm64 容器内。包内 `deploy/k8s/`、`docs/architecture/inference-optimization/specs/1221/`、统一 500 题题库表与当前智力测试基线供仿真宿主使用，`.dockerignore` 将 `runtime/`、`pydeps/` 排除出镜像构建上下文。macOS 分析包内含 `verify-installer-k8s.sh`，但不附带 Linux 安装包，需另备 canonical Release installer。
 
 ## Interface
 
@@ -19,7 +19,7 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 - `deploy/bootstrap-agent.sh`：目标节点安装/升级入口，必需 `--control-url`、token（`--token` / `--token-file` / `INFERBENCH_INSTALL_TOKEN`）与 `--kit-tar`；支持 `--node-id`、`--host-ip`、`--vendor`、`--port`、`--install-root`、`--work-dir`、`--env-dir`、`--dsh-group`、`--keep-releases`、`--service-manager`、`--python-bin`、`--version`、`--allow-non-root`。
 - `deploy/inferbench-service.sh`：安装为 `<install-root>/bin/inferbench-service`；接口 `inferbench-service <control|agent> <start|stop|restart|status|logs> [line-count]`，自动按安装时记录使用 systemd 或进程托管。
 - `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
-- `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：把本地构建的统一 `.run` 打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
+- `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：校验 canonical Release 的 `.tar.gz` installer（或本地兼容 `.run`）SHA-256 并打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
 - `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
 - macOS ARM64 分析包内的 `ANALYSIS_QUICKSTART.md` / `bundle_manifest.json`：分别记录解压、离线分析、K8s 仿真命令与 `schema`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、`has_bundled_runtime`、`has_pydeps`、`file_count`、`files`；不包含 `install-inferbench.sh` 与 systemd 模板。
 
@@ -61,10 +61,10 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 
 ### 本地 Kubernetes 安装包验收
 
-- `verify-installer-k8s.sh` 必须显式接收 `INFERBENCH_RUN_INSTALLER`；按首个 Kubernetes 节点架构检查 `.run` 文件名并在对应 Docker platform 构建最小 Ubuntu 镜像。
+- `verify-installer-k8s.sh` 必须显式接收且只接收 `INFERBENCH_INSTALLER_ARCHIVE`（canonical `.tar.gz`）或 `INFERBENCH_RUN_INSTALLER`（legacy `.run`）之一；按首个 Kubernetes 节点架构校验归档文件名与 Docker platform。canonical 归档名必须匹配 `inferbench-installer-<arch>-<date>.tar.gz`；同目录存在 `SHA256SUMS` 时核对条目，镜像构建时以完整 SHA-256 再校验，并把 installer 与 `deploy/install-inferbench.sh` support files 放入镜像。Docker 构建上下文只包含该归档。
 - 每次验收创建唯一隔离 namespace 与镜像 tag，token 只写入权限 `0600` 的临时 Secret 清单并以 `0400` 挂载；脚本通过 `EXIT` trap 删除自有 namespace、镜像与临时目录，不触碰其他 namespace。
 - 验收拓扑同时包含：独立 Control Deployment、独立 Agent Deployment（通过 Service DNS 与共享 token 关联）以及不传 `--mode` 的 all-in-one Deployment。三者均使用 `--service-manager process`，覆盖无 systemd 的 Kubernetes 容器环境。
-- 验收断言：三个 Deployment rollout 成功；独立 Agent 与 all-in-one 节点均注册为 `online`；控制容器内 `doctor` 的 `python_runtime`、`core_dependencies`、`client_env`、`control_plane` 均为 `PASS`；Web UI 返回 HTTP 200；`inferbench-service` 可查询两个进程服务状态。外部工具链检查允许为 `WARN`（最小验收镜像不是完整工具链发行包）。
+- 验收断言：三个 Deployment rollout 成功；独立 Agent 与 all-in-one 节点均注册为 `online`；canonical 模式要求独立 Control 与 all-in-one 的 `doctor --strict` 6 项全部 `PASS`，并校验 Control 预置的两架构 Agent 种子（本机 installer 与内嵌 opposite Agent）文件名、size 与 Pod 内 SHA-256 匹配归档/manifest；legacy `.run` 保留 `python_runtime`、`core_dependencies`、`client_env`、`control_plane` 四项 `PASS`。Web UI 返回 HTTP 200；`inferbench-service` 可查询两个进程服务状态。退出时清理自有 namespace、镜像与临时目录，失败时输出全部 Deployment 日志。
 
 ### 业务仿真 Kubernetes
 
@@ -91,7 +91,7 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 - Shell syntax: `bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/verify-offline-kit-arm64.sh deploy/verify-cross-arch-agent.sh .github/scripts/verify_installer_docker.sh .github/scripts/verify_cross_arch_agent_delivery.sh`
 - Packaging/unit: `pytest -q tests/inferbench/test_artifact_payload_policy.py tests/inferbench/test_payload_pruning_integration.py tests/inferbench/test_artifact_profiles.py tests/inferbench/test_full_platform_agent_bank.py tests/inferbench/test_release_workflow.py tests/inferbench/test_self_extracting_installer.py tests/inferbench/test_offline_kit_builder.py tests/inferbench/test_ssh_node_deployer.py`
 - 构建 canonical Agent 与 installer 两阶段（详见 `inferbench-qa`）：先 `inferbench build-kit --repo-root . --output-dir dist/agents --arch <x86_64|aarch64> --artifact-profile agent --external-tools portable`；再用 `.github/scripts/verify_cross_arch_agent_delivery.sh` 验内嵌 opposite 完整 Agent 的字节与 SHA-256。Release 流程分 native x86_64/aarch64 两地构建，不使用 legacy 多架构输出。
-- 构建本地兼容 `.run`：`inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`
-- 本机 Kubernetes `.run` 安装包闭环（需本地先构建 `.run`）：`INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh`
+- 本机 Kubernetes canonical Release 安装包闭环：`INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz bash deploy/k8s/verify-installer-k8s.sh`
+- 构建本地兼容 `.run`：`inferbench build-kit --repo-root . --output-dir dist --arch multi --emit-run`；再以 `INFERBENCH_RUN_INSTALLER=$PWD/dist/inferbench-installer-aarch64-<build>.run bash deploy/k8s/verify-installer-k8s.sh` 验证 legacy 兼容路径
 - 本机 Kubernetes 业务闭环：`bash deploy/k8s/verify-k8s.sh`
 - macOS ARM64 离线分析包：`inferbench build-analysis-bundle --repo-root . --output-dir dist`（在 `macos-15` ARM64 runner 上构建；Release 工作流会解包后执行 `./bin/inferbench --version`、`analyze`、`warehouse migrate`/`ingest`/`inspect` 冒烟，并 `bash -n` 校验 `deploy/k8s` 脚本）

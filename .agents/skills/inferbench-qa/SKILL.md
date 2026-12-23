@@ -113,14 +113,15 @@ bash deploy/verify-cross-arch-agent.sh \
 ./deploy/k8s/verify-k8s.sh
 # 2) 三向 1221 A/B 对照（Baseline-B / 1221A / 1221B → export → analyze → compare）
 bash deploy/k8s/run-1221-ab-k8s.sh --quick
-# 3) 安装器跨 Pod 与 all-in-one 验收（本地 `.run` 可选兼容能力；Release 不发布 `.run`，需先 build-kit --emit-run 本地构建）
-INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run \
+# 3) canonical Release installer 跨 Pod 与 all-in-one 验收（发布版 tar.gz，与 SHA256SUMS 同目录）
+INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz \
   bash deploy/k8s/verify-installer-k8s.sh
+# 本地 `.run` 可选兼容：INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run
 ```
 
 脚本会创建并清理专属测试 namespace；运行前确认当前 kubectl context 归属。
 
-`verify-installer-k8s.sh` 需要真实 K8s 集群并会操作当前 kube context；不操作集群的 Docker 冒烟统一使用 `.github/scripts/verify_installer_docker.sh`。
+`verify-installer-k8s.sh` 需要真实 K8s 集群并会操作当前 kube context；不操作集群的 Docker 冒烟统一使用 `.github/scripts/verify_installer_docker.sh`。canonical 模式检查三个 Deployment 就绪、两节点 `online`、独立 Control 与 all-in-one 的 `doctor --strict` 6/6 `PASS`、Web UI 200，并校验 Control 预置的两架构 Agent 种子哈希与安装包内嵌字节一致；脚本内 CLI 调用显式加载 `/etc/inferbench/control.env`。
 
 ## 5. 分层错误信封与防黑洞等待
 
