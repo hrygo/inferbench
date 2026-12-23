@@ -182,7 +182,10 @@ class TestAgentSkillsSync(unittest.TestCase):
             "run-1221-ab-k8s.sh",
             "verify-installer-k8s.sh",
             "verify-offline-kit-arm64.sh",
-            "offline-kit-arm64-e2e",
+            "linux-installer-arm64-e2e",
+            "cross-arch-agent-e2e",
+            "deploy/verify-cross-arch-agent.sh",
+            ".github/scripts/verify_cross_arch_agent_delivery.sh",
             "test_doctor_readiness_contract.py",
             "test_ssh_node_deployer.py",
             "test_topology_discovery_and_graph.py",
@@ -204,7 +207,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "installer-and-env-matrix.md",
             "wheel",
             "sdist",
-            "offline-kit",
+            "另一架构",
             "inferbench-analysis-macos-arm64-<date>.tar.gz",
             "--mode all",
             "--service-manager process",
@@ -214,6 +217,10 @@ class TestAgentSkillsSync(unittest.TestCase):
             "dsh-client.env",
             "inferbench-service",
             "doctor --strict",
+            "inferbench-installer-<arch>-<date>.tar.gz",
+            "inferbench-agent-<arch>-<date>.tar.gz",
+            "另一架构完整 Agent",
+            "agent-packages",
         ):
             self.assertIn(token, init_skill)
 
@@ -223,12 +230,12 @@ class TestAgentSkillsSync(unittest.TestCase):
         for token in (
             "inferbench-installer-x86_64-<date>.tar.gz",
             "inferbench-installer-aarch64-<date>.tar.gz",
-            "inferbench-control-x86_64-<date>.tar.gz",
-            "inferbench-control-aarch64-<date>.tar.gz",
             "inferbench-agent-x86_64-<date>.tar.gz",
             "inferbench-agent-aarch64-<date>.tar.gz",
-            "inferbench-offline-kit-x86_64-<date>.tar.gz",
-            "inferbench-offline-kit-aarch64-<date>.tar.gz",
+            "agent_packages",
+            "agent-packages/SHA256SUMS",
+            "自动预置",
+            "完整独立",
             "inferbench-<version>-py3-none-any.whl",
             "inferbench-<version>.tar.gz",
             "inferbench-analysis-macos-arm64-<date>.tar.gz",
@@ -247,6 +254,13 @@ class TestAgentSkillsSync(unittest.TestCase):
             "回滚",
         ):
             self.assertIn(token, matrix, token)
+        for retired in (
+            "inferbench-control-x86_64-<date>.tar.gz",
+            "inferbench-control-aarch64-<date>.tar.gz",
+            "inferbench-offline-kit-x86_64-<date>.tar.gz",
+            "inferbench-offline-kit-aarch64-<date>.tar.gz",
+        ):
+            self.assertNotIn(retired, matrix, f"retired release asset documented: {retired}")
 
         operator = _skill_text("inferbench-operator")
         for token in (

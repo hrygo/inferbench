@@ -16,13 +16,9 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEASE_ASSETS = (
     "inferbench-1.0.1-py3-none-any.whl",
     "inferbench-1.0.1.tar.gz",
-    "inferbench-offline-kit-x86_64-20261222.tar.gz",
     "inferbench-installer-x86_64-20261222.tar.gz",
-    "inferbench-control-x86_64-20261222.tar.gz",
     "inferbench-agent-x86_64-20261222.tar.gz",
-    "inferbench-offline-kit-aarch64-20261222.tar.gz",
     "inferbench-installer-aarch64-20261222.tar.gz",
-    "inferbench-control-aarch64-20261222.tar.gz",
     "inferbench-agent-aarch64-20261222.tar.gz",
     "inferbench-analysis-macos-arm64-20261222.tar.gz",
     "SHA256SUMS",
@@ -190,7 +186,10 @@ def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
     assert "build-kit" in job
     assert "--arch x86_64" in job
     assert "--emit-run" not in job
-    assert "--emit-role-archives" in job
+    assert "--emit-role-archives" not in job
+    assert "--artifact-profile installer" in job
+    assert "--embedded-agent-archive" in job
+    assert "verify_cross_arch_agent_delivery.sh" in job
     assert "--external-tools portable" in job
     assert "inferbench-installer-x86_64-*.tar.gz" in job
     assert "inferbench-agent-x86_64-*.tar.gz" in job
@@ -243,9 +242,18 @@ def test_release_inventory_documents_every_published_asset() -> None:
         assert len(matches) == 1, asset
         assert matches[0].count("|") >= 4, matches[0]
 
-    kit_row = next(row for row in rows if "offline-kit" in row)
-    assert "10 个 Agent Skills" in kit_row
-    assert "AGENTS.md" in kit_row
+    installer_rows = [row for row in rows if "inferbench-installer-" in row]
+    assert len(installer_rows) == 2
+    for installer_row in installer_rows:
+        assert "跨架构" in installer_row and "完整 Agent" in installer_row
+        assert "P1" in installer_row
+    agent_rows = [row for row in rows if "inferbench-agent-" in row]
+    assert len(agent_rows) == 2
+    for agent_row in agent_rows:
+        assert "独立" in agent_row and "完整" in agent_row
+        assert "10 个 Agent Skills" in agent_row and "AGENTS.md" in agent_row
+    assert "offline-kit" not in inventory
+    assert "inferbench-control-" not in inventory
     assert "8 个 Skills" not in inventory
 
     macos_row = next(row for row in rows if "macos-arm64" in row)
@@ -258,6 +266,12 @@ def test_release_inventory_documents_every_published_asset() -> None:
         helper.describe_asset("inferbench-unknown.whl", "1.0.1")
     with pytest.raises(ValueError, match="No release-note description registered"):
         helper.describe_asset("inferbench-installer-x86_64-20261222.run", "1.0.1")
+    for legacy in (
+        "inferbench-offline-kit-x86_64-20261222.tar.gz",
+        "inferbench-control-aarch64-20261222.tar.gz",
+    ):
+        with pytest.raises(ValueError, match="No release-note description registered"):
+            helper.describe_asset(legacy, "1.0.1")
 
 
 def test_release_inventory_merge_is_marked_and_idempotent() -> None:
@@ -319,28 +333,65 @@ def test_release_workflow_documents_inventory_after_asset_upload() -> None:
 
 def test_ci_runs_offline_kit_arm64_e2e_job() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
-    job = _job(workflow, "offline-kit-arm64-e2e")
+    job = _job(workflow, "linux-installer-arm64-e2e")
     assert "runs-on: ubuntu-24.04-arm" in job
     assert "--arch aarch64" in job
     assert "--external-tools portable" in job
+    assert "--artifact-profile installer" in job
+    assert "--embedded-agent-archive" in job
+    assert "--installer-tar" in job and "--agent-tar" in job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in job
     assert "deploy/verify-offline-kit-arm64.sh" in job
     assert "offline-kit-arm64-e2e-report" in job
 
 
 def test_release_workflow_runs_arm64_offline_e2e_before_publish() -> None:
     workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
-    kits_job = _job(workflow, "offline-kits")
-    assert "runner: ubuntu-24.04-arm" in kits_job
-    assert "deploy/verify-offline-kit-arm64.sh" in kits_job
-    assert kits_job.index("deploy/verify-offline-kit-arm64.sh") < kits_job.index("uses: actions/upload-artifact@")
+    agents_job = _job(workflow, "linux-agents")
+    installers_job = _job(workflow, "installers")
+    assert "runner: ubuntu-24.04-arm" in agents_job
+    assert "runner: ubuntu-24.04-arm" in installers_job
+    assert "--artifact-profile agent" in agents_job
+    assert "name: release-agent-${{ matrix.arch }}" in agents_job
+    assert "needs: [validate, linux-agents]" in installers_job
+    assert "pattern: release-agent-*" in installers_job
+    assert "--artifact-profile installer" in installers_job
+    assert "--embedded-agent-archive" in installers_job
+    assert "deploy/verify-offline-kit-arm64.sh" in installers_job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in installers_job
+    assert installers_job.index("deploy/verify-offline-kit-arm64.sh") < installers_job.index("uses: actions/upload-artifact@")
 
 
 def test_release_workflow_emits_role_archives_without_run_installers() -> None:
     workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
-    kits_job = _job(workflow, "offline-kits")
+    agents_job = _job(workflow, "linux-agents")
+    installers_job = _job(workflow, "installers")
+    publish_job = _job(workflow, "publish")
 
     assert "--emit-run" not in workflow
     assert "--verify-only" not in workflow
-    assert "--emit-role-archives" in kits_job
-    assert 'test "${#ASSETS[@]}" -eq 4' in kits_job
+    assert "--emit-role-archives" not in workflow
+    assert 'assert len(files) == 8, sorted(files)' in publish_job
+    assert 'for kind in ("installer", "agent")' in publish_job
+    assert 'needs: [validate, python-distributions, linux-agents, installers, macos-analysis]' in publish_job
+    assert "verify_cross_arch_agent_delivery.sh" in agents_job
+    assert "verify_cross_arch_agent_delivery.sh" in installers_job
     assert not re.search(r"inferbench-[a-z]+-[a-z0-9]+-\d{8}\.run", workflow)
+
+
+def test_ci_mixed_architecture_delivery_uses_real_qemu_and_both_directions() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    job = _job(workflow, "cross-arch-agent-e2e")
+    assert "needs: [offline-install-smoke, linux-installer-arm64-e2e]" in job
+    assert "uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130" in job
+    assert "platforms: arm64" in job
+    assert "--platform linux/arm64 ubuntu:24.04 uname -m" in job
+    assert "--platform linux/arm64" in job
+    assert "deploy/verify-cross-arch-agent.sh" in job
+    assert "--x86-installer" in job and "--aarch64-installer" in job
+
+def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> None:
+    for relative in (".github/scripts/verify_installer_docker.sh", "deploy/verify-cross-arch-agent.sh"):
+        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert 'packages[0]["arch"] == arch' in text, relative
+        assert 'assert all(package["arch"] == arch for package in packages)' not in text, relative

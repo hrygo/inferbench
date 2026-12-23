@@ -38,7 +38,7 @@ curl -sS -H "$AUTH" "$BASE/v1/agent/skills/inferbench-operator"
 curl -sS -H "$AUTH" "$BASE/v1/agent/tool-contract"
 curl -sS "$BASE/openapi.json"
 
-# 一次性下载全部 8 个 skills（zip，可解压到任意 Agent 的 skills 目录）
+# 一次性下载全部 10 个 skills（zip，可解压到任意 Agent 的 skills 目录）
 curl -sS -H "$AUTH" -o inferbench-agent-skills.zip "$BASE/v1/agent/bundle"
 ```
 

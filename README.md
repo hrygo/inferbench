@@ -29,16 +29,16 @@
 | **场景真实性** | 短 Prompt 闭环压测失真 | **双模 × 四引擎**，内置 **24 个 Profile**、**19 个原子实验**、**7 套场景配方** |
 | **拓扑与观测** | 依赖人工表格与命名猜测 | 自动识别 SGLang / vLLM / MindIE 并行策略与 PD 角色，**15s 滑窗实时监控** |
 | **评估与合规** | 日志散落、易混入原文 | 脱敏离线分析包 + **不可篡改的结果记录** + 4 类离线分析（含统一 500 题智能题库与分层判分） |
-| **离线交付** | 依赖外网装包、难回滚 | 支持 `x86_64` / `aarch64` **离线角色归档与离线 kit**，升级失败 **60s 自动回滚** |
+| **离线交付** | 依赖外网装包、难回滚 | `x86_64` / `aarch64` 双平台**统一 installer** 各内嵌另一架构完整 Agent；Control 安装即预置全平台异构节点包，升级失败 **60s 自动回滚** |
 
 ## 3 分钟快速上手
 
 ### 方式 A：生产 / 内网离线部署（推荐）
 
-从 Release 获取对应服务器 CPU 架构的 `inferbench-installer-<arch>-<date>.tar.gz` 角色归档（可先用 `SHA256SUMS` 校验）后，在空目录中解压并完成安装与验收：
+从 Release 获取**与服务器 CPU 架构匹配**的 `inferbench-installer-<arch>-<date>.tar.gz` 统一安装包（可先用 `SHA256SUMS` 校验）。每个 installer 已内嵌另一架构的完整独立 Agent；安装后 Control 自动预置 `x86_64` 与 `aarch64` 完整 Agent 包，可直接通过 `deploy-agent` 纳管异构算力节点，无需再上传或解包重压：
 
 ```bash
-# 1. 解压角色归档（含统一安装器与 QUICKSTART.md）
+# 1. 解压统一安装包（含完整运行时、统一安装器与 QUICKSTART.md）
 tar -xzf inferbench-installer-<arch>-<date>.tar.gz
 
 # 2. 一键安装控制面 + 本机 Agent（自动适配 systemd 或纯进程托管）
@@ -105,7 +105,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 
 | 文档 | 内容 |
 |---|---|
-| [部署与配置](docs/deployment.md) | 离线 `.tar.gz` 角色归档与离线 kit、多节点 SSH 纳管、环境变量、离线分析与 CLI 命令参考 |
+| [部署与配置](docs/deployment.md) | 双架构统一 installer 与完整 Agent 发布包、异构节点离线纳管、环境变量、离线分析与 CLI 命令参考 |
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、遥测存储、拓扑发现与领域不变量 |
 | [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+9 技能职责、52 个工具契约与同步门禁 |
 | [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题 Qwen4 基线、评测协议与分维度结果 |

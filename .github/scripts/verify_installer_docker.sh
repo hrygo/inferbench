@@ -125,6 +125,51 @@ bash deploy/install-inferbench.sh --kit-tar "$ARCHIVE" \
 docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench doctor --strict' \
   | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
 
+OPPOSITE_ARCH="aarch64"
+if [[ "$EXPECTED_ARCH" == "aarch64" ]]; then OPPOSITE_ARCH="x86_64"; fi
+echo "[3/6] Verifying installer seeded complete $EXPECTED_ARCH + $OPPOSITE_ARCH agent packages ..."
+docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+test -d "$INFERBENCH_AGENT_PACKAGES_DIR"
+for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
+  test -f "$archive"
+  tar -tzf "$archive" >/dev/null
+done
+'
+for arch in "$EXPECTED_ARCH" "$OPPOSITE_ARCH"; do
+  docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+inferbench api agent-packages --arch "$1"
+' sh "$arch" | python3 -c '
+import json
+import sys
+
+arch = sys.argv[1]
+data = json.load(sys.stdin)
+packages = data["packages"]
+assert packages, data
+# --arch ranks matching packages first; it remains a discovery view over the
+# complete seeded bank. The first result must therefore be this architecture.
+assert packages[0]["arch"] == arch, packages
+assert packages[0]["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")), packages
+assert any(package["arch"] == arch for package in packages), packages
+' "$arch"
+done
+docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-$1-*.tar.gz" -print -quit)"
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$2-*.tar.gz" -print -quit)"
+' sh "$EXPECTED_ARCH" "$OPPOSITE_ARCH"
+
 echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
 docker exec "$CONTROL" sh -c \
   'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client' >/dev/null

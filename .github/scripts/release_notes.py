@@ -23,16 +23,13 @@ from typing import Any, Sequence
 INVENTORY_START = "<!-- inferbench-release-assets:start -->"
 INVENTORY_END = "<!-- inferbench-release-assets:end -->"
 
-_KIT_PATTERN = re.compile(
-    r"^inferbench-offline-kit-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
+_INSTALLER_PATTERN = re.compile(
+    r"^inferbench-installer-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
 )
-_ROLE_TAR_PATTERN = re.compile(
-    r"^inferbench-(?P<role>installer|control|agent)-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
-)
+_AGENT_PATTERN = re.compile(r"^inferbench-agent-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$")
 _MACOS_PATTERN = re.compile(r"^inferbench-analysis-macos-arm64-\d{8}\.tar\.gz$")
 
 _ARCH_ORDER = {"x86_64": 0, "aarch64": 1}
-_ROLE_ORDER = {"installer": 0, "control": 1, "agent": 2}
 
 _LINUX_PLATFORM = {
     "x86_64": "Linux x86_64（glibc / manylinux2014；Hygon BW1100 适用）",
@@ -71,44 +68,35 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             ),
         )
 
-    kit_match = _KIT_PATTERN.fullmatch(name)
-    if kit_match is not None:
-        arch = kit_match.group("arch")
+    installer_match = _INSTALLER_PATTERN.fullmatch(name)
+    if installer_match is not None:
+        arch = installer_match.group("arch")
         return AssetDescription(
             order=30 + _ARCH_ORDER[arch],
             platform=_LINUX_PLATFORM[arch],
             purpose=(
-                "自包含离线工具包（`.tar.gz`），含完整控制面（Web UI、migrations 001-004、"
-                "dsh_skills）、节点 Agent、拓扑/可观测、离线分析、证据仓、"
-                "10 个 Agent Skills、AGENTS.md、便携 Python 运行时与外部压测工具；"
-                "附完整 `QUICKSTART.md` 与 `kit_manifest.json`。"
+                "统一一体安装自包含压缩包（`.tar.gz`），含精简后的 P1 运行时、完整控制面与"
+                "节点 Agent（Web UI、migrations 001-004、dsh_skills、拓扑/可观测、离线分析、"
+                "证据仓、10 个 Agent Skills、AGENTS.md、便携 Python 与外部压测工具）；"
+                "每个 installer 内嵌另一架构的完整 Agent，提供跨架构离线部署能力；"
+                "安装后自动预置 x86_64 与 aarch64 全平台 Agent 包，供 Control 离线纳管异构节点。"
+                "附 `QUICKSTART.md` 与 "
+                "`kit_manifest.json`，解压后执行 `deploy/install-inferbench.sh`。"
             ),
         )
 
-    role_tar_match = _ROLE_TAR_PATTERN.fullmatch(name)
-    if role_tar_match is not None:
-        arch = role_tar_match.group("arch")
-        role = role_tar_match.group("role")
-        purposes = {
-            "installer": (
-                "一体安装自包含压缩包（`.tar.gz`），内含完整平台文件与专属 `QUICKSTART.md`、"
-                "`README.md`、`kit_manifest.json`；解压后执行 `deploy/install-inferbench.sh` "
-                "完成安装与配置闭环。"
-            ),
-            "control": (
-                "控制面独立自包含压缩包（`.tar.gz`），完整承载控制面（Web UI 全部静态资源、"
-                "migrations 001-004、10 个 Skills、dsh_skills、runtime/pydeps/toolchains）"
-                "及控制面专属 `QUICKSTART.md`；解压后执行 `deploy/install-control.sh` 即可开箱即用。"
-            ),
-            "agent": (
-                "计算节点 Agent 独立自包含压缩包（`.tar.gz`），含运行时、依赖、便携压测工具链"
-                "及 Agent 专属 `QUICKSTART.md`；解压后执行 `deploy/bootstrap-agent.sh` 完成节点接入。"
-            ),
-        }
+    agent_match = _AGENT_PATTERN.fullmatch(name)
+    if agent_match is not None:
+        arch = agent_match.group("arch")
         return AssetDescription(
-            order=35 + _ARCH_ORDER[arch] * 10 + _ROLE_ORDER[role],
+            order=35 + _ARCH_ORDER[arch],
             platform=_LINUX_PLATFORM[arch],
-            purpose=purposes[role],
+            purpose=(
+                "完整、独立自包含的计算节点 Agent 压缩包（`.tar.gz`），含精确对应架构的运行时、"
+                "依赖、便携压测工具链、10 个 Agent Skills、AGENTS.md、离线分析与证据仓及专属 "
+                "`QUICKSTART.md`；可作为 Control 全平台种子包，或在目标节点执行 "
+                "`deploy/bootstrap-agent.sh` 完成接入。每次 Linux 发行两个架构均必备。"
+            ),
         )
 
     if _MACOS_PATTERN.fullmatch(name) is not None:
@@ -158,10 +146,12 @@ def render_inventory(asset_names: Sequence[str], version: str) -> str:
             INVENTORY_START,
             "### 发行包平台与用途",
             "",
-            "按目标平台选择：Linux 控制面/Agent 使用离线 kit 或 installer/control/agent "
-            "角色 `.tar.gz` 归档；Apple Silicon macOS 使用离线分析包；wheel/sdist 用于 "
-            "Python 集成与源码构建。本发行版不包含 `.run` 自解压安装器、Windows 原生包"
-            "或 macOS 原生控制面安装器。",
+            "按目标平台选择：Linux 主机架构使用对应 `inferbench-installer`（已内嵌另一架构"
+            "完整 Agent，安装后自动预置全平台 Agent 包），节点也可使用 x86_64/aarch64 两个"
+            "独立完整 `inferbench-agent` 包；Apple Silicon macOS 使用离线分析包；wheel/sdist "
+            "用于 Python 集成与源码构建。Linux 生产分发只使用上述 installer 与完整 Agent 包，"
+            "不发布其他安装角色包，也不包含 `.run` 自解压安装器、Windows 原生包或 macOS 原生"
+            "控制面安装器。",
             "",
             "| 文件 | 平台 / 架构 | 用途 |",
             "| --- | --- | --- |",

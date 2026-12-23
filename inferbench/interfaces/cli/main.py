@@ -19,6 +19,7 @@ from inferbench.adapters.loadgen.external.toolchain import (
     TOOL_RUNTIME_PYTHON_VERSION,
     ExternalToolchain,
 )
+from inferbench.adapters.packaging.artifact_profiles import ARTIFACT_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
@@ -572,6 +573,26 @@ def build_parser() -> argparse.ArgumentParser:
     p_kit.add_argument("--python-version", default=CORE_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--tool-python-version", default=TOOL_RUNTIME_PYTHON_VERSION)
     p_kit.add_argument("--allow-sdist", action="store_true")
+    p_kit.add_argument(
+        "--artifact-profile",
+        choices=tuple(ARTIFACT_PROFILES),
+        default="offline-kit",
+        help=(
+            "Output profile. Default offline-kit preserves local kit builds; release installers "
+            "use --artifact-profile installer and must embed the opposite-architecture full agent "
+            "archive via --embedded-agent-archive."
+        ),
+    )
+    p_kit.add_argument(
+        "--embedded-agent-archive",
+        action="append",
+        default=[],
+        metavar="ARCH=PATH",
+        help=(
+            "Complete canonical agent archive to embed for another supported architecture; "
+            "repeat for each opposite architecture of the installer profile"
+        ),
+    )
     p_kit.add_argument(
         "--emit-role-archives",
         action="store_true",

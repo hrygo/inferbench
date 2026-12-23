@@ -5,7 +5,7 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 # InferBench 证据仓、离线分析与 v2 发布
 
-> **部署与分发说明**：本技能随 Linux 角色 `.tar.gz` 归档 / `inferbench-offline-kit-*.tar.gz` 与 Apple Silicon macOS 分析包分发，既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
+> **部署与分发说明**：本技能随 canonical Linux 两架构统一 `inferbench-installer-*.tar.gz`、两个完整独立 `inferbench-agent-*.tar.gz`（均含完整离线分析与 10 Skills）及 Apple Silicon macOS 分析包分发；既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
 
 ## 0. 安装形态与初始化
 
@@ -15,7 +15,7 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 | 形态 | 初始化 | 边界 |
 |---|---|---|
-| 完整 Linux 安装（角色 `.tar.gz` / offline kit，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；全部 10 个 Skills 与完整离线分析、证据仓模块随包分发 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |
+| 完整 Linux 安装（canonical 双架构 installer 或完整独立 Agent，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；4 个 Linux canonical 包均携带全部 10 个 Skills 与完整离线分析、证据仓模块，不因架构而裁剪 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |
 | Apple Silicon macOS 分析包 | 从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，校验 `SHA256SUMS` 后解压到用户目录（无需管理员权限） | 仅离线分析 / 证据仓与本机 K8s 仿真宿主；**无原生 macOS 控制面**，不含 Linux 安装归档 / systemd / launchd，包内仅 `inferbench-analysis` + `inferbench-qa` |
 | 源码 / wheel（`[analysis]`） | `python -m pip install -e ".[analysis]"` 或安装 wheel 加 `[analysis]` extra | 不依赖外部台账代码或数据库驱动；不携带便携运行时与 Skills 目录 |
 
