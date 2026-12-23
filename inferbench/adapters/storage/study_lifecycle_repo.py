@@ -17,8 +17,8 @@ class StudyLifecycleMixin:
             self._ensure_version(conn, study_id, expected_study_version)
             new_arm_status = assert_status_update(conn, "arm", arm_id, study_id, arm_status)
             ar = conn.execute("SELECT ar.* FROM study_arm_runs ar JOIN study_arms a ON a.arm_id=ar.arm_id WHERE ar.run_id=? AND ar.arm_id=? AND a.study_id=?", (run_id, arm_id, study_id)).fetchone()
-            if ar is None or ar["run_kind"] != "primary" or ar["status"] != "RUNNING":
-                raise ValueError("arm execution run is not an active primary run")
+            if ar is None or ar["status"] != "RUNNING" or not ar["is_active"]:
+                raise ValueError("arm execution run is not an active run")
             va = _study.ArmVerdict(verdict)
             now = _study.utc_now()
             conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(verdict_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))

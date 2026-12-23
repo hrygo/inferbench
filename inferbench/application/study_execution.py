@@ -62,7 +62,7 @@ class ExperimentStudyRunner:
                 time.sleep(0.02)
         raise RuntimeError(f"could not persist arm dispatch after concurrent updates: {last}")
 
-    def _attach(self, study_id: str, arm_id: str, run_id: str) -> StudyArmRun:
+    def _attach(self, study_id: str, arm_id: str, run_id: str, *, run_kind: str = "primary") -> StudyArmRun:
         last: Exception | None = None
         for _ in range(6):
             bundle, _arm = self._current(study_id, arm_id)
@@ -70,7 +70,7 @@ class ExperimentStudyRunner:
             if existing is not None:
                 return existing
             try:
-                return self.repo.attach_arm_run(StudyArmRun(arm_id=arm_id, run_id=run_id, run_kind="primary", status="RUNNING", is_active=True), expected_study_version=bundle.study.resource_version)
+                return self.repo.attach_arm_run(StudyArmRun(arm_id=arm_id, run_id=run_id, run_kind=run_kind, status="RUNNING", is_active=True), expected_study_version=bundle.study.resource_version)
             except OptimisticLockError as exc:
                 last = exc
                 time.sleep(0.02)
@@ -83,6 +83,9 @@ class ExperimentStudyRunner:
             raise ValueError("Study arm execution requires service_id")
         if not study.suite_spec.atoms:
             raise ValueError("Study suite has no executable atoms")
+        retry_count = int(current.retry_count or 0)
+        run_kind = "retry" if retry_count > 0 else "primary"
+        idempotency_key = f"study:{study.study_id}:{arm.arm_id}:retry:{retry_count}" if run_kind == "retry" else f"study:{study.study_id}:{arm.arm_id}:primary"
         experiment_id = str(current.experiment_id or "")
         if not experiment_id:
             spec = compose_experiment_spec(node_id="", service_id=arm.service_id, atom_ids=list(study.suite_spec.atoms),
@@ -91,14 +94,17 @@ class ExperimentStudyRunner:
             planned = self._plan(spec, actor=ActorKind.DSH_AGENT, owner_name=study.owner_name or "study")
             experiment_id = str(planned["experiment"]["experiment_id"])
             self._update_latest(study.study_id, arm.arm_id, {"experiment_id": experiment_id, "started_at": current.started_at or utc_now()})
-        job = self._confirm(experiment_id, expected_version=1, idempotency_key=f"study:{study.study_id}:{arm.arm_id}:primary", actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec)
+        confirm_kwargs: dict[str, Any] = {}
+        if run_kind == "retry":
+            confirm_kwargs["allow_terminal_existing"] = True
+        job = self._confirm(experiment_id, expected_version=1, idempotency_key=idempotency_key, actor=ActorKind.DSH_AGENT, lease_ttl_sec=self.lease_ttl_sec, **confirm_kwargs)
         run_id = str(job.get("run_id") or (job.get("run") or {}).get("run_id") or "")
         job_id = str(job.get("job_id") or "")
         if not run_id or not job_id:
             raise RuntimeError("Experiment confirmation returned no durable job/run identity")
-        self._attach(study.study_id, arm.arm_id, run_id)
+        self._attach(study.study_id, arm.arm_id, run_id, run_kind=run_kind)
         self._start_reconciler(study.study_id, arm.arm_id, experiment_id, run_id, job_id)
-        self._emit("study.arm.execution_started", {"study_id": study.study_id, "arm_id": arm.arm_id, "experiment_id": experiment_id, "run_id": run_id})
+        self._emit("study.arm.execution_started", {"study_id": study.study_id, "arm_id": arm.arm_id, "experiment_id": experiment_id, "run_id": run_id, "run_kind": run_kind})
         return {"ok": True, "experiment_id": experiment_id, "run_id": run_id, "job_id": job_id}
 
     def __call__(self, arm: StudyArm) -> dict[str, Any]:
@@ -217,10 +223,14 @@ class ExperimentStudyRunner:
     def _study_job_identity(job: Mapping[str, Any]) -> tuple[str, str] | None:
         prefix = "study:"
         key = str(job.get("idempotency_key") or "")
-        if not key.startswith(prefix) or not key.endswith(":primary"):
+        if not key.startswith(prefix):
             return None
         parts = key.split(":")
-        return (parts[1], parts[2]) if len(parts) == 4 else None
+        if len(parts) == 4 and parts[3] == "primary":
+            return parts[1], parts[2]
+        if len(parts) == 5 and parts[3] == "retry" and parts[4].isdigit():
+            return parts[1], parts[2]
+        return None
 
     def recover(self) -> int:
         """Resume reconciliation for real Study jobs after control-plane startup/restart."""
@@ -236,6 +246,9 @@ class ExperimentStudyRunner:
             job_id = str(job.get("job_id") or "")
             experiment_id = str(job.get("experiment_id") or "")
             if not run_id or not job_id or not experiment_id:
+                continue
+            bundle = self.repo.get_study(study_id)
+            if not any(run.run_id == run_id and run.is_active for run in bundle.arm_runs):
                 continue
             if str(job.get("status") or "") in {"completed", "failed", "aborted"}:
                 self._finish(study_id, arm_id, experiment_id, run_id, job)

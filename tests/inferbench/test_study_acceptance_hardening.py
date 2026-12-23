@@ -211,6 +211,148 @@ def test_control_plane_default_runner_executes_real_experiment_and_completes_stu
         svc.shutdown()
 
 
+def test_real_study_runner_retries_failed_arm_as_new_run_on_same_experiment(tmp_path):
+    import time
+
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_execution import ExperimentStudyRunner
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import PreflightCheck
+
+    repo = StudySqliteRepo(tmp_path / "retry-execution.sqlite3")
+    spec = {"study_id": "STU-RETRY-REAL", "name": "retry", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-a"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+    confirm_calls = []
+
+    def confirm(experiment_id, **kwargs):
+        confirm_calls.append(kwargs)
+        index = len(confirm_calls)
+        return {"job_id": f"JOB-{index}", "run_id": f"RUN-{index}", "status": "running"}
+
+    jobs = {
+        "JOB-1": {"job_id": "JOB-1", "run_id": "RUN-1", "status": "failed", "error": "transient"},
+        "JOB-2": {"job_id": "JOB-2", "run_id": "RUN-2", "status": "completed", "run": {"run_id": "RUN-2", "status": "COMPLETED", "summary": {"overall_verdict": "PASS", "stage_count": 1}}},
+    }
+    runner = ExperimentStudyRunner(
+        repo, plan=lambda *a, **k: {"experiment": {"experiment_id": "EXP-RETRY"}},
+        confirm=confirm, get_job=lambda job_id: jobs[job_id], poll_interval_sec=0.01,
+    )
+
+    class PassingPreflight:
+        def run_preflight(self, arm, **kwargs):
+            return [PreflightCheck("ok", True, "", "ok")]
+
+    orch = StudyOrchestrator(repo, preflight=PassingPreflight(), runner=runner)
+    try:
+        assert orch.preflight_arm("STU-RETRY-REAL", "B0")["passed"] is True
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            bundle = repo.get_study("STU-RETRY-REAL")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "FAILED":
+                break
+            time.sleep(0.01)
+        assert arm.status.value == "FAILED" and arm.experiment_id == "EXP-RETRY"
+        assert next(r for r in bundle.arm_runs if r.run_kind == "primary").status == "FAILED"
+
+        orch.retry_arm("STU-RETRY-REAL", "B0", expected_version=bundle.study.resource_version)
+        assert orch.preflight_arm("STU-RETRY-REAL", "B0")["passed"] is True
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            bundle = repo.get_study("STU-RETRY-REAL")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "COMPLETED":
+                break
+            time.sleep(0.01)
+        assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_GREEN"
+        assert arm.experiment_id == "EXP-RETRY" and arm.retry_count == 1
+        runs = {run.run_kind: run for run in bundle.arm_runs}
+        assert set(runs) == {"primary", "retry"}
+        assert runs["primary"].status == "FAILED" and runs["retry"].status == "COMPLETED"
+        assert all(not run.is_active for run in bundle.arm_runs)
+        assert len(confirm_calls) == 2
+        assert confirm_calls[0]["idempotency_key"].endswith(":primary") and not confirm_calls[0].get("allow_terminal_existing")
+        assert confirm_calls[1]["idempotency_key"].endswith(":retry:1") and confirm_calls[1]["allow_terminal_existing"] is True
+    finally:
+        runner.close()
+
+
+def test_control_plane_retries_failed_real_experiment_and_reopens_same_experiment(tmp_path):
+    import time
+    from dataclasses import replace
+
+    from inferbench.adapters.loadgen.router import LoadGenRouter
+    from inferbench.domain.models import LoadGenEngine
+    from inferbench.domain.study import PreflightCheck
+    from inferbench.interfaces.control_api.service import ControlPlaneService
+    from tests.inferbench.test_application_usecases import _FakeTransport
+    from tests.inferbench.test_control_api_and_autonomous_run import _FastLoadGen
+
+    class CompleteTelemetryTransport(_FakeTransport):
+        def collect_metrics(self, node, **kwargs):
+            return replace(super().collect_metrics(node, **kwargs), host_ram_pct=40.0)
+
+    class FlakyLoadGen(_FastLoadGen):
+        calls = 0
+
+        def run(self, spec, **kwargs):
+            type(self).calls += 1
+            if type(self).calls == 1:
+                raise RuntimeError("transient stage failure")
+            result = super().run(spec, **kwargs)
+            normalized = replace(result.normalized, extra={
+                "s2b_tpot_p95_ms": 22.0, "s2b_hot_cache_hit_rate": 0.95, "s3_short_ttft_p95_regression_pct": 5.0,
+            })
+            return replace(result, normalized=normalized)
+
+    svc = ControlPlaneService(
+        state_dir=tmp_path / "cp-retry", transport=CompleteTelemetryTransport(),
+        loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: FlakyLoadGen()}),
+    )
+    try:
+        svc.register_node({"node_id": "node-4", "host_ip": "203.0.113.234", "vendor": "hygon", "arch": "x86_64"})
+        svc.create_service({"service_id": "svc-retry", "display_name": "svc-retry", "source": "composite", "target_kind": "direct", "entry_urls": ["http://203.0.113.234:8000"], "members": [{"node_id": "node-4", "role": "decode", "physical_device_indices": [0]}]})
+
+        class PassingPreflight:
+            def run_preflight(self, arm, **kwargs):
+                return [PreflightCheck("ok", True, "", "ok")]
+
+        svc.study_orchestrator.preflight = PassingPreflight()
+        svc.study_service.create({"study_id": "STU-RETRY-E2E", "name": "retry", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-retry"}]}]}]})
+        assert svc.study_orchestrator.preflight_arm("STU-RETRY-E2E", "B0")["passed"] is True
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            bundle = svc.study_repo.get_study("STU-RETRY-E2E")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "FAILED":
+                break
+            time.sleep(0.02)
+        assert arm.status.value == "FAILED"
+        experiment_id = arm.experiment_id
+        assert experiment_id and svc.repo.get_experiment(experiment_id).status.value == "FAILED"
+
+        svc.study_orchestrator.retry_arm("STU-RETRY-E2E", "B0", expected_version=bundle.study.resource_version)
+        assert svc.study_orchestrator.preflight_arm("STU-RETRY-E2E", "B0")["passed"] is True
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            bundle = svc.study_repo.get_study("STU-RETRY-E2E")
+            arm = bundle.find_arm("B0")
+            if arm.status.value == "COMPLETED":
+                break
+            time.sleep(0.02)
+        assert arm.status.value == "COMPLETED" and arm.verdict.value == "PASS_GREEN"
+        assert arm.experiment_id == experiment_id
+        assert svc.repo.get_experiment(experiment_id).status.value == "COMPLETED"
+        runs = {run.run_kind: run for run in bundle.arm_runs}
+        assert runs["primary"].status == "FAILED" and runs["retry"].status == "COMPLETED"
+        assert arm.verdict_detail["run_id"] == runs["retry"].run_id
+        assert arm.verdict_detail["summary"]["ram_peak_pct"] == 40.0
+    finally:
+        svc.shutdown()
+
+
 def test_real_study_runner_recovers_persisted_completed_job_after_restart(tmp_path):
     from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
     from inferbench.application.study_execution import ExperimentStudyRunner

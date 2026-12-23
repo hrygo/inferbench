@@ -542,6 +542,7 @@ class AutonomousRunUseCase:
         lease_ttl_sec: int = 600,
         lease_holder: str = "",
         reservation: RunReservation | None = None,
+        allow_terminal_existing: bool = False,
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
@@ -567,7 +568,11 @@ class AutonomousRunUseCase:
             raise ValueError(
                 f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp_snapshot.resource_version}"
             )
-        if exp_snapshot.status != ExperimentStatus.DRAFT:
+        reopen_terminal = bool(
+            allow_terminal_existing
+            and exp_snapshot.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+        )
+        if exp_snapshot.status != ExperimentStatus.DRAFT and not reopen_terminal:
             if reservation is not None:
                 self._release_reservation(reservation)
             raise ValueError(
@@ -704,17 +709,24 @@ class AutonomousRunUseCase:
         primary_stage = plan.stages[0]
         exp: Experiment | None = None
         try:
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=expected_version,
-                new_status=ExperimentStatus.CONFIRMED,
-                confirmed_at=now_iso,
-            )
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=exp.resource_version,
-                new_status=ExperimentStatus.RUNNING,
-            )
+            if reopen_terminal:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
+            else:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.CONFIRMED,
+                    confirmed_at=now_iso,
+                )
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=exp.resource_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
             run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
             self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
             run = Run(

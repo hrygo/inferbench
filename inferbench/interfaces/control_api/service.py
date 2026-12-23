@@ -1751,6 +1751,7 @@ class ControlPlaneService:
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
         principal: Principal | None = None,
+        allow_terminal_existing: bool = False,
     ) -> dict[str, Any]:
         executor_name = str(principal.name if principal is not None else "").strip()
         with self._lock:
@@ -1781,11 +1782,17 @@ class ControlPlaneService:
                         self._prune_cache_locked(self._jobs, self._max_cached_jobs)
                     return dict(persisted)
 
+            terminal_retry = bool(
+                allow_terminal_existing
+                and exp.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+            )
+            if terminal_retry:
+                expected_version = exp.resource_version
             if exp.resource_version != expected_version:
                 raise OptimisticLockError(
                     f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp.resource_version}"
                 )
-            if exp.status != ExperimentStatus.DRAFT:
+            if exp.status != ExperimentStatus.DRAFT and not terminal_retry:
                 raise OptimisticLockError(
                     f"Experiment {experiment_id} is not DRAFT (current={exp.status.value})"
                 )
@@ -1935,6 +1942,7 @@ class ControlPlaneService:
                     lease_ttl_sec=lease_ttl_sec,
                     lease_holder=lease_holder,
                     reservation=reservation,
+                    allow_terminal_existing=allow_terminal_existing,
                 )
                 if run.status == ExperimentStatus.COMPLETED:
                     job_status = "completed"
