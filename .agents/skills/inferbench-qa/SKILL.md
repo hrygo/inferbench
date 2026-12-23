@@ -44,29 +44,29 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 - `tests/inferbench/test_release_workflow.py`：CI/Release 工作流、Release Note 逐包平台与用途清单、安装器 Docker 冒烟接线与发布资产完整性。
 - `tests/inferbench/test_topology_discovery_and_graph.py`：节点拓扑解析、指纹同步、Union-Find 全局图与变更事件。
 - `tests/inferbench/test_control_plane_observability.py`：`telemetry.db` WAL、降采样、滑动窗口进度与告警评估。
-- `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：自解压 `.run`、fail-closed 校验与开箱安装回滚。
+- `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：自解压 `.run` 本地兼容能力、角色 `.tar.gz` 归档开箱安装与 fail-closed 校验、自动登记与回滚。
 - `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
 - `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
 ## 3. 全量离线发行包构建与完整性终检
 
 ```bash
-# 默认双架构便携包（追加 --emit-run 生成自解压 .run 主安装器）
-inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-run
+# 双架构自包含离线包 + 每架构 installer/control/agent 角色 .tar.gz 归档（Release 同款）
+inferbench build-kit --repo-root . --output-dir var/dist --arch multi --emit-role-archives
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
-- 校验全量离线包**包含**全部 8 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
-- 逐个执行 `bash inferbench-*.run --verify-only` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
+- 校验全量离线包**包含**全部 10 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
+- 逐个执行 `tar -tzf inferbench-*.tar.gz >/dev/null` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产（2 个 Python 包 + 4 个 Linux x86_64 包 + 4 个 Linux aarch64 包 + 1 个 macOS ARM64 分析包 + `SHA256SUMS`）的平台、用途与逐包验收入口见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须逐包列明平台与用途。
-- GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个 `.run`，并在隔离 Docker 网络中验证 all-in-one / SSH 部署 / 独立 Agent 加入与 `doctor --strict` PASS；`offline-kit-arm64-e2e` job 在 `ubuntu-24.04-arm` 原生 ARM64 runner 上构建 `aarch64` 离线包，并通过 `deploy/verify-offline-kit-arm64.sh` 在 `--network=none` 容器内完成 `evalscope`（1.16.0）与 `sglang_bench`（1.0.1）端到端及故障/取消零孤儿进程验收。
-- **重型校验先询问**：全量打包默认只执行构建、静态/单测、manifest、SHA-256 与 `--verify-only` 门禁。Docker、K8s 或虚拟机内的运行态安装验收属于重型校验；执行前必须询问用户是否运行，用户未明确要求时跳过，并在交付中注明未执行运行态容器验收。
+- GitHub CI 的 `offline-install-smoke` job 会构建真实 x86_64 自包含 kit 与 3 个角色 `.tar.gz` 归档（共 4 个归档），并在隔离 Docker 网络中验证 all-in-one / SSH 部署 / 独立 Agent 加入与 `doctor --strict` PASS；`offline-kit-arm64-e2e` job 在 `ubuntu-24.04-arm` 原生 ARM64 runner 上构建 `aarch64` 离线包，并通过 `deploy/verify-offline-kit-arm64.sh` 在 `--network=none` 容器内完成 `evalscope`（1.16.0）与 `sglang_bench`（1.0.1）端到端及故障/取消零孤儿进程验收。
+- **重型校验先询问**：全量打包默认只执行构建、静态/单测、manifest、SHA-256 与 `tar -tzf` 归档完整性门禁。Docker、K8s 或虚拟机内的运行态安装验收属于重型校验；执行前必须询问用户是否运行，用户未明确要求时跳过，并在交付中注明未执行运行态容器验收。
 - 用户明确要求并实际执行重型校验后，向被 Git 忽略的本地状态文件 `var/verification-state/inferbench-qa.jsonl` 追加一行 JSON，至少记录 `timestamp`（带时区的 ISO-8601）、`commit`、`package_version`、`artifact`、`check` 与 `result`；该文件不得提交。
 
 ```bash
 # 仅在用户明确要求后运行：安装器 Docker 冒烟（替换为本机架构产物；不会操作 kubectl context）
-INFERBENCH_RUN_INSTALLER="$PWD/var/dist/inferbench-installer-aarch64-<date>.run" \
-INFERBENCH_AGENT_RUN_INSTALLER="$PWD/var/dist/inferbench-agent-aarch64-<date>.run" \
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
 # 仅在用户明确要求后运行：Linux ARM64 离线包工具链端到端验收（--network=none）
@@ -84,7 +84,7 @@ bash deploy/verify-offline-kit-arm64.sh \
 ./deploy/k8s/verify-k8s.sh
 # 2) 三向 1221 A/B 对照（Baseline-B / 1221A / 1221B → export → analyze → compare）
 bash deploy/k8s/run-1221-ab-k8s.sh --quick
-# 3) 安装器跨 Pod 与 all-in-one 验收
+# 3) 安装器跨 Pod 与 all-in-one 验收（本地 `.run` 可选兼容能力；Release 不发布 `.run`，需先 build-kit --emit-run 本地构建）
 INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run \
   bash deploy/k8s/verify-installer-k8s.sh
 ```

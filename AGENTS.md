@@ -6,7 +6,7 @@
 
 ## 1. 仓库定位与架构边界
 
-- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.2.0`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
+- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.3.0`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
 - **Clean Architecture 四层**（依赖严格单向向内，由 `tests/inferbench/test_clean_architecture_boundaries.py` 静态守护）：
   - `inferbench/domain/` — 纯领域模型、状态机、策略阈值、拓扑与计算器（零框架、零 I/O）
   - `inferbench/ports/` — 结构性 `Protocol` 接口
@@ -14,7 +14,7 @@
   - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
   - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
-  - **不区分部署区域**：离线包与自解压 `.run` 统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。
+  - **不区分部署区域**：离线包与 installer/control/agent 角色 `.tar.gz` 归档统一包含控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py` 与全部 10 个 Skills（含 `inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。
   - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
 
 | 目录 | 职责 |
@@ -34,7 +34,7 @@
 | 意图 | 技能 | 职责域 |
 |---|---|---|
 | 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 主控编排 |
-| Day-0 初始化、`.run`/`tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` | `inferbench-init` | Day-0 初始化 |
+| Day-0 初始化、`.tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` | `inferbench-init` | Day-0 初始化 |
 | 节点注册/删除、包上传、SSH 预检与一键部署、自举命令、心跳/时钟漂移、S0 预检与租约 | `inferbench-fleet` | 舰队与租约 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |

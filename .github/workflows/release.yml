@@ -241,7 +241,7 @@ jobs:
       - name: Install pinned uv
         run: python -m pip install --disable-pip-version-check uv==0.14.0
 
-      - name: Build self-contained kit and installers
+      - name: Build self-contained kit and role archives
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
         shell: bash
@@ -251,10 +251,10 @@ jobs:
             --repo-root "$GITHUB_WORKSPACE" \
             --output-dir "$GITHUB_WORKSPACE/release-assets" \
             --arch "$RELEASE_ARCH" \
-            --emit-run \
+            --emit-role-archives \
             --external-tools portable
 
-      - name: Verify kit contents and self-extracting installers
+      - name: Verify kit contents and role archives
         env:
           RELEASE_ARCH: ${{ matrix.arch }}
         shell: bash
@@ -262,13 +262,10 @@ jobs:
           set -euo pipefail
           mapfile -t KITS < <(find release-assets -maxdepth 1 -name 'inferbench-offline-kit-*.tar.gz' -type f | LC_ALL=C sort)
           mapfile -t ALL_TARS < <(find release-assets -maxdepth 1 -name '*.tar.gz' -type f | LC_ALL=C sort)
-          mapfile -t RUNS < <(find release-assets -maxdepth 1 -name '*.run' -type f | LC_ALL=C sort)
+          mapfile -t ASSETS < <(find release-assets -maxdepth 1 -type f | LC_ALL=C sort)
           test "${#KITS[@]}" -eq 1
           test "${#ALL_TARS[@]}" -eq 4
-          test "${#RUNS[@]}" -eq 3
-          for installer in "${RUNS[@]}"; do
-            bash "$installer" --verify-only
-          done
+          test "${#ASSETS[@]}" -eq 4
           python - "$RELEASE_ARCH" release-assets <<'PY'
           import json
           import sys
@@ -421,7 +418,7 @@ jobs:
           assert manifest["file_count"] == len(members)
           assert members["bin/inferbench"].mode & 0o777 == 0o755
           payload = {name for name in members if not name.startswith(("runtime/", "pydeps/"))}
-          assert not [name for name in payload if name.endswith((".run", ".pyc"))]
+          assert not [name for name in payload if name.endswith(".pyc")]
           assert not [name for name in payload if "__pycache__" in name or ".egg-info" in name]
           assert "deploy/install-inferbench.sh" not in members
           assert "deploy/systemd/inferbench-control.service.tmpl" not in members
@@ -614,13 +611,6 @@ jobs:
                   ]
                   assert len(role_tar) == 1, (arch, role, role_tar)
                   remaining.remove(role_tar[0])
-                  run = [
-                      name
-                      for name in remaining
-                      if re.fullmatch(rf"inferbench-{role}-{arch}-\d{{8}}\.run", name)
-                  ]
-                  assert len(run) == 1, (arch, role, run)
-                  remaining.remove(run[0])
           macos = [
               name
               for name in remaining

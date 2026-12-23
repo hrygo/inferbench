@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.3.0 — 2026-12-23
+
+- Topology-aware atomic routing: add routing policy, classification and metrics models, server-routing metadata with SQLite migration 005, routing-aware discovery and planning, engine capability checks, a shared DP-rank/session/shard executor, a rediscovery API/CLI, and routing summaries with skew warnings in analysis reports.
+- Inference service and topology hardening: stitch service endpoint and host-port mappings into topology graphs, make device-scoped lease conflict checks exact, persist service update validation and topology fingerprints, reserve all multi-node plan targets, and support restore/refresh for discovered services.
+- Onboarding, Web UI and Skills: switch user and admin onboarding to pure remote-API with offline Skills distribution, make experiment controls owner-aware, and polish the sidebar/topbar, icons, anti-flash boot restore, run-drawer metrics and collector alerts.
+- Distribution and installer hardening: emit self-describing per-role `.tar.gz` archives alongside unified offline kits, enforce control-plane completeness in CI and release, ship `web_ui` SVG assets in package data, append personal admin tokens on upgrade, add `/v1/agent/agents-md` discovery and safe `setup` bundle sync, and harden SSH temporary-token filenames.
+- Documentation: publish the v2.0 DeepSeek-V4-Flash two-track A/B plan with TP-only and DP4+EP4 runbooks and SGLang prefix-match / sgl-router affinity specs.
+
 ## 1.2.0 — 2026-12-23
 
 - Multi-vendor telemetry and topology: add full Hygon, Ascend 910B3 and NVIDIA GPU telemetry, health and topology collection; harden NUMA, PID, port and Prometheus parsing; add logical InferenceService models, REST API and a Services Web UI, with multi-node atomic leases and device-scoped isolation.

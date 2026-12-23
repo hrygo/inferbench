@@ -27,15 +27,15 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 ## 2. Agent 安装包选择与上传契约
 
-`agent-packages` / `upload-agent-package` / `deploy-agent` 接受 `.run` 或 `.tar.gz`、文件名含 `inferbench`、大小 <= 512 MiB 的包；`control` 单角色包会被自动发现逻辑排除。安装包优先顺序：
+`agent-packages` / `upload-agent-package` / `deploy-agent` 接受角色 `.tar.gz` 归档（本地兼容 `.run` 亦可）、文件名含 `inferbench`、大小 <= 512 MiB 的包；`control` 单角色包会被自动发现逻辑排除。安装包优先顺序：
 
 | 包 | 适用场景 | 备注 |
 |---|---|---|
-| `inferbench-agent-<arch>-<date>.run` | 兼容单角色节点安装包 | 内嵌 `bootstrap-agent.sh`；远程执行自动附加 `--mode agent` |
-| `inferbench-installer-<arch>-<date>.run` | 统一主安装器直接作为节点包上传 | 远程 `.run` 固定追加 `--mode agent`，不会把节点误装成控制面 |
+| `inferbench-agent-<arch>-<date>.tar.gz` | 首选单角色节点安装归档 | 解压后含 `bootstrap-agent.sh`；远程部署自动解出并以 `--kit-tar <archive> --mode agent` 调用 |
+| `inferbench-installer-<arch>-<date>.tar.gz` | 统一主安装归档也可作为节点包上传 | 远程以 `--mode agent --kit-tar` 调用，不会把节点误装成控制面 |
 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 需要离线 kit 解包后调用 `deploy/bootstrap-agent.sh` | 远程先解出 `deploy/bootstrap-agent.sh` 再安装；可用 `--kit-tar` 直接手工安装（转 `$inferbench-init`） |
 
-控制面 `.run` 安装器会把同目录每架构最新的 `inferbench-installer-<arch>-*.run`（缺失时回退 `inferbench-agent-<arch>-*.run`）与当前安装器登记到 `<install-root>/kits`，并在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`：混合架构集群把两架构 `.run` 放同一目录安装后即可直接 SSH 部署。目标架构缺包时 `deploy-agent` 报错会列出已检测到的架构并提示上传 `inferbench-installer-<arch>-*.run`，按提示 `upload-agent-package` 或 Web UI「上传安装包」补齐；显式 `package_path` 架构不一致会被拒绝。
+控制面角色 `.tar.gz` 安装流程会把当前安装归档与同目录每架构最新的 `inferbench-installer-<arch>-*.tar.gz`（缺失时回退 `inferbench-agent-<arch>-*.tar.gz`，本地兼容 `.run` 亦可）登记到 `<install-root>/kits`，并在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`：混合架构集群把两架构角色归档放同一目录，解压控制面架构 installer 归档后用 `deploy/install-inferbench.sh --kit-tar <archive>` 安装，即可直接 SSH 部署。目标架构缺包时 `deploy-agent` 报错会列出已检测到的架构并提示上传 `inferbench-installer-<arch>-*.tar.gz`，按提示 `upload-agent-package` 或 Web UI「上传安装包」补齐；显式 `package_path` 架构不一致会被拒绝。
 
 安装成功后目标节点由 `bootstrap-agent.sh` 写入 `<env-dir>/dsh-client.env`（`0640`，含控制面 URL、`INFERBENCH_SKILLS_DIR` 与个人 Token 提示，不含管理员 Token）；节点本机可直接运行 `inferbench doctor --strict` 与 `inferbench-service agent status` 验收。需要非 root 组读取时，在目标节点手工执行安装器并加 `--dsh-group <GROUP>`（`deploy-agent` API 不暴露该参数）。
 
@@ -56,10 +56,10 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 # 本机 CLI（可选）：
 # 管理操作需管理员 Token：`INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api <action> ...`
 # （或 `inferbench api --token-file <600文件> <action> ...`；不要把 Token 直接写在命令行）
-# 1) 检查控制面已发现的安装包，必要时上传 agent .run / 主 installer .run / offline kit .tar.gz（<= 512 MiB）
+# 1) 检查控制面已发现的安装包，必要时上传 agent 角色 .tar.gz / installer 角色 .tar.gz / offline kit（<= 512 MiB）
 inferbench api agent-packages
-inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.run
-inferbench api upload-agent-package --file ./var/dist/inferbench-agent-aarch64-<date>.run
+inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.tar.gz
+inferbench api upload-agent-package --file ./var/dist/inferbench-agent-aarch64-<date>.tar.gz
 inferbench api agent-packages --arch x86_64
 
 # 2) SSH 预检（密码从权限 600 文件读取，不进入命令行历史或日志；若已配置 SSH 密钥可省略密码）

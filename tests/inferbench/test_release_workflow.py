@@ -24,12 +24,6 @@ RELEASE_ASSETS = (
     "inferbench-installer-aarch64-20261222.tar.gz",
     "inferbench-control-aarch64-20261222.tar.gz",
     "inferbench-agent-aarch64-20261222.tar.gz",
-    "inferbench-installer-x86_64-20261222.run",
-    "inferbench-control-x86_64-20261222.run",
-    "inferbench-agent-x86_64-20261222.run",
-    "inferbench-installer-aarch64-20261222.run",
-    "inferbench-control-aarch64-20261222.run",
-    "inferbench-agent-aarch64-20261222.run",
     "inferbench-analysis-macos-arm64-20261222.tar.gz",
     "SHA256SUMS",
 )
@@ -195,17 +189,25 @@ def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
     assert "uv==0.14.0" in job
     assert "build-kit" in job
     assert "--arch x86_64" in job
-    assert "--emit-run" in job
+    assert "--emit-run" not in job
+    assert "--emit-role-archives" in job
     assert "--external-tools portable" in job
-    assert "inferbench-installer-x86_64-*.run" in job
-    assert "inferbench-agent-x86_64-*.run" in job
+    assert "inferbench-installer-x86_64-*.tar.gz" in job
+    assert "inferbench-agent-x86_64-*.tar.gz" in job
+    assert "INFERBENCH_INSTALLER_ARCHIVE" in job
+    assert "INFERBENCH_AGENT_ARCHIVE" in job
     assert ".github/scripts/verify_installer_docker.sh" in job
 
     script_path = SCRIPTS_DIR / "verify_installer_docker.sh"
     assert script_path.is_file()
     script = script_path.read_text(encoding="utf-8")
+    assert not re.search(r"\.run\b", script)
+    assert "verify-only" not in script
     for token in (
-        "--verify-only",
+        "INFERBENCH_INSTALLER_ARCHIVE",
+        "INFERBENCH_AGENT_ARCHIVE",
+        "tar -tzf",
+        "--kit-tar",
         "--mode all",
         "upload-agent-package",
         "ssh-test",
@@ -249,9 +251,13 @@ def test_release_inventory_documents_every_published_asset() -> None:
     macos_row = next(row for row in rows if "macos-arm64" in row)
     assert "macOS ARM64 / Apple Silicon" in macos_row
     assert "不含原生控制面" in macos_row
+    assert not [row for row in rows if ".run" in row]
+    assert ".run" in inventory
     assert "Windows" in inventory
     with pytest.raises(ValueError, match="No release-note description registered"):
         helper.describe_asset("inferbench-unknown.whl", "1.0.1")
+    with pytest.raises(ValueError, match="No release-note description registered"):
+        helper.describe_asset("inferbench-installer-x86_64-20261222.run", "1.0.1")
 
 
 def test_release_inventory_merge_is_marked_and_idempotent() -> None:
@@ -327,3 +333,14 @@ def test_release_workflow_runs_arm64_offline_e2e_before_publish() -> None:
     assert "runner: ubuntu-24.04-arm" in kits_job
     assert "deploy/verify-offline-kit-arm64.sh" in kits_job
     assert kits_job.index("deploy/verify-offline-kit-arm64.sh") < kits_job.index("uses: actions/upload-artifact@")
+
+
+def test_release_workflow_emits_role_archives_without_run_installers() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    kits_job = _job(workflow, "offline-kits")
+
+    assert "--emit-run" not in workflow
+    assert "--verify-only" not in workflow
+    assert "--emit-role-archives" in kits_job
+    assert 'test "${#ASSETS[@]}" -eq 4' in kits_job
+    assert not re.search(r"inferbench-[a-z]+-[a-z0-9]+-\d{8}\.run", workflow)
