@@ -345,8 +345,12 @@ if [[ -f "${REL_DIR}/kit_manifest.json" ]]; then
     for tool in $BUNDLED_TOOLS; do
       REQUIRE_ARGS+=(--require "$tool")
     done
-    if ! "$RUNTIME_PYTHON" -m inferbench.interfaces.cli.main toolchain status "${REQUIRE_ARGS[@]}" >/dev/null; then
+    TOOLCHAIN_OUT=""
+    if ! TOOLCHAIN_OUT="$("$RUNTIME_PYTHON" -m inferbench.interfaces.cli.main toolchain status "${REQUIRE_ARGS[@]}" 2>&1)"; then
       rm -rf "$REL_DIR"
+      if [[ -n "$TOOLCHAIN_OUT" ]]; then
+        printf '%s\n' "$TOOLCHAIN_OUT" >&2
+      fi
       echo "ERROR: bundled external toolchain self-check failed" >&2
       exit 1
     fi

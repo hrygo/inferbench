@@ -269,8 +269,6 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: pip
-          cache-dependency-path: pyproject.toml
 
       - name: Download rebuilt wheel
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -627,7 +625,7 @@ jobs:
     name: Mixed-architecture delivery (${{ matrix.direction }})
     needs: [changes, linux-installers]
     if: needs.changes.outputs.packaging_e2e == 'true'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
@@ -636,21 +634,13 @@ jobs:
       matrix:
         include:
           - direction: x86-to-arm64
-            runner: ubuntu-latest
-            qemu_platform: arm64
             installer_artifact: ci-installer-x86_64
             installer_flag: --x86-installer
             installer_glob: inferbench-installer-x86_64-*.tar.gz
-            target_docker_platform: linux/arm64
-            target_uname: aarch64
           - direction: arm64-to-x86
-            runner: ubuntu-24.04-arm
-            qemu_platform: amd64
             installer_artifact: ci-installer-aarch64
             installer_flag: --aarch64-installer
             installer_glob: inferbench-installer-aarch64-*.tar.gz
-            target_docker_platform: linux/amd64
-            target_uname: x86_64
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -658,27 +648,24 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
-      - name: Download native Control installer
+      - name: Download Control installer for this direction
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: ${{ matrix.installer_artifact }}
           path: installer-artifacts
 
-      - name: Set up QEMU for target cross-architecture container
+      - name: Set up QEMU for real linux/arm64 container execution
         uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
         with:
-          platforms: ${{ matrix.qemu_platform }}
+          platforms: arm64
 
-      - name: Verify QEMU runs target-architecture container on this runner
-        env:
-          TARGET_DOCKER_PLATFORM: ${{ matrix.target_docker_platform }}
-          TARGET_UNAME: ${{ matrix.target_uname }}
+      - name: Verify QEMU runs linux/arm64 containers on this runner
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --platform "$TARGET_DOCKER_PLATFORM" ubuntu:24.04 uname -m | grep -qx "$TARGET_UNAME"
+          docker run --rm --platform linux/arm64 ubuntu:24.04 uname -m | grep -qx aarch64
 
-      - name: Verify native Control to opposite-architecture Agent delivery
+      - name: Verify Control to opposite-architecture Agent delivery
         env:
           DIRECTION: ${{ matrix.direction }}
           INSTALLER_FLAG: ${{ matrix.installer_flag }}

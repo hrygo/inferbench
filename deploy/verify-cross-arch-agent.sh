@@ -222,6 +222,25 @@ inferbench api deploy-agent \
   --ssh-password-file /tmp/inferbench-cross-ssh.pw \
   --wait --max-wait 90
 ' sh "$target_ip" "$target_arch" "$target_vendor" "$control")"
+  local deploy_id deploy_status poll_attempt
+  deploy_id="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("deploy_id", ""))')"
+  deploy_status="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("status", "")).lower())')"
+  # wait_node_agent_deploy clamps a single wait call at 95s; QEMU-emulated
+  # cross-arch installs can legitimately take 2-4 minutes. Poll deploy-status
+  # until terminal status (up to +240s) before asserting installed.
+  poll_attempt=0
+  while [[ "$deploy_status" == "running" && -n "$deploy_id" && "$poll_attempt" -lt 120 ]]; do
+    sleep 2
+    poll_attempt=$((poll_attempt + 1))
+    deploy_json="$(docker exec "$control" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+inferbench api deploy-status --deploy-id "$1"
+' sh "$deploy_id")"
+    deploy_status="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("status", "")).lower())')"
+  done
   printf '%s' "$deploy_json" | python3 -c '
 import json
 import sys
