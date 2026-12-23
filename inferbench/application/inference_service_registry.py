@@ -152,7 +152,8 @@ class InferenceServiceRegistry:
                 raw_member_ids.extend(str(x) for x in (cluster.get(key) or ()) if str(x).strip())
             member_ids = list(dict.fromkeys(raw_member_ids))
             members: list[ServiceMember] = []
-            entry_urls: list[str] = []
+            member_loadgen_urls: list[str] = []
+            router_loadgen_urls: list[str] = []
             models: list[str] = list(dict.fromkeys(str(m) for m in (cluster.get("models") or ()) if str(m).strip()))
             has_router = bool(cluster.get("router_ids"))
             dp_size = 1
@@ -179,8 +180,12 @@ class InferenceServiceRegistry:
                     url = str(ep.get("url") or "").strip()
                     if not url:
                         continue
-                    if ep.get("is_loadgen_target") and bool(ep.get("reachable", True)) and url not in entry_urls:
-                        entry_urls.append(url)
+                    if ep.get("is_loadgen_target") and bool(ep.get("reachable", True)):
+                        if role in ("router", "coordinator"):
+                            if url not in router_loadgen_urls:
+                                router_loadgen_urls.append(url)
+                        if url not in member_loadgen_urls:
+                            member_loadgen_urls.append(url)
                     if ep.get("is_metrics_target") and bool(ep.get("reachable", True)) and url not in metrics_urls:
                         metrics_urls.append(url)
                 if node_id:
@@ -195,14 +200,33 @@ class InferenceServiceRegistry:
                         )
                     )
 
+            recommended_urls: list[str] = []
             for ep_url in (cluster.get("entry_urls") or ()):
                 u = str(ep_url or "").strip()
-                if u and u not in entry_urls:
-                    entry_urls.append(u)
-            for rec in (cluster.get("recommended_loadgen_endpoints") or ()):
-                u = str(rec.get("url") if isinstance(rec, Mapping) else rec or "").strip()
-                if u and u not in entry_urls:
-                    entry_urls.append(u)
+                if u and u not in recommended_urls:
+                    recommended_urls.append(u)
+            raw_recs = list(cluster.get("recommended_loadgen_endpoints") or ())
+            for rec in raw_recs:
+                if isinstance(rec, Mapping):
+                    if rec.get("recommended") is False:
+                        continue
+                    u = str(rec.get("url") or "").strip()
+                else:
+                    u = str(rec or "").strip()
+                if u and u not in recommended_urls:
+                    recommended_urls.append(u)
+            if not recommended_urls:
+                for rec in raw_recs:
+                    u = str(rec.get("url") if isinstance(rec, Mapping) else rec or "").strip()
+                    if u and u not in recommended_urls:
+                        recommended_urls.append(u)
+
+            if recommended_urls:
+                entry_urls = recommended_urls
+            elif has_router and router_loadgen_urls:
+                entry_urls = router_loadgen_urls
+            else:
+                entry_urls = member_loadgen_urls
 
             architecture = str(cluster.get("deployment_pattern") or cluster.get("architecture") or "standalone")
             default_kind = TargetKind.ROUTER if has_router else TargetKind.DIRECT
@@ -239,11 +263,10 @@ class InferenceServiceRegistry:
             except (TypeError, ValueError):
                 eff_dp = dp_size
 
-            merged_urls = tuple(
-                dict.fromkeys(
-                    [*entry_urls, *(str(u).strip() for u in (overrides.get("entry_urls") or ()) if str(u).strip())]
-                )
+            override_urls = tuple(
+                dict.fromkeys(str(u).strip() for u in (overrides.get("entry_urls") or ()) if str(u).strip())
             )
+            merged_urls = override_urls if override_urls else tuple(dict.fromkeys(entry_urls))
             override_members = overrides.get("members")
             effective_members = tuple(members)
             if isinstance(override_members, list):

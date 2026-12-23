@@ -34,6 +34,32 @@ const CHANGE_TYPE_LABELS = {
   container_restarted: "容器重启"
 };
 
+const ATTR_SOURCE_LABELS = {
+  smi: "SMI 实时归属",
+  device_mount: "设备挂载",
+  env: "环境变量",
+  k8s_limit_count: "K8s 限额(保守)",
+  unknown: "未知"
+};
+
+function _findMatchingServiceForCluster(clusterId, url) {
+  if (typeof SVC_STATE === "undefined" || !Array.isArray(SVC_STATE.items)) return null;
+  const active = SVC_STATE.items.filter((s) => String(s.status || "").toLowerCase() !== "archived");
+  if (clusterId) {
+    const byCid = active.find((s) => s.discovered_snapshot && String(s.discovered_snapshot.cluster_id || "") === String(clusterId));
+    if (byCid) return byCid;
+  }
+  if (url) {
+    const norm = String(url).replace(/\/+$/, "");
+    const byUrl = active.find((s) => {
+      const list = Array.isArray(s.effective_entry_urls) && s.effective_entry_urls.length ? s.effective_entry_urls : (Array.isArray(s.entry_urls) ? s.entry_urls : []);
+      return list.some((u) => String(u).replace(/\/+$/, "") === norm);
+    });
+    if (byUrl) return byUrl;
+  }
+  return null;
+}
+
 let topoData = null;
 let topoSubView = "graph"; // graph | nodes | changes
 let topoClusterId = "all";
@@ -291,7 +317,10 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
         '</div>' +
         '<p class="topo-cluster-sub">' + esc((cluster.models || []).join(", ") || "未识别模型") + ' · ' + esc((cluster.node_ids || []).length) + ' 节点 · ' + esc((cluster.recommended_loadgen_endpoints || []).length) + ' 接口</p>' +
       '</div>' +
-      (rec ? '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || (cluster.models && cluster.models[0]) || "") + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">用推荐入口压测</span></button>' : "") +
+      '<div class="topo-cluster-actions">' +
+        (rec ? '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || (cluster.models && cluster.models[0]) || "") + '" data-topo-compose-cluster="' + esc(cluster.cluster_id) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">用推荐入口压测</span></button>' : "") +
+        '<button class="btn btn--secondary btn--small" type="button" data-topo-open-services="1">查看推理服务</button>' +
+      '</div>' +
     '</header>' +
     '<div class="topo-svg-wrap">' +
       '<svg class="topo-svg" viewBox="0 0 ' + svgW + ' ' + svgH + '" role="group" aria-roledescription="交互式拓扑图" aria-label="' + esc(cluster.name + " 拓扑关系图") + '">' +
@@ -353,13 +382,22 @@ function renderTopoInspector() {
     ["会合地址", par.dist_init_addr || "—", "is-mono"],
     ["承载节点", inst.node_id, "", freshPill],
     ["K8s Pod", podFull || "宿主机 / 裸金属", podFull ? "is-mono is-pod" : ""],
-    ["分配卡数", (inst.allocated_devices && inst.allocated_devices.length) ? inst.allocated_devices.join(", ") : "—", "is-mono"]
+    (() => {
+      const phys = Array.isArray(inst.physical_device_indices) && inst.physical_device_indices.length ? inst.physical_device_indices : (Array.isArray(inst.allocated_devices) ? inst.allocated_devices : []);
+      const src = String(inst.device_attribution_source || "unknown").toLowerCase();
+      const srcBadge = ' <span class="topo-attr-badge is-' + esc(src) + '">' + esc(ATTR_SOURCE_LABELS[src] || src) + '</span>';
+      return ["物理卡归属", phys.length ? ("[" + phys.join(", ") + "]") : "—", "is-mono", srcBadge];
+    })()
   ];
 
+  const ownerCluster = ((topoData && Array.isArray(topoData.clusters)) ? topoData.clusters : []).find((c) =>
+    (c.router_ids || []).includes(inst.instance_id) || (c.prefill_ids || []).includes(inst.instance_id) || (c.decode_ids || []).includes(inst.instance_id) || (c.unified_ids || []).includes(inst.instance_id)
+  );
+  const ownerClusterId = ownerCluster ? String(ownerCluster.cluster_id || "") : "";
   const lgHtml = lgEps.map((ep) =>
     '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--running">发压</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
     '<div class="topo-ep-btns topo-ep-btns--pair">' +
-      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc((inst.models && inst.models[0]) || "") + '">带入新建实验</button>' +
+      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc((inst.models && inst.models[0]) || "") + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入新建实验</button>' +
       '<button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
     '</div></div>'
   ).join("");
@@ -457,7 +495,13 @@ async function handleRefreshAllTopologies() {
   }
 }
 
-function applyTopologyToCompose(url, nodeId, model) {
+function applyTopologyToCompose(url, nodeId, model, clusterId) {
+  const matched = _findMatchingServiceForCluster(clusterId, url);
+  if (matched && typeof launchComposeFromService === "function") {
+    launchComposeFromService(matched.service_id, { overrideUrl: url, overrideModel: model });
+    return;
+  }
+  state.selectedServiceId = "";
   if (nodeId && state.nodes.some((n) => String(n.node_id) === nodeId && String(n.status).toLowerCase() === "online")) {
     selectNode(nodeId, { stayInView: true });
   }
@@ -498,9 +542,10 @@ function wireTopologyEvents() {
       if (sel) { topoSelectedInstanceId = sel.getAttribute("data-topo-select"); renderTopoGraphPanel(); renderTopoInspector(); return; }
       const cp = el.closest("[data-topo-copy]");
       if (cp) { copyTextWithToast(cp.getAttribute("data-topo-copy"), "端点 URL"); return; }
+      if (el.closest("[data-topo-open-services]")) { setView("services"); return; }
       const cmp = el.closest("[data-topo-compose-url]");
       if (cmp) {
-        applyTopologyToCompose(cmp.getAttribute("data-topo-compose-url"), cmp.getAttribute("data-topo-compose-node"), cmp.getAttribute("data-topo-compose-model"));
+        applyTopologyToCompose(cmp.getAttribute("data-topo-compose-url"), cmp.getAttribute("data-topo-compose-node"), cmp.getAttribute("data-topo-compose-model"), cmp.getAttribute("data-topo-compose-cluster"));
         return;
       }
       const rfn = el.closest("[data-topo-refresh-node]");

@@ -116,6 +116,7 @@ class ControlPlaneRegistrar:
         self._heartbeats_since_register = 0
         self._heartbeats_since_topology = 0
         self._last_topology_fingerprint = ""
+        self._last_local_topology_fingerprint = ""
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -224,7 +225,7 @@ class ControlPlaneRegistrar:
         if not snap.get("host_ip") and self.host_ip:
             snap["host_ip"] = self.host_ip
         fp = str(snap.get("fingerprint") or "")
-        if not force and fp and fp == self._last_topology_fingerprint:
+        if not force and fp and fp in (self._last_local_topology_fingerprint, self._last_topology_fingerprint):
             self._heartbeats_since_topology = 0
             return True
         try:
@@ -239,7 +240,15 @@ class ControlPlaneRegistrar:
             self._note_failure("topology_push", str(exc))
             return False
         if 200 <= status < 300:
-            self._last_topology_fingerprint = fp
+            acked_fp = fp
+            try:
+                parsed = json.loads(body) if body.strip() else {}
+                if isinstance(parsed, dict) and parsed.get("fingerprint"):
+                    acked_fp = str(parsed["fingerprint"])
+            except json.JSONDecodeError:
+                pass
+            self._last_local_topology_fingerprint = fp
+            self._last_topology_fingerprint = acked_fp
             self._heartbeats_since_topology = 0
             self._note_success("topology_push")
             return True

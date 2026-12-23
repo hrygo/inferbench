@@ -6,6 +6,8 @@ const SVC_STATE = {
   filter: "all",
   loading: false,
   error: "",
+  editingId: "",
+  deletingId: "",
 };
 
 const SVC_KIND_LABELS = {
@@ -35,6 +37,7 @@ function _svcTopologyLabel(svc) {
   const members = Array.isArray(svc.members) ? svc.members : [];
   const arch = String(svc.architecture || "");
   if (kind === "gateway") return "外部网关";
+  if (arch === "pd_dp_disaggregated") return "PD+DP分离";
   if (arch === "pd_disaggregated") return "PD分离";
   if (members.length > 1) return "多机分布式";
   const m0 = members[0] || {};
@@ -92,12 +95,48 @@ function _svcFilteredItems() {
 }
 
 function _svcEntryUrls(svc) {
+  if (Array.isArray(svc.effective_entry_urls) && svc.effective_entry_urls.length) {
+    return svc.effective_entry_urls.map((u) => String(u)).filter(Boolean);
+  }
   if (Array.isArray(svc.entry_urls) && svc.entry_urls.length) {
     return svc.entry_urls.map((u) => String(u)).filter(Boolean);
   }
   if (svc.entry_url) return [String(svc.entry_url)];
   const members = Array.isArray(svc.members) ? svc.members : [];
   return members.map((m) => String(m.endpoint_url || "")).filter(Boolean);
+}
+
+function getActiveComposeService() {
+  const sid = String((state && state.selectedServiceId) || "").trim();
+  if (!sid) return null;
+  return (SVC_STATE.items || []).find((s) => String(s.service_id) === sid) || null;
+}
+
+function renderComposeServiceBanner() {
+  const banner = (typeof ui !== "undefined" && ui.composeServiceBanner) || _svcEl("compose-service-banner");
+  if (!banner) return;
+  const sid = String((state && state.selectedServiceId) || "").trim();
+  if (!sid) {
+    banner.hidden = true;
+    banner.innerHTML = "";
+    return;
+  }
+  const svc = getActiveComposeService();
+  const name = svc ? String(svc.display_name || svc.service_id) : sid;
+  const topo = svc ? _svcTopologyLabel(svc) : "逻辑服务";
+  const policy = svc ? String(svc.isolation_policy || "exclusive_nodes") : "exclusive_nodes";
+  const members = svc && Array.isArray(svc.members) ? svc.members : [];
+  const memberDesc = members.length ? (members.length + " 成员节点") : "外部网关（免锁）";
+  banner.hidden = false;
+  banner.innerHTML =
+    '<div class="compose-service-banner-main">' +
+      '<span class="badge badge--running">逻辑服务模式</span>' +
+      '<strong>' + esc(name) + '</strong>' +
+      '<span class="meta-chip meta-chip--accent">' + esc(topo) + '</span>' +
+      '<span class="meta-chip">' + esc(policy) + '</span>' +
+      '<span class="meta-chip">' + esc(memberDesc) + '</span>' +
+    '</div>' +
+    '<button class="btn btn--ghost btn--small" type="button" id="btn-clear-compose-service">切回单节点模式</button>';
 }
 
 function renderServices() {
@@ -152,9 +191,15 @@ function renderServices() {
     const leaseHtml = leases.length
       ? leases.map((l) => '<span class="meta-chip meta-chip--accent">租约: ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
       : '<span class="meta-chip">空闲</span>';
-    const delBtn = (typeof isAdmin === "function" && !isAdmin())
-      ? ""
-      : '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">移除</button>';
+    const adminAllowed = typeof isAdmin !== "function" || isAdmin();
+    const editBtn = adminAllowed
+      ? '<button class="btn btn--secondary btn--small" type="button" data-svc-edit="' + esc(sid) + '">编辑</button>'
+      : "";
+    const isDiscoveredActive = String(svc.source || "") === "discovered" && String(svc.status || "").toLowerCase() !== "archived";
+    const delLabel = isDiscoveredActive ? "归档" : "移除";
+    const delBtn = adminAllowed
+      ? '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>'
+      : "";
     return '<article class="node-card service-card" role="listitem" data-service-id="' + esc(sid) + '">' +
       '<div class="node-card-head">' +
         '<div class="node-card-title">' +
@@ -178,10 +223,12 @@ function renderServices() {
         '<button class="btn btn--primary btn--small" type="button" data-svc-compose="' + esc(sid) + '">' +
           iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">以此服务发起压测</span>' +
         '</button>' +
+        editBtn +
         delBtn +
       '</div>' +
     '</article>';
   }).join("");
+  renderComposeServiceBanner();
 }
 
 async function loadServices() {
@@ -226,7 +273,8 @@ async function handleSyncServices() {
   }
 }
 
-function launchComposeFromService(serviceId) {
+function launchComposeFromService(serviceId, options) {
+  const opts = options || {};
   const svc = (SVC_STATE.items || []).find((s) => String(s.service_id) === String(serviceId));
   if (!svc) return;
   const members = Array.isArray(svc.members) ? svc.members : [];
@@ -236,14 +284,21 @@ function launchComposeFromService(serviceId) {
       .map((n) => String(n.node_id)),
   );
   const pickedMember = members.find((m) => onlineIds.has(String(m.node_id || "")));
+  state.selectedServiceId = String(svc.service_id);
   if (pickedMember && typeof selectNode === "function") {
-    selectNode(String(pickedMember.node_id), { stayInView: true });
+    selectNode(String(pickedMember.node_id), { stayInView: true, keepService: true });
+  } else {
+    state.selectedNode = "";
+    if (ui.qpNode) ui.qpNode.value = "";
+    if (typeof renderComposeNodeCards === "function") renderComposeNodeCards();
   }
   const urls = _svcEntryUrls(svc);
-  if (ui.qpTarget && urls.length) ui.qpTarget.value = urls.join(", ");
-  if (ui.qpModel && Array.isArray(svc.models) && svc.models.length) ui.qpModel.value = String(svc.models[0]);
+  const targetUrlStr = opts.overrideUrl ? String(opts.overrideUrl) : urls.join(", ");
+  const modelStr = opts.overrideModel ? String(opts.overrideModel) : (Array.isArray(svc.models) && svc.models.length ? String(svc.models[0]) : "");
+  if (ui.qpTarget && targetUrlStr) ui.qpTarget.value = targetUrlStr;
+  if (ui.qpModel && modelStr) ui.qpModel.value = modelStr;
   if (ui.qpName) ui.qpName.value = String(svc.display_name || svc.service_id) + "-bench";
-  state.selectedServiceId = String(svc.service_id);
+  renderComposeServiceBanner();
   if (typeof resetFlowForChoiceChange === "function") resetFlowForChoiceChange();
   if (typeof setView === "function") setView("compose");
   if (typeof syncJourney === "function") syncJourney();
@@ -254,8 +309,50 @@ function launchComposeFromService(serviceId) {
 }
 
 function openAddServiceDialog() {
+  SVC_STATE.editingId = "";
   const dlg = _svcEl("add-service-dialog");
+  const title = _svcEl("add-service-title");
   const errEl = _svcEl("add-service-error");
+  const statusField = _svcEl("svc-status-field");
+  const kindEl = _svcEl("svc-kind-input");
+  const membersEl = _svcEl("svc-members-input");
+  if (title) title.textContent = "登记逻辑推理服务";
+  if (statusField) statusField.hidden = true;
+  if (kindEl) { kindEl.disabled = false; kindEl.value = "gateway"; }
+  if (membersEl) { membersEl.disabled = false; membersEl.value = ""; }
+  if (_svcEl("svc-name-input")) _svcEl("svc-name-input").value = "";
+  if (_svcEl("svc-model-input")) _svcEl("svc-model-input").value = "";
+  if (_svcEl("svc-entry-input")) _svcEl("svc-entry-input").value = "";
+  if (_svcEl("svc-policy-input")) _svcEl("svc-policy-input").value = "exclusive_nodes";
+  if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+function openEditServiceDialog(serviceId) {
+  const svc = (SVC_STATE.items || []).find((s) => String(s.service_id) === String(serviceId));
+  if (!svc) return;
+  SVC_STATE.editingId = String(svc.service_id);
+  const dlg = _svcEl("add-service-dialog");
+  const title = _svcEl("add-service-title");
+  const errEl = _svcEl("add-service-error");
+  const statusField = _svcEl("svc-status-field");
+  const statusEl = _svcEl("svc-status-input");
+  const kindEl = _svcEl("svc-kind-input");
+  const membersEl = _svcEl("svc-members-input");
+  if (title) title.textContent = "编辑逻辑推理服务";
+  if (statusField) statusField.hidden = false;
+  if (statusEl) statusEl.value = String(svc.status || "active");
+  if (_svcEl("svc-name-input")) _svcEl("svc-name-input").value = String(svc.display_name || svc.name || "");
+  if (_svcEl("svc-model-input")) _svcEl("svc-model-input").value = Array.isArray(svc.models) ? svc.models.join(", ") : "";
+  if (_svcEl("svc-entry-input")) _svcEl("svc-entry-input").value = _svcEntryUrls(svc).join(", ");
+  if (kindEl) { kindEl.disabled = false; kindEl.value = String(svc.target_kind || "gateway"); }
+  if (_svcEl("svc-policy-input")) _svcEl("svc-policy-input").value = String(svc.isolation_policy || "exclusive_nodes");
+  const memberIds = (Array.isArray(svc.members) ? svc.members : []).map((m) => String(m.node_id || "")).filter(Boolean);
+  if (membersEl) {
+    membersEl.disabled = false;
+    membersEl.value = memberIds.join(",");
+    membersEl.dataset.initialMembers = memberIds.join(",");
+  }
   if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
   if (dlg && typeof dlg.showModal === "function") dlg.showModal();
 }
@@ -267,10 +364,12 @@ async function handleCreateServiceSubmit(ev) {
   const dlg = _svcEl("add-service-dialog");
   const name = String((_svcEl("svc-name-input") || {}).value || "").trim();
   const kind = String((_svcEl("svc-kind-input") || {}).value || "gateway").trim();
-  const model = String((_svcEl("svc-model-input") || {}).value || "").trim();
+  const modelRaw = String((_svcEl("svc-model-input") || {}).value || "").trim();
   const entryRaw = String((_svcEl("svc-entry-input") || {}).value || "").trim();
   const policy = String((_svcEl("svc-policy-input") || {}).value || "exclusive_nodes").trim();
-  const membersRaw = String((_svcEl("svc-members-input") || {}).value || "").trim();
+  const membersEl = _svcEl("svc-members-input");
+  const membersRaw = String((membersEl || {}).value || "").trim();
+  const statusVal = String((_svcEl("svc-status-input") || {}).value || "active").trim();
 
   if (!name) {
     if (errEl) { errEl.textContent = "请填写服务名称。"; errEl.hidden = false; }
@@ -281,9 +380,45 @@ async function handleCreateServiceSubmit(ev) {
     if (errEl) { errEl.textContent = "请至少填写一个入口 URL。"; errEl.hidden = false; }
     return;
   }
+  const models = modelRaw ? modelRaw.split(",").map((s) => s.trim()).filter(Boolean) : [];
   const members = membersRaw
     ? membersRaw.split(",").map((s) => s.trim()).filter(Boolean).map((nid) => ({ node_id: nid, role: "unified" }))
     : [];
+
+  if (SVC_STATE.editingId) {
+    const existing = (SVC_STATE.items || []).find((s) => String(s.service_id) === String(SVC_STATE.editingId));
+    const patchPayload = {
+      display_name: name,
+      entry_urls: entryUrls,
+      target_kind: kind,
+      isolation_policy: policy,
+      status: statusVal,
+    };
+    if (models.length) patchPayload.models = models;
+    const isDiscovered = existing && String(existing.source || "") === "discovered";
+    const initMem = membersEl ? String(membersEl.dataset.initialMembers || "") : "";
+    if (!isDiscovered || membersRaw !== initMem) {
+      patchPayload.members = members;
+    }
+    if (btn) btn.disabled = true;
+    try {
+      await fetchJson("/v1/services/" + encodeURIComponent(SVC_STATE.editingId), {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-Actor": "human" },
+        body: JSON.stringify(patchPayload),
+      });
+      SVC_STATE.editingId = "";
+      if (dlg && dlg.open) dlg.close();
+      showToast("已更新逻辑服务", "ok");
+      await loadServices();
+    } catch (err) {
+      if (errEl) { errEl.textContent = friendlyError(err); errEl.hidden = false; }
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+    return;
+  }
+
   const source = kind === "gateway" ? "external_gateway" : "composite";
   if (source === "composite" && !members.length) {
     if (errEl) { errEl.textContent = "人工登记 composite 服务至少需要一个成员节点 ID。"; errEl.hidden = false; }
@@ -294,7 +429,7 @@ async function handleCreateServiceSubmit(ev) {
     source,
     target_kind: kind,
     entry_urls: entryUrls,
-    models: model ? [model] : [],
+    models,
     isolation_policy: policy,
     members,
   };
@@ -315,19 +450,77 @@ async function handleCreateServiceSubmit(ev) {
   }
 }
 
-async function handleDeleteService(serviceId) {
+function openDeleteServiceDialog(serviceId) {
+  const svc = (SVC_STATE.items || []).find((s) => String(s.service_id) === String(serviceId));
+  if (!svc) return;
+  SVC_STATE.deletingId = String(svc.service_id);
+  const dlg = _svcEl("service-delete-dialog");
+  const kicker = _svcEl("service-delete-kicker");
+  const title = _svcEl("service-delete-title");
+  const copy = _svcEl("service-delete-copy");
+  const factsEl = _svcEl("service-delete-facts");
+  const errEl = _svcEl("service-delete-error");
+  const submitBtn = _svcEl("btn-service-delete-submit");
+  const isDiscovered = String(svc.source || "") === "discovered";
+  const members = Array.isArray(svc.members) ? svc.members : [];
+  const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
+  if (kicker) kicker.textContent = isDiscovered ? "确认操作 · 归档自动发现服务" : "危险操作 · 移除逻辑服务";
+  if (title) title.textContent = isDiscovered ? "确认归档该推理服务？" : "确认移除该推理服务？";
+  if (copy) copy.textContent = isDiscovered ? "自动发现服务将标记为 archived（保留历史与覆写），后续可通过编辑恢复。" : "手工/外部网关服务将被永久移除，此操作不可撤销。";
+  if (factsEl) {
+    const facts = [
+      ["服务名", String(svc.display_name || svc.service_id)],
+      ["服务 ID", String(svc.service_id)],
+      ["来源", SVC_SOURCE_LABELS[String(svc.source || "")] || String(svc.source || "—")],
+      ["成员节点", members.length ? members.map((m) => m.node_id).join(", ") : "无（外部网关）"],
+      ["活跃租约", leases.length ? (leases.length + " 个活跃租约") : "空闲"],
+    ];
+    factsEl.innerHTML = facts.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join("");
+  }
+  if (errEl) {
+    if (leases.length > 0) {
+      errEl.textContent = "当前存在活跃实验租约，无法执行归档/移除操作。";
+      errEl.hidden = false;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+  }
+  if (submitBtn) {
+    submitBtn.disabled = leases.length > 0;
+    setBtnLabel(submitBtn, isDiscovered ? "确认归档" : "确认移除");
+  }
+  if (dlg && typeof dlg.showModal === "function") dlg.showModal();
+}
+
+async function confirmDeleteService() {
+  const serviceId = SVC_STATE.deletingId;
+  if (!serviceId) return;
+  const dlg = _svcEl("service-delete-dialog");
+  const errEl = _svcEl("service-delete-error");
+  const submitBtn = _svcEl("btn-service-delete-submit");
   const feedback = _svcEl("services-feedback");
+  if (submitBtn) submitBtn.disabled = true;
   try {
-    await fetchJson("/v1/services/" + encodeURIComponent(serviceId), {
+    const res = await fetchJson("/v1/services/" + encodeURIComponent(serviceId), {
       method: "DELETE",
       headers: { "X-Actor": "human" },
     });
-    showToast("已移除服务 " + serviceId, "ok");
+    if (state.selectedServiceId === serviceId) {
+      state.selectedServiceId = "";
+      renderComposeServiceBanner();
+    }
+    SVC_STATE.deletingId = "";
+    if (dlg && dlg.open) dlg.close();
+    showToast((res && res.archived) ? ("已归档服务 " + serviceId) : ("已移除服务 " + serviceId), "ok");
     await loadServices();
   } catch (err) {
-    const msg = "移除失败：" + friendlyError(err);
-    if (feedback) setFeedback(feedback, msg, "error");
-    showToast(msg, "error");
+    const msg = friendlyError(err);
+    if (errEl) { errEl.textContent = msg; errEl.hidden = false; }
+    if (feedback) setFeedback(feedback, "操作失败：" + msg, "error");
+    showToast("操作失败：" + msg, "error");
+  } finally {
+    if (submitBtn) submitBtn.disabled = false;
   }
 }
 
@@ -341,6 +534,13 @@ function wireServicesEvents() {
   const dlg = _svcEl("add-service-dialog");
   if (closeX && dlg) closeX.addEventListener("click", () => dlg.close());
   if (cancelBtn && dlg) cancelBtn.addEventListener("click", () => dlg.close());
+  if (dlg) dlg.addEventListener("close", () => { SVC_STATE.editingId = ""; });
+  const delDlg = _svcEl("service-delete-dialog");
+  const delCancel = _svcEl("btn-service-delete-cancel");
+  const delSubmit = _svcEl("btn-service-delete-submit");
+  if (delCancel && delDlg) delCancel.addEventListener("click", () => delDlg.close());
+  if (delSubmit) delSubmit.addEventListener("click", () => { void confirmDeleteService(); });
+  if (delDlg) delDlg.addEventListener("close", () => { SVC_STATE.deletingId = ""; });
   const form = _svcEl("add-service-form");
   if (form) form.addEventListener("submit", (ev) => { void handleCreateServiceSubmit(ev); });
   const filterBar = _svcEl("service-filters");
@@ -362,9 +562,14 @@ function wireServicesEvents() {
         launchComposeFromService(compBtn.getAttribute("data-svc-compose"));
         return;
       }
+      const editBtn = el.closest("[data-svc-edit]");
+      if (editBtn) {
+        openEditServiceDialog(editBtn.getAttribute("data-svc-edit"));
+        return;
+      }
       const delBtn = el.closest("[data-svc-delete]");
       if (delBtn) {
-        void handleDeleteService(delBtn.getAttribute("data-svc-delete"));
+        openDeleteServiceDialog(delBtn.getAttribute("data-svc-delete"));
       }
     });
   }

@@ -2811,6 +2811,62 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   .users-foot-security { display: none; }
 }
 
+/* Logical Service Compose Banner & Topology Attribution Badges */
+.compose-service-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2-5) var(--space-3);
+  margin-bottom: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--border-subtle));
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface-2));
+}
+.compose-service-banner-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1-5);
+}
+.compose-service-banner-main strong {
+  font-size: var(--text-sm);
+  color: var(--text-1);
+}
+.topo-cluster-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+.topo-attr-badge {
+  display: inline-flex;
+  align-items: center;
+  margin-left: var(--space-1-5);
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.5;
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+.topo-attr-badge.is-smi,
+.topo-attr-badge.is-device_mount {
+  background: color-mix(in srgb, var(--ok) 15%, transparent);
+  color: var(--ok);
+}
+.topo-attr-badge.is-env {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.topo-attr-badge.is-k8s_limit_count,
+.topo-attr-badge.is-unknown {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+
 /* Reachable Control URL Editor, Loopback Warning & Read-Only Experiment Hint */
 .users-url-bar {
   display: flex;

@@ -274,8 +274,20 @@ function renderDetail(data) {
   ui.detailVerdictWrap.innerHTML = verdict ? ('<span class="badge badge--' + gateTone(verdict) + '">总门禁 ' + esc(verdict) + '</span>') : "";
   ui.detailTitle.textContent = exp.name || expId || "实验运行详情";
 
+  const firstPlanStage = planStages[0] || {};
+  const serviceId = String(firstPlanStage.service_id || "");
+  const svcObj = serviceId && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)
+    ? SVC_STATE.items.find((s) => String(s.service_id) === serviceId) : null;
+  const svcLabel = svcObj ? String(svcObj.display_name || svcObj.service_id) : serviceId;
+  const uniqTargetNodes = Array.from(new Set(planStages.flatMap((s) => {
+    const tns = Array.isArray(s.target_nodes) ? s.target_nodes : [];
+    return tns.concat(s.node_id ? [s.node_id] : []);
+  }).filter(Boolean)));
+
   const metaBits = [];
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
+  if (svcLabel) metaBits.push('<span>推理服务 ' + esc(svcLabel) + '</span>');
+  if (uniqTargetNodes.length > 1) metaBits.push('<span>成员节点 ' + esc(uniqTargetNodes.join(", ")) + '</span>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
@@ -314,7 +326,7 @@ function renderDetail(data) {
     ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
   } else if (!latestRun && planStages.length) {
     ui.detailKpis.hidden = false;
-    const uniqNodes = Array.from(new Set(planStages.map((s) => s.node_id).filter(Boolean))).join(", ") || "—";
+    const uniqNodes = uniqTargetNodes.join(", ") || "—";
     ui.detailKpis.innerHTML = [
       ["计划阶段", planStages.length + " 个"],
       ["预计耗时", formatDuration(plan.estimated_duration_sec)],
@@ -446,11 +458,16 @@ async function openActionDialog(kind, expId) {
     : (droppingDraft
       ? "放弃后仅释放规划占用，不会启动任何压测，也不会向节点发送流量。"
       : "中止会请求节点停止后续阶段，已产出的阶段指标会保留在记录中。");
+  const allTargetNodes = stages.flatMap((s) => (Array.isArray(s.target_nodes) ? s.target_nodes : []).concat(s.node_id ? [s.node_id] : []));
+  const dlgSvcId = stages[0] && stages[0].service_id ? String(stages[0].service_id) : "";
+  const dlgSvcObj = dlgSvcId && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)
+    ? SVC_STATE.items.find((s) => String(s.service_id) === dlgSvcId) : null;
   const facts = [
     ["实验", exp.name || expId],
     ["实验 ID", exp.experiment_id || expId],
+    ...(dlgSvcId ? [["逻辑服务", dlgSvcObj ? String(dlgSvcObj.display_name || dlgSvcObj.service_id) : dlgSvcId]] : []),
     ["阶段数", stages.length ? stages.length + " 个" : "—"],
-    ["目标节点", uniq(stages.map((s) => s.node_id)) || "—"],
+    ["目标节点", uniq(allTargetNodes) || (dlgSvcId ? "外部网关（免锁）" : "—")],
     ["模型", uniq(stages.map((s) => s.model)) || "—"],
     ["预计时长", formatDuration(plan.estimated_duration_sec)],
     ["资源版本", "v" + (exp.resource_version !== undefined ? exp.resource_version : "—")]
