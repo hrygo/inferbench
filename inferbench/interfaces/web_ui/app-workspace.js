@@ -48,9 +48,7 @@ function initWorkspaceUi() {
   ui.sseStatusPill = $("sse-status-pill");
   ui.navRunsBadge = $("nav-runs-badge");
   ui.navNodesBadge = $("nav-nodes-badge");
-  ui.sidebarHealth = $("sidebar-health");
-  ui.sidebarHealthTitle = $("sidebar-health-title");
-  ui.sidebarHealthCopy = $("sidebar-health-copy");
+  ui.btnSidebarToggle = $("btn-sidebar-toggle");
   ui.brandVersion = $("brand-version");
   ui.lastUpdated = $("last-updated");
   ui.overviewHero = $("overview-hero");
@@ -152,15 +150,9 @@ function renderHealthFromState() {
     ui.btnOpenConnect.title = "更换访问令牌";
     ui.btnOpenConnect.className = "btn btn--toolbar";
   }
-  if (ui.sidebarHealth) {
-    ui.sidebarHealth.setAttribute("data-state", isOk ? "ok" : "fail");
-    ui.sidebarHealth.title = isOk
-      ? ("控制面正常 · 协议 " + (h.protocol_version || "—") + " · " + nodeCount + " 节点（点击查看诊断）")
-      : ("控制面降级 · " + String(h.status || "未知"));
-  }
-  ui.sidebarHealthTitle.textContent = isOk ? "控制面正常" : "控制面降级";
-  ui.sidebarHealthCopy.textContent = isOk ? ("协议 " + (h.protocol_version || "—") + " · " + nodeCount + " 节点") : String(h.status || "未知");
+
   if (ui.brandVersion) {
+    ui.brandVersion.hidden = !h.version;
     ui.brandVersion.textContent = verLabel;
     ui.brandVersion.title = "控制面 " + verLabel + " · 协议 " + (h.protocol_version || "—");
   }
@@ -182,14 +174,10 @@ function setHealthIdle(text) {
     ui.btnOpenConnect.title = "连接控制面";
     ui.btnOpenConnect.className = "btn btn--toolbar btn--connect";
   }
-  if (ui.sidebarHealth) {
-    ui.sidebarHealth.setAttribute("data-state", "idle");
-    ui.sidebarHealth.title = "点击输入访问令牌连接控制面";
-  }
-  ui.sidebarHealthTitle.textContent = text === "未连接" ? "等待连接" : text;
-  ui.sidebarHealthCopy.textContent = "访问令牌";
+
   if (ui.brandVersion) {
-    ui.brandVersion.textContent = "v—";
+    ui.brandVersion.hidden = true;
+    ui.brandVersion.textContent = "";
     ui.brandVersion.title = "控制面版本";
   }
   ui.diagnosticsStatus.textContent = text;
@@ -200,12 +188,7 @@ function setHealthFailure(message) {
   ui.healthPill.className = "status-pill status-pill--fail";
   ui.healthPillText.textContent = "连接异常";
   ui.healthPill.title = message;
-  if (ui.sidebarHealth) {
-    ui.sidebarHealth.setAttribute("data-state", "fail");
-    ui.sidebarHealth.title = "连接异常：" + shortError(message);
-  }
-  ui.sidebarHealthTitle.textContent = "连接异常";
-  ui.sidebarHealthCopy.textContent = shortError(message);
+
   ui.diagnosticsStatus.textContent = "连接异常";
 }
 
@@ -430,6 +413,7 @@ function hideConnectError() {
 }
 
 function openConnectScreen() {
+  delete document.documentElement.dataset.boot;
   hideConnectError();
   ui.connectScreen.hidden = false;
   ui.mainContent.hidden = true;
@@ -445,40 +429,59 @@ async function attemptConnect(rawToken, auto) {
   if (ui.btnSaveToken.disabled) return false;
   const token = String(rawToken || "").trim();
   hideConnectError();
-  if (!token) { showConnectError("请输入访问令牌后再连接。"); ui.tokenInput.focus(); return false; }
+  if (!token) {
+    delete document.documentElement.dataset.boot;
+    showConnectError("请输入访问令牌后再连接。");
+    ui.tokenInput.focus();
+    return false;
+  }
   ui.btnSaveToken.disabled = true;
   setBtnLabel(ui.btnSaveToken, "验证中…");
   ui.connectProgress.textContent = auto ? "正在恢复会话…" : "正在验证令牌…";
   ui.connectProgressDot.className = "connect-progress-dot is-busy";
   try {
-    const [health, , me] = await Promise.all([
+    const [health, nodes, me, exps] = await Promise.all([
       fetchJson("/v1/health", {}, token),
       fetchJson("/v1/nodes", {}, token),
-      fetchJson("/v1/me", {}, token).catch(() => null)
+      fetchJson("/v1/me", {}, token).catch(() => null),
+      fetchJson("/v1/experiments", {}, token).catch(() => [])
     ]);
     setToken(token);
     state.connected = true;
     state.health = health;
+    state.nodes = Array.isArray(nodes) ? nodes : [];
+    state.experiments = Array.isArray(exps) ? exps : [];
+    state.lastUpdated = new Date();
     if (typeof setCurrentPrincipal === "function") setCurrentPrincipal(me || { name: state.currentUser || "user", role: "user", is_admin: false });
     ui.btnRefresh.disabled = false;
-    ui.connectScreen.hidden = true;
-    ui.mainContent.hidden = false;
     ui.btnConnectBack.hidden = true;
     ui.connectProgressDot.className = "connect-progress-dot is-ok";
-    await refreshAll();
     const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, String(window.location.hash || "").replace(/^#/, ""));
     if (!hasHash && !auto) {
       const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
       state.view = hasOnline || !(typeof isAdmin === "function" && isAdmin()) ? "overview" : "nodes";
     }
+    renderAll();
     setView(state.view, { skipHistory: hasHash, preserveScroll: true });
-    await loadAtomCatalog();
+    ui.connectScreen.hidden = true;
+    ui.mainContent.hidden = false;
+    delete document.documentElement.dataset.boot;
+    if (typeof loadServices === "function") void loadServices();
+    if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
+    void loadAtomCatalog();
     connectSSE();
     return true;
   } catch (err) {
+    delete document.documentElement.dataset.boot;
+    ui.connectScreen.hidden = false;
+    ui.mainContent.hidden = true;
     ui.connectProgressDot.className = "connect-progress-dot is-fail";
     ui.connectProgress.textContent = state.connected ? "新令牌无效，保留原连接" : "验证失败";
-    if (!state.connected) { setHealthIdle("未连接"); ui.btnRefresh.disabled = true; }
+    if (!state.connected) {
+      setHealthIdle("未连接");
+      ui.btnRefresh.disabled = true;
+      if (auto) void probePublicHealth();
+    }
     showConnectError(friendlyError(err));
     return false;
   } finally {
@@ -554,7 +557,34 @@ function wireWorkspaceEvents() {
   ui.btnConnectBack.addEventListener("click", () => { ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
   ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
   ui.healthPill.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
-  if (ui.sidebarHealth) ui.sidebarHealth.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
+  if (ui.btnSidebarToggle) {
+    const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
+    const shortcutHint = isMac ? "⌘B" : "Ctrl+B";
+    const syncSidebarToggle = (collapsed) => {
+      document.documentElement.dataset.sidebar = collapsed ? "collapsed" : "expanded";
+      ui.btnSidebarToggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
+      const label = collapsed ? "展开左侧菜单" : "收起左侧菜单";
+      ui.btnSidebarToggle.setAttribute("aria-label", label);
+      ui.btnSidebarToggle.title = label + " (" + shortcutHint + ")";
+    };
+    const toggleSidebar = () => {
+      const next = document.documentElement.dataset.sidebar !== "collapsed";
+      syncSidebarToggle(next);
+      try { window.localStorage.setItem("inferbench.sidebarCollapsed", next ? "1" : "0"); } catch (_e) {}
+    };
+    let savedCollapsed = false;
+    try { savedCollapsed = window.localStorage.getItem("inferbench.sidebarCollapsed") === "1"; } catch (_e) {}
+    syncSidebarToggle(savedCollapsed);
+    ui.btnSidebarToggle.addEventListener("click", toggleSidebar);
+    document.addEventListener("keydown", (ev) => {
+      if (!(ev.metaKey || ev.ctrlKey) || ev.altKey || ev.shiftKey || ev.key.toLowerCase() !== "b") return;
+      const t = ev.target;
+      if (t instanceof Element && (t.matches("input, textarea, select") || t.isContentEditable)) return;
+      if (!state.connected) return;
+      ev.preventDefault();
+      toggleSidebar();
+    });
+  }
 
   document.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-view-target]") : null;

@@ -48,6 +48,77 @@ function fmtMetricUnit(val, unit, digits) {
     : "—";
 }
 
+const COLLECTOR_STATUS_LABELS = {
+  error: "错误",
+  degraded: "降级",
+  timeout: "超时",
+  unavailable: "不可用",
+  missing: "缺失"
+};
+
+function formatCollectorText(text) {
+  const safe = esc(String(text || ""));
+  return safe.replace(
+    /(\b(?:INFERBENCH_[A-Z0-9_]+|[A-Z][A-Z0-9_]{3,}|PATH)\b|\/(?:[A-Za-z0-9._*-]+\/)*[A-Za-z0-9._*-]+|\b(?:hy-smi|npu-smi|nvidia-smi|rocm-smi)\b)/g,
+    '<code class="node-tel-code">$1</code>'
+  );
+}
+
+function parseCollectorError(raw) {
+  const text = String(raw || "").trim().replace(/\s+/g, " ");
+  if (!text) return { summary: "未返回可识别的加速卡指标", detail: "", action: "" };
+
+  let head = text;
+  let action = "";
+  const semiMatch = text.match(/[；;]\s*/);
+  if (semiMatch && semiMatch.index !== undefined && semiMatch.index > 0) {
+    head = text.slice(0, semiMatch.index).trim();
+    action = text.slice(semiMatch.index + semiMatch[0].length).trim();
+  }
+
+  let summary = head;
+  let detail = "";
+  const colonMatch = head.match(/[：:]\s*/);
+  if (colonMatch && colonMatch.index !== undefined && colonMatch.index > 0) {
+    const left = head.slice(0, colonMatch.index).trim();
+    const right = head.slice(colonMatch.index + colonMatch[0].length).trim();
+    if (left.length <= 48 && right) {
+      summary = left;
+      detail = right;
+    }
+  }
+
+  return { summary, detail, action };
+}
+
+function renderCollectorAlert(collectorState, collectorError, options) {
+  const opts = options || {};
+  const stateKey = String(collectorState || "").toLowerCase();
+  const stateLabel = COLLECTOR_STATUS_LABELS[stateKey] || stateKey || "异常";
+  const parsed = parseCollectorError(collectorError);
+  const extraClass = opts.className ? " " + opts.className : "";
+  const role = opts.role || "status";
+  const hasDetail = Boolean(parsed.detail);
+  const detailHtml = hasDetail
+    ? (opts.inlineDetail
+      ? '<p class="node-tel-error-paths">' + formatCollectorText(parsed.detail) + '</p>'
+      : '<details class="node-tel-error-detail"><summary>查看已检查路径 / 诊断详情</summary><p>' + formatCollectorText(parsed.detail) + '</p></details>')
+    : "";
+  const actionHtml = parsed.action
+    ? '<p class="node-tel-error-action">' + formatCollectorText(parsed.action) + '</p>'
+    : "";
+
+  return '<div class="node-tel-error' + extraClass + '" role="' + esc(role) + '">' +
+    '<div class="node-tel-error-head">' +
+      '<span class="node-tel-error-title">' + iconSvg("ic-alert", "ui-icon--xs") + '<span>加速卡采集异常</span></span>' +
+      '<span class="node-tel-error-pill" title="collector_status=' + esc(stateKey) + '">' + esc(stateLabel) + '</span>' +
+    '</div>' +
+    '<p class="node-tel-error-summary">' + formatCollectorText(parsed.summary) + '</p>' +
+    actionHtml +
+    detailHtml +
+  '</div>';
+}
+
 function renderNodeCompactMetrics(node) {
   const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
     ? node.telemetry_summary
@@ -70,12 +141,13 @@ function renderNodeCompactMetrics(node) {
       isNum(s.host_ram_pct) ? ("RAM " + formatNumber(s.host_ram_pct, 0) + "%") : "",
       isNum(s.cpu_util_pct) ? ("CPU " + formatNumber(s.cpu_util_pct, 0) + "%") : ""
     ].filter(Boolean);
-    const label = collectorBad ? "遥测异常" : "待加速卡遥测";
+    const label = collectorBad ? "加速卡采集异常" : "待加速卡遥测";
     const detail = collectorErr || (collectorBad ? ("collector_status=" + collectorState) : "");
     const tone = (collectorBad || ramHigh) ? " is-warn" : "";
+    const hostTone = ramHigh ? " is-ram-high" : "";
     return '<div class="node-tel-fallback' + tone + '" title="' + esc(detail || label) + '" aria-label="' + esc(label + (detail ? "：" + detail : "")) + '">' +
-      '<span class="node-tel-fallback-label">' + esc(label) + '</span>' +
-      (hostParts.length ? '<span class="node-tel-fallback-host">' + esc(hostParts.join(" · ")) + '</span>' : "") +
+      '<span class="node-tel-fallback-label">' + (collectorBad ? iconSvg("ic-alert", "ui-icon--xs") : "") + '<span>' + esc(label) + '</span></span>' +
+      (hostParts.length ? '<span class="node-tel-fallback-host' + hostTone + '">' + esc(hostParts.join(" · ")) + '</span>' : "") +
     '</div>';
   }
   const items = ramHigh
@@ -115,8 +187,7 @@ function renderNodeTelemetryStrip(node, options) {
   }
   const collectorState = String(s.collector_status || "").toLowerCase();
   const collectorNote = collectorState && collectorState !== "ok"
-    ? '<div class="node-tel-error" role="status"><strong>采集器异常（' + esc(collectorState) + '）</strong><span>' +
-      esc(String(s.collector_error || "hy-smi 未返回可识别的加速卡指标")) + '</span></div>'
+    ? renderCollectorAlert(collectorState, s.collector_error, { role: "status" })
     : "";
   return '<div class="node-tel-strip" aria-label="节点实时指标">' +
     '<div class="node-tel-metrics">' +
@@ -243,8 +314,11 @@ function renderNodeObserveDrawer(obs, tel) {
   const snapSample = snap && snap.sample && typeof snap.sample === "object" ? snap.sample : {};
   const collectorState = String(snapSample.collector_status || "").toLowerCase();
   const collectorAlert = collectorState && collectorState !== "ok"
-    ? '<div class="node-tel-error node-obs-collector-alert" role="alert"><strong>采集器异常（' + esc(collectorState) + '）</strong><span>' +
-      esc(String(snapSample.collector_error || "hy-smi 未返回可识别的加速卡指标")) + '</span></div>'
+    ? renderCollectorAlert(collectorState, snapSample.collector_error, {
+        className: "node-obs-collector-alert",
+        role: "alert",
+        inlineDetail: true
+      })
     : "";
 
   const titleEl = $("node-obs-title");

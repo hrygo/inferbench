@@ -8,9 +8,9 @@
   <meta name="theme-color" content="#090E1A" media="(prefers-color-scheme: dark)" />
   <title>InferBench</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
-  <script>(function(){try{var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){document.documentElement.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}}catch(e){}})();</script>
+  <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261222r33" />
+  <link rel="stylesheet" href="./styles.css?v=20261222r45" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -32,228 +32,257 @@
       </linearGradient>
     </defs>
 
-    <!-- Brand Emblem: Inference Pulse Prism (matches favicon.svg) -->
+    <!-- Brand Emblem: Inference Pulse Prism (refined squircle glass) -->
     <symbol id="ic-brand" viewBox="0 0 32 32">
-      <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#ib-brand-bg)" />
-      <rect x="1" y="1" width="30" height="30" rx="8" fill="url(#ib-brand-sheen)" />
-      <rect x="1.5" y="1.5" width="29" height="29" rx="7.5" fill="none" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1" />
-      <rect x="7" y="15.5" width="3.8" height="8.5" rx="1.9" fill="#FFFFFF" fill-opacity="0.58" />
-      <rect x="14.1" y="12" width="3.8" height="12" rx="1.9" fill="#FFFFFF" fill-opacity="0.80" />
-      <rect x="21.2" y="8" width="3.8" height="16" rx="1.9" fill="#FFFFFF" />
-      <path d="M6.8 14.2 C11.5 13.8 14.8 9.8 23.1 7.2" fill="none" stroke="#7DD3FC" stroke-width="1.8" stroke-linecap="round" />
-      <circle cx="23.1" cy="7.2" r="3.6" fill="#7DD3FC" fill-opacity="0.32" />
-      <circle cx="23.1" cy="7.2" r="1.8" fill="#FFFFFF" />
+      <rect x="1" y="1" width="30" height="30" rx="8.5" fill="url(#ib-brand-bg)" />
+      <rect x="1" y="1" width="30" height="30" rx="8.5" fill="url(#ib-brand-sheen)" />
+      <rect x="1.5" y="1.5" width="29" height="29" rx="8" fill="none" stroke="#FFFFFF" stroke-opacity="0.32" stroke-width="1" />
+      <rect x="7" y="16.2" width="3.6" height="8.3" rx="1.8" fill="#FFFFFF" fill-opacity="0.54" />
+      <rect x="14.2" y="12.2" width="3.6" height="12.3" rx="1.8" fill="#FFFFFF" fill-opacity="0.82" />
+      <rect x="21.4" y="8.2" width="3.6" height="16.3" rx="1.8" fill="#FFFFFF" />
+      <path d="M6.8 14.4 C11.4 13.8 15.2 9.8 23.2 7.2" fill="none" stroke="#7DD3FC" stroke-width="1.75" stroke-linecap="round" />
+      <circle cx="23.2" cy="7.2" r="3.8" fill="#7DD3FC" fill-opacity="0.3" />
+      <circle cx="23.2" cy="7.2" r="1.75" fill="#FFFFFF" />
     </symbol>
 
-    <!-- Navigation (Duotone-capable geometric 24x24) -->
+    <!-- Navigation (SF-Symbols-inspired optical 24x24 grid) -->
     <symbol id="ic-nav-overview" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.5" y="3.5" width="7" height="7" rx="2" />
-      <rect x="3.5" y="3.5" width="7" height="7" rx="2" />
-      <rect x="13.5" y="3.5" width="7" height="5" rx="2" />
-      <rect x="3.5" y="13.5" width="7" height="7" rx="2" />
-      <rect class="ic-duotone" x="13.5" y="11.5" width="7" height="9" rx="2" />
-      <rect x="13.5" y="11.5" width="7" height="9" rx="2" />
+      <rect class="ic-duotone" x="3.25" y="3.25" width="7.5" height="8.5" rx="2.4" />
+      <rect x="3.25" y="3.25" width="7.5" height="8.5" rx="2.4" />
+      <rect x="13.25" y="3.25" width="7.5" height="5.75" rx="2.2" />
+      <rect x="3.25" y="14.25" width="7.5" height="6.5" rx="2.2" />
+      <rect class="ic-duotone" x="13.25" y="11.5" width="7.5" height="9.25" rx="2.4" />
+      <rect x="13.25" y="11.5" width="7.5" height="9.25" rx="2.4" />
     </symbol>
     <symbol id="ic-nav-compose" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.5" y="3.5" width="17" height="17" rx="5" />
-      <rect x="3.5" y="3.5" width="17" height="17" rx="5" />
-      <path d="M12 8.2v7.6M8.2 12h7.6" />
+      <path class="ic-duotone" d="M5.9 13.6h8.6l1.9 3.6c.7 1.3-.2 2.8-1.7 2.8H5.7c-1.5 0-2.4-1.5-1.7-2.8l1.9-3.6Z" />
+      <path d="M7.6 3.5h5.2" />
+      <path d="M8.6 3.5v4.8L4 17.1c-.7 1.3.2 2.9 1.7 2.9h9c1.5 0 2.4-1.6 1.7-2.9l-4.6-8.8V3.5" />
+      <path d="M6.2 13.6h8" />
+      <circle cx="9.2" cy="16.8" r="0.85" fill="currentColor" stroke="none" />
+      <path d="M18.2 3.8v5.2M15.6 6.4h5.2" />
     </symbol>
     <symbol id="ic-nav-runs" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="4" y="3.5" width="16" height="17" rx="3" />
-      <rect x="4" y="3.5" width="16" height="17" rx="3" />
-      <path d="M8.2 8.5h7.6M8.2 12.2h7.6M8.2 15.9h4.6" />
+      <rect class="ic-duotone" x="4.25" y="4.6" width="15.5" height="16.15" rx="2.45" />
+      <rect x="8.75" y="2.8" width="6.5" height="3.6" rx="1.4" />
+      <path d="M8.75 4.6H6.7A2.45 2.45 0 0 0 4.25 7.05V18.3A2.45 2.45 0 0 0 6.7 20.75H17.3A2.45 2.45 0 0 0 19.75 18.3V7.05A2.45 2.45 0 0 0 17.3 4.6H15.25" />
+      <circle cx="8.1" cy="11.2" r="1" fill="currentColor" stroke="none" />
+      <path d="M11.2 11.2h4.9" />
+      <circle cx="8.1" cy="15.4" r="1" fill="currentColor" stroke="none" />
+      <path d="M11.2 15.4h3.6" />
     </symbol>
     <symbol id="ic-nav-nodes" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.5" y="4" width="17" height="6.5" rx="2" />
-      <rect x="3.5" y="4" width="17" height="6.5" rx="2" />
-      <rect x="3.5" y="13.5" width="17" height="6.5" rx="2" />
-      <circle cx="7.4" cy="7.25" r="0.95" fill="currentColor" stroke="none" />
-      <circle cx="7.4" cy="16.75" r="0.95" fill="currentColor" stroke="none" />
-      <path d="M11 7.25h5.6M11 16.75h5.6" />
+      <rect class="ic-duotone" x="3.25" y="3.75" width="17.5" height="6.75" rx="2.4" />
+      <rect x="3.25" y="3.75" width="17.5" height="6.75" rx="2.4" />
+      <rect x="3.25" y="13.5" width="17.5" height="6.75" rx="2.4" />
+      <circle cx="7.2" cy="7.12" r="1" fill="currentColor" stroke="none" />
+      <circle cx="7.2" cy="16.88" r="1" fill="currentColor" stroke="none" />
+      <path d="M10.75 7.12h6M10.75 16.88h6" />
     </symbol>
     <symbol id="ic-nav-activity" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3" y="4" width="18" height="16" rx="4" />
-      <path d="M3 12.5h3.8l2.2-6 4 11.5 2.3-5.5H21" />
+      <rect class="ic-duotone" x="3" y="4" width="18" height="16" rx="4.2" />
+      <rect x="3" y="4" width="18" height="16" rx="4.2" />
+      <path d="M5.8 12.4h2.5l1.8-4.4 2.8 8 1.9-3.6h3.4" />
     </symbol>
     <symbol id="ic-nav-topology" viewBox="0 0 24 24">
-      <circle class="ic-duotone" cx="12" cy="5.5" r="2.6" />
-      <circle cx="12" cy="5.5" r="2.6" />
-      <circle cx="5.5" cy="18.2" r="2.5" />
-      <circle cx="18.5" cy="18.2" r="2.5" />
-      <path d="M10.4 7.7 6.9 15.9M13.6 7.7l3.5 8.2M8 18.2h8" />
+      <circle class="ic-duotone" cx="12" cy="5.5" r="2.65" />
+      <circle cx="12" cy="5.5" r="2.65" />
+      <circle class="ic-duotone" cx="5.5" cy="18" r="2.5" />
+      <circle cx="5.5" cy="18" r="2.5" />
+      <circle class="ic-duotone" cx="18.5" cy="18" r="2.5" />
+      <circle cx="18.5" cy="18" r="2.5" />
+      <path d="M10.65 7.85 6.85 15.65M13.35 7.85l3.8 7.8M8.1 18h7.8" />
     </symbol>
 
     <!-- Topbar & Theme -->
     <symbol id="ic-refresh" viewBox="0 0 24 24">
-      <path d="M20.2 12a8.2 8.2 0 1 1-2.4-5.8L20.5 9" />
-      <path d="M20.5 4.2V9h-4.8" />
+      <path d="M19.8 12a7.8 7.8 0 1 1-2.15-5.4L20 9" />
+      <path d="M20 4.4V9h-4.6" />
     </symbol>
     <symbol id="ic-theme-auto" viewBox="0 0 24 24">
-      <rect x="3.2" y="4.2" width="17.6" height="11.6" rx="2.2" />
-      <path d="M8.5 19.8h7M12 15.8v4" />
-      <path class="ic-duotone" d="M12 6.8a3.2 3.2 0 0 1 0 6.4z" />
+      <circle cx="12" cy="12" r="8.25" />
+      <path d="M12 3.75a8.25 8.25 0 0 1 0 16.5Z" fill="currentColor" stroke="none" />
     </symbol>
     <symbol id="ic-theme-light" viewBox="0 0 24 24">
-      <circle class="ic-duotone" cx="12" cy="12" r="4" />
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2.8v2M12 19.2v2M5.5 5.5l1.4 1.4M17.1 17.1l1.4 1.4M2.8 12h2M19.2 12h2M5.5 18.5l1.4-1.4M17.1 6.9l1.4-1.4" />
+      <circle class="ic-duotone" cx="12" cy="12" r="4.2" />
+      <circle cx="12" cy="12" r="4.2" />
+      <path d="M12 2.75v2M12 19.25v2M5.45 5.45l1.4 1.4M17.15 17.15l1.4 1.4M2.75 12h2M19.25 12h2M5.45 18.55l1.4-1.4M17.15 6.85l1.4-1.4" />
     </symbol>
     <symbol id="ic-theme-dark" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M19.8 13.5A8 8 0 1 1 10.5 4.2a6.4 6.4 0 0 0 9.3 9.3Z" />
-      <path d="M19.8 13.5A8 8 0 1 1 10.5 4.2a6.4 6.4 0 0 0 9.3 9.3Z" />
+      <path class="ic-duotone" d="M19.8 13.75a8 8 0 1 1-9.55-9.55 6.35 6.35 0 0 0 9.55 9.55Z" />
+      <path d="M19.8 13.75a8 8 0 1 1-9.55-9.55 6.35 6.35 0 0 0 9.55 9.55Z" />
     </symbol>
     <symbol id="ic-key" viewBox="0 0 24 24">
-      <circle cx="8.5" cy="12" r="4.2" />
-      <path d="M12.7 12h8.1M17.6 12v3M20.4 12v2.2" />
+      <circle class="ic-duotone" cx="8.4" cy="12" r="4.2" />
+      <circle cx="8.4" cy="12" r="4.2" />
+      <circle cx="7.6" cy="12" r="0.9" fill="currentColor" stroke="none" />
+      <path d="M12.6 12h8.1M17.5 12v2.8M20.3 12v2" />
     </symbol>
 
     <!-- Actions -->
     <symbol id="ic-plus" viewBox="0 0 24 24">
-      <path d="M12 5.2v13.6M5.2 12h13.6" />
+      <path d="M12 5v14M5 12h14" />
     </symbol>
     <symbol id="ic-play" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M7.2 5.6 18.4 12 7.2 18.4Z" />
-      <path d="M7.2 5.6 18.4 12 7.2 18.4Z" />
+      <path class="ic-duotone" d="M7.4 6.2c0-1.15 1.25-1.85 2.25-1.25l9.3 5.8c.95.6.95 1.9 0 2.5l-9.3 5.8c-1 .6-2.25-.1-2.25-1.25Z" />
+      <path d="M7.4 6.2c0-1.15 1.25-1.85 2.25-1.25l9.3 5.8c.95.6.95 1.9 0 2.5l-9.3 5.8c-1 .6-2.25-.1-2.25-1.25Z" />
     </symbol>
     <symbol id="ic-stop" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="6.5" y="6.5" width="11" height="11" rx="2.4" />
-      <rect x="6.5" y="6.5" width="11" height="11" rx="2.4" />
+      <rect class="ic-duotone" x="6.25" y="6.25" width="11.5" height="11.5" rx="2.8" />
+      <rect x="6.25" y="6.25" width="11.5" height="11.5" rx="2.8" />
     </symbol>
     <symbol id="ic-pause" viewBox="0 0 24 24">
-      <rect x="6.5" y="5" width="3.8" height="14" rx="1.4" />
-      <rect x="13.7" y="5" width="3.8" height="14" rx="1.4" />
+      <rect class="ic-duotone" x="6.5" y="5.25" width="3.8" height="13.5" rx="1.6" />
+      <rect class="ic-duotone" x="13.7" y="5.25" width="3.8" height="13.5" rx="1.6" />
+      <rect x="6.5" y="5.25" width="3.8" height="13.5" rx="1.6" />
+      <rect x="13.7" y="5.25" width="3.8" height="13.5" rx="1.6" />
     </symbol>
     <symbol id="ic-trash" viewBox="0 0 24 24">
-      <path d="M4.5 7h15M9.2 7V5a1.5 1.5 0 0 1 1.5-1.5h2.6A1.5 1.5 0 0 1 14.8 5v2" />
-      <path d="M6.8 7l.9 12a2 2 0 0 0 2 1.8h4.6a2 2 0 0 0 2-1.8l.9-12" />
-      <path d="M10.4 11.2v5.4M13.6 11.2v5.4" />
+      <path class="ic-duotone" d="M6.8 7h10.4l-.8 11.4a2.2 2.2 0 0 1-2.2 2H9.8a2.2 2.2 0 0 1-2.2-2L6.8 7Z" />
+      <path d="M4.5 7h15M9.2 7V5.2A1.7 1.7 0 0 1 10.9 3.5h2.2a1.7 1.7 0 0 1 1.7 1.7V7" />
+      <path d="M6.8 7l.8 11.4a2.2 2.2 0 0 0 2.2 2h4.4a2.2 2.2 0 0 0 2.2-2L17.2 7" />
+      <path d="M10.25 11.2v5.2M13.75 11.2v5.2" />
     </symbol>
     <symbol id="ic-download" viewBox="0 0 24 24">
-      <path d="M12 4.2v10.6M8.2 11.2 12 15l3.8-3.8" />
-      <path d="M4.8 16.4v1.8A2 2 0 0 0 6.8 20h10.4a2 2 0 0 0 2-1.8v-1.8" />
+      <path d="M12 4v10.6M8.25 11.25 12 15l3.75-3.75" />
+      <path d="M4.75 16.25v1.75a2.2 2.2 0 0 0 2.2 2.2h10.1a2.2 2.2 0 0 0 2.2-2.2v-1.75" />
     </symbol>
     <symbol id="ic-upload" viewBox="0 0 24 24">
-      <path d="M12 15.2V4.6M8.2 8.2 12 4.4l3.8 3.8" />
-      <path d="M4.8 16.4v1.8A2 2 0 0 0 6.8 20h10.4a2 2 0 0 0 2-1.8v-1.8" />
+      <path d="M12 15V4.4M8.25 8 12 4.25 15.75 8" />
+      <path d="M4.75 16.25v1.75a2.2 2.2 0 0 0 2.2 2.2h10.1a2.2 2.2 0 0 0 2.2-2.2v-1.75" />
     </symbol>
     <symbol id="ic-copy" viewBox="0 0 24 24">
-      <rect x="8.8" y="8.8" width="11" height="11" rx="2.4" />
-      <path d="M15.2 8.8V6.4A2.2 2.2 0 0 0 13 4.2H6.4A2.2 2.2 0 0 0 4.2 6.4V13a2.2 2.2 0 0 0 2.2 2.2h2.4" />
+      <rect class="ic-duotone" x="8.75" y="8.75" width="11.25" height="11.25" rx="2.6" />
+      <rect x="8.75" y="8.75" width="11.25" height="11.25" rx="2.6" />
+      <path d="M15.25 8.75V6.4A2.4 2.4 0 0 0 12.85 4H6.4A2.4 2.4 0 0 0 4 6.4v6.45a2.4 2.4 0 0 0 2.4 2.4h2.35" />
     </symbol>
     <symbol id="ic-check" viewBox="0 0 24 24">
-      <path d="m5.2 12.6 4.4 4.4L18.8 7.8" />
+      <path d="m5.25 12.5 4.4 4.4L18.75 7.8" />
     </symbol>
     <symbol id="ic-close" viewBox="0 0 24 24">
       <path d="M17.5 6.5 6.5 17.5M6.5 6.5l11 11" />
     </symbol>
     <symbol id="ic-search" viewBox="0 0 24 24">
+      <circle class="ic-duotone" cx="10.8" cy="10.8" r="6.4" />
       <circle cx="10.8" cy="10.8" r="6.4" />
-      <path d="m19.6 19.6-4.2-4.2" />
+      <path d="m19.75 19.75-4.35-4.35" />
     </symbol>
     <symbol id="ic-chevron-right" viewBox="0 0 24 24">
-      <path d="m9.4 6.2 5.8 5.8-5.8 5.8" />
+      <path d="m9.5 6.5 5.5 5.5-5.5 5.5" />
     </symbol>
     <symbol id="ic-radar" viewBox="0 0 24 24">
-      <circle cx="12" cy="12" r="8.2" />
-      <circle cx="12" cy="12" r="4.2" />
-      <path d="m12 12 5.4-5.4" />
-      <circle cx="12" cy="12" r="1.2" fill="currentColor" stroke="none" />
+      <circle class="ic-duotone" cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="4.3" />
+      <path d="m12 12 5.6-5.6" />
+      <circle cx="12" cy="12" r="1.35" fill="currentColor" stroke="none" />
     </symbol>
     <symbol id="ic-clone" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="9" y="9" width="11" height="11" rx="2.4" />
-      <rect x="9" y="9" width="11" height="11" rx="2.4" />
-      <path d="M15 9V6.5A2.5 2.5 0 0 0 12.5 4h-6A2.5 2.5 0 0 0 4 6.5v6A2.5 2.5 0 0 0 6.5 15H9" />
+      <rect class="ic-duotone" x="8.75" y="8.75" width="11.25" height="11.25" rx="2.6" />
+      <rect x="8.75" y="8.75" width="11.25" height="11.25" rx="2.6" />
+      <path d="M15.25 8.75V6.4A2.4 2.4 0 0 0 12.85 4H6.4A2.4 2.4 0 0 0 4 6.4v6.45a2.4 2.4 0 0 0 2.4 2.4h2.35" />
+      <path d="M14.4 12v4.75M12 14.38h4.75" />
     </symbol>
     <symbol id="ic-verify" viewBox="0 0 24 24">
       <circle class="ic-duotone" cx="12" cy="12" r="8.5" />
       <circle cx="12" cy="12" r="8.5" />
-      <path d="m8.6 12.3 2.4 2.4 4.8-4.8" />
+      <path d="m8.6 12.3 2.35 2.35 4.65-4.65" />
     </symbol>
     <symbol id="ic-spark" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M12 3.4 14.3 9.7 20.6 12l-6.3 2.3L12 20.6l-2.3-6.3L3.4 12l6.3-2.3Z" />
-      <path d="M12 3.4 14.3 9.7 20.6 12l-6.3 2.3L12 20.6l-2.3-6.3L3.4 12l6.3-2.3Z" />
+      <path class="ic-duotone" d="M12 3.2c.8 4.4 3.4 7 7.8 7.8-4.4.8-7 3.4-7.8 7.8-.8-4.4-3.4-7-7.8-7.8 4.4-.8 7-3.4 7.8-7.8Z" />
+      <path d="M12 3.2c.8 4.4 3.4 7 7.8 7.8-4.4.8-7 3.4-7.8 7.8-.8-4.4-3.4-7-7.8-7.8 4.4-.8 7-3.4 7.8-7.8Z" />
     </symbol>
 
     <!-- Domain & Status -->
     <symbol id="ic-shield-check" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M12 3.2 4.5 6.3v5.4c0 4.7 3.1 8.8 7.5 10.1 4.4-1.3 7.5-5.4 7.5-10.1V6.3L12 3.2Z" />
-      <path d="M12 3.2 4.5 6.3v5.4c0 4.7 3.1 8.8 7.5 10.1 4.4-1.3 7.5-5.4 7.5-10.1V6.3L12 3.2Z" />
-      <path d="m9.1 12.2 2 2 4.2-4.2" />
+      <path class="ic-duotone" d="M12 3.2 4.6 6.2v5.5c0 4.7 3.1 8.6 7.4 10 4.3-1.4 7.4-5.3 7.4-10V6.2L12 3.2Z" />
+      <path d="M12 3.2 4.6 6.2v5.5c0 4.7 3.1 8.6 7.4 10 4.3-1.4 7.4-5.3 7.4-10V6.2L12 3.2Z" />
+      <path d="m9.1 12.2 2 2 4-4" />
     </symbol>
     <symbol id="ic-lock" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="5" y="10.2" width="14" height="9.8" rx="2.6" />
-      <rect x="5" y="10.2" width="14" height="9.8" rx="2.6" />
-      <path d="M8.2 10.2V7.6a3.8 3.8 0 0 1 7.6 0v2.6" />
-      <circle cx="12" cy="15" r="1.2" fill="currentColor" stroke="none" />
+      <rect class="ic-duotone" x="5" y="10.25" width="14" height="10" rx="2.8" />
+      <rect x="5" y="10.25" width="14" height="10" rx="2.8" />
+      <path d="M8.25 10.25V7.6a3.75 3.75 0 0 1 7.5 0v2.65" />
+      <circle cx="12" cy="14.8" r="1.2" fill="currentColor" stroke="none" />
+      <path d="M12 15.8v1.6" />
     </symbol>
     <symbol id="ic-eye" viewBox="0 0 24 24">
-      <path d="M2.6 12s3.4-6.4 9.4-6.4 9.4 6.4 9.4 6.4-3.4 6.4-9.4 6.4S2.6 12 2.6 12Z" />
-      <circle cx="12" cy="12" r="2.8" />
+      <path class="ic-duotone" d="M2.6 12s3.4-6.2 9.4-6.2 9.4 6.2 9.4 6.2-3.4 6.2-9.4 6.2S2.6 12 2.6 12Z" />
+      <path d="M2.6 12s3.4-6.2 9.4-6.2 9.4 6.2 9.4 6.2-3.4 6.2-9.4 6.2S2.6 12 2.6 12Z" />
+      <circle cx="12" cy="12" r="2.75" />
     </symbol>
     <symbol id="ic-eye-off" viewBox="0 0 24 24">
       <path d="m3.5 3.5 17 17M10.4 10.4a2.3 2.3 0 0 0 3.2 3.2" />
-      <path d="M9.6 5.9A9.7 9.7 0 0 1 12 5.6c6 0 9.4 6.4 9.4 6.4a14.4 14.4 0 0 1-2.8 3.7M6.8 6.8C4.4 8.5 2.6 12 2.6 12s3.4 6.4 9.4 6.4c1.5 0 2.9-.4 4.1-1" />
+      <path d="M9.6 6A9.8 9.8 0 0 1 12 5.8c6 0 9.4 6.2 9.4 6.2a14.4 14.4 0 0 1-2.8 3.6M6.8 6.8C4.4 8.5 2.6 12 2.6 12s3.4 6.2 9.4 6.2c1.5 0 2.9-.4 4.1-1" />
     </symbol>
     <symbol id="ic-terminal" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.2" y="4.5" width="17.6" height="15" rx="3" />
-      <rect x="3.2" y="4.5" width="17.6" height="15" rx="3" />
-      <path d="m7.6 9.6 3.2 2.8-3.2 2.8M12.4 15.2h4" />
+      <rect class="ic-duotone" x="3.25" y="4.25" width="17.5" height="15.5" rx="3.4" />
+      <rect x="3.25" y="4.25" width="17.5" height="15.5" rx="3.4" />
+      <path d="m7.75 9.5 3 2.75-3 2.75M12.5 15h4" />
     </symbol>
     <symbol id="ic-server" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.8" y="4.5" width="16.4" height="6" rx="2" />
-      <rect x="3.8" y="4.5" width="16.4" height="6" rx="2" />
-      <rect x="3.8" y="13.5" width="16.4" height="6" rx="2" />
-      <path d="M7.6 7.5h.01M7.6 16.5h.01M11.2 7.5h5.2M11.2 16.5h5.2" />
+      <rect class="ic-duotone" x="3.5" y="4" width="17" height="6.5" rx="2.2" />
+      <rect x="3.5" y="4" width="17" height="6.5" rx="2.2" />
+      <rect x="3.5" y="13.5" width="17" height="6.5" rx="2.2" />
+      <circle cx="7.3" cy="7.25" r="0.95" fill="currentColor" stroke="none" />
+      <circle cx="7.3" cy="16.75" r="0.95" fill="currentColor" stroke="none" />
+      <path d="M10.8 7.25h5.8M10.8 16.75h5.8" />
     </symbol>
     <symbol id="ic-cpu" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="6.5" y="6.5" width="11" height="11" rx="2.4" />
-      <rect x="6.5" y="6.5" width="11" height="11" rx="2.4" />
-      <rect x="9.6" y="9.6" width="4.8" height="4.8" rx="1" />
-      <path d="M9.6 3.5v3M14.4 3.5v3M9.6 17.5v3M14.4 17.5v3M3.5 9.6h3M3.5 14.4h3M17.5 9.6h3M17.5 14.4h3" />
+      <rect class="ic-duotone" x="6.25" y="6.25" width="11.5" height="11.5" rx="2.8" />
+      <rect x="6.25" y="6.25" width="11.5" height="11.5" rx="2.8" />
+      <rect x="9.5" y="9.5" width="5" height="5" rx="1.2" />
+      <path d="M9.5 3.25v3M14.5 3.25v3M9.5 17.75v3M14.5 17.75v3M3.25 9.5h3M3.25 14.5h3M17.75 9.5h3M17.75 14.5h3" />
     </symbol>
     <symbol id="ic-layers" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M12 3.8 3.6 8.2 12 12.6l8.4-4.4L12 3.8Z" />
-      <path d="M12 3.8 3.6 8.2 12 12.6l8.4-4.4L12 3.8Z" />
-      <path d="m3.6 12.4 8.4 4.4 8.4-4.4M3.6 16.6 12 21l8.4-4.4" />
+      <path class="ic-duotone" d="M12 3.6 3.5 8l8.5 4.4L20.5 8 12 3.6Z" />
+      <path d="M12 3.6 3.5 8l8.5 4.4L20.5 8 12 3.6Z" />
+      <path d="m3.5 12.2 8.5 4.4 8.5-4.4M3.5 16.4 12 20.8l8.5-4.4" />
     </symbol>
     <symbol id="ic-sliders" viewBox="0 0 24 24">
-      <path d="M4.5 7.2h5.2M14.3 7.2h5.2M4.5 12h9.2M18.3 12h1.2M4.5 16.8h2.2M11.3 16.8h8.2" />
-      <circle cx="12" cy="7.2" r="2.1" />
-      <circle cx="16" cy="12" r="2.1" />
-      <circle cx="9" cy="16.8" r="2.1" />
+      <path d="M4.25 7h5.25M14 7h5.75M4.25 12h9.25M18 12h1.75M4.25 17h2.25M11 17h8.75" />
+      <circle class="ic-duotone" cx="11.75" cy="7" r="2.15" />
+      <circle cx="11.75" cy="7" r="2.15" />
+      <circle class="ic-duotone" cx="15.75" cy="12" r="2.15" />
+      <circle cx="15.75" cy="12" r="2.15" />
+      <circle class="ic-duotone" cx="8.75" cy="17" r="2.15" />
+      <circle cx="8.75" cy="17" r="2.15" />
     </symbol>
     <symbol id="ic-bolt" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M13.2 2.8 5.2 13.2h6l-1 8 8-10.4h-6l1-8Z" />
-      <path d="M13.2 2.8 5.2 13.2h6l-1 8 8-10.4h-6l1-8Z" />
+      <path class="ic-duotone" d="M13.2 2.8 5.2 13.2h5.8l-1 8 8.8-10.4h-5.8l.2-8Z" />
+      <path d="M13.2 2.8 5.2 13.2h5.8l-1 8 8.8-10.4h-5.8l.2-8Z" />
     </symbol>
     <symbol id="ic-clock" viewBox="0 0 24 24">
-      <circle class="ic-duotone" cx="12" cy="12" r="8.4" />
-      <circle cx="12" cy="12" r="8.4" />
-      <path d="M12 7.6v4.6l3.1 2" />
+      <circle class="ic-duotone" cx="12" cy="12" r="8.5" />
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 7.5v4.6l3.1 1.9" />
     </symbol>
     <symbol id="ic-alert" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M12 4 3.4 19h17.2L12 4Z" />
-      <path d="M12 4 3.4 19h17.2L12 4Z" />
-      <path d="M12 9.8v4.2" />
-      <circle cx="12" cy="16.6" r="0.9" fill="currentColor" stroke="none" />
+      <path class="ic-duotone" d="M10.45 4.45a1.8 1.8 0 0 1 3.1 0l7 12.1a1.8 1.8 0 0 1-1.55 2.7H5a1.8 1.8 0 0 1-1.55-2.7l7-12.1Z" />
+      <path d="M10.45 4.45a1.8 1.8 0 0 1 3.1 0l7 12.1a1.8 1.8 0 0 1-1.55 2.7H5a1.8 1.8 0 0 1-1.55-2.7l7-12.1Z" />
+      <path d="M12 9.6v3.8" />
+      <circle cx="12" cy="16.2" r="0.95" fill="currentColor" stroke="none" />
     </symbol>
     <symbol id="ic-arrow-up" viewBox="0 0 24 24">
-      <path d="m7 14 5-5 5 5" />
+      <path d="m7 14.2 5-5 5 5" />
     </symbol>
     <symbol id="ic-arrow-down" viewBox="0 0 24 24">
-      <path d="m7 10 5 5 5-5" />
+      <path d="m7 9.8 5 5 5-5" />
     </symbol>
     <symbol id="ic-tune" viewBox="0 0 24 24">
-      <path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12M20 18h0" />
-      <circle cx="16" cy="6" r="2" />
-      <circle cx="10" cy="12" r="2" />
-      <circle cx="18" cy="18" r="2" />
+      <path d="M4.25 6.5h9.5M18 6.5h1.75M4.25 12h3.5M12 12h7.75M4.25 17.5h11.25" />
+      <circle class="ic-duotone" cx="15.8" cy="6.5" r="2.1" />
+      <circle cx="15.8" cy="6.5" r="2.1" />
+      <circle class="ic-duotone" cx="9.8" cy="12" r="2.1" />
+      <circle cx="9.8" cy="12" r="2.1" />
+      <circle class="ic-duotone" cx="17.6" cy="17.5" r="2.1" />
+      <circle cx="17.6" cy="17.5" r="2.1" />
     </symbol>
     <symbol id="ic-chart" viewBox="0 0 24 24">
-      <path d="M4 19h16M6.5 15l4-4 3.5 2.5 4.5-6" />
-      <circle cx="10.5" cy="11" r="1.2" fill="currentColor" stroke="none" />
-      <circle cx="18.5" cy="7.5" r="1.2" fill="currentColor" stroke="none" />
+      <path class="ic-duotone" d="M5.5 18.5v-3.2l4.2-4.2 3.4 2.4 5.4-6.4v11.4H5.5Z" />
+      <path d="M4 18.75h16M5.8 15.2l4-4 3.4 2.4 5.2-6.2" />
+      <circle cx="9.8" cy="11.2" r="1.25" fill="currentColor" stroke="none" />
+      <circle cx="18.4" cy="7.4" r="1.25" fill="currentColor" stroke="none" />
     </symbol>
     <symbol id="ic-user" viewBox="0 0 24 24">
       <circle class="ic-duotone" cx="12" cy="8.2" r="3.8" />
@@ -261,31 +290,32 @@
       <path d="M5 19.6a7 7 0 0 1 14 0" />
     </symbol>
     <symbol id="ic-users" viewBox="0 0 24 24">
-      <circle class="ic-duotone" cx="9.4" cy="8.6" r="3.4" />
-      <circle cx="9.4" cy="8.6" r="3.4" />
-      <path d="M3.6 19.4a5.8 5.8 0 0 1 11.6 0" />
+      <circle class="ic-duotone" cx="9.2" cy="8.5" r="3.4" />
+      <circle cx="9.2" cy="8.5" r="3.4" />
+      <path d="M3.5 19.4a5.7 5.7 0 0 1 11.4 0" />
       <circle cx="16.4" cy="9.4" r="2.5" />
-      <path d="M16.8 14.5a4.4 4.4 0 0 1 3.6 4.3" />
+      <path d="M16.9 14.6a4.4 4.4 0 0 1 3.6 4.2" />
     </symbol>
     <symbol id="ic-user-plus" viewBox="0 0 24 24">
-      <circle class="ic-duotone" cx="9.6" cy="8.4" r="3.5" />
-      <circle cx="9.6" cy="8.4" r="3.5" />
-      <path d="M3.8 19.4a5.8 5.8 0 0 1 11.6 0" />
+      <circle class="ic-duotone" cx="9.4" cy="8.4" r="3.45" />
+      <circle cx="9.4" cy="8.4" r="3.45" />
+      <path d="M3.6 19.4a5.8 5.8 0 0 1 11.6 0" />
       <path d="M18.4 8.2v5.6M15.6 11h5.6" />
     </symbol>
     <symbol id="ic-rotate-key" viewBox="0 0 24 24">
       <path d="M19.8 11.6a7.8 7.8 0 1 0-2.2 5.4" />
       <path d="M19.8 6.8v4.8H15" />
-      <circle cx="10.8" cy="12" r="2.2" />
-      <path d="M13 12h4.2" />
+      <circle class="ic-duotone" cx="10.7" cy="12" r="2.2" />
+      <circle cx="10.7" cy="12" r="2.2" />
+      <path d="M12.9 12h4.2" />
     </symbol>
     <symbol id="ic-package" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M12 3.6 4.4 7.8v8.4L12 20.4l7.6-4.2V7.8L12 3.6Z" />
-      <path d="M12 3.6 4.4 7.8v8.4L12 20.4l7.6-4.2V7.8L12 3.6Z" />
-      <path d="M4.4 7.8 12 12l7.6-4.2M12 12v8.4M8.2 5.7l7.6 4.2" />
+      <path class="ic-duotone" d="M12 3.5 4.4 7.7v8.6L12 20.5l7.6-4.2V7.7L12 3.5Z" />
+      <path d="M12 3.5 4.4 7.7v8.6L12 20.5l7.6-4.2V7.7L12 3.5Z" />
+      <path d="M4.4 7.7 12 12l7.6-4.3M12 12v8.5M8.2 5.6l7.6 4.3" />
     </symbol>
     <symbol id="ic-power" viewBox="0 0 24 24">
-      <path d="M12 4.2v7.2" />
+      <path d="M12 4v7.4" />
       <path d="M7.4 6.8a7.4 7.4 0 1 0 9.2 0" />
     </symbol>
   </svg>
@@ -294,13 +324,29 @@
 
   <!-- Banner 1: Global Topbar Banner -->
   <header class="topbar">
-    <a class="brand" href="#overview" aria-label="InferBench 首页">
-      <svg class="brand-emblem" viewBox="0 0 32 32" aria-hidden="true"><use href="#ic-brand"></use></svg>
-      <span class="brand-name">InferBench</span>
-      <span class="brand-version" id="brand-version" title="控制面版本">v—</span>
-      <span class="brand-divider" aria-hidden="true"></span>
-      <span class="brand-context" id="topbar-view-crumb">概览</span>
-    </a>
+    <div class="topbar-lead">
+      <div class="topbar-brand-slot">
+        <a class="brand" href="#overview" aria-label="InferBench 首页" title="InferBench 首页">
+          <span class="brand-emblem-wrap" aria-hidden="true">
+            <svg class="brand-emblem" viewBox="0 0 32 32"><use href="#ic-brand"></use></svg>
+          </span>
+          <span class="brand-name">InferBench</span>
+        </a>
+        <span class="brand-version" id="brand-version" hidden title="控制面版本"></span>
+      </div>
+      <div class="topbar-context">
+        <button class="btn-sidebar-toggle" id="btn-sidebar-toggle" type="button" aria-label="收起左侧菜单" aria-expanded="true" title="收起左侧菜单 (⌘B)">
+          <svg class="sb-icon" viewBox="0 0 20 20" aria-hidden="true">
+            <rect class="sb-pane" x="2.25" y="3.25" width="5.5" height="13.5" rx="2.2" />
+            <rect class="sb-frame" x="2.25" y="3.25" width="15.5" height="13.5" rx="3" />
+            <line class="sb-divider" x1="7.75" y1="3.5" x2="7.75" y2="16.5" />
+            <path class="sb-lines" d="M4.3 7.2h1.6M4.3 10h1.6M4.3 12.8h1.1" />
+          </svg>
+        </button>
+        <span class="topbar-crumb-sep" aria-hidden="true"></span>
+        <span class="brand-context" id="topbar-view-crumb">概览</span>
+      </div>
+    </div>
     <div class="topbar-actions">
       <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="查看连接状态与诊断">
         <span class="status-dot" aria-hidden="true"></span>
@@ -442,35 +488,35 @@
   <main id="main-content" class="app-shell" hidden>
     <aside class="sidebar" aria-label="主导航">
       <nav class="sidebar-nav">
-        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page">
+        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page" title="概览">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg>
           <span>概览</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="compose">
+        <button class="nav-item" type="button" data-view-target="compose" title="新建实验">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg>
           <span>新建实验</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="runs">
+        <button class="nav-item" type="button" data-view-target="runs" title="实验记录">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
           <span>实验记录</span>
           <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="nodes">
+        <button class="nav-item" type="button" data-view-target="nodes" title="算力节点">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
           <span>算力节点</span>
           <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="services">
+        <button class="nav-item" type="button" data-view-target="services" title="推理服务">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
           <span>推理服务</span>
           <span class="nav-badge nav-badge--quiet" id="nav-services-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="topology">
+        <button class="nav-item" type="button" data-view-target="topology" title="推理拓扑">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
           <span>推理拓扑</span>
           <span class="nav-badge nav-badge--quiet" id="nav-topology-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="activity">
+        <button class="nav-item" type="button" data-view-target="activity" title="实时活动">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg>
           <span>实时活动</span>
           <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
@@ -479,17 +525,6 @@
       </nav>
 
       <div class="sidebar-footer">
-        <button class="sidebar-status-strip" id="sidebar-health" type="button" data-state="idle" title="查看连接状态与系统诊断">
-          <span class="sidebar-status-top">
-            <i class="sidebar-health-dot" id="sidebar-health-dot" aria-hidden="true"></i>
-            <strong class="sidebar-health-title" id="sidebar-health-title">等待连接</strong>
-            <svg class="ui-icon ui-icon--xs sidebar-health-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
-          </span>
-          <span class="sidebar-status-meta">
-            <span class="sidebar-health-sub" id="sidebar-health-copy">访问令牌</span>
-            <span class="sidebar-updated" id="last-updated" title="最近数据同步时间">—</span>
-          </span>
-        </button>
         <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" hidden title="账号、远程接入与用户管理">
           <span class="sidebar-account-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
           <span class="sidebar-account-body" id="sidebar-user">
@@ -1848,35 +1883,37 @@
               <span class="account-resource-icon" aria-hidden="true">
                 <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24"><use href="#ic-package"></use></svg>
               </span>
-              <div>
-                <strong>Agent Skills 工具包 (.zip)</strong>
-                <p>下载 <code>inferbench-agent-skills.zip</code> 分发给成员或在本机解压安装；建议将包内 <code>AGENTS.md</code> 放到工作目录根目录。</p>
+              <div class="account-resource-copy">
+                <div class="account-resource-title-row">
+                  <span class="onboarding-step-num">1</span>
+                  <strong>Agent Skills 工具包</strong>
+                  <span class="account-resource-ext">.zip</span>
+                </div>
+                <p>解压至 <code>.agents/skills</code>，并将包内 <code>AGENTS.md</code> 置于工作目录根目录。</p>
               </div>
             </div>
-            <button class="btn btn--secondary btn--small" id="btn-users-download-skills" type="button">
+            <button class="btn btn--primary btn--small" id="btn-users-download-skills" type="button">
               <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-              <span class="btn-label">下载 Skills 包 (.zip)</span>
+              <span class="btn-label">下载 Skills 包</span>
             </button>
           </div>
 
           <div class="users-terminal-card">
             <div class="users-terminal-head">
               <span class="users-terminal-label">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
-                <span>Skills 安装与远程接入指引（纯 Remote API，零 CLI）</span>
+                <span class="onboarding-step-num onboarding-step-num--dark">2</span>
+                <span>远程接入命令</span>
               </span>
               <button class="btn btn--secondary btn--small" id="btn-users-copy-guide" type="button">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-copy"></use></svg>
-                <span class="btn-label">复制安装指引</span>
+                <span class="btn-label">复制命令</span>
               </button>
             </div>
             <div class="users-url-bar">
-              <label for="users-account-control-url">控制面可达地址</label>
-              <input id="users-account-control-url" type="url" placeholder="填写用户机可访问的控制面完整地址（含协议与端口）" autocomplete="off" spellcheck="false" />
+              <label for="users-account-control-url">控制面地址</label>
+              <input id="users-account-control-url" type="url" placeholder="输入内网可达的控制面地址" autocomplete="off" spellcheck="false" />
             </div>
-            <p class="users-url-warn" id="users-account-url-warn" role="status" hidden>当前为本机回环地址（127.0.0.1 / localhost），跨机接入时请在上方改为局域网/内网可达地址。</p>
             <pre id="users-onboarding-guide" translate="no"></pre>
-            <p class="users-terminal-note">将收到的 <code>inferbench-agent-skills.zip</code> 解压至 <code>.agents/skills</code>，把包内 <code>AGENTS.md</code> 放到工作目录根目录，并将 <code>&lt;YOUR_PERSONAL_TOKEN&gt;</code> 替换为个人访问令牌后执行。</p>
           </div>
         </section>
       </div>
@@ -1895,17 +1932,17 @@
 
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
-  <script src="./app-core.js?v=20261222r33"></script>
+  <script src="./app-core.js?v=20261222r34"></script>
   <script src="./app-compose.js?v=20261222r31"></script>
   <script src="./app-observe.js?v=20261222r11"></script>
-  <script src="./app-node-observe.js?v=20261222r27"></script>
-  <script src="./app-runs.js?v=20261222r33"></script>
+  <script src="./app-node-observe.js?v=20261222r34"></script>
+  <script src="./app-runs.js?v=20261222r34"></script>
   <script src="./app-nodes.js?v=20261222r27"></script>
   <script src="./app-services.js?v=20261222r31"></script>
   <script src="./app-topology.js?v=20261222r31"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
-  <script src="./app-users.js?v=20261222r33"></script>
-  <script src="./app-workspace.js?v=20261222r33"></script>
-  <script src="./app.js?v=20261222r28"></script>
+  <script src="./app-users.js?v=20261222r45"></script>
+  <script src="./app-workspace.js?v=20261222r41"></script>
+  <script src="./app.js?v=20261222r40"></script>
 </body>
 </html>

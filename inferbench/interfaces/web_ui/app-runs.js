@@ -220,14 +220,39 @@ function renderStageCard(stage, summary, maxVals) {
   '</article>';
 }
 
+function classifyInsight(key, rawValue) {
+  const n = Number(rawValue);
+  if (!Number.isFinite(n)) return { tone: "", tag: "" };
+  if (key === "cold_vs_warm_speedup") {
+    if (n < 0.98) return { tone: "warn", tag: "未见加速" };
+    if (n >= 1.05) return { tone: "good", tag: "加速有效" };
+  }
+  if (key === "tool_call_valid_rate") {
+    if (n >= 0.99) return { tone: "good", tag: "达标" };
+    if (n < 0.95) return { tone: "warn", tag: "偏低" };
+  }
+  return { tone: "", tag: "" };
+}
+
+function renderInsightChip(label, valueText, desc, status) {
+  const toneClass = status && status.tone ? (" is-" + status.tone) : "";
+  const tagHtml = status && status.tag ? ('<em class="insight-chip-tag">' + esc(status.tag) + '</em>') : "";
+  const descHtml = desc ? ('<small class="insight-chip-desc">' + esc(desc) + '</small>') : "";
+  return '<div class="insight-chip' + toneClass + '">' +
+    '<div class="insight-chip-head"><span>' + esc(label) + '</span>' + tagHtml + '</div>' +
+    '<strong>' + esc(valueText) + '</strong>' +
+    descHtml +
+    '</div>';
+}
+
 function renderInsightsSection(insights, latestRun, summaryErr) {
-  if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无原子洞察。</p>';
+  if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无专项洞察指标。</p>';
   const chips = [];
   const seen = new Set();
-  for (const [key, label, kind] of INSIGHT_DEFS) {
+  for (const [key, label, kind, desc] of INSIGHT_DEFS) {
     if (insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
     seen.add(key);
-    chips.push('<div class="insight-chip"><span>' + esc(label) + '</span><strong>' + esc(formatInsightValue(insights[key], kind)) + '</strong></div>');
+    chips.push(renderInsightChip(label, formatInsightValue(insights[key], kind), desc, classifyInsight(key, insights[key])));
   }
   let goodputHtml = "";
   if (Array.isArray(insights.goodput_stages) && insights.goodput_stages.length) {
@@ -241,14 +266,18 @@ function renderInsightsSection(insights, latestRun, summaryErr) {
   }
   for (const key of Object.keys(insights)) {
     if (seen.has(key) || insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
-    chips.push('<div class="insight-chip"><span>' + esc(key) + '</span><strong>' + esc(formatInsightValue(insights[key], "")) + '</strong></div>');
+    chips.push(renderInsightChip(key, formatInsightValue(insights[key], ""), "", null));
   }
   if (!chips.length && !goodputHtml) {
-    if (!latestRun) return '<p class="insight-empty">实验尚未运行，确认启动后将在这里汇总原子洞察指标。</p>';
-    if (summaryErr) return '<p class="insight-empty">运行在产出原子洞察前失败，请查看下方诊断信息。</p>';
-    return '<p class="insight-empty">本次运行暂无额外原子洞察指标。</p>';
+    if (!latestRun) return '<p class="insight-empty">实验尚未运行，确认启动后将在这里汇总专项洞察指标。</p>';
+    if (summaryErr) return '<p class="insight-empty">运行在产出专项洞察前失败，请查看下方诊断信息。</p>';
+    return '<p class="insight-empty">本次运行暂无额外专项洞察指标。</p>';
   }
-  return (chips.length ? '<div class="insight-grid">' + chips.join("") + '</div>' : "") + goodputHtml;
+  const headHtml = chips.length
+    ? '<div class="detail-section-head"><h3>专项洞察指标</h3><span>' + esc(chips.length) + ' 项</span></div>'
+    : "";
+  const gridMod = chips.length >= 1 && chips.length <= 6 ? (" insight-grid--" + chips.length) : "";
+  return headHtml + (chips.length ? '<div class="insight-grid' + gridMod + '">' + chips.join("") + '</div>' : "") + goodputHtml;
 }
 
 function renderDetail(data) {
@@ -315,23 +344,70 @@ function renderDetail(data) {
   // Run Summary KPI Strip (or compact Plan Overview for DRAFT)
   if (latestRun && summary.total_requests !== undefined) {
     ui.detailKpis.hidden = false;
-    const reqText = (summary.ok_count !== undefined ? summary.ok_count : 0) + " / " + summary.total_requests;
-    ui.detailKpis.innerHTML = [
-      ["TTFT P95", summary.ttft_p95_ms !== null && summary.ttft_p95_ms !== undefined ? formatNumber(summary.ttft_p95_ms, 1) + " ms" : "—"],
-      ["TPOT P95", summary.tpot_p95_ms !== null && summary.tpot_p95_ms !== undefined ? formatNumber(summary.tpot_p95_ms, 1) + " ms" : "—"],
-      ["聚合 TPS", summary.agg_output_tps !== null && summary.agg_output_tps !== undefined ? formatNumber(summary.agg_output_tps, 1) : "—"],
-      ["HBM 峰值", summary.hbm_peak_pct !== null && summary.hbm_peak_pct !== undefined ? formatNumber(summary.hbm_peak_pct, 1) + "%" : "—"],
-      ["成功请求", reqText],
-      ["总耗时", formatDuration(summary.wall_sec)]
-    ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
+    const totalReq = Number(summary.total_requests) || 0;
+    const okReq = summary.ok_count !== undefined ? Number(summary.ok_count) : 0;
+    const okRate = totalReq > 0 ? ((okReq / totalReq) * 100).toFixed(1) + "%" : "—";
+    const kpiItems = [
+      {
+        label: "TTFT P95",
+        num: summary.ttft_p95_ms !== null && summary.ttft_p95_ms !== undefined ? formatNumber(summary.ttft_p95_ms, 1) : "—",
+        unit: summary.ttft_p95_ms !== null && summary.ttft_p95_ms !== undefined ? "ms" : "",
+        sub: "首字延迟",
+        empty: summary.ttft_p95_ms === null || summary.ttft_p95_ms === undefined
+      },
+      {
+        label: "TPOT P95",
+        num: summary.tpot_p95_ms !== null && summary.tpot_p95_ms !== undefined ? formatNumber(summary.tpot_p95_ms, 1) : "—",
+        unit: summary.tpot_p95_ms !== null && summary.tpot_p95_ms !== undefined ? "ms" : "",
+        sub: "每字生成延迟",
+        empty: summary.tpot_p95_ms === null || summary.tpot_p95_ms === undefined
+      },
+      {
+        label: "聚合 TPS",
+        num: summary.agg_output_tps !== null && summary.agg_output_tps !== undefined ? formatNumber(summary.agg_output_tps, 1) : "—",
+        unit: summary.agg_output_tps !== null && summary.agg_output_tps !== undefined ? "tok/s" : "",
+        sub: "总输出吞吐",
+        empty: summary.agg_output_tps === null || summary.agg_output_tps === undefined
+      },
+      {
+        label: "HBM 峰值",
+        num: summary.hbm_peak_pct !== null && summary.hbm_peak_pct !== undefined ? formatNumber(summary.hbm_peak_pct, 1) : "—",
+        unit: summary.hbm_peak_pct !== null && summary.hbm_peak_pct !== undefined ? "%" : "",
+        sub: summary.hbm_peak_pct !== null && summary.hbm_peak_pct !== undefined ? "显存占用" : "未采集",
+        empty: summary.hbm_peak_pct === null || summary.hbm_peak_pct === undefined
+      },
+      {
+        label: "成功请求",
+        num: okReq + " / " + summary.total_requests,
+        unit: "",
+        sub: totalReq > 0 ? ("成功率 " + okRate) : "无请求",
+        empty: false
+      },
+      {
+        label: "总耗时",
+        num: formatDuration(summary.wall_sec),
+        unit: "",
+        sub: "端到端时长",
+        empty: summary.wall_sec === null || summary.wall_sec === undefined
+      }
+    ];
+    ui.detailKpis.innerHTML = kpiItems.map((it) =>
+      '<div class="detail-kpi' + (it.empty ? " is-empty" : "") + '">' +
+        '<span class="detail-kpi-label">' + esc(it.label) + '</span>' +
+        '<strong><span class="kpi-num">' + esc(it.num) + '</span>' + (it.unit ? ('<small class="kpi-unit">' + esc(it.unit) + '</small>') : "") + '</strong>' +
+        '<small class="kpi-sub">' + esc(it.sub) + '</small>' +
+      '</div>'
+    ).join("");
   } else if (!latestRun && planStages.length) {
     ui.detailKpis.hidden = false;
     const uniqNodes = uniqTargetNodes.join(", ") || "—";
     ui.detailKpis.innerHTML = [
-      ["计划阶段", planStages.length + " 个"],
-      ["预计耗时", formatDuration(plan.estimated_duration_sec)],
-      ["目标节点", uniqNodes]
-    ].map(([k, v]) => '<div class="detail-kpi"><span>' + esc(k) + '</span><strong>' + esc(v) + '</strong></div>').join("");
+      ["计划阶段", planStages.length + " 个", "编排阶段数"],
+      ["预计耗时", formatDuration(plan.estimated_duration_sec), "估算运行时长"],
+      ["目标节点", uniqNodes, "执行节点"]
+    ].map(([k, v, sub]) =>
+      '<div class="detail-kpi"><span class="detail-kpi-label">' + esc(k) + '</span><strong><span class="kpi-num">' + esc(v) + '</span></strong><small class="kpi-sub">' + esc(sub) + '</small></div>'
+    ).join("");
   } else {
     ui.detailKpis.hidden = true;
   }
@@ -339,9 +415,9 @@ function renderDetail(data) {
   let lineageBanner = "";
   if (summary.semantic_scope === "generic" || summary.telemetry_level === "aggregate" || summary.telemetry_level === "mixed" || (summary.unsupported_metrics && Object.keys(summary.unsupported_metrics).length)) {
     const unsupKeys = summary.unsupported_metrics && typeof summary.unsupported_metrics === "object" ? Object.keys(summary.unsupported_metrics) : [];
-    lineageBanner = '<div class="insight-chip" style="margin-bottom:8px;"><span>证据级别</span><strong>' +
+    lineageBanner = '<div class="detail-lineage-bar"><span>证据级别</span><strong>' +
       esc((summary.semantic_scope || "generic") + " · " + (summary.telemetry_level || "aggregate")) +
-      (unsupKeys.length ? (" · 未采集指标 " + unsupKeys.length + " 项（unsupported）") : "") +
+      (unsupKeys.length ? (" · 未采集指标 " + unsupKeys.length + " 项") : "") +
       '</strong></div>';
   }
   ui.detailInsights.innerHTML = latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "";
