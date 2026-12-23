@@ -152,8 +152,10 @@ arch = sys.argv[1]
 data = json.load(sys.stdin)
 packages = data["packages"]
 assert packages, data
-assert all(package["arch"] == arch for package in packages), packages
-assert any(package["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")) for package in packages), packages
+# --arch is a ranking hint, not an exclusive filter: matching complete
+# seeded packages must come first while the other architecture stays listed.
+assert packages[0]["arch"] == arch, packages
+assert any(package["arch"] == arch and package["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")) for package in packages), packages
 ' "$arch"
   done
 

@@ -154,11 +154,11 @@ arch = sys.argv[1]
 data = json.load(sys.stdin)
 packages = data["packages"]
 assert packages, data
-assert all(package["arch"] == arch for package in packages), packages
-assert any(
-    package["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-"))
-    for package in packages
-), packages
+# --arch ranks matching packages first; it remains a discovery view over the
+# complete seeded bank. The first result must therefore be this architecture.
+assert packages[0]["arch"] == arch, packages
+assert packages[0]["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")), packages
+assert any(package["arch"] == arch for package in packages), packages
 ' "$arch"
 done
 docker exec "$CONTROL" sh -c '

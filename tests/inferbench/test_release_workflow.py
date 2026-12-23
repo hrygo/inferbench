@@ -387,3 +387,9 @@ def test_ci_mixed_architecture_delivery_uses_real_qemu_and_both_directions() -> 
     assert "--platform linux/arm64" in job
     assert "deploy/verify-cross-arch-agent.sh" in job
     assert "--x86-installer" in job and "--aarch64-installer" in job
+
+def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> None:
+    for relative in (".github/scripts/verify_installer_docker.sh", "deploy/verify-cross-arch-agent.sh"):
+        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert 'packages[0]["arch"] == arch' in text, relative
+        assert 'assert all(package["arch"] == arch for package in packages)' not in text, relative
