@@ -172,9 +172,13 @@ test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "infe
 
 echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
 docker exec "$CONTROL" sh -c \
-  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client' >/dev/null
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-client' >/dev/null &
+pid_ssh_client=$!
 docker exec "$SSH_NODE" sh -c \
-  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-server' >/dev/null
+  'apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends openssh-server' >/dev/null &
+pid_ssh_server=$!
+wait "$pid_ssh_client"
+wait "$pid_ssh_server"
 
 umask 077
 SSH_PASSWORD="$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')"

@@ -179,18 +179,28 @@ def test_ci_lints_workflows_shell_scripts_and_web_ui() -> None:
 
 def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    changes_job = _job(workflow, "changes")
+    assert "packaging_e2e" in changes_job
+    assert "schedule:" in workflow
+
+    installers_job = _job(workflow, "linux-installers")
+    assert "needs: [changes, linux-agents]" in installers_job
+    assert "--artifact-profile installer" in installers_job
+    assert "--embedded-agent-archive" in installers_job
+    assert "--runtime-dir" in installers_job
+    assert "--pydeps-dir" in installers_job
+    assert "--tool-runtime-dir" in installers_job
+    assert "--toolchain-dir" in installers_job
+    assert "uv==0.14.0" not in installers_job
+    assert "--emit-run" not in installers_job
+    assert "--emit-role-archives" not in installers_job
+    assert "verify_cross_arch_agent_delivery.sh" in installers_job
+    assert "--external-tools portable" in installers_job
+
     job = _job(workflow, "offline-install-smoke")
     assert "name: Offline installer smoke (x86_64 Docker)" in job
-    assert 'python-version: "3.12"' in job
-    assert "uv==0.14.0" in job
-    assert "build-kit" in job
-    assert "--arch x86_64" in job
-    assert "--emit-run" not in job
-    assert "--emit-role-archives" not in job
-    assert "--artifact-profile installer" in job
-    assert "--embedded-agent-archive" in job
-    assert "verify_cross_arch_agent_delivery.sh" in job
-    assert "--external-tools portable" in job
+    assert "needs: [changes, linux-agents, linux-installers]" in job
+    assert "build-kit" not in job
     assert "inferbench-installer-x86_64-*.tar.gz" in job
     assert "inferbench-agent-x86_64-*.tar.gz" in job
     assert "INFERBENCH_INSTALLER_ARCHIVE" in job
@@ -335,10 +345,9 @@ def test_ci_runs_offline_kit_arm64_e2e_job() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
     job = _job(workflow, "linux-installer-arm64-e2e")
     assert "runs-on: ubuntu-24.04-arm" in job
-    assert "--arch aarch64" in job
-    assert "--external-tools portable" in job
-    assert "--artifact-profile installer" in job
-    assert "--embedded-agent-archive" in job
+    assert "needs: [changes, linux-agents, linux-installers]" in job
+    assert "build-kit" not in job
+    assert "ci-installer-aarch64" in job
     assert "--installer-tar" in job and "--agent-tar" in job
     assert '--agent-tar "${X86_AGENTS[0]}"' in job
     assert "deploy/verify-offline-kit-arm64.sh" in job
@@ -382,13 +391,15 @@ def test_release_workflow_emits_role_archives_without_run_installers() -> None:
 def test_ci_mixed_architecture_delivery_uses_real_qemu_and_both_directions() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
     job = _job(workflow, "cross-arch-agent-e2e")
-    assert "needs: [offline-install-smoke, linux-installer-arm64-e2e]" in job
+    assert "needs: [changes, linux-installers]" in job
+    assert "direction: x86-to-arm64" in job and "runner: ubuntu-latest" in job
+    assert "direction: arm64-to-x86" in job and "runner: ubuntu-24.04-arm" in job
     assert "uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130" in job
-    assert "platforms: arm64" in job
-    assert "--platform linux/arm64 ubuntu:24.04 uname -m" in job
-    assert "--platform linux/arm64" in job
+    assert "qemu_platform: arm64" in job and "qemu_platform: amd64" in job
+    assert "target_docker_platform: linux/arm64" in job and "target_docker_platform: linux/amd64" in job
     assert "deploy/verify-cross-arch-agent.sh" in job
     assert "--x86-installer" in job and "--aarch64-installer" in job
+    assert '--direction "$DIRECTION"' in job
 
 def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> None:
     for relative in (".github/scripts/verify_installer_docker.sh", "deploy/verify-cross-arch-agent.sh"):
