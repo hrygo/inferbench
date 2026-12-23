@@ -66,7 +66,7 @@ absolute_path() {
 
 # >>> agent-kits-seeding
 # Seed the control plane's agent package directory from the installer
-# directory so ".run" installs work without a manual Web UI upload.
+# directory so role archive installs work without a manual Web UI upload.
 kit_arch_from_name() {
   local name
   name="$(printf '%s' "${1##*/}" | tr '[:upper:]' '[:lower:]')"
@@ -79,7 +79,8 @@ kit_arch_from_name() {
 
 latest_seed_candidate() {
   local directory="$1" prefix="$2" arch="$3" latest="" candidate
-  for candidate in "${directory}/${prefix}"*"${arch}"*.run; do
+  for candidate in "${directory}/${prefix}"*"${arch}"*.run \
+    "${directory}/${prefix}"*"${arch}"*.tar.gz; do
     [[ -f "$candidate" ]] || continue
     if [[ -z "$latest" || "$candidate" -nt "$latest" ]]; then
       latest="$candidate"
@@ -347,6 +348,8 @@ else
   fi
 fi
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+# Do not let a source checkout used as cwd shadow the installed release package.
+export PYTHONSAFEPATH=1
 export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
 if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
@@ -525,6 +528,8 @@ STAGE_DIR=""
 # Refresh runtime paths after the staging directory moves. The provisioning
 # step below needs the bundled inferbench package visible to this interpreter.
 export PYTHONPATH="${REL_DIR}:${REL_DIR}/pydeps${PYTHONPATH:+:${PYTHONPATH}}"
+# Do not let a source checkout used as cwd shadow the installed release package.
+export PYTHONSAFEPATH=1
 export INFERBENCH_TOOLCHAIN_ROOT="${REL_DIR}/toolchains"
 if [[ -x "${REL_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="${REL_DIR}/toolchains/_runtime/bin/python3"
@@ -541,6 +546,7 @@ cat > "${BIN_DIR}/inferbench" <<EOF
 set -euo pipefail
 CUR_DIR="${CUR_LINK}"
 export PYTHONPATH="\${CUR_DIR}:\${CUR_DIR}/pydeps\${PYTHONPATH:+:\${PYTHONPATH}}"
+export PYTHONSAFEPATH=1
 export INFERBENCH_TOOLCHAIN_ROOT="\${CUR_DIR}/toolchains"
 if [[ -x "\${CUR_DIR}/toolchains/_runtime/bin/python3" ]]; then
   export INFERBENCH_TOOLCHAIN_PYTHON="\${CUR_DIR}/toolchains/_runtime/bin/python3"
@@ -901,17 +907,17 @@ if [[ -d "${INSTALL_ROOT}/releases" && "$KEEP_RELEASES" =~ ^[0-9]+$ ]] && (( KEE
 fi
 
 KIT_BASE="$(basename "$KIT_TAR")"
-INSTALLER_HINT="inferbench-installer-${KIT_ARCH:-${HOST_ARCH}}-<build>.run"
-if [[ "$KIT_BASE" == inferbench-offline-kit-*.tar.gz ]]; then
-  INSTALLER_HINT="${KIT_BASE/inferbench-offline-kit/inferbench-installer}"
-  INSTALLER_HINT="${INSTALLER_HINT%.tar.gz}.run"
+if [[ "$KIT_BASE" == *.run ]]; then
+  INSTALLER_HINT="sudo ./${KIT_BASE} --mode agent"
+else
+  INSTALLER_HINT="sudo bash deploy/install-inferbench.sh --kit-tar ./${KIT_BASE} --mode agent"
 fi
 
 echo "OK: inferbench-control installed at ${CUR_LINK} (bin=${BIN_DIR}/inferbench, port=${CONTROL_PORT}, state=${STATE_DIR}, manager=${EFFECTIVE_MANAGER}, env=${CLIENT_ENV_FILE})"
 echo "Next steps:"
 echo "  1. Readiness check : ${BIN_DIR}/inferbench doctor"
 echo "  2. Web UI          : ${CONTROL_URL}/"
-echo "  3. Join a node     : sudo ./${INSTALLER_HINT} --mode agent --control-url ${CONTROL_URL} --token-file <TOKEN_FILE> --node-id <NODE_ID>"
+echo "  3. Join a node     : ${INSTALLER_HINT} --control-url ${CONTROL_URL} --token-file <TOKEN_FILE> --node-id <NODE_ID>"
 if [[ "$EFFECTIVE_MANAGER" != "none" ]]; then
   echo "  4. Service status  : ${BIN_DIR}/inferbench-service control status"
 fi

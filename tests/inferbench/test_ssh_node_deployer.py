@@ -41,6 +41,7 @@ def test_discover_and_resolve_agent_packages_prioritizes_run_and_arch(tmp_path: 
 
     listed = discover_agent_packages([tmp_path], arch="x86_64")
     names = [item["filename"] for item in listed]
+    assert "inferbench-agent-x86_64.tar.gz" in names
     assert "inferbench-control-x86_64.tar.gz" not in names
     assert "random-file.txt" not in names
     assert names[0] == run_x86.name
@@ -65,7 +66,7 @@ def test_resolve_agent_package_errors_name_missing_arch_and_upload_action(tmp_pa
     assert "aarch64" in message
     assert "x86_64" in message
     assert "上传安装包" in message
-    assert "inferbench-installer-aarch64-*.run" in message
+    assert "inferbench-installer-aarch64-*.tar.gz" in message
 
     with pytest.raises(FileNotFoundError, match="尚未检测到任何预置安装包"):
         resolve_agent_package([tmp_path / "empty"], arch="aarch64")

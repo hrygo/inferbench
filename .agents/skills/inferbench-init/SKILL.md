@@ -1,13 +1,13 @@
 ---
 name: inferbench-init
-description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、初始化、升级、回滚与就绪验收：Linux x86_64/aarch64 的 .run 自解压入口（all/control/agent）、offline-kit tar.gz、wheel/sdist、源码开发环境、非 root/自定义目录、systemd/process/none 托管、容器/K8s 与批量 SSH 纳管入口，以及 Apple Silicon macOS 离线分析包初始化与边界判定；不负责实验规划、SSH 批量扩容执行（转 $inferbench-fleet）、离线证据分析（转 $inferbench-analysis）或发行构建门禁（转 $inferbench-qa）。
+description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、初始化、升级、回滚与就绪验收：Linux x86_64/aarch64 的角色 `.tar.gz` 归档（installer/control/agent）、offline-kit tar.gz、wheel/sdist、源码开发环境、非 root/自定义目录、systemd/process/none 托管、容器/K8s 与批量 SSH 纳管入口，以及 Apple Silicon macOS 离线分析包初始化与边界判定；不负责实验规划、SSH 批量扩容执行（转 $inferbench-fleet）、离线证据分析（转 $inferbench-analysis）或发行构建门禁（转 $inferbench-qa）。
 ---
 
 # InferBench 安装、初始化与升级交付（全环境 × 全安装包）
 
 覆盖从任意官方发行物到可验证 InferBench 环境的完整闭环：**先判环境 → 再选安装包 → 再定角色与托管方式 → 安装 → 验收 → 交接**。
 
-> **macOS 边界**：Apple Silicon macOS 只做离线分析（`analyze` / `warehouse` / `publication export` / `evidence verify`）与本机 Docker Desktop K8s 仿真宿主，使用 `inferbench-analysis-macos-arm64-<date>.tar.gz`（路径 E，详见 `$inferbench-analysis`）。不存在 macOS 原生 Control Plane、Node Agent、systemd/launchd 托管或 macOS `.run` 安装器；本技能路径 A/B/F 的 `.run`、offline kit 与 `agent-packages` 仅面向 Linux `x86_64` / `aarch64`。
+> **macOS 边界**：Apple Silicon macOS 只做离线分析（`analyze` / `warehouse` / `publication export` / `evidence verify`）与本机 Docker Desktop K8s 仿真宿主，使用 `inferbench-analysis-macos-arm64-<date>.tar.gz`（路径 E，详见 `$inferbench-analysis`）。不存在 macOS 原生 Control Plane、Node Agent、systemd/launchd 托管或 macOS 安装归档；本技能路径 A/B/F 的角色 `.tar.gz` 归档、offline kit 与 `agent-packages` 仅面向 Linux `x86_64` / `aarch64`。
 
 ## 0. 先做场景判定（不要跳过）
 
@@ -22,14 +22,14 @@ description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、
 按顺序回答四问：
 
 1. **目标环境**：Linux 裸机/VM（`x86_64`/`aarch64`）、Linux 容器或无 systemd 主机、K8s、非 root 自定义目录、Apple Silicon macOS（仅分析/仿真）、开发工作站（源码/wheel）。
-2. **可用安装包**：`.run` 自解压（Linux 首选）、`inferbench-offline-kit-*.tar.gz`、wheel/sdist（Python 集成）、源码 checkout、`inferbench-analysis-macos-arm64-*.tar.gz`。
+2. **可用安装包**：角色 `.tar.gz` 归档（Linux 首选：`inferbench-installer-*` / `inferbench-control-*` / `inferbench-agent-*`）、`inferbench-offline-kit-*.tar.gz`、wheel/sdist（Python 集成）、源码 checkout、`inferbench-analysis-macos-arm64-*.tar.gz`。
 3. **进程角色**：`all`（控制面 + 本机 Agent）/ `control`（仅控制面）/ `agent`（独立算力节点）/ 仅离线分析。
 4. **托管方式**：`systemd`（常规 Linux 宿主机）/ `process`（容器、无 systemd、受限环境）/ `none`（静态铺包，不启动服务）/ 无（wheel、源码由调用方托管）。
 
 | 用户场景 | 首选安装包 | 入口 |
 |---|---|---|
-| Linux 单机开箱即用 / 仅控制面 / 独立 Agent | `inferbench-installer-<arch>-<date>.run` | 路径 A |
-| 气隙主机手工安装或镜像预装 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 路径 B |
+| Linux 单机开箱即用 / 仅控制面 / 独立 Agent | `inferbench-installer-<arch>-<date>.tar.gz` | 路径 A |
+| 气隙主机手工安装或镜像预装 | `inferbench-offline-kit-<arch>-<date>.tar.gz` | 路径 B（或用 installer/control/agent 角色归档） |
 | Python 集成、CI、自定义容器镜像 | `inferbench-<version>-py3-none-any.whl` / sdist | 路径 C |
 | 本地开发与 Loopback 调试 | 源码 checkout + `pip install -e ".[dev]"` | 路径 D |
 | Apple Silicon macOS 离线分析 / 本机 K8s 仿真 | `inferbench-analysis-macos-arm64-<date>.tar.gz` | 路径 E |
@@ -39,37 +39,44 @@ description: 执行 InferBench 全环境、全官方安装包的 Day-0 安装、
 
 ## 1. 六种安装路径
 
-### 路径 A：离线自解压 `.run` 安装器（Linux 生产推荐）
+### 路径 A：离线角色归档 `.tar.gz`（Linux 生产推荐）
 
-先做离线校验，再按角色执行（主入口支持 `--mode all | control | agent`，默认 `all`）：
+角色归档解压后自带 `QUICKSTART.md` 与 `deploy/` 安装脚本；`installer` 归档包含统一安装器，支持 `--mode all | control | agent`（默认 `all`）。下载后先按 `SHA256SUMS` 校验（可用 `sha256sum -c SHA256SUMS --ignore-missing`），再在空目录解压并按角色执行：
 
 ```bash
-# 0) 仅校验 SHA-256 载荷，不修改系统
-bash inferbench-installer-x86_64-<date>.run --verify-only
+# 1) 解压 installer 角色归档，后续命令在解压目录执行
+tar -xzf inferbench-installer-x86_64-<date>.tar.gz
 
-# 1) 单机开箱即用（Control Plane + 本机 Agent + 自动生成 Token + 注册校验）
-sudo bash inferbench-installer-x86_64-<date>.run --mode all
+# 2) 单机开箱即用（Control Plane + 本机 Agent + 自动生成 Token + 注册校验）
+sudo bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz --mode all
 
-# 2) 仅控制面（对外通告地址）
-sudo bash inferbench-installer-x86_64-<date>.run --mode control --advertise-host <CONTROL_IP>
+# 3) 仅控制面（对外通告地址）
+sudo bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz \
+  --mode control --advertise-host <CONTROL_IP>
 
-# 3) 独立 Agent / 算力节点加入（控制面 URL + 权限 600 的 token 文件）
-sudo bash inferbench-installer-x86_64-<date>.run --mode agent \
+# 4) 独立 Agent / 算力节点加入（控制面 URL + 权限 600 的 token 文件）
+sudo bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz --mode agent \
   --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 
-# 4) 非 root 自定义根目录（状态/配置/日志全部落在安装根内）
-./inferbench-installer-x86_64-<date>.run --mode all \
+# 5) 非 root 自定义根目录（状态/配置/日志全部落在安装根内）
+bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz --mode all \
   --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
 
-# 5) 容器/受限主机（无 systemd）强制纯进程托管
-sudo bash inferbench-installer-x86_64-<date>.run --mode all --service-manager process
+# 6) 容器/受限主机（无 systemd）强制纯进程托管
+sudo bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz --mode all --service-manager process
 
-# 6) 自定义可读组（dsh-client.env 为 640；chgrp 失败自动回滚）
-sudo bash inferbench-installer-x86_64-<date>.run --mode all --dsh-group <GROUP>
+# 7) 自定义可读组（dsh-client.env 为 640；chgrp 失败自动回滚）
+sudo bash deploy/install-inferbench.sh \
+  --kit-tar ./inferbench-installer-x86_64-<date>.tar.gz --mode all --dsh-group <GROUP>
 ```
 
-兼容单角色入口仍受支持：`inferbench-control-<arch>-<date>.run`（等价 control-only）与 `inferbench-agent-<arch>-<date>.run`（等价 agent-only）。新部署优先使用主入口 `inferbench-installer-*`。
+单角色归档：`inferbench-control-<arch>-<date>.tar.gz` 解压后执行 `sudo bash deploy/install-control.sh --kit-tar ./inferbench-control-<arch>-<date>.tar.gz --advertise-host <CONTROL_IP>`；`inferbench-agent-<arch>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。新部署优先使用 `inferbench-installer-*` 主归档。
 
 非 root 注意：统一安装器检测到非 root 时会自动开启 `--allow-non-root` 并要求可写 `--install-root`；直接调用 `install-control.sh` / `bootstrap-agent.sh` 时必须显式传 `--allow-non-root`。在容器/K8s 无 systemd 环境中使用 `--service-manager process`，镜像构建期静态铺包用 `--service-manager none`。
 
@@ -79,12 +86,13 @@ sudo bash inferbench-installer-x86_64-<date>.run --mode all --dsh-group <GROUP>
 
 ```bash
 tar -xzf inferbench-offline-kit-x86_64-<date>.tar.gz \
-  deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
+  deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
+  deploy/inferbench-service.sh deploy/release_port_guard.py deploy/systemd/inferbench-control.service.tmpl
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-offline-kit-x86_64-<date>.tar.gz --mode all
 # 也可 --mode control 或 --mode agent --control-url <URL> --token-file <FILE>
 ```
 
-目标机不需要宿主 Python、pip、curl 或外网；kit 自带 Python 3.14 运行时、`pydeps/`、外部工具链、`deploy/` 与全部 8 个 Skills。
+目标机不需要宿主 Python、pip、curl 或外网；kit 自带 Python 3.14 运行时、`pydeps/`、外部工具链、`deploy/` 与全部 10 个 Skills。
 
 ### 路径 C：wheel / sdist（Python 集成，非气隙全功能包）
 
@@ -137,13 +145,13 @@ cd "$HOME/inferbench-analysis"
 ### 路径 F：批量节点纳管（转 `$inferbench-fleet` 执行）
 
 ```bash
-# 控制面侧：列出/上传 Agent 安装包（.run 或 .tar.gz，<= 512 MiB）
+# 控制面侧：列出/上传 Agent 角色归档（.tar.gz，<= 512 MiB）
 inferbench api agent-packages --arch x86_64
-inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.run
+inferbench api upload-agent-package --file ./var/dist/inferbench-agent-x86_64-<date>.tar.gz
 
 # 无 SSH 直连：生成单行自举命令，在目标节点执行
 inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \
-  --kit-tar inferbench-installer-x86_64-<date>.run --node-id <ID> --host-ip <IP>
+  --kit-tar inferbench-installer-x86_64-<date>.tar.gz --node-id <ID> --host-ip <IP>
 ```
 
 SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
@@ -178,7 +186,7 @@ inferbench-service control restart
 
 | 安装形态 | 必过验收 |
 |---|---|
-| Linux `.run` / offline kit 完整安装（`all`） | `inferbench doctor --strict` 6/6 PASS → `inferbench api health` → `inferbench api nodes` |
+| Linux 角色 `.tar.gz` / offline kit 完整安装（`all`） | `inferbench doctor --strict` 6/6 PASS → `inferbench api health` → `inferbench api nodes` |
 | Linux 仅控制面（`control`） | `inferbench doctor --strict`（`control_plane=PASS`）→ `inferbench api health` |
 | 独立 Agent（`agent` / `deploy-agent`） | 安装器确认 `/v1/nodes` 注册；节点本机 `inferbench doctor --strict`（`dsh-client.env` 自动生成）与 `inferbench-service agent status`；控制面 `inferbench api nodes` 为 `online` |
 | 容器 / K8s Pod（`process`） | `inferbench-service <control|agent> status` → `inferbench doctor`（最小验收镜像允许 `external_toolchains=WARN`） |
@@ -195,7 +203,7 @@ inferbench-service control restart
 
 - 严禁在命令行或日志回显真实 `INFERBENCH_CLUSTER_TOKEN`；CLI 传递 Token 优先使用 `INFERBENCH_TOKEN` 环境变量或 `--token-file`（权限 `600`）。
 - 控制面运行期间禁止直接打开 `state_dir/inferbench.db` 或 `telemetry.db` 写入；所有操作走 `inferbench api` 或 `inferbench-service`。
-- 禁止用 `--source-only` 产物尝试生成 `.run` 自解压包（会 fail-closed）。
+- 禁止用 `--source-only` 产物尝试 `build-kit --emit-run` 或生成角色归档；Release 只发布自包含构建产出的 `.tar.gz` 归档。
 - 运行 `deploy/k8s/verify-*.sh` 前必须确认当前 `kubectl` context 归属；脚本会修改当前集群的 `inferbench-lab` / 唯一验收 namespace。
 - 不得把 macOS 分析包当作控制面安装包，也不得在 macOS 上安装 systemd/launchd 控制面服务。
 

@@ -29,9 +29,6 @@ _KIT_PATTERN = re.compile(
 _ROLE_TAR_PATTERN = re.compile(
     r"^inferbench-(?P<role>installer|control|agent)-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
 )
-_RUN_PATTERN = re.compile(
-    r"^inferbench-(?P<role>installer|control|agent)-(?P<arch>x86_64|aarch64)-\d{8}\.run$"
-)
 _MACOS_PATTERN = re.compile(r"^inferbench-analysis-macos-arm64-\d{8}\.tar\.gz$")
 
 _ARCH_ORDER = {"x86_64": 0, "aarch64": 1}
@@ -41,12 +38,6 @@ _LINUX_PLATFORM = {
     "x86_64": "Linux x86_64（glibc / manylinux2014；Hygon BW1100 适用）",
     "aarch64": "Linux aarch64（glibc / manylinux2014；Ascend 910B3 适用）",
 }
-_RUN_PLATFORM = {
-    "x86_64": "Linux x86_64（glibc；Hygon BW1100 适用）",
-    "aarch64": "Linux aarch64（glibc；Ascend 910B3 适用）",
-}
-
-
 @dataclass(frozen=True)
 class AssetDescription:
     order: int
@@ -120,31 +111,6 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             purpose=purposes[role],
         )
 
-    run_match = _RUN_PATTERN.fullmatch(name)
-    if run_match is not None:
-        arch = run_match.group("arch")
-        role = run_match.group("role")
-        purposes = {
-            "installer": (
-                "可选的自解压便捷安装器（内嵌对应离线压缩包并通过 SHA-256 自校验）。默认 `--mode all` "
-                "安装控制面与本机 Agent，也支持 `--mode control` 或 `--mode agent`；"
-                "`--verify-only` 仅校验收件。"
-            ),
-            "control": (
-                "可选的控制面自解压安装器（内嵌同一离线压缩包），调用 `install-control.sh`，"
-                "仅安装或升级 Control Plane，不安装本机 Agent。"
-            ),
-            "agent": (
-                "可选的 Agent 自解压安装器（内嵌同一离线压缩包），调用 `bootstrap-agent.sh`，"
-                "用于计算节点加入已有控制面；需要提供 `--control-url` 与 cluster token。"
-            ),
-        }
-        return AssetDescription(
-            order=55 + _ARCH_ORDER[arch] * 10 + _ROLE_ORDER[role],
-            platform=_RUN_PLATFORM[arch],
-            purpose=purposes[role],
-        )
-
     if _MACOS_PATTERN.fullmatch(name) is not None:
         return AssetDescription(
             order=60,
@@ -152,8 +118,8 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             purpose=(
                 "离线分析与本机 K8s 仿真包：内嵌 Python 3.14 运行时、`pydantic`/`jinja2`、"
                 "`bin/inferbench`、离线分析与 warehouse 代码、两个分析 Skills 及 `deploy/k8s`；"
-                "仅用于离线分析、证据入仓和 Docker Desktop Kubernetes 仿真，不含原生控制面、"
-                "`.run` 安装器或 systemd/launchd 服务。"
+                "仅用于离线分析、证据入仓和 Docker Desktop Kubernetes 仿真，"
+                "不含原生控制面或 systemd/launchd 服务。"
             ),
         )
 
@@ -192,9 +158,10 @@ def render_inventory(asset_names: Sequence[str], version: str) -> str:
             INVENTORY_START,
             "### 发行包平台与用途",
             "",
-            "按目标平台选择：Linux 控制面/Agent 使用 `.run` 安装器或离线 kit；"
-            "Apple Silicon macOS 使用离线分析包；wheel/sdist 用于 Python 集成与源码构建。"
-            "本发行版不包含 Windows 原生包或 macOS 原生控制面安装器。",
+            "按目标平台选择：Linux 控制面/Agent 使用离线 kit 或 installer/control/agent "
+            "角色 `.tar.gz` 归档；Apple Silicon macOS 使用离线分析包；wheel/sdist 用于 "
+            "Python 集成与源码构建。本发行版不包含 `.run` 自解压安装器、Windows 原生包"
+            "或 macOS 原生控制面安装器。",
             "",
             "| 文件 | 平台 / 架构 | 用途 |",
             "| --- | --- | --- |",

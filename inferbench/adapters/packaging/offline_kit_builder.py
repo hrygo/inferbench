@@ -489,12 +489,10 @@ class OfflineKitBuilder:
         if role not in ROLE_ARCHIVE_SPECS:
             raise ValueError(f"Unsupported role archive: {role!r}")
         prefix, installer_rel = ROLE_ARCHIVE_SPECS[role]
-        run_filename = archive_filename.removesuffix(".tar.gz") + ".run"
         if role == "control":
             return f"""# InferBench Control Plane Archive Quickstart ({arch})
 
 Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
-Optional self-extracting wrapper: `{run_filename}`
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
@@ -568,7 +566,6 @@ inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \\
             return f"""# InferBench Node Agent Archive Quickstart ({arch})
 
 Archive: `{archive_filename}` (role: `agent`, installer: `{installer_rel}`)
-Optional self-extracting wrapper: `{run_filename}`
 
 This archive ships the self-contained InferBench Node Agent with bundled Python 3.14
 runtime, dependencies, hardware collectors, and portable external loadgen toolchains.
@@ -611,7 +608,6 @@ inferbench-service agent restart
         return f"""# InferBench All-in-One Installer Archive Quickstart ({arch})
 
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
-Optional self-extracting wrapper: `{run_filename}`
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
 Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
@@ -717,11 +713,7 @@ Modes:
 
     @staticmethod
     def _render_quickstart(*, arch: str, kit_filename: str) -> str:
-        installer_filename = (
-            kit_filename.removesuffix(".tar.gz")
-            .replace("inferbench-offline-kit", "inferbench-installer")
-            + ".run"
-        )
+        installer_filename = kit_filename.replace("inferbench-offline-kit", "inferbench-installer")
         return f"""# InferBench Offline Kit Quickstart ({arch})
 
 Archive: `{kit_filename}`
@@ -729,39 +721,51 @@ Archive: `{kit_filename}`
 ## 1. Install directly from the tar.gz archive (recommended)
 
 ```bash
-tar -xzf {kit_filename} deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/release_port_guard.py deploy/systemd/inferbench-control.service.tmpl
+tar -xzf {kit_filename} \
+  deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
+  deploy/inferbench-service.sh deploy/release_port_guard.py \
+  deploy/systemd/inferbench-control.service.tmpl
 sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all
 inferbench doctor --strict
 ```
 
-When built with `--emit-run`, standalone role archives (`inferbench-installer-{arch}-*.tar.gz`,
-`inferbench-control-{arch}-*.tar.gz`, `inferbench-agent-{arch}-*.tar.gz`) are also
-produced alongside optional self-extracting `.run` wrappers (`{installer_filename}`).
+Releases also publish standalone role archives for each architecture:
+`inferbench-installer-{arch}-<date>.tar.gz` (the `{installer_filename}` template),
+`inferbench-control-{arch}-<date>.tar.gz`, and `inferbench-agent-{arch}-<date>.tar.gz`.
+Extract a role archive and run its `QUICKSTART.md` script with `--kit-tar <archive>`;
+all roles carry the same self-contained platform payload.
 
 ### All-in-one host (control plane + local agent)
-
-```bash
-sudo ./{installer_filename}
-inferbench doctor
-```
 
 The default `--mode all` installs both services, generates a shared token, starts both,
 waits for the agent to register, and fails non-zero if association is not observed.
 
-### Control host only
+### Common installation variants
 
 ```bash
-sudo ./{installer_filename} --mode control --advertise-host <CONTROL_IP>
+# Container / restricted host
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all --service-manager process
+# Completely custom unprivileged installation
+bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all --install-root "$HOME/inferbench"
+# Control host only
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode control --advertise-host <CONTROL_IP>
+# Static staging without starting services (start manually with serve-control / serve-agent)
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode control --service-manager none
+# Allow a group to read /etc/inferbench/dsh-client.env (640)
+sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all --dsh-group <GROUP>
 ```
 
 ### Join a compute node
 
-Copy the installer and the cluster token (read it from
-`/etc/inferbench/control.env` on the control host) to the target node, then run:
+Copy the cluster token (read it from `/etc/inferbench/control.env` on the control host)
+and `inferbench-agent-{arch}-<date>.tar.gz` to the target node, then run:
 
 ```bash
-sudo ./{installer_filename} --mode agent --control-url http://<CONTROL_IP>:8800 \\
-  --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>
+tar -xzf inferbench-agent-{arch}-<date>.tar.gz \
+  deploy/bootstrap-agent.sh deploy/inferbench-service.sh deploy/release_port_guard.py
+sudo bash deploy/bootstrap-agent.sh --kit-tar inferbench-agent-{arch}-<date>.tar.gz --mode agent \
+  --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token \
+  --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
 The installer automatically selects systemd on normal Linux hosts and a detached
@@ -770,18 +774,6 @@ process supervisor in containers or other environments without systemd. It write
 (640), links `inferbench` to `/usr/local/bin/inferbench`, performs a 60s health
 check, and rolls back failed upgrades. Every path (control, all-in-one, standalone
 agent) writes `dsh-client.env`; add `--dsh-group <GROUP>` to let a group read it.
-Useful variants:
-
-```bash
-# Container / restricted host
-sudo ./{installer_filename} --mode all --service-manager process
-# Completely custom unprivileged installation
-./{installer_filename} --mode all --install-root "$HOME/inferbench"
-# Static staging without starting services (start manually with serve-control / serve-agent)
-sudo ./{installer_filename} --mode control --service-manager none
-# Allow a group to read /etc/inferbench/dsh-client.env (640)
-sudo ./{installer_filename} --mode all --dsh-group <GROUP>
-```
 
 Service operations work the same for systemd and process mode:
 
@@ -795,13 +787,6 @@ For a running Linux installation built from this kit, verify with
 `inferbench doctor --strict` (6/6 PASS), `inferbench api health`, and
 `inferbench api nodes`. Static staging (`--service-manager none`) only checks
 files and permissions because no service is started.
-
-### Install directly from the tar.gz
-
-```bash
-tar -xzf {kit_filename} deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh deploy/inferbench-service.sh
-sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename}
-```
 
 ## 2. Control-plane-generated join command
 
