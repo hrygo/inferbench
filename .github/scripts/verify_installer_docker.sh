@@ -166,8 +166,11 @@ set -eu
 set -a
 . /etc/inferbench/control.env
 set +a
-test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-$1-*.tar.gz" -print -quit)"
+# PR90 intentionally stops copying installer archives into the package bank.
+# The bank seeded by an all-in-one install holds both complete Agent packages.
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$1-*.tar.gz" -print -quit)"
 test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$2-*.tar.gz" -print -quit)"
+test -z "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-*.tar.gz" -print -quit)"
 ' sh "$EXPECTED_ARCH" "$OPPOSITE_ARCH"
 
 echo "[4/6] Preparing SSH node and uploading per-architecture packages ..."
