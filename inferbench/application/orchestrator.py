@@ -1822,6 +1822,8 @@ class AutonomousRunUseCase:
                         turn_idx=int(t.get("turn_idx") or 0),
                         content_empty=bool(t.get("content_empty", False)),
                         tag_leak_flag=bool(t.get("tag_leak_flag", False)),
+                        cache_hit_tokens=t.get("cache_hit_tokens"),
+                        cache_hit_rate=t.get("cache_hit_rate"),
                     )
                     for t in raw_traces
                     if isinstance(t, dict)
@@ -1960,10 +1962,13 @@ class AutonomousRunUseCase:
                 sname = str(s.get("stage_name") or "")
                 m = s.get("metrics") if isinstance(s.get("metrics"), dict) else {}
                 ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
-                if "prefix_cold" in sname and m.get("ttft_p95_ms") is not None:
-                    cold_stage_ttft = float(m["ttft_p95_ms"])
-                elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
-                    warm_stage_ttft = float(m["ttft_p95_ms"])
+                evidence = ex.get("cold_warm_evidence") if isinstance(ex.get("cold_warm_evidence"), dict) else {}
+                if "prefix_cold" in sname:
+                    if int(evidence.get("cold_count") or 0) > 0 and m.get("ttft_cold_p95_ms") is not None:
+                        cold_stage_ttft = float(m["ttft_cold_p95_ms"])
+                elif "prefix_warm" in sname:
+                    if int(evidence.get("warm_count") or 0) > 0 and m.get("ttft_warm_p95_ms") is not None:
+                        warm_stage_ttft = float(m["ttft_warm_p95_ms"])
                 if ex.get("cold_vs_warm_speedup") is not None:
                     atomic_insights["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
                 if isinstance(ex.get("goodput"), dict):

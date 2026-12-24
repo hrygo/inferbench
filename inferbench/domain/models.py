@@ -753,6 +753,8 @@ class RequestTraceRecord:
     tpot_basis: str = ""
     itl_basis: str = ""
     reasoning_tokens: int | None = None
+    cache_hit_tokens: int | None = None
+    cache_hit_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
