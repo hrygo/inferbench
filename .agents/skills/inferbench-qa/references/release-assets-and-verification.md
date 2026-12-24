@@ -1,6 +1,6 @@
 # 发行资产矩阵与逐包验收
 
-Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 个安装/分发包 + 1 个校验清单 = 8 个资产**（不含任何 `.run`、offline-kit 或独立 control 角色包）。发布前核验资产集合恰为下表 8 行、`SHA256SUMS` 可复算、每个归档可读，且每个 installer 内嵌另一架构完整 Agent 的原始字节——不嵌套解包后重压。
+Release 工作流 `.github/workflows/release.yml` 默认发布 **6 个安装/分发包 + 1 个校验清单 = 7 个资产**（不含任何 `.run`、offline-kit 或独立 control 角色包）。GitHub 托管 macOS arm64 runner 容量不稳定，`BUILD_MACOS_RELEASE=true` 时才额外构建 macOS 分析包（共 8 个资产）。发布前核验资产集合与已启用范围一致、`SHA256SUMS` 可复算、每个归档可读，且每个 installer 内嵌另一架构完整 Agent 的原始字节——不嵌套解包后重压。
 
 ## 1. 发行资产清单
 
@@ -12,7 +12,7 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 �
 | `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（本机 aarch64；`agent-packages/x86_64/` 内嵌 x86_64 完整 Agent） | 同上（arch=aarch64，opposite=x86_64）；`tar -tzf` 无 `.run` 嵌套 |
 | `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | canonical **完整、独立自包含**节点 Agent：runtime/pydeps/工具链/11 Skills/AGENTS.md/离线分析/证据仓、`deploy/bootstrap-agent.sh`；可用于目标机手工安装或替换 Control 种子 | manifest `kit=inferbench-agent, role=agent, arch=x86_64, installer_script=deploy/bootstrap-agent.sh, self_contained/has_bundled_runtime/has_pydeps/has_tool_runtime/has_toolchains/external_tools_ready=true`；完整 payload 可达；只能由 `--artifact-profile agent` 产出；字节与 x86_64 installer 内嵌副本一致 |
 | `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整独立 aarch64 Agent，不因 ARM 而只装最小运行面） | 同上（arch=aarch64）；字节与 aarch64 installer 内嵌副本一致 |
-| `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz` | macOS `arm64`（Apple Silicon） | 离线分析包：便携 Python 3.14、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa`、`deploy/k8s/` | 文件名匹配 `inferbench-analysis-macos-arm64-<version>-\d{8}\.tar\.gz`；manifest `schema=inferbench.analysis-bundle.v1`、`platform=macos`、`arch=arm64`；真实 `analyze` / `warehouse migrate/ingest/inspect` 冒烟；无 Linux 安装脚本、无 systemd 模板 |
+| `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（可选，`BUILD_MACOS_RELEASE=true`） | macOS `arm64`（Apple Silicon） | 离线分析包：便携 Python 3.14、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa`、`deploy/k8s/` | 文件名匹配 `inferbench-analysis-macos-arm64-<version>-\d{8}\.tar\.gz`；manifest `schema=inferbench.analysis-bundle.v1`、`platform=macos`、`arch=arm64`；真实 `analyze` / `warehouse migrate/ingest/inspect` 冒烟；无 Linux 安装脚本、无 systemd 模板 |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 清单 | `sha256sum --check SHA256SUMS` 全部 OK；资产集合无遗漏、无多余 |
 
 ## 2. 平台与用途速查（Release Note 必须逐包列明）
@@ -21,8 +21,8 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 �
 - **Linux x86_64（2 个）**：canonical 统一 installer（内嵌 aarch64 完整 Agent）+ 完整独立 Agent。
 - **Linux aarch64（2 个）**：canonical 统一 installer（内嵌 x86_64 完整 Agent）+ 完整独立 Agent。两类角色 × 两架构共 4 个 `.tar.gz`，没有 offline-kit/control 角色资产。
 - **Linux 全平台种子语义**：任一架构 Control installer 安装后自动预置 x86_64 与 aarch64 完整 Agent 包，可离线 `deploy-agent` 异构节点；另一架构的原始归档是 released standalone Agent 的字节拷贝，不解包重压。
-- **Apple Silicon macOS（1 个）**：仅离线分析 + 本机 Docker Desktop K8s 仿真宿主，不含原生控制面或 launchd/systemd。
-- **校验清单（1 个）**：`SHA256SUMS`，覆盖上述全部 7 个分发文件。
+- **Apple Silicon macOS（1 个，可选）**：`BUILD_MACOS_RELEASE=true` 时构建；仅离线分析 + 本机 Docker Desktop K8s 仿真宿主，不含原生控制面或 launchd/systemd。
+- **校验清单（1 个）**：`SHA256SUMS`，覆盖实际发布的 6 或 7 个分发文件。
 
 ## 3. 发布前终检命令
 

@@ -403,7 +403,7 @@ def test_release_workflow_macos_job_is_skippable_and_non_blocking() -> None:
     macos_job = _job(workflow, "macos-analysis")
     publish_job = _job(workflow, "publish")
 
-    assert "if: ${{ vars.SKIP_MACOS_RELEASE != 'true' }}" in macos_job
+    assert "if: ${{ vars.BUILD_MACOS_RELEASE == 'true' }}" in macos_job
     assert "continue-on-error: true" in macos_job
     assert "needs.validate.result == 'success'" in publish_job
     assert "needs.python-distributions.result == 'success'" in publish_job
@@ -411,6 +411,7 @@ def test_release_workflow_macos_job_is_skippable_and_non_blocking() -> None:
     assert "needs.installers.result == 'success'" in publish_job
     assert "needs.macos-analysis.result == 'skipped'" in publish_job
     assert "needs.macos-analysis.result == 'failure'" in publish_job
+    assert "needs.macos-analysis.result == 'cancelled'" in publish_job
 
     helper = _load_release_notes_helper()
     without_macos = [asset for asset in RELEASE_ASSETS if "macos-arm64" not in asset]
@@ -448,7 +449,6 @@ def test_release_artifacts_bypass_streaming_unzip_and_extract_by_zipfile() -> No
     workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
     for job_id, source, destination, expected in (
         ("installers", "agent-artifact-zips", "agent-artifacts", "2"),
-        ("publish", "release-asset-zips", "release-assets", "6"),
     ):
         job = _job(workflow, job_id)
         download_at = job.index("uses: actions/download-artifact@")
@@ -463,6 +463,18 @@ def test_release_artifacts_bypass_streaming_unzip_and_extract_by_zipfile() -> No
         assert f"--source {source}" in extract_block
         assert f"--destination {destination}" in extract_block
         assert f"--expected {expected}" in extract_block
+
+    publish_job = _job(workflow, "publish")
+    extract_at = publish_job.index(
+        "python .github/scripts/extract_downloaded_artifacts.py \\"
+    )
+    publish_extract_block = publish_job[extract_at:]
+    assert "--source release-asset-zips" in publish_extract_block
+    assert "--destination release-assets" in publish_extract_block
+    assert "MACOS_RESULT: ${{ needs.macos-analysis.result }}" in publish_job
+    assert 'EXPECTED=5' in publish_job
+    assert 'EXPECTED=6' in publish_job
+    assert '--expected "$EXPECTED"' in publish_extract_block
 
 
 def test_downloaded_artifacts_extractor_verifies_count_and_blocks_traversal(

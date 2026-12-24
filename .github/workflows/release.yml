@@ -388,7 +388,8 @@ jobs:
   macos-analysis:
     name: macOS ARM64 offline-analysis bundle
     needs: validate
-    if: ${{ vars.SKIP_MACOS_RELEASE != 'true' }}
+    # Opt-in: GitHub-hosted macOS arm64 runner capacity can stall a release.
+    if: ${{ vars.BUILD_MACOS_RELEASE == 'true' }}
     runs-on: macos-15
     timeout-minutes: 45
     continue-on-error: true
@@ -613,7 +614,7 @@ jobs:
       needs.python-distributions.result == 'success' &&
       needs.linux-agents.result == 'success' &&
       needs.installers.result == 'success' &&
-      (needs.macos-analysis.result == 'success' || needs.macos-analysis.result == 'skipped' || needs.macos-analysis.result == 'failure')
+      (needs.macos-analysis.result == 'success' || needs.macos-analysis.result == 'skipped' || needs.macos-analysis.result == 'failure' || needs.macos-analysis.result == 'cancelled')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -637,13 +638,19 @@ jobs:
           skip-decompress: true
 
       - name: Extract distribution artifacts
+        env:
+          MACOS_RESULT: ${{ needs.macos-analysis.result }}
         shell: bash
         run: |
           set -euo pipefail
+          EXPECTED=5
+          if [ "$MACOS_RESULT" = "success" ]; then
+            EXPECTED=6
+          fi
           python .github/scripts/extract_downloaded_artifacts.py \
             --source release-asset-zips \
             --destination release-assets \
-            --expected 6
+            --expected "$EXPECTED"
 
       - name: Verify complete asset set
         env:

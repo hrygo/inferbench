@@ -17,7 +17,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | **`inferbench-study`** | 多臂 Study | `.agents/skills/inferbench-study/SKILL.md` | **多臂 A/B/N Study 交互式创建与编排**：支持实验想法（Idea-First）与完整实验方案 Markdown（Doc-First）双模式多轮追问、实时服务对齐、静态/OFAT/引擎规则预检、创建 `DRAFT` 及预检/门禁/记分卡/Finals/发布回滚 | 单实验规划（转 `inferbench-loadgen`）、节点纳管（转 `inferbench-fleet`） |
 | **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性**：集群总览、单卡矩阵、历史降采样遥测（`raw`/`1m`/`15m`）、15s 滑动窗口进度、脱敏进程指纹、采样器远程启停与统一告警事件 | 拓扑拼接、离线归档入库 |
 | **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、Union-Find 全局图与 revision 变更审计 | SSH 部署、实时遥测曲线 |
-| **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、canonical 两阶段 `build-kit --artifact-profile agent` → `installer` 构建、8 个发行资产逐包与内嵌 Agent 原始字节校验、双向 QEMU/Docker 异构交付、`ErrorEnvelope` 三层分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划 |
+| **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、canonical 两阶段 `build-kit --artifact-profile agent` → `installer` 构建、默认 7 个发行资产（可选 macOS 启用后 8 个）逐包与内嵌 Agent 原始字节校验、双向 QEMU/Docker 异构交付、`ErrorEnvelope` 三层分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划 |
 | **`inferbench-analysis`** | 离线分析 | `.agents/skills/inferbench-analysis/SKILL.md` | **证据仓与离线分析**：`quarantine/` 与 `vault/` 物理分离、SQLite WAL 不可变修订、S0 审计、统一 500 题智能判分、TP4 H1–H6 分诊、`warehouse inspect`/`backup`、`evidence verify` 与 `tuning-evidence-publication/v2`（≤16 KiB） | 在线发起压测、节点管理、周报台账直写 |
 
 每个 Skill 均采用渐进披露结构：`SKILL.md`（精简操作手册）+ `agents/openai.yaml`（界面元信息）+ `references/*.md`（深度参数、契约与排障速查）。
@@ -30,7 +30,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 - **异构节点纳管**：Control installer 安装后自动校验并预置 x86_64 + aarch64 两个完整 Agent 到 `agent-packages` 目录，每架构 Control→另一架构 Agent 可直接部署；`--mode all` 仍只启动控制面本机 Agent，每个远程算力节点由 `inferbench-fleet` 通过 `agent-packages` 列表 / `ssh-test` / `deploy-agent --arch <target> --target-control-url ...` / `bootstrap` 逐个纳管，普通路径无需上传；仅替换种子时上传完整独立 Agent。独立 Agent 安装也会生成 `dsh-client.env`（`0640`，支持 `--dsh-group`）。
 - **Python 集成**：wheel/sdist 与 `[control]` / `[agent]` / `[analysis]` / `[dev]` extras 由 `inferbench-init` 路径 C 覆盖，但不承诺气隙全功能或 `doctor --strict` 6/6。
 - **Apple Silicon macOS**：仅 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（路径 E），做离线分析与 Docker Desktop 本机 K8s 仿真；不提供原生控制面、`.run` 或 launchd/systemd。
-- **发行验证**：`inferbench-qa` 的 `release-assets-and-verification.md` 逐包列明 8 个 Release 资产（wheel、sdist、两架构 installer、两架构完整 Agent、macOS 分析包、`SHA256SUMS`）的平台、用途与验收命令；GitHub CI 分两阶段构建原生架构 Agent/installer，验证内嵌另一架构完整 Agent 的原始字节，并以真实 Docker 执行 all-in-one、SSH 逐节点部署、独立 Agent 与双向 QEMU 异构 Control→Agent，直到所有节点 `online` 且两端 `doctor --strict` PASS。
+- **发行验证**：`inferbench-qa` 的 `release-assets-and-verification.md` 逐包列明默认 7 个 Release 资产（wheel、sdist、两架构 installer、两架构完整 Agent、`SHA256SUMS`）及 `BUILD_MACOS_RELEASE=true` 可选启用的 macOS 分析包的平台、用途与验收命令；GitHub CI 分两阶段构建原生架构 Agent/installer，验证内嵌另一架构完整 Agent 的原始字节，并以真实 Docker 执行 all-in-one、SSH 逐节点部署、独立 Agent 与双向 QEMU 异构 Control→Agent，直到所有节点 `online` 且两端 `doctor --strict` PASS。
 
 ## 2. 远程 Agent 接入与个人 Token
 

@@ -4,7 +4,7 @@ InferBench 的部署拓扑只有两类进程：**Control Plane**（一个 HTTP /
 
 ## 发行包与适用环境总览
 
-GitHub Release 固定发布 **8 个资产：7 个安装/分发包 + 1 个 `SHA256SUMS`**（不包含 `.run`、legacy offline-kit 或独立 control 角色包），按目标环境选择：
+GitHub Release 默认发布 **7 个资产：6 个安装/分发包 + 1 个 `SHA256SUMS`**（不包含 `.run`、legacy offline-kit 或独立 control 角色包）；macOS ARM64 分析包默认不构建，仅仓库变量 `BUILD_MACOS_RELEASE=true` 时额外发布（共 8 个资产）。按目标环境选择：
 
 | 包 | 平台 / 架构 | 用途 |
 |---|---|---|
@@ -14,7 +14,7 @@ GitHub Release 固定发布 **8 个资产：7 个安装/分发包 + 1 个 `SHA25
 | `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | **aarch64 生产统一安装包**：同上，`agent-packages/x86_64/` 内嵌 x86_64 完整独立 Agent；安装后自动预置两架构完整 Agent |
 | `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 x86_64 installer 内嵌副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/AGENTS.md/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包 |
 | `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整、独立、可单独安装的 aarch64 节点 Agent，不降级为最小 core；与 aarch64 installer 内嵌副本逐字节相同） |
-| `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz` | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面或 launchd/systemd |
+| `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（可选） | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面或 launchd/systemd |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 校验清单（`sha256sum --check SHA256SUMS`；macOS 用 `shasum -a 256 -c SHA256SUMS`） |
 
 完整的「环境 × 包 × 角色 × 初始化命令 × 验收 × 回滚」矩阵见 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](../.agents/skills/inferbench-init/references/installation-scenario-matrix.md)。
@@ -187,7 +187,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh --installer "$ARM_INSTA
 
 默认自包含（`--self-contained`）会准备便携 Python 运行时、核心依赖和便携外部压测客户端；构建通常需要网络下载运行时与 wheel，目标机部署与运行不依赖宿主 Python/pip 或外网。`--source-only` 仅用于开发测试，不能作为 Release 自包含安装包。
 
-canonical Release 恰包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、macOS 分析包、wheel、sdist 与 `SHA256SUMS`，共 8 资产。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再自动把本机完整归档（`self`）与内嵌另一架构完整独立 Agent（`embedded`）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；缺任一架构会在修改 Control 状态前 fail-closed。因此安装任一架构 Control 后，`inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
+canonical Release 默认包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、wheel、sdist 与 `SHA256SUMS`，共 7 资产；`BUILD_MACOS_RELEASE=true` 时额外包含 macOS 分析包（共 8 资产）。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再自动把本机完整归档（`self`）与内嵌另一架构完整独立 Agent（`embedded`）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；缺任一架构会在修改 Control 状态前 fail-closed。因此安装任一架构 Control 后，`inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
 
 `.run`、默认 legacy offline-kit 与 `--emit-role-archives` 仅是本地开发兼容能力，Release 流程不构建也不发布。`--emit-run` 只允许默认自包含模式；搭配 `--source-only` 或缺少自带运行时会直接失败。
 
