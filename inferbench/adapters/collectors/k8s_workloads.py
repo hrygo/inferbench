@@ -70,6 +70,8 @@ _PORT_FLAG_RE = re.compile(r"(?:--port|--http-port|-p)(?:=|\s+)(\d{1,5})\b")
 _INFERENCE_TOKENS = (
     "vllm",
     "sglang",
+    "sgl-router",
+    "sgl_router",
     "mindie",
     "trtllm",
     "tensorrt",
@@ -80,6 +82,7 @@ _INFERENCE_TOKENS = (
     "nginx",
     "exporter",
 )
+_SGL_ROUTER_TOKENS = ("sgl-router", "sgl_router", "sglang_router", "sglang-router", "launch_router")
 _ACCELERATOR_TOKENS = ("gpu", "ascend", "npu", "dcu", "hcu", "mig")
 _SERVICE_ACCOUNT_DIR = Path("var/run/secrets/kubernetes.io/serviceaccount")
 _MAX_API_BYTES = 4 * 1024 * 1024
@@ -640,6 +643,13 @@ def discover_k8s_inference_workloads(
             if not primary_port:
                 continue
             process_name = container_name
+            engine_hint_value = engine_override
+            role_hint_value = role_override
+            if not engine_hint_value:
+                haystack = " ".join((container_name, image, *cmdline)).lower()
+                if any(tok in haystack for tok in _SGL_ROUTER_TOKENS):
+                    engine_hint_value = "sglang_router"
+                    role_hint_value = role_hint_value or "router"
             cluster_hint = (
                 cluster_override
                 or labels.get("leaderworkerset.sigs.k8s.io/name")
@@ -686,8 +696,8 @@ def discover_k8s_inference_workloads(
                     extra_ports=extra_ports,
                     process_name=process_name,
                     cmdline=cmdline,
-                    engine_hint=engine_override,
-                    role_hint=role_override,
+                    engine_hint=engine_hint_value,
+                    role_hint=role_hint_value,
                     model_hints=model_override,
                     cluster_hint=cluster_hint,
                 )
