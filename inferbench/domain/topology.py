@@ -706,3 +706,82 @@ class GlobalTopologyGraph:
             "edges": [e.to_dict() for e in self.edges],
             "recent_changes": [dict(ch) for ch in self.recent_changes],
         }
+
+
+_INFERENCE_METRICS_FORMATS = frozenset({"sglang", "vllm", "mindie", "trtllm", "router", "dcgm"})
+_GENERIC_PROXY_ENGINES = frozenset({"envoy_gateway", "nginx_gateway"})
+_CONFORMING_EXPLICIT_ROLES = frozenset({"router", "coordinator", "prefill", "decode"})
+
+
+def is_conforming_topology_instance(instance: InferenceServiceInstance | Mapping[str, Any]) -> bool:
+    """Return whether a discovered instance meets cluster-topology conformance rules.
+
+    Unlike logical ``InferenceService`` registration (which requires at least one
+    model name), cluster topology preserves legitimate inference components that
+    may not directly expose a model name (routers, coordinators, PD workers,
+    dedicated inference engines, and GPU/NPU exporters), while filtering out
+    non-conforming background listeners (e.g. Fluent Bit, generic proxies, or
+    unverified ``unknown`` processes on watched ports).
+    """
+    if isinstance(instance, InferenceServiceInstance):
+        engine = str(instance.engine or "").strip().lower()
+        role = str(instance.role or "").strip().lower()
+        models = tuple(str(m).strip() for m in instance.models if str(m).strip())
+        upstreams = tuple(str(u).strip() for u in instance.upstream_targets if str(u).strip())
+        cluster_hint = str(instance.cluster_hint or "").strip()
+        endpoints: tuple[Any, ...] = tuple(instance.endpoints)
+        ext: Mapping[str, Any] = instance.ext if isinstance(instance.ext, Mapping) else {}
+    elif isinstance(instance, Mapping):
+        engine = str(instance.get("engine") or "").strip().lower()
+        role = str(instance.get("role") or "").strip().lower()
+        models = tuple(str(m).strip() for m in (instance.get("models") or ()) if str(m).strip())
+        upstreams = tuple(str(u).strip() for u in (instance.get("upstream_targets") or ()) if str(u).strip())
+        cluster_hint = str(instance.get("cluster_hint") or "").strip()
+        endpoints = tuple(instance.get("endpoints") or ())
+        raw_ext = instance.get("ext")
+        ext = raw_ext if isinstance(raw_ext, Mapping) else {}
+    else:
+        return False
+
+    def _ep_field(ep: Any, name: str, default: Any = None) -> Any:
+        if isinstance(ep, Mapping):
+            return ep.get(name, default)
+        return getattr(ep, name, default)
+
+    has_reachable_metrics = any(
+        bool(_ep_field(ep, "is_metrics_target", False)) and bool(_ep_field(ep, "reachable", True))
+        for ep in endpoints
+    )
+    has_inference_metrics = any(
+        bool(_ep_field(ep, "is_metrics_target", False))
+        and bool(_ep_field(ep, "reachable", True))
+        and str(_ep_field(ep, "metrics_format", "") or "").strip().lower() in _INFERENCE_METRICS_FORMATS
+        for ep in endpoints
+    )
+    has_router_admin = any(
+        str(_ep_field(ep, "kind", "") or "").strip().lower() == "router_admin"
+        and bool(_ep_field(ep, "reachable", True))
+        for ep in endpoints
+    )
+
+    if role == "exporter":
+        return engine not in ("", "unknown") or has_reachable_metrics
+
+    if engine in _GENERIC_PROXY_ENGINES:
+        return bool(models or upstreams or cluster_hint or has_router_admin or has_inference_metrics)
+
+    if engine not in ("", "unknown"):
+        return True
+
+    if models:
+        return True
+    if role in _CONFORMING_EXPLICIT_ROLES:
+        return True
+    if upstreams:
+        return True
+    dp_source = str(ext.get("dp_detection_source") or "").strip().lower()
+    if dp_source in ("server_info", "get_server_info"):
+        return True
+    if has_router_admin or has_inference_metrics:
+        return True
+    return False

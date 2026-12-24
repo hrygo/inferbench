@@ -1255,6 +1255,198 @@ class TestControlPlaneTopologyAndApi(unittest.TestCase):
             self.assertIn(("P-HINT-1:sglang:30000", "D-UNHINT:sglang:30000"), kv_pairs)
             self.assertNotIn(("P-HINT-2:sglang:30000", "D-UNHINT:sglang:30000"), kv_pairs)
 
+    def test_conformance_filtering_rejects_non_openai_200_and_unknown_noise(self) -> None:
+        def _ep_url(host: str, port: int, path: str = "") -> str:
+            return f"http://{host}:{port}{path}"
+
+        # 1. Collector rejects non-OpenAI HTTP 200 (Fluent Bit JSON, HTML SPA) and unverified unknown/nginx listeners,
+        #    while preserving valid unknown wrappers (returning real /v1/models), routers, and exporters.
+        http_map = {
+            _ep_url("127.0.0.1", 2020, "/v1/models"): (200, json.dumps({"fluent-bit": {"version": "3.0"}})),
+            _ep_url("127.0.0.1", 8000, "/v1/models"): (200, "<html><body>Not an LLM</body></html>"),
+            _ep_url("127.0.0.1", 8002, "/v1/models"): (200, json.dumps({"object": "list", "data": [{"id": "custom-llm"}]})),
+            _ep_url("127.0.0.1", 9400, "/metrics"): (200, "# HELP dcgm_gpu_temp t\ndcgm_gpu_temp 42\n"),
+        }
+
+        def fake_get(url: str, _timeout: float) -> tuple[int, str]:
+            if url in http_map:
+                return http_map[url]
+            raise ConnectionRefusedError(url)
+
+        entries = [
+            (2020, 101, "fluent-bit", ["fluent-bit", "-c", "/etc/fluent-bit.conf"]),
+            (8000, 102, "node", ["node", "web-console.js"]),
+            (8001, 103, "python3", ["python3", "unrelated_daemon.py"]),
+            (8080, 104, "nginx", ["nginx", "-g", "daemon off;"]),
+            (8002, 105, "python3", ["python3", "custom_wrapper.py", "--port", "8002"]),
+            (8003, 106, "sglang-router", ["python3", "-m", "sglang_router.launch_router", "--port", "8003"]),
+            (9400, 107, "dcgm-exporter", ["dcgm-exporter", "-f", "/etc/dcgm.csv"]),
+        ]
+        snap = collect_node_topology(
+            node_id="HG-CONF",
+            host_ip="203.0.113.130",
+            process_entries=entries,
+            http_get=fake_get,
+            fs_root=Path("/nonexistent-fs-root"),
+        )
+        by_port = {s.listen_ports[0]: s for s in snap.services}
+        self.assertNotIn(2020, by_port)
+        self.assertNotIn(8000, by_port)
+        self.assertNotIn(8001, by_port)
+        self.assertNotIn(8080, by_port)
+        self.assertIn(8002, by_port)
+        self.assertEqual(by_port[8002].models, ("custom-llm",))
+        self.assertTrue(any(ep.is_loadgen_target for ep in by_port[8002].endpoints))
+        self.assertIn(8003, by_port)
+        self.assertEqual(by_port[8003].role, "router")
+        self.assertIn(9400, by_port)
+        self.assertEqual(by_port[9400].role, "exporter")
+
+        # 2. Control-plane TopologyService also filters non-conforming instances pushed by older node agents
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td), cluster_token="tok_conf")
+            svc.register_node(
+                {"node_id": "N-OLD", "host_ip": "203.0.113.112", "vendor": "hygon", "arch": "x86_64", "card_count": 8}
+            )
+            svc.ingest_node_topology(
+                "N-OLD",
+                {
+                    "node_id": "N-OLD",
+                    "host_ip": "203.0.113.112",
+                    "services": [
+                        {
+                            "instance_id": "N-OLD:unknown:2020",
+                            "node_id": "N-OLD",
+                            "engine": "unknown",
+                            "role": "unknown",
+                            "models": [],
+                            "listen_ports": [2020],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep_2020",
+                                    "kind": "openai_api",
+                                    "url": _ep_url("203.0.113.112", 2020),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        },
+                        {
+                            "instance_id": "N-OLD:unknown:8001",
+                            "node_id": "N-OLD",
+                            "engine": "unknown",
+                            "role": "unknown",
+                            "models": [],
+                            "listen_ports": [8001],
+                            "endpoints": [],
+                        },
+                        {
+                            "instance_id": "N-OLD:sglang_router:8000",
+                            "node_id": "N-OLD",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "models": [],
+                            "listen_ports": [8000],
+                            "endpoints": [],
+                        },
+                        {
+                            "instance_id": "N-OLD:vllm:8000",
+                            "node_id": "N-OLD",
+                            "engine": "vllm",
+                            "role": "unified",
+                            "models": ["qwen4-35b-a3b"],
+                            "listen_ports": [8000],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep_vllm",
+                                    "kind": "openai_api",
+                                    "url": _ep_url("203.0.113.130", 8000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        },
+                    ],
+                },
+            )
+            graph = svc.topology.build_global_topology()
+            self.assertEqual(graph["summary"]["filtered_instance_count"], 2)
+            self.assertEqual(graph["summary"]["instance_count"], 2)
+            self.assertEqual(graph["nodes"][0]["service_count"], 2)
+            kept_ids = {i["instance_id"] for i in graph["instances"]}
+            self.assertEqual(kept_ids, {"N-OLD:sglang_router:8000", "N-OLD:vllm:8000"})
+
+            # Ingest-time filtering keeps node snapshot and change events clean
+            node_topo = svc.get_node_topology("N-OLD")
+            self.assertEqual(
+                {s["instance_id"] for s in node_topo["snapshot"]["services"]},
+                {"N-OLD:sglang_router:8000", "N-OLD:vllm:8000"},
+            )
+            self.assertEqual(node_topo["summary"]["filtered_instance_count"], 2)
+            change_entities = {ev["entity_id"] for ev in svc.list_topology_changes(node_id="N-OLD")}
+            self.assertNotIn("N-OLD:unknown:2020", change_entities)
+            self.assertNotIn("N-OLD:unknown:8001", change_entities)
+
+            # 3. Legacy unfiltered DB snapshot is still filtered on read by both get_node_topology and build_global_topology,
+            #    while a custom-named DCGM exporter (metrics_format="dcgm") is preserved.
+            svc.register_node(
+                {"node_id": "N-LEGACY", "host_ip": "203.0.113.115", "vendor": "hygon", "arch": "x86_64", "card_count": 8}
+            )
+            svc.repo.upsert_node_topology(
+                "N-LEGACY",
+                schema_version="2.0",
+                revision_no=1,
+                fingerprint="fp_legacy_raw",
+                collected_at="2026-12-22T00:00:00+00:00",
+                received_at="2026-12-22T00:00:00+00:00",
+                snapshot={
+                    "schema_version": "2.0",
+                    "node_id": "N-LEGACY",
+                    "host_ip": "203.0.113.115",
+                    "services": [
+                        {
+                            "instance_id": "N-LEGACY:unknown:8088",
+                            "node_id": "N-LEGACY",
+                            "engine": "unknown",
+                            "role": "unknown",
+                            "models": [],
+                            "listen_ports": [8088],
+                            "endpoints": [],
+                        },
+                        {
+                            "instance_id": "N-LEGACY:custom-dcgm:9400",
+                            "node_id": "N-LEGACY",
+                            "engine": "unknown",
+                            "role": "unknown",
+                            "models": [],
+                            "listen_ports": [9400],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep_dcgm",
+                                    "kind": "metrics",
+                                    "url": _ep_url("203.0.113.115", 9400, "/metrics"),
+                                    "reachable": True,
+                                    "is_metrics_target": True,
+                                    "metrics_format": "dcgm",
+                                }
+                            ],
+                        },
+                    ],
+                },
+                summary={"service_count": 2},
+            )
+            legacy_node_topo = svc.get_node_topology("N-LEGACY")
+            self.assertEqual(
+                [s["instance_id"] for s in legacy_node_topo["snapshot"]["services"]],
+                ["N-LEGACY:custom-dcgm:9400"],
+            )
+            self.assertEqual(legacy_node_topo["summary"]["service_count"], 1)
+            self.assertEqual(legacy_node_topo["summary"]["filtered_instance_count"], 1)
+            graph2 = svc.topology.build_global_topology()
+            self.assertEqual(graph2["summary"]["filtered_instance_count"], 3)
+            self.assertIn("N-LEGACY:custom-dcgm:9400", {i["instance_id"] for i in graph2["instances"]})
+            self.assertNotIn("N-LEGACY:unknown:8088", {i["instance_id"] for i in graph2["instances"]})
+
 
 if __name__ == "__main__":
     unittest.main()

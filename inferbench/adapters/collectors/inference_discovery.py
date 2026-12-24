@@ -49,6 +49,7 @@ from inferbench.domain.topology import (
     ParallelismSpec,
     canonical_topology_fingerprint,
     compute_effective_dp_size,
+    is_conforming_topology_instance,
 )
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -655,6 +656,35 @@ def _container_inference_pairs(
     return pairs
 
 
+def _parse_openai_models_response(body: str) -> tuple[bool, tuple[str, ...]]:
+    """Validate an OpenAI-compatible ``/v1/models`` JSON payload.
+
+    Rejects non-JSON responses (HTML catch-alls, plain text) and unrelated JSON
+    objects (e.g. Fluent Bit on port 2020) so they are not misclassified as
+    healthy OpenAI LoadGen endpoints.
+    """
+    try:
+        data = json.loads(body)
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return False, ()
+    if not isinstance(data, Mapping):
+        return False, ()
+    raw_items = data.get("data")
+    if not isinstance(raw_items, list):
+        return False, ()
+    extracted: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if mid and mid not in extracted:
+            extracted.append(mid)
+    obj_type = str(data.get("object") or "").strip().lower()
+    if extracted or obj_type == "list":
+        return True, tuple(extracted)
+    return False, ()
+
+
 def _probe_instance_endpoints(
     inst: InferenceServiceInstance,
     host_ip: str,
@@ -715,20 +745,17 @@ def _probe_instance_endpoints(
     if inst.role != "exporter":
         code, body, lat = _call("/v1/models", serve_port)
         if code is not None and 200 <= code < 300:
-            try:
-                data = json.loads(body)
-                for item in (data.get("data") or ()) if isinstance(data, Mapping) else ():
-                    mid = str(item["id"]) if isinstance(item, Mapping) and item.get("id") else ""
-                    if mid and mid not in models:
+            is_valid_openai, discovered_models = _parse_openai_models_response(body)
+            if is_valid_openai:
+                for mid in discovered_models:
+                    if mid not in models:
                         models.append(mid)
-            except json.JSONDecodeError:
-                pass
-            endpoints.append(DiscoveredEndpoint(
-                endpoint_id=f"{inst.instance_id}:openai_api:{pub_serve_port}", kind="openai_api",
-                url=f"http://{pub_host}:{pub_serve_port}", host=pub_host, port=pub_serve_port,
-                path="/v1/models", reachable=True, status_code=code, latency_ms=lat, is_loadgen_target=True,
-            ))
-            health_status = "healthy"
+                endpoints.append(DiscoveredEndpoint(
+                    endpoint_id=f"{inst.instance_id}:openai_api:{pub_serve_port}", kind="openai_api",
+                    url=f"http://{pub_host}:{pub_serve_port}", host=pub_host, port=pub_serve_port,
+                    path="/v1/models", reachable=True, status_code=code, latency_ms=lat, is_loadgen_target=True,
+                ))
+                health_status = "healthy"
 
         health_paths = _ENGINE_HEALTH_PATHS.get(inst.engine, ("/health",))
         for hpath in health_paths:
@@ -1075,12 +1102,13 @@ def collect_node_topology(
                 )
             )
 
+    conforming = [inst for inst in probed if is_conforming_topology_instance(inst)]
     collected_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
     dur_ms = round((time.monotonic() - t0) * 1000.0, 1)
     draft = NodeTopologySnapshot(
         schema_version=TOPOLOGY_SCHEMA_VERSION, node_id=node_id, hostname=eff_host, host_ip=host_ip,
         collected_at=collected_at, probe_duration_ms=dur_ms, fingerprint="", hardware=fabric,
-        k8s=k8s_ctx, containers=containers, services=tuple(probed), warnings=tuple(warnings),
+        k8s=k8s_ctx, containers=containers, services=tuple(conforming), warnings=tuple(warnings),
     )
     fp = canonical_topology_fingerprint(draft.to_dict())[:24]
     return NodeTopologySnapshot(**{**draft.__dict__, "fingerprint": fp})
