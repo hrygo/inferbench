@@ -421,6 +421,8 @@ jobs:
             --output-dir "$GITHUB_WORKSPACE/release-assets"
 
       - name: Verify bundle manifest and contents
+        env:
+          RELEASE_VERSION: ${{ needs.validate.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
@@ -430,13 +432,18 @@ jobs:
           echo "MACOS_ANALYSIS_ARCHIVE=$ARCHIVE" >> "$GITHUB_ENV"
           python - "$ARCHIVE" <<'PY'
           import json
+          import os
           import re
           import sys
           import tarfile
           from pathlib import Path
 
           archive = Path(sys.argv[1])
-          assert re.fullmatch(r"inferbench-analysis-macos-arm64-\d{8}\.tar\.gz", archive.name), archive
+          version = re.escape(os.environ["RELEASE_VERSION"])
+          assert re.fullmatch(
+              rf"inferbench-analysis-macos-arm64-{version}-\d{{8}}\.tar\.gz",
+              archive.name,
+          ), archive
           with tarfile.open(archive, "r:gz") as bundle:
               members = {member.name: member for member in bundle.getmembers()}
               manifest = json.loads(bundle.extractfile("bundle_manifest.json").read().decode("utf-8"))
