@@ -178,7 +178,7 @@ validate_embedded_agent_bank() {
     fi
     arch="${rel%%/*}"
     name="${rel#*/}"
-    if [[ ! "$name" =~ ^inferbench-agent-${arch}-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}\.tar\.gz$ ]]; then
+    if [[ ! "$name" =~ ^inferbench-agent-${arch}-[0-9]{8}\.tar\.gz$ ]]; then
       echo "ERROR: unexpected embedded agent archive name: ${rel}" >&2
       return 1
     fi

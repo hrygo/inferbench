@@ -8,8 +8,6 @@ from pathlib import Path
 
 import pytest
 
-from inferbench import __version__
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTROL_INSTALLER = REPO_ROOT / "deploy" / "install-control.sh"
 
@@ -30,7 +28,7 @@ def _make_bank(root: Path, arches: tuple[str, ...] = ("aarch64",)) -> Path:
     bank = root / "agent-packages"
     lines = []
     for arch in arches:
-        relative = f"{arch}/inferbench-agent-{arch}-{__version__}-20261223.tar.gz"
+        relative = f"{arch}/inferbench-agent-{arch}-20261223.tar.gz"
         payload = f"complete {arch} agent payload\n".encode()
         _write(bank / relative, payload)
         lines.append(f"{hashlib.sha256(payload).hexdigest()}  {relative}\n")
@@ -39,7 +37,7 @@ def _make_bank(root: Path, arches: tuple[str, ...] = ("aarch64",)) -> Path:
 
 
 def _run_seed(tmp_path: Path, local_bytes: bytes = b"x86 local installer") -> subprocess.CompletedProcess[str]:
-    local = tmp_path / f"inferbench-installer-x86_64-{__version__}-20261223.tar.gz"
+    local = tmp_path / "inferbench-installer-x86_64-20261223.tar.gz"
     _write(local, local_bytes)
     dest = tmp_path / "kits"
     script = tmp_path / "seed.sh"
@@ -66,19 +64,14 @@ def test_installer_bank_seeds_complete_opposite_arch_and_local_pair(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     names = {path.name for path in (tmp_path / "kits").iterdir()}
     assert names == {
-        f"inferbench-installer-x86_64-{__version__}-20261223.tar.gz",
-        f"inferbench-agent-aarch64-{__version__}-20261223.tar.gz",
+        "inferbench-installer-x86_64-20261223.tar.gz",
+        "inferbench-agent-aarch64-20261223.tar.gz",
     }
 
 
 def test_tampered_embedded_agent_fails_sha256_validation_before_seeding(tmp_path: Path) -> None:
     _make_bank(tmp_path)
-    agent = (
-        tmp_path
-        / "agent-packages"
-        / "aarch64"
-        / f"inferbench-agent-aarch64-{__version__}-20261223.tar.gz"
-    )
+    agent = tmp_path / "agent-packages" / "aarch64" / "inferbench-agent-aarch64-20261223.tar.gz"
     agent.write_bytes(agent.read_bytes() + b"tamper")
     result = _run_seed(tmp_path)
     assert result.returncode != 0
@@ -106,7 +99,7 @@ def test_missing_required_architecture_coverage_fails(tmp_path: Path) -> None:
     assert result.returncode == 0
     # Remove the seeded opposite-arch agent and prove a local-only directory is
     # not mistaken for complete all-platform coverage.
-    (tmp_path / "kits" / f"inferbench-agent-aarch64-{__version__}-20261223.tar.gz").unlink()
+    (tmp_path / "kits" / "inferbench-agent-aarch64-20261223.tar.gz").unlink()
     script = tmp_path / "verify.sh"
     script.write_text(
         "#!/usr/bin/env bash\nset -euo pipefail\n"
