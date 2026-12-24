@@ -202,6 +202,7 @@ set +a
 /opt/inferbench/current/runtime/bin/python3 - "$1" <<"PY"
 import os
 import sys
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -221,8 +222,12 @@ request = urllib.request.Request(
         "Content-Type": "application/octet-stream",
     },
 )
-with urllib.request.urlopen(request, timeout=600) as response:
-    print(response.read().decode("utf-8"))
+try:
+    with urllib.request.urlopen(request, timeout=600) as response:
+        print(response.read().decode("utf-8"))
+except urllib.error.HTTPError as exc:
+    sys.stderr.write(exc.read().decode("utf-8", errors="replace") + "\n")
+    raise SystemExit(1) from None
 PY
 ' sh "$INSTALLER_NAME" | python3 -c '
 import json
