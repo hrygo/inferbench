@@ -55,6 +55,22 @@ function initComposeUi() {
   ui.polWarmup = $("pol-warmup");
   ui.polHbmAbort = $("pol-hbm-abort");
   ui.polWorkers = $("pol-workers");
+  ui.criteriaDisclosure = $("criteria-disclosure");
+  ui.criteriaSummaryChip = $("criteria-summary-chip");
+  ui.criteriaPresetChips = $("criteria-preset-chips");
+  ui.criteriaMore = $("criteria-more");
+  ui.criteriaFieldsWrap = $("criteria-fields-wrap");
+  ui.criteriaIgnoreHint = $("criteria-ignore-hint");
+  ui.btnCriteriaReset = $("btn-criteria-reset");
+  ui.critIgnore = $("crit-ignore");
+  ui.critHbmLimit = $("crit-hbm-limit");
+  ui.critRamLimit = $("crit-ram-limit");
+  ui.critTpotLimit = $("crit-tpot-limit");
+  ui.critTtftLimit = $("crit-ttft-limit");
+  ui.critMinTps = $("crit-min-tps");
+  ui.critErrorMax = $("crit-error-max");
+  ui.critRetractedMax = $("crit-retracted-max");
+  ui.critTtft120Max = $("crit-ttft120-max");
   ui.catalogEnginesHint = $("catalog-engines-hint");
   ui.btnQuickPlan = $("btn-quick-plan");
   ui.btnDryRunCompose = $("btn-dry-run-compose");
@@ -135,12 +151,20 @@ function renderComposeNodeCards() {
     const isOnline = st === "online";
     const selected = String(state.selectedNode) === String(node.node_id) && isOnline;
     const caps = node.capabilities && typeof node.capabilities === "object" ? node.capabilities : {};
-    const ports = Array.isArray(caps.listening_ports) && caps.listening_ports.length ? "端口 " + caps.listening_ports.join(",") : "默认 8000";
+    const portsInfo = Array.isArray(caps.listening_ports) && caps.listening_ports.length
+      ? (typeof formatBoundedList === "function" ? formatBoundedList(caps.listening_ports, { maxVisible: 3, sep: "," }) : { text: caps.listening_ports.join(","), fullText: caps.listening_ports.join(",") })
+      : { text: "", fullText: "" };
+    const ports = portsInfo.text ? "端口 " + portsInfo.text : "默认 8000";
+    const portsFull = portsInfo.fullText ? "端口 " + portsInfo.fullText : "默认 8000";
     const spec = vendorLabel(node.vendor) + " · " + (node.arch || "—") + " · " + (node.card_count !== undefined ? node.card_count + " 卡" : "—");
-    const usage = node.lease_holder ? ('实验中 · ' + node.lease_holder) : (Array.isArray(node.planned_by) && node.planned_by.length ? ('规划中 · ' + node.planned_by.join("、")) : "空闲可规划");
+    const plannedInfo = Array.isArray(node.planned_by) && node.planned_by.length
+      ? (typeof formatBoundedList === "function" ? formatBoundedList(node.planned_by, { maxVisible: 2, sep: "、" }) : { text: node.planned_by.join("、"), fullText: node.planned_by.join("、") })
+      : null;
+    const usage = node.lease_holder ? ('实验中 · ' + node.lease_holder) : (plannedInfo ? ('规划中 · ' + plannedInfo.text) : "空闲可规划");
+    const usageFull = node.lease_holder ? ('实验中 · ' + node.lease_holder) : (plannedInfo ? ('规划中 · ' + plannedInfo.fullText) : "空闲可规划");
     return '<button class="node-pick-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-disabled") + '" type="button" role="radio" aria-checked="' + (selected ? "true" : "false") + '" data-pick-node="' + esc(node.node_id) + '"' + (isOnline ? "" : " disabled") + '>' +
-      '<span class="node-pick-top"><span class="node-pick-id">' + esc(node.node_id) + '</span>' + nodeBadge(st) + '</span>' +
-      '<span class="node-pick-spec">' + esc(spec) + '</span><span class="node-pick-ports">' + esc(ports) + ' · ' + esc(usage) + '</span></button>';
+      '<span class="node-pick-top"><span class="node-pick-id" title="' + esc(node.node_id) + '">' + esc(node.node_id) + '</span>' + nodeBadge(st) + '</span>' +
+      '<span class="node-pick-spec" title="' + esc(spec) + '">' + esc(spec) + '</span><span class="node-pick-ports" title="' + esc(portsFull + ' · ' + usageFull) + '">' + esc(ports) + ' · ' + esc(usage) + '</span></button>';
   }).join("");
   if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.composeNodeCards, cardsHtml);
   else ui.composeNodeCards.innerHTML = cardsHtml;
@@ -151,10 +175,14 @@ function renderRecipeAtomsPreview() {
   const ids = getCheckedAtomIds();
   if (!ids.length) { ui.recipeAtomsPreview.hidden = true; return; }
   const map = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, cleanCatalogTitle(a.title || a.atom_id)]));
+  const labels = ids.map((id) => map.get(id) || id);
+  const pillsHtml = typeof renderArrayChips === "function"
+    ? renderArrayChips(labels, { maxVisible: 6, chipClass: "recipe-atom-pill", wrapClass: "card-chip-list card-chip-list--inline" })
+    : labels.map((lbl) => '<span class="recipe-atom-pill" title="' + esc(lbl) + '">' + esc(lbl) + '</span>').join("");
   ui.recipeAtomsPreview.hidden = false;
   ui.recipeAtomsPreview.innerHTML =
     '<span class="bar-label">已包含</span>' +
-    ids.map((id) => '<span class="recipe-atom-pill">' + esc(map.get(id) || id) + '</span>').join("") +
+    pillsHtml +
     '<button class="btn-text-action" type="button" id="btn-jump-atoms"><span>微调原子</span>' + iconSvg("ic-chevron-right", "ui-icon--xs") + '</button>';
   const btn = $("btn-jump-atoms");
   if (btn) btn.addEventListener("click", () => setScenarioMode("atoms"));
@@ -258,22 +286,191 @@ function derivePreviewEndpoint(node) {
   return ports.map((p) => "http://" + host + ":" + p).join(", ");
 }
 
+const DEFAULT_EXECUTION_POLICY = {
+  failure_policy: "fail_fast",
+  max_stage_retries: 2,
+  transient_retry_max: 2,
+  circuit_breaker_threshold: 15,
+  warmup_requests: 2,
+  hbm_abort_pct: 95,
+  worker_processes: 1
+};
+
+function parseBoundedInt(el, defVal, minVal, maxVal) {
+  if (!el) return defVal;
+  const raw = String(el.value ?? "").trim();
+  if (raw === "") return defVal;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return defVal;
+  return Math.max(minVal, Math.min(maxVal, Math.round(num)));
+}
+
+function applyExecutionPolicyInputs(pol) {
+  const src = Object.assign({}, DEFAULT_EXECUTION_POLICY, pol && typeof pol === "object" ? pol : {});
+  if (ui.failurePolicyGroup) {
+    const fp = src.failure_policy === "continue_on_failure" ? "continue_on_failure" : "fail_fast";
+    ui.failurePolicyGroup.querySelectorAll('input[name="failure_policy"]').forEach((r) => { r.checked = r.value === fp; });
+  }
+  if (ui.polStageRetries) ui.polStageRetries.value = src.max_stage_retries ?? DEFAULT_EXECUTION_POLICY.max_stage_retries;
+  if (ui.polReqRetries) ui.polReqRetries.value = src.transient_retry_max ?? DEFAULT_EXECUTION_POLICY.transient_retry_max;
+  if (ui.polCbThresh) ui.polCbThresh.value = src.circuit_breaker_threshold ?? DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold;
+  if (ui.polWarmup) ui.polWarmup.value = src.warmup_requests ?? DEFAULT_EXECUTION_POLICY.warmup_requests;
+  if (ui.polHbmAbort) ui.polHbmAbort.value = src.hbm_abort_pct ?? DEFAULT_EXECUTION_POLICY.hbm_abort_pct;
+  if (ui.polWorkers) {
+    const w = String(src.worker_processes ?? DEFAULT_EXECUTION_POLICY.worker_processes);
+    ui.polWorkers.value = Array.from(ui.polWorkers.options).some((o) => o.value === w) ? w : String(DEFAULT_EXECUTION_POLICY.worker_processes);
+  }
+}
+
 function readExecutionPolicy() {
   const checkedFp = ui.failurePolicyGroup ? ui.failurePolicyGroup.querySelector('input[name="failure_policy"]:checked') : null;
   const pol = {
-    failure_policy: checkedFp ? checkedFp.value : "fail_fast",
-    max_stage_retries: Math.max(0, Math.min(5, Number(ui.polStageRetries ? ui.polStageRetries.value : 2) || 0)),
-    transient_retry_max: Math.max(0, Math.min(5, Number(ui.polReqRetries ? ui.polReqRetries.value : 2) || 0)),
-    circuit_breaker_threshold: Math.max(3, Math.min(100, Number(ui.polCbThresh ? ui.polCbThresh.value : 15) || 15)),
-    warmup_requests: Math.max(0, Math.min(16, Number(ui.polWarmup ? ui.polWarmup.value : 2) || 0)),
-    hbm_abort_pct: Math.max(70, Math.min(99, Number(ui.polHbmAbort ? ui.polHbmAbort.value : 95) || 95)),
-    worker_processes: Math.max(1, Math.min(8, Number(ui.polWorkers ? ui.polWorkers.value : 1) || 1))
+    failure_policy: checkedFp ? checkedFp.value : DEFAULT_EXECUTION_POLICY.failure_policy,
+    max_stage_retries: parseBoundedInt(ui.polStageRetries, DEFAULT_EXECUTION_POLICY.max_stage_retries, 0, 5),
+    transient_retry_max: parseBoundedInt(ui.polReqRetries, DEFAULT_EXECUTION_POLICY.transient_retry_max, 0, 5),
+    circuit_breaker_threshold: parseBoundedInt(ui.polCbThresh, DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold, 3, 100),
+    warmup_requests: parseBoundedInt(ui.polWarmup, DEFAULT_EXECUTION_POLICY.warmup_requests, 0, 16),
+    hbm_abort_pct: parseBoundedInt(ui.polHbmAbort, DEFAULT_EXECUTION_POLICY.hbm_abort_pct, 70, 99),
+    worker_processes: parseBoundedInt(ui.polWorkers, DEFAULT_EXECUTION_POLICY.worker_processes, 1, 8)
   };
   const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
   if (soakOv && soakOv.extra_params && soakOv.extra_params.duration_sec) {
     pol.soak_duration_sec = Number(soakOv.extra_params.duration_sec);
   }
+  if (ui.critIgnore && ui.critIgnore.checked) {
+    pol.ignore_acceptance_criteria = true;
+  }
   return pol;
+}
+
+const DEFAULT_STANDARD_CRITERIA = {
+  error_count_max: 0,
+  retracted_delta_max: 0,
+  ttft_gt_120s_max: 0,
+  hbm_peak_pct_limit: 92,
+  ram_peak_pct_limit: 85,
+  tpot_p95_ms_limit: 45,
+  ttft_p95_ms_limit: null,
+  min_agg_output_tps: null
+};
+
+function getStandardCriteria() {
+  const srv = catalogCache && catalogCache.standard_acceptance_criteria;
+  return Object.assign({}, DEFAULT_STANDARD_CRITERIA, srv && typeof srv === "object" ? srv : {});
+}
+
+function applyCriteriaInputs(values) {
+  const std = getStandardCriteria();
+  const src = Object.assign({}, std, values && typeof values === "object" ? values : {});
+  if (ui.critHbmLimit) ui.critHbmLimit.value = src.hbm_peak_pct_limit ?? std.hbm_peak_pct_limit;
+  if (ui.critRamLimit) ui.critRamLimit.value = src.ram_peak_pct_limit ?? std.ram_peak_pct_limit;
+  if (ui.critTpotLimit) ui.critTpotLimit.value = src.tpot_p95_ms_limit ?? std.tpot_p95_ms_limit;
+  if (ui.critTtftLimit) ui.critTtftLimit.value = src.ttft_p95_ms_limit !== null && src.ttft_p95_ms_limit !== undefined ? src.ttft_p95_ms_limit : "";
+  if (ui.critMinTps) ui.critMinTps.value = src.min_agg_output_tps !== null && src.min_agg_output_tps !== undefined ? src.min_agg_output_tps : "";
+  if (ui.critErrorMax) ui.critErrorMax.value = src.error_count_max ?? std.error_count_max;
+  if (ui.critRetractedMax) ui.critRetractedMax.value = src.retracted_delta_max ?? std.retracted_delta_max;
+  if (ui.critTtft120Max) ui.critTtft120Max.value = src.ttft_gt_120s_max ?? std.ttft_gt_120s_max;
+}
+
+function readAcceptanceCriteriaOverrides() {
+  const std = getStandardCriteria();
+  const out = {};
+  const pairs = [
+    ["hbm_peak_pct_limit", ui.critHbmLimit, false],
+    ["ram_peak_pct_limit", ui.critRamLimit, false],
+    ["tpot_p95_ms_limit", ui.critTpotLimit, false],
+    ["ttft_p95_ms_limit", ui.critTtftLimit, true],
+    ["min_agg_output_tps", ui.critMinTps, true],
+    ["error_count_max", ui.critErrorMax, false],
+    ["retracted_delta_max", ui.critRetractedMax, false],
+    ["ttft_gt_120s_max", ui.critTtft120Max, false]
+  ];
+  for (const [key, el, optional] of pairs) {
+    if (!el) continue;
+    const raw = String(el.value ?? "").trim();
+    if (raw === "") {
+      continue;
+    }
+    const num = Number(raw);
+    if (!Number.isFinite(num)) continue;
+    if (optional || num !== Number(std[key])) {
+      out[key] = num;
+    }
+  }
+  return out;
+}
+
+const CRITERIA_PRESETS = {
+  standard: {},
+  relaxed: {
+    hbm_peak_pct_limit: 96,
+    ram_peak_pct_limit: 90,
+    tpot_p95_ms_limit: 60,
+    error_count_max: 1,
+    retracted_delta_max: 1,
+    ttft_gt_120s_max: 1
+  },
+  strict: {
+    hbm_peak_pct_limit: 85,
+    ram_peak_pct_limit: 80,
+    tpot_p95_ms_limit: 35,
+    ttft_p95_ms_limit: 2000,
+    error_count_max: 0,
+    retracted_delta_max: 0,
+    ttft_gt_120s_max: 0
+  }
+};
+const CRITERIA_SECONDARY_KEYS = new Set(["ram_peak_pct_limit", "ttft_p95_ms_limit", "min_agg_output_tps", "retracted_delta_max", "ttft_gt_120s_max"]);
+const CRITERIA_SHORT_LABELS = {
+  hbm_peak_pct_limit: "HBM≤",
+  ram_peak_pct_limit: "RAM≤",
+  tpot_p95_ms_limit: "TPOT≤",
+  ttft_p95_ms_limit: "TTFT≤",
+  min_agg_output_tps: "TPS≥",
+  error_count_max: "错误≤",
+  retracted_delta_max: "回退≤",
+  ttft_gt_120s_max: "超时≤"
+};
+
+function matchesCriteriaPreset(overrides, presetName) {
+  const std = getStandardCriteria();
+  const target = Object.assign({}, std, CRITERIA_PRESETS[presetName] || {});
+  const cur = Object.assign({}, std, overrides || {});
+  return Object.keys(DEFAULT_STANDARD_CRITERIA).every((k) => {
+    const a = cur[k] === undefined || cur[k] === "" ? null : cur[k];
+    const b = target[k] === undefined || target[k] === "" ? null : target[k];
+    return a === b || (a !== null && b !== null && Number(a) === Number(b));
+  });
+}
+
+function syncCriteriaUi() {
+  const ov = readAcceptanceCriteriaOverrides();
+  const keys = Object.keys(ov);
+  const count = keys.length;
+  let activePreset = "";
+  for (const name of ["standard", "relaxed", "strict"]) {
+    if (matchesCriteriaPreset(ov, name)) { activePreset = name; break; }
+  }
+  if (ui.criteriaPresetChips) {
+    ui.criteriaPresetChips.querySelectorAll("[data-criteria-preset]").forEach((btn) => {
+      btn.setAttribute("aria-pressed", btn.getAttribute("data-criteria-preset") === activePreset ? "true" : "false");
+    });
+  }
+  const ignoreChecked = Boolean(ui.critIgnore && ui.critIgnore.checked);
+  if (ui.btnCriteriaReset) ui.btnCriteriaReset.hidden = count === 0 && !ignoreChecked;
+  if (ui.criteriaFieldsWrap) ui.criteriaFieldsWrap.classList.toggle("is-ignored", ignoreChecked);
+  if (ui.criteriaIgnoreHint) ui.criteriaIgnoreHint.hidden = !ignoreChecked;
+  if (ui.criteriaSummaryChip) {
+    let label = "标准";
+    if (count === 0) label = "标准";
+    else if (activePreset === "relaxed") label = "宽松压测";
+    else if (activePreset === "strict") label = "严格上线";
+    else if (count <= 2) label = keys.map((k) => (CRITERIA_SHORT_LABELS[k] || k) + ov[k]).join(" · ");
+    else label = "已调 " + count + " 项";
+    ui.criteriaSummaryChip.textContent = ignoreChecked ? (count === 0 ? "已忽略" : (label + " · 已忽略")) : label;
+    ui.criteriaSummaryChip.classList.toggle("policy-badge--warn", ignoreChecked);
+    ui.criteriaSummaryChip.classList.toggle("policy-badge--accent", !ignoreChecked && count > 0);
+  }
 }
 
 function hasSoakAtomSelected() {
@@ -281,6 +478,7 @@ function hasSoakAtomSelected() {
 }
 
 function syncPolicyUi() {
+  syncCriteriaUi();
   const hasSoak = hasSoakAtomSelected();
   if (ui.soakDurationBar) ui.soakDurationBar.hidden = !hasSoak;
   const soakOv = state.atomOverrides.soak_endurance_stability || {};
@@ -291,21 +489,40 @@ function syncPolicyUi() {
     });
   }
   const pol = readExecutionPolicy();
+  const polDiffs = [];
+  if (pol.failure_policy === "continue_on_failure") polDiffs.push("跳过失败继续");
+  if (pol.max_stage_retries !== DEFAULT_EXECUTION_POLICY.max_stage_retries) polDiffs.push("阶段重试 " + pol.max_stage_retries + " 次");
+  if (pol.transient_retry_max !== DEFAULT_EXECUTION_POLICY.transient_retry_max) polDiffs.push("瞬态重试 " + pol.transient_retry_max + " 次");
+  if (pol.circuit_breaker_threshold !== DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold) polDiffs.push("熔断阈值 " + pol.circuit_breaker_threshold);
+  if (pol.warmup_requests !== DEFAULT_EXECUTION_POLICY.warmup_requests) polDiffs.push("预热 " + pol.warmup_requests);
+  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
+  const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
     const bits = [];
-    if (pol.failure_policy === "continue_on_failure") bits.push("跳过失败继续");
     if (hasSoak && activeDur >= 3600) bits.push(Math.round(activeDur / 3600) + "h 浸泡");
-    bits.push("重试 " + pol.max_stage_retries);
-    ui.policySummaryChip.textContent = bits.join(" · ");
+    if (polDiffs.length) bits.push(...polDiffs.slice(0, 2));
+    if (polDiffs.length > 2) bits.push("+" + (polDiffs.length - 2) + " 项");
+    ui.policySummaryChip.textContent = bits.length ? bits.join(" · ") : "默认保护";
+    ui.policySummaryChip.classList.toggle("policy-badge--warn", pol.failure_policy === "continue_on_failure");
+    ui.policySummaryChip.classList.toggle("policy-badge--accent", pol.failure_policy !== "continue_on_failure" && (hasCustomPolicy || (hasSoak && activeDur >= 3600)));
   }
+  const critOvCount = Object.keys(readAcceptanceCriteriaOverrides()).length;
+  const ignoreCrit = Boolean(ui.critIgnore && ui.critIgnore.checked);
   if (ui.blueprintPolicyChip) {
-    const show = hasSoak || pol.failure_policy === "continue_on_failure" || pol.worker_processes > 1;
+    const show = hasSoak || hasCustomPolicy || critOvCount > 0 || ignoreCrit;
     ui.blueprintPolicyChip.hidden = !show;
     if (show) {
-      const txt = hasSoak
-        ? ("无人值守保护已开启 · " + (SOAK_DUR_LABELS[activeDur] || formatDuration(activeDur)) + " · 熔断 " + pol.circuit_breaker_threshold)
-        : (pol.failure_policy === "continue_on_failure" ? "跳过失败继续 · " : "") + "重试 " + pol.max_stage_retries + " · " + pol.worker_processes + " 进程";
-      ui.blueprintPolicyChip.innerHTML = iconSvg("ic-shield-check", "ui-icon--xs") + '<span>' + esc(txt) + '</span>';
+      const parts = [];
+      if (hasSoak) {
+        parts.push("无人值守保护 · " + (SOAK_DUR_LABELS[activeDur] || formatDuration(activeDur)));
+      }
+      if (polDiffs.length) parts.push(polDiffs.slice(0, 3).join(" · "));
+      if (critOvCount > 0) parts.push("自定义验收 " + critOvCount + " 项");
+      if (ignoreCrit) parts.push("已忽略验收（不中断）");
+      const isWarn = ignoreCrit || (!hasSoak && pol.failure_policy === "continue_on_failure");
+      ui.blueprintPolicyChip.classList.toggle("blueprint-policy-chip--warn", isWarn);
+      ui.blueprintPolicyChip.innerHTML = iconSvg(isWarn ? "ic-alert" : "ic-shield-check", "ui-icon--xs") + '<span>' + esc(parts.join(" · ")) + '</span>';
     }
   }
 }
@@ -363,7 +580,10 @@ function renderAtomOverridePanel() {
 function renderBlueprintList(stages, node, editable) {
   const seenAtom = new Set();
   return stages.map((st, idx) => {
-    const urls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls.join(", ") : derivePreviewEndpoint(node);
+    const rawUrls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls : [derivePreviewEndpoint(node)];
+    const urlInfo = typeof formatBoundedList === "function"
+      ? formatBoundedList(rawUrls, { maxVisible: 2, sep: ", " })
+      : { text: rawUrls.join(", "), fullText: rawUrls.join(", ") };
     const aid = st.atom_id || "";
     const showControls = editable && aid && !seenAtom.has(aid);
     if (aid) seenAtom.add(aid);
@@ -377,10 +597,10 @@ function renderBlueprintList(stages, node, editable) {
     ) : "";
     const tuned = aid && state.atomOverrides && state.atomOverrides[aid] ? ' <span class="bp-tuned-tag">已调参</span>' : "";
     return '<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
-      '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
+      '<div class="bp-body"><div class="bp-title-row"><strong title="' + esc(st.stage_name || st.name || st.profile) + '">' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
       '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
       '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
-      '<div class="bp-meta">' + esc(urls) + '</div></div></li>';
+      '<div class="bp-meta" title="' + esc(urlInfo.fullText) + '">' + esc(urlInfo.text) + '</div></div></li>';
   }).join("");
 }
 
@@ -478,8 +698,13 @@ async function loadAtomCatalog() {
       categories: data.categories || {},
       recipes: data.recipes,
       atoms: data.atoms,
-      control_available_engines: Array.isArray(data.control_available_engines) ? data.control_available_engines : ["httpx"]
+      control_available_engines: Array.isArray(data.control_available_engines) ? data.control_available_engines : ["httpx"],
+      standard_acceptance_criteria: (data.standard_acceptance_criteria && typeof data.standard_acceptance_criteria === "object") ? data.standard_acceptance_criteria : DEFAULT_STANDARD_CRITERIA
     };
+    if (!Object.keys(readAcceptanceCriteriaOverrides()).length) {
+      applyCriteriaInputs(getStandardCriteria());
+    }
+    syncCriteriaUi();
     ui.catalogEnginesHint.textContent = "已就绪：" + catalogCache.control_available_engines.join("、");
     ui.qpRecipe.innerHTML = '<option value="">自定义原子</option>' + data.recipes.map((r) =>
       '<option value="' + esc(r.recipe_id) + '">' + esc(cleanCatalogTitle(r.title || r.recipe_id)) + '</option>'
@@ -554,12 +779,24 @@ function renderProbeChips() {
   const curUrls = new Set(parseTargetUrls(ui.qpTarget.value));
   const rows = [];
   if (probeCache.models.length) {
-    rows.push('<div class="probe-chips-row"><span class="probe-chips-label">模型</span>' +
-      probeCache.models.map((m) => '<button class="probe-chip' + (curModel === m ? " is-active" : "") + '" type="button" data-probe-model="' + esc(m) + '">' + esc(m) + '</button>').join("") + '</div>');
+    const mHtml = typeof renderArrayChips === "function"
+      ? renderArrayChips(probeCache.models, {
+          maxVisible: 6,
+          wrapClass: "card-chip-list card-chip-list--inline",
+          renderItem: (m) => '<button class="probe-chip' + (curModel === m ? " is-active" : "") + '" type="button" data-probe-model="' + esc(m) + '" title="' + esc(m) + '">' + esc(m) + '</button>',
+        })
+      : probeCache.models.map((m) => '<button class="probe-chip' + (curModel === m ? " is-active" : "") + '" type="button" data-probe-model="' + esc(m) + '" title="' + esc(m) + '">' + esc(m) + '</button>').join("");
+    rows.push('<div class="probe-chips-row"><span class="probe-chips-label">模型</span>' + mHtml + '</div>');
   }
   if (probeCache.endpoints.length) {
-    rows.push('<div class="probe-chips-row"><span class="probe-chips-label">端点</span>' +
-      probeCache.endpoints.map((u) => '<button class="probe-chip' + (curUrls.has(u) ? " is-active" : "") + '" type="button" data-probe-url="' + esc(u) + '">' + esc(u) + '</button>').join("") + '</div>');
+    const uHtml = typeof renderArrayChips === "function"
+      ? renderArrayChips(probeCache.endpoints, {
+          maxVisible: 6,
+          wrapClass: "card-chip-list card-chip-list--inline",
+          renderItem: (u) => '<button class="probe-chip' + (curUrls.has(u) ? " is-active" : "") + '" type="button" data-probe-url="' + esc(u) + '" title="' + esc(u) + '">' + esc(u) + '</button>',
+        })
+      : probeCache.endpoints.map((u) => '<button class="probe-chip' + (curUrls.has(u) ? " is-active" : "") + '" type="button" data-probe-url="' + esc(u) + '" title="' + esc(u) + '">' + esc(u) + '</button>').join("");
+    rows.push('<div class="probe-chips-row"><span class="probe-chips-label">端点</span>' + uHtml + '</div>');
   }
   ui.probeChips.innerHTML = rows.join("");
   ui.probeChips.hidden = false;
@@ -638,6 +875,7 @@ function buildComposePayload(createDraft) {
     intensity: composeIntensity || "standard",
     overrides: state.atomOverrides || {},
     execution_policy: readExecutionPolicy(),
+    acceptance_criteria: readAcceptanceCriteriaOverrides(),
     create_draft: Boolean(createDraft)
   };
   if (serviceId) payload.service_id = serviceId;
@@ -649,13 +887,51 @@ function validateComposeInputs(p) {
     const svc = (Array.isArray(SVC_STATE.items) ? SVC_STATE.items : []).find((s) => String(s.service_id) === String(p.service_id));
     if (!svc || String(svc.status || "").toLowerCase() === "archived") return { msg: "所选逻辑服务已不存在或已归档，请重新选择。", focus: ui.qpNode };
   } else {
-  const node = state.nodes.find((n) => String(n.node_id) === p.node_id);
-  if (!p.node_id || !node || String(node.status || "").toLowerCase() !== "online") return { msg: "请选择一个在线节点。", focus: ui.qpNode };
+    const node = state.nodes.find((n) => String(n.node_id) === p.node_id);
+    if (!p.node_id || !node || String(node.status || "").toLowerCase() !== "online") return { msg: "请选择一个在线节点。", focus: ui.qpNode };
   }
   if (!p.recipe_id && !p.atom_ids.length) return { msg: "请选择场景模板或勾选原子实验。", focus: ui.recipeCardsGrid };
   if (!p.model) return { msg: "请填写待测模型名。", focus: ui.qpModel };
   const bad = invalidTargetUrl(p.target_urls);
   if (bad) return { msg: "端点格式无效：" + bad, focus: ui.qpTarget };
+  const policyChecks = [
+    [ui.polStageRetries, "阶段重试次数", 0, 5],
+    [ui.polReqRetries, "瞬态请求重试", 0, 5],
+    [ui.polCbThresh, "连续失败熔断阈值", 3, 100],
+    [ui.polWarmup, "预热请求数", 0, 16],
+    [ui.polHbmAbort, "HBM 红线熔断 (%)", 70, 99]
+  ];
+  for (const [el, label, minV, maxV] of policyChecks) {
+    if (!el) continue;
+    const raw = String(el.value ?? "").trim();
+    if (raw === "") continue;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < minV || num > maxV) {
+      if (ui.policyDisclosure) ui.policyDisclosure.open = true;
+      return { msg: "「" + label + "」需在 " + minV + " ~ " + maxV + " 之间。", focus: el };
+    }
+  }
+  const criteriaChecks = [
+    [ui.critHbmLimit, "HBM 上限 (%)", 10, 100, false],
+    [ui.critTpotLimit, "TPOT P95 上限 (ms)", 1, 10000, false],
+    [ui.critErrorMax, "允许最大错误数", 0, 100000, false],
+    [ui.critRamLimit, "RAM 上限 (%)", 10, 100, true],
+    [ui.critTtftLimit, "TTFT P95 上限 (ms)", 1, 600000, true],
+    [ui.critMinTps, "最低输出吞吐 (tok/s)", 0.1, 1000000, true],
+    [ui.critRetractedMax, "允许最大回退数", 0, 100000, true],
+    [ui.critTtft120Max, "TTFT>120s 最大请求数", 0, 100000, true]
+  ];
+  for (const [el, label, minV, maxV, isSecondary] of criteriaChecks) {
+    if (!el) continue;
+    const raw = String(el.value ?? "").trim();
+    if (raw === "") continue;
+    const num = Number(raw);
+    if (!Number.isFinite(num) || num < minV || num > maxV) {
+      if (ui.criteriaDisclosure) ui.criteriaDisclosure.open = true;
+      if (isSecondary && ui.criteriaMore) ui.criteriaMore.open = true;
+      return { msg: "「" + label + "」需在 " + minV + " ~ " + maxV + " 之间。", focus: el };
+    }
+  }
   return null;
 }
 
@@ -718,6 +994,22 @@ function cloneExperimentToCompose(data) {
   if (Array.isArray(first.target_urls) && first.target_urls.length) ui.qpTarget.value = first.target_urls.join(", ");
   if (first.load_mode === "local_agent" || first.load_mode === "remote") state.loadMode = first.load_mode;
   if (first.engine) state.engine = first.engine;
+  const epPol = first.extra_params && first.extra_params.execution_policy && typeof first.extra_params.execution_policy === "object"
+    ? first.extra_params.execution_policy : {};
+  applyExecutionPolicyInputs(epPol);
+  if (first.extra_params && first.extra_params.acceptance_criteria && typeof first.extra_params.acceptance_criteria === "object") {
+    applyCriteriaInputs(first.extra_params.acceptance_criteria);
+  } else {
+    applyCriteriaInputs(getStandardCriteria());
+  }
+  if (ui.critIgnore) {
+    ui.critIgnore.checked = Boolean(epPol.ignore_acceptance_criteria);
+  }
+  if (ui.criteriaMore) {
+    const clonedOvKeys = Object.keys(readAcceptanceCriteriaOverrides());
+    ui.criteriaMore.open = clonedOvKeys.some((k) => CRITERIA_SECONDARY_KEYS.has(k));
+  }
+  syncPolicyUi();
   const atomIds = Array.from(new Set(stages.map((s) => s && s.extra_params && s.extra_params.atom_id).filter(Boolean).map(String)));
   if (atomIds.length) { ui.qpRecipe.value = ""; state.selectedAtoms = atomIds; setScenarioMode("atoms"); }
   renderNodeSelect(); renderRecipeCards(); renderAtomCards(); updateAtomSummary(); syncStrategyControls(); syncJourney();
@@ -785,6 +1077,29 @@ function wireComposeEvents() {
     resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
   });
   if (ui.policyDisclosure) ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); });
+  if (ui.criteriaDisclosure) {
+    ui.criteriaDisclosure.addEventListener("input", () => { resetFlowForChoiceChange(); syncCriteriaUi(); syncPolicyUi(); });
+    ui.criteriaDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncCriteriaUi(); syncPolicyUi(); });
+  }
+  if (ui.criteriaPresetChips) ui.criteriaPresetChips.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-criteria-preset]") : null;
+    if (!btn) return;
+    const preset = btn.getAttribute("data-criteria-preset") || "standard";
+    const presetVals = CRITERIA_PRESETS[preset] || {};
+    applyCriteriaInputs(presetVals);
+    if (ui.criteriaMore && Object.keys(presetVals).some((k) => CRITERIA_SECONDARY_KEYS.has(k))) {
+      ui.criteriaMore.open = true;
+    }
+    resetFlowForChoiceChange();
+    syncPolicyUi();
+  });
+  if (ui.btnCriteriaReset) ui.btnCriteriaReset.addEventListener("click", () => {
+    applyCriteriaInputs(getStandardCriteria());
+    if (ui.critIgnore) ui.critIgnore.checked = false;
+    resetFlowForChoiceChange();
+    syncCriteriaUi();
+    syncPolicyUi();
+  });
   ui.blueprintPreview.addEventListener("click", (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;

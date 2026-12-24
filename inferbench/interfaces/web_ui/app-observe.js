@@ -123,14 +123,24 @@ function getLiveExperimentSummary(expId) {
 
 function renderStageGateChecks(checks) {
   if (!Array.isArray(checks) || !checks.length) return "";
-  return '<div class="gate-check-row">' + checks.map((c) => {
+  const renderCheck = (c) => {
     const ok = Boolean(c.passed);
     const actual = c.actual === null || c.actual === undefined ? "—" : String(c.actual);
-    return '<span class="gate-pill ' + (ok ? "gate-pill--pass" : "gate-pill--fail") + '" title="阈值 ' + esc(c.threshold || "") + '">' +
+    const tip = String(c.name || "") + " " + actual + (c.threshold ? "（阈值 " + String(c.threshold) + "）" : "");
+    return '<span class="gate-pill ' + (ok ? "gate-pill--pass" : "gate-pill--fail") + '" title="' + esc(tip) + '">' +
       iconSvg(ok ? "ic-check" : "ic-alert", "ui-icon--xs") +
       '<span>' + esc(c.name) + ' ' + esc(actual) + '</span>' +
     '</span>';
-  }).join("") + '</div>';
+  };
+  if (typeof renderArrayChips === "function") {
+    return renderArrayChips(checks, {
+      maxVisible: 6,
+      wrapClass: "gate-check-row card-chip-list",
+      renderItem: renderCheck,
+      itemLabel: (c) => String(c.name || ""),
+    });
+  }
+  return '<div class="gate-check-row">' + checks.map(renderCheck).join("") + '</div>';
 }
 
 function renderSparklineCard(title, valueText, points, opts) {
@@ -207,14 +217,24 @@ function renderLiveMissionControl(live, stages, planStages) {
     progLabel = doneCount + " / " + stageList.length + " 阶段";
   }
 
-  const stepper = stageList.map((s) => {
+  const renderStepChip = (s) => {
     const st = String(s.status || "PENDING").toUpperCase();
     const cls = st === "COMPLETED" ? "is-done" : (st === "RUNNING" ? "is-active" : (st === "FAILED" ? "is-failed" : ""));
     return '<span class="stage-step-chip ' + cls + '" title="' + esc(s.stage_name || "") + '">' +
       '<span class="step-seq">' + esc(s.seq_no || "") + '</span>' +
       '<span class="step-name">' + esc(String(s.stage_name || "").replace(/^\d+_/, "")) + '</span>' +
     '</span>';
-  }).join("");
+  };
+  const stepperHtml = stageList.length
+    ? (typeof renderArrayChips === "function"
+        ? renderArrayChips(stageList, {
+            maxVisible: 8,
+            wrapClass: "stage-stepper card-chip-list",
+            renderItem: renderStepChip,
+            itemLabel: (s) => String(s.stage_name || s.seq_no || ""),
+          })
+        : '<div class="stage-stepper">' + stageList.map(renderStepChip).join("") + '</div>')
+    : "";
 
   const winTps = prog.win_tps !== undefined && prog.win_tps !== null ? formatNumber(prog.win_tps, 1) : "—";
   const cumTps = prog.current_tps !== undefined && prog.current_tps !== null ? formatNumber(prog.current_tps, 1) : "—";
@@ -229,7 +249,7 @@ function renderLiveMissionControl(live, stages, planStages) {
   return '<section class="live-mission-card" aria-label="实时执行态势">' +
     '<div class="mission-top">' +
       '<div class="mission-stage-info">' +
-        '<span class="badge badge--running">' + esc(l.active_stage_name || "运行中") + '</span>' +
+        '<span class="badge badge--running" title="' + esc(l.active_stage_name || "运行中") + '">' + esc(l.active_stage_name || "运行中") + '</span>' +
         '<strong class="mission-prog-text">' + esc(progLabel) + '</strong>' +
       '</div>' +
       '<div class="mission-kpis">' +
@@ -241,7 +261,7 @@ function renderLiveMissionControl(live, stages, planStages) {
       '</div>' +
     '</div>' +
     '<div class="mission-bar" aria-hidden="true"><i style="width:' + pct + '%"></i></div>' +
-    (stepper ? '<div class="stage-stepper">' + stepper + '</div>' : "") +
+    stepperHtml +
   '</section>';
 }
 

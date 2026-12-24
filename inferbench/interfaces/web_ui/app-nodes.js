@@ -158,14 +158,31 @@ function renderNodeCard(node) {
   const isControlHost = Boolean(caps.is_control_host || node.is_control_host || roles.includes("control"));
   const rolePill = isControlHost ? '<span class="node-tel-pill">控制面节点</span>' : "";
 
-  const chips = [];
-  if (caps.hbm_per_card_gib) chips.push('<span class="cap-chip">' + esc(formatNumber(caps.hbm_per_card_gib, 0)) + ' GiB HBM</span>');
+  const chipSpecs = [];
+  if (caps.hbm_per_card_gib) {
+    const t = formatNumber(caps.hbm_per_card_gib, 0) + " GiB HBM";
+    chipSpecs.push({ text: t, title: t, cls: "cap-chip" });
+  }
   if (Array.isArray(caps.listening_ports) && caps.listening_ports.length) {
-    chips.push('<span class="cap-chip">端口 ' + esc(caps.listening_ports.join(",")) + '</span>');
+    const bp = typeof formatBoundedList === "function"
+      ? formatBoundedList(caps.listening_ports, { maxVisible: 4, sep: "," })
+      : { text: caps.listening_ports.join(","), fullText: caps.listening_ports.join(",") };
+    chipSpecs.push({ text: "端口 " + bp.text, title: "端口 " + bp.fullText, cls: "cap-chip" });
   }
   if (Array.isArray(caps.external_runners)) {
-    caps.external_runners.forEach((r) => chips.push('<span class="cap-chip cap-chip--engine">' + esc(r) + '</span>'));
+    caps.external_runners.forEach((r) => chipSpecs.push({ text: String(r), title: String(r), cls: "cap-chip cap-chip--engine" }));
   }
+  const chipsHtml = chipSpecs.length
+    ? (typeof renderArrayChips === "function"
+        ? renderArrayChips(chipSpecs, {
+            maxVisible: 5,
+            chipClass: "cap-chip",
+            wrapClass: "node-caps card-chip-list",
+            renderItem: (c) => '<span class="' + esc(c.cls) + '" title="' + esc(c.title) + '">' + esc(c.text) + '</span>',
+            itemLabel: (c) => c.title,
+          })
+        : '<div class="node-caps">' + chipSpecs.map((c) => '<span class="' + esc(c.cls) + '" title="' + esc(c.title) + '">' + esc(c.text) + '</span>').join("") + '</div>')
+    : "";
   const topoInfo = typeof getNodeTopologySummary === "function" ? getNodeTopologySummary(nid) : null;
   const topoText = (topoInfo && (topoInfo.container_count || topoInfo.service_count))
     ? ((topoInfo.container_count || 0) + ' 容器 · ' + (topoInfo.service_count || 0) + ' 服务')
@@ -174,9 +191,12 @@ function renderNodeCard(node) {
   const lease = node.active_lease || null;
   const leaseOwner = node.lease_holder || (lease && (lease.owner_name || lease.holder)) || "";
   const plannedBy = Array.isArray(node.planned_by) ? node.planned_by.filter(Boolean) : [];
-  const lockBadges = (lease ? '<span class="node-tel-pill is-running">实验中 · ' + esc(leaseOwner || lease.run_id || "占用") + '</span>' : "") +
-    (plannedBy.length ? '<span class="node-tel-pill">规划中 · ' + esc(plannedBy.join("、")) + '</span>' : "") +
-    (topoText ? '<span class="node-tel-pill node-tel-pill--topo">' + esc(topoText) + '</span>' : "");
+  const plannedInfo = plannedBy.length && typeof formatBoundedList === "function"
+    ? formatBoundedList(plannedBy, { maxVisible: 2, sep: "、" })
+    : { text: plannedBy.join("、"), fullText: plannedBy.join("、") };
+  const lockBadges = (lease ? '<span class="node-tel-pill is-running" title="实验中 · ' + esc(leaseOwner || lease.run_id || "占用") + '">实验中 · ' + esc(leaseOwner || lease.run_id || "占用") + '</span>' : "") +
+    (plannedBy.length ? '<span class="node-tel-pill" title="规划中 · ' + esc(plannedInfo.fullText) + '">规划中 · ' + esc(plannedInfo.text) + '</span>' : "") +
+    (topoText ? '<span class="node-tel-pill node-tel-pill--topo" title="' + esc(topoText) + '">' + esc(topoText) + '</span>' : "");
 
   const metaPills = [
     node.agent_version ? '<span class="node-more-pill" title="节点 Agent 版本">Agent v' + esc(node.agent_version) + '</span>' : "",
@@ -214,7 +234,7 @@ function renderNodeCard(node) {
       '</summary>' +
       '<div class="node-more-body">' +
         (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node, { hideAlerts: true }) : "") +
-        (chips.length ? '<div class="node-caps">' + chips.join("") + '</div>' : "") +
+        chipsHtml +
         '<div class="node-actions-secondary">' +
           '<button class="btn btn--ghost btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
           (typeof isAdmin === "function" && !isAdmin() ? "" :
@@ -766,7 +786,7 @@ async function handleAddNodeSubmit(ev) {
       setFeedback(ui.nodeActionStatus, "已注册节点 " + nodeId + "（" + hostIp + ":" + agentPort + "）。", "ok");
       showToast("已注册节点：" + nodeId, "ok");
       await refreshAll();
-      if (ui.nodeAutoSelect.checked) selectNode(nodeId);
+      if (ui.nodeAutoSelect.checked) selectNode(nodeId, { stayInView: true });
       return;
     }
     const started = await fetchJson("/v1/nodes/deploy-agent", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(deployPayload) });
@@ -794,7 +814,7 @@ async function handleAddNodeSubmit(ev) {
     }
     showToast("节点 " + nodeId + " 处理完成", "ok");
     await refreshAll();
-    if (ui.nodeAutoSelect.checked) selectNode(nodeId);
+    if (ui.nodeAutoSelect.checked) selectNode(nodeId, { stayInView: true });
   } catch (err) {
     ui.addNodeError.textContent = friendlyError(err);
     ui.addNodeError.hidden = false;
