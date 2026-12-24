@@ -128,6 +128,14 @@ class PlanExperimentUseCase:
                     f"External runner {st.engine.value!r} is unavailable on the Control Plane: "
                     f"{detail or 'toolchain probe failed'}"
                 )
+        from inferbench.application.engine_capabilities import tokenizer_prerequisite_error
+
+        tokenizer_error = tokenizer_prerequisite_error(st.engine.value, st.extra_params, model=st.model)
+        if tokenizer_error:
+            raise ValueError(
+                f"Stage {st.stage_name!r} uses {st.engine.value!r} but has an unmet prerequisite: "
+                f"{tokenizer_error}"
+            )
 
     def _warn_active_leases(self, node_id: str, now_iso: str, warnings: list[str]) -> None:
         active_lease = self._repo.get_lease(node_id)

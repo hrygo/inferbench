@@ -606,7 +606,11 @@ def _write_release_skill_archives(tmp_path: Path) -> None:
         for path in skills_root.rglob("*")
         if path.is_file()
     }
-    linux_files = {**all_skill_files, "AGENTS.md": (REPO_ROOT / "AGENTS.md").read_bytes()}
+    linux_files = {
+        **all_skill_files,
+        "AGENTS.md": (REPO_ROOT / "AGENTS.md").read_bytes(),
+        ".agents/AGENTS.md": (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes(),
+    }
     macos_skills = {"inferbench-analysis", "inferbench-qa"}
     macos_files = {
         name: data
@@ -644,6 +648,7 @@ def test_verify_release_skills_rejects_changed_or_missing_skill_bytes(tmp_path: 
         if path.is_file()
     }
     skill_files["AGENTS.md"] = (REPO_ROOT / "AGENTS.md").read_bytes()
+    skill_files[".agents/AGENTS.md"] = (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes()
 
     changed = dict(skill_files)
     changed[".agents/skills/inferbench-study/SKILL.md"] += b"\nstale\n"
@@ -659,6 +664,11 @@ def test_verify_release_skills_rejects_changed_or_missing_skill_bytes(tmp_path: 
 
     stale_agents_md = {**skill_files, "AGENTS.md": b"stale agents.md\n"}
     _write_skill_archive(agent, stale_agents_md)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    stale_runtime_agents_md = {**skill_files, ".agents/AGENTS.md": b"stale runtime agents.md\n"}
+    _write_skill_archive(agent, stale_runtime_agents_md)
     with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
         helper.verify_release_skills(tmp_path, REPO_ROOT)
 

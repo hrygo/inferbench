@@ -216,12 +216,62 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
             atom_ids=["prefix_ratio_matrix"],
             engine="sglang_bench",
             available_engines=ALL_ENGINES,
+            overrides={"prefix_ratio_matrix": {"extra_params": {"allow_tokenizer_download": True}}},
         )
         self.assertEqual(spec_explicit["metadata"]["semantic_scope"], "generic")
         self.assertEqual(spec_explicit["metadata"]["engine_decisions"]["prefix_ratio_matrix"]["semantic_scope"], "generic")
         for st in spec_explicit["stages"]:
             self.assertEqual(st["engine"], "sglang_bench")
             self.assertEqual(st["extra_params"]["semantic_scope"], "generic")
+
+    def test_compose_auto_skips_tokenizer_required_engines_without_config(self) -> None:
+        auto = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=["context_length_ladder"],
+            engine="auto",
+            available_engines=ALL_ENGINES,
+        )
+        self.assertEqual(auto["metadata"]["resolved_engines"]["context_length_ladder"], "evalscope")
+        self.assertTrue(all(st["engine"] == "evalscope" for st in auto["stages"]))
+        reason = auto["metadata"]["engine_decisions"]["context_length_ladder"]["reason"]
+        self.assertIn("tokenizer", reason)
+
+        with self.assertRaisesRegex(ValueError, "tokenizer"):
+            compose_experiment_spec(
+                node_id="node-1",
+                atom_ids=["context_length_ladder"],
+                engine="sglang_bench",
+                available_engines=ALL_ENGINES,
+            )
+
+        configured = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=["context_length_ladder"],
+            engine="auto",
+            available_engines=ALL_ENGINES,
+            overrides={"context_length_ladder": {"extra_params": {"tokenizer_path": "/opt/tokenizer"}}},
+        )
+        self.assertEqual(configured["metadata"]["resolved_engines"]["context_length_ladder"], "sglang_bench")
+
+    def test_planning_rejects_external_engine_without_tokenizer_prerequisite(self) -> None:
+        from inferbench.application.planning import PlanExperimentUseCase
+
+        planner = object.__new__(PlanExperimentUseCase)
+        planner._known_profiles = None
+        planner._control_engine_checker = None
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="ctx_4k",
+            node_id="node-1",
+            profile="long_context",
+            engine=LoadGenEngine.SGLANG_BENCH,
+            concurrency=1,
+            num_requests=1,
+        )
+        with self.assertRaisesRegex(ValueError, "unmet prerequisite"):
+            planner._validate_engine(spec, local_node=None)
+        spec.extra_params["allow_tokenizer_download"] = True
+        planner._validate_engine(spec, local_node=None)
 
     def test_generic_run_cannot_pass_atomic_semantic_gate(self) -> None:
         generic_result = NormalizedBenchResult(
@@ -255,6 +305,9 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                     "node_id": "node-g",
                     "atom_ids": ["prefix_ratio_matrix"],
                     "engine": "sglang_bench",
+                    "overrides": {
+                        "prefix_ratio_matrix": {"extra_params": {"allow_tokenizer_download": True}}
+                    },
                     "create_draft": True,
                 }
             )

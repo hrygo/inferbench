@@ -1,6 +1,6 @@
 ---
 name: inferbench-loadgen
-description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、19 个原子实验、7 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；不负责节点扩容或离线判分。
+description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、19 个原子实验、7 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；也用于已有实验导出快照的事后并发/吞吐/延迟口径复核、warmup/intensity/goodput 等指标失真诊断。不负责节点扩容、证据仓入库或离线判分。
 ---
 
 # InferBench 双模 × 四引擎发压路由指南
@@ -54,7 +54,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
    - `local_agent`：`GET /v1/nodes`（CLI：`inferbench api nodes`）核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
 2. **离线输入边界**：
    - 外部适配器默认离线合成/随机负载并设置 HF 离线环境变量。
-   - 精确 token 计数用目标机本地目录 `extra_params.tokenizer_path`；EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
+   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定会在 compose/plan 被拒。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
    - 仅经人工明确批准后才允许 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
    - 便携包限制：`sglang_bench` 便携包仅支持 `dataset_name=random-ids`；`evalscope` 便携包支持合成 prompt 与本地 tokenizer。
 3. **高并发发压机与 `worker_processes` 选择规则**：
@@ -63,3 +63,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
      - 闭环高并发吞吐扫描：`concurrency <= 32` 用 `1`；`33..128` 用 `min(2, usable_cpus)`；`129..256` 用 `min(4, usable_cpus)`；`> 256` 用 `min(8, usable_cpus)`（多进程分片 `httpx_multiprocess` 绕开 GIL，受限沙箱自动回退单进程）。
    - 可运行 `python3 scripts/bench_httpx_client_ceiling.py --worker-processes 1,2,4,8 --concurrencies 16,64,128` 实测目标发压机事件循环 lag 与吞吐拐点。
 4. **隐私与落盘红线**：逐请求明细仅记录 `template_id`、`prompt_sha256`、`prompt_tokens` 与延迟指标，**严禁落盘 256K 原始 prompt 正文**（`FORBIDDEN_TRACE_BODY_KEYS`）。
+
+## 4. 实验导出快照的事后口径复核
+
+收到实验导出快照并询问并发拐点、吞吐/延迟失真或客户端/服务端归因时，按 [references/metric-audit.md](references/metric-audit.md) 做只读审计：先对齐 `stage_name`、实际并发与 trace 复算 max in-flight，再核对 intensity/warmup/goodput 口径；外部引擎失败按 `inferbench-qa` 的 `ErrorEnvelope` 流程分诊，需要入库/判分再转 `inferbench-analysis`。交付时把原始报告值、复算值、确定证据与未证实的假设分开，并对 Issue/报告脱敏。

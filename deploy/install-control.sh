@@ -2064,16 +2064,16 @@ link_skills_bundle() {
     fi
     ln -sfn "$skill_dir" "$target_link"
   done
-  if [[ -f "${CUR_LINK}/AGENTS.md" ]]; then
+  if [[ -f "${CUR_LINK}/.agents/AGENTS.md" ]]; then
     if [[ -e "${skills_dir}/AGENTS.md" && ! -L "${skills_dir}/AGENTS.md" ]]; then
       rm -rf "${skills_dir}/AGENTS.md"
     fi
-    ln -sfn "${CUR_LINK}/AGENTS.md" "${skills_dir}/AGENTS.md"
+    ln -sfn "${CUR_LINK}/.agents/AGENTS.md" "${skills_dir}/AGENTS.md"
     if [[ -n "$parent_agents_dir" ]]; then
       if [[ -e "${parent_agents_dir}/AGENTS.md" && ! -L "${parent_agents_dir}/AGENTS.md" ]]; then
         rm -rf "${parent_agents_dir}/AGENTS.md"
       fi
-      ln -sfn "${CUR_LINK}/AGENTS.md" "${parent_agents_dir}/AGENTS.md"
+      ln -sfn "${CUR_LINK}/.agents/AGENTS.md" "${parent_agents_dir}/AGENTS.md"
     fi
   fi
   if [[ -n "$owner" ]]; then

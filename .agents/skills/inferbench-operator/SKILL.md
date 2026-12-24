@@ -1,6 +1,6 @@
 ---
 name: inferbench-operator
-description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行）。在完全脱离 UI 执行多节点 LLM 推理压测规划、两阶段人工确认后无人值守闭环、任务续接、脱敏 handback 导出及跨技能路由时使用；初始化、节点部署、发压路由、实时观测、拓扑图、离线分析与质量门禁分别委托给对应专家技能。
+description: InferBench Agent-First 主控编排与跨技能路由入口（与 Web UI 100% 并行）。在完全脱离 UI 执行多节点 LLM 推理压测规划、两阶段人工确认后无人值守闭环、任务续接、脱敏 handback 导出及跨技能路由时使用；已有实验导出快照的事后并发/吞吐/延迟口径复核与运行失败归因须组合 `inferbench-loadgen`（指标口径）+ `inferbench-qa`（失败分诊），需入库/判分时叠加 `inferbench-analysis`；初始化、节点部署、发压路由、实时观测、拓扑图、离线分析与质量门禁分别委托给对应专家技能。
 ---
 
 # InferBench 主控编排（Agent-First 入口）
@@ -19,6 +19,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 | 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `deploy-status.package_name` 匹配目标架构且 `agent_verified=true`；`inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
+| 已有实验导出快照的事后诊断：逐请求 trace 并发/吞吐/延迟口径复核、warmup/intensity/goodput 核对与 ErrorEnvelope/外部引擎失败归因 | `$inferbench-loadgen`（指标口径）+ `$inferbench-qa`（失败分诊）；需入库/判分时加 `$inferbench-analysis` | 先复算 trace 口径与失败分层，输出脱敏证据表（客户端 in-flight/请求错误 + 服务端 running/queue）与口径复算结果 |
 | 多臂 A/B/N 对照实验（Study）：从实验想法或完整实验方案 Markdown 交互式追问并创建 Study、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `$inferbench-study` | 通过 `study-validate` 的 DRAFT Study 或完整记分卡/采纳结论 |
 | 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 实时指标/事件核对结论 |
 | 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | `topology-global` / `topology-changes` 证据 |

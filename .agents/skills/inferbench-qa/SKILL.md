@@ -1,6 +1,6 @@
 ---
 name: inferbench-qa
-description: 执行 InferBench 离线发行包构建校验、回归门禁、Agent-First 契约一致性测试、分层 ErrorEnvelope 故障分诊、长程任务防黑洞等待与本地 Docker Desktop K8s 多节点仿真验收时使用；不替代人工确认实验计划或执行生产压测。
+description: 执行 InferBench 离线发行包构建校验、回归门禁、Agent-First 契约一致性测试、分层 ErrorEnvelope 故障分诊、长程任务防黑洞等待与本地 Docker Desktop K8s 多节点仿真验收时使用；也用于实验导出快照中 STAGE_EXECUTION_ERROR / 外部引擎(evalscope、sglang_bench 等)失败的只读分诊（并发/吞吐指标口径归 inferbench-loadgen）。不替代人工确认实验计划或执行生产压测。
 ---
 
 # InferBench 构建、门禁验证与故障分诊
@@ -133,4 +133,6 @@ INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<v
 ## 5. 分层错误信封与防黑洞等待
 
 - `ErrorEnvelope` 三层（`control_plane` / `node_agent` / `target_llm`）分诊矩阵与安全门禁阈值详见 [references/error-envelope-and-gates.md](references/error-envelope-and-gates.md)。
+- **实验导出快照与外部引擎失败**：先看 `external_raw/<engine>/stdout.log`、`stderr.log` 与引擎聚合产物，区分“未发出请求/外部引擎失败”和“外部引擎已成功但控制面聚合/后处理异常”；再按 `error.layer` / `error.code` / `retryable` 分层。不要只凭 `retry_count`、阶段 `PASS` 或单一摘要下结论，应核对日志次数、`gate_checks` 与阶段终态。`ignore_criteria=true` 是显式放行策略而非门禁缺陷；并发/吞吐/延迟口径复核转 `$inferbench-loadgen`。
+- **外部引擎就绪度**：自动语义路由已把 tokenizer 前置条件纳入选路：`sglang_bench` / `vllm_bench` 缺 `extra_params.tokenizer_path`（或 `tokenizer` / 显式下载授权）时 auto 会跳过，显式指定会在 compose/plan 前置校验报错，避免发请求前 `rc=1`。`evalscope` 仍需满足 dataset/prompt 约束；先核对 plan 的 `extra_params` 与外部日志。
 - **防黑洞硬限**：`wait_job` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`；超时汇报 `job_id` 与续接命令后交还控制权。

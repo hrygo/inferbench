@@ -118,8 +118,7 @@ def _resolve_agents_md(root: Path | None) -> Path | None:
     candidates = [
         root / "AGENTS.md",
         root.parent / "AGENTS.md",
-        root.parent.parent / "AGENTS.md",
-        Path(__file__).resolve().parents[3] / "AGENTS.md",
+        Path(__file__).resolve().parents[3] / ".agents" / "AGENTS.md",
     ]
     for candidate in candidates:
         try:

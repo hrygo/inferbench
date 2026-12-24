@@ -148,6 +148,35 @@ class TestExtendedAtomsAndComposition(unittest.TestCase):
         self.assertEqual(st["extra_params"]["execution_policy"]["failure_policy"], "continue_on_failure")
         self.assertEqual(st["extra_params"]["hbm_abort_pct"], 93.0)
 
+        heavy_ladder = compose_experiment_spec(
+            node_id="n1",
+            atom_ids=["spec_decode_code_edit", "goodput_concurrency_sweep"],
+            engine="httpx",
+            intensity="heavy",
+        )
+        self.assertEqual(
+            [(s["stage_name"], s["concurrency"]) for s in heavy_ladder["stages"]],
+            [
+                ("01_spec_c2", 2),
+                ("02_spec_c16", 16),
+                ("03_spec_c32", 32),
+                ("04_goodput_c8", 8),
+                ("05_goodput_c24", 24),
+                ("06_goodput_c48", 48),
+            ],
+        )
+
+        overridden = compose_experiment_spec(
+            node_id="n1",
+            atom_ids=["spec_decode_code_edit"],
+            engine="httpx",
+            overrides={"spec_decode_code_edit": {"concurrency": 7}},
+        )
+        self.assertEqual(
+            [(s["stage_name"], s["concurrency"]) for s in overridden["stages"]],
+            [("01_spec_c7", 7), ("02_spec_c7", 7), ("03_spec_c7", 7)],
+        )
+
         soak_spec = compose_experiment_spec(node_id="n1", recipe_id="soak_24h_unattended")
         soak_stage = next(s for s in soak_spec["stages"] if s["profile"] == "soak_endurance")
         self.assertEqual(soak_stage["extra_params"]["duration_sec"], 86400)

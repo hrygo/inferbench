@@ -110,7 +110,12 @@ class TestAgentRemoteApi(unittest.TestCase):
             self.assertIn("application/zip", bundle.headers["content-type"])
             with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
                 names = set(archive.namelist())
+                bundled_agents_md = archive.read("AGENTS.md").decode("utf-8")
             self.assertIn("AGENTS.md", names)
+            runtime_agents_md = (
+                Path(__file__).resolve().parents[2] / ".agents" / "AGENTS.md"
+            ).read_text(encoding="utf-8")
+            self.assertEqual(bundled_agents_md, runtime_agents_md)
             self.assertIn("inferbench-operator/SKILL.md", names)
             self.assertIn("inferbench-operator/references/remote-agent-api.md", names)
             self.assertIn("inferbench-analysis/SKILL.md", names)

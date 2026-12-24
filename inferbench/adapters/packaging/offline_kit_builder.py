@@ -46,6 +46,7 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "LICENSE",
     "README.md",
     "AGENTS.md",
+    ".agents/AGENTS.md",
     "pyproject.toml",
     "inferbench/__init__.py",
     "inferbench/domain",
@@ -711,7 +712,8 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
 SQLite migrations (`001_init.sql` through `007_upgrade_rollouts.sql`),
-`dsh_skills/tool_contract.json`, all 11 Agent Skills, `AGENTS.md`, `deploy/`,
+`dsh_skills/tool_contract.json`, all 11 Agent Skills, root `AGENTS.md` and runtime guide
+`.agents/AGENTS.md` (its subset), `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
 
@@ -783,8 +785,9 @@ Archive: `{archive_filename}` (role: `agent`, installer: `{installer_rel}`)
 
 This archive ships the self-contained InferBench Node Agent with bundled Python 3.14
 runtime, dependencies, hardware collectors, and portable external loadgen toolchains.
-It is the complete, independent, Agent-capable platform build for `{arch}` (all 10 Agent
-Skills, `AGENTS.md`, offline analysis and evidence warehouse included) — not a minimal
+It is the complete, independent, Agent-capable platform build for `{arch}` (all 11 Agent
+Skills, root `AGENTS.md` and runtime guide `.agents/AGENTS.md` (its subset), offline analysis
+and evidence warehouse included) — not a minimal
 core-only node. In a canonical Release, these are the exact original bytes embedded by
 the opposite-architecture unified installer and listed in its `agent_packages` manifest.
 
@@ -828,7 +831,8 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`007` + 11 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`007` + 11 Agent Skills + root `AGENTS.md` + runtime guide
+`.agents/AGENTS.md` (its subset) + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
 The canonical Release installer also embeds the opposite architecture's complete,
