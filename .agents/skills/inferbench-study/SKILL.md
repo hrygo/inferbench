@@ -119,6 +119,7 @@ Study 创建为 `DRAFT` 后，**未经用户再次明确确认，不得自动发
 2. **人工确认启动**：`POST /v1/studies/{study_id}/confirm`（必须带 `If-Match`、`Idempotency-Key`、`X-Actor`）。
 3. **切臂 / 波次门禁恢复**：进入 `WAITING_GATE` 后，引导运维完成服务切换或审批新波次，调用 `POST /v1/studies/{study_id}/resume`（传 `token` 或 `approved_wave_arms`）。异常处理使用 `retry-arm` / `skip-arm` / `waiver` / `abort`。
 4. **记分卡与晋级决策**：`GET /v1/studies/{study_id}/scorecard` → `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`）→ 异常时一键 `rollback`。
+5. **Web UI 闭环协同**：所有通过本技能创建的 `DRAFT` 与状态变更都会实时同步至 Web UI 的 **A/B/N 对照（`studies`）** 工作台（5 步闭环进度条、待审批门禁卡片、按臂内联操作与记分卡/帕累托图），支持在对话与 Web 控制台之间无缝接力。
 
 ## 4. 强制红线
 

@@ -12,7 +12,7 @@
   - `inferbench/ports/` — 结构性 `Protocol` 接口
   - `inferbench/application/` — 用例编排（舰队、规划、原子目录、拓扑服务、可观测服务、离线分析）
   - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
-  - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、6 视图 Web UI、`tool_contract.json`
+  - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、8 视图 Web UI、`tool_contract.json`
 - **统一全功能发行与离线导出副本**：
   - **不区分部署区域且全平台 Agent capable**：canonical Release 只发布两架构 `inferbench-installer-<arch>-*.tar.gz`（各内嵌另一架构完整独立 Agent）与两架构 `inferbench-agent-<arch>-*.tar.gz`；这 4 个 Linux 包都完整携带控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py`、全部 11 个 Skills（含 `inferbench-study`、`inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）及 `AGENTS.md`。Control 安装即自动预置 x86_64 + aarch64 两个完整 Agent，异构节点直接 `deploy-agent`；本地 legacy `offline-kit`/control 归档与 `.run` 不是发布资产。
   - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
@@ -20,7 +20,7 @@
 | 目录 | 职责 |
 |---|---|
 | `inferbench/` | 核心 Python 发行包（四层架构） |
-| `inferbench/interfaces/web_ui/` | 6 视图静态 Web UI（`overview` / `compose` / `runs` / `nodes` / `topology` / `activity`） |
+| `inferbench/interfaces/web_ui/` | 8 视图静态 Web UI（`overview` 总览 / `compose` 单次压测 / `studies` A/B/N 对照 / `runs` 实验记录 / `nodes` 算力节点 / `services` 推理服务 / `topology` 集群拓扑 / `activity` 实时动态） |
 | `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（73 个工具：`tools` 67 + `node_deploy_tools` 6） |
 | `.agents/skills/` | 11 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
 | `deploy/` | 统一安装器、systemd 模板、`inferbench-service.sh` 与 `deploy/k8s/` 本地仿真脚本 |
