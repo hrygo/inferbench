@@ -49,8 +49,10 @@
 
 1. **两阶段人工确认**：`plan` 与 `compose` 绝不发起压测；调用 `confirm` 或 `run-e2e` 前必须展示阶段矩阵、预估耗时与 `warnings` 并获人工确认，请求必须携带 `If-Match`、`Idempotency-Key` 与 `X-Actor`。
 2. **服务器无固定角色**：严禁凭节点名、注释或旧文档推断模型、端口或 PD/TP 角色；一律以实时 `inferbench api nodes`、`models`、`topology-global` 为准。
-3. **凭据与隐私零泄漏**：
-   - 严禁向仓库写入真实主机名、IP、账号、密码或 Token；测试夹具仅用 `203.0.113.0/24`、`example.invalid`、`127.0.0.1`。
+3. **凭据与隐私零泄漏（禁止敏感信息提交）**：
+   - 严禁向代码、测试夹具、文档、commit message、PR 描述、GitHub Issue 及评论中提交任何真实敏感信息，包括但不限于：真实内网/公网 IP、主机名/节点名、内网 URL/域名、真实服务 ID/集群标识、账号、密码、Token、私钥、证书或客户业务数据。
+   - 示例、文档、Issue/PR 与测试夹具仅允许使用 RFC 5737 保留地址（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用脱敏占位符（如 `<node-ip>`、`<pod-ip>`、`<service-id>`）。
+   - 提交代码、更新 Issue 或发起 PR 前必须执行敏感信息自检；若不慎写入，必须立即脱敏替换后再提交。
    - `ssh-test` / `deploy-agent` 禁止明文 `--ssh-password` 参数；密码仅经 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取。
    - 逐请求明细严禁落盘原始 prompt/response 正文（`FORBIDDEN_TRACE_BODY_KEYS`）。
 4. **防黑洞与租约互斥**：`wait_job` 与 `deploy-agent --wait` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`；遇 `409 LeaseConflictError` 严禁绕过租约强抢。

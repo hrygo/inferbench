@@ -785,3 +785,40 @@ def is_conforming_topology_instance(instance: InferenceServiceInstance | Mapping
     if has_router_admin or has_inference_metrics:
         return True
     return False
+
+
+def parse_openai_models_payload(payload: Any) -> tuple[bool, tuple[str, ...]]:
+    """Validate an OpenAI-compatible ``/v1/models`` JSON payload.
+
+    Accepts either a decoded mapping or raw JSON text/bytes. Rejects non-JSON
+    responses (HTML catch-alls, plain text) and unrelated JSON objects
+    (e.g. Fluent Bit on port 2020) that lack a valid ``data`` list of model
+    objects or ``object == "list"``.
+    """
+    data: Any = payload
+    if isinstance(payload, (bytes, bytearray)):
+        try:
+            payload = payload.decode("utf-8", errors="replace")
+        except Exception:
+            return False, ()
+    if isinstance(payload, str):
+        try:
+            data = json.loads(payload)
+        except (json.JSONDecodeError, TypeError, ValueError):
+            return False, ()
+    if not isinstance(data, Mapping):
+        return False, ()
+    raw_items = data.get("data")
+    if not isinstance(raw_items, list):
+        return False, ()
+    extracted: list[str] = []
+    for item in raw_items:
+        if not isinstance(item, Mapping):
+            continue
+        mid = str(item.get("id") or "").strip()
+        if mid and mid not in extracted:
+            extracted.append(mid)
+    obj_type = str(data.get("object") or "").strip().lower()
+    if extracted or obj_type == "list":
+        return True, tuple(extracted)
+    return False, ()

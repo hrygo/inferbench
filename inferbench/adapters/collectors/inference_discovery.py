@@ -50,6 +50,7 @@ from inferbench.domain.topology import (
     canonical_topology_fingerprint,
     compute_effective_dp_size,
     is_conforming_topology_instance,
+    parse_openai_models_payload,
 )
 from inferbench.ports.runner import CommandRunnerPort
 
@@ -657,32 +658,8 @@ def _container_inference_pairs(
 
 
 def _parse_openai_models_response(body: str) -> tuple[bool, tuple[str, ...]]:
-    """Validate an OpenAI-compatible ``/v1/models`` JSON payload.
-
-    Rejects non-JSON responses (HTML catch-alls, plain text) and unrelated JSON
-    objects (e.g. Fluent Bit on port 2020) so they are not misclassified as
-    healthy OpenAI LoadGen endpoints.
-    """
-    try:
-        data = json.loads(body)
-    except (json.JSONDecodeError, TypeError, ValueError):
-        return False, ()
-    if not isinstance(data, Mapping):
-        return False, ()
-    raw_items = data.get("data")
-    if not isinstance(raw_items, list):
-        return False, ()
-    extracted: list[str] = []
-    for item in raw_items:
-        if not isinstance(item, Mapping):
-            continue
-        mid = str(item.get("id") or "").strip()
-        if mid and mid not in extracted:
-            extracted.append(mid)
-    obj_type = str(data.get("object") or "").strip().lower()
-    if extracted or obj_type == "list":
-        return True, tuple(extracted)
-    return False, ()
+    """Validate an OpenAI-compatible ``/v1/models`` JSON payload."""
+    return parse_openai_models_payload(body)
 
 
 def _probe_instance_endpoints(

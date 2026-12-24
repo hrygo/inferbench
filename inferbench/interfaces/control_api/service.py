@@ -8,6 +8,7 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 from functools import partial
@@ -1273,14 +1274,108 @@ class ControlPlaneService:
             "sha256": sha,
         }
 
+    @staticmethod
+    def _normalize_probe_origin(url: str) -> str:
+        raw = str(url or "").strip().rstrip("/")
+        if raw.endswith("/v1"):
+            raw = raw[:-3].rstrip("/")
+        return raw.lower()
+
     def probe_node_models(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
         node = self.repo.get_node(node_id)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
         res = dict(self.transport.probe_models(node, ports=ports))
-        raw_mods = res.get("endpoints")
-        if isinstance(raw_mods, list):
-            self.telemetry_store.upsert_node_snapshot(node_id, models=raw_mods)
+        raw_endpoints = res.get("endpoints")
+        if not isinstance(raw_endpoints, list):
+            return res
+        if ports:
+            self.telemetry_store.upsert_node_snapshot(node_id, models=raw_endpoints)
+            return res
+
+        active_services = [
+            svc
+            for svc in self.service_registry.list_services(node_id=node_id, status="active")
+            if isinstance(svc, Mapping) and (svc.get("models") or ())
+        ]
+        svc_by_origin: dict[str, Mapping[str, Any]] = {}
+        svc_by_port: dict[int, Mapping[str, Any]] = {}
+        for svc in active_services:
+            for entry_url in svc.get("effective_entry_urls") or ():
+                norm = self._normalize_probe_origin(str(entry_url))
+                if norm:
+                    svc_by_origin.setdefault(norm, svc)
+                parsed_entry = urllib.parse.urlsplit(str(entry_url))
+                if parsed_entry.port:
+                    svc_by_port.setdefault(int(parsed_entry.port), svc)
+
+        filtered: list[dict[str, Any]] = []
+        seen_origins: set[str] = set()
+        for ep in raw_endpoints:
+            if not isinstance(ep, Mapping):
+                continue
+            ep_models = [str(m).strip() for m in (ep.get("models") or ()) if str(m).strip()]
+            if not ep.get("ok") or not ep_models:
+                continue
+            item = dict(ep)
+            item["models"] = ep_models
+            base = str(item.get("base_url") or "").strip()
+            norm = self._normalize_probe_origin(base)
+            matched_svc = svc_by_origin.get(norm) if norm else None
+            if matched_svc is None and item.get("port"):
+                try:
+                    matched_svc = svc_by_port.get(int(item["port"]))
+                except (TypeError, ValueError):
+                    matched_svc = None
+            if matched_svc is not None:
+                item.setdefault("service_id", str(matched_svc.get("service_id") or ""))
+                item.setdefault("service_name", str(matched_svc.get("display_name") or ""))
+                parsed_base = urllib.parse.urlsplit(base)
+                if (parsed_base.hostname or "").lower() in ("127.0.0.1", "localhost", "::1", ""):
+                    for candidate in matched_svc.get("effective_entry_urls") or ():
+                        cand_url = str(candidate).strip().rstrip("/")
+                        cand_host = (urllib.parse.urlsplit(cand_url).hostname or "").lower()
+                        if cand_url and cand_host not in ("127.0.0.1", "localhost", "::1", ""):
+                            item["base_url"] = cand_url
+                            norm = self._normalize_probe_origin(cand_url)
+                            break
+            if norm and norm in seen_origins:
+                continue
+            if norm:
+                seen_origins.add(norm)
+            filtered.append(item)
+
+        for svc in active_services:
+            svc_models = [str(m).strip() for m in (svc.get("models") or ()) if str(m).strip()]
+            if not svc_models:
+                continue
+            for entry_url in svc.get("effective_entry_urls") or ():
+                cand_url = str(entry_url).strip().rstrip("/")
+                norm = self._normalize_probe_origin(cand_url)
+                if not cand_url or norm in seen_origins:
+                    continue
+                seen_origins.add(norm)
+                parsed_cand = urllib.parse.urlsplit(cand_url)
+                supp: dict[str, Any] = {
+                    "ok": True,
+                    "models": svc_models,
+                    "base_url": cand_url,
+                    "source": "service_registry",
+                    "service_id": str(svc.get("service_id") or ""),
+                    "service_name": str(svc.get("display_name") or ""),
+                }
+                if parsed_cand.port:
+                    supp["port"] = int(parsed_cand.port)
+                filtered.append(supp)
+
+        discovered_models: list[str] = []
+        for ep in filtered:
+            for m in ep.get("models") or ():
+                if m not in discovered_models:
+                    discovered_models.append(m)
+        res["endpoints"] = filtered
+        res["models"] = discovered_models
+        self.telemetry_store.upsert_node_snapshot(node_id, models=filtered)
         return res
 
     def get_observability_overview(self) -> dict[str, Any]:
