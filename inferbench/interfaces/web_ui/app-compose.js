@@ -83,6 +83,7 @@ function initComposeUi() {
   ui.btnDraftDetail = $("btn-draft-detail");
   ui.btnDraftReview = $("btn-draft-review");
   ui.blueprintSummary = $("blueprint-summary");
+  ui.blueprintRecipe = $("blueprint-recipe");
   ui.blueprintStats = $("blueprint-stats");
   ui.bpStatStages = $("bp-stat-stages");
   ui.bpStatDuration = $("bp-stat-duration");
@@ -635,37 +636,35 @@ function renderAtomOverridePanel() {
   });
 }
 
+function syncBlueprintRecipeHint(recipeId) {
+  if (!ui.blueprintRecipe) return;
+  const rid = String(recipeId || "").trim();
+  if (!rid) {
+    ui.blueprintRecipe.textContent = "";
+    ui.blueprintRecipe.hidden = true;
+    return;
+  }
+  const recipe = (catalogCache.recipes || []).find((r) => r.recipe_id === rid);
+  const title = recipe ? cleanCatalogTitle(recipe.title || rid) : rid;
+  ui.blueprintRecipe.textContent = "场景配方：" + title;
+  ui.blueprintRecipe.hidden = false;
+}
+
 function renderBlueprintList(stages, node, editable) {
-  const seenAtom = new Set();
-  const renderItem = (st, idx) => {
-    const rawUrls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls : [derivePreviewEndpoint(node)];
-    const urlInfo = typeof formatBoundedList === "function"
-      ? formatBoundedList(rawUrls, { maxVisible: 2, sep: ", " })
-      : { text: rawUrls.join(", "), fullText: rawUrls.join(", ") };
-    const aid = st.atom_id || "";
-    const showControls = editable && aid && !seenAtom.has(aid);
-    if (aid) seenAtom.add(aid);
-    const controls = showControls ? (
-      '<span class="bp-item-actions">' +
-        '<button type="button" data-bp-move="-1" data-bp-atom="' + esc(aid) + '" title="上移" aria-label="上移">' + iconSvg("ic-arrow-up", "ui-icon--xs") + '</button>' +
-        '<button type="button" data-bp-move="1" data-bp-atom="' + esc(aid) + '" title="下移" aria-label="下移">' + iconSvg("ic-arrow-down", "ui-icon--xs") + '</button>' +
-        '<button type="button" data-bp-tune="' + esc(aid) + '" title="调参" aria-label="调参">' + iconSvg("ic-tune", "ui-icon--xs") + '</button>' +
-        '<button type="button" data-bp-remove="' + esc(aid) + '" title="移除" aria-label="移除">' + iconSvg("ic-close", "ui-icon--xs") + '</button>' +
-      '</span>'
-    ) : "";
-    const tuned = aid && state.atomOverrides && state.atomOverrides[aid] ? ' <span class="bp-tuned-tag">已调参</span>' : "";
-    return '<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
-      '<div class="bp-body"><div class="bp-title-row"><strong title="' + esc(st.stage_name || st.name || st.profile) + '">' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
-      '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
-      '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
-      '<div class="bp-meta" title="' + esc(urlInfo.fullText) + '">' + esc(urlInfo.text) + '</div></div></li>';
+  const groups = groupBlueprintStages(stages, blueprintAtomMap());
+  const opts = {
+    editable,
+    atomOverrides: state.atomOverrides || {},
+    fallbackUrl: derivePreviewEndpoint(node)
   };
-  if (stages.length <= 6) return stages.map(renderItem).join("");
-  const head = stages.slice(0, 6);
-  const rest = stages.slice(6);
-  return head.map(renderItem).join("") +
-    '<li class="bp-more-row"><details class="ui-disclosure-more bp-more-disclosure"><summary>展开其余 ' + esc(rest.length) + ' 个阶段（共 ' + esc(stages.length) + ' 阶段）</summary>' +
-      '<ol class="blueprint-list blueprint-list--nested">' + rest.map((st, i) => renderItem(st, i + 6)).join("") + '</ol>' +
+  const maxGroups = 10;
+  if (groups.length <= maxGroups) return renderBlueprintGroupItems(groups, opts);
+  const head = renderBlueprintGroupItems(groups.slice(0, maxGroups), opts);
+  const restGroups = groups.slice(maxGroups);
+  const restStages = restGroups.reduce((sum, g) => sum + g.entries.length, 0);
+  return head +
+    '<li class="bp-more-row"><details class="ui-disclosure-more bp-more-disclosure"><summary>展开其余 ' + esc(restGroups.length) + ' 个案例（' + esc(restStages) + ' 个阶段，共 ' + esc(stages.length) + ' 阶段）</summary>' +
+      '<ol class="blueprint-list blueprint-list--nested">' + renderBlueprintGroupItems(restGroups, opts) + '</ol>' +
     '</details></li>';
 }
 
@@ -680,6 +679,8 @@ function renderExecutionBlueprint() {
     ui.bpStatDuration.textContent = formatDuration(stages.reduce((s, st) => s + Number(st.estimated_duration_sec || 0), 0));
     ui.bpStatMode.textContent = state.loadMode === "local_agent" ? "本地" : "远端";
     ui.blueprintSummary.textContent = "已通过服务端校验";
+    const bpMeta = state.serverBlueprint.metadata && typeof state.serverBlueprint.metadata === "object" ? state.serverBlueprint.metadata : {};
+    syncBlueprintRecipeHint(bpMeta.recipe_id || (ui.qpRecipe ? ui.qpRecipe.value : ""));
     ui.blueprintWarnings.hidden = true;
     ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, false);
     return;
@@ -703,13 +704,27 @@ function renderExecutionBlueprint() {
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
       const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
       totalSec += dur;
-      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur });
+      const seqNo = seq++;
+      const suffix = tmpl.stage_suffix || aid;
+      stages.push({
+        seq_no: seqNo,
+        stage_name: pad2(seqNo) + "_" + suffix,
+        atom_id: aid,
+        atom_title: atom.title || aid,
+        stage_label: tmpl.stage_label || "",
+        profile: tmpl.profile,
+        engine: eng,
+        concurrency: c,
+        num_requests: n,
+        estimated_duration_sec: dur
+      });
     }
   }
   if (!stages.length) {
     ui.blueprintStats.hidden = true;
     ui.blueprintWarnings.hidden = true;
     ui.blueprintSummary.textContent = "选择节点与场景预览阶段流水线";
+    syncBlueprintRecipeHint("");
     ui.blueprintPreview.innerHTML = '<li class="bp-empty">尚未选择场景或原子实验。</li>';
     return;
   }
@@ -721,6 +736,7 @@ function renderExecutionBlueprint() {
   const hasTarget = Boolean(state.selectedNode || state.selectedServiceId);
   const targetLabel = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId ? ("服务: " + state.selectedServiceId) : (node ? node.node_id : "未选节点"));
   ui.blueprintSummary.textContent = targetLabel + " · " + (ui.qpModel.value.trim() || "未填模型");
+  syncBlueprintRecipeHint(ui.qpRecipe ? ui.qpRecipe.value : "");
   ui.blueprintWarnings.hidden = hasTarget;
   if (!hasTarget) ui.blueprintWarnings.textContent = "请先选择一个在线节点或逻辑服务。";
   ui.blueprintPreview.innerHTML = renderBlueprintList(stages, node, true);

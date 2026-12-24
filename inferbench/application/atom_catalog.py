@@ -311,6 +311,7 @@ def compose_experiment_spec(
             st: dict[str, Any] = {
                 "seq_no": seq,
                 "stage_name": f"{seq:02d}_{tmpl.stage_suffix}",
+                "atom_title": atom.title,
                 "node_id": "" if service_id else node_id,
                 "profile": tmpl.profile,
                 "load_mode": load_mode,
@@ -323,6 +324,8 @@ def compose_experiment_spec(
                 "estimated_duration_sec": max(1, est_dur),
                 "extra_params": extra,
             }
+            if tmpl.stage_label:
+                st["stage_label"] = tmpl.stage_label
             if service_id:
                 st["service_id"] = service_id
             if isolation_policy:

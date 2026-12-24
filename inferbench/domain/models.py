@@ -395,7 +395,12 @@ class ExperimentPlan:
 
 @dataclass(frozen=True)
 class AtomStageTemplate:
-    """Reusable stage template belonging to an Atomic Experiment definition."""
+    """Reusable stage template belonging to an Atomic Experiment definition.
+
+    ``stage_label`` is an optional human-readable qualifier (for example 冷/热缓存阶段
+    or 低/中/高并发档) used to distinguish templates of the same multi-stage atom in
+    UI/CLI displays. It never participates in execution semantics.
+    """
 
     stage_suffix: str
     profile: str
@@ -405,11 +410,13 @@ class AtomStageTemplate:
     max_tokens: int = 256
     estimated_duration_sec: int = 60
     extra_params: dict[str, Any] = field(default_factory=dict)
+    stage_label: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "stage_suffix": self.stage_suffix,
             "profile": self.profile,
+            "stage_label": self.stage_label,
             "concurrency": self.concurrency,
             "num_requests": self.num_requests,
             "prompt_tokens": self.prompt_tokens,

@@ -509,13 +509,20 @@ function renderDetail(data) {
     }
     stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals, { collapsible })));
   } else if (!latestRun && planStages.length) {
-    const renderPlanItem = (s, i) => '<li class="bp-item"><span class="bp-seq">' + pad2(s.seq_no || i + 1) + '</span><div class="bp-body"><div class="bp-title-row"><strong>' + esc(s.stage_name || s.profile) + '</strong><span class="bp-dur">' + esc(formatDuration(s.estimated_duration_sec)) + '</span></div><div class="bp-meta">' + esc(s.node_id) + ' · ' + esc(s.engine) + ' · ' + esc(s.profile) + ' · c=' + esc(s.concurrency) + ' n=' + esc(s.num_requests) + '</div></div></li>';
-    const headPlan = planStages.slice(0, 5).map((s, i) => renderPlanItem(s, i)).join("");
-    const restPlan = planStages.slice(5);
-    const restPlanHtml = restPlan.length
-      ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(restPlan.length) + ' 个待执行阶段（共 ' + esc(planStages.length) + ' 个）</summary><ol class="blueprint-list blueprint-list--nested">' + restPlan.map((s, i) => renderPlanItem(s, i + 5)).join("") + '</ol></details>'
+    const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
+    const planOpts = { editable: false, includeNode: true };
+    const maxGroups = 8;
+    const headGroups = planGroups.slice(0, maxGroups);
+    const restGroups = planGroups.slice(maxGroups);
+    const headPlan = renderBlueprintGroupItems(headGroups, planOpts);
+    const restStages = restGroups.reduce((sum, g) => sum + g.entries.length, 0);
+    const restPlanHtml = restGroups.length
+      ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(restGroups.length) + ' 个案例（' + esc(restStages) + ' 个阶段，共 ' + esc(planStages.length) + ' 个阶段）</summary><ol class="blueprint-list blueprint-list--nested">' + renderBlueprintGroupItems(restGroups, planOpts) + '</ol></details>'
       : "";
-    blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">待执行计划（' + planStages.length + ' 个阶段）</h3><ol class="blueprint-list">' + headPlan + '</ol>' + restPlanHtml + '</div>');
+    const planTitle = planGroups.length < planStages.length
+      ? '待执行计划（' + planGroups.length + ' 个案例 · ' + planStages.length + ' 个阶段）'
+      : '待执行计划（' + planStages.length + ' 个阶段）';
+    blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">' + esc(planTitle) + '</h3><ol class="blueprint-list">' + headPlan + '</ol>' + restPlanHtml + '</div>');
   } else if (!latestRun) {
     blocks.push('<p class="empty-note">该实验尚未运行。</p>');
   } else if (!summary.error) {

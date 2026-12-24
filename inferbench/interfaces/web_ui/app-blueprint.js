@@ -1,0 +1,240 @@
+"use strict";
+// Execution blueprint / pending-plan stage presentation shared by compose and runs views.
+// Resolves human-readable atom titles + stage labels from server fields or the atom catalog,
+// groups consecutive stages of the same atom, and always keeps raw stage_name/profile traceable.
+
+function blueprintAtomMap() {
+  const atoms = (typeof catalogCache !== "undefined" && catalogCache && Array.isArray(catalogCache.atoms))
+    ? catalogCache.atoms : [];
+  return new Map(atoms.map((a) => [a.atom_id, a]));
+}
+
+function blueprintCleanTitle(title) {
+  if (typeof cleanCatalogTitle === "function") return cleanCatalogTitle(title);
+  return String(title || "").trim();
+}
+
+function resolveBlueprintStageDisplay(stage, atomMap) {
+  const st = stage && typeof stage === "object" ? stage : {};
+  const extra = st.extra_params && typeof st.extra_params === "object" ? st.extra_params : {};
+  const atomId = String(st.atom_id || extra.atom_id || "");
+  const map = atomMap && typeof atomMap.get === "function" ? atomMap : blueprintAtomMap();
+  const atom = atomId ? map.get(atomId) : null;
+  const rawName = String(st.stage_name || st.name || st.profile || "");
+  const suffix = rawName.replace(/^\d+_/, "");
+  const templates = atom && Array.isArray(atom.stage_templates) ? atom.stage_templates : [];
+  const tmpl = templates.find((t) => t && (t.stage_suffix === suffix || t.stage_suffix === rawName))
+    || (templates.length === 1 ? templates[0] : null);
+  const fullAtomTitle = String(st.atom_title || (atom && atom.title) || "").trim();
+  const atomTitle = fullAtomTitle ? blueprintCleanTitle(fullAtomTitle) : "";
+  const stageLabel = String(st.stage_label || (tmpl && tmpl.stage_label) || "").trim();
+  return {
+    atomId,
+    atomTitle,
+    fullAtomTitle,
+    stageLabel: atomTitle ? stageLabel : "",
+    rawName: rawName || atomId || "未命名阶段",
+    suffix,
+    profile: String(st.profile || ""),
+    engine: String(st.engine || "httpx"),
+    concurrency: st.concurrency !== undefined ? st.concurrency : (st.c !== undefined ? st.c : "—"),
+    numRequests: st.num_requests !== undefined ? st.num_requests : (st.n !== undefined ? st.n : "—"),
+    promptTokens: st.prompt_tokens,
+    maxTokens: st.max_tokens,
+    nodeId: String(st.node_id || ""),
+    urls: Array.isArray(st.target_urls) ? st.target_urls.map((u) => String(u)).filter(Boolean) : [],
+    hasAtomTitle: Boolean(atomTitle),
+  };
+}
+
+function groupBlueprintStages(stages, atomMap) {
+  const map = atomMap && typeof atomMap.get === "function" ? atomMap : blueprintAtomMap();
+  const groups = [];
+  (Array.isArray(stages) ? stages : []).forEach((stage, idx) => {
+    const st = stage && typeof stage === "object" ? stage : {};
+    const view = resolveBlueprintStageDisplay(st, map);
+    const seq = Number(st.seq_no) || (idx + 1);
+    const entry = { stage: st, view, seq };
+    const key = view.hasAtomTitle ? ("atom:" + (view.atomId || view.atomTitle)) : ("stage:" + idx);
+    const last = groups[groups.length - 1];
+    if (last && last.key === key) {
+      last.entries.push(entry);
+      return;
+    }
+    groups.push({ key, atomId: view.atomId, atomTitle: view.atomTitle, entries: [entry] });
+  });
+  return groups;
+}
+
+function blueprintStageTooltip(view, seq) {
+  const bits = [];
+  if (seq) bits.push("阶段 " + pad2(seq));
+  if (view.fullAtomTitle) bits.push(view.fullAtomTitle);
+  if (view.rawName) bits.push("标识 " + view.rawName);
+  if (view.profile) bits.push("profile " + view.profile);
+  if (view.engine) bits.push("引擎 " + view.engine);
+  bits.push("c=" + view.concurrency + " n=" + view.numRequests);
+  if (view.promptTokens !== undefined && view.promptTokens !== null) {
+    bits.push("prompt " + view.promptTokens + " / max " + (view.maxTokens !== undefined && view.maxTokens !== null ? view.maxTokens : "—"));
+  }
+  if (view.nodeId) bits.push("节点 " + view.nodeId);
+  return bits.join(" · ");
+}
+
+function blueprintDurationText(stage) {
+  const raw = stage ? (stage.estimated_duration_sec !== undefined ? stage.estimated_duration_sec : stage.dur) : undefined;
+  return formatDuration(raw);
+}
+
+function blueprintGroupDuration(entries) {
+  const total = (Array.isArray(entries) ? entries : []).reduce((sum, entry) => {
+    const st = entry && entry.stage ? entry.stage : {};
+    const raw = st.estimated_duration_sec !== undefined ? st.estimated_duration_sec : st.dur;
+    const num = Number(raw);
+    return sum + (Number.isFinite(num) && num > 0 ? num : 0);
+  }, 0);
+  return formatDuration(total);
+}
+
+function blueprintUrlsForEntries(entries, fallbackUrl) {
+  const urls = [];
+  (Array.isArray(entries) ? entries : []).forEach((entry) => {
+    const raw = entry && entry.view && entry.view.urls.length
+      ? entry.view.urls
+      : (fallbackUrl ? [fallbackUrl] : []);
+    raw.forEach((u) => { if (u && !urls.includes(u)) urls.push(u); });
+  });
+  return urls;
+}
+
+function blueprintFormatUrlList(urls) {
+  const list = (Array.isArray(urls) ? urls : []).map(String).filter(Boolean);
+  if (typeof formatBoundedList === "function") {
+    return formatBoundedList(list, { maxVisible: 2, sep: ", " });
+  }
+  return { text: list.join(", "), fullText: list.join(", ") };
+}
+
+function blueprintParamText(view) {
+  return "c=" + view.concurrency + " n=" + view.numRequests;
+}
+
+function blueprintControlsHtml(atomId) {
+  const aid = esc(atomId);
+  return '<span class="bp-item-actions">' +
+    '<button type="button" data-bp-move="-1" data-bp-atom="' + aid + '" title="上移" aria-label="上移">' + iconSvg("ic-arrow-up", "ui-icon--xs") + '</button>' +
+    '<button type="button" data-bp-move="1" data-bp-atom="' + aid + '" title="下移" aria-label="下移">' + iconSvg("ic-arrow-down", "ui-icon--xs") + '</button>' +
+    '<button type="button" data-bp-tune="' + aid + '" title="调参" aria-label="调参">' + iconSvg("ic-tune", "ui-icon--xs") + '</button>' +
+    '<button type="button" data-bp-remove="' + aid + '" title="移除" aria-label="移除">' + iconSvg("ic-close", "ui-icon--xs") + '</button>' +
+    '</span>';
+}
+
+function blueprintAtomControls(view, opts) {
+  if (!opts.editable || !view.atomId) return "";
+  if (opts.seenAtoms) {
+    if (opts.seenAtoms.has(view.atomId)) return "";
+    opts.seenAtoms.add(view.atomId);
+  }
+  return blueprintControlsHtml(view.atomId);
+}
+
+function blueprintTunedTag(view, opts) {
+  const overrides = opts.atomOverrides;
+  return (view.atomId && overrides && overrides[view.atomId])
+    ? '<span class="bp-tuned-tag">已调参</span>' : "";
+}
+
+function blueprintUrlMeta(urlInfo) {
+  if (!urlInfo || !urlInfo.text) return "";
+  return '<div class="bp-meta" title="' + esc(urlInfo.fullText) + '">' + esc(urlInfo.text) + '</div>';
+}
+
+function renderBlueprintSingleCard(entry, opts) {
+  const view = entry.view;
+  const urls = blueprintUrlsForEntries([entry], opts.fallbackUrl);
+  const urlInfo = blueprintFormatUrlList(urls);
+  const tooltip = blueprintStageTooltip(view, entry.seq) + (urls.length ? " · " + urls.join(", ") : "");
+  const title = view.atomTitle || view.rawName || view.profile || "未命名阶段";
+  const tags = [];
+  if (view.atomTitle && view.stageLabel) tags.push('<span class="bp-stage-tag">' + esc(view.stageLabel) + '</span>');
+  const tuned = blueprintTunedTag(view, opts);
+  if (tuned) tags.push(tuned);
+  const controls = blueprintAtomControls(view, opts);
+  const metaBits = [view.rawName];
+  if (opts.includeNode && view.nodeId) metaBits.push(view.nodeId);
+  metaBits.push(blueprintParamText(view), view.engine);
+  return '<li class="bp-item">' +
+    '<span class="bp-seq">' + pad2(entry.seq) + '</span>' +
+    '<div class="bp-body">' +
+      '<div class="bp-title-row"><div class="bp-title-main"><strong title="' + esc(tooltip) + '">' + esc(title) + '</strong>' + tags.join("") + '</div>' +
+      '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></span></div>' +
+      '<div class="bp-meta" title="' + esc(tooltip) + '">' + esc(metaBits.filter(Boolean).join(" · ")) + '</div>' +
+      blueprintUrlMeta(urlInfo) +
+    '</div></li>';
+}
+
+function renderBlueprintGroupCard(group, opts) {
+  const entries = group.entries || [];
+  const first = entries[0];
+  const last = entries[entries.length - 1];
+  const view = first.view;
+  const atomId = group.atomId || view.atomId || "";
+  const title = group.atomTitle || view.rawName || atomId || "未命名案例";
+  const urls = blueprintUrlsForEntries(entries, opts.fallbackUrl);
+  const urlInfo = blueprintFormatUrlList(urls);
+  const rangeLabel = first.seq !== last.seq ? (pad2(first.seq) + "–" + pad2(last.seq)) : pad2(first.seq);
+  const engines = Array.from(new Set(entries.map((e) => e.view.engine).filter(Boolean)));
+  const groupTooltip = [
+    title,
+    atomId ? ("原子 " + atomId) : "",
+    entries.length + " 个阶段",
+    entries.map((e) => e.view.rawName).join(" / "),
+    urls.join(", "),
+  ].filter(Boolean).join(" · ");
+  const tuned = blueprintTunedTag(view, opts);
+  const controls = blueprintAtomControls(view, opts);
+  const children = entries.map((entry) => {
+    const v = entry.view;
+    const childUrls = blueprintUrlsForEntries([entry], opts.fallbackUrl);
+    const childTooltip = blueprintStageTooltip(v, entry.seq) + (childUrls.length ? " · " + childUrls.join(", ") : "");
+    const label = v.stageLabel || v.rawName || v.profile || "阶段";
+    const childMeta = [];
+    if (v.stageLabel) childMeta.push(v.rawName);
+    if (opts.includeNode && v.nodeId) childMeta.push(v.nodeId);
+    childMeta.push(blueprintParamText(v));
+    return '<li class="bp-child">' +
+      '<span class="bp-seq bp-seq--sub">' + pad2(entry.seq) + '</span>' +
+      '<div class="bp-body">' +
+        '<div class="bp-child-row"><strong title="' + esc(childTooltip) + '">' + esc(label) + '</strong>' +
+        '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></div>' +
+        '<div class="bp-meta" title="' + esc(childTooltip) + '">' + esc(childMeta.filter(Boolean).join(" · ")) + '</div>' +
+      '</div></li>';
+  }).join("");
+  return '<li class="bp-group">' +
+    '<div class="bp-group-head">' +
+      '<span class="bp-range" title="' + esc("阶段 " + rangeLabel + "，共 " + entries.length + " 个阶段") + '">' + esc(rangeLabel) + '</span>' +
+      '<div class="bp-body">' +
+        '<div class="bp-title-row"><div class="bp-title-main"><strong title="' + esc(groupTooltip) + '">' + esc(title) + '</strong>' +
+        '<span class="bp-stage-tag bp-stage-tag--count">' + esc(entries.length) + ' 阶段</span>' + tuned + '</div>' +
+        '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(blueprintGroupDuration(entries)) + '</span></span></div>' +
+        '<div class="bp-meta" title="' + esc(groupTooltip) + '">' + esc([atomId || view.rawName, engines.join(" / ")].filter(Boolean).join(" · ")) + '</div>' +
+        blueprintUrlMeta(urlInfo) +
+      '</div>' +
+    '</div>' +
+    '<ol class="bp-children">' + children + '</ol>' +
+  '</li>';
+}
+
+function renderBlueprintGroupItems(groups, opts) {
+  const options = opts || {};
+  if (!options.seenAtoms) options.seenAtoms = new Set();
+  const renderOpts = Object.assign({}, options);
+  return (Array.isArray(groups) ? groups : []).map((group) => {
+    const entries = group && Array.isArray(group.entries) ? group.entries : [];
+    if (!entries.length) return "";
+    if (entries.length === 1 || !group.atomTitle) {
+      return entries.map((entry) => renderBlueprintSingleCard(entry, renderOpts)).join("");
+    }
+    return renderBlueprintGroupCard(group, renderOpts);
+  }).join("");
+}
