@@ -14,6 +14,12 @@ const platformUpgradeState = {
   disconnectedCount: 0,
 };
 
+function _puSafeActorHeader() {
+  const raw = String((typeof state !== "undefined" && state.currentUser) || "human").trim();
+  if (!raw || /[^\x20-\x7E]/.test(raw)) return "human";
+  return raw;
+}
+
 function _puFormatBytes(n) {
   const num = Number(n || 0);
   if (!Number.isFinite(num) || num <= 0) return "0 B";
@@ -166,7 +172,9 @@ function renderPlatformUpgradeStatus() {
   }
 
   if (errEl) {
-    const errText = st.error_message || st.error_code || "";
+    const baseErr = st.error_message || st.error_code || "";
+    const tail = String(st.output_tail || "").trim();
+    const errText = tail ? `${baseErr}\n\n${tail.slice(-1200)}` : baseErr;
     if (errText && st.status === "failed") {
       errEl.hidden = false;
       errEl.textContent = errText;
@@ -276,8 +284,7 @@ function handlePlatformInstallerUpload(file) {
   xhr.setRequestHeader("Content-Type", "application/octet-stream");
   const token = getToken();
   if (token) xhr.setRequestHeader("X-Cluster-Token", token);
-  const actor = state.currentUser || "human";
-  if (actor) xhr.setRequestHeader("X-Actor", actor);
+  xhr.setRequestHeader("X-Actor", _puSafeActorHeader());
 
   xhr.upload.onprogress = (ev) => {
     if (ev.lengthComputable && ev.total > 0) {
@@ -341,7 +348,7 @@ async function handleStartPlatformUpgrade() {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "X-Actor": state.currentUser || "human",
+        "X-Actor": _puSafeActorHeader(),
       },
       body: JSON.stringify({
         package_filename: platformUpgradeState.selectedFilename,
@@ -398,10 +405,11 @@ function wirePlatformUpgradeEvents() {
   });
   $("btn-pu-open-rollout")?.addEventListener("click", (ev) => {
     const rolloutId = ev.currentTarget?.dataset?.rolloutId;
-    if (rolloutId && typeof openUpgradeProgressModal === "function") {
-      const dlg = $("platform-upgrade-dialog");
-      if (dlg?.open) dlg.close();
-      openUpgradeProgressModal(rolloutId);
+    if (!rolloutId) return;
+    const dlg = $("platform-upgrade-dialog");
+    if (dlg?.open) dlg.close();
+    if (typeof openUpgradeProgressById === "function") {
+      void openUpgradeProgressById(rolloutId);
     }
   });
 }

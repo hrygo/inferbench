@@ -304,6 +304,52 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
             extra_headers={"X-Filename": target_name},
         )
 
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/installer-packages")
+
+    def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
+        target_name = (filename or file_path.name).strip()
+        qs = urllib.parse.quote(target_name)
+        return self.upload_bytes(
+            f"/v1/system/installer-packages/upload?filename={qs}",
+            file_path.read_bytes(),
+            extra_headers={"X-Filename": target_name},
+            timeout_sec=600.0,
+        )
+
+    def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/system/platform-upgrade", body=payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/platform-upgrade/status")
+
+    def wait_platform_upgrade(
+        self,
+        *,
+        max_wait: float = 90.0,
+        poll_interval_sec: float = 2.0,
+    ) -> dict[str, Any]:
+        """Poll Control Plane platform upgrade status, tolerating restart reconnects."""
+
+        import time
+
+        clamped = min(300.0, max(0.5, float(max_wait)))
+        deadline = time.monotonic() + clamped
+        terminal = {"succeeded", "failed", "rolled_back", "idle"}
+        last_state: dict[str, Any] = {"status": "restarting", "active": True}
+        while True:
+            try:
+                last_state = self.get_platform_upgrade_status()
+                if str(last_state.get("status") or "").lower() in terminal:
+                    return last_state
+            except ControlApiError as exc:
+                if exc.status_code not in (0, 502, 503, 504):
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return last_state
+            time.sleep(min(max(0.1, float(poll_interval_sec)), remaining))
+
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request_json("POST", "/v1/nodes/ssh-test", body=payload)
 

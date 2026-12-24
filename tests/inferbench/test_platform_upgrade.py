@@ -44,6 +44,7 @@ def _build_installer_tarball(
     }
     entries: dict[str, bytes] = {
         "inferbench-installer/manifest.json": json.dumps(manifest).encode("utf-8"),
+        "inferbench-installer/deploy/install-inferbench.sh": b"#!/usr/bin/env bash\nexit 0\n",
         "inferbench-installer/deploy/install-control.sh": b"#!/usr/bin/env bash\nexit 0\n",
         "inferbench-installer/deploy/install-agent.sh": b"#!/usr/bin/env bash\nexit 0\n",
     }
@@ -274,10 +275,13 @@ def test_b1_platform_upgrade_lifecycle_mutex_finalize_and_reconcile(tmp_path: Pa
         assert r_ota.status_code == 409
         assert r_ota.json()["code"] == "PLATFORM_UPGRADE_IN_PROGRESS"
 
-        # Readiness endpoint reflects active platform upgrade
+        # Readiness endpoint reflects active platform upgrade and its upgrade_id (P0-2)
         r_ready = client.get("/v1/system/upgrade-readiness", headers=hdrs)
         assert r_ready.status_code == 200
-        assert r_ready.json()["platform_upgrade_active"] is True
+        ready_body = r_ready.json()
+        assert ready_body["ready"] is False
+        assert ready_body["platform_upgrade_active"] is True
+        assert ready_body["active_platform_upgrade_id"] == job["upgrade_id"]
 
         # Finalize requires raw cluster token (non-cluster user rejected with 401)
         user = svc.create_user(name="bob")
@@ -451,3 +455,283 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
         assert resp.status_code == 200
         assert f"app-platform-upgrade.js?v={__version__}-20261224r1" in resp.text
         assert f"app-core.js?v={__version__}-20261224r35" in resp.text
+
+
+def test_p0_p1_closed_loop_worker_port_gate_webui_and_cli(tmp_path: Path, monkeypatch: Any) -> None:
+    import argparse
+    import os
+    import subprocess
+    import sys
+
+    from inferbench.application.platform_upgrade import _default_control_url, _inspect_installer_tarball
+    from inferbench.interfaces.cli.cmd_api_upgrade import (
+        UPGRADE_API_ACTIONS,
+        dispatch_upgrade_api,
+        register_upgrade_api_subparsers,
+    )
+
+    # P0-3: _default_control_url prefers INFERBENCH_CONTROL_PORT and defaults to 8800
+    monkeypatch.delenv("INFERBENCH_CONTROL_URL", raising=False)
+    monkeypatch.delenv("INFERBENCH_CONTROL_PORT", raising=False)
+    monkeypatch.delenv("INFERBENCH_PORT", raising=False)
+    assert _default_control_url().endswith(":8800")
+    monkeypatch.setenv("INFERBENCH_PORT", "8780")
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "8811")
+    assert _default_control_url().endswith(":8811")
+
+    # P1-1: archive missing install-inferbench.sh is rejected
+    arch = _host_arch()
+    bad_tar = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in {
+            "kit_manifest.json": json.dumps(
+                {"role": "all", "arch": arch, "inferbench_version": "1.7.0"}
+            ).encode("utf-8"),
+            "deploy/install-control.sh": b"#!/usr/bin/env bash\nexit 0\n",
+        }.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+    bad_tar.write_bytes(buf.getvalue())
+    try:
+        _inspect_installer_tarball(bad_tar, expected_arch=arch)
+        raise AssertionError("Expected MISSING_UNIFIED_INSTALLER")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "MISSING_UNIFIED_INSTALLER"
+
+    # P0-1 & P1-1: rendered Python worker invokes install-inferbench.sh with explicit paths,
+    # redacts tokens from output_tail, and posts finalize via stdlib urllib (zero curl)
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18800")
+    monkeypatch.setenv("INFERBENCH_INSTALL_ROOT", str(tmp_path / "opt-ib"))
+    monkeypatch.setenv("INFERBENCH_ENV_DIR", str(tmp_path / "etc-ib"))
+    monkeypatch.setenv("INFERBENCH_SERVICE_MANAGER", "process")
+
+    svc = _make_service(tmp_path)
+    args_dump = tmp_path / "captured_args.txt"
+    finalize_dump = tmp_path / "captured_finalize.json"
+    fake_installer = (
+        "#!/usr/bin/env bash\n"
+        f"printf '%s\n' \"$@\" > {args_dump}\n"
+        "echo 'upgrading with cluster-secret-token and ib_user_secret_123'\n"
+        "exit 0\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_installer},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_test123"}, pkg_path)
+    cfg["use_sudo"] = False
+    assert "--kit-tar" in cfg["installer_args"]
+    assert "--yes" in cfg["installer_args"]
+    assert "--platform-upgrade-id" in cfg["installer_args"]
+    assert "plat_test123" in cfg["installer_args"]
+    assert "--install-root" in cfg["installer_args"]
+    assert "--env-dir" in cfg["installer_args"]
+    assert "--service-manager" in cfg["installer_args"]
+    assert "--upgrade" not in cfg["installer_args"]
+
+    token_file = Path(str(cfg["token_file"]))
+    token_file.write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker.py"
+    script_text = svc.platform_upgrade._render_worker_script(cfg)
+    assert "curl" not in script_text
+    worker_path.write_text(script_text, encoding="utf-8")
+
+    # Intercept urllib.request.build_opener via sitecustomize so this test works offline/sandboxed
+    site_dir = tmp_path / "site_stub"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import json, os, urllib.request\n"
+        "class _FakeResp:\n"
+        "    status = 200\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def read(self): return b'{\"status\":\"succeeded\"}'\n"
+        "class _FakeOpener:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        out = {\n"
+        "            'url': req.full_url,\n"
+        "            'token': req.get_header('X-cluster-token'),\n"
+        "            'body': json.loads((req.data or b'{}').decode('utf-8')),\n"
+        "        }\n"
+        "        with open(os.environ['TEST_FINALIZE_DUMP'], 'w', encoding='utf-8') as f:\n"
+        "            json.dump(out, f)\n"
+        "        return _FakeResp()\n"
+        "urllib.request.build_opener = lambda *a, **kw: _FakeOpener()\n",
+        encoding="utf-8",
+    )
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(site_dir),
+        "TEST_FINALIZE_DUMP": str(finalize_dump),
+    }
+    proc = subprocess.run([sys.executable, str(worker_path)], env=env, check=False, timeout=15)
+    assert proc.returncode == 0
+    assert not token_file.exists()
+    assert not worker_path.exists()
+    captured_args = args_dump.read_text(encoding="utf-8").splitlines()
+    assert "--kit-tar" in captured_args and str(pkg_path.resolve()) in captured_args
+    assert "--platform-upgrade-id" in captured_args and "plat_test123" in captured_args
+    captured_fin = json.loads(finalize_dump.read_text(encoding="utf-8"))
+    assert captured_fin["url"].endswith(":18800/v1/system/platform-upgrade/finalize")
+    assert captured_fin["token"] == "cluster-secret-token"
+    fin_body = captured_fin["body"]
+    assert fin_body["status"] == "succeeded"
+    assert "cluster-secret-token" not in fin_body["output_tail"]
+    assert "ib_user_secret_123" not in fin_body["output_tail"]
+    assert "***" in fin_body["output_tail"]
+
+    # P0-4 & P0-5: Web UI ASCII X-Actor helper and openUpgradeProgressById wiring
+    pu_js = (REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js").read_text(encoding="utf-8")
+    upg_js = (REPO_ROOT / "inferbench/interfaces/web_ui/app-upgrade.js").read_text(encoding="utf-8")
+    assert "function _puSafeActorHeader()" in pu_js
+    assert 'xhr.setRequestHeader("X-Actor", _puSafeActorHeader())' in pu_js
+    assert '"X-Actor": _puSafeActorHeader()' in pu_js
+    assert "openUpgradeProgressModal" not in pu_js
+    assert "openUpgradeProgressById(rolloutId)" in pu_js
+    assert "async function openUpgradeProgressById(rolloutId)" in upg_js
+
+    # P0-2: Shell scripts pass syntax check and wire --platform-upgrade-id
+    for script_rel in ("deploy/install-inferbench.sh", "deploy/install-control.sh", ".github/scripts/verify_installer_docker.sh"):
+        res = subprocess.run(["bash", "-n", str(REPO_ROOT / script_rel)], check=False)
+        assert res.returncode == 0, f"bash -n failed for {script_rel}"
+    assert "--platform-upgrade-id" in (REPO_ROOT / "deploy/install-inferbench.sh").read_text(encoding="utf-8")
+    assert "active_platform_upgrade_id" in (REPO_ROOT / "deploy/install-control.sh").read_text(encoding="utf-8")
+
+    # P1-3: CLI registers and dispatches platform upgrade actions
+    for action in ("installer-packages", "upload-installer-package", "platform-upgrade", "platform-upgrade-status"):
+        assert action in UPGRADE_API_ACTIONS
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="api_action")
+    register_upgrade_api_subparsers(sub, lambda a: a)
+    ns = parser.parse_args(["platform-upgrade", "--package-filename", f"inferbench-installer-{arch}-1.7.0.tar.gz"])
+
+    class _StubClient:
+        def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+            return {"status": "running", "package_filename": payload["package_filename"]}
+
+    res_payload, rc = dispatch_upgrade_api(_StubClient(), ns)
+    assert rc == 0
+    assert res_payload["status"] == "running"
+
+
+def test_p0_2_control_upgrade_gate_self_upgrade_bypass_and_fail_closed(tmp_path: Path) -> None:
+    import os
+    import subprocess
+    import sys
+
+    control_text = (REPO_ROOT / "deploy" / "install-control.sh").read_text(encoding="utf-8")
+    start = control_text.index("control_upgrade_gate() {")
+    end = control_text.index("\n}\n", start) + 3
+    gate_fn = control_text[start:end]
+
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "inferbench-control.pid").write_text("999999\n", encoding="utf-8")
+    fakebin = tmp_path / "fakebin"
+    fakebin.mkdir()
+    systemctl = fakebin / "systemctl"
+    systemctl.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8")
+    systemctl.chmod(0o755)
+
+    site_dir = tmp_path / "gate_site"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import os, urllib.request\n"
+        "class _FakeResp:\n"
+        "    status = 200\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def read(self): return os.environ['MOCK_READINESS_JSON'].encode('utf-8')\n"
+        "class _FakeOpener:\n"
+        "    def open(self, req, timeout=5.0): return _FakeResp()\n"
+        "urllib.request.build_opener = lambda *a, **kw: _FakeOpener()\n",
+        encoding="utf-8",
+    )
+
+    helper = tmp_path / "gate.sh"
+    helper.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + gate_fn
+        + f"\nRUN_DIR={run_dir!s}\nRUNTIME_PYTHON={sys.executable!s}\n"
+        + "CONTROL_PORT=8800\nCLUSTER_TOKEN=tok\nOLD_CONTROL_PORT=8800\nOLD_CLUSTER_TOKEN=tok\n"
+        + 'FORCE_RESTART_RUNNING=0\nPLATFORM_UPGRADE_ID="${TEST_UPGRADE_ID:-}"\n'
+        + "control_upgrade_gate\n",
+        encoding="utf-8",
+    )
+
+    def _run_gate(readiness: dict[str, Any], upgrade_id: str) -> subprocess.CompletedProcess[str]:
+        env = {
+            **os.environ,
+            "PATH": f"{fakebin}:{os.environ.get('PATH', '')}",
+            "PYTHONPATH": str(site_dir),
+            "MOCK_READINESS_JSON": json.dumps(readiness),
+            "TEST_UPGRADE_ID": upgrade_id,
+        }
+        return subprocess.run(["bash", str(helper)], env=env, capture_output=True, text=True, check=False)
+
+    # 1. Matching self-upgrade with zero real workloads -> passes (exit 0)
+    r_ok = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+        },
+        "plat_abc",
+    )
+    assert r_ok.returncode == 0, r_ok.stderr
+
+    # 2. External CLI caller without --platform-upgrade-id -> fails closed (exit 3)
+    r_no_id = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+        },
+        "",
+    )
+    assert r_no_id.returncode == 3
+
+    # 3. Mismatched --platform-upgrade-id -> fails closed (exit 3)
+    r_wrong_id = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+        },
+        "plat_other",
+    )
+    assert r_wrong_id.returncode == 3
+
+    # 4. Matching self-upgrade but real in-flight experiment exists -> fails closed (exit 3)
+    r_busy = _run_gate(
+        {
+            "ready": False,
+            "platform_upgrade_active": True,
+            "active_platform_upgrade_id": "plat_abc",
+            "running_experiments": [{"experiment_id": "exp-1"}],
+            "active_rollouts": [],
+            "active_deployments": [],
+            "active_exports": [],
+        },
+        "plat_abc",
+    )
+    assert r_busy.returncode == 3
+    assert "running_experiments=1" in r_busy.stderr

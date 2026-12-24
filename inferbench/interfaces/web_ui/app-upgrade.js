@@ -383,6 +383,17 @@ function openUpgradeProgress(rollout) {
   }
 }
 
+async function openUpgradeProgressById(rolloutId) {
+  const id = String(rolloutId || "").trim();
+  if (!id) return;
+  try {
+    const rollout = await fetchJson("/v1/nodes/upgrade-rollouts/" + encodeURIComponent(id));
+    openUpgradeProgress(rollout);
+  } catch (err) {
+    showToast("获取 Agent 升级批次失败：" + friendlyError(err), "error");
+  }
+}
+
 async function runUpgradeAction(action) {
   const rollout = upgradeUi.rollout;
   if (!rollout || !rollout.rollout_id) return;

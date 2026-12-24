@@ -374,5 +374,41 @@ for node_id in ("control-node", "node-ssh", "node-agent"):
     node = nodes[node_id]
     assert node["status"] == "online", node
     assert node["arch"] == expected_arch, node
-print("Docker installer smoke passed: 3 nodes online, all doctor --strict checks PASS")
+' "$EXPECTED_ARCH"
+
+echo "[7/7] Verifying in-place Control Plane platform upgrade closed loop ..."
+docker exec "$CONTROL" sh -c '
+set -eu
+set -a
+. /etc/inferbench/control.env
+set +a
+inferbench api platform-upgrade --package-filename "$1" --wait --max-wait 120
+' sh "$INSTALLER_NAME" | python3 -c '
+import json
+import sys
+
+data = json.load(sys.stdin)
+assert data.get("status") == "succeeded", data
+assert data.get("package_filename") == sys.argv[1], data
+' "$INSTALLER_NAME"
+
+docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench doctor --strict' \
+  | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
+docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service control status >/dev/null
+docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service agent status >/dev/null
+
+docker exec "$CONTROL" sh -c \
+  'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
+  | python3 -c '
+import json
+import sys
+
+expected_arch = sys.argv[1]
+nodes = {node["node_id"]: node for node in json.load(sys.stdin)}
+for node_id in ("control-node", "node-ssh", "node-agent"):
+    assert node_id in nodes, (node_id, nodes)
+    node = nodes[node_id]
+    assert node["status"] == "online", node
+    assert node["arch"] == expected_arch, node
+print("Docker installer smoke passed: 3 nodes online, in-place platform upgrade succeeded, all doctor --strict checks PASS")
 ' "$EXPECTED_ARCH"

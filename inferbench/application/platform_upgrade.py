@@ -9,9 +9,9 @@ import os
 import platform
 import posixpath
 import re
-import shlex
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import threading
@@ -70,7 +70,11 @@ def _default_control_url() -> str:
     env_url = os.environ.get("INFERBENCH_CONTROL_URL", "").strip()
     if env_url:
         return env_url.rstrip("/")
-    port = os.environ.get("INFERBENCH_PORT", "").strip() or "8780"
+    port = (
+        os.environ.get("INFERBENCH_CONTROL_PORT", "").strip()
+        or os.environ.get("INFERBENCH_PORT", "").strip()
+        or "8800"
+    )
     return "://".join(("http", f"127.0.0.1:{port}"))
 
 
@@ -87,6 +91,7 @@ def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) 
 
     manifest_data: dict[str, Any] | None = None
     has_install_control = False
+    has_install_inferbench = False
     with tf:
         for member in tf.getmembers():
             member_path = Path(member.name)
@@ -122,6 +127,8 @@ def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) 
             norm_parts = [p for p in member_path.parts if p not in ("", ".")]
             if norm_parts and norm_parts[-1] == "install-control.sh":
                 has_install_control = True
+            if norm_parts and norm_parts[-1] == "install-inferbench.sh":
+                has_install_inferbench = True
             if norm_parts and norm_parts[-1] in {"manifest.json", "kit_manifest.json"} and len(norm_parts) <= 2 and member.isfile():
                 raw_file = tf.extractfile(member)
                 if raw_file is not None:
@@ -146,6 +153,12 @@ def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) 
         raise PlatformUpgradeError(
             "MISSING_CONTROL_INSTALLER",
             "Installer archive does not contain install-control.sh (expected All-in-One installer)",
+            status_code=422,
+        )
+    if not has_install_inferbench:
+        raise PlatformUpgradeError(
+            "MISSING_UNIFIED_INSTALLER",
+            "Installer archive does not contain install-inferbench.sh (expected All-in-One installer)",
             status_code=422,
         )
 
@@ -263,12 +276,17 @@ class PlatformUpgradeService:
             pass
         os.replace(tmp, self._state_path)
 
-    def is_active(self) -> bool:
+    def active_upgrade_id(self) -> str:
         with self._lock:
             state = self._load_state()
             if not state:
-                return False
-            return str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                return ""
+            if str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+                return str(state.get("upgrade_id") or "")
+            return ""
+
+    def is_active(self) -> bool:
+        return bool(self.active_upgrade_id())
 
     def _metadata_path(self, package_path: Path) -> Path:
         return package_path.with_name(package_path.name + ".meta.json")
@@ -543,7 +561,7 @@ class PlatformUpgradeService:
                     "PRIVILEGE_REQUIRED",
                     "Control Plane process lacks root or passwordless sudo privileges to execute in-place upgrade",
                     status_code=403,
-                    hint="请以 root 运行控制面或配置免密 sudo 后重试，或在控制面宿主机手工执行 install-control.sh --upgrade",
+                    hint="请以 root 运行控制面或配置免密 sudo 后重试，或在控制面宿主机手工执行 install-inferbench.sh --kit-tar <安装包>",
                 )
 
             upgrade_id = generate_id("plat")
@@ -603,79 +621,214 @@ class PlatformUpgradeService:
         )
         return dict(state)
 
-    def _default_launch_upgrade(self, state: dict[str, Any], package_path: Path) -> None:
-        """Spawn a detached shell helper outside the control plane cgroup."""
+    def _build_worker_config(self, state: dict[str, Any], package_path: Path) -> dict[str, Any]:
         upgrade_id = str(state["upgrade_id"])
         control_url = _default_control_url()
         finalize_url = f"{control_url}/v1/system/platform-upgrade/finalize"
-        token_file = self.state_dir / f".plat_token_{upgrade_id}"
+        use_sudo = not (callable(getattr(os, "geteuid", None)) and os.geteuid() == 0)
+        installer_args: list[str] = [
+            "--kit-tar",
+            str(package_path.resolve()),
+            "--yes",
+            "--platform-upgrade-id",
+            upgrade_id,
+            "--state-dir",
+            str(self.state_dir.resolve()),
+        ]
+        install_root = os.environ.get("INFERBENCH_INSTALL_ROOT", "").strip()
+        if install_root:
+            installer_args.extend(["--install-root", install_root])
+        env_dir = os.environ.get("INFERBENCH_ENV_DIR", "").strip()
+        if env_dir:
+            installer_args.extend(["--env-dir", env_dir])
+        service_manager = os.environ.get("INFERBENCH_SERVICE_MANAGER", "").strip()
+        if service_manager in {"auto", "systemd", "process", "none"}:
+            installer_args.extend(["--service-manager", service_manager])
+        return {
+            "upgrade_id": upgrade_id,
+            "package_path": str(package_path.resolve()),
+            "finalize_url": finalize_url,
+            "token_file": str((self.state_dir / f".plat_token_{upgrade_id}").resolve()),
+            "log_file": str((self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()),
+            "tmp_base": str(Path(tempfile.gettempdir())),
+            "use_sudo": use_sudo,
+            "installer_args": installer_args,
+        }
+
+    @staticmethod
+    def _render_worker_script(config: Mapping[str, Any]) -> str:
+        cfg_json = json.dumps(dict(config), ensure_ascii=False)
+        return (
+            "#!/usr/bin/env python3\n"
+            "from __future__ import annotations\n\n"
+            "import json\n"
+            "import os\n"
+            "import re\n"
+            "import shutil\n"
+            "import subprocess\n"
+            "import tarfile\n"
+            "import tempfile\n"
+            "import time\n"
+            "import urllib.error\n"
+            "import urllib.request\n"
+            "from pathlib import Path\n\n"
+            f"CFG = json.loads({cfg_json!r})\n\n"
+            "def _redact(text: str, token: str) -> str:\n"
+            "    out = text\n"
+            "    if token:\n"
+            "        out = out.replace(token, '***')\n"
+            "    out = re.sub(r'\\b(?:ib|ibnode)_[A-Za-z0-9._-]+\\b', '***', out)\n"
+            "    out = re.sub(r'(?i)(X-Cluster-Token\\s*[:=]\\s*)\\S+', r'\\1***', out)\n"
+            "    return out[-4000:]\n\n"
+            "def _extract_unified_installer(package_path: Path, workdir: Path) -> Path | None:\n"
+            "    with tarfile.open(package_path, 'r:gz') as tf:\n"
+            "        for member in tf.getmembers():\n"
+            "            if not member.isfile():\n"
+            "                continue\n"
+            "            parts = [p for p in Path(member.name).parts if p not in ('', '.')]\n"
+            "            if parts and parts[-1] == 'install-inferbench.sh':\n"
+            "                raw = tf.extractfile(member)\n"
+            "                if raw is None:\n"
+            "                    continue\n"
+            "                target = workdir / 'install-inferbench.sh'\n"
+            "                target.write_bytes(raw.read())\n"
+            "                os.chmod(target, 0o700)\n"
+            "                return target\n"
+            "    return None\n\n"
+            "def main() -> int:\n"
+            "    upgrade_id = str(CFG['upgrade_id'])\n"
+            "    package_path = Path(str(CFG['package_path']))\n"
+            "    finalize_url = str(CFG['finalize_url'])\n"
+            "    token_file = Path(str(CFG['token_file']))\n"
+            "    log_file = Path(str(CFG['log_file']))\n"
+            "    token = token_file.read_text(encoding='utf-8').strip() if token_file.is_file() else ''\n"
+            "    workdir = Path(tempfile.mkdtemp(prefix=f'inferbench-plat-{upgrade_id}-', dir=str(CFG['tmp_base'])))\n"
+            "    status = 'succeeded'\n"
+            "    error_code = ''\n"
+            "    error_message = ''\n"
+            "    try:\n"
+            "        installer = _extract_unified_installer(package_path, workdir)\n"
+            "        if installer is None:\n"
+            "            status = 'failed'\n"
+            "            error_code = 'MISSING_UNIFIED_INSTALLER'\n"
+            "            error_message = 'install-inferbench.sh not found in installer archive'\n"
+            "            with log_file.open('a', encoding='utf-8') as lf:\n"
+            "                lf.write(error_message + '\\n')\n"
+            "        else:\n"
+            "            cmd: list[str] = []\n"
+            "            if bool(CFG.get('use_sudo')):\n"
+            "                cmd.extend(['sudo', '-n'])\n"
+            "            cmd.extend(['bash', str(installer), *[str(a) for a in CFG['installer_args']]])\n"
+            "            with log_file.open('a', encoding='utf-8') as lf:\n"
+            "                proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, check=False)\n"
+            "            if proc.returncode != 0:\n"
+            "                status = 'failed'\n"
+            "                error_code = 'INSTALLER_FAILED'\n"
+            "                error_message = f'install-inferbench.sh exited with code {proc.returncode}'\n"
+            "    except Exception as exc:\n"
+            "        status = 'failed'\n"
+            "        error_code = 'WORKER_EXCEPTION'\n"
+            "        error_message = str(exc)\n"
+            "        try:\n"
+            "            with log_file.open('a', encoding='utf-8') as lf:\n"
+            "                lf.write(f'worker exception: {exc}\\n')\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    finally:\n"
+            "        shutil.rmtree(workdir, ignore_errors=True)\n"
+            "        try:\n"
+            "            token_file.unlink(missing_ok=True)\n"
+            "        except OSError:\n"
+            "            pass\n\n"
+            "    output_tail = ''\n"
+            "    try:\n"
+            "        if log_file.is_file():\n"
+            "            raw_log = log_file.read_bytes()[-16384:].decode('utf-8', errors='replace')\n"
+            "            output_tail = _redact(raw_log, token)\n"
+            "    except OSError:\n"
+            "        output_tail = ''\n\n"
+            "    payload = json.dumps(\n"
+            "        {\n"
+            "            'upgrade_id': upgrade_id,\n"
+            "            'status': status,\n"
+            "            'error_code': error_code,\n"
+            "            'error_message': error_message,\n"
+            "            'output_tail': output_tail,\n"
+            "        },\n"
+            "        ensure_ascii=False,\n"
+            "    ).encode('utf-8')\n"
+            "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
+            "    for _ in range(15):\n"
+            "        req = urllib.request.Request(\n"
+            "            finalize_url,\n"
+            "            data=payload,\n"
+            "            headers={'Content-Type': 'application/json', 'X-Cluster-Token': token},\n"
+            "            method='POST',\n"
+            "        )\n"
+            "        try:\n"
+            "            with opener.open(req, timeout=10.0) as resp:\n"
+            "                if 200 <= resp.status < 300:\n"
+            "                    break\n"
+            "        except (urllib.error.URLError, OSError):\n"
+            "            pass\n"
+            "        time.sleep(2.0)\n\n"
+            "    try:\n"
+            "        Path(__file__).unlink(missing_ok=True)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    return 0 if status == 'succeeded' else 1\n\n"
+            "if __name__ == '__main__':\n"
+            "    raise SystemExit(main())\n"
+        )
+
+    def _default_launch_upgrade(self, state: dict[str, Any], package_path: Path) -> None:
+        """Spawn a detached stdlib-only Python worker outside the control plane cgroup."""
+        upgrade_id = str(state["upgrade_id"])
+        config = self._build_worker_config(state, package_path)
+        token_file = Path(str(config["token_file"]))
         token_file.write_text(self._cluster_token, encoding="utf-8")
         try:
             os.chmod(token_file, 0o600)
         except OSError:
             pass
 
-        log_path = self.state_dir / f"platform_upgrade_{upgrade_id}.log"
-        prefix = "" if (callable(getattr(os, "geteuid", None)) and os.geteuid() == 0) else "sudo -n "
-        script = "\n".join(
-            [
-                "#!/usr/bin/env bash",
-                "set -euo pipefail",
-                f"WORKDIR=$(mktemp -d {shlex.quote(str(Path(tempfile.gettempdir()) / f'inferbench-plat-{upgrade_id}-XXXXXX'))})",
-                f"TOKEN_FILE={shlex.quote(str(token_file))}",
-                f"LOG_FILE={shlex.quote(str(log_path))}",
-                "cleanup() { rm -rf \"$WORKDIR\" \"$TOKEN_FILE\"; }",
-                "trap cleanup EXIT",
-                f"tar -xzf {shlex.quote(str(package_path))} -C \"$WORKDIR\"",
-                "INSTALLER=$(find \"$WORKDIR\" -maxdepth 3 -name install-control.sh -type f | head -n 1)",
-                "if [ -z \"$INSTALLER\" ]; then echo 'install-control.sh not found' >>\"$LOG_FILE\"; exit 2; fi",
-                "STATUS=succeeded",
-                "ERR_CODE=''",
-                "ERR_MSG=''",
-                f"if ! {prefix}bash \"$INSTALLER\" --upgrade --yes >>\"$LOG_FILE\" 2>&1; then",
-                "  STATUS=failed",
-                "  ERR_CODE=INSTALLER_FAILED",
-                "  ERR_MSG='install-control.sh exited non-zero'",
-                "fi",
-                "TOKEN=$(cat \"$TOKEN_FILE\" 2>/dev/null || true)",
-                "PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({\"upgrade_id\":sys.argv[1],\"status\":sys.argv[2],\"error_code\":sys.argv[3],\"error_message\":sys.argv[4]}))' "
-                f"{shlex.quote(upgrade_id)} \"$STATUS\" \"$ERR_CODE\" \"$ERR_MSG\")",
-                "for _ in 1 2 3 4 5 6 7 8 9 10; do",
-                f"  if curl -fsS -X POST -H 'Content-Type: application/json' -H \"X-Cluster-Token: $TOKEN\" --data \"$PAYLOAD\" {shlex.quote(finalize_url)} >/dev/null 2>&1; then",
-                "    break",
-                "  fi",
-                "  sleep 2",
-                "done",
-            ]
-        )
-        helper_path = self.state_dir / f".plat_worker_{upgrade_id}.sh"
-        helper_path.write_text(script + "\n", encoding="utf-8")
+        helper_path = self.state_dir / f".plat_worker_{upgrade_id}.py"
+        helper_path.write_text(self._render_worker_script(config), encoding="utf-8")
         os.chmod(helper_path, 0o700)
 
-        if shutil.which("systemd-run"):
+        py_exec = sys.executable or shutil.which("python3") or "python3"
+        if (
+            callable(getattr(os, "geteuid", None))
+            and os.geteuid() == 0
+            and Path("/run/systemd/system").is_dir()
+            and shutil.which("systemd-run")
+        ):
+            unit_name = f"inferbench-plat-{upgrade_id}"
+            if shutil.which("systemctl"):
+                subprocess.run(
+                    ["systemctl", "reset-failed", f"{unit_name}.service"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
             cmd = [
                 "systemd-run",
                 "--quiet",
+                "--no-block",
                 "--collect",
-                f"--unit=inferbench-plat-{upgrade_id}",
-                "bash",
+                f"--unit={unit_name}",
+                py_exec,
                 str(helper_path),
             ]
-            subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-                close_fds=True,
-            )
         else:
-            subprocess.Popen(
-                ["bash", str(helper_path)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-                close_fds=True,
-            )
+            cmd = [py_exec, str(helper_path)]
+        subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
 
     def _maybe_trigger_agent_ota(self, state: dict[str, Any]) -> None:
         if not state.get("auto_upgrade_agents") or state.get("rollout_id"):
