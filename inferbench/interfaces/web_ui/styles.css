@@ -2134,11 +2134,9 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .modal--lg, .node-dialog { width: min(680px, calc(100vw - 32px)); max-height: min(88dvh, 720px); }
 .modal--xl { width: min(780px, calc(100vw - 32px)); max-height: min(88dvh, 720px); }
 
-@media (prefers-reduced-motion: no-preference) {
-  .action-dialog { transform: translateY(8px) scale(0.98); }
-  .action-dialog[open]:not([data-closing]) { transform: translateY(0) scale(1); }
-  @starting-style { .action-dialog[open]:not([data-closing]) { transform: translateY(8px) scale(0.98); } }
-}
+.action-dialog { transform: translateY(8px) scale(0.98); }
+.action-dialog[open]:not([data-closing]) { transform: translateY(0) scale(1); }
+@starting-style { .action-dialog[open]:not([data-closing]) { transform: translateY(8px) scale(0.98); } }
 
 /* Unified 3-Zone Pinned Modal Shell */
 .modal-shell {
@@ -2338,11 +2336,9 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   margin: 0 0 0 auto; border-left: 1px solid var(--border-default);
   background: var(--surface-card); box-shadow: var(--shadow-lg);
 }
-@media (prefers-reduced-motion: no-preference) {
-  .detail-dialog { transform: translateX(32px); }
-  .detail-dialog[open]:not([data-closing]) { transform: translateX(0); }
-  @starting-style { .detail-dialog[open]:not([data-closing]) { transform: translateX(32px); } }
-}
+.detail-dialog { transform: translateX(32px); }
+.detail-dialog[open]:not([data-closing]) { transform: translateX(0); }
+@starting-style { .detail-dialog[open]:not([data-closing]) { transform: translateX(32px); } }
 .detail-shell { display: flex; flex-direction: column; height: 100%; }
 .detail-header {
   display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3);
@@ -2620,15 +2616,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   .overview-run-time { display: none; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  html { scroll-behavior: auto; }
-  *, *::before, *::after {
-    scroll-behavior: auto !important;
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
-  }
-}
+/* Always keep motion & visual effects enabled regardless of VDI/Windows OS animation settings */
 
 /* 13. Advanced Orchestration & Live Observability Components (v1.3) */
 .atom-tools-right { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
@@ -3953,19 +3941,39 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 
 /* ============================================================================
-   View Ambient Decorations (Overview Math Backdrop + 8 Unobstructed Header Motifs)
+   View Ambient Decorations (Overview Math Backdrop + 8 UX-Calibrated Motifs)
    ============================================================================ */
-.page-header { position: relative; overflow: hidden; }
+.page-header {
+  position: relative;
+  overflow: hidden;
+}
+.page-header::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background: radial-gradient(ellipse 46% 120% at 54% 50%, var(--accent-soft), transparent 76%);
+  opacity: 0.42;
+}
 .page-header > :not(.page-header-art) { position: relative; z-index: 1; }
 .page-header-art {
   position: absolute;
-  inset: 0 180px 0 210px;
+  inset: 0 clamp(176px, 23vw, 310px) 4px clamp(188px, 25vw, 300px);
   pointer-events: none;
   user-select: none;
   z-index: 0;
   color: var(--accent);
-  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0) 0%, #000 14%, #000 86%, rgba(0, 0, 0, 0) 100%);
-  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0) 0%, #000 14%, #000 86%, rgba(0, 0, 0, 0) 100%);
+  opacity: 0.90;
+  -webkit-mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0) 0%, #000 12%, #000 88%, rgba(0, 0, 0, 0) 100%);
+  mask-image: linear-gradient(90deg, rgba(0, 0, 0, 0) 0%, #000 12%, #000 88%, rgba(0, 0, 0, 0) 100%);
+}
+:root[data-theme="dark"] .page-header-art { opacity: 0.78; }
+:root[data-theme="dark"] .page-header::before { opacity: 0.30; }
+
+@keyframes ib-motif-enter {
+  from { opacity: 0; transform: translateY(2px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .header-motif { display: none; width: 100%; height: 100%; }
 .page-header[data-view="overview"] .header-motif[data-header-art="overview"],
@@ -3975,24 +3983,36 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .page-header[data-view="nodes"] .header-motif[data-header-art="nodes"],
 .page-header[data-view="services"] .header-motif[data-header-art="services"],
 .page-header[data-view="topology"] .header-motif[data-header-art="topology"],
-.page-header[data-view="activity"] .header-motif[data-header-art="activity"] { display: block; }
+.page-header[data-view="activity"] .header-motif[data-header-art="activity"] {
+  display: block;
+  animation: ib-motif-enter 220ms ease-out both;
+}
+
 .hero-banner-art .hero-panel-math { color: var(--hero-accent); }
 .hero-banner-art .hero-panel-math .math-twinkle { opacity: 0.24; }
-.study-header-card { position: relative; overflow: hidden; }
-.study-header-card > :not(.study-card-art) { position: relative; z-index: 1; }
+:root[data-theme="dark"] .hero-banner-art .hero-panel-math { opacity: 0.86; }
+
+.study-header-card, .study-empty-hero { position: relative; overflow: hidden; }
+.study-header-card > :not(.study-card-art),
+.study-empty-hero > :not(.study-empty-art) { position: relative; z-index: 1; }
 .study-card-art {
   position: absolute; top: 0; right: 0; width: 320px; height: 112px;
   color: var(--accent); pointer-events: none; user-select: none; z-index: 0;
+  opacity: 0.92;
   -webkit-mask-image: linear-gradient(225deg, #000 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0) 100%);
   mask-image: linear-gradient(225deg, #000 0%, rgba(0, 0, 0, 0.55) 55%, rgba(0, 0, 0, 0) 100%);
 }
-@media (max-width: 820px) { .page-header-art { inset: 0 90px 0 110px; opacity: 0.7; } }
-@media (prefers-reduced-motion: reduce) {
-  .page-header-art .math-twinkle,
-  .hero-panel-math .math-twinkle,
-  .page-header-art .topo-flow-quiet,
-  .study-live-dot { animation: none !important; }
+.study-empty-art {
+  position: absolute; inset: 0 0 auto 0; width: 100%; height: 220px;
+  color: var(--accent); pointer-events: none; user-select: none; z-index: 0;
+  -webkit-mask-image: radial-gradient(ellipse 68% 85% at 50% 18%, #000 0%, rgba(0, 0, 0, 0.45) 58%, transparent 100%);
+  mask-image: radial-gradient(ellipse 68% 85% at 50% 18%, #000 0%, rgba(0, 0, 0, 0.45) 58%, transparent 100%);
 }
+@media (max-width: 960px) {
+  .page-header-art { inset: 0 156px 4px 168px; opacity: 0.65; }
+}
+@media (max-width: 720px) {
+  .page-header-art { display: none; }
 }
 
 /* ============================================================================
