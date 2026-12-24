@@ -25,6 +25,7 @@ from inferbench.application.engine_capabilities import (
 )
 from inferbench.application.engine_capabilities import resolve_atom_engine_decision
 from inferbench.domain.models import AtomSpec, LoadGenEngine, LoadMode, ScenarioRecipe
+from inferbench.domain.policies import resolve_acceptance_criteria
 from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
 
 SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
@@ -174,6 +175,8 @@ def _normalize_execution_policy(
         policy["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
     if src.get("slo_tpot_ms") is not None and str(src.get("slo_tpot_ms")).strip() != "":
         policy["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
+    if bool(src.get("ignore_acceptance_criteria")):
+        policy["ignore_acceptance_criteria"] = True
     if recipe_id == "soak_24h_unattended":
         policy.setdefault("soak_duration_sec", 86400)
         policy.setdefault("transient_retry_max", 2)
@@ -200,6 +203,7 @@ def compose_experiment_spec(
     overrides: dict[str, dict[str, Any]] | None = None,
     intensity: str = "standard",
     execution_policy: dict[str, Any] | None = None,
+    acceptance_criteria: Mapping[str, Any] | None = None,
     topology_auto: bool = True,
     routing_overrides: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
@@ -216,6 +220,9 @@ def compose_experiment_spec(
         raise ValueError(f"Unsupported intensity {intensity!r}; supported={sorted(_INTENSITY_SCALES)}")
     scale = _INTENSITY_SCALES[intensity_key]
     policy = _normalize_execution_policy(execution_policy, recipe_id=recipe_id)
+    resolved_criteria = resolve_acceptance_criteria(acceptance_criteria)
+    criteria_dict = resolved_criteria.to_dict()
+    criteria_diff = resolved_criteria.diff_from_standard()
     from inferbench.domain.routing_policy import normalize_legacy_routing_inputs
 
     routing_input = dict(routing_overrides or {})
@@ -265,6 +272,8 @@ def compose_experiment_spec(
             extra["engine_selection_reason"] = decision.reason
             extra["telemetry_level"] = "per_request" if tmpl.profile == "env_probe" else decision.telemetry_level
             extra["execution_policy"] = dict(policy)
+            if criteria_diff:
+                extra["acceptance_criteria"] = dict(criteria_dict)
             for flat_key in (
                 "warmup_requests",
                 "transient_retry_max",
@@ -348,6 +357,8 @@ def compose_experiment_spec(
             f"recipe={recipe_obj.recipe_id if recipe_obj else 'custom'}; "
             f"engine_mode={engine}; intensity={intensity_key}; "
             f"failure_policy={policy['failure_policy']}"
+            + (f"; criteria=custom({len(criteria_diff)})" if criteria_diff else "")
+            + ("; ignore_criteria=true" if policy.get("ignore_acceptance_criteria") else "")
         ),
         "stages": stages,
         "metadata": {
@@ -362,6 +373,8 @@ def compose_experiment_spec(
             ),
             "intensity": intensity_key,
             "execution_policy": policy,
+            "acceptance_criteria": criteria_dict,
+            "acceptance_criteria_overrides": criteria_diff,
         },
     }
     out["target"] = {"node_id": str(node_id or ""), "service_id": str(service_id or "")}

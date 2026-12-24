@@ -1704,6 +1704,7 @@ class ControlPlaneService:
             list_atoms,
             list_recipes,
         )
+        from inferbench.domain.policies import AcceptanceCriteria
 
         control_engines = sorted(self._detect_available_engines(node_id="", load_mode=LoadMode.REMOTE))
         engine_details: dict[str, dict[str, Any]] = {
@@ -1729,6 +1730,7 @@ class ControlPlaneService:
                 eng: spec.to_dict() for eng, spec in ENGINE_CAPABILITY_MATRIX.items()
             },
             "atom_engine_matrix": build_atom_engine_matrix(ATOM_CATALOG),
+            "standard_acceptance_criteria": AcceptanceCriteria.standard().to_dict(),
         }
 
     def compose_experiment(
@@ -1779,6 +1781,7 @@ class ControlPlaneService:
             overrides=payload.get("overrides") or None,
             intensity=str(payload.get("intensity") or "standard"),
             execution_policy=payload.get("execution_policy") or None,
+            acceptance_criteria=payload.get("acceptance_criteria") or None,
             topology_auto=bool(payload.get("topology_auto", True)),
             routing_overrides=payload.get("routing_overrides") or None,
         )

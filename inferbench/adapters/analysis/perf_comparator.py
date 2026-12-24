@@ -6,16 +6,23 @@ from typing import Any
 
 from inferbench.domain.calculators import compute_prefix_cache_speedup, percentile
 from inferbench.domain.models import LoadGenEngine, LoadMode, NormalizedBenchResult, RequestTraceRecord
-from inferbench.domain.policies import evaluate_safety_gates
+from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
 
 
 class PerfComparator:
     """Compares normalized benchmark results and evaluates S1/safety gates."""
 
-    def evaluate_run_summary(self, run_id: str, summary: dict[str, Any]) -> dict[str, Any]:
+    def evaluate_run_summary(
+        self,
+        run_id: str,
+        summary: dict[str, Any],
+        *,
+        criteria: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         norm = self._dict_to_normalized(summary)
-        ev = evaluate_safety_gates(norm)
         src = summary.get("summary") if isinstance(summary.get("summary"), dict) else summary
+        eff_criteria = criteria if criteria is not None else src.get("acceptance_criteria")
+        ev = evaluate_safety_gates(norm, criteria=eff_criteria)
         atomic_insights = src.get("atomic_insights") if isinstance(src.get("atomic_insights"), dict) else {}
         unsupported_metrics = (
             src.get("unsupported_metrics")
@@ -38,6 +45,8 @@ class PerfComparator:
             "retracted_delta": norm.retracted_delta,
             "checks": [c.to_dict() for c in ev.checks],
         }
+        if ev.criteria:
+            res["acceptance_criteria"] = dict(ev.criteria)
         if atomic_insights:
             res["atomic_insights"] = dict(atomic_insights)
         if unsupported_metrics:
@@ -48,7 +57,13 @@ class PerfComparator:
         self,
         baseline_summary: dict[str, Any],
         candidate_summary: dict[str, Any],
+        *,
+        criteria: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        if criteria is not None:
+            base_n = self._dict_to_normalized(baseline_summary)
+            cand_n = self._dict_to_normalized(candidate_summary)
+            return evaluate_s1_topology_ab(base_n, cand_n, criteria=criteria).to_dict()
         from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
         return MultiArmComparator().compare_s1_ab(baseline_summary, candidate_summary)
 
