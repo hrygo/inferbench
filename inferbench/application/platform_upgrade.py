@@ -134,7 +134,7 @@ def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) 
         )
 
     role = str(manifest_data.get("role") or manifest_data.get("kind") or "allinone").strip().lower()
-    if role not in {"allinone", "all-in-one", "all_in_one", "installer", "control", "control_and_agent"}:
+    if role not in {"all", "allinone", "all-in-one", "all_in_one", "installer", "control", "control_and_agent"}:
         raise PlatformUpgradeError(
             "NOT_ALLINONE_INSTALLER",
             f"Archive role '{role}' is not an All-in-One installer package",

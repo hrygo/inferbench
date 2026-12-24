@@ -35,7 +35,7 @@ def _build_installer_tarball(
 ) -> bytes:
     buf = io.BytesIO()
     manifest = {
-        "role": "allinone",
+        "role": "all",  # canonical installer kit_manifest.json role
         "arch": arch or _host_arch(),
         "inferbench_version": version,
         "protocol_version": PROTOCOL_VERSION,
