@@ -50,6 +50,32 @@ class HttpNodeClient:
     def _base_url(self, node: Node, path: str) -> str:
         return urlunparse(("http", f"{node.host_ip}:{node.agent_port}", path, "", "", ""))
 
+    @staticmethod
+    def _extract_http_error_detail(exc: urllib.error.HTTPError, *, max_chars: int = 300) -> str:
+        try:
+            raw = exc.read()
+        except Exception:
+            return ""
+        if not raw:
+            return ""
+        text = raw.decode("utf-8", errors="replace").strip()
+        if not text:
+            return ""
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, dict):
+                detail = parsed.get("detail")
+                if detail is None and isinstance(parsed.get("error"), dict):
+                    detail = parsed["error"].get("message")
+                if isinstance(detail, str) and detail.strip():
+                    text = detail.strip()
+                elif detail is not None:
+                    text = json.dumps(detail, ensure_ascii=False)
+        except Exception:
+            pass
+        text = " ".join(text.split())
+        return text[:max_chars] + ("..." if len(text) > max_chars else "")
+
     def _request_json(
         self,
         node: Node,
@@ -71,11 +97,15 @@ class HttpNodeClient:
                 return json.loads(body) if body.strip() else {}
         except urllib.error.HTTPError as exc:
             retryable = exc.code >= 500 or exc.code == 429
+            detail = self._extract_http_error_detail(exc)
+            msg = f"Node {node.node_id} returned HTTP {exc.code} on {path}"
+            if detail:
+                msg = f"{msg}: {detail}"
             raise NodeTransportError(
                 ErrorEnvelope(
                     layer=ErrorLayer.NODE_AGENT,
                     code=f"AGENT_HTTP_{exc.code}",
-                    message=f"Node {node.node_id} returned HTTP {exc.code} on {path}",
+                    message=msg,
                     retryable=retryable,
                     hint="Check inferbench-agent logs and cluster token.",
                 )
@@ -101,6 +131,19 @@ class HttpNodeClient:
         try:
             with urllib.request.urlopen(req, timeout=max(self._timeout, 60.0)) as resp:  # noqa: S310
                 return resp.read()
+        except urllib.error.HTTPError as exc:
+            detail = self._extract_http_error_detail(exc)
+            msg = f"Node {node.node_id} preflight returned HTTP {exc.code}"
+            if detail:
+                msg = f"{msg}: {detail}"
+            raise NodeTransportError(
+                ErrorEnvelope(
+                    layer=ErrorLayer.NODE_AGENT,
+                    code=f"AGENT_HTTP_{exc.code}",
+                    message=msg,
+                    retryable=exc.code >= 500 or exc.code == 429,
+                )
+            ) from exc
         except Exception as exc:
             raise NodeTransportError(
                 ErrorEnvelope(
