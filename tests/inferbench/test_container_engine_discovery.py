@@ -549,5 +549,61 @@ class TestAgentNetnsMetricsScrape(unittest.TestCase):
         self.assertTrue(by_base["http://10.244.1.10:8000"]["ok"])
 
 
+    def test_explicit_topology_pod_metrics_url_allowed_on_cold_start_while_remote_rejected(self) -> None:
+        runner = _FakeRunner({})
+        collector = _RecordingNetnsCollector()
+        snapshot = _container_snapshot()
+        topo_calls = 0
+
+        def fake_topo(*, node_id: str, caps: dict[str, Any]) -> dict[str, Any]:
+            nonlocal topo_calls
+            topo_calls += 1
+            return snapshot
+
+        pod_ip = "10.244.1.10"
+        host_ip = "203.0.113.10"
+        allowed_host = "198.51.100.20"
+        blocked_host = "198.51.100.99"
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = NodeAgentService(
+                node_id="N-1",
+                cluster_token="tok_netns",
+                collector=collector,  # type: ignore[arg-type]
+                loadgen_router=build_default_loadgen_router(runner),
+                work_root=Path(td),
+                host_ip=host_ip,
+                allowed_target_hosts=(allowed_host,),
+                topology_collector_fn=fake_topo,
+            )
+            # Cold start: probe_topology has not been called yet, but an explicit
+            # topology Pod metrics URL from the control plane should trigger a
+            # lazy topology refresh, pass validation, and pass netns_pid_by_url.
+            pod_metrics = f"http://{pod_ip}:8000/metrics"
+            svc.collect_metrics(metrics_urls=(pod_metrics,))
+            self.assertEqual(topo_calls, 1)
+            self.assertEqual(collector.collect_calls[-1], (pod_metrics,))
+            self.assertEqual(collector.netns_calls[-1], {pod_metrics: 1001})
+
+            # Advertised host_ip and admin-configured allowed_target_hosts are also permitted.
+            svc.collect_metrics(
+                metrics_urls=(
+                    f"http://{host_ip}:8000/metrics",
+                    f"http://{allowed_host}:8000/metrics",
+                )
+            )
+
+            # Sampler start accepts topology Pod metrics URLs as well.
+            sampler_status = svc.start_telemetry_sampler(interval_sec=5.0, metrics_urls=(pod_metrics,))
+            self.assertTrue(sampler_status.get("running"))
+            svc.stop_telemetry_sampler()
+
+            # Arbitrary unconfigured remote hosts and invalid ports remain rejected.
+            with self.assertRaises(ValueError):
+                svc.collect_metrics(metrics_urls=(f"http://{blocked_host}:8000/metrics",))
+            with self.assertRaises(ValueError):
+                svc.collect_metrics(metrics_urls=(f"http://{pod_ip}:99999/metrics",))
+
+
 if __name__ == "__main__":
     unittest.main()
