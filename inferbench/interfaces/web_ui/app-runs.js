@@ -237,10 +237,10 @@ function classifyInsight(key, rawValue) {
 function renderInsightChip(label, valueText, desc, status) {
   const toneClass = status && status.tone ? (" is-" + status.tone) : "";
   const tagHtml = status && status.tag ? ('<em class="insight-chip-tag">' + esc(status.tag) + '</em>') : "";
-  const descHtml = desc ? ('<small class="insight-chip-desc">' + esc(desc) + '</small>') : "";
+  const descHtml = desc ? ('<small class="insight-chip-desc" title="' + esc(desc) + '">' + esc(desc) + '</small>') : "";
   return '<div class="insight-chip' + toneClass + '">' +
-    '<div class="insight-chip-head"><span>' + esc(label) + '</span>' + tagHtml + '</div>' +
-    '<strong>' + esc(valueText) + '</strong>' +
+    '<div class="insight-chip-head"><span title="' + esc(label) + '">' + esc(label) + '</span>' + tagHtml + '</div>' +
+    '<strong title="' + esc(valueText) + '">' + esc(valueText) + '</strong>' +
     descHtml +
     '</div>';
 }
@@ -313,10 +313,13 @@ function renderDetail(data) {
     return tns.concat(s.node_id ? [s.node_id] : []);
   }).filter(Boolean)));
 
+  const targetNodesInfo = typeof formatBoundedList === "function"
+    ? formatBoundedList(uniqTargetNodes, { maxVisible: 3, sep: ", " })
+    : { text: uniqTargetNodes.join(", ") || "—", fullText: uniqTargetNodes.join(", ") || "—" };
   const metaBits = [];
   if (expId) metaBits.push('<button class="detail-copy-id" type="button" data-copy-id="' + esc(expId) + '" title="点击复制实验 ID">' + iconSvg("ic-copy", "ui-icon--xs") + '<span>' + esc(expId) + '</span></button>');
-  if (svcLabel) metaBits.push('<span>推理服务 ' + esc(svcLabel) + '</span>');
-  if (uniqTargetNodes.length > 1) metaBits.push('<span>成员节点 ' + esc(uniqTargetNodes.join(", ")) + '</span>');
+  if (svcLabel) metaBits.push('<span title="推理服务 ' + esc(svcLabel) + '">推理服务 ' + esc(svcLabel) + '</span>');
+  if (uniqTargetNodes.length > 1) metaBits.push('<span title="成员节点 ' + esc(targetNodesInfo.fullText) + '">成员节点 ' + esc(targetNodesInfo.text) + '</span>');
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
@@ -400,25 +403,34 @@ function renderDetail(data) {
     ).join("");
   } else if (!latestRun && planStages.length) {
     ui.detailKpis.hidden = false;
-    const uniqNodes = uniqTargetNodes.join(", ") || "—";
     ui.detailKpis.innerHTML = [
-      ["计划阶段", planStages.length + " 个", "编排阶段数"],
-      ["预计耗时", formatDuration(plan.estimated_duration_sec), "估算运行时长"],
-      ["目标节点", uniqNodes, "执行节点"]
-    ].map(([k, v, sub]) =>
-      '<div class="detail-kpi"><span class="detail-kpi-label">' + esc(k) + '</span><strong><span class="kpi-num">' + esc(v) + '</span></strong><small class="kpi-sub">' + esc(sub) + '</small></div>'
+      ["计划阶段", planStages.length + " 个", "编排阶段数", planStages.length + " 个"],
+      ["预计耗时", formatDuration(plan.estimated_duration_sec), "估算运行时长", formatDuration(plan.estimated_duration_sec)],
+      ["目标节点", targetNodesInfo.text, "执行节点", targetNodesInfo.fullText]
+    ].map(([k, v, sub, tip]) =>
+      '<div class="detail-kpi"><span class="detail-kpi-label">' + esc(k) + '</span><strong title="' + esc(tip) + '"><span class="kpi-num">' + esc(v) + '</span></strong><small class="kpi-sub">' + esc(sub) + '</small></div>'
     ).join("");
   } else {
     ui.detailKpis.hidden = true;
   }
 
+  const SEMANTIC_SCOPE_ZH = { generic: "通用推理接口", sglang: "SGLang 专有指标", vllm: "vLLM 专有指标", mindie: "MindIE 专有指标" };
+  const TELEMETRY_LEVEL_ZH = { aggregate: "聚合遥测", mixed: "混合遥测", full: "逐卡完整遥测", none: "无硬件遥测" };
   let lineageBanner = "";
   if (summary.semantic_scope === "generic" || summary.telemetry_level === "aggregate" || summary.telemetry_level === "mixed" || (summary.unsupported_metrics && Object.keys(summary.unsupported_metrics).length)) {
+    const rawScope = String(summary.semantic_scope || "generic");
+    const rawLevel = String(summary.telemetry_level || "aggregate");
     const unsupKeys = summary.unsupported_metrics && typeof summary.unsupported_metrics === "object" ? Object.keys(summary.unsupported_metrics) : [];
-    lineageBanner = '<div class="detail-lineage-bar"><span>证据级别</span><strong>' +
-      esc((summary.semantic_scope || "generic") + " · " + (summary.telemetry_level || "aggregate")) +
+    lineageBanner = '<div class="detail-lineage-bar" title="' + esc(rawScope + " / " + rawLevel) + '"><span>证据级别</span><strong>' +
+      esc((SEMANTIC_SCOPE_ZH[rawScope] || rawScope) + " · " + (TELEMETRY_LEVEL_ZH[rawLevel] || rawLevel)) +
       (unsupKeys.length ? (" · 未采集指标 " + unsupKeys.length + " 项") : "") +
       '</strong></div>';
+  }
+  if (summary.ignore_acceptance_criteria || summary.acceptance_criteria_mode === "custom") {
+    const critText = summary.ignore_acceptance_criteria
+      ? (summary.acceptance_criteria_mode === "custom" ? "自定义阈值 · 已忽略（不中断后续阶段）" : "标准阈值 · 已忽略（不中断后续阶段）")
+      : "已启用本次自定义验收阈值";
+    lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' style="color:var(--warn);"' : "") + '>' + esc(critText) + '</strong></div>';
   }
   ui.detailInsights.innerHTML = latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "";
 
@@ -538,6 +550,19 @@ async function openActionDialog(kind, expId) {
   const dlgSvcId = stages[0] && stages[0].service_id ? String(stages[0].service_id) : "";
   const dlgSvcObj = dlgSvcId && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)
     ? SVC_STATE.items.find((s) => String(s.service_id) === dlgSvcId) : null;
+  const firstExtra = stages[0] && stages[0].extra_params && typeof stages[0].extra_params === "object" ? stages[0].extra_params : {};
+  const epPol = firstExtra.execution_policy && typeof firstExtra.execution_policy === "object" ? firstExtra.execution_policy : {};
+  const epCrit = firstExtra.acceptance_criteria && typeof firstExtra.acceptance_criteria === "object" ? firstExtra.acceptance_criteria : {};
+  const critKeys = Object.keys(epCrit);
+  const ignoreCrit = Boolean(epPol.ignore_acceptance_criteria);
+  const policyBits = [];
+  if (epPol.failure_policy === "continue_on_failure") policyBits.push("跳过失败继续");
+  if (epPol.max_stage_retries !== undefined && Number(epPol.max_stage_retries) !== 2) policyBits.push("阶段重试 " + epPol.max_stage_retries + " 次");
+  if (epPol.hbm_abort_pct !== undefined && Number(epPol.hbm_abort_pct) !== 95) policyBits.push("HBM 熔断 " + epPol.hbm_abort_pct + "%");
+  if (epPol.worker_processes !== undefined && Number(epPol.worker_processes) > 1) policyBits.push(epPol.worker_processes + " 进程发压");
+  const criteriaSummary = ignoreCrit
+    ? (critKeys.length ? ("自定义 " + critKeys.length + " 项 · 已忽略（不中断后续阶段）") : "已忽略验收（不达标不中断后续阶段）")
+    : (critKeys.length ? ("自定义 " + critKeys.length + " 项阈值") : "标准验收");
   const facts = [
     ["实验", exp.name || expId],
     ["实验 ID", exp.experiment_id || expId],
@@ -546,9 +571,11 @@ async function openActionDialog(kind, expId) {
     ["目标节点", uniq(allTargetNodes) || (dlgSvcId ? "外部网关（免锁）" : "—")],
     ["模型", uniq(stages.map((s) => s.model)) || "—"],
     ["预计时长", formatDuration(plan.estimated_duration_sec)],
+    ...(isConfirm && policyBits.length ? [["保障策略", policyBits.join(" · "), epPol.failure_policy === "continue_on_failure"]] : []),
+    ...(isConfirm ? [["验收标准", criteriaSummary, ignoreCrit]] : []),
     ["资源版本", "v" + (exp.resource_version !== undefined ? exp.resource_version : "—")]
   ];
-  ui.actionFacts.innerHTML = facts.map(([k, v]) => '<dt>' + esc(k) + '</dt><dd>' + esc(v) + '</dd>').join("");
+  ui.actionFacts.innerHTML = facts.map(([k, v, warn]) => '<dt>' + esc(k) + '</dt><dd' + (warn ? ' class="is-warn"' : "") + ' title="' + esc(v) + '">' + esc(v) + '</dd>').join("");
   ui.actionError.hidden = true;
   ui.btnActionSubmit.className = isConfirm ? "btn btn--primary btn--small" : "btn btn--danger btn--small";
   ui.btnActionSubmit.textContent = isConfirm ? "确认并启动" : (droppingDraft ? "确认放弃" : "确认中止");

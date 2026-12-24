@@ -37,6 +37,7 @@ const SVC_STATUS_LABELS = {
   archived: "已归档",
   offline: "离线",
   unhealthy: "异常",
+  unknown: "待探测",
 };
 
 const SVC_ATTR_SRC_LABELS = {
@@ -73,21 +74,44 @@ function _svcTopologyLabel(svc) {
 
 function _svcDeviceAttributionHtml(svc) {
   const members = Array.isArray(svc.members) ? svc.members : [];
-  if (!members.length) {
-    return '<span class="svc-attr-chip svc-attr-chip--muted">未绑定节点</span>';
-  }
-  return members.map((m) => {
+  const fmtMember = (m) => {
     const nid = String(m.node_id || "—");
     const role = m.role && m.role !== "unified" ? ("/" + String(m.role)) : "";
     const devs = Array.isArray(m.physical_device_indices) ? m.physical_device_indices : [];
     const src = String(m.device_attribution_source || "").toLowerCase();
     if (devs.length > 0) {
       const srcLabel = SVC_ATTR_SRC_LABELS[src] || src || "推断";
-      const text = nid + role + " · 卡[" + devs.join(",") + "] · " + srcLabel;
-      return '<span class="svc-attr-chip svc-attr-chip--pinned" title="' + esc(text) + '">' + esc(text) + '</span>';
+      const bounded = typeof formatBoundedList === "function"
+        ? formatBoundedList(devs, { maxVisible: 4, sep: "," })
+        : { text: devs.join(","), fullText: devs.join(",") };
+      return {
+        text: nid + role + " · 卡[" + bounded.text + "] · " + srcLabel,
+        title: nid + role + " · 卡[" + bounded.fullText + "] · " + srcLabel,
+        cls: "svc-attr-chip--pinned card-chip--mono",
+      };
     }
-    const text = nid + role + " · 整机锁";
-    return '<span class="svc-attr-chip svc-attr-chip--fallback" title="' + esc(nid + role + " · 未归属卡号，默认整机锁") + '">' + esc(text) + '</span>';
+    return {
+      text: nid + role + " · 整机锁",
+      title: nid + role + " · 未归属卡号，默认整机锁",
+      cls: "svc-attr-chip--fallback",
+    };
+  };
+  if (typeof renderArrayChips === "function") {
+    return renderArrayChips(members, {
+      maxVisible: 3,
+      chipClass: "svc-attr-chip",
+      wrapClass: "card-chip-list card-chip-list--end",
+      emptyHtml: '<span class="svc-attr-chip svc-attr-chip--muted">未绑定节点</span>',
+      renderItem: fmtMember,
+      itemLabel: (m) => fmtMember(m).title,
+    });
+  }
+  if (!members.length) {
+    return '<span class="svc-attr-chip svc-attr-chip--muted">未绑定节点</span>';
+  }
+  return members.map((m) => {
+    const item = fmtMember(m);
+    return '<span class="svc-attr-chip ' + item.cls + '" title="' + esc(item.title) + '">' + esc(item.text) + '</span>';
   }).join("");
 }
 
@@ -106,11 +130,27 @@ function _svcStatusBadge(status) {
   if (st === "offline" || st === "unhealthy") {
     return '<span class="badge badge--failed" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
   }
-  return '<span class="badge">' + esc(label) + '</span>';
+  return '<span class="badge badge--neutral" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
+}
+
+function _isNoiseService(svc) {
+  if (!svc || typeof svc !== "object") return true;
+  if (String(svc.source || "") !== "discovered") return false;
+  const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  if (models.length > 0) return false;
+  const name = String(svc.display_name || svc.name || svc.service_id || "").toLowerCase();
+  if (/^unknown[-_]?cluster\b/.test(name) || name === "unknown") return true;
+  if (/^nginx[-_]?gateway[-_]?cluster\b/.test(name)) return true;
+  return false;
+}
+
+function _svcVisibleItems() {
+  const list = Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  return list.filter((s) => !_isNoiseService(s));
 }
 
 function _svcFilteredItems() {
-  const list = Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  const list = _svcVisibleItems();
   if (SVC_STATE.filter === "auto") {
     return list.filter((s) => String(s.source || "") === "discovered");
   }
@@ -173,7 +213,7 @@ function renderServices() {
   const empty = _svcEl("services-empty");
   const summary = _svcEl("services-summary");
   const navBadge = _svcEl("nav-services-badge");
-  const all = Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+  const all = _svcVisibleItems();
   const counts = {
     all: all.length,
     auto: all.filter((s) => String(s.source || "") === "discovered").length,
@@ -210,7 +250,15 @@ function renderServices() {
   grid.innerHTML = filtered.map((svc) => {
     const sid = String(svc.service_id || "");
     const name = String(svc.display_name || svc.name || sid);
-    const model = Array.isArray(svc.models) && svc.models.length ? svc.models.map((m) => String(m)).join(", ") : "—";
+    const models = Array.isArray(svc.models) ? svc.models.map((m) => String(m)).filter(Boolean) : [];
+    const modelsHtml = typeof renderArrayChips === "function"
+      ? renderArrayChips(models, {
+          maxVisible: 2,
+          chipClass: "meta-chip card-chip--mono",
+          wrapClass: "card-chip-list card-chip-list--end",
+          emptyHtml: '<span class="card-empty-dash">—</span>',
+        })
+      : esc(models.length ? models.join(", ") : "—");
     const topoLabel = _svcTopologyLabel(svc);
     const targetKind = String(svc.target_kind || "direct");
     const kindLabel = SVC_KIND_LABELS[targetKind] || targetKind;
@@ -218,11 +266,30 @@ function renderServices() {
     const srcLabel = SVC_SOURCE_LABELS[String(svc.source || "")] || String(svc.source || "—");
     const urls = _svcEntryUrls(svc);
     const urlText = urls.length ? urls.join(", ") : "";
+    const urlsHtml = typeof renderArrayChips === "function"
+      ? renderArrayChips(urls, {
+          maxVisible: 2,
+          chipClass: "meta-chip card-chip--mono card-chip--url",
+          wrapClass: "card-chip-list card-chip-list--end",
+          emptyHtml: '<span class="service-spec-empty">—</span>',
+        })
+      : esc(urlText || "—");
     const policyRaw = String(svc.isolation_policy || "exclusive_nodes");
     const policyLabel = _svcPolicyLabel(policyRaw);
     const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
     const leaseHtml = leases.length
-      ? leases.map((l) => '<span class="svc-tag svc-tag--busy" title="活跃压测租约">租约 · ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
+      ? (typeof renderArrayChips === "function"
+          ? renderArrayChips(leases, {
+              maxVisible: 2,
+              chipClass: "svc-tag svc-tag--busy",
+              wrapClass: "card-chip-list card-chip-list--inline",
+              renderItem: (l) => {
+                const txt = "租约 · " + String(l.owner_name || l.holder || l.run_id || "active");
+                return { text: txt, title: txt };
+              },
+              itemLabel: (l) => String(l.owner_name || l.holder || l.run_id || "active"),
+            })
+          : leases.map((l) => '<span class="svc-tag svc-tag--busy" title="活跃压测租约">租约 · ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join(""))
       : '<span class="svc-tag svc-tag--idle">空闲</span>';
     const adminAllowed = typeof isAdmin !== "function" || isAdmin();
     const editBtn = adminAllowed
@@ -243,14 +310,18 @@ function renderServices() {
       }
     }
     const cardMod = isArchived ? " is-archived" : (isStale ? " is-stale" : "");
-    const urlHtml = urlText
-      ? '<button class="service-copy-url" type="button" data-svc-copy-url="' + esc(urlText) + '" title="点击复制入口地址：' + esc(urlText) + '">' +
-          '<span>' + esc(urlText) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") +
-        '</button>'
-      : '<span class="service-spec-empty">—</span>';
-    const modelHtml = model !== "—"
-      ? '<span class="service-spec-mono" title="' + esc(model) + '">' + esc(model) + '</span>'
-      : '<span class="service-spec-empty">—</span>';
+    const urlHtml = urls.length > 1
+      ? urlsHtml
+      : (urlText
+          ? '<button class="service-copy-url" type="button" data-svc-copy-url="' + esc(urlText) + '" title="点击复制入口地址：' + esc(urlText) + '">' +
+              '<span>' + esc(urlText) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") +
+            '</button>'
+          : '<span class="service-spec-empty">—</span>');
+    const modelHtml = models.length > 1
+      ? modelsHtml
+      : (models.length === 1
+          ? '<span class="service-spec-mono" title="' + esc(models[0]) + '">' + esc(models[0]) + '</span>'
+          : '<span class="service-spec-empty">—</span>');
     return '<article class="node-card service-card' + cardMod + '" role="listitem" data-service-id="' + esc(sid) + '">' +
       '<header class="service-card-head">' +
         '<div class="service-card-title">' +

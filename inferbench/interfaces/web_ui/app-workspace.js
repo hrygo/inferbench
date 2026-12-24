@@ -402,8 +402,8 @@ function renderOverview() {
       ? '<button class="btn btn--accent btn--small" type="button" data-overview-confirm="' + esc(id) + '">启动</button>' : '<span></span>';
     return '<div class="overview-run" data-status="' + esc(stUpper) + '">' +
       '<button class="overview-run-main" type="button" data-overview-detail="' + esc(id) + '">' +
-        '<span class="overview-run-name">' + esc(exp.name || "未命名实验") + '</span>' +
-        '<span class="overview-run-id">' + esc(id) + '</span>' +
+        '<span class="overview-run-name" title="' + esc(exp.name || "未命名实验") + '">' + esc(exp.name || "未命名实验") + '</span>' +
+        '<span class="overview-run-id" title="' + esc(id) + '">' + esc(id) + '</span>' +
       '</button>' +
       expBadge(st) +
       '<span class="overview-run-time">' + esc(formatDateTime(exp.created_at)) + '</span>' +
@@ -430,8 +430,8 @@ function renderOverview() {
       ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + '</span>'
       : '';
     return '<button class="overview-node' + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '">' +
-      '<span class="overview-node-head"><span class="overview-node-id">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
-      '<span class="overview-node-meta">' + esc(detail) + '</span>' +
+      '<span class="overview-node-head"><span class="overview-node-id" title="' + esc(n.node_id) + '">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
+      '<span class="overview-node-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
       pips +
     '</button>';
   }).join("") : (

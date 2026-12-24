@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261224r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261224r63" />
+  <link rel="stylesheet" href="./styles.css?v=20261224r64" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1575,6 +1575,70 @@
                     </div>
                   </div>
                 </details>
+
+                <details class="policy-disclosure" id="criteria-disclosure">
+                  <summary>
+                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
+                    <span>验收标准</span>
+                    <span class="policy-badge" id="criteria-summary-chip">标准</span>
+                  </summary>
+                  <div class="criteria-body">
+                    <div class="criteria-toolbar">
+                      <div class="duration-chips" id="criteria-preset-chips" role="group" aria-label="验收标准预设">
+                        <button class="dur-chip" type="button" data-criteria-preset="standard" aria-pressed="true">标准</button>
+                        <button class="dur-chip" type="button" data-criteria-preset="relaxed" aria-pressed="false">宽松压测</button>
+                        <button class="dur-chip" type="button" data-criteria-preset="strict" aria-pressed="false">严格上线</button>
+                      </div>
+                      <button class="btn-text-action" id="btn-criteria-reset" type="button" hidden>重置</button>
+                    </div>
+                    <label class="node-checkbox criteria-ignore-toggle">
+                      <input id="crit-ignore" type="checkbox" />
+                      <span>忽略验收标准（不达标不中断后续阶段）</span>
+                    </label>
+                    <p class="criteria-ignore-hint" id="criteria-ignore-hint" hidden>开启后仍按下方阈值记录达标结果，但验收不通过不会中断后续阶段执行。</p>
+                    <div class="criteria-fields-wrap" id="criteria-fields-wrap">
+                      <div class="criteria-row-compact">
+                        <label class="criteria-field" title="显存峰值占用上限 (%)">
+                          <span>HBM ≤ %</span>
+                          <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="92" />
+                        </label>
+                        <label class="criteria-field" title="每字生成延迟 P95 上限 (ms)">
+                          <span>TPOT P95 ≤ ms</span>
+                          <input id="crit-tpot-limit" type="number" min="1" max="10000" step="1" value="45" />
+                        </label>
+                        <label class="criteria-field" title="允许最大错误请求数">
+                          <span>错误 ≤</span>
+                          <input id="crit-error-max" type="number" min="0" max="100000" step="1" value="0" />
+                        </label>
+                      </div>
+                      <details class="criteria-more" id="criteria-more">
+                        <summary>更多阈值（RAM / TTFT / 吞吐 / 回退）</summary>
+                        <div class="criteria-more-grid">
+                          <label class="criteria-field" title="主机内存峰值占用上限 (%)">
+                            <span>RAM ≤ %</span>
+                            <input id="crit-ram-limit" type="number" min="10" max="100" step="0.5" value="85" />
+                          </label>
+                          <label class="criteria-field" title="首字延迟 P95 上限 (ms)，留空表示不限">
+                            <span>TTFT P95 ≤ ms</span>
+                            <input id="crit-ttft-limit" type="number" min="1" max="600000" step="50" placeholder="不限" />
+                          </label>
+                          <label class="criteria-field" title="最低聚合输出吞吐 (tok/s)，留空表示不限">
+                            <span>吞吐 ≥ tok/s</span>
+                            <input id="crit-min-tps" type="number" min="0.1" max="1000000" step="1" placeholder="不限" />
+                          </label>
+                          <label class="criteria-field" title="允许最大 KV 缓存回退增量">
+                            <span>回退 ≤</span>
+                            <input id="crit-retracted-max" type="number" min="0" max="100000" step="1" value="0" />
+                          </label>
+                          <label class="criteria-field" title="首字延迟超过 120 秒的最大请求数">
+                            <span>TTFT&gt;120s ≤</span>
+                            <input id="crit-ttft120-max" type="number" min="0" max="100000" step="1" value="0" />
+                          </label>
+                        </div>
+                      </details>
+                    </div>
+                  </div>
+                </details>
               </div>
             </fieldset>
           </form>
@@ -1746,12 +1810,28 @@
       <section id="view-topology" class="app-view" data-view-panel="topology" hidden>
         <div id="topo-summary" class="topo-kpi-strip" aria-label="拓扑汇总指标"></div>
         <section class="panel topo-toolbar-panel">
-          <div id="topo-cluster-tabs" class="topo-chip-row" role="group" aria-label="切换推理集群"></div>
-          <div id="topo-mode-tabs" class="filter-bar filter-bar--compact" role="group" aria-label="视图模式">
-            <button type="button" data-topo-mode="graph" aria-pressed="true">架构流向图</button>
-            <button type="button" data-topo-mode="nodes" aria-pressed="false">节点与容器</button>
-            <button type="button" data-topo-mode="changes" aria-pressed="false">变更动态</button>
+          <div class="topo-toolbar-top">
+            <div id="topo-mode-tabs" class="segmented segmented--mini" role="group" aria-label="视图模式">
+              <button type="button" class="seg-tab" data-topo-mode="graph" aria-pressed="true">架构流向图</button>
+              <button type="button" class="seg-tab" data-topo-mode="nodes" aria-pressed="false">节点与容器</button>
+              <button type="button" class="seg-tab" data-topo-mode="changes" aria-pressed="false">变更动态</button>
+            </div>
+            <div class="topo-toolbar-controls">
+              <label class="topo-search-box">
+                <svg class="ui-icon ui-icon--xs search-icon" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                <span class="visually-hidden">搜索模型、节点或端口</span>
+                <input id="topo-search" type="search" placeholder="搜索模型、节点或端口…" autocomplete="off" spellcheck="false" />
+              </label>
+              <select id="topo-arch-filter" class="topo-arch-select" aria-label="按架构筛选">
+                <option value="all">全部架构</option>
+                <option value="pd">PD 分离 / 多机</option>
+                <option value="router">路由多实例</option>
+                <option value="standalone">单机独立</option>
+              </select>
+              <span id="topo-filter-meta" class="topo-filter-meta"></span>
+            </div>
           </div>
+          <div id="topo-cluster-tabs" class="topo-model-rail" role="group" aria-label="按模型分组筛选"></div>
         </section>
         <div class="topo-workspace">
           <div id="topo-canvas" class="topo-canvas"></div>
@@ -2775,13 +2855,13 @@
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
-  <script src="./app-compose.js?v=20261222r31"></script>
-  <script src="./app-observe.js?v=20261222r11"></script>
-  <script src="./app-node-observe.js?v=20261222r34"></script>
-  <script src="./app-runs.js?v=20261222r34"></script>
+  <script src="./app-compose.js?v=20261224r3"></script>
+  <script src="./app-observe.js?v=20261224r1"></script>
+  <script src="./app-node-observe.js?v=20261224r4"></script>
+  <script src="./app-runs.js?v=20261224r3"></script>
   <script src="./app-nodes.js?v=20261224r29"></script>
   <script src="./app-services.js?v=20261224r32"></script>
-  <script src="./app-topology.js?v=20261222r31"></script>
+  <script src="./app-topology.js?v=20261224r2"></script>
   <script src="./app-activity.js?v=20261224r21"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r49"></script>

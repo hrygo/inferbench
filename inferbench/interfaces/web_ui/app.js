@@ -97,9 +97,26 @@ function wireKeyboardShortcuts() {
   });
 }
 
+function wireCardArrayToggles() {
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-array-toggle]") : null;
+    if (!btn) return;
+    ev.stopPropagation();
+    const wrap = btn.closest("[data-array-wrap]");
+    const extra = wrap ? wrap.querySelector("[data-array-extra]") : null;
+    if (!extra) return;
+    const expanded = btn.getAttribute("aria-expanded") === "true";
+    const next = !expanded;
+    extra.hidden = !next;
+    btn.setAttribute("aria-expanded", next ? "true" : "false");
+    btn.textContent = next ? "收起" : (btn.getAttribute("data-more-label") || "+");
+  });
+}
+
 function init() {
   wireThemeToggle();
   wirePasswordToggles();
+  wireCardArrayToggles();
   wireWorkspaceEvents();
   wireComposeEvents();
   wireRunsEvents();
