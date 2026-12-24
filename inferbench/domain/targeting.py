@@ -74,9 +74,14 @@ def validate_stage_target_urls(
     target_urls: tuple[str, ...],
     stage_name: str = "",
 ) -> None:
-    """Reject target URLs that do not belong to the stage's planned/locked node."""
+    """Validate basic HTTP(S) target URL syntax for a stage.
 
-    allowed = allowed_target_hosts(node, load_mode)
+    Inference endpoints commonly use K8s Pod/Service/Ingress IPs or load-balancer
+    addresses that differ from the physical node's ``host_ip`` / ``hostname``, so
+    host-to-node allowlist matching is intentionally not enforced here.
+    """
+
+    _ = (load_mode,)
     label = stage_name or node.node_id
     for raw_url in target_urls:
         url = str(raw_url or "").strip()
@@ -88,13 +93,6 @@ def validate_stage_target_urls(
         host = normalize_target_host(parts.hostname or "")
         if not host:
             raise ValueError(f"Stage {label!r} target URL is missing a host: {url!r}")
-        if host not in allowed:
-            allowed_text = ", ".join(sorted(allowed)) or "(none)"
-            raise ValueError(
-                f"Stage {label!r} target URL host {parts.hostname!r} does not belong to planned node "
-                f"{node.node_id!r} (host_ip={node.host_ip!r}, allowed hosts: {allowed_text}). "
-                "Each stage may only target its own locked node; split multi-node targets into separate stages."
-            )
 
 
 def validate_service_stage_target(
