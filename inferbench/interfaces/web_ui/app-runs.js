@@ -173,12 +173,15 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
-function renderStageCard(stage, summary, maxVals) {
+function renderStageCard(stage, summary, maxVals, opts) {
+  const options = opts || {};
   const st = String(stage.status || "UNKNOWN");
+  const stUp = st.toUpperCase();
   const seqNo = stage.seq_no === null || stage.seq_no === undefined ? "—" : pad2(stage.seq_no);
   const metrics = stage.metrics && typeof stage.metrics === "object" ? stage.metrics : {};
   const engine = stage.engine || metrics.engine || summary.engine || "—";
   const profile = stage.profile || metrics.profile || summary.profile || "—";
+  const gateVerdict = String(stage.gate_verdict || "").toUpperCase();
   const gateClass = stage.gate_verdict ? gateTone(stage.gate_verdict) : "";
 
   const metricHtml = STAGE_METRICS.map(([key, label]) => {
@@ -204,20 +207,42 @@ function renderStageCard(stage, summary, maxVals) {
 
   const gateHtml = stage.gate_verdict
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
-
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
-  return '<article class="stage-card" data-gate="' + esc(gateClass) + '">' +
-    '<div class="stage-head">' +
-      '<div>' +
-        '<div class="stage-title-row"><span class="stage-seq">' + esc(seqNo) + '</span><h3 class="stage-title">' + esc(stage.stage_name || "未命名阶段") + '</h3></div>' +
-        '<p class="stage-sub">' + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
-      '</div>' +
-      '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
-    '</div>' +
+  const bodyHtml =
+    '<p class="stage-sub">' + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
     gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
-    '<dl class="stage-metric-grid">' + metricHtml + '</dl>' +
-  '</article>';
+    '<dl class="stage-metric-grid">' + metricHtml + '</dl>';
+
+  if (!options.collapsible) {
+    return '<article class="stage-card" data-gate="' + esc(gateClass) + '">' +
+      '<div class="stage-head">' +
+        '<div>' +
+          '<div class="stage-title-row"><span class="stage-seq">' + esc(seqNo) + '</span><h3 class="stage-title">' + esc(stage.stage_name || "未命名阶段") + '</h3></div>' +
+        '</div>' +
+        '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
+      '</div>' +
+      bodyHtml +
+    '</article>';
+  }
+
+  const autoOpen = Boolean(stage.error) || stUp === "FAILED" || stUp === "RUNNING" || gateVerdict === "FAIL" || gateVerdict === "WARN";
+  const quickBits = [];
+  if (metrics.ttft_p95_ms !== undefined && metrics.ttft_p95_ms !== null) quickBits.push("TTFT " + formatNumber(metrics.ttft_p95_ms, 0) + "ms");
+  if (metrics.tpot_p95_ms !== undefined && metrics.tpot_p95_ms !== null) quickBits.push("TPOT " + formatNumber(metrics.tpot_p95_ms, 1) + "ms");
+  if (metrics.agg_output_tps !== undefined && metrics.agg_output_tps !== null) quickBits.push("TPS " + formatNumber(metrics.agg_output_tps, 1));
+
+  return '<details class="stage-card stage-disclosure" data-gate="' + esc(gateClass) + '"' + (autoOpen ? " open" : "") + '>' +
+    '<summary class="stage-disclosure-summary">' +
+      '<div class="stage-disclosure-main">' +
+        '<span class="stage-seq">' + esc(seqNo) + '</span>' +
+        '<strong class="stage-title" title="' + esc(stage.stage_name || "未命名阶段") + '">' + esc(stage.stage_name || "未命名阶段") + '</strong>' +
+      '</div>' +
+      (quickBits.length ? '<span class="stage-quick-metrics">' + esc(quickBits.join(" · ")) + '</span>' : "") +
+      '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
+    '</summary>' +
+    '<div class="stage-disclosure-body">' + bodyHtml + '</div>' +
+  '</details>';
 }
 
 function classifyInsight(key, rawValue) {
@@ -462,11 +487,35 @@ function renderDetail(data) {
       ttft: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.ttft_p95_ms) || 0)),
       tps: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.agg_output_tps) || 0))
     };
-    stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals)));
+    const collapsible = stages.length > 2;
+    if (collapsible) {
+      const failCnt = stages.filter((s) => Boolean(s.error) || String(s.status || "").toUpperCase() === "FAILED" || String(s.gate_verdict || "").toUpperCase() === "FAIL").length;
+      const warnCnt = stages.filter((s) => String(s.gate_verdict || "").toUpperCase() === "WARN").length;
+      const runCnt = stages.filter((s) => String(s.status || "").toUpperCase() === "RUNNING").length;
+      const passCnt = Math.max(0, stages.length - failCnt - warnCnt - runCnt);
+      const bits = [
+        "共 " + stages.length + " 个阶段",
+        passCnt ? ("通过 " + passCnt) : "",
+        warnCnt ? ("告警 " + warnCnt) : "",
+        failCnt ? ("异常 " + failCnt) : "",
+        runCnt ? ("运行中 " + runCnt) : ""
+      ].filter(Boolean);
+      blocks.push(
+        '<div class="stage-toolbar">' +
+          '<span class="stage-toolbar-summary">' + esc(bits.join(" · ")) + '</span>' +
+          '<button class="btn btn--ghost btn--small" type="button" data-stages-toggle-all="1">全部展开</button>' +
+        '</div>'
+      );
+    }
+    stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals, { collapsible })));
   } else if (!latestRun && planStages.length) {
-    blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">待执行计划（' + planStages.length + ' 个阶段）</h3><ol class="blueprint-list">' +
-      planStages.map((s, i) => '<li class="bp-item"><span class="bp-seq">' + pad2(s.seq_no || i + 1) + '</span><div class="bp-body"><div class="bp-title-row"><strong>' + esc(s.stage_name || s.profile) + '</strong><span class="bp-dur">' + esc(formatDuration(s.estimated_duration_sec)) + '</span></div><div class="bp-meta">' + esc(s.node_id) + ' · ' + esc(s.engine) + ' · ' + esc(s.profile) + ' · c=' + esc(s.concurrency) + ' n=' + esc(s.num_requests) + '</div></div></li>').join("") +
-    '</ol></div>');
+    const renderPlanItem = (s, i) => '<li class="bp-item"><span class="bp-seq">' + pad2(s.seq_no || i + 1) + '</span><div class="bp-body"><div class="bp-title-row"><strong>' + esc(s.stage_name || s.profile) + '</strong><span class="bp-dur">' + esc(formatDuration(s.estimated_duration_sec)) + '</span></div><div class="bp-meta">' + esc(s.node_id) + ' · ' + esc(s.engine) + ' · ' + esc(s.profile) + ' · c=' + esc(s.concurrency) + ' n=' + esc(s.num_requests) + '</div></div></li>';
+    const headPlan = planStages.slice(0, 5).map((s, i) => renderPlanItem(s, i)).join("");
+    const restPlan = planStages.slice(5);
+    const restPlanHtml = restPlan.length
+      ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(restPlan.length) + ' 个待执行阶段（共 ' + esc(planStages.length) + ' 个）</summary><ol class="blueprint-list blueprint-list--nested">' + restPlan.map((s, i) => renderPlanItem(s, i + 5)).join("") + '</ol></details>'
+      : "";
+    blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">待执行计划（' + planStages.length + ' 个阶段）</h3><ol class="blueprint-list">' + headPlan + '</ol>' + restPlanHtml + '</div>');
   } else if (!latestRun) {
     blocks.push('<p class="empty-note">该实验尚未运行。</p>');
   } else if (!summary.error) {
@@ -747,6 +796,15 @@ function wireRunsEvents() {
     if (cl && lastDetailData) { cloneExperimentToCompose(lastDetailData); return; }
     const ex = el.closest("[data-drawer-export]");
     if (ex) void handleExport([ex.getAttribute("data-drawer-export")], ui.detailExportStatus, ex);
+  });
+  ui.detailStages.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-stages-toggle-all]") : null;
+    if (!btn) return;
+    const nodes = Array.from(ui.detailStages.querySelectorAll("details.stage-disclosure"));
+    if (!nodes.length) return;
+    const allOpen = nodes.every((d) => d.open);
+    nodes.forEach((d) => { d.open = !allOpen; });
+    btn.textContent = allOpen ? "全部展开" : "全部收起";
   });
   ui.btnActionCancel.addEventListener("click", () => { if (!actionBusy) void closeDialogSmooth(ui.actionDialog); });
   ui.btnActionSubmit.addEventListener("click", () => { void submitAction(); });

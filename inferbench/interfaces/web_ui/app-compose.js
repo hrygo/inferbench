@@ -233,7 +233,7 @@ function renderAtomCards() {
   const selected = getSelectedAtomSet();
   const filtered = getFilteredAtoms();
   if (!filtered.length) { ui.atomCardsGrid.innerHTML = '<p class="empty-note">暂无匹配的原子实验，请调整分类或搜索词。</p>'; return; }
-  ui.atomCardsGrid.innerHTML = filtered.map((a) => {
+  const renderCard = (a) => {
     const stageCount = Array.isArray(a.stage_templates) ? a.stage_templates.length : 1;
     const pref = Array.isArray(a.preferred_engines) && a.preferred_engines.length ? a.preferred_engines[0] : (a.fallback_engine || "httpx");
     const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics.slice(0, 2) : [];
@@ -245,7 +245,19 @@ function renderAtomCards() {
         '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(pref) + '</span>' +
         metrics.map((m) => '<span class="meta-chip">' + esc(m) + '</span>').join("") + '</span>' +
       '</span></label>';
-  }).join("");
+  };
+  const searching = Boolean(atomSearchQuery.trim());
+  if (searching || filtered.length <= 8) {
+    ui.atomCardsGrid.innerHTML = filtered.map(renderCard).join("");
+    return;
+  }
+  const head = filtered.slice(0, 8);
+  const rest = filtered.slice(8);
+  ui.atomCardsGrid.innerHTML =
+    head.map(renderCard).join("") +
+    '<details class="ui-disclosure-more atom-more-disclosure"><summary>展开其余 ' + esc(rest.length) + ' 项原子实验</summary>' +
+      '<div class="atom-grid">' + rest.map(renderCard).join("") + '</div>' +
+    '</details>';
 }
 
 function syncStrategyControls() {
@@ -588,7 +600,7 @@ function renderAtomOverridePanel() {
 
 function renderBlueprintList(stages, node, editable) {
   const seenAtom = new Set();
-  return stages.map((st, idx) => {
+  const renderItem = (st, idx) => {
     const rawUrls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls : [derivePreviewEndpoint(node)];
     const urlInfo = typeof formatBoundedList === "function"
       ? formatBoundedList(rawUrls, { maxVisible: 2, sep: ", " })
@@ -610,7 +622,14 @@ function renderBlueprintList(stages, node, editable) {
       '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
       '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
       '<div class="bp-meta" title="' + esc(urlInfo.fullText) + '">' + esc(urlInfo.text) + '</div></div></li>';
-  }).join("");
+  };
+  if (stages.length <= 6) return stages.map(renderItem).join("");
+  const head = stages.slice(0, 6);
+  const rest = stages.slice(6);
+  return head.map(renderItem).join("") +
+    '<li class="bp-more-row"><details class="ui-disclosure-more bp-more-disclosure"><summary>展开其余 ' + esc(rest.length) + ' 个阶段（共 ' + esc(stages.length) + ' 阶段）</summary>' +
+      '<ol class="blueprint-list blueprint-list--nested">' + rest.map((st, i) => renderItem(st, i + 6)).join("") + '</ol>' +
+    '</details></li>';
 }
 
 function renderExecutionBlueprint() {

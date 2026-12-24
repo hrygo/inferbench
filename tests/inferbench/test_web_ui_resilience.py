@@ -702,5 +702,123 @@ process.stdout.write("OK");
         self.assertIn(".quick-recipe-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));", css)
         self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr));", css)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_progressive_disclosure_groups_node_events_activity_and_stages(self) -> None:
+        obs_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+  formatClock: (d) => "19:" + String(d.getUTCMinutes()).padStart(2, "0") + ":" + String(d.getUTCSeconds()).padStart(2, "0"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__obs = { renderObsEventsList };", context);
+const raw = [
+  { severity: "critical", title: "引擎触发请求回退/抢占 (+4)", ts_ns: 900e9 },
+  { severity: "warn", title: "节点采集器异常 (error)", ts_ns: 890e9 },
+  { severity: "info", title: "实验运行结束: COMPLETED", ts_ns: 880e9 },
+];
+for (let i = 1; i <= 10; i += 1) {
+  raw.push({ severity: "info", title: `阶段启动: ${String(i).padStart(2, "0")}_stage`, ts_ns: (800 - i * 2) * 1e9 });
+  raw.push({ severity: "info", title: `阶段完成: ${String(i).padStart(2, "0")}_stage (PASS)`, ts_ns: (801 - i * 2) * 1e9 });
+}
+const html = context.__obs.renderObsEventsList(raw);
+if (!html.includes("引擎触发请求回退/抢占") || !html.includes("节点采集器异常")) {
+  throw new Error("critical/warn alerts must remain visible at top: " + html);
+}
+if (!html.includes("obs-sev-group--lifecycle") || !html.includes("obs-stage-ledger")) {
+  throw new Error("stage lifecycle events should be grouped into collapsed ledger: " + html);
+}
+if (html.includes('<details class="obs-sev-group obs-sev-group--lifecycle" open')) {
+  throw new Error("lifecycle ledger must be collapsed by default");
+}
+process.stdout.write("OK");
+"""
+        act_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  esc: (v) => String(v == null ? "" : v),
+  formatClock: () => "19:00:00",
+  formatFullTime: () => "2026-01-01 19:00:00",
+  state: { events: [], eventFilter: "all", sseState: "open", experiments: [], nodes: [] },
+  ui: {},
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__act = { groupActivityEvents };", context);
+const burst = [
+  { type: "stage_completed", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:03Z" },
+  { type: "stage_running", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:02Z" },
+  { type: "stage_completed", cat: "experiment", experimentId: "exp-1", stageName: "01_s", ts: "2026-01-01T19:00:01Z" },
+  { type: "node_registered", cat: "node", nodeId: "node-1", ts: "2026-01-01T19:00:00Z" },
+];
+const grouped = context.__act.groupActivityEvents(burst);
+if (grouped.length !== 2 || !grouped[0].isStageBurst || grouped[0].items.length !== 3 || grouped[1].items.length !== 1) {
+  throw new Error("expected consecutive experiment stage events to merge into 1 group: " + JSON.stringify(grouped));
+}
+process.stdout.write("OK");
+"""
+        runs_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  gateTone: (v) => (v === "PASS" ? "completed" : (v === "WARN" ? "draft" : "failed")),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (_k, v) => String(v ?? "—"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatDuration: (v) => String(v) + "s",
+  parseErrorEnvelope: (e) => (e ? { message: String(e) } : null),
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__runs = { renderStageCard };", context);
+const maxVals = { ttft: 100, tps: 200 };
+const passHtml = context.__runs.renderStageCard(
+  { seq_no: 1, stage_name: "01_smoke", status: "COMPLETED", gate_verdict: "PASS", metrics: { ttft_p95_ms: 50, tpot_p95_ms: 10, agg_output_tps: 120 } },
+  {},
+  maxVals,
+  { collapsible: true },
+);
+if (!passHtml.startsWith('<details class="stage-card stage-disclosure"') || passHtml.includes(" open>")) {
+  throw new Error("PASS stage should be collapsed by default: " + passHtml.slice(0, 120));
+}
+const failHtml = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_load", status: "FAILED", gate_verdict: "FAIL", error: "OOM", metrics: {} },
+  {},
+  maxVals,
+  { collapsible: true },
+);
+if (!failHtml.includes(" open>")) {
+  throw new Error("FAILED stage should auto-open: " + failHtml.slice(0, 120));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            for name, src, target in (
+                ("obs_tier_harness.js", obs_harness, _WEB_UI / "app-node-observe.js"),
+                ("act_group_harness.js", act_harness, _WEB_UI / "app-activity.js"),
+                ("runs_stage_harness.js", runs_harness, _WEB_UI / "app-runs.js"),
+            ):
+                script = Path(td) / name
+                script.write_text(src, encoding="utf-8")
+                res = subprocess.run(["node", str(script), str(target)], capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"{name} failed: {res.stderr}")
+                self.assertEqual(res.stdout, "OK")
+
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        for cls in (".obs-sev-group", ".obs-stage-ledger", ".ui-disclosure-more", ".stage-disclosure", ".topo-group-disclosure"):
+            self.assertIn(cls, css)
+
+
 if __name__ == "__main__":
     unittest.main()
