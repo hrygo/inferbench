@@ -63,7 +63,7 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
     """Rotate across K distinct shared-prefix pools to trigger KV eviction & thrashing."""
 
     urls = _default_urls(spec)
-    pool_count = max(2, min(8, int(spec.extra_params.get("pool_count", 3))))
+    pool_count = max(2, min(64, int(spec.extra_params.get("pool_count", 3))))
     ratio = min(0.95, max(0.3, float(spec.extra_params.get("shared_prefix_ratio", 0.80))))
     seed = int(spec.extra_params.get("seed", 53))
     prefix_tokens = max(64, int(spec.prompt_tokens * ratio))
@@ -85,10 +85,10 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
             PlannedRequest(
                 req_id=f"kve_p{pool_idx}_{i:03d}",
                 template_id=f"kv_pool_{pool_idx}",
-                worker_url=round_robin_route(i, urls),
+                worker_url=round_robin_route(pool_idx, urls),
                 payload=_chat_payload(model=spec.model, content=content, max_tokens=spec.max_tokens),
                 prompt_tokens_est=spec.prompt_tokens,
-                user_id=f"kve_u{i % max(1, spec.concurrency)}",
+                user_id=f"kve_pool_{pool_idx:02d}",
                 turn_idx=i // pool_count,
                 is_cold=is_cold,
                 extra={"pool_idx": pool_idx, "pool_count": pool_count, "shared_prefix_ratio": ratio},

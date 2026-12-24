@@ -155,7 +155,15 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         fallback_engine="httpx",
         reuse_components=("CodingLongHorizonProfile", "HttpxAsyncLoadGen"),
         primary_metrics=("ttft_p95_ms", "tpot_p95_ms", "cache_hit_rate", "retracted_delta"),
-        tuning_knobs=("turns_per_user", "tool_pause_ms", "--mem-fraction-static", "--max-running-requests"),
+        tuning_knobs=(
+            "session_prefix_mode",
+            "shared_prefix_ratio",
+            "shared_system_tokens",
+            "turns_per_user",
+            "tool_pause_ms",
+            "--mem-fraction-static",
+            "--max-running-requests",
+        ),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="coding_multiturn",
