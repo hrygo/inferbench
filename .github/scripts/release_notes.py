@@ -23,12 +23,6 @@ from typing import Any, Sequence
 INVENTORY_START = "<!-- inferbench-release-assets:start -->"
 INVENTORY_END = "<!-- inferbench-release-assets:end -->"
 
-_INSTALLER_PATTERN = re.compile(
-    r"^inferbench-installer-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$"
-)
-_AGENT_PATTERN = re.compile(r"^inferbench-agent-(?P<arch>x86_64|aarch64)-\d{8}\.tar\.gz$")
-_MACOS_PATTERN = re.compile(r"^inferbench-analysis-macos-arm64-\d{8}\.tar\.gz$")
-
 _ARCH_ORDER = {"x86_64": 0, "aarch64": 1}
 
 _LINUX_PLATFORM = {
@@ -68,7 +62,11 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             ),
         )
 
-    installer_match = _INSTALLER_PATTERN.fullmatch(name)
+    installer_match = re.fullmatch(
+        rf"inferbench-installer-(?P<arch>x86_64|aarch64)-{re.escape(version)}-"
+        r"\d{8}\.tar\.gz",
+        name,
+    )
     if installer_match is not None:
         arch = installer_match.group("arch")
         return AssetDescription(
@@ -85,7 +83,11 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             ),
         )
 
-    agent_match = _AGENT_PATTERN.fullmatch(name)
+    agent_match = re.fullmatch(
+        rf"inferbench-agent-(?P<arch>x86_64|aarch64)-{re.escape(version)}-"
+        r"\d{8}\.tar\.gz",
+        name,
+    )
     if agent_match is not None:
         arch = agent_match.group("arch")
         return AssetDescription(
@@ -99,7 +101,10 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             ),
         )
 
-    if _MACOS_PATTERN.fullmatch(name) is not None:
+    macos_pattern = (
+        rf"inferbench-analysis-macos-arm64-{re.escape(version)}-\d{{8}}\.tar\.gz"
+    )
+    if re.fullmatch(macos_pattern, name) is not None:
         return AssetDescription(
             order=60,
             platform="macOS ARM64 / Apple Silicon（`aarch64-apple-darwin`；`macos-15` runner 构建验证）",
