@@ -502,7 +502,8 @@ first_live_seen = ""
 for attempt in range(1, 46):
     try:
         req = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
-        with urllib.request.urlopen(req, timeout=2.0) as resp:
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(req, timeout=2.0) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
         node = next((item for item in nodes if isinstance(item, dict) and str(item.get("node_id")) == node_id), None)
@@ -548,7 +549,8 @@ req = urllib.request.Request(
     method="GET",
 )
 try:
-    with urllib.request.urlopen(req, timeout=5.0) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=5.0) as resp:
         payload = json.loads(resp.read().decode("utf-8"))
     nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
     node = next((item for item in nodes if isinstance(item, dict) and str(item.get("node_id")) == node_id), None)
@@ -573,7 +575,8 @@ base, node_id, token_path = sys.argv[1:4]
 token = pathlib.Path(token_path).read_text(encoding="utf-8").strip()
 headers = {"Accept": "application/json", "X-Cluster-Token": token}
 request = urllib.request.Request(base.rstrip("/") + "/v1/nodes", headers=headers, method="GET")
-with urllib.request.urlopen(request, timeout=5.0) as resp:
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(request, timeout=5.0) as resp:
     payload = json.loads(resp.read().decode("utf-8"))
 nodes = payload if isinstance(payload, list) else payload.get("nodes", [])
 node = next((item for item in nodes if str(item.get("node_id")) == node_id), None)

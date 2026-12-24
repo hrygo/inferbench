@@ -1511,3 +1511,93 @@ def test_r3_cli_wait_allow_idle_and_stream_upload_json_or_early_reject(
         assert exc.status_code == 413
         assert "too large" in str(exc)
 
+
+def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    # 1. Zero bare urllib.request.urlopen() in installer/bootstrap shell scripts (must bypass HTTP(S)_PROXY)
+    for rel in (
+        "deploy/install-control.sh",
+        "deploy/install-inferbench.sh",
+        "deploy/bootstrap-agent.sh",
+    ):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "urllib.request.urlopen(" not in text, f"Bare urllib.request.urlopen found in {rel}"
+        assert "ProxyHandler({})" in text, f"Expected ProxyHandler({{}}) in {rel}"
+
+    # 2. Control-plane-only rollback emits OK marker and worker classifies it as rolled_back
+    ctrl_sh = (REPO_ROOT / "deploy/install-control.sh").read_text(encoding="utf-8")
+    assert "OK: control-plane rollback completed" in ctrl_sh
+
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18804")
+    svc = _make_service(tmp_path)
+    fake_ctrl_rb = (
+        "#!/usr/bin/env bash\n"
+        "echo 'ERR: upgraded control plane failed health check; rolling back' >&2\n"
+        "echo 'OK: control-plane rollback completed' >&2\n"
+        "exit 1\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_ctrl_rb},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_ctrl_rb_1"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker_ctrl_rb.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+    site_dir = tmp_path / "site_ctrl_rb"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import io, urllib.error, urllib.request\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b''))\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(worker_path)],
+        env={**os.environ, "PYTHONPATH": str(site_dir)},
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 1
+    fb_ctrl_rb = json.loads(Path(str(cfg["fallback_file"])).read_text(encoding="utf-8"))
+    assert fb_ctrl_rb["status"] == "rolled_back"
+    assert fb_ctrl_rb["error_code"] == "INSTALLER_ROLLED_BACK"
+
+    # 3. Web UI zero-friction contracts: localized OTA note, abort/timeout handlers, arch-mismatch disable, refreshAll
+    pu_js = (REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js").read_text(encoding="utf-8")
+    assert "function _puFormatAgentOtaNote(note)" in pu_js
+    assert "xhr.onabort =" in pu_js
+    assert "xhr.ontimeout =" in pu_js
+    assert "archMismatch" in pu_js
+    assert 'if (wasActive && typeof refreshAll === "function") void refreshAll();' in pu_js
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        start = pu_js.index("function _puFormatAgentOtaNote(note)")
+        end = pu_js.index("\n}\n", start) + 3
+        fn_src = pu_js[start:end]
+        script = (
+            fn_src
+            + "if (!_puFormatAgentOtaNote('triggered').includes('批量 OTA')) process.exit(21);"
+            + "if (!_puFormatAgentOtaNote('no_outdated_agents').includes('最新版本')) process.exit(22);"
+            + "if (!_puFormatAgentOtaNote('agent_ota_error:LOCKED').includes('LOCKED')) process.exit(23);"
+            + "if (_puFormatAgentOtaNote('') !== '') process.exit(24);"
+        )
+        res_node = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert res_node.returncode == 0, res_node.stderr
+
+
