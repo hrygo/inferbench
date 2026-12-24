@@ -143,7 +143,7 @@ class TestHttpNodeClient(unittest.TestCase):
             hdrs=None,  # type: ignore[arg-type]
             fp=io.BytesIO(payload),
         )
-        with mock.patch("urllib.request.urlopen", side_effect=http_err):
+        with mock.patch("urllib.request.OpenerDirector.open", side_effect=http_err):
             with self.assertRaises(NodeTransportError) as ctx:
                 client.collect_metrics(node, metrics_urls=(bad_metrics,))
         self.assertEqual(ctx.exception.envelope.code, "AGENT_HTTP_400")

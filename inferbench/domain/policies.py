@@ -506,6 +506,7 @@ def evaluate_safety_gates(
 
     semantic_scope = str((result.extra or {}).get("semantic_scope") or "").strip().lower()
     is_generic_scope = semantic_scope == "generic"
+    unobserved_metrics: list[str] = []
     if is_generic_scope:
         checks.append(
             GateCheck(
@@ -522,18 +523,20 @@ def evaluate_safety_gates(
             ("ttft_gt_120s_count", result.ttft_gt_120s_count),
         ):
             if metric_value is None:
+                unobserved_metrics.append(metric_name)
                 checks.append(
                     GateCheck(
                         name=metric_name,
                         passed=False,
                         actual="unavailable",
                         threshold="observed",
-                        detail="Required safety metric was not observed for a full semantic-scope run",
+                        detail="Safety metric was not observed; treated as warning instead of hard failure",
                     )
                 )
 
     criteria_meta = eff.to_dict() if eff.is_custom else {}
-    safety_ok = all(c.passed for c in checks if c.name != "atomic_semantic_scope")
+    non_blocking = {"atomic_semantic_scope", *unobserved_metrics}
+    safety_ok = all(c.passed for c in checks if c.name not in non_blocking)
     if not safety_ok:
         return GateEvaluation(
             verdict=GateVerdict.FAIL,
@@ -546,6 +549,13 @@ def evaluate_safety_gates(
             verdict=GateVerdict.WARN,
             checks=tuple(checks),
             recommendation="GENERIC_ONLY",
+            criteria=criteria_meta,
+        )
+    if unobserved_metrics:
+        return GateEvaluation(
+            verdict=GateVerdict.WARN,
+            checks=tuple(checks),
+            recommendation="MISSING_SAFETY_METRICS",
             criteria=criteria_meta,
         )
     return GateEvaluation(

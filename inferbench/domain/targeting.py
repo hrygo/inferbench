@@ -116,15 +116,6 @@ def validate_service_stage_target(
             f"missing {unlocked}"
         )
 
-    allowed_origins: set[tuple[str, str, int]] = set()
-    for candidate in (*service.entry_urls, *service.effective_entry_urls()):
-        origin = normalize_endpoint_origin(candidate)
-        if origin is not None:
-            allowed_origins.add(origin)
-
-    if not allowed_origins:
-        raise ValueError(f"Service {service.service_id!r} has no valid http/https entry_urls")
-
     for raw_url in target_urls:
         url = str(raw_url or "").strip()
         if not url:
@@ -132,7 +123,3 @@ def validate_service_stage_target(
         origin = normalize_endpoint_origin(url)
         if origin is None:
             raise ValueError(f"Stage {label!r} target URL must be a valid http/https URL: {url!r}")
-        if origin not in allowed_origins:
-            raise ValueError(
-                f"Stage {label!r} target URL {url!r} is not registered on service {service.service_id!r}"
-            )

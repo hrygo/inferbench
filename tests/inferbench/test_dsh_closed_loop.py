@@ -80,7 +80,7 @@ class TestDshClosedLoop(unittest.TestCase):
                 return _FakeUrlResponse(b"fake-tar-gz-bytes")
             return _FakeUrlResponse(b"{}")
 
-        with tempfile.TemporaryDirectory() as td, patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+        with tempfile.TemporaryDirectory() as td, patch("urllib.request.OpenerDirector.open", side_effect=_fake_urlopen):
             out = io.StringIO()
             with redirect_stdout(out):
                 rc = cli_main(

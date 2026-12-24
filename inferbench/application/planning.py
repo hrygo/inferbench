@@ -367,10 +367,11 @@ class PlanExperimentUseCase:
                 st_resolved.load_mode == LoadMode.LOCAL_AGENT
                 and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value
             ):
-                raise ValueError(
-                    f"Stage {st_resolved.stage_name!r} uses load_mode='local_agent' with device_scoped isolation; "
-                    "the local agent currently supports one exclusive node job at a time"
+                warnings.append(
+                    f"Stage {st_resolved.stage_name!r} downgraded isolation_policy from device_scoped to "
+                    "exclusive_nodes for load_mode='local_agent'"
                 )
+                st_resolved = replace(st_resolved, isolation_policy=IsolationPolicy.EXCLUSIVE_NODES.value)
             enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
             enriched_extra["telemetry_level"] = cap.telemetry_level
