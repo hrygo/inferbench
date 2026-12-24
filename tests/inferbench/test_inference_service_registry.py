@@ -758,7 +758,8 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             headers = {"X-Cluster-Token": "test-token"}
             ctrl.repo.upsert_node(_make_node("node-d1", "203.0.113.91"))
 
-            # Discover a service initially with empty models
+            # Discover a conforming sglang service initially with empty models:
+            # kept in global topology, but filtered out of logical service catalog
             ctrl.ingest_node_topology(
                 "node-d1",
                 _snap(
@@ -787,6 +788,40 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
                     ],
                 ),
             )
+            topo = client.get("/v1/topology/global", headers=headers).json()
+            self.assertEqual(topo["summary"]["cluster_count"], 1)
+            svcs_empty = client.get("/v1/services?source=discovered", headers=headers).json()["services"]
+            self.assertEqual(len(svcs_empty), 0)
+
+            # Once a model name is discovered, it is materialized into logical services
+            ctrl.ingest_node_topology(
+                "node-d1",
+                _snap(
+                    "node-d1",
+                    "203.0.113.91",
+                    [
+                        {
+                            "instance_id": "node-d1:sglang:30000",
+                            "node_id": "node-d1",
+                            "engine": "sglang",
+                            "role": "unified",
+                            "cluster_hint": "disc-hint-1",
+                            "models": ["DeepSeek-V3"],
+                            "listen_ports": [30000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep1",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.91", 30000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        }
+                    ],
+                ),
+            )
             svcs = client.get("/v1/services?source=discovered", headers=headers).json()["services"]
             self.assertEqual(len(svcs), 1)
             disc_id = svcs[0]["service_id"]
@@ -800,7 +835,7 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
             )
             self.assertEqual(r_empty_models.status_code, 200, r_empty_models.text)
 
-            # Subsequent topology update discovers a model -> must populate models on sync
+            # Subsequent topology update discovers a new model -> must populate models on sync
             ctrl.ingest_node_topology(
                 "node-d1",
                 _snap(
@@ -925,6 +960,171 @@ class TestInferenceServiceRegistryAndApi(unittest.TestCase):
                 headers=headers,
             )
             self.assertEqual(r_conflict_members.status_code, 409)
+
+    def test_sync_filters_empty_models_and_purges_legacy_garbage_rows(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            ctrl, client = self._build_ctrl(Path(td))
+            headers = {"X-Cluster-Token": "test-token"}
+            ctrl.repo.upsert_node(_make_node("node-f1", "203.0.113.130"))
+            now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+            # Seed legacy empty-model unoverridden garbage row (from pre-fix SQLite state)
+            ctrl.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc_legacy_garbage",
+                    display_name="unknown-cluster-25",
+                    source=ServiceSource.DISCOVERED,
+                    target_kind=TargetKind.DIRECT,
+                    entry_urls=(),
+                    models=(),
+                    status="active",
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_seen_at=now_iso,
+                )
+            )
+            # Seed legacy empty-model row that HAS user_overrides -> preserved via stale lifecycle
+            ctrl.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc_legacy_overridden",
+                    display_name="Pinned Custom",
+                    source=ServiceSource.DISCOVERED,
+                    target_kind=TargetKind.DIRECT,
+                    entry_urls=(_url("http", "203.0.113.130", 8080),),
+                    models=(),
+                    status="active",
+                    user_overrides={"display_name": "Pinned Custom"},
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_seen_at=now_iso,
+                )
+            )
+            # Seed a real offline discovered service -> transitions to stale, NOT purged
+            ctrl.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc_real_offline",
+                    display_name="qwen4-35b-a3b",
+                    source=ServiceSource.DISCOVERED,
+                    target_kind=TargetKind.DIRECT,
+                    entry_urls=(_url("http", "203.0.113.130", 8000),),
+                    models=("qwen4-35b-a3b",),
+                    status="active",
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_seen_at=now_iso,
+                )
+            )
+
+            # Ingest topology with:
+            # 1) conforming standalone router without model (filtered out of service catalog)
+            # 2) real model-bearing vllm service (created)
+            ctrl.topology.ingest_snapshot(
+                "node-f1",
+                _snap(
+                    "node-f1",
+                    "203.0.113.130",
+                    [
+                        {
+                            "instance_id": "node-f1:sglang_router:8090",
+                            "node_id": "node-f1",
+                            "engine": "sglang_router",
+                            "role": "router",
+                            "models": [],
+                            "listen_ports": [8090],
+                            "endpoints": [],
+                        },
+                        {
+                            "instance_id": "node-f1:vllm:8000",
+                            "node_id": "node-f1",
+                            "engine": "vllm",
+                            "role": "unified",
+                            "models": ["deepseek-v4-flash"],
+                            "listen_ports": [8000],
+                            "physical_device_indices": [0, 1, 2, 3],
+                            "endpoints": [
+                                {
+                                    "endpoint_id": "ep_ds",
+                                    "kind": "openai_api",
+                                    "url": _url("http", "203.0.113.134", 8000),
+                                    "reachable": True,
+                                    "is_loadgen_target": True,
+                                }
+                            ],
+                        },
+                    ],
+                ),
+            )
+
+            r_sync = client.post("/v1/services/sync", headers=headers)
+            self.assertEqual(r_sync.status_code, 200, r_sync.text)
+            res = r_sync.json()
+            self.assertEqual(res["created"], 1)
+            self.assertEqual(res["filtered"], 1)
+            self.assertEqual(res["purged"], 1)
+            self.assertEqual(res["marked_stale"], 2)
+
+            # Legacy unoverridden empty-model row is physically gone
+            self.assertIsNone(ctrl.service_repo.get_service("svc_legacy_garbage"))
+            # User-overridden and real offline services remain as stale
+            self.assertEqual(ctrl.service_repo.get_service("svc_legacy_overridden").status, "stale")
+            self.assertEqual(ctrl.service_repo.get_service("svc_real_offline").status, "stale")
+
+            # Topology still shows both router and vllm worker
+            topo = client.get("/v1/topology/global", headers=headers).json()
+            self.assertEqual(topo["summary"]["instance_count"], 2)
+
+            # Purge-only sync (including whitespace-only legacy models) still emits services_synced SSE event
+            ctrl.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc_ws_garbage",
+                    display_name="unknown-ws",
+                    source=ServiceSource.DISCOVERED,
+                    target_kind=TargetKind.DIRECT,
+                    entry_urls=(),
+                    models=("   ",),
+                    status="active",
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_seen_at=now_iso,
+                )
+            )
+            ev_before = len(ctrl.recent_events(limit=200))
+            r_purge_only = client.post("/v1/services/sync", headers=headers)
+            self.assertEqual(r_purge_only.status_code, 200)
+            self.assertEqual(r_purge_only.json()["purged"], 1)
+            self.assertIsNone(ctrl.service_repo.get_service("svc_ws_garbage"))
+            recent = ctrl.recent_events(limit=200)
+            self.assertGreater(len(recent), ev_before)
+            self.assertEqual(recent[-1]["type"], "services_synced")
+            self.assertEqual(recent[-1]["purged"], 1)
+
+            # Calling rediscover on a legacy empty-model discovered service returns status="purged" instead of 404
+            ctrl.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc_rediscover_empty",
+                    display_name="unknown-rediscover",
+                    source=ServiceSource.DISCOVERED,
+                    target_kind=TargetKind.DIRECT,
+                    entry_urls=(),
+                    models=(),
+                    members=(ServiceMember(node_id="node-f1", role="unknown"),),
+                    status="active",
+                    created_at=now_iso,
+                    updated_at=now_iso,
+                    last_seen_at=now_iso,
+                )
+            )
+
+            class _StubTransport:
+                def probe_topology(self, node, *, refresh: bool = True):
+                    return _snap(node.node_id, node.host_ip, [])
+
+            ctrl.transport = _StubTransport()  # type: ignore[assignment]
+            r_redisc = client.post("/v1/services/svc_rediscover_empty/rediscover", headers=headers)
+            self.assertEqual(r_redisc.status_code, 200, r_redisc.text)
+            body = r_redisc.json()
+            self.assertEqual(body["status"], "purged")
+            self.assertTrue(any("purged" in w for w in body["rediscovery"]["warnings"]))
 
 
 if __name__ == "__main__":
