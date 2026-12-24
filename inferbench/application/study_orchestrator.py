@@ -489,11 +489,23 @@ class StudyOrchestrator:
                     updates={"status": ArmStatus.FAILED, "preflight_report": report},
                 )
         if passed:
-            cur = self.repo.get_study(study_id).study
-            if cur.status == StudyStatus.PREFLIGHT:
-                self.repo.transition_study(
-                    study_id, expected_version=cur.resource_version, new_status=StudyStatus.RUNNING
-                )
+            # The runner can reconcile in a background thread as soon as it is
+            # dispatched, bumping the study resource_version before this final
+            # transition lands. Re-read on conflict instead of failing the
+            # preflight request with a stale expected_version.
+            for _ in range(6):
+                cur = self.repo.get_study(study_id).study
+                if cur.status != StudyStatus.PREFLIGHT:
+                    break
+                try:
+                    self.repo.transition_study(
+                        study_id, expected_version=cur.resource_version, new_status=StudyStatus.RUNNING
+                    )
+                    break
+                except OptimisticLockError:
+                    time.sleep(0.02)
+            else:
+                raise OptimisticLockError("study resource_version mismatch")
         self._emit("study.arm.preflight_done", {"study_id": study_id, "arm_id": arm.arm_id, "label": arm.label, "passed": passed, "checks": report["checks"], "dry_run": bool(dry_run)})
         return {"arm_id": arm.arm_id, "passed": passed, "checks": report["checks"]}
 
