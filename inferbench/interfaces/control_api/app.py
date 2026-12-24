@@ -22,6 +22,11 @@ from inferbench.interfaces.control_api.routes_services import build_services_rou
 from inferbench.interfaces.control_api.routes_studies import build_studies_router
 from inferbench.interfaces.control_api.routes_topology import build_topology_router
 from inferbench.interfaces.control_api.routes_users import build_users_router
+from inferbench.interfaces.control_api.schemas import (
+    EnrollmentCodeVerifyRequest,
+    NodeEnrollRequest,
+    model_to_dict,
+)
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
@@ -57,19 +62,53 @@ def create_control_fastapi_app(
             response.headers["X-InferBench-User"] = quote(principal.name, safe="")
         return response
 
-    def _verify_token(
-        request: Request,
-        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
-        authorization: str | None = Header(default=None),
-    ) -> None:
+    def _extract_token(
+        x_cluster_token: str | None,
+        authorization: str | None,
+    ) -> str:
         candidate = x_cluster_token or ""
         if not candidate and authorization:
             scheme, _, value = authorization.partition(" ")
             if scheme.lower() == "bearer":
                 candidate = value.strip()
+        return candidate
+
+    def _verify_token(
+        request: Request,
+        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        from inferbench.interfaces.control_api.auth import Principal
+
+        candidate = _extract_token(x_cluster_token, authorization)
         principal = None
         if candidate:
             principal = service.authenticate_token(candidate)
+            if principal is None:
+                bound_node_id = service.authenticate_node_token(candidate)
+                if bound_node_id is not None:
+                    quoted_nid = quote(bound_node_id, safe="")
+                    allowed_paths = {
+                        "/v1/nodes/register",
+                        f"/v1/nodes/{bound_node_id}/heartbeat",
+                        f"/v1/nodes/{quoted_nid}/heartbeat",
+                        f"/v1/nodes/{bound_node_id}/topology",
+                        f"/v1/nodes/{quoted_nid}/topology",
+                    }
+                    if request.method != "POST" or request.url.path not in allowed_paths:
+                        raise HTTPException(
+                            status_code=403,
+                            detail="Node agent token is restricted to its own registration, heartbeat, and topology endpoints",
+                        )
+                    principal = Principal(
+                        name=f"node:{bound_node_id}",
+                        is_admin=False,
+                        token_kind="node",
+                        role="node",
+                        user_id=f"node:{bound_node_id}",
+                        status="active",
+                    )
+                    request.state.node_token_node_id = bound_node_id
         elif request.url.path == "/v1/events":
             # EventSource cannot set custom headers. Accept only a short-lived ticket
             # so long-lived personal tokens never appear in URLs or access logs.
@@ -98,20 +137,104 @@ def create_control_fastapi_app(
                 detail="Administrator token required for this operation",
             )
 
+    def _require_admin_or_node(request: Request, _verified: None = Depends(_verify_token)) -> None:
+        principal = getattr(request.state, "principal", None)
+        if principal is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        if getattr(principal, "is_admin", False):
+            return
+        if getattr(principal, "token_kind", "") == "node":
+            return
+        raise HTTPException(
+            status_code=403,
+            detail="Administrator or bound node agent token required for this operation",
+        )
+
     admin_deps = [Depends(_require_admin)]
+    node_or_admin_deps = [Depends(_require_admin_or_node)]
 
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
         return service.health()
 
+    from fastapi.responses import FileResponse
+
+    @app.post("/v1/nodes/enrollment-codes/verify")
+    def verify_enrollment_code(
+        body: EnrollmentCodeVerifyRequest | None = None,
+        x_enrollment_code: str | None = Header(default=None, alias="X-Enrollment-Code"),
+    ) -> dict[str, Any]:
+        raw_body = model_to_dict(body) if body is not None else {}
+        code = str(x_enrollment_code or raw_body.get("enrollment_code") or "").strip()
+        meta = service.verify_enrollment_code(code)
+        if meta is None:
+            raise HTTPException(status_code=401, detail="Invalid, expired, exhausted, or revoked enrollment code")
+        return {"valid": True, **meta}
+
+    @app.post("/v1/nodes/enroll")
+    def enroll_node(
+        body: NodeEnrollRequest,
+        x_enrollment_code: str | None = Header(default=None, alias="X-Enrollment-Code"),
+    ) -> dict[str, Any]:
+        raw_body = model_to_dict(body)
+        code = str(x_enrollment_code or raw_body.get("enrollment_code") or "").strip()
+        try:
+            return service.enroll_node(code, raw_body)
+        except PermissionError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @app.get("/v1/nodes/agent-packages/{filename}/download")
+    def download_agent_package(
+        filename: str,
+        x_enrollment_code: str | None = Header(default=None, alias="X-Enrollment-Code"),
+        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
+        authorization: str | None = Header(default=None),
+    ) -> Any:
+        authorized = False
+        if x_enrollment_code and service.verify_enrollment_code(x_enrollment_code) is not None:
+            authorized = True
+        else:
+            cand = _extract_token(x_cluster_token, authorization)
+            if service.authenticate_token(cand) is not None or service.authenticate_node_token(cand) is not None:
+                authorized = True
+        if not authorized:
+            raise HTTPException(
+                status_code=401,
+                detail="Valid X-Enrollment-Code or access token is required to download agent packages",
+            )
+        try:
+            pkg_path, sha256_hex = service.resolve_agent_package_download(filename)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except FileNotFoundError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return FileResponse(
+            path=str(pkg_path),
+            filename=pkg_path.name,
+            media_type="application/octet-stream",
+            headers={"X-Package-SHA256": sha256_hex},
+        )
+
     app.include_router(
-        build_nodes_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
+        build_nodes_router(
+            service,
+            auth_dependencies=auth_deps,
+            admin_dependencies=admin_deps,
+            node_or_admin_dependencies=node_or_admin_deps,
+        )
     )
     app.include_router(
         build_observability_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
     )
     app.include_router(
-        build_topology_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
+        build_topology_router(
+            service,
+            auth_dependencies=auth_deps,
+            admin_dependencies=admin_deps,
+            node_or_admin_dependencies=node_or_admin_deps,
+        )
     )
     app.include_router(
         build_services_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
