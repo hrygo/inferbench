@@ -145,33 +145,108 @@ class FleetService:
         *,
         control_url: str,
         kit_tar: str,
-        token_file: str = "/root/inferbench.token",
+        token_file: str | None = None,
+        enroll_code: str | None = None,
+        download_from_control: bool = False,
+        package_sha256: str | None = None,
         node_id: str | None = None,
         host_ip: str | None = None,
         vendor: str | None = None,
         port: int | None = None,
     ) -> str:
-        q_tar = shlex.quote(kit_tar)
-        q_token_file = shlex.quote(token_file)
-        if kit_tar.endswith(".run"):
+        from urllib.parse import quote as url_quote
+
+        clean_kit = str(kit_tar or "").strip() or "inferbench-installer-x86_64.tar.gz"
+        if enroll_code:
+            auth_arg = f"--enroll-code {shlex.quote(enroll_code)}"
+        elif token_file:
+            auth_arg = f"--token-file {shlex.quote(token_file)}"
+        else:
+            # The admin already has the cluster token: the installer reads it from
+            # stdin (interactive no-echo prompt on a TTY), avoiding a manual token file.
+            auth_arg = "--token-stdin"
+
+        extra_flags: list[str] = []
+        if node_id:
+            extra_flags.append(f"--node-id {shlex.quote(node_id)}")
+        if host_ip:
+            extra_flags.append(f"--host-ip {shlex.quote(host_ip)}")
+        if vendor:
+            extra_flags.append(f"--vendor {shlex.quote(vendor)}")
+        if port:
+            extra_flags.append(f"--port {int(port)}")
+
+        if download_from_control and control_url and clean_kit != "auto":
+            base = control_url.rstrip("/")
+            pkg_name = clean_kit.rsplit("/", 1)[-1]
+            dl_url = f"{base}/v1/nodes/agent-packages/{url_quote(pkg_name, safe='')}/download"
+            local_tmp = f"/tmp/{pkg_name}"
+            q_tmp = shlex.quote(local_tmp)
+            prefix_cmds: list[str] = []
+            stdin_pipe_suffix = ""
+            if enroll_code:
+                prefix_cmds.append(
+                    f"curl -fsSL -H {shlex.quote(f'X-Enrollment-Code: {enroll_code}')} {shlex.quote(dl_url)} -o {q_tmp}"
+                )
+            elif token_file:
+                prefix_cmds.append(
+                    f'curl -fsSL -H "X-Cluster-Token: $(tr -d \'\\r\\n\' < {shlex.quote(token_file)})" {shlex.quote(dl_url)} -o {q_tmp}'
+                )
+            else:
+                prefix_cmds.append(
+                    "IFS= read -rsp 'InferBench 管理员 Token（不回显）: ' _IB_TOK && printf '\\n' >&2"
+                )
+                prefix_cmds.append(
+                    f'curl -fsSL -H "X-Cluster-Token: $_IB_TOK" {shlex.quote(dl_url)} -o {q_tmp}'
+                )
+                stdin_pipe_suffix = ' <<< "$_IB_TOK"'
+            if package_sha256:
+                prefix_cmds.append(f"printf '%s  %s\\n' {shlex.quote(package_sha256)} {q_tmp} | sha256sum -c -")
+            if pkg_name.endswith(".run"):
+                run_parts = [
+                    f"sudo bash {q_tmp} --mode agent",
+                    f"--control-url {shlex.quote(control_url)}",
+                    auth_arg,
+                    *extra_flags,
+                ]
+            else:
+                run_parts = [
+                    f"tar -xzf {q_tmp} deploy/bootstrap-agent.sh &&",
+                    "sudo bash deploy/bootstrap-agent.sh",
+                    f"--control-url {shlex.quote(control_url)}",
+                    auth_arg,
+                    f"--kit-tar {q_tmp}",
+                    *extra_flags,
+                ]
+            return " && ".join([*prefix_cmds, " ".join(run_parts) + stdin_pipe_suffix])
+
+        if clean_kit == "auto":
+            detect = (
+                "KIT=$(ls -t inferbench-installer-*.run inferbench-agent-*.run "
+                "inferbench-installer-*.tar.gz inferbench-agent-*.tar.gz 2>/dev/null | head -n 1) && "
+                '[ -n "$KIT" ] || { echo "ERROR: 当前目录未找到 inferbench 安装包" >&2; exit 2; }; '
+            )
+            common = " ".join([f"--control-url {shlex.quote(control_url)}", auth_arg, *extra_flags])
+            return (
+                detect
+                + f'case "$KIT" in *.run) sudo bash "$KIT" --mode agent {common} ;; '
+                + f'*) tar -xzf "$KIT" deploy/bootstrap-agent.sh && sudo bash deploy/bootstrap-agent.sh {common} --kit-tar "$KIT" ;; esac'
+            )
+
+        q_tar = shlex.quote(clean_kit)
+        if clean_kit.endswith(".run"):
             parts = [
                 f"sudo bash {q_tar} --mode agent",
                 f"--control-url {shlex.quote(control_url)}",
-                f"--token-file {q_token_file}",
+                auth_arg,
             ]
         else:
             parts = [
                 f"tar -xzf {q_tar} deploy/bootstrap-agent.sh &&",
-                f"sudo bash deploy/bootstrap-agent.sh --control-url {shlex.quote(control_url)}",
-                f"--token-file {q_token_file}",
+                "sudo bash deploy/bootstrap-agent.sh",
+                f"--control-url {shlex.quote(control_url)}",
+                auth_arg,
                 f"--kit-tar {q_tar}",
             ]
-        if node_id:
-            parts.append(f"--node-id {shlex.quote(node_id)}")
-        if host_ip:
-            parts.append(f"--host-ip {shlex.quote(host_ip)}")
-        if vendor:
-            parts.append(f"--vendor {shlex.quote(vendor)}")
-        if port:
-            parts.append(f"--port {int(port)}")
+        parts.extend(extra_flags)
         return " ".join(parts)

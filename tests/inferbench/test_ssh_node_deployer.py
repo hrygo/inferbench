@@ -191,9 +191,11 @@ def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Pa
     _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
     deployer = SshAgentDeployer([tmp_path])
     calls: list[list[str]] = []
+    stdin_calls: list[str | None] = []
 
     def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         calls.append(list(cmd))
+        stdin_calls.append(stdin_text)
         return subprocess.CompletedProcess(cmd, 0, stdout="ok", stderr="")
 
     req = SshDeployRequest(
@@ -220,12 +222,19 @@ def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Pa
     assert res.status == "pushed"
     assert res.is_root is False
     assert res.installed is False
-    assert len(calls) == 2
+    # mkdir + scp + staging the 600-permission token file used by the manual command
+    assert len(calls) == 3
     assert calls[0][0] == "ssh"
     assert calls[1][0] == "scp" and "-P" in calls[1] and "2222" in calls[1]
+    assert calls[2][0] == "ssh" and "cat >" in calls[2][-1] and "chmod 600" in calls[2][-1]
+    assert "--token-file" not in calls[2][-1]
+    assert stdin_calls[2] == "tok-888\n"
     assert res.manual_install_command.startswith("sudo bash ")
-    assert "<TOKEN_FILE_0600>" in res.manual_install_command
+    assert "<TOKEN_FILE_0600>" not in res.manual_install_command
+    assert "--token-file /tmp/inferbench-deploy/.inferbench-token-" in res.manual_install_command
     assert "tok-888" not in res.manual_install_command
+    assert "tok-888" not in res.message
+    assert "rm -f" in res.message
 
 
 def test_ssh_deployer_rejects_newline_injection(tmp_path: Path) -> None:
@@ -422,6 +431,8 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         assert ops_done["installed"] is False
         assert ops_done["agent_verified"] is False
         assert ops_done["manual_install_command"].startswith("sudo bash ")
+        assert "--token-file /tmp/inferbench-deploy/.inferbench-token-" in ops_done["manual_install_command"]
+        assert "<TOKEN_FILE_0600>" not in ops_done["manual_install_command"]
         assert "very-secret-password-2" not in str(ops_done)
 
     # 5. Only installed node registered (pushed-only non-root deploy does not create a ghost node)

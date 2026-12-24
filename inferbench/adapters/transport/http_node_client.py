@@ -26,9 +26,26 @@ __all__ = ["HttpNodeClient", "NodeTransportError"]
 class HttpNodeClient:
     """Talks to inferbench-agent over HTTP with X-Cluster-Token and X-Protocol-Version."""
 
-    def __init__(self, *, cluster_token: str, timeout_sec: float = 15.0) -> None:
+    def __init__(
+        self,
+        *,
+        cluster_token: str,
+        timeout_sec: float = 15.0,
+        token_resolver: Any | None = None,
+    ) -> None:
         self._token = cluster_token
         self._timeout = timeout_sec
+        self._token_resolver = token_resolver
+
+    def set_token_resolver(self, resolver: Any | None) -> None:
+        self._token_resolver = resolver
+
+    def _token_for(self, node: Node) -> str:
+        if self._token_resolver is not None:
+            resolved = self._token_resolver(node.node_id)
+            if resolved:
+                return str(resolved)
+        return self._token
 
     def _base_url(self, node: Node, path: str) -> str:
         return urlunparse(("http", f"{node.host_ip}:{node.agent_port}", path, "", "", ""))
@@ -42,7 +59,7 @@ class HttpNodeClient:
     ) -> dict[str, Any]:
         url = self._base_url(node, path)
         headers = {
-            "X-Cluster-Token": self._token,
+            "X-Cluster-Token": self._token_for(node),
             "X-Protocol-Version": PROTOCOL_VERSION,
             "Content-Type": "application/json",
         }
@@ -77,7 +94,7 @@ class HttpNodeClient:
     def _request_bytes(self, node: Node, method: str, path: str) -> bytes:
         url = self._base_url(node, path)
         headers = {
-            "X-Cluster-Token": self._token,
+            "X-Cluster-Token": self._token_for(node),
             "X-Protocol-Version": PROTOCOL_VERSION,
         }
         req = urllib.request.Request(url, headers=headers, method=method)
