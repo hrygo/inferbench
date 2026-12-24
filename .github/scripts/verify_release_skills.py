@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Require every release archive to embed the exact Agent Skills snapshot from its tag."""
+"""Require every release archive to embed the exact Agent Skills and runtime guide snapshot from its tag."""
 
 from __future__ import annotations
 
@@ -30,13 +30,14 @@ def _source_skills_snapshot(repo_root: Path) -> dict[str, str]:
     return snapshot
 
 
-def _archive_snapshot(path: Path) -> tuple[dict[str, str], str | None]:
+def _archive_snapshot(path: Path) -> tuple[dict[str, str], dict[str, str]]:
     skills: dict[str, str] = {}
-    agents_md: str | None = None
+    guides: dict[str, str] = {}
     with tarfile.open(path, "r:gz") as archive:
         for member in archive.getmembers():
             is_skill = member.name.startswith(SKILLS_PREFIX)
-            if not is_skill and member.name != "AGENTS.md":
+            is_guide = member.name in {"AGENTS.md", ".agents/AGENTS.md"}
+            if not is_skill and not is_guide:
                 continue
             if member.isdir():
                 continue
@@ -49,8 +50,8 @@ def _archive_snapshot(path: Path) -> tuple[dict[str, str], str | None]:
             if is_skill:
                 skills[member.name] = digest
             else:
-                agents_md = digest
-    return skills, agents_md
+                guides[member.name] = digest
+    return skills, guides
 
 
 def _assert_snapshot(archive: Path, actual: dict[str, str], expected: dict[str, str]) -> None:
@@ -76,11 +77,16 @@ def verify_release_skills(directory: Path, repo_root: Path) -> list[str]:
         raise ValueError(f"Expected exactly two installer archives, found {[p.name for p in installers]}")
 
     expected_agents_md = _sha256((repo_root / "AGENTS.md").read_bytes())
+    expected_runtime_agents_md = _sha256((repo_root / ".agents" / "AGENTS.md").read_bytes())
+    expected_guides = {
+        "AGENTS.md": expected_agents_md,
+        ".agents/AGENTS.md": expected_runtime_agents_md,
+    }
     verified: list[str] = []
     for archive in [*agents, *installers]:
-        actual, agents_md = _archive_snapshot(archive)
+        actual, guides = _archive_snapshot(archive)
         _assert_snapshot(archive, actual, expected)
-        _assert_snapshot(archive, {"AGENTS.md": agents_md or ""}, {"AGENTS.md": expected_agents_md})
+        _assert_snapshot(archive, guides, expected_guides)
         verified.append(archive.name)
 
     macos = sorted(directory.glob("inferbench-analysis-macos-arm64-*.tar.gz"))

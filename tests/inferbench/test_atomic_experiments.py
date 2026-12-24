@@ -346,7 +346,12 @@ class AtomicExperimentsTest(unittest.TestCase):
                 num_requests=16,
                 prompt_tokens=4096,
                 max_tokens=256,
-                extra_params={"request_rate": 3.5, "min_tokens": 64, "goodput": "ttft:2000 tpot:50"},
+                extra_params={
+                    "request_rate": 3.5,
+                    "min_tokens": 64,
+                    "goodput": "ttft:2000 tpot:50",
+                    "allow_tokenizer_download": True,
+                },
             )
             ev_cmd = EvalScopeAdapter(runner=None).build_command(spec, out_dir=out_dir)  # type: ignore[arg-type]
             self.assertIn("--rate", ev_cmd)

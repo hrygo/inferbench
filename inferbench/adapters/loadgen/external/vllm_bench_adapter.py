@@ -13,6 +13,7 @@ from inferbench.adapters.loadgen.external.base import (
     offline_model_env,
     pick_float,
     pick_int,
+    require_bench_tokenizer,
     resolve_tokenizer_path,
 )
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
@@ -27,6 +28,7 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         target = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=False)
         extra = spec.extra_params
         tokenizer_path = resolve_tokenizer_path(spec)
+        require_bench_tokenizer(spec, tokenizer_path=tokenizer_path, engine_name=self.engine_name.value)
         dataset_name = str(extra.get("dataset_name") or "random").strip()
         dataset_path = str(extra.get("dataset_path") or "").strip()
         cmd = [

@@ -1,11 +1,13 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写，也不负责实验导出快照的并发/吞吐/延迟性能归因或 ErrorEnvelope 失败分诊（分别转 inferbench-loadgen / inferbench-qa）。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
 
 > **部署与分发说明**：本技能随 canonical Linux 两架构统一 `inferbench-installer-*.tar.gz`、两个完整独立 `inferbench-agent-*.tar.gz`（均含完整离线分析与 11 Skills）及 Apple Silicon macOS 分析包分发；既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
+
+> **先做意图路由**：若任务只是对实验导出快照做并发/吞吐/延迟口径复核、瓶颈归因或运行失败分诊，先加载 `inferbench-loadgen`（指标口径）与 `inferbench-qa`（失败分诊）；本技能只负责证据入库、判分、修订与发布。`BundleIngestor` 的 schema/哈希校验不等于性能归因或失败原因。
 
 ## 0. 安装形态与初始化
 
