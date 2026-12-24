@@ -1,0 +1,407 @@
+/* Platform All-in-One in-place upgrade UI controller (v1.6+). */
+
+const INSTALLER_FILENAME_RE = /^inferbench-installer-(x86_64|aarch64)-[A-Za-z0-9._-]+\.tar\.gz$/;
+
+const platformUpgradeState = {
+  packages: [],
+  hostArch: "",
+  currentVersion: "",
+  selectedFilename: "",
+  status: null,
+  uploading: false,
+  pollTimer: null,
+  pollInFlight: false,
+  disconnectedCount: 0,
+};
+
+function _puFormatBytes(n) {
+  const num = Number(n || 0);
+  if (!Number.isFinite(num) || num <= 0) return "0 B";
+  const units = ["B", "KB", "MB", "GB"];
+  let idx = 0;
+  let val = num;
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024;
+    idx += 1;
+  }
+  return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+}
+
+function _puStatusLabel(st) {
+  const status = st?.status || "idle";
+  const phase = st?.phase || "";
+  if (status === "succeeded") return "升级完成";
+  if (status === "failed") return "升级失败";
+  if (status === "running") {
+    const phaseMap = {
+      launching: "启动升级任务",
+      installing: "执行控制面升级",
+      restarting: "控制面重启中",
+      verifying: "校验升级结果",
+    };
+    return phaseMap[phase] || "升级执行中";
+  }
+  return "空闲";
+}
+
+function _puStatusBadgeClass(st) {
+  const status = st?.status || "idle";
+  if (status === "succeeded") return "badge badge--ok";
+  if (status === "failed") return "badge badge--danger";
+  if (status === "running") return "badge badge--warn";
+  return "badge";
+}
+
+function _puIsActiveStatus(st) {
+  return Boolean(st && st.status === "running");
+}
+
+function _puSetProgress(pct, text) {
+  const wrap = $("pu-upload-progress-wrap");
+  const bar = $("pu-upload-progress-bar");
+  const label = $("pu-upload-progress-text");
+  if (!wrap || !bar || !label) return;
+  if (pct === null || pct === undefined) {
+    wrap.hidden = true;
+    return;
+  }
+  wrap.hidden = false;
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  bar.style.width = `${clamped}%`;
+  label.textContent = text || `${clamped}%`;
+}
+
+function renderPlatformInstallerList() {
+  const container = $("pu-packages-list");
+  if (!container) return;
+  const pkgs = platformUpgradeState.packages || [];
+  const hostArch = platformUpgradeState.hostArch || "";
+  if (!pkgs.length) {
+    container.innerHTML = `<div class="muted" style="font-size:12px;padding:8px 0;">暂无已上传的 All-in-One 安装包，请先上传 <code>inferbench-installer-{arch}-{ver}.tar.gz</code>。</div>`;
+    _puSyncStartButton();
+    return;
+  }
+  if (!platformUpgradeState.selectedFilename || !pkgs.some((p) => p.filename === platformUpgradeState.selectedFilename)) {
+    const matched = pkgs.find((p) => !hostArch || p.arch === hostArch);
+    platformUpgradeState.selectedFilename = (matched || pkgs[0]).filename;
+  }
+  container.innerHTML = pkgs
+    .map((pkg) => {
+      const selected = pkg.filename === platformUpgradeState.selectedFilename;
+      const archMatch = !hostArch || pkg.arch === hostArch;
+      const archBadge = archMatch
+        ? `<span class="badge badge--ok">架构匹配 (${esc(pkg.arch)})</span>`
+        : `<span class="badge badge--danger">架构不匹配 (${esc(pkg.arch)} != ${esc(hostArch)})</span>`;
+      const ver = pkg.inferbench_version || pkg.version || "-";
+      return `
+        <label class="card" style="display:flex;align-items:center;gap:10px;padding:8px 10px;margin-bottom:6px;cursor:pointer;border:1px solid ${selected ? "var(--accent, #2563eb)" : "var(--border, #e2e8f0)"};border-radius:8px;">
+          <input type="radio" name="pu-package-radio" value="${esc(pkg.filename)}" ${selected ? "checked" : ""} />
+          <div style="flex:1;min-width:0;">
+            <div style="font-weight:600;font-size:13px;word-break:break-all;">${esc(pkg.filename)}</div>
+            <div class="muted" style="font-size:11px;margin-top:2px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span>版本: <code>${esc(ver)}</code></span>
+              <span>大小: ${esc(_puFormatBytes(pkg.size_bytes))}</span>
+              <span>SHA-256: <code>${esc((pkg.sha256 || "").slice(0, 12))}</code></span>
+              ${archBadge}
+            </div>
+          </div>
+        </label>`;
+    })
+    .join("");
+
+  container.querySelectorAll('input[name="pu-package-radio"]').forEach((el) => {
+    el.addEventListener("change", () => {
+      platformUpgradeState.selectedFilename = el.value;
+      renderPlatformInstallerList();
+    });
+  });
+  _puSyncStartButton();
+}
+
+function _puSyncStartButton() {
+  const btn = $("btn-pu-start");
+  if (!btn) return;
+  const active = _puIsActiveStatus(platformUpgradeState.status);
+  const hasPkg = Boolean(platformUpgradeState.selectedFilename);
+  btn.disabled = platformUpgradeState.uploading || active || !hasPkg;
+}
+
+function renderPlatformUpgradeStatus() {
+  const st = platformUpgradeState.status;
+  const phaseEl = $("pu-status-phase");
+  const msgEl = $("pu-status-message");
+  const metaEl = $("pu-status-meta");
+  const rolloutBtn = $("btn-pu-open-rollout");
+  const errEl = $("pu-status-error");
+
+  if (!phaseEl || !msgEl) return;
+  if (!st || !st.status || st.status === "idle") {
+    phaseEl.className = "badge";
+    phaseEl.textContent = "空闲";
+    msgEl.textContent = platformUpgradeState.currentVersion
+      ? `当前控制面版本 v${platformUpgradeState.currentVersion}（${platformUpgradeState.hostArch || "-"}）`
+      : "尚未执行平台升级";
+    if (metaEl) metaEl.textContent = "";
+    if (errEl) {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+    if (rolloutBtn) rolloutBtn.hidden = true;
+    _puSyncStartButton();
+    return;
+  }
+
+  phaseEl.className = _puStatusBadgeClass(st);
+  phaseEl.textContent = _puStatusLabel(st);
+  msgEl.textContent = st.agent_ota_note || st.error_message || _puStatusLabel(st);
+
+  if (metaEl) {
+    const parts = [];
+    if (st.from_version || st.target_version) {
+      parts.push(`版本: v${st.from_version || "?"} → v${st.target_version || "?"}`);
+    }
+    if (st.upgrade_id) parts.push(`任务: ${st.upgrade_id}`);
+    if (st.updated_at) parts.push(`更新: ${st.updated_at}`);
+    metaEl.textContent = parts.join(" · ");
+  }
+
+  if (errEl) {
+    const errText = st.error_message || st.error_code || "";
+    if (errText && st.status === "failed") {
+      errEl.hidden = false;
+      errEl.textContent = errText;
+    } else {
+      errEl.hidden = true;
+      errEl.textContent = "";
+    }
+  }
+
+  if (rolloutBtn) {
+    if (st.rollout_id) {
+      rolloutBtn.hidden = false;
+      rolloutBtn.dataset.rolloutId = st.rollout_id;
+    } else {
+      rolloutBtn.hidden = true;
+      delete rolloutBtn.dataset.rolloutId;
+    }
+  }
+  _puSyncStartButton();
+}
+
+async function refreshPlatformUpgradePackages() {
+  try {
+    const data = await fetchJson("/v1/system/installer-packages");
+    platformUpgradeState.packages = data.packages || [];
+    platformUpgradeState.hostArch = data.host_arch || "";
+    platformUpgradeState.currentVersion = data.current_version || "";
+    const infoEl = $("pu-host-summary");
+    if (infoEl) {
+      infoEl.textContent = `控制面当前版本: v${platformUpgradeState.currentVersion || "-"} · 主机架构: ${platformUpgradeState.hostArch || "-"}`;
+    }
+    renderPlatformInstallerList();
+    renderPlatformUpgradeStatus();
+  } catch (err) {
+    showToast(`获取安装包列表失败：${err.message}`, "error");
+  }
+}
+
+async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
+  if (platformUpgradeState.pollInFlight) return;
+  platformUpgradeState.pollInFlight = true;
+  try {
+    const data = await fetchJson("/v1/system/platform-upgrade/status");
+    platformUpgradeState.disconnectedCount = 0;
+    platformUpgradeState.status = data;
+    if (data.current_version) platformUpgradeState.currentVersion = data.current_version;
+    if (data.host_arch) platformUpgradeState.hostArch = data.host_arch;
+    renderPlatformUpgradeStatus();
+    if (_puIsActiveStatus(data)) {
+      _puEnsurePolling();
+    } else {
+      _puStopPolling();
+      if (data.status === "succeeded") {
+        await refreshPlatformUpgradePackages();
+      }
+    }
+  } catch (err) {
+    if (_puIsActiveStatus(platformUpgradeState.status)) {
+      platformUpgradeState.disconnectedCount += 1;
+      const msgEl = $("pu-status-message");
+      if (msgEl) {
+        msgEl.textContent = `控制面正在重启并恢复服务，自动重连中（第 ${platformUpgradeState.disconnectedCount} 次）...`;
+      }
+      _puEnsurePolling();
+    } else if (!silent) {
+      showToast(`获取平台升级状态失败：${err.message}`, "error");
+    }
+  } finally {
+    platformUpgradeState.pollInFlight = false;
+  }
+}
+
+function _puEnsurePolling() {
+  if (platformUpgradeState.pollTimer) return;
+  platformUpgradeState.pollTimer = window.setInterval(() => {
+    refreshPlatformUpgradeStatus({ silent: true });
+  }, 2500);
+}
+
+function _puStopPolling() {
+  if (!platformUpgradeState.pollTimer) return;
+  window.clearInterval(platformUpgradeState.pollTimer);
+  platformUpgradeState.pollTimer = null;
+}
+
+function handlePlatformInstallerUpload(file) {
+  if (!file) return;
+  if (!INSTALLER_FILENAME_RE.test(file.name)) {
+    showToast(
+      "文件名不合法：请上传 inferbench-installer-{x86_64|aarch64}-{version}.tar.gz 格式的 All-in-One 安装包。",
+      "error"
+    );
+    return;
+  }
+  if (platformUpgradeState.uploading) {
+    showToast("已有安装包正在上传，请等待完成。", "info");
+    return;
+  }
+  platformUpgradeState.uploading = true;
+  _puSyncStartButton();
+  _puSetProgress(1, `准备上传 ${file.name} (${_puFormatBytes(file.size)})...`);
+
+  const xhr = new XMLHttpRequest();
+  const url = `/v1/system/installer-packages/upload?filename=${encodeURIComponent(file.name)}`;
+  xhr.open("POST", url, true);
+  xhr.withCredentials = true;
+  xhr.setRequestHeader("Content-Type", "application/octet-stream");
+  const token = getToken();
+  if (token) xhr.setRequestHeader("X-Cluster-Token", token);
+  const actor = state.currentUser || "human";
+  if (actor) xhr.setRequestHeader("X-Actor", actor);
+
+  xhr.upload.onprogress = (ev) => {
+    if (ev.lengthComputable && ev.total > 0) {
+      const pct = (ev.loaded / ev.total) * 100;
+      _puSetProgress(pct, `正在上传 ${file.name}：${Math.round(pct)}% (${_puFormatBytes(ev.loaded)} / ${_puFormatBytes(ev.total)})`);
+    }
+  };
+
+  xhr.onload = async () => {
+    platformUpgradeState.uploading = false;
+    try {
+      const payload = JSON.parse(xhr.responseText || "{}");
+      if (xhr.status >= 200 && xhr.status < 300) {
+        const uploadedName = payload.filename || file.name;
+        const ver = payload.inferbench_version || payload.version || "?";
+        _puSetProgress(100, `上传并校验完成：${uploadedName}`);
+        platformUpgradeState.selectedFilename = uploadedName;
+        showToast(`All-in-One 安装包上传成功（v${ver} / ${payload.arch || "?"}）`, "ok");
+        await refreshPlatformUpgradePackages();
+      } else {
+        const msg = payload?.message || payload?.detail?.message || payload?.detail || `HTTP ${xhr.status}`;
+        _puSetProgress(null);
+        showToast(`安装包上传失败：${msg}`, "error");
+      }
+    } catch {
+      _puSetProgress(null);
+      showToast(`安装包上传失败（HTTP ${xhr.status}）`, "error");
+    } finally {
+      _puSyncStartButton();
+    }
+  };
+
+  xhr.onerror = () => {
+    platformUpgradeState.uploading = false;
+    _puSetProgress(null);
+    _puSyncStartButton();
+    showToast("安装包上传中断：网络连接异常", "error");
+  };
+
+  xhr.send(file);
+}
+
+async function handleStartPlatformUpgrade() {
+  if (!platformUpgradeState.selectedFilename) {
+    showToast("请先选择一个已上传的 All-in-One 安装包。", "error");
+    return;
+  }
+  const autoAgents = Boolean($("pu-opt-auto-agents")?.checked);
+  const canaryFirst = Boolean($("pu-opt-canary")?.checked);
+  const allowDowngrade = Boolean($("pu-opt-downgrade")?.checked);
+  const maxConc = Number($("pu-opt-concurrency")?.value || 2);
+  const busyPolicy = $("pu-opt-busy-policy")?.value || "drain";
+
+  const ok = window.confirm(
+    "确认立即执行控制面原地升级？升级期间控制面服务将短暂重启（约 15–45 秒），页面会自动重连并追踪进度。"
+  );
+  if (!ok) return;
+
+  try {
+    const res = await fetchJson("/v1/system/platform-upgrade", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Actor": state.currentUser || "human",
+      },
+      body: JSON.stringify({
+        package_filename: platformUpgradeState.selectedFilename,
+        auto_upgrade_agents: autoAgents,
+        canary_first: canaryFirst,
+        max_concurrency: maxConc,
+        busy_policy: busyPolicy,
+        allow_downgrade: allowDowngrade,
+      }),
+    });
+    platformUpgradeState.status = res;
+    renderPlatformUpgradeStatus();
+    _puEnsurePolling();
+    showToast("平台原地升级已启动，请勿关闭页面或手动重启服务。", "ok");
+  } catch (err) {
+    showToast(`启动平台升级失败：${err.message}`, "error");
+  }
+}
+
+async function openPlatformUpgradeModal() {
+  const dlg = $("platform-upgrade-dialog");
+  if (!dlg) return;
+  if (!dlg.open) dlg.showModal();
+  await Promise.all([refreshPlatformUpgradePackages(), refreshPlatformUpgradeStatus({ silent: true })]);
+}
+
+function handlePlatformUpgradeEvent(ev) {
+  if (!ev || !ev.type || !ev.type.startsWith("platform_upgrade_")) return;
+  void refreshPlatformUpgradeStatus({ silent: true });
+}
+
+function wirePlatformUpgradeEvents() {
+  $("btn-open-platform-upgrade")?.addEventListener("click", () => {
+    openPlatformUpgradeModal();
+  });
+  $("btn-pu-close")?.addEventListener("click", () => {
+    const dlg = $("platform-upgrade-dialog");
+    if (dlg?.open) dlg.close();
+  });
+  $("btn-pu-upload")?.addEventListener("click", () => {
+    $("pu-installer-file")?.click();
+  });
+  $("pu-installer-file")?.addEventListener("change", (ev) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (file) handlePlatformInstallerUpload(file);
+  });
+  $("btn-pu-refresh")?.addEventListener("click", () => {
+    refreshPlatformUpgradePackages();
+    refreshPlatformUpgradeStatus();
+  });
+  $("btn-pu-start")?.addEventListener("click", () => {
+    handleStartPlatformUpgrade();
+  });
+  $("btn-pu-open-rollout")?.addEventListener("click", (ev) => {
+    const rolloutId = ev.currentTarget?.dataset?.rolloutId;
+    if (rolloutId && typeof openUpgradeProgressModal === "function") {
+      const dlg = $("platform-upgrade-dialog");
+      if (dlg?.open) dlg.close();
+      openUpgradeProgressModal(rolloutId);
+    }
+  });
+}

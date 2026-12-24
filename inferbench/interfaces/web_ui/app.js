@@ -65,6 +65,8 @@ async function connectSSE() {
     if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
     const evType = parsed && parsed.type ? String(parsed.type) : "";
     if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);
+    if (typeof handleUpgradeEvent === "function") handleUpgradeEvent(parsed);
+    if (typeof handlePlatformUpgradeEvent === "function") handlePlatformUpgradeEvent(parsed);
     if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
       return;
     }
@@ -122,6 +124,8 @@ function init() {
   wireRunsEvents();
   wireAddNodeEvents();
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
+  if (typeof wireUpgradeEvents === "function") wireUpgradeEvents();
+  if (typeof wirePlatformUpgradeEvents === "function") wirePlatformUpgradeEvents();
   if (typeof wireServicesEvents === "function") wireServicesEvents();
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   if (typeof wireUsersEvents === "function") wireUsersEvents();

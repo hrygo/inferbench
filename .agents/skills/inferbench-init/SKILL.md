@@ -185,6 +185,23 @@ inferbench-service control restart
 - 每次安装解压至 `releases/<timestamp>_<pid>` 并原子切换 `current` 软链；升级后执行 60s 健康检查，失败自动回滚至上一 release、环境文件（含 `dsh-client.env`）、unit/manager 元数据并重启旧服务。SQLite 状态位于 `--state-dir`、Agent 工作目录位于 `--work-dir`，升级不覆盖。
 - 升级操作：使用同一 `--install-root` 重跑新版本安装命令即可；旧 release 默认保留 `--keep-releases 3`。
 
+### 3.1 存量原地升级（v1.6.0+）
+
+- **配置继承**：参数优先级为 CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值。未显式传入的端口、Token、`state-dir`、`agent-packages-dir`、`advertised-control-url`（完整保留原 `http`/`https` scheme）、`node-id`、`host-ip`、`vendor`、`agent-port`、`work-dir`、`is-control-host`、`node-roles`、`install-root`、`env-dir`、`service-manager` 均继承既有实例；管理员自定义的其他 `INFERBENCH_*` 键原样保留。未显式指定 `--mode` 时按既有 `control.env` / `agent.env` 自动推导（两者皆存在 → `all`，仅 `control.env` → `control`，仅 `agent.env` → `agent`）；存量纯 `agent` 升级可省略 `--control-url` 与 token（自动从 `agent.env` 回填）。`bootstrap-agent.sh` 持久化 `INFERBENCH_INSTALL_ROOT` / `INFERBENCH_ENV_DIR` / `INFERBENCH_SERVICE_MANAGER`，自定义 `--env-dir` 由 unit 模板 `EnvironmentFile=-__ENV_FILE__` 支持。
+
+```bash
+# 控制面 / All-in-One / 纯 Agent 统一入口（自动识别原 mode、端口、state-dir、协议与 token）
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
+
+# 独立 Agent 手动存量升级（通常由控制面批量 OTA 完成）
+sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<version>-<date>.tar.gz
+```
+
+- **控制面五步安全切换**：① 双目录 `df` 预检 + `GET /v1/system/upgrade-readiness` 在途门禁（有在途实验/升级批次/部署/导出或探测失败默认退出码 3；确认可中断才追加 `--force-restart-running`，门禁使用旧端口与旧 Token 不受本次 CLI 覆盖影响）；② 置 `ROLLBACK_ARMED=1` 并停旧控制面（验证原始 PID 已退出或为 zombie 且 systemd unit 非 active）；③ 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`（`0700`，`umask 077`）静态快照 `inferbench.db`/`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`；④ 原子切换 `current` 并启动新控制面；⑤ 60s 版本看门狗（HTTP 200、`status=="ok"`、`version==inferbench_version`）通过后清除回滚武装并写入/延迟写入 Agent 种子库。
+- **自动回滚**：按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段；恢复 SQLite 与全部配置快照、清理 `-wal`/`-shm`、必要时切回旧 `current`、`systemctl reset-failed` 防 `start-limit-hit` 后重启旧服务。`EXIT` trap 不再删除备份目录；旧 release 清理（默认保留最新 2 个版本）始终豁免 `current` 与 `PREV_TARGET`。
+- **All-in-One handoff**：`install-inferbench.sh` 在 `<state-dir>/backups/` 写 `0600` handoff 文件，调用 `install-control.sh --defer-finalize --handoff-file <path>` 暂缓种子库写入与轮转；`bootstrap-agent.sh --co-located-with-control` 复用已切换的 `current`（跳过 release 解压发布、`current` 切换、旧 release 清理并禁用自身独立回滚分支）；本机 Agent `online` 验收通过后 `install-control.sh --finalize-handoff <path>` 收尾；任一失败或中断由统一入口 `install-control.sh --rollback-handoff <path>` 恢复旧控制面、旧 Agent、配置与快照（含存在时的 `agent.env`）。
+- **升级后引导**：成功后自动查询 `/v1/nodes/upgrade-plan` 并在终端打印可升级节点汇总与批量 OTA 命令提示；接着按 `$inferbench-fleet` 的 `upgrade-plan → 人工确认 → upgrade-agents → get-upgrade-rollout --wait → 按需 retry-failed` 完成在线 Agent 批量 OTA。同宿 Agent 随控制面升级（不可独立 OTA），离线节点待上线后重试或走单机 SSH 部署。
+
 ## 4. 按安装形态的验收门禁
 
 | 安装形态 | 必过验收 |
@@ -199,6 +216,8 @@ inferbench-service control restart
 | macOS 分析包 | `./bin/inferbench --version`、`analyze`、`warehouse migrate/ingest/inspect` 冒烟；**不跑 `--strict` 6/6** |
 
 `inferbench doctor --strict` 的六项为：`python_runtime`、`core_dependencies`、`client_env`、`skills_and_contract`、`external_toolchains`、`control_plane`；任一 WARN 返回非零。
+
+存量升级验收：重跑新版本 canonical 安装器后，既有 `control.env` / `agent.env` / `dsh-client.env` / `users.json` / SQLite 数据与自定义 `INFERBENCH_*` 键保持不变；`inferbench api health` 返回目标 `version`；`inferbench api nodes` 全部 `online`；`/v1/nodes/upgrade-plan` 中不再有可升级（`eligible`）节点或仅剩明确待处理项；备份快照位于 `<state-dir>/backups/pre-upgrade-*` 且目录权限 `0700`。
 
 远程使用者无需本地 CLI：用个人 Token 调 `GET /v1/health` 与 `GET /v1/nodes` 即可确认控制面与节点状态。
 

@@ -17,6 +17,7 @@ SKILLS_ROOT = REPO_ROOT / ".agents" / "skills"
 CONTRACT_PATH = REPO_ROOT / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
 OVERVIEW_PATH = REPO_ROOT / "docs" / "architecture" / "inference-optimization" / "inferbench-agent-skills.md"
 README_PATH = REPO_ROOT / "README.md"
+RUNTIME_AGENTS_MD_PATH = REPO_ROOT / ".agents" / "AGENTS.md"
 CONTROL_API_DIR = REPO_ROOT / "inferbench" / "interfaces" / "control_api"
 
 SKILL_NAMES = {
@@ -54,7 +55,12 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("POST", "/v1/nodes/enrollment-codes/verify"),
     ("POST", "/v1/nodes/enroll"),
     ("GET", "/v1/nodes/agent-packages/{filename}/download"),
+    ("GET", "/v1/nodes/agent-packages/{package_id}/download"),
     ("POST", "/v1/nodes/deploy-agent/{deploy_id}/cancel"),
+    # Internal upgrade gate, cluster-auth download, and cache-busted Web UI entrypoints.
+    ("GET", "/v1/system/upgrade-readiness"),
+    ("GET", "/"),
+    ("GET", "/index.html"),
 }
 
 
@@ -342,8 +348,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 67)
+        self.assertEqual(len(contract["tools"]), 72)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
+        self.assertEqual(len(all_tools), 78)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
@@ -360,18 +367,22 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(tool["cli_subcommand"], api_cmds, f"{tool['name']} -> {tool['cli_subcommand']}")
 
     def test_overview_and_readme_counts_and_svg_assets(self) -> None:
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        total_tools = len(contract["tools"]) + len(contract.get("node_deploy_tools", []))
         overview = OVERVIEW_PATH.read_text(encoding="utf-8")
         self.assertIn("node_deploy_tools", overview)
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个内置 profile", overview)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("73 个 Control Plane 工具", overview)
+        self.assertIn(f"{total_tools} 个 Control Plane 工具", overview)
+        self.assertNotIn("73 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", readme)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", readme)
+        self.assertIn(f"{total_tools} 个工具接口", readme)
         for svg in re.findall(r"docs/assets/[A-Za-z0-9_.-]+\.svg", readme):
             self.assertTrue((REPO_ROOT / svg).is_file(), f"missing README asset: {svg}")
 
@@ -381,6 +392,44 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in sorted(SKILL_NAMES):
             self.assertIn(name, agents_md)
         self.assertIn("tool_contract.json", agents_md)
+        self.assertIn(f"{total_tools} 个工具", agents_md)
+
+    def test_runtime_agents_md_is_synced_subset_of_root(self) -> None:
+        self.assertTrue(RUNTIME_AGENTS_MD_PATH.is_file(), "missing .agents/AGENTS.md")
+        root_text = (REPO_ROOT / "AGENTS.md").read_text(encoding="utf-8")
+        runtime_text = RUNTIME_AGENTS_MD_PATH.read_text(encoding="utf-8")
+        for name in sorted(SKILL_NAMES):
+            self.assertIn(name, runtime_text)
+        self.assertIn("tool_contract.json", runtime_text)
+        for developer_only in ("Clean Architecture", "变更同步矩阵", "标准验收命令"):
+            self.assertNotIn(developer_only, runtime_text)
+        root_lines = {line for line in root_text.splitlines() if line.strip()}
+        for line in runtime_text.splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            if line.startswith(("本文件是仓库根 `AGENTS.md`", "各技能的详细操作")):
+                continue
+            self.assertIn(line, root_lines, f"runtime AGENTS.md drifted from root: {line[:80]}")
+
+    def test_postrun_snapshot_diagnosis_routing_is_documented(self) -> None:
+        for path in (REPO_ROOT / "AGENTS.md", RUNTIME_AGENTS_MD_PATH):
+            text = path.read_text(encoding="utf-8")
+            self.assertIn("已有实验导出快照的事后并发", text)
+            self.assertIn("inferbench-loadgen", text)
+            self.assertIn("inferbench-qa", text)
+            self.assertIn("inferbench-analysis", text)
+        operator = _skill_text("inferbench-operator")
+        self.assertIn("已有实验导出快照的事后诊断", operator)
+        self.assertIn("$inferbench-loadgen", operator)
+        self.assertIn("$inferbench-qa", operator)
+        loadgen = _skill_text("inferbench-loadgen")
+        self.assertIn("references/metric-audit.md", loadgen)
+        metric_audit = SKILLS_ROOT / "inferbench-loadgen" / "references" / "metric-audit.md"
+        self.assertTrue(metric_audit.is_file())
+        audit_text = metric_audit.read_text(encoding="utf-8")
+        for token in ("stage_name", "warmup_requests", "wall_sec", "goodput_rps", "cache_hit_rate", "ignore_criteria=true"):
+            self.assertIn(token, audit_text)
+        self.assertIn("并发/吞吐/延迟性能归因", _skill_text("inferbench-analysis"))
 
 
 if __name__ == "__main__":

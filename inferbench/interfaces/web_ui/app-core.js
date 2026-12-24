@@ -139,6 +139,7 @@ function setCurrentUser(name) {
 
 function setCurrentPrincipal(me) {
   const usersBtn = $("btn-open-users");
+  const platBtn = $("btn-open-platform-upgrade");
   const roleNode = $("sidebar-user-role");
   const iconUse = $("sidebar-account-icon");
   if (!me || typeof me !== "object") {
@@ -152,6 +153,7 @@ function setCurrentPrincipal(me) {
       usersBtn.hidden = true;
       usersBtn.dataset.role = "user";
     }
+    if (platBtn) platBtn.hidden = true;
     if (iconUse) iconUse.setAttribute("href", "#ic-user");
     return;
   }
@@ -170,6 +172,7 @@ function setCurrentPrincipal(me) {
     const lbl = usersBtn.querySelector(".btn-label");
     if (lbl) lbl.textContent = state.isAdmin ? "用户与令牌管理" : "账号与远程接入";
   }
+  if (platBtn) platBtn.hidden = !state.isAdmin;
 }
 
 function getLastTargetsText() {

@@ -340,7 +340,11 @@ def _in_cluster_getter(
             headers={"Authorization": f"Bearer {token}", "Accept": "application/json"},
             method="GET",
         )
-        with urllib.request.urlopen(request, timeout=max(0.5, min(timeout_sec, 3.0)), context=context) as resp:
+        opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            urllib.request.HTTPSHandler(context=context),
+        )
+        with opener.open(request, timeout=max(0.5, min(timeout_sec, 3.0))) as resp:
             raw = resp.read(_MAX_API_BYTES)
             return int(resp.status), raw.decode("utf-8", errors="replace")
 

@@ -449,6 +449,7 @@ function renderAll() {
   renderNodeSelect();
   renderMetrics();
   renderFleet();
+  if (typeof renderUpgradeUi === "function") renderUpgradeUi();
   renderLedger();
   if (typeof renderActivityTimeline === "function" && state.view === "activity") renderActivityTimeline();
   if (ui.lastUpdated) {

@@ -314,6 +314,20 @@ def resolve_tokenizer_path(spec: StageSpec) -> str:
     )
 
 
+def require_bench_tokenizer(spec: StageSpec, *, tokenizer_path: str, engine_name: str) -> None:
+    """Fail before launching external sglang/vLLM benchmarks without tokenizer access."""
+
+    if tokenizer_path or as_bool(spec.extra_params.get("allow_tokenizer_download")):
+        return
+    if str(spec.model or "").strip().startswith(("/", "~/", "./")):
+        return
+    raise ValueError(
+        f"{engine_name!r} requires a tokenizer: set extra_params.tokenizer_path to the "
+        "node-local tokenizer directory, set extra_params.allow_tokenizer_download=true for an "
+        "explicitly approved download, or use engine='httpx'"
+    )
+
+
 def normalize_base_url(url: str, *, include_chat_path: bool = False) -> str:
     """Normalize target URL to either server root or OpenAI /v1/chat/completions."""
     u = str(url or "").strip().rstrip("/")

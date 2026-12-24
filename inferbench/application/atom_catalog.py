@@ -9,6 +9,7 @@ falls back to the zero-dependency built-in `httpx` runner.
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace as _replace
 from typing import Any, Collection, Mapping, Sequence
 
@@ -23,7 +24,7 @@ from inferbench.application.engine_capabilities import build_atom_engine_matrix 
 from inferbench.application.engine_capabilities import (
     evaluate_atom_engine_capability as evaluate_atom_engine_capability,
 )
-from inferbench.application.engine_capabilities import resolve_atom_engine_decision
+from inferbench.application.engine_capabilities import resolve_atom_engine_decision, tokenizer_prerequisite_error
 from inferbench.domain.models import AtomSpec, LoadGenEngine, LoadMode, ScenarioRecipe
 from inferbench.domain.policies import resolve_acceptance_criteria
 from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
@@ -142,6 +143,8 @@ _INTENSITY_SCALES: dict[str, float] = {
     "heavy": 2.0,
 }
 
+_CONCURRENCY_STAGE_SUFFIX = re.compile(r"_c\d+$")
+
 
 def _normalize_execution_policy(
     raw: dict[str, Any] | None,
@@ -252,16 +255,35 @@ def compose_experiment_spec(
     engine_decisions: dict[str, dict[str, Any]] = {}
     seq = 1
     for atom in atoms:
+        atom_ov = dict(ov_map.get(atom.atom_id) or {})
+        atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
+        prerequisite_errors: dict[str, str] = {}
+        for candidate_engine in (LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value):
+            for tmpl in atom.stage_templates:
+                extra_for_prereq = dict(tmpl.extra_params)
+                extra_for_prereq.update(atom_extra_ov)
+                detail = tokenizer_prerequisite_error(
+                    candidate_engine,
+                    extra_for_prereq,
+                    model=str(atom_ov.get("model", model)),
+                )
+                if detail:
+                    prerequisite_errors[candidate_engine] = detail
+                    break
         decision = resolve_atom_engine_decision(
             atom,
             requested_engine=engine,
             available_engines=available_engines,
+            engine_prerequisite_errors=prerequisite_errors,
         )
+        if str(engine).strip().lower() != "auto" and decision.engine in prerequisite_errors:
+            raise ValueError(
+                f"Engine {decision.engine!r} cannot run atom {atom.atom_id!r}: "
+                f"{prerequisite_errors[decision.engine]}"
+            )
         resolved_eng = decision.engine
         resolved_engines[atom.atom_id] = resolved_eng
         engine_decisions[atom.atom_id] = decision.to_dict()
-        atom_ov = dict(ov_map.get(atom.atom_id) or {})
-        atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
 
         for tmpl in atom.stage_templates:
             extra = dict(tmpl.extra_params)
@@ -304,25 +326,32 @@ def compose_experiment_spec(
             is_probe = tmpl.profile == "env_probe"
             def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
             def_reqs = tmpl.num_requests if is_probe else max(1, int(round(tmpl.num_requests * scale)))
+            effective_concurrency = max(1, int(atom_ov.get("concurrency", def_conc)))
+            stage_suffix = tmpl.stage_suffix
+            if _CONCURRENCY_STAGE_SUFFIX.search(stage_suffix):
+                stage_suffix = f"{stage_suffix.rsplit('_c', 1)[0]}_c{effective_concurrency}"
             est_dur = int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
             if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
                 est_dur = max(est_dur, int(extra["duration_sec"]))
 
             st: dict[str, Any] = {
                 "seq_no": seq,
-                "stage_name": f"{seq:02d}_{tmpl.stage_suffix}",
+                "stage_name": f"{seq:02d}_{stage_suffix}",
+                "atom_title": atom.title,
                 "node_id": "" if service_id else node_id,
                 "profile": tmpl.profile,
                 "load_mode": load_mode,
                 "engine": LoadGenEngine.HTTPX.value if is_probe else resolved_eng,
                 "model": str(atom_ov.get("model", model)),
-                "concurrency": max(1, int(atom_ov.get("concurrency", def_conc))),
+                "concurrency": effective_concurrency,
                 "num_requests": max(1, int(atom_ov.get("num_requests", def_reqs))),
                 "prompt_tokens": int(atom_ov.get("prompt_tokens", tmpl.prompt_tokens)),
                 "max_tokens": int(atom_ov.get("max_tokens", tmpl.max_tokens)),
                 "estimated_duration_sec": max(1, est_dur),
                 "extra_params": extra,
             }
+            if tmpl.stage_label:
+                st["stage_label"] = tmpl.stage_label
             if service_id:
                 st["service_id"] = service_id
             if isolation_policy:

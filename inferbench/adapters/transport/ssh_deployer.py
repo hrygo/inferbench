@@ -6,6 +6,8 @@ never appear in process argv, SQLite state, SSE events, or HTTP responses.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import secrets as _secrets
@@ -14,6 +16,7 @@ import shutil
 import signal
 import stat
 import subprocess
+import tarfile
 import tempfile
 import threading
 import time
@@ -22,7 +25,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from inferbench.domain.versioning import parse_semver
+
 _VALID_EXTS = (".run", ".tar.gz")
+_PACKAGE_INDEX_NAME = ".package_index.json"
+_PACKAGE_INDEX_SCHEMA = 1
 _MAX_OUTPUT_CHARS = 4000
 _TIMEOUT_RETURNCODE = 124
 _CANCELLED_RETURNCODE = 130
@@ -103,11 +110,99 @@ def _is_candidate_agent_package(path: Path) -> bool:
     if not path.is_file():
         return False
     low = path.name.lower()
-    if not (low.endswith(".run") or low.endswith(".tar.gz")):
+    if not low.endswith(".tar.gz") or not low.startswith("inferbench-agent-"):
         return False
-    if "control" in low and "agent" not in low:
-        return False
-    return "inferbench" in low
+    return _infer_package_arch(path.name) in {"x86_64", "aarch64"}
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _inspect_agent_package(path: Path) -> dict[str, Any] | None:
+    """Read a canonical agent manifest and return its public package record."""
+
+    try:
+        st = path.stat()
+        with tarfile.open(path, "r:gz") as archive:
+            member = archive.extractfile("kit_manifest.json")
+            if member is None:
+                return None
+            manifest = json.loads(member.read().decode("utf-8"))
+    except (OSError, tarfile.TarError, KeyError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(manifest, dict):
+        return None
+    arch = str(manifest.get("arch") or "").strip().lower()
+    version = str(manifest.get("inferbench_version") or "").strip()
+    protocol_version = str(manifest.get("protocol_version") or "").strip()
+    role = str(manifest.get("role") or "").strip().lower()
+    kit = str(manifest.get("kit") or "").strip().lower()
+    if arch not in {"x86_64", "aarch64"} or arch != _infer_package_arch(path.name):
+        return None
+    if not version or not protocol_version or role != "agent" or kit != "inferbench-agent":
+        return None
+    try:
+        parse_semver(version)
+    except ValueError:
+        return None
+    sha256 = _sha256_file(path)
+    return {
+        "filename": path.name,
+        "path": str(path.resolve()),
+        "arch": arch,
+        "kind": "tar_gz",
+        "size_bytes": int(st.st_size),
+        "mtime": float(st.st_mtime),
+        "package_id": sha256[:16],
+        "inferbench_version": version,
+        "protocol_version": protocol_version,
+        "sha256": sha256,
+        "role": role,
+        "self_contained": bool(manifest.get("self_contained") is True),
+    }
+
+
+def _load_package_index(directory: Path) -> dict[str, dict[str, Any]]:
+    try:
+        raw = json.loads((directory / _PACKAGE_INDEX_NAME).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(raw, dict) or raw.get("schema") != _PACKAGE_INDEX_SCHEMA:
+        return {}
+    entries = raw.get("entries")
+    return dict(entries) if isinstance(entries, dict) else {}
+
+
+def _write_package_index(directory: Path, entries: dict[str, dict[str, Any]]) -> None:
+    payload = {"schema": _PACKAGE_INDEX_SCHEMA, "entries": entries}
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=directory,
+            prefix=".package_index.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            tmp_path = Path(stream.name)
+        os.replace(tmp_path, directory / _PACKAGE_INDEX_NAME)
+        tmp_path = None
+    except OSError:
+        pass
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def discover_agent_packages(
@@ -115,37 +210,47 @@ def discover_agent_packages(
     *,
     arch: str | None = None,
 ) -> list[dict[str, Any]]:
-    """Discover local `.run` or `.tar.gz` agent installers across candidate directories."""
+    """Discover metadata-rich canonical ``inferbench-agent-*.tar.gz`` archives."""
     seen: set[Path] = set()
-    items: list[tuple[tuple[int, int, int, float], dict[str, Any]]] = []
+    items: list[tuple[tuple[int, Any, float], dict[str, Any]]] = []
     want_arch = (arch or "").strip().lower()
 
     for raw_dir in search_dirs:
         directory = Path(raw_dir)
         if not directory.is_dir():
             continue
+        cached_entries = _load_package_index(directory)
+        next_entries: dict[str, dict[str, Any]] = {}
         for entry in directory.iterdir():
             if not _is_candidate_agent_package(entry):
                 continue
-            resolved = entry.resolve()
+            try:
+                resolved = entry.resolve()
+                st = resolved.stat()
+            except OSError:
+                continue
             if resolved in seen:
                 continue
+            signature = {"size_bytes": int(st.st_size), "mtime_ns": int(st.st_mtime_ns)}
+            cached = cached_entries.get(resolved.name)
+            if (
+                isinstance(cached, dict)
+                and cached.get("signature") == signature
+                and isinstance(cached.get("record"), dict)
+            ):
+                rec = dict(cached["record"])
+            else:
+                inspected = _inspect_agent_package(resolved)
+                if inspected is None:
+                    continue
+                rec = inspected
             seen.add(resolved)
-            st = resolved.stat()
-            pkg_arch = _infer_package_arch(resolved.name)
-            pkg_kind = _package_kind(resolved.name)
-            is_agent_named = 1 if "agent" in resolved.name.lower() else 0
-            arch_match = 1 if (want_arch and pkg_arch == want_arch) else 0
-            kind_rank = 1 if pkg_kind == "run" else 0
-            rec = {
-                "filename": resolved.name,
-                "path": str(resolved),
-                "arch": pkg_arch,
-                "kind": pkg_kind,
-                "size_bytes": int(st.st_size),
-                "mtime": float(st.st_mtime),
-            }
-            items.append(((arch_match, kind_rank, is_agent_named, float(st.st_mtime)), rec))
+            rec["path"] = str(resolved)
+            next_entries[resolved.name] = {"signature": signature, "record": rec}
+            arch_match = 1 if (want_arch and rec["arch"] == want_arch) else 0
+            version = parse_semver(str(rec["inferbench_version"]))
+            items.append(((arch_match, version, float(rec["mtime"])), rec))
+        _write_package_index(directory, next_entries)
 
     items.sort(key=lambda pair: pair[0], reverse=True)
     return [rec for _, rec in items]
@@ -165,8 +270,12 @@ def resolve_agent_package(
         if not any(candidate.name.lower().endswith(ext) for ext in _VALID_EXTS):
             raise ValueError(f"Unsupported agent package extension (expected .run or .tar.gz): {candidate.name}")
         explicit_arch = _infer_package_arch(candidate.name)
+        if candidate.name.lower().endswith(".tar.gz"):
+            inspected = _inspect_agent_package(candidate)
+            if inspected is not None:
+                explicit_arch = str(inspected.get("arch") or explicit_arch)
         want = arch.strip().lower()
-        if explicit_arch != "unknown" and want and explicit_arch != want:
+        if not want or explicit_arch != want:
             raise ValueError(
                 f"所选安装包架构（{explicit_arch}）与目标节点架构（{want}）不一致：{candidate.name}；"
                 f"请改选或上传 {want} 安装包"
@@ -175,11 +284,11 @@ def resolve_agent_package(
 
     discovered = discover_agent_packages(search_dirs, arch=arch)
     want_arch = arch.strip().lower()
-    matching = [item for item in discovered if item["arch"] in (want_arch, "unknown")]
+    matching = [item for item in discovered if item["arch"] == want_arch]
     if matching:
         return Path(matching[0]["path"])
     other_arches = sorted(
-        {str(item["arch"]) for item in discovered if item["arch"] not in (want_arch, "unknown")}
+        {str(item["arch"]) for item in discovered if item["arch"] != want_arch}
     )
     if other_arches:
         detail = f"当前仅有 {'/'.join(other_arches)} 安装包"
@@ -188,7 +297,7 @@ def resolve_agent_package(
     else:
         detail = "控制面尚未检测到任何预置安装包"
     dirs_text = ", ".join(str(d) for d in search_dirs[:3])
-    hint_name = f"inferbench-installer-{want_arch}-*.tar.gz"
+    hint_name = f"inferbench-agent-{want_arch}-*.tar.gz"
     raise FileNotFoundError(
         f"未找到 {want_arch} 架构的 Agent 安装包（角色 .tar.gz 归档）：{detail}。"
         f"请在 Web UI 点击「上传安装包」上传 {hint_name}，或放入：{dirs_text}"
@@ -776,6 +885,22 @@ class SshAgentDeployer:
                 output_tail=out_tail,
                 error=out_tail or f"remote install failed (exit={install_proc.returncode})",
             )
+
+        # The package has been consumed by the remote installer; avoid leaving
+        # hundreds of MiB behind in the temporary staging directory. Cleanup is
+        # best-effort and never turns a successful installation into a failure.
+        self._run_with_password(
+            [
+                "ssh",
+                *ssh_common,
+                "-p",
+                str(int(req.ssh_port)),
+                target,
+                f"rm -f {shlex.quote(remote_pkg)}",
+            ],
+            password=req.ssh_password,
+            timeout_sec=req.connect_timeout_sec + 15,
+        )
 
         return SshDeployResult(
             status="installed",

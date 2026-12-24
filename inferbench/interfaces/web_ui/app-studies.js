@@ -287,38 +287,31 @@ function renderStudyGate(study) {
 }
 
 function renderStudyTracks(study) {
-  const host = $("study-tracks-container");
-  if (!host) return;
-  const admin = studyCanMutate();
-  const tracks = Array.isArray(study.tracks) ? study.tracks : [];
+  const host = $("study-tracks-container"); if (!host) return;
+  const admin = studyCanMutate(), tracks = Array.isArray(study.tracks) ? study.tracks : [];
   if (!tracks.length) { host.innerHTML = '<p class="study-muted">当前 Study 尚未定义轨道与实验臂。</p>'; return; }
   host.innerHTML = tracks.map((tr) => {
-    const tName = tr.name || tr.track_id || "default", winner = tr.winner_arm_id || tr.winner_arm_label || "";
-    const wavesHtml = (tr.waves || []).map((w) => {
-      const armsHtml = (w.arms || []).map((arm) => {
+    const tName = tr.name || tr.track_id || "default", winner = tr.winner_arm_id || tr.winner_arm_label || "", waves = tr.waves || [];
+    const wavesHtml = waves.map((w, wIdx) => {
+      const arms = w.arms || [], armsHtml = arms.map((arm) => {
         const label = arm.label || arm.arm_id || "—", role = String(arm.role || "challenger").toLowerCase();
         const isWin = winner && (winner === label || winner === arm.arm_id), stMeta = studyStatusMeta(arm.status || "PENDING");
         const expRef = arm.experiment_id ? ("exp: " + arm.experiment_id) : (arm.service_id ? ("svc: " + arm.service_id) : "待绑定执行");
-        return '<div class="study-arm-card' + (isWin ? " is-winner" : "") + '">' +
-          '<div class="study-arm-top"><div class="study-arm-label"><span>' + studyEsc(label) + '</span>' +
-            '<span class="study-role-tag' + (role === "control" ? " study-role-tag--control" : "") + '">' + (role === "control" ? "基准组" : role) + '</span>' +
-            (isWin ? '<span class="study-role-tag study-role-tag--winner">胜出</span>' : '') + '</div>' +
-            '<span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div>' +
-          '<div class="study-arm-meta" translate="no">' + studyEsc(expRef) + '</div>' +
-          '<div class="study-arm-actions">' +
-            '<button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">追踪</button>' +
-            (admin ? (
-              '<button class="btn btn--ghost btn--small" type="button" data-arm-act="preflight" data-arm="' + studyEsc(label) + '">预检</button>' +
-              '<button class="btn btn--ghost btn--small" type="button" data-arm-act="retry" data-arm="' + studyEsc(label) + '">重试</button>' +
-              '<button class="btn btn--ghost btn--small" type="button" data-arm-act="skip" data-arm="' + studyEsc(label) + '">跳过</button>' +
-              '<button class="btn btn--ghost btn--small" type="button" data-arm-act="select-winner" data-arm="' + studyEsc(label) + '" data-track="' + studyEsc(tName) + '">选为胜者</button>'
-            ) : '') + '</div></div>';
+        const actBtn = (act, txt, extra) => '<button class="btn btn--ghost btn--small" type="button" data-arm-act="' + act + '" data-arm="' + studyEsc(label) + '"' + (extra || "") + '>' + txt + '</button>';
+        return '<div class="study-arm-card' + (isWin ? " is-winner" : "") + '"><div class="study-arm-top"><div class="study-arm-label"><span>' + studyEsc(label) + '</span>' +
+          '<span class="study-role-tag' + (role === "control" ? " study-role-tag--control" : "") + '">' + (role === "control" ? "基准组" : role) + '</span>' + (isWin ? '<span class="study-role-tag study-role-tag--winner">胜出</span>' : '') +
+          '</div><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div><div class="study-arm-meta" translate="no">' + studyEsc(expRef) + '</div>' +
+          '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">追踪</button>' +
+          (admin ? (actBtn("preflight", "预检") + actBtn("retry", "重试") + actBtn("skip", "跳过") + actBtn("select-winner", "选为胜者", ' data-track="' + studyEsc(tName) + '"')) : '') + '</div></div>';
       }).join("");
-      return '<div class="study-wave-block"><div class="study-wave-label">Wave ' + studyEsc(w.wave_no || 1) + (w.status ? (" · " + studyEsc(w.status)) : "") + '</div><div class="study-arm-grid">' + armsHtml + '</div></div>';
+      const wLbl = 'Wave ' + studyEsc(w.wave_no || 1) + (w.status ? (" · " + studyEsc(w.status)) : "");
+      if (waves.length > 1 && wIdx < waves.length - 1) {
+        return '<details class="study-wave-disclosure"><summary class="study-wave-label">' + wLbl + '（历史波次 · ' + arms.length + ' 臂）</summary><div class="study-arm-grid">' + armsHtml + '</div></details>';
+      }
+      return '<div class="study-wave-block"><div class="study-wave-label">' + wLbl + '</div><div class="study-arm-grid">' + armsHtml + '</div></div>';
     }).join("");
     return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(tName) + '</span>' +
-      (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control" title="Finals">决赛轮</span>' : '') +
-      (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
+      (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control" title="Finals">决赛轮</span>' : '') + (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
       (admin ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">锁定轨道胜者</button>' : '') + '</div>' + wavesHtml + '</div>';
   }).join("");
 }
@@ -396,9 +389,9 @@ function renderStudyScorecard(card) {
 function renderStudyEvents() {
   const el = $("study-events"); if (!el) return;
   if (!studyUi.eventLog.length) { el.innerHTML = '<p class="study-muted">暂无实时 study.* 事件。</p>'; return; }
-  el.innerHTML = studyUi.eventLog.slice(0, 60).map((ev) =>
-    '<div class="study-event-row"><code>' + studyEsc(ev.event_type) + '</code><span>' + studyEsc(ev.study_id || "") + ' ' + studyEsc(ev.to_status || ev.pending_gate_kind || ev.arm_id || "") + '</span><span>' + studyEsc(ev.ts || "") + '</span></div>'
-  ).join("");
+  const row = (ev) => '<div class="study-event-row"><code>' + studyEsc(ev.event_type) + '</code><span>' + studyEsc(ev.study_id || "") + ' ' + studyEsc(ev.to_status || ev.pending_gate_kind || ev.arm_id || "") + '</span><span>' + studyEsc(ev.ts || "") + '</span></div>';
+  const items = studyUi.eventLog.slice(0, 60), head = items.slice(0, 6), rest = items.slice(6);
+  el.innerHTML = head.map(row).join("") + (rest.length ? ('<details class="ui-disclosure-more"><summary>展开其余 ' + rest.length + ' 条历史事件</summary>' + rest.map(row).join("") + '</details>') : "");
 }
 
 const STUDY_GUIDANCE = {

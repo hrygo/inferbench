@@ -24,6 +24,23 @@ def _known_dataclass_values(
     return {f.name: raw[f.name] for f in fields(cls) if f.init and f.name in raw}
 
 
+def _coerce_bool(value: Any, *, default: bool = False) -> bool:
+    """Parse wire booleans without Python's truthy non-empty string pitfall."""
+
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
+
+
 class Arch(StrEnum):
     X86_64 = "x86_64"
     AARCH64 = "aarch64"
@@ -142,6 +159,11 @@ class NodeCapabilities:
     external_runner_versions: dict[str, str] = field(default_factory=dict)
     listening_ports: tuple[int, ...] = ()
     allowed_target_hosts: tuple[str, ...] = ()
+    service_manager: str = ""
+    install_root: str = ""
+    is_control_host: bool = False
+    co_located: bool = False
+    roles: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -151,6 +173,7 @@ class NodeCapabilities:
         d["external_runner_versions"] = dict(self.external_runner_versions)
         d["listening_ports"] = list(self.listening_ports)
         d["allowed_target_hosts"] = list(self.allowed_target_hosts)
+        d["roles"] = list(self.roles)
         return d
 
     @classmethod
@@ -193,6 +216,18 @@ class NodeCapabilities:
             values["allowed_target_hosts"] = tuple(
                 str(host).strip() for host in (values["allowed_target_hosts"] or ()) if str(host).strip()
             )
+        if "service_manager" in values:
+            values["service_manager"] = str(values.get("service_manager") or "").strip()
+        if "install_root" in values:
+            values["install_root"] = str(values.get("install_root") or "").strip()
+        for key in ("is_control_host", "co_located"):
+            if key in values:
+                values[key] = _coerce_bool(values.get(key))
+        if "roles" in values:
+            raw_roles = values.get("roles") or ()
+            if isinstance(raw_roles, str):
+                raw_roles = raw_roles.split(",")
+            values["roles"] = tuple(str(role).strip() for role in raw_roles if str(role).strip())
         return cls(**values)
 
 
@@ -213,6 +248,7 @@ class Node:
     clock_skew_ms: float = 0.0
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE
+    draining_rollout_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -229,6 +265,7 @@ class Node:
             "clock_skew_ms": self.clock_skew_ms,
             "last_seen_at": self.last_seen_at,
             "status": self.status.value,
+            "draining_rollout_id": self.draining_rollout_id,
         }
 
 
@@ -395,7 +432,12 @@ class ExperimentPlan:
 
 @dataclass(frozen=True)
 class AtomStageTemplate:
-    """Reusable stage template belonging to an Atomic Experiment definition."""
+    """Reusable stage template belonging to an Atomic Experiment definition.
+
+    ``stage_label`` is an optional human-readable qualifier (for example 冷/热缓存阶段
+    or 低/中/高并发档) used to distinguish templates of the same multi-stage atom in
+    UI/CLI displays. It never participates in execution semantics.
+    """
 
     stage_suffix: str
     profile: str
@@ -405,11 +447,13 @@ class AtomStageTemplate:
     max_tokens: int = 256
     estimated_duration_sec: int = 60
     extra_params: dict[str, Any] = field(default_factory=dict)
+    stage_label: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "stage_suffix": self.stage_suffix,
             "profile": self.profile,
+            "stage_label": self.stage_label,
             "concurrency": self.concurrency,
             "num_requests": self.num_requests,
             "prompt_tokens": self.prompt_tokens,

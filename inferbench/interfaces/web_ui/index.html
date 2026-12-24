@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261224r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261224r65" />
+  <link rel="stylesheet" href="./styles.css?v=20261224r67" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -396,6 +396,10 @@
           <span class="refresh-label">刷新</span>
         </button>
       </div>
+      <button class="btn btn--toolbar-ghost" id="btn-open-platform-upgrade" type="button" hidden title="上传 All-in-One 安装包并执行平台原地升级">
+        <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-package"></use></svg>
+        <span class="btn-label">平台升级</span>
+      </button>
       <button class="btn btn--toolbar btn--connect" id="btn-open-connect" type="button">
         <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-key"></use></svg>
         <span class="btn-label">连接</span>
@@ -1752,6 +1756,7 @@
                 <div>
                   <h2 id="blueprint-title">执行蓝图</h2>
                   <p class="blueprint-sub" id="blueprint-summary">选择节点与场景预览阶段流水线</p>
+                  <p class="blueprint-recipe" id="blueprint-recipe" hidden></p>
                 </div>
                 <button class="btn btn--ghost btn--small" id="btn-dry-run-compose" type="button" title="校验服务端真实解析结果，不创建草稿">
                   <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
@@ -1852,6 +1857,17 @@
               <button type="button" data-node-filter="offline" aria-pressed="false">离线 <span data-node-count="offline">0</span></button>
             </div>
             <span class="fleet-inline-summary" id="fleet-summary">等待载入节点</span>
+          </div>
+
+          <div id="upgrade-drift-banner" class="upgrade-drift-banner" role="status" hidden>
+            <div class="upgrade-drift-copy">
+              <span class="upgrade-drift-icon" aria-hidden="true">↥</span>
+              <div>
+                <strong>Agent 版本漂移</strong>
+                <span id="upgrade-drift-text">正在检查节点版本…</span>
+              </div>
+            </div>
+            <button id="btn-upgrade-all" class="btn btn--primary btn--small" type="button">一键批量更新 Agent</button>
           </div>
 
           <p id="node-action-status" class="inline-feedback preflight-feedback" role="status" aria-live="polite"></p>
@@ -2335,10 +2351,10 @@
                       <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
                       <span class="btn-label">上传安装包</span>
                     </button>
-                    <input id="node-package-file" type="file" accept=".run,.gz,.tar.gz" hidden />
+                    <input id="node-package-file" type="file" accept=".tar.gz,.gz" hidden />
                   </div>
                   <select id="node-package-select" name="package_path">
-                    <option value="">自动匹配当前架构（优先 .run）</option>
+                    <option value="">自动匹配当前架构（优先 .tar.gz）</option>
                   </select>
                   <p class="field-hint" id="node-package-hint">扫描可用安装包中…</p>
                 </div>
@@ -2937,16 +2953,155 @@
     </form>
   </dialog>
 
+  <!-- Dialog: Batch Agent OTA confirmation (no SSH credentials) -->
+  <dialog id="upgrade-confirm-dialog" class="action-dialog modal--lg upgrade-dialog" aria-labelledby="upgrade-confirm-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="upgrade-confirm-title">确认批量更新 Agent</h2>
+          <p class="modal-sub">通过控制面内部 HTTPS/HTTP 通道直接分发并校验安装包，全程无需 SSH。</p>
+        </div>
+        <button class="btn btn--ghost btn--small" type="button" id="btn-upgrade-confirm-cancel" aria-label="关闭">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="upgrade-confirm-body"></div>
+      <div class="modal-footer">
+        <button class="btn btn--ghost" type="button" id="btn-upgrade-confirm-cancel-footer">取消</button>
+        <button class="btn btn--primary" type="button" id="btn-upgrade-confirm">确认并开始升级</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Batch Agent OTA progress board -->
+  <dialog id="upgrade-progress-dialog" class="action-dialog modal--lg upgrade-dialog" aria-labelledby="upgrade-progress-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="upgrade-progress-title">Agent 批量更新进度</h2>
+          <p class="modal-sub">SSE 实时刷新；可暂停派发、取消剩余节点或重试失败/跳过节点。</p>
+        </div>
+      </div>
+      <div class="modal-body" id="upgrade-progress-body"></div>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Platform All-in-One In-Place Upgrade -->
+  <dialog id="platform-upgrade-dialog" class="action-dialog modal--lg upgrade-dialog" aria-labelledby="platform-upgrade-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-package"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="platform-upgrade-title">平台原地升级（All-in-One）</h2>
+            <p class="modal-head-sub" id="pu-host-summary">上传 All-in-One 安装包到控制面服务器并执行原地升级</p>
+          </div>
+        </div>
+        <button class="dialog-close-btn" id="btn-pu-close" type="button" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body modal-body--form">
+        <div class="deploy-panel">
+          <div class="deploy-panel-head">
+            <span class="deploy-panel-title">1. 上传或选择 All-in-One 安装包</span>
+            <div class="deploy-test-row">
+              <button class="btn btn--secondary btn--small" id="btn-pu-refresh" type="button">刷新列表</button>
+              <button class="btn btn--primary btn--small" id="btn-pu-upload" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+                <span class="btn-label">上传 All-in-One 包</span>
+              </button>
+              <input id="pu-installer-file" type="file" accept=".tar.gz,.gz" hidden />
+            </div>
+          </div>
+          <div id="pu-upload-progress-wrap" hidden style="margin-bottom:8px;">
+            <div style="height:6px;background:var(--border,#e2e8f0);border-radius:4px;overflow:hidden;">
+              <div id="pu-upload-progress-bar" style="height:100%;width:0%;background:var(--accent,#2563eb);transition:width 150ms;"></div>
+            </div>
+            <div id="pu-upload-progress-text" class="muted" style="font-size:11px;margin-top:4px;"></div>
+          </div>
+          <div id="pu-packages-list"></div>
+        </div>
+
+        <div class="deploy-panel" style="margin-top:12px;">
+          <div class="deploy-panel-head">
+            <span class="deploy-panel-title">2. 升级策略</span>
+          </div>
+          <div class="modal-grid-6">
+            <div class="form-field col-6">
+              <label class="node-checkbox">
+                <input id="pu-opt-auto-agents" type="checkbox" checked />
+                <span>控制面升级成功后自动触发 Agent 批量 OTA 升级</span>
+              </label>
+            </div>
+            <div class="form-field col-2">
+              <label class="node-checkbox">
+                <input id="pu-opt-canary" type="checkbox" checked />
+                <span>金丝雀首节点先行</span>
+              </label>
+            </div>
+            <div class="form-field col-2">
+              <label for="pu-opt-concurrency">最大并发数</label>
+              <input id="pu-opt-concurrency" type="number" min="1" max="32" value="2" />
+            </div>
+            <div class="form-field col-2">
+              <label for="pu-opt-busy-policy">节点忙碌策略</label>
+              <select id="pu-opt-busy-policy">
+                <option value="drain" selected>排空等待 (drain)</option>
+                <option value="skip">跳过忙碌节点 (skip)</option>
+                <option value="fail">遇忙失败 (fail)</option>
+              </select>
+            </div>
+            <div class="form-field col-6">
+              <label class="node-checkbox">
+                <input id="pu-opt-downgrade" type="checkbox" />
+                <span>允许同版本重装或降级（不推荐）</span>
+              </label>
+            </div>
+          </div>
+        </div>
+
+        <div class="deploy-panel" style="margin-top:12px;">
+          <div class="deploy-panel-head">
+            <span class="deploy-panel-title">3. 升级状态</span>
+            <span id="pu-status-phase" class="badge">空闲</span>
+          </div>
+          <p id="pu-status-message" style="font-size:13px;margin:4px 0;">尚未执行平台升级</p>
+          <p id="pu-status-meta" class="muted" style="font-size:11px;margin:2px 0;"></p>
+          <p id="pu-status-error" class="form-error" role="alert" hidden></p>
+          <div style="margin-top:8px;">
+            <button class="btn btn--secondary btn--small" id="btn-pu-open-rollout" type="button" hidden>查看关联 Agent OTA 进度</button>
+          </div>
+        </div>
+      </div>
+      <footer class="modal-footer">
+        <div class="modal-footer-actions">
+          <button class="btn btn--primary btn--small" id="btn-pu-start" type="button" disabled>开始平台原地升级</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
-  <script src="./app-compose.js?v=20261224r4"></script>
+  <script src="./app-blueprint.js?v=20261224r2"></script>
+  <script src="./app-compose-helpers.js?v=20261224r37"></script>
+  <script src="./app-compose.js?v=20261224r37"></script>
   <script src="./app-observe.js?v=20261224r2"></script>
-  <script src="./app-node-observe.js?v=20261224r4"></script>
-  <script src="./app-runs.js?v=20261224r3"></script>
-  <script src="./app-nodes.js?v=20261224r29"></script>
+  <script src="./app-node-observe-alerts.js?v=20261224r1"></script>
+  <script src="./app-node-observe.js?v=20261224r5"></script>
+  <script src="./app-runs-helpers.js?v=20261224r1"></script>
+  <script src="./app-runs.js?v=20261224r4"></script>
+  <script src="./app-upgrade.js?v=20261224r36"></script>
+  <script src="./app-platform-upgrade.js?v=20261224r1"></script>
+  <script src="./app-node-cards.js?v=20261224r37"></script>
+  <script src="./app-nodes.js?v=20261224r37"></script>
   <script src="./app-services.js?v=20261224r32"></script>
-  <script src="./app-topology.js?v=20261224r2"></script>
+  <script src="./app-topology-helpers.js?v=20261224r1"></script>
+  <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261224r21"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r49"></script>

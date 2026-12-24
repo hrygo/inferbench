@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from inferbench.domain.models import (
     ActorKind,
@@ -32,7 +32,12 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import assert_experiment_transition
-from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
+from inferbench.domain.upgrade import UpgradeNodeTask, UpgradeRollout
+from inferbench.ports.errors import (
+    LeaseConflictError,
+    NodeUpgradeBusyError,
+    OptimisticLockError,
+)
 
 
 def _lease_ts(value: Any) -> datetime:
@@ -64,6 +69,7 @@ _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
 _MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
+_MIGRATION_007 = Path(__file__).resolve().parent / "migrations" / "007_upgrade_rollouts.sql"
 
 
 class SqliteExperimentRepo:
@@ -97,12 +103,15 @@ class SqliteExperimentRepo:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
         ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
         ddl_006 = _MIGRATION_006.read_text(encoding="utf-8") if _MIGRATION_006.exists() else ""
+        ddl_007 = _MIGRATION_007.read_text(encoding="utf-8") if _MIGRATION_007.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             if ddl_004:
                 conn.executescript(ddl_004)
             if ddl_006:
                 conn.executescript(ddl_006)
+            if ddl_007:
+                conn.executescript(ddl_007)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
                 conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
@@ -112,6 +121,7 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "nodes", "draining_rollout_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -179,6 +189,30 @@ class SqliteExperimentRepo:
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
 
+    def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
+        """Atomically reserve a node for draining by one rollout."""
+
+        if not str(rollout_id or "").strip():
+            raise ValueError("rollout_id is required")
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE nodes SET draining_rollout_id = ? "
+                "WHERE node_id = ? AND draining_rollout_id = ''",
+                (str(rollout_id), str(node_id)),
+            )
+            return cur.rowcount > 0
+
+    def release_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
+        """Release only the matching draining reservation (conditional CAS)."""
+
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE nodes SET draining_rollout_id = '' "
+                "WHERE node_id = ? AND draining_rollout_id = ?",
+                (str(node_id), str(rollout_id)),
+            )
+            return cur.rowcount > 0
+
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> Node:
         caps_raw = json.loads(row["capabilities_json"] or "{}")
@@ -206,7 +240,305 @@ class SqliteExperimentRepo:
             clock_skew_ms=float(row["clock_skew_ms"]),
             last_seen_at=row["last_seen_at"],
             status=NodeStatus(row["status"]),
+            draining_rollout_id=str(row["draining_rollout_id"] or ""),
         )
+
+    # --- Agent OTA upgrade rollouts ---
+
+    @staticmethod
+    def _row_to_upgrade_rollout(row: sqlite3.Row) -> UpgradeRollout:
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except (TypeError, ValueError):
+            summary = {}
+        return UpgradeRollout(
+            rollout_id=str(row["rollout_id"]),
+            target_version=str(row["target_version"]),
+            status=str(row["status"]),
+            canary_first=bool(row["canary_first"]),
+            max_concurrency=int(row["max_concurrency"]),
+            busy_policy=str(row["busy_policy"]),
+            drain_timeout_sec=int(row["drain_timeout_sec"]),
+            failure_threshold=int(row["failure_threshold"]),
+            allow_downgrade=bool(row["allow_downgrade"]),
+            actor_name=str(row["actor_name"] or ""),
+            created_at=str(row["created_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+            finished_at=str(row["finished_at"]) if row["finished_at"] else None,
+            summary=dict(summary) if isinstance(summary, dict) else {},
+            idempotency_key=str(row["idempotency_key"] or ""),
+            request_hash=str(row["request_hash"] or ""),
+        )
+
+    @staticmethod
+    def _row_to_upgrade_node_task(row: sqlite3.Row) -> UpgradeNodeTask:
+        return UpgradeNodeTask(
+            task_id=str(row["task_id"]),
+            rollout_id=str(row["rollout_id"]),
+            node_id=str(row["node_id"]),
+            upgrade_id=str(row["upgrade_id"] or ""),
+            attempt_count=int(row["attempt_count"]),
+            arch=str(row["arch"] or ""),
+            from_version=str(row["from_version"] or ""),
+            to_version=str(row["to_version"] or ""),
+            package_name=str(row["package_name"] or ""),
+            package_sha256=str(row["package_sha256"] or ""),
+            status=str(row["status"]),
+            phase_message=str(row["phase_message"] or ""),
+            rolled_back=bool(row["rolled_back"]),
+            output_tail=str(row["output_tail"] or ""),
+            started_at=str(row["started_at"]) if row["started_at"] else None,
+            updated_at=str(row["updated_at"] or ""),
+            finished_at=str(row["finished_at"]) if row["finished_at"] else None,
+        )
+
+    def create_upgrade_rollout(
+        self,
+        rollout: UpgradeRollout,
+        tasks: Any,
+    ) -> UpgradeRollout:
+        tasks = list(tasks)
+        with self._write_lock, self._connect() as conn:
+            # Serialize the cross-batch occupancy check and insert in one SQLite
+            # write transaction, closing the application check/insert race.
+            conn.execute("BEGIN IMMEDIATE")
+            terminal = ("succeeded", "rolled_back", "skipped", "failed", "cancelled")
+            placeholders = ",".join("?" for _ in terminal)
+            for task in tasks:
+                if str(task.status) in terminal:
+                    continue
+                active = conn.execute(
+                    f"""
+                    SELECT r.rollout_id
+                    FROM upgrade_rollouts r
+                    JOIN upgrade_node_tasks t ON t.rollout_id = r.rollout_id
+                    WHERE t.node_id = ?
+                      AND r.status IN ('running', 'paused', 'cancelling')
+                      AND t.status NOT IN ({placeholders})
+                    ORDER BY r.created_at ASC, r.rollout_id ASC
+                    LIMIT 1
+                    """,
+                    (task.node_id, *terminal),
+                ).fetchone()
+                if active is not None:
+                    raise NodeUpgradeBusyError(task.node_id, str(active["rollout_id"]))
+            conn.execute(
+                """
+                INSERT INTO upgrade_rollouts (
+                    rollout_id, idempotency_key, request_hash, target_version, status,
+                    canary_first, max_concurrency, busy_policy, drain_timeout_sec,
+                    failure_threshold, allow_downgrade, actor_name, created_at,
+                    updated_at, finished_at, summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rollout.rollout_id,
+                    rollout.idempotency_key or None,
+                    rollout.request_hash,
+                    rollout.target_version,
+                    rollout.status,
+                    int(rollout.canary_first),
+                    int(rollout.max_concurrency),
+                    rollout.busy_policy,
+                    int(rollout.drain_timeout_sec),
+                    int(rollout.failure_threshold),
+                    int(rollout.allow_downgrade),
+                    rollout.actor_name,
+                    rollout.created_at,
+                    rollout.updated_at,
+                    rollout.finished_at,
+                    json.dumps(rollout.summary, ensure_ascii=False),
+                ),
+            )
+            for task in tasks:
+                conn.execute(
+                    """
+                    INSERT INTO upgrade_node_tasks (
+                        task_id, rollout_id, node_id, upgrade_id, attempt_count,
+                        arch, from_version, to_version, package_name, package_sha256,
+                        status, phase_message, rolled_back, output_tail, started_at,
+                        updated_at, finished_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task.task_id,
+                        task.rollout_id,
+                        task.node_id,
+                        task.upgrade_id,
+                        int(task.attempt_count),
+                        task.arch,
+                        task.from_version,
+                        task.to_version,
+                        task.package_name,
+                        task.package_sha256,
+                        task.status,
+                        task.phase_message,
+                        int(task.rolled_back),
+                        task.output_tail,
+                        task.started_at,
+                        task.updated_at,
+                        task.finished_at,
+                    ),
+                )
+        return rollout
+
+    def get_upgrade_rollout(self, rollout_id: str) -> UpgradeRollout | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_rollouts WHERE rollout_id = ?",
+                (str(rollout_id),),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
+
+    def get_upgrade_rollout_by_idempotency_key(self, key: str) -> UpgradeRollout | None:
+        clean = str(key or "").strip()
+        if not clean:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_rollouts WHERE idempotency_key = ?",
+                (clean,),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
+
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> list[UpgradeRollout]:
+        safe_limit = max(1, min(500, int(limit)))
+        safe_offset = max(0, int(offset))
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upgrade_rollouts ORDER BY created_at DESC, rollout_id DESC LIMIT ? OFFSET ?",
+                (safe_limit, safe_offset),
+            ).fetchall()
+        return [self._row_to_upgrade_rollout(row) for row in rows]
+
+    def list_upgrade_rollouts_by_status(self, statuses: Any) -> list[UpgradeRollout]:
+        wanted = sorted({str(item) for item in statuses if str(item)})
+        if not wanted:
+            return []
+        placeholders = ",".join("?" for _ in wanted)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM upgrade_rollouts WHERE status IN ({placeholders}) "
+                "ORDER BY created_at ASC, rollout_id ASC",
+                tuple(wanted),
+            ).fetchall()
+        return [self._row_to_upgrade_rollout(row) for row in rows]
+
+    def update_upgrade_rollout(
+        self,
+        rollout_id: str,
+        *,
+        status: str | None = None,
+        updated_at: str,
+        finished_at: str | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> UpgradeRollout:
+        fields: list[str] = ["updated_at = ?"]
+        values: list[Any] = [str(updated_at)]
+        if status is not None:
+            fields.append("status = ?")
+            values.append(str(status))
+        if finished_at is not None:
+            fields.append("finished_at = ?")
+            values.append(str(finished_at))
+        if summary is not None:
+            fields.append("summary_json = ?")
+            values.append(json.dumps(dict(summary), ensure_ascii=False))
+        values.append(str(rollout_id))
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE upgrade_rollouts SET {', '.join(fields)} WHERE rollout_id = ?",
+                tuple(values),
+            )
+            if cur.rowcount <= 0:
+                raise KeyError(f"Upgrade rollout not found: {rollout_id}")
+        updated = self.get_upgrade_rollout(rollout_id)
+        if updated is None:  # pragma: no cover - guarded by the UPDATE rowcount
+            raise KeyError(f"Upgrade rollout not found: {rollout_id}")
+        return updated
+
+    def list_upgrade_node_tasks(self, rollout_id: str) -> list[UpgradeNodeTask]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upgrade_node_tasks WHERE rollout_id = ? ORDER BY rowid ASC",
+                (str(rollout_id),),
+            ).fetchall()
+        return [self._row_to_upgrade_node_task(row) for row in rows]
+
+    def get_upgrade_node_task(self, rollout_id: str, node_id: str) -> UpgradeNodeTask | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_node_tasks WHERE rollout_id = ? AND node_id = ?",
+                (str(rollout_id), str(node_id)),
+            ).fetchone()
+        return self._row_to_upgrade_node_task(row) if row else None
+
+    def upsert_upgrade_node_task(self, task: UpgradeNodeTask) -> UpgradeNodeTask:
+        with self._write_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO upgrade_node_tasks (
+                    task_id, rollout_id, node_id, upgrade_id, attempt_count,
+                    arch, from_version, to_version, package_name, package_sha256,
+                    status, phase_message, rolled_back, output_tail, started_at,
+                    updated_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rollout_id, node_id) DO UPDATE SET
+                    upgrade_id = excluded.upgrade_id,
+                    attempt_count = excluded.attempt_count,
+                    arch = excluded.arch,
+                    from_version = excluded.from_version,
+                    to_version = excluded.to_version,
+                    package_name = excluded.package_name,
+                    package_sha256 = excluded.package_sha256,
+                    status = excluded.status,
+                    phase_message = excluded.phase_message,
+                    rolled_back = excluded.rolled_back,
+                    output_tail = excluded.output_tail,
+                    started_at = excluded.started_at,
+                    updated_at = excluded.updated_at,
+                    finished_at = excluded.finished_at
+                """,
+                (
+                    task.task_id,
+                    task.rollout_id,
+                    task.node_id,
+                    task.upgrade_id,
+                    int(task.attempt_count),
+                    task.arch,
+                    task.from_version,
+                    task.to_version,
+                    task.package_name,
+                    task.package_sha256,
+                    task.status,
+                    task.phase_message,
+                    int(task.rolled_back),
+                    task.output_tail,
+                    task.started_at,
+                    task.updated_at,
+                    task.finished_at,
+                ),
+            )
+        return task
+
+    def find_active_upgrade_rollout_for_node(self, node_id: str) -> UpgradeRollout | None:
+        terminal = ("succeeded", "rolled_back", "skipped", "failed", "cancelled")
+        placeholders = ",".join("?" for _ in terminal)
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT r.*
+                FROM upgrade_rollouts r
+                JOIN upgrade_node_tasks t ON t.rollout_id = r.rollout_id
+                WHERE t.node_id = ?
+                  AND r.status IN ('running', 'paused', 'cancelling')
+                  AND t.status NOT IN ({placeholders})
+                ORDER BY r.created_at ASC, r.rollout_id ASC
+                LIMIT 1
+                """,
+                (str(node_id), *terminal),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
 
     # --- Experiments & Plans ---
 
