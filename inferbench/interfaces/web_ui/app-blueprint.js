@@ -23,7 +23,10 @@ function resolveBlueprintStageDisplay(stage, atomMap) {
   const rawName = String(st.stage_name || st.name || st.profile || "");
   const suffix = rawName.replace(/^\d+_/, "");
   const templates = atom && Array.isArray(atom.stage_templates) ? atom.stage_templates : [];
-  const tmpl = templates.find((t) => t && (t.stage_suffix === suffix || t.stage_suffix === rawName))
+  // Match the full raw stage_name first, then the prefix-stripped suffix, so a
+  // future suffix that itself starts with digits is never shadowed by the strip.
+  const tmpl = templates.find((t) => t && t.stage_suffix === rawName)
+    || templates.find((t) => t && t.stage_suffix === suffix)
     || (templates.length === 1 ? templates[0] : null);
   const fullAtomTitle = String(st.atom_title || (atom && atom.title) || "").trim();
   const atomTitle = fullAtomTitle ? blueprintCleanTitle(fullAtomTitle) : "";
@@ -166,7 +169,7 @@ function renderBlueprintSingleCard(entry, opts) {
   return '<li class="bp-item">' +
     '<span class="bp-seq">' + pad2(entry.seq) + '</span>' +
     '<div class="bp-body">' +
-      '<div class="bp-title-row"><div class="bp-title-main"><strong title="' + esc(tooltip) + '">' + esc(title) + '</strong>' + tags.join("") + '</div>' +
+      '<div class="bp-title-row"><div class="bp-title-main"><strong tabindex="0" title="' + esc(tooltip) + '">' + esc(title) + '</strong>' + tags.join("") + '</div>' +
       '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></span></div>' +
       '<div class="bp-meta" title="' + esc(tooltip) + '">' + esc(metaBits.filter(Boolean).join(" · ")) + '</div>' +
       blueprintUrlMeta(urlInfo) +
@@ -205,7 +208,7 @@ function renderBlueprintGroupCard(group, opts) {
     return '<li class="bp-child">' +
       '<span class="bp-seq bp-seq--sub">' + pad2(entry.seq) + '</span>' +
       '<div class="bp-body">' +
-        '<div class="bp-child-row"><strong title="' + esc(childTooltip) + '">' + esc(label) + '</strong>' +
+        '<div class="bp-child-row"><strong tabindex="0" title="' + esc(childTooltip) + '">' + esc(label) + '</strong>' +
         '<span class="bp-dur">' + esc(blueprintDurationText(entry.stage)) + '</span></div>' +
         '<div class="bp-meta" title="' + esc(childTooltip) + '">' + esc(childMeta.filter(Boolean).join(" · ")) + '</div>' +
       '</div></li>';
@@ -214,7 +217,7 @@ function renderBlueprintGroupCard(group, opts) {
     '<div class="bp-group-head">' +
       '<span class="bp-range" title="' + esc("阶段 " + rangeLabel + "，共 " + entries.length + " 个阶段") + '">' + esc(rangeLabel) + '</span>' +
       '<div class="bp-body">' +
-        '<div class="bp-title-row"><div class="bp-title-main"><strong title="' + esc(groupTooltip) + '">' + esc(title) + '</strong>' +
+        '<div class="bp-title-row"><div class="bp-title-main"><strong tabindex="0" title="' + esc(groupTooltip) + '">' + esc(title) + '</strong>' +
         '<span class="bp-stage-tag bp-stage-tag--count">' + esc(entries.length) + ' 阶段</span>' + tuned + '</div>' +
         '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(blueprintGroupDuration(entries)) + '</span></span></div>' +
         '<div class="bp-meta" title="' + esc(groupTooltip) + '">' + esc([atomId || view.rawName, engines.join(" / ")].filter(Boolean).join(" · ")) + '</div>' +
@@ -225,10 +228,12 @@ function renderBlueprintGroupCard(group, opts) {
   '</li>';
 }
 
+// Callers rendering several slices (e.g. head + expandable rest) must pass one
+// shared `seenAtoms` Set so atom-level edit controls render only once overall.
 function renderBlueprintGroupItems(groups, opts) {
   const options = opts || {};
-  if (!options.seenAtoms) options.seenAtoms = new Set();
-  const renderOpts = Object.assign({}, options);
+  const seenAtoms = options.seenAtoms || new Set();
+  const renderOpts = Object.assign({}, options, { seenAtoms });
   return (Array.isArray(groups) ? groups : []).map((group) => {
     const entries = group && Array.isArray(group.entries) ? group.entries : [];
     if (!entries.length) return "";

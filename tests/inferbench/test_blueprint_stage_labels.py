@@ -167,6 +167,46 @@ if (fallbackView.atomTitle !== "" || fallbackView.rawName !== "09_legacy_stage")
 }
 const fallbackHtml = bpApi.renderBlueprintGroupItems(bpApi.groupBlueprintStages([{ seq_no: 9, stage_name: "09_legacy_stage", profile: "legacy", engine: "httpx" }], map), { editable: false });
 if (!fallbackHtml.includes(">09_legacy_stage<")) throw new Error("fallback title missing: " + fallbackHtml);
+
+// Exact raw stage_name match wins over prefix-stripped suffix matching.
+const numericMap = new Map([["numeric_case", {
+  atom_id: "numeric_case",
+  title: "数字前缀案例 (Numeric Case)",
+  stage_templates: [
+    { stage_suffix: "03_foo", stage_label: "精确档" },
+    { stage_suffix: "foo", stage_label: "去前缀档" },
+  ],
+}]]);
+const exactView = bpApi.resolveBlueprintStageDisplay(
+  { seq_no: 1, stage_name: "03_foo", atom_id: "numeric_case" }, numericMap);
+if (exactView.stageLabel !== "精确档") {
+  throw new Error("full stage_name should match before stripped suffix: " + JSON.stringify(exactView));
+}
+const suffixView = bpApi.resolveBlueprintStageDisplay(
+  { seq_no: 2, stage_name: "04_foo", atom_id: "numeric_case" }, numericMap);
+if (suffixView.stageLabel !== "去前缀档") {
+  throw new Error("stripped suffix should still match when full stage_name misses: " + JSON.stringify(suffixView));
+}
+
+// Callers own the shared seenAtoms Set; rendering must not mutate the passed options.
+const passedOpts = { editable: true, atomOverrides: {} };
+bpApi.renderBlueprintGroupItems(groups, passedOpts);
+if ("seenAtoms" in passedOpts) {
+  throw new Error("renderBlueprintGroupItems should not mutate caller options with seenAtoms");
+}
+const sharedSeen = new Set();
+const sharedOpts = { editable: true, atomOverrides: {}, seenAtoms: sharedSeen };
+const headHtml = bpApi.renderBlueprintGroupItems(groups.slice(0, 2), sharedOpts);
+const tailHtml = bpApi.renderBlueprintGroupItems(groups.slice(2), sharedOpts);
+const splitHtml = headHtml + tailHtml;
+if ((splitHtml.match(/data-bp-tune="env_probe_and_liveness"/g) || []).length !== 1) {
+  throw new Error("shared seenAtoms must keep atom controls unique across head/tail renders");
+}
+
+// Truncated titles stay keyboard-focusable so the full tooltip is reachable without hover.
+if (!html.includes('<strong tabindex="0" title=')) {
+  throw new Error("blueprint titles should expose a focusable tooltip target: " + html.slice(0, 2000));
+}
 process.stdout.write("OK");
 """
         with tempfile.TemporaryDirectory() as td:

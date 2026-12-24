@@ -655,7 +655,9 @@ function renderBlueprintList(stages, node, editable) {
   const opts = {
     editable,
     atomOverrides: state.atomOverrides || {},
-    fallbackUrl: derivePreviewEndpoint(node)
+    fallbackUrl: derivePreviewEndpoint(node),
+    // Shared across the head slice and the expandable rest so edit controls render once per atom.
+    seenAtoms: new Set()
   };
   const maxGroups = 10;
   if (groups.length <= maxGroups) return renderBlueprintGroupItems(groups, opts);

@@ -1734,6 +1734,10 @@ input::placeholder { color: var(--ink-tertiary); opacity: 0.78; }
   min-width: 0; font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink-secondary);
   line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
+.bp-title-main > strong:focus-visible,
+.bp-child-row strong:focus-visible {
+  outline: 2px solid var(--accent-border); outline-offset: 2px; border-radius: var(--radius-xs);
+}
 .bp-seq--sub { width: 22px; height: 18px; background: var(--surface-card); border: 1px solid var(--border-default); color: var(--ink-secondary); font-size: 10px; }
 .bp-empty {
   padding: var(--space-5) var(--space-3); text-align: center; border-radius: var(--radius-md);

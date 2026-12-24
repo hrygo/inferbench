@@ -510,7 +510,7 @@ function renderDetail(data) {
     stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals, { collapsible })));
   } else if (!latestRun && planStages.length) {
     const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
-    const planOpts = { editable: false, includeNode: true };
+    const planOpts = { editable: false, includeNode: true, seenAtoms: new Set() };
     const maxGroups = 8;
     const headGroups = planGroups.slice(0, maxGroups);
     const restGroups = planGroups.slice(maxGroups);
