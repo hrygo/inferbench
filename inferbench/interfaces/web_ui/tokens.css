@@ -104,6 +104,7 @@
   --tracking-heading: -0.015em;
   --tracking-tight: -0.01em;
   --tracking-normal: 0;
+  --tracking-wide: 0.06em;
 
   /* 4px Spacing Rhythm */
   --space-0: 0;
