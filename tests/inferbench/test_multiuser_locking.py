@@ -603,6 +603,7 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
             for bad_target, expected_err in (
                 ("ws" + "://203.0.113.11:30000", "must use http/https"),
                 ("http" + ":///v1", "missing a host"),
+                ("http" + "://198.51.100.9:99999/v1", "invalid port"),
             ):
                 with self.assertRaisesRegex(ValueError, expected_err):
                     svc.plan_experiment(

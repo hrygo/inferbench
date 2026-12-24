@@ -1,4 +1,4 @@
-"""Target-URL validation: a planned stage may only send load to its own locked node or service."""
+"""Target-URL validation for single-node stages and logical InferenceService stages."""
 
 from __future__ import annotations
 
@@ -93,6 +93,10 @@ def validate_stage_target_urls(
         host = normalize_target_host(parts.hostname or "")
         if not host:
             raise ValueError(f"Stage {label!r} target URL is missing a host: {url!r}")
+        try:
+            _ = parts.port
+        except ValueError as exc:
+            raise ValueError(f"Stage {label!r} target URL has an invalid port: {url!r}") from exc
 
 
 def validate_service_stage_target(
