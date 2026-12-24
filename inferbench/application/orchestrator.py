@@ -1026,8 +1026,7 @@ class AutonomousRunUseCase:
                                     node_id=failed_nid,
                                     exc=RuntimeError(err),
                                 )
-                            _trip("TELEMETRY_COLLECTION_FAILED:" + ",".join(sorted(agg.errors)))
-                            break
+                            # Degrade gracefully: persist records from healthy members and keep stage running.
                         for rec in agg.records:
                             _record_peak(rec.sample, rec.scoped_hbm_peak_pct)
                             self._artifacts.append_telemetry(run_dir, [rec.sample])
@@ -1245,10 +1244,15 @@ class AutonomousRunUseCase:
                         member_roles=member_roles,
                     )
                     if agg_before.errors:
-                        raise RuntimeError(
-                            "Telemetry collection failed for member(s): "
-                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_before.errors.items()))
-                        )
+                        for failed_nid, err in sorted(agg_before.errors.items()):
+                            self._report_storage_failure(
+                                component="telemetry_pre_stage",
+                                run_id=run_id,
+                                experiment_id=experiment_id,
+                                stage_id=stage_id,
+                                node_id=failed_nid,
+                                exc=RuntimeError(err),
+                            )
                     for rec in agg_before.records:
                         scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
                         for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
@@ -1267,20 +1271,32 @@ class AutonomousRunUseCase:
                     if agg_before.records:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
-                    sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                    for key, value in (("hbm_peak_pct", sample_before.hbm_peak_pct), ("ram_peak_pct", sample_before.host_ram_pct)):
-                        if value is not None:
-                            peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                    self._artifacts.append_telemetry(run_dir, [sample_before])
-                    self._persist_telemetry_sample(
-                        run_id=run_id,
-                        experiment_id=experiment_id,
-                        stage_id=stage_id,
-                        seq_no=spec.seq_no,
-                        node_id=node_id,
-                        sample=sample_before,
-                    )
-                    baseline_retracted = sample_before.engine_retracted_total
+                    try:
+                        sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    except Exception as exc:
+                        self._report_storage_failure(
+                            component="telemetry_pre_stage",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            node_id=node_id,
+                            exc=exc,
+                        )
+                        sample_before = None
+                    if sample_before is not None:
+                        for key, value in (("hbm_peak_pct", sample_before.hbm_peak_pct), ("ram_peak_pct", sample_before.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        self._artifacts.append_telemetry(run_dir, [sample_before])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=node_id,
+                            sample=sample_before,
+                        )
+                        baseline_retracted = sample_before.engine_retracted_total
 
                 def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
                     if spec.load_mode == LoadMode.LOCAL_AGENT and node is not None:
@@ -1425,10 +1441,15 @@ class AutonomousRunUseCase:
                         member_roles=member_roles,
                     )
                     if agg_after.errors:
-                        raise RuntimeError(
-                            "Telemetry collection failed for member(s): "
-                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_after.errors.items()))
-                        )
+                        for failed_nid, err in sorted(agg_after.errors.items()):
+                            self._report_storage_failure(
+                                component="telemetry_post_stage",
+                                run_id=run_id,
+                                experiment_id=experiment_id,
+                                stage_id=stage_id,
+                                node_id=failed_nid,
+                                exc=RuntimeError(err),
+                            )
                     for rec in agg_after.records:
                         scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
                         for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
@@ -1446,19 +1467,31 @@ class AutonomousRunUseCase:
                     if agg_after.records:
                         sample_after = agg_after.records[0].sample
                 elif node is not None:
-                    sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                    for key, value in (("hbm_peak_pct", sample_after.hbm_peak_pct), ("ram_peak_pct", sample_after.host_ram_pct)):
-                        if value is not None:
-                            peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                    self._artifacts.append_telemetry(run_dir, [sample_after])
-                    self._persist_telemetry_sample(
-                        run_id=run_id,
-                        experiment_id=experiment_id,
-                        stage_id=stage_id,
-                        seq_no=spec.seq_no,
-                        node_id=node_id,
-                        sample=sample_after,
-                    )
+                    try:
+                        sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    except Exception as exc:
+                        self._report_storage_failure(
+                            component="telemetry_post_stage",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            node_id=node_id,
+                            exc=exc,
+                        )
+                        sample_after = None
+                    if sample_after is not None:
+                        for key, value in (("hbm_peak_pct", sample_after.hbm_peak_pct), ("ram_peak_pct", sample_after.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        self._artifacts.append_telemetry(run_dir, [sample_after])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=node_id,
+                            sample=sample_after,
+                        )
                 if agg_after is not None:
                     svc_updates: dict[str, Any] = {}
                     if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
@@ -1669,8 +1702,8 @@ class AutonomousRunUseCase:
                 extra_out["preflight_error"] = str(exc)
 
         wall_sec = round(max(0.001, time.monotonic() - t0), 3)
-        hbm_pct = sample_before.hbm_peak_pct
-        ram_pct = sample_before.host_ram_pct
+        hbm_pct = sample_before.hbm_peak_pct if sample_before is not None else None
+        ram_pct = sample_before.host_ram_pct if sample_before is not None else None
         norm = NormalizedBenchResult(
             engine=spec.engine,
             profile=spec.profile,
@@ -1935,8 +1968,8 @@ class AutonomousRunUseCase:
         if not isinstance(raw, (list, tuple)):
             raise ValueError("extra_params.metrics_urls must be a list of URLs")
         urls = tuple(str(item).strip() for item in raw if str(item).strip())
-        if len(urls) > 8:
-            raise ValueError("extra_params.metrics_urls supports at most 8 URLs")
+        if len(urls) > 64:
+            raise ValueError("extra_params.metrics_urls supports at most 64 URLs")
         return urls
 
     @staticmethod

@@ -563,15 +563,35 @@ class NodeAgentService:
 
         probes: list[dict[str, Any]] = []
         if explicit_ports:
+            topo_entries = _topology_loadgen_entries(self._cached_topology_snapshot())
             for port in explicit_ports:
-                probes.append(
-                    {
-                        "url": f"http://{loopback}:{port}/v1/models",
-                        "port": port,
-                        "base_url": "",
-                        "source": "explicit_port",
-                    }
-                )
+                matched = [e for e in topo_entries if e.get("port") == port]
+                if matched:
+                    for entry in matched:
+                        base = str(entry["base_url"]).rstrip("/")
+                        req_base = base[:-3].rstrip("/") if base.endswith("/v1") else base
+                        probes.append(
+                            {
+                                "url": f"{req_base}/v1/models",
+                                "port": port,
+                                "base_url": base,
+                                "netns_pid": entry.get("pid"),
+                                "source": "explicit_port_topology",
+                                "kind": entry.get("kind") or "openai_api",
+                                "engine": entry.get("engine") or "",
+                                "instance_id": entry.get("instance_id") or "",
+                                "pid": entry.get("pid"),
+                            }
+                        )
+                else:
+                    probes.append(
+                        {
+                            "url": f"http://{loopback}:{port}/v1/models",
+                            "port": port,
+                            "base_url": "",
+                            "source": "explicit_port",
+                        }
+                    )
         else:
             seen_bases: set[str] = set()
             covered_ports: set[int] = set()
@@ -631,12 +651,30 @@ class NodeAgentService:
                 try:
                     return getter(url, float(timeout_sec))
                 except Exception as exc:
-                    if not isinstance(netns_pid, int) or netns_pid <= 0 or not port:
+                    last_exc: Exception = exc
+                    if isinstance(netns_pid, int) and netns_pid > 0 and port:
+                        try:
+                            status, raw = netns_http_get(
+                                netns_pid, f"http://{loopback}:{port}/v1/models", float(timeout_sec)
+                            )
+                            if status == 200:
+                                return raw
+                            last_exc = ConnectionError(f"netns probe returned HTTP {status}")
+                        except Exception as netns_exc:
+                            last_exc = netns_exc
+                    parsed_host = (urllib.parse.urlsplit(url).hostname or "").strip().lower()
+                    adv_ip = (self._host_ip or "").strip()
+                    if (
+                        port
+                        and parsed_host in _LOOPBACK_HOSTS
+                        and adv_ip
+                        and adv_ip not in ("0.0.0.0", "::")
+                        and adv_ip.lower() not in _LOOPBACK_HOSTS
+                    ):
+                        return getter(f"http://{adv_ip}:{port}/v1/models", float(timeout_sec))
+                    if last_exc is exc:
                         raise
-                    status, raw = netns_http_get(netns_pid, f"http://{loopback}:{port}/v1/models", float(timeout_sec))
-                    if status != 200:
-                        raise ConnectionError(f"netns probe returned HTTP {status}") from exc
-                    return raw
+                    raise last_exc from exc
 
             try:
                 payload = _fetch()

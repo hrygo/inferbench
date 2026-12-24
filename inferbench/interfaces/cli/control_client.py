@@ -157,7 +157,8 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
             method=method.upper(),
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec or self.timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec or self.timeout_sec) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -175,7 +176,8 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def download_bytes(self, path: str, *, timeout_sec: float = 60.0) -> bytes:
         req = urllib.request.Request(f"{self.base_url}{path}", headers=self._headers(), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
                 return resp.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -204,7 +206,8 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:

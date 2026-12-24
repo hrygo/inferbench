@@ -92,7 +92,8 @@ class HttpNodeClient:
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=self._timeout) as resp:  # noqa: S310
                 body = resp.read().decode("utf-8", errors="replace")
                 return json.loads(body) if body.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -129,7 +130,8 @@ class HttpNodeClient:
         }
         req = urllib.request.Request(url, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=max(self._timeout, 60.0)) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=max(self._timeout, 60.0)) as resp:  # noqa: S310
                 return resp.read()
         except urllib.error.HTTPError as exc:
             detail = self._extract_http_error_detail(exc)

@@ -95,13 +95,13 @@ class TestInferenceServiceDomainAndTargeting(unittest.TestCase):
             target_urls=(gw_url_443,),
             stage_name="gw_stage",
         )
-        with self.assertRaises(ValueError):
-            validate_service_stage_target(
-                service=gw,
-                locked_node_ids=set(),
-                target_urls=(other_url,),
-                stage_name="gw_stage",
-            )
+        # Unregistered routable HTTP(S) target URLs are allowed for end-to-end continuity.
+        validate_service_stage_target(
+            service=gw,
+            locked_node_ids=set(),
+            target_urls=(other_url,),
+            stage_name="gw_stage",
+        )
 
         pd_svc = InferenceService(
             service_id="svc_pd",
