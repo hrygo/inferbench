@@ -347,7 +347,8 @@ function renderTelemetryCharts(series, fallback) {
       renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0 }) +
       renderSparklineCard("TPOT P95", tpot !== null ? formatNumber(tpot, 1) + " ms" : "—", tpotPts, { tone: "cyan", min: 0, threshold: 45, unit: " ms", decimals: 1 }) +
       renderSparklineCard("在途并发", inflight !== null ? formatNumber(inflight, 0) : "—", inflightPts, { tone: "accent", min: 0, decimals: 0 }) +
-    '</div>' + alertsHtml;
+    '</div>' +
+    alertsHtml;
 }
 
 function renderSoakDriftSection(soakWindows, soakDrift) {
@@ -364,11 +365,12 @@ function renderSoakDriftSection(soakWindows, soakDrift) {
     ["统计窗口", String(d.window_count || wins.length)]
   ].map(([k, val]) => '<div class="insight-chip"><span>' + esc(k) + '</span><strong>' + esc(val) + '</strong></div>').join("");
 
-  const tbl = wins.length ? (
+  const recentWins = wins.slice(-12);
+  const rawTbl = recentWins.length ? (
     '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr>' +
     '<th>窗口</th><th>耗时</th><th>请求 / 错误</th><th>TTFT P95</th><th>TPOT P95</th><th>TPS</th>' +
     '</tr></thead><tbody>' +
-    wins.slice(-12).map((w) => '<tr>' +
+    recentWins.map((w) => '<tr>' +
       '<td>#' + esc((w.window_idx || 0) + 1) + '</td>' +
       '<td>' + esc(formatCompactElapsed(w.elapsed_sec || 0)) + '</td>' +
       '<td>' + esc(w.requests || 0) + ' / ' + esc(w.error_count || 0) + '</td>' +
@@ -378,6 +380,11 @@ function renderSoakDriftSection(soakWindows, soakDrift) {
     '</tr>').join("") +
     '</tbody></table></div>'
   ) : "";
+  const tbl = rawTbl
+    ? (recentWins.length > 4
+      ? '<details class="obs-more-disclosure"' + (v !== "STABLE" ? " open" : "") + '><summary><span>滚动窗口明细（最近 ' + esc(recentWins.length) + ' 窗）</span></summary>' + rawTbl + '</details>'
+      : rawTbl)
+    : "";
 
   return '<section class="soak-drift-panel">' +
     '<div class="soak-drift-head"><h3 class="panel-mini-title">长稳滚动窗口诊断</h3><span class="badge badge--' + vTone + '">' + esc(vLabel) + '</span></div>' +

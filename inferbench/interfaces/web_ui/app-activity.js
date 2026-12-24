@@ -148,6 +148,111 @@ function updateActivityCounts() {
   }
 }
 
+const ACTIVITY_STAGE_TYPES = new Set(["stage_running", "stage_progress", "stage_completed", "stage_failed"]);
+const ACTIVITY_INITIAL_GROUPS = 15;
+
+function groupActivityEvents(items) {
+  const list = Array.isArray(items) ? items : [];
+  const groups = [];
+  for (const it of list) {
+    const isStageBurst = Boolean(it.experimentId && ACTIVITY_STAGE_TYPES.has(it.type));
+    const groupKey = isStageBurst
+      ? ("exp-stage::" + it.experimentId)
+      : (it.cat + "::" + it.type + "::" + (it.experimentId || it.nodeId || it.filename || ""));
+    const prev = groups.length ? groups[groups.length - 1] : null;
+    if (prev && prev.key === groupKey) {
+      prev.items.push(it);
+    } else {
+      groups.push({ key: groupKey, isStageBurst, items: [it] });
+    }
+  }
+  return groups;
+}
+
+function _renderActivityJumps(it, liveExpIds, liveNodeIds) {
+  const jumps = [];
+  if (it.experimentId && liveExpIds.has(it.experimentId)) {
+    jumps.push('<button class="ev-jump-btn" type="button" data-ev-exp="' + esc(it.experimentId) + '">查看实验</button>');
+  }
+  if (it.nodeId) {
+    if (it.type === "node_deleted" || !liveNodeIds.has(it.nodeId)) {
+      jumps.push('<span class="ev-removed-tag">已移除</span>');
+    } else {
+      jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点</button>');
+    }
+  }
+  return jumps.join("");
+}
+
+function _renderActivityGroupCard(group, liveExpIds, liveNodeIds) {
+  const head = group.items[0];
+  const tail = group.items[group.items.length - 1];
+  const count = group.items.length;
+  const jumpsHtml = _renderActivityJumps(head, liveExpIds, liveNodeIds);
+
+  if (count === 1) {
+    let pretty = head.raw;
+    try { pretty = JSON.stringify(JSON.parse(head.raw), null, 2); } catch (e) { /* keep raw */ }
+    return '<article class="ev-card" data-cat="' + esc(head.cat) + '">' +
+      '<div class="ev-cat-bar" aria-hidden="true"></div>' +
+      '<div class="ev-body">' +
+        '<div class="ev-top">' +
+          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(head.label) + '</span><span class="ev-summary">' + esc(resolveEventSummary(head)) + '</span></div>' +
+          '<time class="ev-time" title="' + esc(formatFullTime(head.ts)) + '">' + esc(formatClock(head.ts)) + '</time>' +
+        '</div>' +
+        '<div class="ev-meta">' +
+          (head.seq !== undefined ? '<span>#' + esc(head.seq) + '</span>' : "") +
+          (head.actor ? '<span>' + esc(head.actor) + '触发</span>' : "") +
+          jumpsHtml +
+        '</div>' +
+        '<details class="ev-raw"><summary>查看 JSON</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
+      '</div>' +
+    '</article>';
+  }
+
+  const badgeLabel = group.isStageBurst ? "阶段流水" : head.label;
+  const exp = head.experimentId ? state.experiments.find((e) => String(e.experiment_id) === head.experimentId) : null;
+  const titleText = group.isStageBurst
+    ? ((exp && exp.name ? String(exp.name) : head.experimentId) + " · 最近 " + (head.stageName || head.label))
+    : resolveEventSummary(head);
+  const timeRange = formatClock(tail.ts) === formatClock(head.ts)
+    ? formatClock(head.ts)
+    : (formatClock(tail.ts) + " – " + formatClock(head.ts));
+
+  const subRows = group.items.map((it) => {
+    let pretty = it.raw;
+    try { pretty = JSON.stringify(JSON.parse(it.raw), null, 2); } catch (e) { /* keep raw */ }
+    return '<li class="ev-sub-row">' +
+      '<div class="ev-sub-head">' +
+        '<span class="ev-type-badge">' + esc(it.label) + '</span>' +
+        '<span class="ev-sub-text">' + esc(it.stageName || resolveEventSummary(it)) + '</span>' +
+        '<time class="ev-time">' + esc(formatClock(it.ts)) + '</time>' +
+      '</div>' +
+      '<details class="ev-raw"><summary>JSON' + (it.seq !== undefined ? (' #' + esc(it.seq)) : "") + '</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
+    '</li>';
+  }).join("");
+
+  return '<article class="ev-card ev-card--group" data-cat="' + esc(head.cat) + '">' +
+    '<div class="ev-cat-bar" aria-hidden="true"></div>' +
+    '<div class="ev-body">' +
+      '<div class="ev-top">' +
+        '<div class="ev-title-group">' +
+          '<span class="ev-type-badge">' + esc(badgeLabel) + '</span>' +
+          '<span class="ev-summary">' + esc(titleText) + '</span>' +
+          '<span class="ev-group-pill">×' + esc(count) + '</span>' +
+        '</div>' +
+        '<time class="ev-time" title="' + esc(formatFullTime(head.ts)) + '">' + esc(timeRange) + '</time>' +
+      '</div>' +
+      '<div class="ev-meta">' +
+        (head.actor ? '<span>' + esc(head.actor) + '触发</span>' : "") +
+        '<span>已归并 ' + esc(count) + ' 条连续事件</span>' +
+        jumpsHtml +
+      '</div>' +
+      '<details class="ev-group-details"><summary>展开本组 ' + esc(count) + ' 条事件明细</summary><ul class="ev-sub-list">' + subRows + '</ul></details>' +
+    '</div>' +
+  '</article>';
+}
+
 function renderActivityTimeline() {
   if (!ui.eventsTimeline) return;
   updateActivityCounts();
@@ -158,36 +263,17 @@ function renderActivityTimeline() {
   }
   const liveNodeIds = new Set(state.nodes.map((n) => String(n.node_id)));
   const liveExpIds = new Set(state.experiments.map((e) => String(e.experiment_id)));
-  const eventsHtml = visible.map((it) => {
-    let pretty = it.raw;
-    try { pretty = JSON.stringify(JSON.parse(it.raw), null, 2); } catch (e) { /* keep raw */ }
-    const jumps = [];
-    if (it.experimentId && liveExpIds.has(it.experimentId)) {
-      jumps.push('<button class="ev-jump-btn" type="button" data-ev-exp="' + esc(it.experimentId) + '">查看实验</button>');
-    }
-    if (it.nodeId) {
-      if (it.type === "node_deleted" || !liveNodeIds.has(it.nodeId)) {
-        jumps.push('<span class="ev-removed-tag">已移除</span>');
-      } else {
-        jumps.push('<button class="ev-jump-btn" type="button" data-ev-node="' + esc(it.nodeId) + '">定位节点</button>');
-      }
-    }
-    return '<article class="ev-card" data-cat="' + esc(it.cat) + '">' +
-      '<div class="ev-cat-bar" aria-hidden="true"></div>' +
-      '<div class="ev-body">' +
-        '<div class="ev-top">' +
-          '<div class="ev-title-group"><span class="ev-type-badge">' + esc(it.label) + '</span><span class="ev-summary">' + esc(resolveEventSummary(it)) + '</span></div>' +
-          '<time class="ev-time" title="' + esc(formatFullTime(it.ts)) + '">' + esc(formatClock(it.ts)) + '</time>' +
-        '</div>' +
-        '<div class="ev-meta">' +
-          (it.seq !== undefined ? '<span>#' + esc(it.seq) + '</span>' : "") +
-          (it.actor ? '<span>' + esc(it.actor) + '触发</span>' : "") +
-          jumps.join("") +
-        '</div>' +
-        '<details class="ev-raw"><summary>查看 JSON</summary><pre translate="no">' + esc(pretty) + '</pre></details>' +
-      '</div>' +
-    '</article>';
-  }).join("");
+  const groups = groupActivityEvents(visible);
+  const headGroups = groups.slice(0, ACTIVITY_INITIAL_GROUPS);
+  const olderGroups = groups.slice(ACTIVITY_INITIAL_GROUPS);
+  const headHtml = headGroups.map((g) => _renderActivityGroupCard(g, liveExpIds, liveNodeIds)).join("");
+  const olderEventsCount = olderGroups.reduce((s, g) => s + g.items.length, 0);
+  const olderHtml = olderGroups.length
+    ? '<details class="ui-disclosure-more"><summary>展开更早的 ' + esc(olderGroups.length) + ' 组事件（共 ' + esc(olderEventsCount) + ' 条）</summary><div class="ev-older-stack">' +
+        olderGroups.map((g) => _renderActivityGroupCard(g, liveExpIds, liveNodeIds)).join("") +
+      '</div></details>'
+    : "";
+  const eventsHtml = headHtml + olderHtml;
   if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.eventsTimeline, eventsHtml);
   else ui.eventsTimeline.innerHTML = eventsHtml;
 }

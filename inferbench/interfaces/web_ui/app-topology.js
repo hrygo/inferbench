@@ -533,14 +533,27 @@ function renderTopoGraphPanel() {
         '<div><strong>单机独立部署实例</strong><span>' + esc(standalonePairs.length) + ' 个在线实例 · 点击卡片查看右侧详情</span></div>' +
         '<button class="btn btn--secondary btn--small" type="button" data-topo-open-services="1">查看推理服务</button>' +
       '</div>';
-    parts.push(
-      '<section class="topo-standalone-section">' +
-        headHtml +
-        '<div class="topo-standalone-grid">' +
-          standalonePairs.map(({ cluster, inst }) => _renderStandaloneCard(cluster, inst)).join("") +
-        '</div>' +
-      '</section>'
-    );
+    let bodyHtml = "";
+    if (standalonePairs.length > 6) {
+      const byModel = new Map();
+      standalonePairs.forEach((pair) => {
+        const key = _clusterModelKey(pair.cluster, instMap);
+        if (!byModel.has(key)) byModel.set(key, []);
+        byModel.get(key).push(pair);
+      });
+      const sorted = Array.from(byModel.entries()).sort((a, b) => (b[1].length - a[1].length) || a[0].localeCompare(b[0]));
+      bodyHtml = sorted.map(([modelKey, items], gIdx) => {
+        const nodeCount = new Set(items.map(({ inst }) => inst.node_id).filter(Boolean)).size;
+        const open = gIdx === 0 || items.some(({ inst }) => inst.instance_id === topoSelectedInstanceId);
+        return '<details class="topo-group-disclosure"' + (open ? " open" : "") + '>' +
+          '<summary class="topo-group-summary"><span class="topo-group-title" title="' + esc(modelKey) + '">' + esc(_shorten(modelKey, 40)) + '</span><span class="topo-group-meta">' + esc(items.length) + ' 实例 · ' + esc(nodeCount) + ' 节点</span></summary>' +
+          '<div class="topo-standalone-grid">' + items.map(({ cluster, inst }) => _renderStandaloneCard(cluster, inst)).join("") + '</div>' +
+        '</details>';
+      }).join("");
+    } else {
+      bodyHtml = '<div class="topo-standalone-grid">' + standalonePairs.map(({ cluster, inst }) => _renderStandaloneCard(cluster, inst)).join("") + '</div>';
+    }
+    parts.push('<section class="topo-standalone-section">' + headHtml + bodyHtml + '</section>');
   }
   ui.topoCanvas.innerHTML = parts.join("");
 }
@@ -644,10 +657,14 @@ function renderTopoSubpanel() {
       const cList = containers.filter((c) => c.node_id === n.node_id);
       const hw = n.hardware || {};
       const k8s = n.k8s || {};
+      const restartTotal = cList.reduce((acc, c) => acc + Number(c.restart_count || 0), 0);
       const cRows = cList.length ? (
-        '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr><th>容器 / Pod</th><th>命名空间</th><th>运行时</th><th>设备</th><th>重启</th></tr></thead><tbody>' +
-        cList.map((c) => '<tr><td><strong>' + esc(c.k8s_pod_name || c.name) + '</strong><br><small>' + esc(_shorten(c.image, 44)) + '</small></td><td>' + esc(c.k8s_namespace || "—") + '</td><td>' + esc(c.runtime) + '</td><td>' + esc((c.allocated_devices || []).join(", ") || "—") + '</td><td>' + esc(c.restart_count || 0) + '</td></tr>').join("") +
-        '</tbody></table></div>'
+        '<details class="topo-node-disclosure"' + (nodes.length <= 2 || restartTotal > 0 ? " open" : "") + '>' +
+          '<summary class="topo-group-summary"><span class="topo-group-title">容器工作负载</span><span class="topo-group-meta">' + esc(cList.length) + ' 个容器' + (restartTotal > 0 ? (" · 重启 " + restartTotal + " 次") : "") + '</span></summary>' +
+          '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr><th>容器 / Pod</th><th>命名空间</th><th>运行时</th><th>设备</th><th>重启</th></tr></thead><tbody>' +
+          cList.map((c) => '<tr><td><strong>' + esc(c.k8s_pod_name || c.name) + '</strong><br><small>' + esc(_shorten(c.image, 44)) + '</small></td><td>' + esc(c.k8s_namespace || "—") + '</td><td>' + esc(c.runtime) + '</td><td>' + esc((c.allocated_devices || []).join(", ") || "—") + '</td><td>' + esc(c.restart_count || 0) + '</td></tr>').join("") +
+          '</tbody></table></div>' +
+        '</details>'
       ) : '<p class="empty-note">未探测到容器工作负载。</p>';
       return '<article class="panel topo-node-detail"><div class="topo-cluster-head"><div><h3>' + esc(n.node_id) + ' <span class="badge badge--' + (n.freshness === "fresh" ? "completed" : (n.freshness === "aging" ? "draft" : "offline")) + '">' + esc(FRESH_LABELS[n.freshness] || n.freshness) + '</span></h3>' +
         (() => {
@@ -663,11 +680,26 @@ function renderTopoSubpanel() {
     return;
   }
   const events = (topoData && Array.isArray(topoData.recent_changes)) ? topoData.recent_changes : [];
-  ui.topoSubpanel.innerHTML = events.length
-    ? '<div class="topo-change-list">' + events.map((ev) =>
-        '<article class="ev-card" data-cat="node"><div class="ev-cat-bar"></div><div class="ev-body"><div class="ev-top"><div class="ev-title-group"><span class="ev-type-badge">' + esc(CHANGE_TYPE_LABELS[ev.change_type] || ev.change_type) + '</span><span class="ev-summary">' + esc(ev.summary) + '</span></div><time class="ev-time">' + esc(formatClock(ev.ts)) + '</time></div><div class="ev-meta"><span>节点 ' + esc(ev.node_id) + '</span><span>' + esc(ev.entity_id) + '</span></div></div></article>'
-      ).join("") + '</div>'
-    : '<p class="empty-note">暂无拓扑变更记录。</p>';
+  if (!events.length) { ui.topoSubpanel.innerHTML = '<p class="empty-note">暂无拓扑变更记录。</p>'; return; }
+  const renderChange = (ev) =>
+    '<article class="ev-card" data-cat="node"><div class="ev-cat-bar"></div><div class="ev-body"><div class="ev-top"><div class="ev-title-group"><span class="ev-type-badge">' + esc(CHANGE_TYPE_LABELS[ev.change_type] || ev.change_type) + '</span><span class="ev-summary">' + esc(ev.summary) + '</span></div><time class="ev-time">' + esc(formatClock(ev.ts)) + '</time></div><div class="ev-meta"><span>节点 ' + esc(ev.node_id) + '</span><span>' + esc(ev.entity_id) + '</span></div></div></article>';
+  const byNode = new Map();
+  events.forEach((ev) => {
+    const nid = String(ev.node_id || "未知节点");
+    if (!byNode.has(nid)) byNode.set(nid, []);
+    byNode.get(nid).push(ev);
+  });
+  ui.topoSubpanel.innerHTML = '<div class="topo-change-list">' + Array.from(byNode.entries()).map(([nid, items], gIdx) => {
+    const head = items.slice(0, 6);
+    const rest = items.slice(6);
+    const more = rest.length
+      ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(rest.length) + ' 条变更</summary><div class="topo-change-list">' + rest.map(renderChange).join("") + '</div></details>'
+      : "";
+    return '<details class="topo-group-disclosure"' + (gIdx === 0 ? " open" : "") + '>' +
+      '<summary class="topo-group-summary"><span class="topo-group-title">节点 ' + esc(nid) + '</span><span class="topo-group-meta">' + esc(items.length) + ' 条变更 · 最近 ' + esc(formatClock(items[0].ts)) + '</span></summary>' +
+      '<div class="topo-change-list">' + head.map(renderChange).join("") + more + '</div>' +
+    '</details>';
+  }).join("") + '</div>';
 }
 
 function renderTopologyView() {
