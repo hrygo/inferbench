@@ -565,6 +565,33 @@ function renderProbeChips() {
   ui.probeChips.hidden = false;
 }
 
+function isLoopbackHost(host) {
+  const h = String(host || "").trim().toLowerCase();
+  return !h || h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]" || h === "0.0.0.0";
+}
+
+function resolveProbeEndpointUrl(ep, epHost) {
+  if (!ep || ep.ok !== true) return "";
+  const models = Array.isArray(ep.models)
+    ? ep.models.filter((m) => (typeof m === "string" ? m.trim() : Boolean(m && (m.id || m.model || m.name))))
+    : [];
+  if (!models.length) return "";
+  const rawBase = String(ep.base_url || "").trim().replace(/\/+$/, "");
+  if (rawBase) {
+    try {
+      const parsed = new URL(rawBase);
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        const suffix = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname.replace(/\/+$/, "") : "/v1";
+        const path = suffix.endsWith("/v1") ? suffix : (suffix + "/v1");
+        if (!isLoopbackHost(parsed.hostname)) return parsed.origin + path;
+        const port = parsed.port || (ep.port ? String(ep.port) : "");
+        if (port) return parsed.protocol + "//" + epHost + ":" + port + "/v1";
+      }
+    } catch (_err) { /* fall through to port synthesis */ }
+  }
+  return ep.port ? ("http://" + epHost + ":" + ep.port + "/v1") : "";
+}
+
 async function handleProbeModelsClick() {
   if (modelProbeBusy) return;
   const nodeId = ui.qpNode.value || state.selectedNode || "";
@@ -576,8 +603,9 @@ async function handleProbeModelsClick() {
     const nodeObj = state.nodes.find((n) => String(n.node_id) === String(nodeId));
     const epHost = (state.loadMode || "remote") === "local_agent" ? "127.0.0.1" : ((nodeObj && nodeObj.host_ip) || "127.0.0.1");
     for (const ep of (Array.isArray(res && res.endpoints) ? res.endpoints : [])) {
-      const resolvedUrl = (ep && ep.ok && ep.port) ? ("http://" + epHost + ":" + ep.port + "/v1") : (ep && ep.base_url ? String(ep.base_url) : "");
-      if (resolvedUrl && !urls.includes(resolvedUrl)) urls.push(resolvedUrl);
+      const resolvedUrl = resolveProbeEndpointUrl(ep, epHost);
+      if (!resolvedUrl) continue;
+      if (!urls.includes(resolvedUrl)) urls.push(resolvedUrl);
       for (const m of (Array.isArray(ep && ep.models) ? ep.models : [])) {
         const mid = typeof m === "string" ? m : (m && (m.id || m.model || m.name));
         if (mid && !models.includes(String(mid))) models.push(String(mid));

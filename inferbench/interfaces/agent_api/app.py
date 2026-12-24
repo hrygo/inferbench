@@ -30,6 +30,7 @@ from inferbench.adapters.collectors.inference_discovery import collect_node_topo
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadGenEngine, LoadMode, StageSpec
 from inferbench.domain.protocol import is_protocol_compatible
+from inferbench.domain.topology import is_conforming_topology_instance, parse_openai_models_payload
 from inferbench.interfaces.agent_api.lease_watchdog import AgentLeaseWatchdog
 from inferbench.interfaces.agent_api.ring_buffer import BackgroundTelemetrySampler, TelemetryRingBuffer
 from inferbench.ports.collector import CollectorPort
@@ -38,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 _SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 _LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+_NON_SERVING_ENDPOINT_KINDS = frozenset({"metrics", "health", "router_admin", "bootstrap"})
 
 
 class AgentAuthError(PermissionError):
@@ -62,6 +64,55 @@ def _topology_endpoints(snapshot: Any, *, flag: str) -> tuple[dict[str, Any], ..
                     continue
                 if str(endpoint.get("url") or "").strip():
                     out.append(endpoint)
+    return tuple(out)
+
+
+def _topology_loadgen_entries(snapshot: Any) -> tuple[dict[str, Any], ...]:
+    """Return conforming topology loadgen endpoint entries with service metadata."""
+    if not isinstance(snapshot, dict):
+        return ()
+    services = snapshot.get("services")
+    if not isinstance(services, list):
+        return ()
+    out: list[dict[str, Any]] = []
+    for service in services:
+        if not isinstance(service, dict) or not is_conforming_topology_instance(service):
+            continue
+        endpoints = service.get("endpoints")
+        if not isinstance(endpoints, list):
+            continue
+        pid_raw = service.get("pid")
+        pid = pid_raw if isinstance(pid_raw, int) and pid_raw > 0 else None
+        engine = str(service.get("engine") or "").strip()
+        instance_id = str(service.get("instance_id") or "").strip()
+        for endpoint in endpoints:
+            if not isinstance(endpoint, dict) or not endpoint.get("is_loadgen_target"):
+                continue
+            kind = str(endpoint.get("kind") or "").strip().lower()
+            if kind in _NON_SERVING_ENDPOINT_KINDS:
+                continue
+            url = str(endpoint.get("url") or "").strip().rstrip("/")
+            if not url:
+                continue
+            ep_port: int | None = None
+            raw_port = endpoint.get("port")
+            if raw_port is not None:
+                try:
+                    ep_port = int(raw_port)
+                except (TypeError, ValueError):
+                    ep_port = None
+            if ep_port is None:
+                ep_port = urllib.parse.urlsplit(url).port
+            out.append(
+                {
+                    "base_url": url,
+                    "port": ep_port,
+                    "kind": kind or "openai_api",
+                    "engine": engine,
+                    "instance_id": instance_id,
+                    "pid": pid,
+                }
+            )
     return tuple(out)
 
 
@@ -411,56 +462,83 @@ class NodeAgentService:
         import urllib.request as _urlreq
 
         explicit_ports = tuple(int(p) for p in ports if 1 <= int(p) <= 65535)
-        target_ports = explicit_ports
-        if not target_ports:
-            caps = self.capabilities()
-            target_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
+        loopback = "127.0.0.1"
 
-        def _default_fetch(url: str, timeout: float) -> dict[str, Any]:
+        def _default_fetch(url: str, timeout: float) -> Any:
             req = _urlreq.Request(url, headers={"Accept": "application/json"}, method="GET")
             opener = _urlreq.build_opener(_urlreq.ProxyHandler({}))
             with opener.open(req, timeout=timeout) as resp:  # noqa: S310
-                return json.loads(resp.read().decode("utf-8"))
+                return json.loads(resp.read().decode("utf-8", errors="replace"))
 
         getter = fetch_json or _default_fetch
-        loopback = "127.0.0.1"
 
-        probes: list[dict[str, Any]] = [
-            {"url": f"http://{loopback}:{port}/v1/models", "port": port, "base_url": ""}
-            for port in target_ports
-        ]
-        if not explicit_ports:
-            seen_bases = {f"http://{loopback}:{port}" for port in target_ports}
+        probes: list[dict[str, Any]] = []
+        if explicit_ports:
+            for port in explicit_ports:
+                probes.append(
+                    {
+                        "url": f"http://{loopback}:{port}/v1/models",
+                        "port": port,
+                        "base_url": "",
+                        "source": "explicit_port",
+                    }
+                )
+        else:
+            seen_bases: set[str] = set()
+            covered_ports: set[int] = set()
             snapshot = self._cached_topology_snapshot()
-            loadgen_pids = _topology_endpoint_pids(snapshot, flag="is_loadgen_target")
-            for endpoint in _topology_endpoints(snapshot, flag="is_loadgen_target"):
-                base = str(endpoint.get("url") or "").strip().rstrip("/")
+            for entry in _topology_loadgen_entries(snapshot):
+                base = str(entry["base_url"]).rstrip("/")
                 if not base or base in seen_bases:
                     continue
                 seen_bases.add(base)
-                ep_port: int | None = None
-                raw_port = endpoint.get("port")
-                if raw_port is not None:
-                    try:
-                        ep_port = int(raw_port)
-                    except (TypeError, ValueError):
-                        ep_port = None
-                if ep_port is None:
-                    parsed = urllib.parse.urlsplit(base)
-                    ep_port = parsed.port
-                netns_pid = loadgen_pids.get(str(endpoint.get("url") or "").strip())
+                ep_port = entry.get("port")
+                if isinstance(ep_port, int) and ep_port > 0:
+                    covered_ports.add(ep_port)
+                req_base = base[:-3].rstrip("/") if base.endswith("/v1") else base
                 probes.append(
-                    {"url": f"{base}/v1/models", "port": ep_port, "base_url": base, "netns_pid": netns_pid}
+                    {
+                        "url": f"{req_base}/v1/models",
+                        "port": ep_port,
+                        "base_url": base,
+                        "netns_pid": entry.get("pid"),
+                        "source": "topology",
+                        "kind": entry.get("kind") or "openai_api",
+                        "engine": entry.get("engine") or "",
+                        "instance_id": entry.get("instance_id") or "",
+                        "pid": entry.get("pid"),
+                    }
+                )
+            caps = self.capabilities()
+            cap_ports = tuple(int(p) for p in (caps.get("listening_ports") or ()) if 1 <= int(p) <= 65535)
+            for port in cap_ports:
+                loopback_base = f"http://{loopback}:{port}"
+                if port in covered_ports or loopback_base in seen_bases:
+                    continue
+                seen_bases.add(loopback_base)
+                probes.append(
+                    {
+                        "url": f"{loopback_base}/v1/models",
+                        "port": port,
+                        "base_url": "",
+                        "source": "listening_port",
+                    }
                 )
 
         def _probe_one(probe: dict[str, Any]) -> dict[str, Any]:
             url = str(probe["url"])
             port = probe.get("port")
             base_url = str(probe.get("base_url") or "")
-            extra = {"base_url": base_url} if base_url else {}
+            extra: dict[str, Any] = {}
+            if base_url:
+                extra["base_url"] = base_url
+            for meta_key in ("source", "kind", "engine", "instance_id", "pid"):
+                val = probe.get(meta_key)
+                if val not in (None, ""):
+                    extra[meta_key] = val
             netns_pid = probe.get("netns_pid")
 
-            def _fetch() -> dict[str, Any]:
+            def _fetch() -> Any:
                 try:
                     return getter(url, float(timeout_sec))
                 except Exception as exc:
@@ -469,16 +547,14 @@ class NodeAgentService:
                     status, raw = netns_http_get(netns_pid, f"http://{loopback}:{port}/v1/models", float(timeout_sec))
                     if status != 200:
                         raise ConnectionError(f"netns probe returned HTTP {status}") from exc
-                    return json.loads(raw)
+                    return raw
 
             try:
                 payload = _fetch()
-                models = [
-                    str(item.get("id"))
-                    for item in (payload.get("data") or ())
-                    if isinstance(item, dict) and item.get("id")
-                ]
-                result: dict[str, Any] = {"ok": True, "models": models, **extra}
+                is_valid, parsed_models = parse_openai_models_payload(payload)
+                if not is_valid:
+                    raise ValueError("response is not a valid OpenAI /v1/models payload")
+                result: dict[str, Any] = {"ok": True, "models": list(parsed_models), **extra}
                 if port:
                     result["port"] = port
                     if not result.get("base_url"):
