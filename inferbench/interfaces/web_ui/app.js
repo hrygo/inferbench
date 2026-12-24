@@ -4,6 +4,7 @@
 let sseGeneration = 0;
 let sseRetryTimer = 0;
 let sseLastSeq = 0;
+let sseReconnectPending = false;
 
 async function connectSSE() {
   sseGeneration += 1;
@@ -57,25 +58,26 @@ async function connectSSE() {
   current.onopen = function () {
     if (eventSource !== current) return;
     setSseStatus("open");
+    if (sseReconnectPending) {
+      sseReconnectPending = false;
+      scheduleRefresh(50);
+    }
   };
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
     const parsed = pushActivityEvent(ev.data);
     const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
     if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
-    const evType = parsed && parsed.type ? String(parsed.type) : "";
     if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);
     if (typeof handleUpgradeEvent === "function") handleUpgradeEvent(parsed);
     if (typeof handlePlatformUpgradeEvent === "function") handlePlatformUpgradeEvent(parsed);
-    if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
-      return;
-    }
-    scheduleRefresh(250);
+    scheduleScopedRefresh(parsed);
   };
   current.onerror = function () {
     if (eventSource !== current) return;
     current.close();
     eventSource = null;
+    sseReconnectPending = true;
     setSseStatus("reconnecting");
     if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
     sseRetryTimer = window.setTimeout(() => {
@@ -132,6 +134,7 @@ function init() {
   wireActivityEvents();
   if (typeof wireStudiesEvents === "function") wireStudiesEvents();
   wireKeyboardShortcuts();
+  if (typeof wireLiveRefreshVisibility === "function") wireLiveRefreshVisibility();
   window.addEventListener("inferbench:auth-expired", () => {
     sseGeneration += 1;
     if (sseRetryTimer) {
