@@ -539,8 +539,7 @@ function copyTextWithToast(text, label) {
 
 function scrollToElement(node) {
   if (!node) return;
-  const reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  node.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "nearest" });
+  node.scrollIntoView({ behavior: "smooth", block: "nearest" });
 }
 
 // Native <dialog> progressive light-dismiss & smooth close fallback (Safari/Firefox)

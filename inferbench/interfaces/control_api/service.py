@@ -473,7 +473,7 @@ class ControlPlaneService:
     def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._event_hub.recent(limit=limit)
 
-    def events_since(self, after_seq: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+    def events_since(self, after_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
