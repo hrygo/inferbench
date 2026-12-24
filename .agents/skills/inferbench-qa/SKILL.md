@@ -7,7 +7,7 @@ description: 执行 InferBench 离线发行包构建校验、回归门禁、Agen
 
 保障 `inferbench/`、`deploy/`、`.agents/skills/` 与 `tests/inferbench/` 回归常绿，守护完整离线包完整性、Clean Architecture 边界与 Agent-First 全量契约一致性。
 
-> **适用范围**：本技能面向仓库/构建机上的质量门禁与故障分诊；仅通过远程 Control Plane 使用 Agent Skills 的普通用户无需执行本技能，直接按 `$inferbench-operator` 使用自己的 `INFERBENCH_TOKEN` 即可。
+> **适用范围与角色边界**：本技能的**只读 `ErrorEnvelope` 与实验导出快照失败分诊**（第 5 节）面向**所有用户（含普通用户与管理员）**；仓库回归门禁、离线发行包构建与 Docker/K8s 容器验收（第 1–4 节）仅面向仓库研发与管理员，普通用户无需执行。
 
 ## 1. 标准回归门禁
 

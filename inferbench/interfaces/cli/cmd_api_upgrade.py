@@ -1,9 +1,10 @@
-"""`inferbench api` subcommands for Agent OTA planning and rollouts."""
+"""`inferbench api` subcommands for Agent OTA and Control Plane platform upgrades."""
 
 from __future__ import annotations
 
 import argparse
 import secrets
+from pathlib import Path
 from typing import Any
 
 UPGRADE_API_ACTIONS = frozenset(
@@ -13,6 +14,11 @@ UPGRADE_API_ACTIONS = frozenset(
         "list-upgrade-rollouts",
         "get-upgrade-rollout",
         "upgrade-rollout-action",
+        "upgrade-readiness",
+        "installer-packages",
+        "upload-installer-package",
+        "platform-upgrade",
+        "platform-upgrade-status",
     }
 )
 
@@ -83,6 +89,44 @@ def register_upgrade_api_subparsers(
     )
     p_action.set_defaults(func=cmd_api)
 
+    api_sub.add_parser(
+        "upgrade-readiness",
+        help="GET /v1/system/upgrade-readiness (admin preflight gate before Control Plane upgrade)",
+    ).set_defaults(func=cmd_api)
+
+    api_sub.add_parser(
+        "installer-packages",
+        help="GET /v1/system/installer-packages (list All-in-One installer packages)",
+    ).set_defaults(func=cmd_api)
+
+    p_inst_up = api_sub.add_parser(
+        "upload-installer-package",
+        help="POST /v1/system/installer-packages/upload (stream All-in-One installer tarball)",
+    )
+    p_inst_up.add_argument("--file", required=True)
+    p_inst_up.add_argument("--filename", default="")
+    p_inst_up.set_defaults(func=cmd_api)
+
+    p_plat = api_sub.add_parser(
+        "platform-upgrade",
+        help="POST /v1/system/platform-upgrade (trigger Control Plane in-place upgrade)",
+    )
+    p_plat.add_argument("--package-filename", required=True)
+    p_plat.add_argument("--allow-downgrade", action="store_true")
+    p_plat.add_argument("--force-restart-running", action="store_true")
+    p_plat.add_argument(
+        "--auto-upgrade-agents",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Chain Agent OTA after Control Plane upgrade succeeds (default: disabled)",
+    )
+    p_plat.set_defaults(func=cmd_api)
+
+    api_sub.add_parser(
+        "platform-upgrade-status",
+        help="GET /v1/system/platform-upgrade/status (poll Control Plane upgrade state)",
+    ).set_defaults(func=cmd_api)
+
 
 def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, int]:
     """Dispatch one upgrade API invocation and return ``(json_payload, exit_code)``."""
@@ -139,6 +183,28 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
             client.upgrade_rollout_action(str(args.rollout_id), str(args.action)),
             0,
         )
+    if action == "upgrade-readiness":
+        return client.get_upgrade_readiness(), 0
+    if action == "installer-packages":
+        return client.list_installer_packages(), 0
+    if action == "upload-installer-package":
+        return (
+            client.upload_installer_package(
+                Path(args.file),
+                filename=str(args.filename or "") or None,
+            ),
+            0,
+        )
+    if action == "platform-upgrade":
+        payload = {
+            "package_filename": str(args.package_filename),
+            "allow_downgrade": bool(args.allow_downgrade),
+            "force_restart_running": bool(args.force_restart_running),
+            "auto_upgrade_agents": bool(args.auto_upgrade_agents),
+        }
+        return client.start_platform_upgrade(payload), 0
+    if action == "platform-upgrade-status":
+        return client.get_platform_upgrade_status(), 0
     raise ValueError(f"Unsupported upgrade api action: {action}")
 
 

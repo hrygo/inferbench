@@ -313,6 +313,40 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def get_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/nodes/deploy-agent/{urllib.parse.quote(deploy_id)}")
 
+    def cancel_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/nodes/deploy-agent/{urllib.parse.quote(deploy_id)}/cancel")
+
+    def create_enrollment_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/enrollment-codes", body=payload)
+
+    def list_enrollment_codes(self, *, include_inactive: bool = True) -> dict[str, Any]:
+        suffix = "?include_inactive=true" if include_inactive else "?include_inactive=false"
+        return self.request_json("GET", f"/v1/nodes/enrollment-codes{suffix}")
+
+    def revoke_enrollment_code(self, code_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/v1/nodes/enrollment-codes/{urllib.parse.quote(code_id)}")
+
+    def get_upgrade_readiness(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/upgrade-readiness")
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/installer-packages")
+
+    def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
+        target_name = (filename or file_path.name).strip()
+        qs = urllib.parse.quote(target_name)
+        return self.upload_bytes(
+            f"/v1/system/installer-packages/upload?filename={qs}",
+            file_path.read_bytes(),
+            extra_headers={"X-Filename": target_name},
+        )
+
+    def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/system/platform-upgrade", body=payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/platform-upgrade/status")
+
     def wait_node_agent_deploy(
         self,
         deploy_id: str,
