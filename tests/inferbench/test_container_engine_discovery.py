@@ -840,6 +840,62 @@ class TestAgentNetnsMetricsScrape(unittest.TestCase):
             with self.assertRaises(ValueError):
                 svc.collect_metrics(metrics_urls=(f"http://{pod_ip}:99999/metrics",))
 
+    def test_validate_metrics_urls_refreshes_stale_topology_cache(self) -> None:
+        runner = _FakeRunner({})
+        collector = _RecordingNetnsCollector()
+        old_snap = _container_snapshot()
+        new_pod_ip = "10.244.1.25"
+        new_snap = json.loads(json.dumps(old_snap))
+        for container in new_snap.get("containers") or ():
+            if container.get("k8s_pod_ip") == "10.244.1.10":
+                container["k8s_pod_ip"] = new_pod_ip
+        new_snap["services"][0]["endpoints"] = [
+            {
+                **ep,
+                "host": new_pod_ip if ep.get("host") == "10.244.1.10" else ep.get("host"),
+                "url": str(ep.get("url") or "").replace("10.244.1.10", new_pod_ip),
+            }
+            for ep in new_snap["services"][0]["endpoints"]
+        ]
+        snapshots = [old_snap, new_snap]
+        topo_calls = 0
+
+        def fake_topo(*, node_id: str, caps: dict[str, Any]) -> dict[str, Any]:
+            nonlocal topo_calls
+            idx = min(topo_calls, len(snapshots) - 1)
+            topo_calls += 1
+            return snapshots[idx]
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = NodeAgentService(
+                node_id="N-1",
+                cluster_token="tok_netns",
+                collector=collector,  # type: ignore[arg-type]
+                loadgen_router=build_default_loadgen_router(runner),
+                work_root=Path(td),
+                host_ip="203.0.113.10",
+                topology_cache_ttl_sec=60.0,
+                topology_collector_fn=fake_topo,
+            )
+            # Warm the cache with the old Pod IP first.
+            svc.probe_topology()
+            self.assertEqual(topo_calls, 1)
+
+            # After a Pod restart assigns a new IP within the cache TTL, validation
+            # must force-refresh the topology instead of returning HTTP 400.
+            new_metrics = f"http://{new_pod_ip}:8000/metrics"
+            svc.collect_metrics(metrics_urls=(new_metrics,))
+            self.assertEqual(topo_calls, 2)
+            self.assertEqual(collector.collect_calls[-1], (new_metrics,))
+            self.assertEqual(collector.netns_calls[-1], {new_metrics: 1001})
+
+            # Repeated permanently blocked URLs inside the cooldown window must not
+            # trigger another forced topology scan, and must still be rejected.
+            blocked_url = f"http://{blocked_ip}:8000/metrics" if (blocked_ip := "198.51.100.99") else ""
+            with self.assertRaises(ValueError):
+                svc.collect_metrics(metrics_urls=(blocked_url,))
+            self.assertEqual(topo_calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -274,3 +274,185 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     assert hot_stages[0].error is not None
     assert hot_stages[0].error.code == "LIVE_SAFETY_GATE_TRIPPED"
     assert "node-d" in hot_stages[0].error.message
+
+
+def test_orchestrator_fanout_handles_none_retracted_delta_from_external_engine(tmp_path: Path) -> None:
+    """External engines (evalscope/vllm/sglang) set retracted_delta=None; fanout merge must not crash on int(None)."""
+    db = tmp_path / "ctrl_none_ret.db"
+    exp_repo = SqliteExperimentRepo(db)
+    svc_repo = SqliteServiceRepo(db)
+    artifacts = LocalArtifactStore(tmp_path / "artifacts_none_ret")
+    exp_repo.upsert_node(Node(node_id="HG-231", hostname="HG-231", host_ip="203.0.113.31", status=NodeStatus.ONLINE))
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    svc = InferenceService(
+        service_id="svc_hg231_smoke",
+        display_name="HG-231 Smoke Service",
+        source=ServiceSource.DISCOVERED,
+        target_kind=TargetKind.DIRECT,
+        entry_urls=(_url("http", "203.0.113.31", 30000),),
+        models=("Qwen3-Coder",),
+        architecture="single_node",
+        members=(
+            ServiceMember(node_id="HG-231", role="unified", physical_device_indices=(0, 1, 2, 3), device_attribution_source="smi"),
+        ),
+        isolation_policy=IsolationPolicy.DEVICE_SCOPED,
+        created_at=now_iso,
+        updated_at=now_iso,
+    )
+    svc_repo.upsert_service(svc)
+    planner = PlanExperimentUseCase(exp_repo, service_repo=svc_repo)
+
+    class _ExternalNoneRetractedRouter:
+        def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
+            norm = NormalizedBenchResult(
+                engine=LoadGenEngine.EVALSCOPE,
+                profile=spec.profile,
+                load_mode=spec.load_mode,
+                model=spec.model,
+                concurrency=spec.concurrency,
+                total_requests=spec.num_requests,
+                ok_count=spec.num_requests,
+                error_count=0,
+                wall_sec=0.2,
+                ttft_p50_ms=35.0,
+                ttft_p95_ms=55.0,
+                tpot_p95_ms=10.0,
+                agg_output_tps=180.0,
+                retracted_delta=None,
+                ttft_gt_120s_count=None,
+                extra={"semantic_scope": "generic"},
+            )
+            return LoadGenExecutionResult(normalized=norm, traces=())
+
+        def stop(self, engine: LoadGenEngine, job_id: str) -> None:
+            return None
+
+    class _SingleNodeTransport:
+        def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int, device_scope: tuple[int, ...] | None = None) -> dict[str, Any]:
+            return {"run_id": run_id}
+
+        def renew_lease(self, node: Node, *, run_id: str, ttl_sec: int) -> dict[str, Any]:
+            return {"run_id": run_id}
+
+        def release_lease(self, node: Node, *, run_id: str) -> dict[str, Any]:
+            return {"released": True}
+
+        def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+            return _make_sample("HG-231", {0: 60.0, 1: 62.0, 2: 61.0, 3: 63.0}, retracted=0)
+
+    plan = planner.execute(
+        name="baseline-smoke-none-retracted",
+        stages=[
+            StageSpec(
+                seq_no=1,
+                stage_name="02_baseline_smoke",
+                node_id="",
+                service_id="svc_hg231_smoke",
+                profile="smoke",
+                engine=LoadGenEngine.EVALSCOPE,
+            )
+        ],
+    )
+    orch = AutonomousRunUseCase(
+        repo=exp_repo,
+        artifacts=artifacts,
+        transport=_SingleNodeTransport(),  # type: ignore[arg-type]
+        loadgen_router=_ExternalNoneRetractedRouter(),  # type: ignore[arg-type]
+        service_repo=svc_repo,
+        telemetry_interval_sec=0.05,
+    )
+    run = orch.confirm_and_run(
+        plan.experiment.experiment_id,
+        expected_version=plan.experiment.resource_version,
+        idempotency_key="ik_smoke_none_ret",
+    )
+    assert run.status == ExperimentStatus.COMPLETED
+    stages = exp_repo.list_run_stages(run.run_id)
+    assert stages[0].error is None
+    assert stages[0].metrics["retracted_delta"] == 0
+
+
+def test_collect_service_telemetry_falls_back_to_auto_discovery_on_http_400() -> None:
+    from inferbench.application.service_telemetry import _clear_rejected_metrics_url_cache
+    from inferbench.domain.models import ErrorEnvelope, ErrorLayer
+    from inferbench.ports.transport import NodeTransportError
+
+    _clear_rejected_metrics_url_cache()
+    calls: list[tuple[str, tuple[str, ...]]] = []
+    explicit_url = f"http://{node_ip}:8000/metrics" if (node_ip := "10.0.0.99") else ""
+
+    class _RejectExplicitUrlsTransport:
+        def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+            calls.append((node.node_id, tuple(metrics_urls)))
+            if metrics_urls:
+                raise NodeTransportError(
+                    ErrorEnvelope(
+                        layer=ErrorLayer.NODE_AGENT,
+                        code="AGENT_HTTP_400",
+                        message=f"Node {node.node_id} returned HTTP 400 on /v1/collect/metrics",
+                        retryable=False,
+                    )
+                )
+            return _make_sample(node.node_id, {0: 55.0, 1: 58.0}, retracted=2)
+
+    node = Node(node_id="HG-231", hostname="HG-231", host_ip="203.0.113.31", status=NodeStatus.ONLINE)
+    agg = collect_service_telemetry(
+        [node],
+        service_id="svc_hg231_fallback",
+        transport=_RejectExplicitUrlsTransport(),  # type: ignore[arg-type]
+        member_devices={"HG-231": (0, 1)},
+        member_metrics_urls={"HG-231": (explicit_url,)},
+        member_roles={"HG-231": "unified"},
+    )
+    assert not agg.errors
+    assert len(agg.records) == 1
+    assert agg.records[0].scoped_hbm_peak_pct == 58.0
+    assert agg.records[0].metrics_fallback == "auto_discovery"
+    assert agg.records[0].to_dict()["metrics_fallback"] == "auto_discovery"
+    assert agg.engine_retracted_total == 2
+    assert calls == [
+        ("HG-231", (explicit_url,)),
+        ("HG-231", ()),
+    ]
+
+    # Second immediate poll skips the rejected explicit URL within cooldown window.
+    calls.clear()
+    agg2 = collect_service_telemetry(
+        [node],
+        service_id="svc_hg231_fallback",
+        transport=_RejectExplicitUrlsTransport(),  # type: ignore[arg-type]
+        member_devices={"HG-231": (0, 1)},
+        member_metrics_urls={"HG-231": (explicit_url,)},
+        member_roles={"HG-231": "unified"},
+    )
+    assert not agg2.errors
+    assert agg2.records[0].metrics_fallback == "auto_discovery"
+    assert calls == [("HG-231", ())]
+
+    # Non-400 errors (e.g. auth failure) must never silently fall back.
+    calls.clear()
+
+    class _AuthErrorTransport:
+        def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+            calls.append((node.node_id, tuple(metrics_urls)))
+            raise NodeTransportError(
+                ErrorEnvelope(
+                    layer=ErrorLayer.NODE_AGENT,
+                    code="AGENT_HTTP_401",
+                    message=f"Node {node.node_id} returned HTTP 401 on /v1/collect/metrics",
+                    retryable=False,
+                )
+            )
+
+    agg_auth = collect_service_telemetry(
+        [node],
+        service_id="svc_hg231_auth",
+        transport=_AuthErrorTransport(),  # type: ignore[arg-type]
+        member_devices={"HG-231": (0, 1)},
+        member_metrics_urls={"HG-231": (explicit_url,)},
+        member_roles={"HG-231": "unified"},
+    )
+    assert "HG-231" in agg_auth.errors
+    assert calls == [("HG-231", (explicit_url,))]
+

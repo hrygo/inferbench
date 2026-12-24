@@ -19,6 +19,7 @@ from inferbench.application.service_leases import (
 )
 from inferbench.application.service_telemetry import (
     check_service_hbm_abort,
+    collect_node_metrics_with_fallback,
     collect_service_telemetry,
 )
 from inferbench.domain.models import (
@@ -1087,7 +1088,12 @@ class AutonomousRunUseCase:
                                 )
                         continue
 
-                    sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    sample, _ = collect_node_metrics_with_fallback(
+                        node,
+                        transport=self._transport,
+                        explicit_urls=metrics_urls,
+                        service_id=service_id,
+                    )
                     _record_peak(sample)
                     self._artifacts.append_telemetry(run_dir, [sample])
                     self._persist_telemetry_sample(
@@ -1281,7 +1287,12 @@ class AutonomousRunUseCase:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
                     try:
-                        sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                        sample_before, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
                     except Exception as exc:
                         self._report_storage_failure(
                             component="telemetry_pre_stage",
@@ -1477,7 +1488,12 @@ class AutonomousRunUseCase:
                         sample_after = agg_after.records[0].sample
                 elif node is not None:
                     try:
-                        sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                        sample_after, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
                     except Exception as exc:
                         self._report_storage_failure(
                             component="telemetry_post_stage",
@@ -1505,7 +1521,7 @@ class AutonomousRunUseCase:
                     svc_updates: dict[str, Any] = {}
                     if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
                         delta = max(0, int(agg_after.engine_retracted_total) - int(agg_before.engine_retracted_total))
-                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta), delta)
+                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), delta)
                     if agg_after.hbm_peak_pct is not None:
                         cur_hbm = normalized.hbm_peak_pct
                         svc_updates["hbm_peak_pct"] = max(float(cur_hbm), float(agg_after.hbm_peak_pct)) if cur_hbm is not None else float(agg_after.hbm_peak_pct)
@@ -1760,12 +1776,12 @@ class AutonomousRunUseCase:
                     engine=spec.engine,
                     profile=spec.profile,
                     load_mode=LoadMode.LOCAL_AGENT,
-                    model=str(r.get("model", spec.model)),
-                    concurrency=int(r.get("concurrency", spec.concurrency)),
-                    total_requests=int(r.get("total_requests", spec.num_requests)),
-                    ok_count=int(r.get("ok_count", 0)),
-                    error_count=int(r.get("error_count", 0)),
-                    wall_sec=float(r.get("wall_sec", 0.0)),
+                    model=str(r.get("model") or spec.model),
+                    concurrency=int(r["concurrency"]) if r.get("concurrency") is not None else spec.concurrency,
+                    total_requests=int(r["total_requests"]) if r.get("total_requests") is not None else spec.num_requests,
+                    ok_count=int(r["ok_count"]) if r.get("ok_count") is not None else 0,
+                    error_count=int(r["error_count"]) if r.get("error_count") is not None else 0,
+                    wall_sec=float(r["wall_sec"]) if r.get("wall_sec") is not None else 0.0,
                     ttft_p50_ms=r.get("ttft_p50_ms"),
                     ttft_p95_ms=r.get("ttft_p95_ms"),
                     tpot_p95_ms=r.get("tpot_p95_ms"),
@@ -1773,29 +1789,37 @@ class AutonomousRunUseCase:
                     hbm_peak_pct=r.get("hbm_peak_pct"),
                     ram_peak_pct=r.get("ram_peak_pct"),
                     cache_hit_rate=r.get("cache_hit_rate"),
-                    retracted_delta=int(r.get("retracted_delta", 0)),
-                    ttft_gt_120s_count=int(r.get("ttft_gt_120s_count", 0)),
+                    retracted_delta=(
+                        None
+                        if ("retracted_delta" in r and r["retracted_delta"] is None)
+                        else int(r.get("retracted_delta") or 0)
+                    ),
+                    ttft_gt_120s_count=(
+                        None
+                        if ("ttft_gt_120s_count" in r and r["ttft_gt_120s_count"] is None)
+                        else int(r.get("ttft_gt_120s_count") or 0)
+                    ),
                 )
                 raw_traces = st.get("traces") or ()
                 parsed_traces = tuple(
                     RequestTraceRecord(
                         req_id=str(t.get("req_id", "")),
-                        ts_start_ns=int(t.get("ts_start_ns", 0)),
-                        ts_end_ns=int(t.get("ts_end_ns", 0)),
+                        ts_start_ns=int(t.get("ts_start_ns") or 0),
+                        ts_end_ns=int(t.get("ts_end_ns") or 0),
                         template_id=str(t.get("template_id", "")),
                         prompt_sha256=str(t.get("prompt_sha256", "")),
-                        prompt_tokens=int(t.get("prompt_tokens", 0)),
-                        completion_tokens=int(t.get("completion_tokens", 0)),
+                        prompt_tokens=int(t.get("prompt_tokens") or 0),
+                        completion_tokens=int(t.get("completion_tokens") or 0),
                         ttft_ms=t.get("ttft_ms"),
                         tpot_ms=t.get("tpot_ms"),
                         itl_ms=t.get("itl_ms"),
                         e2e_ms=t.get("e2e_ms"),
                         finish_reason=str(t.get("finish_reason", "")),
-                        http_status=int(t.get("http_status", 200)),
+                        http_status=int(t["http_status"]) if t.get("http_status") is not None else 200,
                         error_code=str(t.get("error_code", "")),
                         worker_url=str(t.get("worker_url", "")),
                         user_id=str(t.get("user_id", "")),
-                        turn_idx=int(t.get("turn_idx", 0)),
+                        turn_idx=int(t.get("turn_idx") or 0),
                         content_empty=bool(t.get("content_empty", False)),
                         tag_leak_flag=bool(t.get("tag_leak_flag", False)),
                     )
