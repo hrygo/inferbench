@@ -48,7 +48,7 @@ async function connectSSE() {
   }
   try {
     const resume = sseLastSeq > 0 ? "&after_seq=" + encodeURIComponent(String(sseLastSeq)) : "";
-    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + resume);
+    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + "&limit=100" + resume);
   } catch (err) {
     setSseStatus("reconnecting");
     return;

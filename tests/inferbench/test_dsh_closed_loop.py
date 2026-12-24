@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tarfile
@@ -135,23 +136,23 @@ class TestDshClosedLoop(unittest.TestCase):
         self.assertEqual(seen_requests[0][2]["x-cluster-token"], "tok-123")
         self.assertEqual(seen_requests[0][2]["x-actor"], "dsh_agent")
 
-    def test_offline_kit_bundles_all_eight_skills(self) -> None:
+    def test_offline_kit_bundles_exact_agent_skills_snapshot(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as td:
             artifacts = OfflineKitBuilder(repo_root).build(arches=("x86_64",), output_dir=Path(td))
             with tarfile.open(artifacts[0].archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
-            for skill in (
-                "inferbench-operator",
-                "inferbench-init",
-                "inferbench-fleet",
-                "inferbench-loadgen",
-                "inferbench-observability",
-                "inferbench-topology",
-                "inferbench-qa",
-            ):
-                self.assertIn(f".agents/skills/{skill}/SKILL.md", names)
-                self.assertTrue(any(n.startswith(f".agents/skills/{skill}/references/") for n in names), skill)
+                archive_skills = {
+                    member.name: hashlib.sha256(tar.extractfile(member).read()).hexdigest()
+                    for member in tar.getmembers()
+                    if member.isfile() and member.name.startswith(".agents/skills/")
+                }
+            source_skills = {
+                path.relative_to(repo_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (repo_root / ".agents" / "skills").rglob("*")
+                if path.is_file()
+            }
+            self.assertEqual(archive_skills, source_skills)
             self.assertIn("AGENTS.md", names)
             self.assertIn("docs/architecture/inference-optimization/inferbench-agent-skills.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.md", names)
@@ -159,8 +160,6 @@ class TestDshClosedLoop(unittest.TestCase):
             self.assertIn("docs/architecture/inference-optimization/intel-baseline.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-baseline.json", names)
             self.assertIn("docs/architecture/inference-optimization/intel-baseline-cases.csv", names)
-            self.assertIn(".agents/skills/inferbench-analysis/SKILL.md", names)
-            self.assertTrue(any(n.startswith(".agents/skills/inferbench-analysis/references/") for n in names))
         self.assertIn("inferbench/adapters/loadgen/profiles/data/builtin_intelligence_464.jsonl", names)
 
     def test_agent_registrar_registers_heartbeats_and_recovers_from_404(self) -> None:

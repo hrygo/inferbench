@@ -43,6 +43,15 @@ def _principal(request: Request) -> Any:
     return getattr(request.state, "principal", None)
 
 
+def _parse_event_limit(raw_limit: str | None) -> int:
+    """SSE page size: default 100, clamped to 1..200; malformed values fall back."""
+    try:
+        parsed = int(raw_limit) if raw_limit is not None and raw_limit != "" else 100
+    except (TypeError, ValueError):
+        return 100
+    return max(1, min(200, parsed))
+
+
 def build_experiments_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
     from fastapi import APIRouter, Header, HTTPException, Query
 
@@ -200,6 +209,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
     async def stream_events(request: Request) -> StreamingResponse:
         raw_last = request.headers.get("last-event-id") or request.query_params.get("after_seq") or "0"
         initial_seq = int(raw_last) if raw_last.isdigit() else 0
+        event_limit = _parse_event_limit(request.query_params.get("limit"))
 
         async def _gen():
             last_seq = initial_seq
@@ -207,7 +217,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             while True:
                 if await request.is_disconnected():
                     break
-                events = service.events_since(after_seq=last_seq, limit=200)
+                events = service.events_since(after_seq=last_seq, limit=event_limit)
                 if events:
                     idle_ticks = 0
                     for ev in events:

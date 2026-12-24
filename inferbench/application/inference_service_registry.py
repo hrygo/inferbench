@@ -208,8 +208,11 @@ class InferenceServiceRegistry:
     def sync_from_global_topology(self) -> dict[str, int]:
         """Materialize discovered InferenceServices from the global topology graph.
 
-        Preserves ``user_overrides`` verbatim and never physically deletes absent
-        discovered services (transitions ``active -> stale -> archived``).
+        Requires at least one effective model name (discovered or pinned via
+        ``user_overrides``). Preserves ``user_overrides`` verbatim and keeps
+        ``active -> stale -> archived`` transitions for real/overridden services,
+        while physically purging legacy empty-model unoverridden rows with no
+        active leases.
         """
         now_iso = _utc_now_iso()
         now_ts = _parse_iso_ts(now_iso) or 0.0
@@ -223,6 +226,7 @@ class InferenceServiceRegistry:
         seen_ids: set[str] = set()
         created = 0
         updated = 0
+        filtered = 0
 
         for cluster in clusters:
             if not isinstance(cluster, Mapping):
@@ -231,7 +235,6 @@ class InferenceServiceRegistry:
             if not cluster_id:
                 continue
             service_id = canonical_service_id(ServiceSource.DISCOVERED, cluster_id)
-            seen_ids.add(service_id)
             existing = self._service_repo.get_service(service_id)
 
             raw_member_ids: list[str] = []
@@ -359,6 +362,10 @@ class InferenceServiceRegistry:
                 else ()
             )
             effective_models = parsed_override_models if parsed_override_models else tuple(models)
+            if not effective_models:
+                filtered += 1
+                continue
+            seen_ids.add(service_id)
             override_members = overrides.get("members")
             effective_members = tuple(members)
             if isinstance(override_members, list):
@@ -434,8 +441,16 @@ class InferenceServiceRegistry:
 
         marked_stale = 0
         archived = 0
+        purged = 0
         for svc in self._service_repo.list_services(source=ServiceSource.DISCOVERED.value):
-            if svc.service_id in seen_ids or svc.status == "archived":
+            if svc.service_id in seen_ids:
+                continue
+            has_models = any(str(m).strip() for m in svc.models)
+            if not has_models and not svc.user_overrides and not self._active_leases_for_service(svc, now_iso):
+                self._service_repo.delete_service(svc.service_id)
+                purged += 1
+                continue
+            if svc.status == "archived":
                 continue
             last_seen_ts = _parse_iso_ts(svc.last_seen_at) or _parse_iso_ts(svc.updated_at) or now_ts
             if svc.status == "active":
@@ -449,7 +464,14 @@ class InferenceServiceRegistry:
                 )
                 archived += 1
 
-        return {"created": created, "updated": updated, "marked_stale": marked_stale, "archived": archived}
+        return {
+            "created": created,
+            "updated": updated,
+            "marked_stale": marked_stale,
+            "archived": archived,
+            "filtered": filtered,
+            "purged": purged,
+        }
 
     def list_services(
         self,

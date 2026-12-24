@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261223r59" />
+  <link rel="stylesheet" href="./styles.css?v=20261223r61" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -823,108 +823,159 @@
     <div class="content-area">
       <header class="page-header" data-view="overview">
         <div class="page-header-art" aria-hidden="true">
-          <!-- overview: engraved inference math whisper -->
-          <svg class="header-motif" data-header-art="overview" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round">
-              <path d="M20 56 C120 52 190 22 290 26 S460 44 620 14" stroke-width="1.1" stroke-opacity="0.22" stroke-dasharray="3 5" />
-              <circle cx="290" cy="26" r="2.6" fill="currentColor" fill-opacity="0.28" stroke="none" />
-              <circle cx="486" cy="30" r="2.2" fill="currentColor" fill-opacity="0.24" stroke="none" />
+          <!-- 1. overview: inference telemetry spline + queueing & latency datum -->
+          <svg class="header-motif" data-header-art="overview" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <defs>
+              <linearGradient id="ib-hm-ov-area" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.14" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="currentColor" vector-effect="non-scaling-stroke">
+              <path d="M24 22h592M24 44h592M24 64h592M160 10v60M320 10v60M480 10v60" stroke-width="0.7" stroke-opacity="0.08" />
+              <path d="M28 60 C118 56 184 26 286 30 S452 46 608 16 L608 68 L28 68 Z" fill="url(#ib-hm-ov-area)" stroke="none" />
+              <path d="M28 60 C118 56 184 26 286 30 S452 46 608 16" stroke-width="1.25" stroke-opacity="0.24" stroke-linecap="round" />
+              <path d="M68 64 C176 58 248 40 356 42 S504 52 608 32" stroke-width="0.95" stroke-opacity="0.16" stroke-dasharray="3 5" stroke-linecap="round" />
             </g>
-            <g class="panel-math" fill="currentColor" stroke="currentColor">
-              <g class="math-twinkle math-twinkle--a" transform="translate(88, 30)">
-                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">L</tspan> = <tspan font-style="italic">λ</tspan> · <tspan font-style="italic">W</tspan></text>
-              </g>
-              <g class="math-twinkle math-twinkle--b" transform="translate(218, 46)">
-                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.5">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan> − 1)·TPOT</text>
-              </g>
-              <g class="math-twinkle math-twinkle--c" transform="translate(468, 28)">
-                <text x="0" y="0" font-size="12.5" stroke="none"><tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7.5" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.5" font-style="italic">t</tspan>|<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.5">&lt;t</tspan>)</text>
-              </g>
-            </g>
-          </svg>
-          <!-- compose: step concurrency staircase + arrival curve -->
-          <svg class="header-motif" data-header-art="compose" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M40 58 H128 V46 H224 V34 H326 V22 H436 V14 H596" stroke-width="1.35" stroke-opacity="0.26" />
-              <path d="M40 60 C168 56 266 30 390 22 S524 16 604 10" stroke-width="1.1" stroke-opacity="0.20" stroke-dasharray="4 5" />
-              <path d="M128 58v7M224 58v7M326 58v7M436 58v7M536 58v7" stroke-width="1" stroke-opacity="0.22" />
+            <g fill="currentColor">
+              <circle cx="286" cy="30" r="2.6" fill-opacity="0.30" />
+              <circle cx="286" cy="30" r="6" fill="none" stroke="currentColor" stroke-width="0.8" stroke-opacity="0.16" />
+              <circle cx="484" cy="36" r="2.2" fill-opacity="0.24" />
             </g>
             <g class="panel-math" fill="currentColor">
-              <text x="456" y="46" font-size="12.5" fill-opacity="0.30"><tspan font-style="italic">λ</tspan>(<tspan font-style="italic">t</tspan>) → <tspan font-style="italic">C</tspan><tspan baseline-shift="sub" font-size="7.5">1…k</tspan></text>
+              <g class="math-twinkle math-twinkle--a" transform="translate(86, 26)">
+                <text x="0" y="0" font-size="12.5"><tspan font-style="italic">L</tspan> = <tspan font-style="italic">λ</tspan> · <tspan font-style="italic">W</tspan></text>
+              </g>
+              <g class="math-twinkle math-twinkle--b" transform="translate(226, 54)">
+                <text x="0" y="0" font-size="12"><tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.2">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan> − 1)·TPOT</text>
+              </g>
+              <g class="math-twinkle math-twinkle--c" transform="translate(466, 24)">
+                <text x="0" y="0" font-size="12"><tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7" font-style="italic">t</tspan>|<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7">&lt;t</tspan>)</text>
+              </g>
             </g>
           </svg>
-          <!-- studies: A/B/N split branch + Pareto frontier -->
-          <svg class="header-motif" data-header-art="studies" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M46 36 H148 C176 36 186 18 220 18 H332 M148 36 C176 36 186 54 220 54 H332" stroke-width="1.3" stroke-opacity="0.26" />
-              <path d="M396 58 C448 54 494 34 532 18 C554 10 578 8 606 8" stroke-width="1.35" stroke-opacity="0.28" stroke-dasharray="4 4" />
-              <path d="M388 62 H612 M388 62 V10" stroke-width="0.95" stroke-opacity="0.18" />
+          <!-- 2. compose: precision stepped concurrency ramp + Poisson arrival envelope -->
+          <svg class="header-motif" data-header-art="compose" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <defs>
+              <linearGradient id="ib-hm-cmp-area" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.14" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+              <path d="M44 62 H596 M136 62v6M236 62v6M336 62v6M440 62v6M544 62v6" stroke-width="0.85" stroke-opacity="0.16" />
+              <path d="M44 62 H136 V50 H236 V38 H336 V26 H440 V15 H596 V62 Z" fill="url(#ib-hm-cmp-area)" stroke="none" />
+              <path d="M44 62 H136 V50 H236 V38 H336 V26 H440 V15 H596" stroke-width="1.35" stroke-opacity="0.28" />
+              <path d="M44 62 C164 58 264 34 388 24 S520 16 596 11" stroke-width="1" stroke-opacity="0.20" stroke-dasharray="4 5" />
             </g>
             <g fill="currentColor">
-              <circle cx="148" cy="36" r="3" fill-opacity="0.30" />
-              <circle cx="332" cy="18" r="3.4" fill-opacity="0.36" />
-              <circle cx="332" cy="54" r="2.8" fill-opacity="0.22" />
-              <circle cx="532" cy="18" r="3.5" fill-opacity="0.38" />
-              <circle cx="496" cy="46" r="3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.28" stroke-dasharray="2 2" />
+              <circle cx="236" cy="38" r="2.2" fill-opacity="0.28" />
+              <circle cx="336" cy="26" r="2.4" fill-opacity="0.32" />
+              <circle cx="440" cy="15" r="2.8" fill-opacity="0.36" />
             </g>
             <g class="panel-math" fill="currentColor">
-              <text x="412" y="24" font-size="12" fill-opacity="0.30"><tspan font-style="italic">Δμ</tspan> ± <tspan font-style="italic">z</tspan>·<tspan font-style="italic">σ</tspan></text>
+              <text x="456" y="48" font-size="12" fill-opacity="0.28"><tspan font-style="italic">λ</tspan>(<tspan font-style="italic">t</tspan>) → <tspan font-style="italic">C</tspan><tspan baseline-shift="sub" font-size="7.2">1…k</tspan></text>
             </g>
           </svg>
-          <!-- runs: ledger grid + performance trend sparkline -->
-          <svg class="header-motif" data-header-art="runs" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round">
-              <path d="M48 18h544M48 38h544M48 58h544M160 8v58M296 8v58M432 8v58M568 8v58" stroke-width="0.85" stroke-opacity="0.14" />
-              <path d="M68 52 L144 38 L220 44 L296 24 L376 32 L456 16 L544 22" stroke-width="1.4" stroke-opacity="0.28" />
+          <!-- 3. studies: A/B/N control-challenger fork + Ghost Pareto frontier -->
+          <svg class="header-motif" data-header-art="studies" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <defs>
+              <linearGradient id="ib-hm-st-area" x1="0%" y1="0%" x2="100%" y2="0%">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.02" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0.14" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+              <path d="M48 38 H144 C174 38 186 20 222 20 H326 M144 38 C174 38 186 56 222 56 H326" stroke-width="1.3" stroke-opacity="0.26" />
+              <path d="M144 38 H326" stroke-width="0.9" stroke-opacity="0.14" stroke-dasharray="2 4" />
+              <path d="M388 64 H604 M388 64 V12" stroke-width="0.85" stroke-opacity="0.16" />
+              <path d="M402 58 C450 54 494 34 534 19 C556 11 580 9 602 9 L602 64 L402 64 Z" fill="url(#ib-hm-st-area)" stroke="none" />
+              <path d="M402 58 C450 54 494 34 534 19 C556 11 580 9 602 9" stroke-width="1.35" stroke-opacity="0.28" stroke-dasharray="4 4" />
             </g>
             <g fill="currentColor">
-              <circle cx="144" cy="38" r="2.5" fill-opacity="0.28" />
-              <circle cx="296" cy="24" r="2.8" fill-opacity="0.34" />
-              <circle cx="456" cy="16" r="3.2" fill-opacity="0.38" />
+              <circle cx="144" cy="38" r="2.8" fill-opacity="0.28" />
+              <circle cx="326" cy="20" r="3.2" fill-opacity="0.36" />
+              <circle cx="326" cy="56" r="2.6" fill-opacity="0.22" />
+              <circle cx="478" cy="40" r="2.8" fill="none" stroke="currentColor" stroke-width="1.15" stroke-opacity="0.30" />
+              <circle cx="534" cy="19" r="3.4" fill-opacity="0.38" />
+              <circle cx="534" cy="19" r="7" fill="none" stroke="currentColor" stroke-width="0.85" stroke-opacity="0.18" />
+              <circle cx="500" cy="49" r="3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.26" stroke-dasharray="2 2" />
+            </g>
+            <g class="panel-math" fill="currentColor">
+              <text x="408" y="24" font-size="11.5" fill-opacity="0.28"><tspan font-style="italic">Δμ</tspan> ± <tspan font-style="italic">z</tspan>·<tspan font-style="italic">σ</tspan></text>
             </g>
           </svg>
-          <!-- nodes: isometric compute blades + heartbeat -->
-          <svg class="header-motif" data-header-art="nodes" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
-              <polygon points="486,10 532,26 486,42 440,26" stroke-width="1.15" stroke-opacity="0.26" />
-              <polygon points="486,26 532,42 486,58 440,42" stroke-width="1.05" stroke-opacity="0.20" />
-              <polygon points="562,20 600,34 562,48 524,34" stroke-width="1" stroke-opacity="0.22" stroke-dasharray="3 4" />
-              <path d="M56 42 H198 L216 20 L234 58 L252 30 L268 42 H396" stroke-width="1.35" stroke-opacity="0.28" />
-            </g>
-          </svg>
-          <!-- services: API gateway routing arcs + endpoint rings -->
-          <svg class="header-motif" data-header-art="services" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round">
-              <circle cx="548" cy="36" r="24" stroke-width="1.1" stroke-opacity="0.24" />
-              <circle cx="548" cy="36" r="44" stroke-width="1" stroke-opacity="0.16" stroke-dasharray="3 5" />
-              <path d="M62 36 C172 36 228 14 358 14 C444 14 494 24 548 36" stroke-width="1.3" stroke-opacity="0.26" />
-              <path d="M62 36 C188 36 254 58 374 58 C456 58 502 48 548 36" stroke-width="1.15" stroke-opacity="0.20" stroke-dasharray="4 5" />
+          <!-- 4. runs: archival ledger grid + benchmark trendline -->
+          <svg class="header-motif" data-header-art="runs" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <defs>
+              <linearGradient id="ib-hm-run-area" x1="0%" y1="0%" x2="0%" y2="100%">
+                <stop offset="0%" stop-color="currentColor" stop-opacity="0.13" />
+                <stop offset="100%" stop-color="currentColor" stop-opacity="0" />
+              </linearGradient>
+            </defs>
+            <g fill="none" stroke="currentColor" stroke-linecap="round" vector-effect="non-scaling-stroke">
+              <path d="M48 18h544M48 38h544M48 58h544M156 10v56M292 10v56M428 10v56M564 10v56" stroke-width="0.75" stroke-opacity="0.11" />
+              <path d="M68 54 L144 40 L220 46 L296 26 L376 34 L456 17 L548 23 L548 64 L68 64 Z" fill="url(#ib-hm-run-area)" stroke="none" />
+              <path d="M68 54 L144 40 L220 46 L296 26 L376 34 L456 17 L548 23" stroke-width="1.35" stroke-opacity="0.28" stroke-linejoin="round" />
             </g>
             <g fill="currentColor">
-              <circle cx="62" cy="36" r="3" fill-opacity="0.30" />
-              <circle cx="358" cy="14" r="2.6" fill-opacity="0.30" />
-              <circle cx="374" cy="58" r="2.6" fill-opacity="0.26" />
-              <circle cx="548" cy="36" r="3.6" fill-opacity="0.36" />
+              <circle cx="144" cy="40" r="2.3" fill-opacity="0.26" />
+              <circle cx="296" cy="26" r="2.6" fill-opacity="0.32" />
+              <circle cx="456" cy="17" r="3" fill-opacity="0.38" />
+              <circle cx="456" cy="17" r="6.5" fill="none" stroke="currentColor" stroke-width="0.85" stroke-opacity="0.18" />
             </g>
           </svg>
-          <!-- topology: blueprint grid + PD/DP flow arcs -->
-          <svg class="header-motif" data-header-art="topology" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round">
-              <path d="M60 18h520M60 36h520M60 54h520M160 8v56M320 8v56M480 8v56" stroke-width="0.8" stroke-opacity="0.14" />
-              <path class="topo-flow-quiet" d="M88 36 C184 10 272 10 356 36 S500 62 586 36" stroke-width="1.5" stroke-opacity="0.32" />
-              <circle cx="160" cy="36" r="11" stroke-width="1.1" stroke-opacity="0.24" />
-              <circle cx="480" cy="36" r="14" stroke-width="1.1" stroke-opacity="0.24" stroke-dasharray="3 4" />
+          <!-- 5. nodes: 3-tier isometric GPU/NPU blade stack + thermal heartbeat -->
+          <svg class="header-motif" data-header-art="nodes" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke">
+              <path d="M52 44 H188 L206 20 L224 60 L242 32 L258 44 H406" stroke-width="1.3" stroke-opacity="0.26" />
+              <path d="M52 44 H406" stroke-width="0.75" stroke-opacity="0.10" stroke-dasharray="2 5" />
+              <polygon points="484,10 530,25 484,40 438,25" fill="currentColor" fill-opacity="0.06" stroke-width="1.15" stroke-opacity="0.28" />
+              <polygon points="484,24 530,39 484,54 438,39" stroke-width="1.05" stroke-opacity="0.22" />
+              <polygon points="484,38 530,53 484,68 438,53" stroke-width="0.95" stroke-opacity="0.16" />
+              <polygon points="562,22 598,35 562,48 526,35" stroke-width="0.95" stroke-opacity="0.20" stroke-dasharray="3 4" />
             </g>
+            <circle cx="206" cy="20" r="2.4" fill="currentColor" fill-opacity="0.34" />
           </svg>
-          <!-- activity: live SSE oscilloscope waveform -->
-          <svg class="header-motif" data-header-art="activity" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
-            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M40 38 H148 L166 18 L186 56 L206 26 L226 38 H344 L364 12 L386 60 L408 24 L428 38 H596" stroke-width="1.35" stroke-opacity="0.28" />
-              <path d="M40 38 H596" stroke-width="0.85" stroke-opacity="0.14" stroke-dasharray="3 5" />
+          <!-- 6. services: multi-lane API gateway routing + endpoint constellation -->
+          <svg class="header-motif" data-header-art="services" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" vector-effect="non-scaling-stroke">
+              <circle cx="546" cy="38" r="22" fill="currentColor" fill-opacity="0.05" stroke-width="1.1" stroke-opacity="0.24" />
+              <circle cx="546" cy="38" r="42" stroke-width="0.95" stroke-opacity="0.15" stroke-dasharray="3 5" />
+              <path d="M62 38 C170 38 228 15 356 15 C440 15 492 25 546 38" stroke-width="1.25" stroke-opacity="0.26" />
+              <path d="M62 38 H546" stroke-width="0.95" stroke-opacity="0.16" stroke-dasharray="2 5" />
+              <path d="M62 38 C184 38 250 61 372 61 C452 61 500 50 546 38" stroke-width="1.15" stroke-opacity="0.22" stroke-dasharray="4 5" />
             </g>
             <g fill="currentColor">
-              <circle cx="364" cy="12" r="3" fill-opacity="0.36" />
-              <circle cx="364" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.22" />
+              <circle cx="62" cy="38" r="2.8" fill-opacity="0.28" />
+              <circle cx="356" cy="15" r="2.5" fill-opacity="0.30" />
+              <circle cx="372" cy="61" r="2.5" fill-opacity="0.26" />
+              <circle cx="546" cy="38" r="3.4" fill-opacity="0.38" />
+            </g>
+          </svg>
+          <!-- 7. topology: blueprint coordinate grid + PD/DP disaggregated KV-Cache flow -->
+          <svg class="header-motif" data-header-art="topology" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" vector-effect="non-scaling-stroke">
+              <path d="M60 18h520M60 38h520M60 58h520M160 10v56M320 10v56M480 10v56" stroke-width="0.75" stroke-opacity="0.11" />
+              <path class="topo-flow-quiet" d="M88 38 C184 11 272 11 356 38 S500 65 586 38" stroke-width="1.45" stroke-opacity="0.30" />
+              <circle cx="160" cy="38" r="12" fill="currentColor" fill-opacity="0.05" stroke-width="1.1" stroke-opacity="0.24" />
+              <circle cx="480" cy="38" r="15" fill="currentColor" fill-opacity="0.04" stroke-width="1.1" stroke-opacity="0.24" stroke-dasharray="3 4" />
+            </g>
+            <g fill="currentColor" font-family="ui-monospace,SFMono-Regular,monospace" font-size="9" fill-opacity="0.34" text-anchor="middle">
+              <text x="160" y="41">P</text>
+              <text x="480" y="41">D</text>
+            </g>
+          </svg>
+          <!-- 8. activity: precision SSE oscilloscope + calm live beacon -->
+          <svg class="header-motif" data-header-art="activity" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+              <path d="M120 14v48M240 14v48M364 10v56M488 14v48" stroke-width="0.7" stroke-opacity="0.09" />
+              <path d="M40 40 H596" stroke-width="0.85" stroke-opacity="0.14" stroke-dasharray="3 5" />
+              <path d="M40 40 H148 L166 20 L186 58 L206 28 L226 40 H344 L364 14 L386 62 L408 26 L428 40 H596" stroke-width="1.35" stroke-opacity="0.28" />
+            </g>
+            <g fill="currentColor" class="topo-led-calm">
+              <circle cx="364" cy="14" r="3" fill-opacity="0.38" />
+              <circle cx="364" cy="14" r="7" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.22" />
             </g>
           </svg>
         </div>
@@ -1013,7 +1064,7 @@
             <circle cx="522" cy="146" r="2.2" fill="var(--hero-accent-2)" />
             <!-- Engraved LLM & Inference Mathematical Formulas (echoes login screen) -->
             <g class="panel-math hero-panel-math" fill="currentColor" stroke="currentColor">
-              <g class="math-twinkle math-twinkle--a" transform="translate(462, 42)">
+              <g class="math-twinkle math-twinkle--a" transform="translate(466, 40)">
                 <text x="0" y="0" font-size="14.5" stroke="none">
                   <tspan font-style="italic">Attention</tspan>(<tspan font-style="italic">Q, K, V</tspan>) = <tspan font-style="normal" font-size="13.5">softmax</tspan>(
                 </text>
@@ -1024,22 +1075,27 @@
                 </g>
                 <text x="216" y="0" font-size="14.5" stroke="none">)<tspan font-style="italic">V</tspan></text>
               </g>
-              <g class="math-twinkle math-twinkle--b" transform="translate(578, 128)">
-                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">Goodput</tspan> =</text>
-                <g transform="translate(70, 0)">
+              <g class="math-twinkle math-twinkle--b" transform="translate(574, 108)">
+                <text x="0" y="0" font-size="12.8" stroke="none"><tspan font-style="italic">Goodput</tspan> =</text>
+                <g transform="translate(68, 0)">
                   <text x="48" y="-7" text-anchor="middle" font-size="10.5" stroke="none">∑ <tspan font-style="italic">𝕀</tspan>(SLO) · <tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7">tok</tspan></text>
                   <line x1="0" y1="-2" x2="96" y2="-2" stroke-width="0.9" />
                   <text x="48" y="10" text-anchor="middle" font-size="10.5" stroke="none"><tspan font-style="italic">T</tspan> · <tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7">GPU</tspan></text>
                 </g>
               </g>
-              <g class="math-twinkle math-twinkle--c" transform="translate(474, 214)">
-                <text x="0" y="0" font-size="12.5" stroke="none">
-                  <tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.5">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7.2">out</tspan> − 1) · TPOT
+              <g class="math-twinkle math-twinkle--c" transform="translate(462, 184)">
+                <text x="0" y="0" font-size="12.2" stroke="none">
+                  <tspan font-style="italic">P</tspan><tspan baseline-shift="sub" font-size="7.2">eff</tspan> = min(<tspan font-style="italic">P</tspan><tspan baseline-shift="sub" font-size="7.2">peak</tspan>, <tspan font-style="italic">I</tspan> · BW<tspan baseline-shift="sub" font-size="7">HBM</tspan>)
                 </text>
               </g>
-              <g class="math-twinkle math-twinkle--d" transform="translate(612, 260)">
-                <text x="0" y="0" font-size="12" stroke="none">
-                  <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7.2" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.2" font-style="italic">t</tspan> | <tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.2">&lt;<tspan font-style="italic">t</tspan></tspan>)
+              <g class="math-twinkle math-twinkle--b" transform="translate(476, 232)">
+                <text x="0" y="0" font-size="12.2" stroke="none">
+                  <tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.2">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7">out</tspan> − 1) · TPOT
+                </text>
+              </g>
+              <g class="math-twinkle math-twinkle--d" transform="translate(612, 268)">
+                <text x="0" y="0" font-size="11.8" stroke="none">
+                  <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7" font-style="italic">t</tspan> | <tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7">&lt;<tspan font-style="italic">t</tspan></tspan>)
                 </text>
               </g>
             </g>
@@ -1739,6 +1795,14 @@
 
             <!-- Empty Welcome State -->
             <div id="study-empty-state" class="panel study-empty-hero">
+              <svg class="study-empty-art" viewBox="0 0 640 220" preserveAspectRatio="xMidYMin slice" aria-hidden="true" focusable="false">
+                <g fill="none" stroke="currentColor" stroke-linecap="round">
+                  <circle cx="320" cy="48" r="68" stroke-width="0.9" stroke-opacity="0.14" />
+                  <circle cx="320" cy="48" r="118" stroke-width="0.85" stroke-opacity="0.09" stroke-dasharray="3 6" />
+                  <circle cx="320" cy="48" r="176" stroke-width="0.8" stroke-opacity="0.06" />
+                  <path d="M120 120 C210 120 250 48 320 48 C390 48 430 120 520 120" stroke-width="1.1" stroke-opacity="0.14" stroke-dasharray="4 5" />
+                </g>
+              </svg>
               <div class="study-empty-icon" aria-hidden="true">
                 <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-nav-studies"></use></svg>
               </div>
@@ -1846,7 +1910,7 @@
                 <button type="button" data-event-filter="node" aria-pressed="false">节点 <span data-ev-count="node">0</span></button>
                 <button type="button" data-event-filter="export" aria-pressed="false">导出 <span data-ev-count="export">0</span></button>
               </div>
-              <span class="event-count" id="events-count">0 条</span>
+              <span class="event-count" id="events-count">0 / 100 条</span>
             </div>
 
             <div id="events-timeline" class="event-timeline" aria-live="polite" aria-relevant="additions">
@@ -2718,10 +2782,10 @@
   <script src="./app-nodes.js?v=20261224r28"></script>
   <script src="./app-services.js?v=20261222r31"></script>
   <script src="./app-topology.js?v=20261222r31"></script>
-  <script src="./app-activity.js?v=20261222r20"></script>
+  <script src="./app-activity.js?v=20261224r21"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r49"></script>
   <script src="./app-studies.js?v=20261223r04"></script>
-  <script src="./app.js?v=20261223r41"></script>
+  <script src="./app.js?v=20261224r42"></script>
 </body>
 </html>

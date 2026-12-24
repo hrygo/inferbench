@@ -92,7 +92,7 @@
     <path d="M 70 132 L 74 136 L 70 140 M 76 140 H 82" fill="none" stroke="#0369A1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="96" y="135" font-size="13.8" font-weight="700" fill="#0F172A">智能助手与命令行</text>
     <text x="96" y="153" font-size="11.8" fill="#334155">用自然语言或 inferbench CLI 驱动全流程</text>
-    <text x="96" y="170" font-size="10.8" fill="#0369A1" font-weight="600">8 个智能技能 · 38 项标准工具契约</text>
+    <text x="96" y="170" font-size="10.8" fill="#0369A1" font-weight="600">11 个智能技能 · 73 项标准工具契约</text>
 
     <!-- Entry 2: Web Console -->
     <g filter="url(#card-shadow)">

@@ -564,7 +564,7 @@ class ControlPlaneService:
     def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._event_hub.recent(limit=limit)
 
-    def events_since(self, after_seq: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+    def events_since(self, after_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
@@ -727,7 +727,13 @@ class ControlPlaneService:
 
     def sync_services_from_topology(self) -> dict[str, Any]:
         res = self.service_registry.sync_from_global_topology()
-        if res.get("created") or res.get("updated") or res.get("marked_stale") or res.get("archived"):
+        if (
+            res.get("created")
+            or res.get("updated")
+            or res.get("marked_stale")
+            or res.get("archived")
+            or res.get("purged")
+        ):
             self._publish_event({"type": "services_synced", **res})
         return res
 
@@ -892,7 +898,16 @@ class ControlPlaneService:
                         )
             except Exception as exc:
                 warnings.append(f"entry URL routing probe failed: {type(exc).__name__}")
-        res = self.service_registry.get_service(service_id)
+        try:
+            res = self.service_registry.get_service(service_id)
+        except KeyError:
+            res = {
+                **svc.to_dict(),
+                "status": "purged",
+                "effective_entry_urls": list(svc.effective_entry_urls()),
+                "active_leases": [],
+            }
+            warnings.append("service had no discovered model and was purged during topology sync")
         res["rediscovery"] = {
             "performed": bool(probed),
             "probed_nodes": int(probed),

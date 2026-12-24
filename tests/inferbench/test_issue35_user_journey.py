@@ -299,7 +299,7 @@ def test_compose_experiment_uses_node_listening_port_when_target_port_omitted(tm
     assert stages
     assert any("30000" in str(st) for st in stages)
 
-def test_offline_kit_and_installer_ship_agents_md_and_all_ten_skills(tmp_path: Path) -> None:
+def test_offline_kit_and_installer_ship_agents_md_and_all_eleven_skills(tmp_path: Path) -> None:
     from inferbench.adapters.packaging.offline_kit_builder import OFFLINE_KIT_ALLOWLIST
 
     assert "AGENTS.md" in OFFLINE_KIT_ALLOWLIST

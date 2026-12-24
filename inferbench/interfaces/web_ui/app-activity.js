@@ -1,7 +1,7 @@
 "use strict";
 // Structured SSE event timeline with entity resolution and dead-link suppression.
 
-const MAX_ACTIVITY_ITEMS = 200;
+const MAX_ACTIVITY_ITEMS = 100;
 const EVENT_TYPE_META = {
   experiment_planned: { label: "草稿生成", cat: "experiment" },
   experiment_confirmed: { label: "确认启动", cat: "experiment" },
@@ -114,6 +114,7 @@ function pushActivityEvent(raw) {
     status: parsed && parsed.status ? String(parsed.status) : "",
     raw: typeof raw === "string" ? raw : JSON.stringify(parsed, null, 2)
   };
+  if (item.seq !== undefined && activityItems.some((x) => x.seq === item.seq)) return parsed;
   activityItems.unshift(item);
   if (activityItems.length > MAX_ACTIVITY_ITEMS) activityItems.length = MAX_ACTIVITY_ITEMS;
   if (ui.eventsLog) ui.eventsLog.textContent = (item.raw + "\n" + ui.eventsLog.textContent).slice(0, 8000);
@@ -143,7 +144,7 @@ function updateActivityCounts() {
     });
   }
   if (ui.eventsCount) {
-    ui.eventsCount.textContent = activityItems.length + " 条" + (activityPaused ? "（已暂停）" : "");
+    ui.eventsCount.textContent = activityItems.length + " / " + MAX_ACTIVITY_ITEMS + " 条" + (activityPaused ? "（已暂停）" : "");
   }
 }
 

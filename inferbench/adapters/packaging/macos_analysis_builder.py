@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from inferbench import __version__
 from inferbench.adapters.loadgen.external.toolchain import CORE_RUNTIME_PYTHON_VERSION
 from inferbench.adapters.packaging.payload_policy import is_pruned_payload_path
 
@@ -163,7 +164,8 @@ class MacOSAnalysisBundleBuilder:
         output_dir.mkdir(parents=True, exist_ok=True)
         built_at = datetime.now(timezone.utc)
         archive_path = output_dir / (
-            f"inferbench-analysis-{ANALYSIS_BUNDLE_TARGET}-{built_at.strftime('%Y%m%d')}.tar.gz"
+            f"inferbench-analysis-{ANALYSIS_BUNDLE_TARGET}-{__version__}-"
+            f"{built_at.strftime('%Y%m%d')}.tar.gz"
         )
         temporary = output_dir / f".{archive_path.name}.{os.getpid()}.tmp"
         manifest_files: list[str] = []
