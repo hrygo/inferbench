@@ -770,3 +770,43 @@ def test_yaml_roundtrip_preserves_quoted_comment_and_numeric_looking_strings():
 
     value = {"name": "alpha # beta", "label": "001", "note": "a --- b", "count": 3}
     assert load_yaml(dump_yaml(value)) == value
+
+
+def test_preflight_arm_rechecks_after_runner_reconciliation_bumps_version(tmp_path, monkeypatch):
+    from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+    from inferbench.application.study_orchestrator import StudyOrchestrator
+    from inferbench.application.study_service import parse_study_spec
+    from inferbench.domain.study import PreflightCheck, StudyStatus
+
+    repo = StudySqliteRepo(tmp_path / "preflight-race.sqlite3")
+    spec = {"study_id": "STU-RACE", "name": "race", "suite_spec": {"atoms": ["baseline_smoke"]}, "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [{"label": "B0", "role": "control", "service_id": "svc-a"}]}]}]}
+    study, tracks, waves, arms = parse_study_spec(spec)
+    repo.create_study(study, tracks, waves, arms)
+
+    class PassingPreflight:
+        def run_preflight(self, arm, **kwargs):
+            return [PreflightCheck("ok", True, "", "ok")]
+
+    orch = StudyOrchestrator(repo, preflight=PassingPreflight(), runner=lambda arm: {"ok": True})
+    original_transition = repo.transition_study
+    race = {"fired": False}
+
+    def racing_transition(study_id, **kwargs):
+        if kwargs.get("new_status") == StudyStatus.RUNNING and not race["fired"]:
+            race["fired"] = True
+            arm = repo.get_study(study_id).find_arm("B0")
+            # Simulate the runner's reconciler bumping the study version between
+            # preflight_arm's read and its PREFLIGHT -> RUNNING transition.
+            repo.update_arm(
+                study_id,
+                arm.arm_id,
+                expected_study_version=kwargs["expected_version"],
+                updates={"preflight_report": {"race": True}},
+            )
+        return original_transition(study_id, **kwargs)
+
+    monkeypatch.setattr(repo, "transition_study", racing_transition)
+    result = orch.preflight_arm("STU-RACE", "B0")
+    assert result["passed"] is True
+    assert race["fired"] is True
+    assert repo.get_study("STU-RACE").study.status == StudyStatus.RUNNING
