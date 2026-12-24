@@ -49,6 +49,7 @@ from inferbench.domain.policies import (
     S1_TTFT_IMPROVEMENT_RATIO,
     TPOT_P95_MS_LIMIT,
     TTFT_HARD_TIMEOUT_MS,
+    AcceptanceCriteria,
     GateCheck,
     GateEvaluation,
     assert_no_raw_prompt_body,
@@ -56,6 +57,7 @@ from inferbench.domain.policies import (
     evaluate_safety_gates,
     is_clock_skew_excessive,
     redact_text,
+    resolve_acceptance_criteria,
     scan_text_for_secrets,
 )
 from inferbench.domain.protocol import (
@@ -87,6 +89,7 @@ __all__ = [
     "STAGE_TRANSITIONS",
     "TPOT_P95_MS_LIMIT",
     "TTFT_HARD_TIMEOUT_MS",
+    "AcceptanceCriteria",
     "ActorKind",
     "Arch",
     "AuditEvent",
@@ -133,5 +136,6 @@ __all__ = [
     "parse_protocol_version",
     "percentile",
     "redact_text",
+    "resolve_acceptance_criteria",
     "scan_text_for_secrets",
 ]

@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 import re
-from dataclasses import dataclass, fields
+from collections.abc import Mapping
+from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any
 
@@ -71,6 +72,155 @@ class GateCheck:
         }
 
 
+def _parse_int_criterion(name: str, value: Any, *, lo: int = 0, hi: int = 1_000_000) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"Acceptance criterion {name!r} must be an integer, got bool")
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Acceptance criterion {name!r} must be an integer, got {value!r}") from exc
+    if float(value) != float(parsed):
+        raise ValueError(f"Acceptance criterion {name!r} must be an integer, got {value!r}")
+    if parsed < lo or parsed > hi:
+        raise ValueError(f"Acceptance criterion {name!r} must be in [{lo}, {hi}], got {parsed}")
+    return parsed
+
+
+def _parse_float_criterion(name: str, value: Any, *, lo: float, hi: float) -> float:
+    if isinstance(value, bool):
+        raise ValueError(f"Acceptance criterion {name!r} must be a number, got bool")
+    try:
+        parsed = float(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"Acceptance criterion {name!r} must be a number, got {value!r}") from exc
+    if not math.isfinite(parsed):
+        raise ValueError(f"Acceptance criterion {name!r} must be finite, got {value!r}")
+    if parsed < lo or parsed > hi:
+        raise ValueError(f"Acceptance criterion {name!r} must be in [{lo}, {hi}], got {parsed}")
+    return round(parsed, 4)
+
+
+@dataclass(frozen=True)
+class AcceptanceCriteria:
+    """Per-experiment acceptance gate thresholds layered on top of standard defaults."""
+
+    error_count_max: int = 0
+    retracted_delta_max: int = 0
+    ttft_gt_120s_max: int = 0
+    hbm_peak_pct_limit: float = HBM_PEAK_PCT_LIMIT
+    ram_peak_pct_limit: float = RAM_PEAK_PCT_LIMIT
+    tpot_p95_ms_limit: float = TPOT_P95_MS_LIMIT
+    ttft_p95_ms_limit: float | None = None
+    min_agg_output_tps: float | None = None
+    s1_ttft_improvement_ratio: float = S1_TTFT_IMPROVEMENT_RATIO
+    s1_tpot_regression_ratio: float = S1_TPOT_REGRESSION_RATIO
+
+    @classmethod
+    def standard(cls) -> AcceptanceCriteria:
+        return cls()
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "error_count_max": self.error_count_max,
+            "retracted_delta_max": self.retracted_delta_max,
+            "ttft_gt_120s_max": self.ttft_gt_120s_max,
+            "hbm_peak_pct_limit": self.hbm_peak_pct_limit,
+            "ram_peak_pct_limit": self.ram_peak_pct_limit,
+            "tpot_p95_ms_limit": self.tpot_p95_ms_limit,
+            "ttft_p95_ms_limit": self.ttft_p95_ms_limit,
+            "min_agg_output_tps": self.min_agg_output_tps,
+            "s1_ttft_improvement_ratio": self.s1_ttft_improvement_ratio,
+            "s1_tpot_regression_ratio": self.s1_tpot_regression_ratio,
+        }
+
+    def diff_from_standard(self) -> dict[str, dict[str, Any]]:
+        std = self.standard().to_dict()
+        cur = self.to_dict()
+        return {
+            key: {"standard": std[key], "effective": cur[key]}
+            for key in std
+            if cur[key] != std[key]
+        }
+
+    @property
+    def is_custom(self) -> bool:
+        return bool(self.diff_from_standard())
+
+
+def resolve_acceptance_criteria(
+    overrides: Mapping[str, Any] | AcceptanceCriteria | None = None,
+) -> AcceptanceCriteria:
+    """Resolve effective acceptance criteria by layering overrides onto standard defaults."""
+    if overrides is None:
+        return AcceptanceCriteria.standard()
+    if isinstance(overrides, AcceptanceCriteria):
+        return overrides
+    if not isinstance(overrides, Mapping):
+        raise ValueError("acceptance_criteria must be a mapping or AcceptanceCriteria")
+
+    defaults = AcceptanceCriteria.standard()
+
+    def _present(key: str) -> bool:
+        return key in overrides and overrides[key] is not None and str(overrides[key]).strip() != ""
+
+    return AcceptanceCriteria(
+        error_count_max=(
+            _parse_int_criterion("error_count_max", overrides["error_count_max"], lo=0, hi=100_000)
+            if _present("error_count_max")
+            else defaults.error_count_max
+        ),
+        retracted_delta_max=(
+            _parse_int_criterion("retracted_delta_max", overrides["retracted_delta_max"], lo=0, hi=100_000)
+            if _present("retracted_delta_max")
+            else defaults.retracted_delta_max
+        ),
+        ttft_gt_120s_max=(
+            _parse_int_criterion("ttft_gt_120s_max", overrides["ttft_gt_120s_max"], lo=0, hi=100_000)
+            if _present("ttft_gt_120s_max")
+            else defaults.ttft_gt_120s_max
+        ),
+        hbm_peak_pct_limit=(
+            _parse_float_criterion("hbm_peak_pct_limit", overrides["hbm_peak_pct_limit"], lo=10.0, hi=100.0)
+            if _present("hbm_peak_pct_limit")
+            else defaults.hbm_peak_pct_limit
+        ),
+        ram_peak_pct_limit=(
+            _parse_float_criterion("ram_peak_pct_limit", overrides["ram_peak_pct_limit"], lo=10.0, hi=100.0)
+            if _present("ram_peak_pct_limit")
+            else defaults.ram_peak_pct_limit
+        ),
+        tpot_p95_ms_limit=(
+            _parse_float_criterion("tpot_p95_ms_limit", overrides["tpot_p95_ms_limit"], lo=1.0, hi=10_000.0)
+            if _present("tpot_p95_ms_limit")
+            else defaults.tpot_p95_ms_limit
+        ),
+        ttft_p95_ms_limit=(
+            _parse_float_criterion("ttft_p95_ms_limit", overrides["ttft_p95_ms_limit"], lo=1.0, hi=600_000.0)
+            if _present("ttft_p95_ms_limit")
+            else None
+        ),
+        min_agg_output_tps=(
+            _parse_float_criterion("min_agg_output_tps", overrides["min_agg_output_tps"], lo=0.1, hi=1_000_000.0)
+            if _present("min_agg_output_tps")
+            else None
+        ),
+        s1_ttft_improvement_ratio=(
+            _parse_float_criterion(
+                "s1_ttft_improvement_ratio", overrides["s1_ttft_improvement_ratio"], lo=0.1, hi=5.0
+            )
+            if _present("s1_ttft_improvement_ratio")
+            else defaults.s1_ttft_improvement_ratio
+        ),
+        s1_tpot_regression_ratio=(
+            _parse_float_criterion(
+                "s1_tpot_regression_ratio", overrides["s1_tpot_regression_ratio"], lo=0.1, hi=5.0
+            )
+            if _present("s1_tpot_regression_ratio")
+            else defaults.s1_tpot_regression_ratio
+        ),
+    )
+
+
 @dataclass(frozen=True)
 class GateEvaluation:
     verdict: GateVerdict
@@ -78,9 +228,10 @@ class GateEvaluation:
     recommendation: str = ""
     p0_safety: GateEvaluation | None = None
     p1_slo: GateEvaluation | None = None
+    criteria: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        out = {
+        out: dict[str, Any] = {
             "verdict": self.verdict.value,
             "recommendation": self.recommendation,
             "checks": [c.to_dict() for c in self.checks],
@@ -89,6 +240,8 @@ class GateEvaluation:
             out["p0_safety"] = self.p0_safety.to_dict()
         if self.p1_slo is not None:
             out["p1_slo"] = self.p1_slo.to_dict()
+        if self.criteria:
+            out["criteria"] = dict(self.criteria)
         return out
 
 
@@ -269,61 +422,85 @@ class GuardrailPolicy:
                    p1_slo_targets=src.get("p1_slo_targets"), noise_floor_pct=float(src.get("noise_floor_pct", 3.0)))
 
 
-def evaluate_safety_gates(result: NormalizedBenchResult, policy: GuardrailPolicy | None = None) -> GateEvaluation:
-    """Evaluate single-run fail-closed safety guardrails using only observed metrics."""
+def evaluate_safety_gates(
+    result: NormalizedBenchResult,
+    policy: GuardrailPolicy | None = None,
+    *,
+    criteria: AcceptanceCriteria | Mapping[str, Any] | None = None,
+) -> GateEvaluation:
+    """Evaluate single-run fail-closed safety guardrails using standard or custom criteria."""
     if policy is not None:
         return _evaluate_guardrail_policy(result, policy)
+    eff = resolve_acceptance_criteria(criteria)
     checks: list[GateCheck] = [
         GateCheck(
             name="error_count",
-            passed=result.error_count == 0,
+            passed=result.error_count <= eff.error_count_max,
             actual=result.error_count,
-            threshold="== 0",
+            threshold=f"<= {eff.error_count_max}" if eff.error_count_max > 0 else "== 0",
         ),
     ]
     if result.retracted_delta is not None:
         checks.append(
             GateCheck(
                 name="retracted_delta",
-                passed=result.retracted_delta == 0,
+                passed=result.retracted_delta <= eff.retracted_delta_max,
                 actual=result.retracted_delta,
-                threshold="== 0",
+                threshold=f"<= {eff.retracted_delta_max}" if eff.retracted_delta_max > 0 else "== 0",
             )
         )
     if result.ttft_gt_120s_count is not None:
         checks.append(
             GateCheck(
                 name="ttft_gt_120s_count",
-                passed=result.ttft_gt_120s_count == 0,
+                passed=result.ttft_gt_120s_count <= eff.ttft_gt_120s_max,
                 actual=result.ttft_gt_120s_count,
-                threshold="== 0",
+                threshold=f"<= {eff.ttft_gt_120s_max}" if eff.ttft_gt_120s_max > 0 else "== 0",
             )
         )
     if result.hbm_peak_pct is not None:
         checks.append(
             GateCheck(
                 name="hbm_peak_pct",
-                passed=result.hbm_peak_pct <= HBM_PEAK_PCT_LIMIT,
+                passed=result.hbm_peak_pct <= eff.hbm_peak_pct_limit,
                 actual=round(result.hbm_peak_pct, 2),
-                threshold=f"<= {HBM_PEAK_PCT_LIMIT}%",
+                threshold=f"<= {eff.hbm_peak_pct_limit}%",
             )
         )
     if result.ram_peak_pct is not None:
         checks.append(
             GateCheck(
                 name="ram_peak_pct",
-                passed=result.ram_peak_pct <= RAM_PEAK_PCT_LIMIT,
+                passed=result.ram_peak_pct <= eff.ram_peak_pct_limit,
                 actual=round(result.ram_peak_pct, 2),
-                threshold=f"<= {RAM_PEAK_PCT_LIMIT}%",
+                threshold=f"<= {eff.ram_peak_pct_limit}%",
             )
         )
     if result.tpot_p95_ms is not None:
         checks.append(
             GateCheck(
                 name="tpot_p95_ms",
-                passed=result.tpot_p95_ms <= TPOT_P95_MS_LIMIT,
+                passed=result.tpot_p95_ms <= eff.tpot_p95_ms_limit,
                 actual=round(result.tpot_p95_ms, 2),
-                threshold=f"<= {TPOT_P95_MS_LIMIT} ms",
+                threshold=f"<= {eff.tpot_p95_ms_limit} ms",
+            )
+        )
+    if eff.ttft_p95_ms_limit is not None:
+        checks.append(
+            GateCheck(
+                name="ttft_p95_ms",
+                passed=result.ttft_p95_ms is not None and result.ttft_p95_ms <= eff.ttft_p95_ms_limit,
+                actual=round(result.ttft_p95_ms, 2) if result.ttft_p95_ms is not None else "unavailable",
+                threshold=f"<= {eff.ttft_p95_ms_limit} ms",
+            )
+        )
+    if eff.min_agg_output_tps is not None:
+        checks.append(
+            GateCheck(
+                name="agg_output_tps",
+                passed=result.agg_output_tps is not None and result.agg_output_tps >= eff.min_agg_output_tps,
+                actual=round(result.agg_output_tps, 2) if result.agg_output_tps is not None else "unavailable",
+                threshold=f">= {eff.min_agg_output_tps} tok/s",
             )
         )
 
@@ -355,23 +532,27 @@ def evaluate_safety_gates(result: NormalizedBenchResult, policy: GuardrailPolicy
                     )
                 )
 
+    criteria_meta = eff.to_dict() if eff.is_custom else {}
     safety_ok = all(c.passed for c in checks if c.name != "atomic_semantic_scope")
     if not safety_ok:
         return GateEvaluation(
             verdict=GateVerdict.FAIL,
             checks=tuple(checks),
             recommendation="FAIL_GUARDRAIL",
+            criteria=criteria_meta,
         )
     if is_generic_scope:
         return GateEvaluation(
             verdict=GateVerdict.WARN,
             checks=tuple(checks),
             recommendation="GENERIC_ONLY",
+            criteria=criteria_meta,
         )
     return GateEvaluation(
         verdict=GateVerdict.PASS,
         checks=tuple(checks),
         recommendation="PASS",
+        criteria=criteria_meta,
     )
 
 
@@ -449,17 +630,35 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
 def evaluate_s1_topology_ab(
     baseline: NormalizedBenchResult,
     candidate: NormalizedBenchResult,
+    *,
+    criteria: AcceptanceCriteria | Mapping[str, Any] | None = None,
 ) -> GateEvaluation:
     """Evaluate the 6 fail-closed S1 topology A/B gates (1xTP8 candidate vs 2xTP4 baseline)."""
+    eff = resolve_acceptance_criteria(criteria)
     checks: list[GateCheck] = [
-        GateCheck("error_count", candidate.error_count == 0, candidate.error_count, "== 0"),
-        GateCheck("retracted_delta", candidate.retracted_delta == 0, candidate.retracted_delta, "== 0"),
-        GateCheck("ttft_gt_120s_count", candidate.ttft_gt_120s_count == 0, candidate.ttft_gt_120s_count, "== 0"),
+        GateCheck(
+            "error_count",
+            candidate.error_count <= eff.error_count_max,
+            candidate.error_count,
+            f"<= {eff.error_count_max}" if eff.error_count_max > 0 else "== 0",
+        ),
+        GateCheck(
+            "retracted_delta",
+            candidate.retracted_delta is not None and candidate.retracted_delta <= eff.retracted_delta_max,
+            candidate.retracted_delta,
+            f"<= {eff.retracted_delta_max}" if eff.retracted_delta_max > 0 else "== 0",
+        ),
+        GateCheck(
+            "ttft_gt_120s_count",
+            candidate.ttft_gt_120s_count is not None and candidate.ttft_gt_120s_count <= eff.ttft_gt_120s_max,
+            candidate.ttft_gt_120s_count,
+            f"<= {eff.ttft_gt_120s_max}" if eff.ttft_gt_120s_max > 0 else "== 0",
+        ),
         GateCheck(
             "hbm_peak_pct",
-            candidate.hbm_peak_pct is not None and candidate.hbm_peak_pct <= HBM_PEAK_PCT_LIMIT,
+            candidate.hbm_peak_pct is not None and candidate.hbm_peak_pct <= eff.hbm_peak_pct_limit,
             candidate.hbm_peak_pct,
-            f"<= {HBM_PEAK_PCT_LIMIT}%",
+            f"<= {eff.hbm_peak_pct_limit}%",
         ),
     ]
 
@@ -467,14 +666,14 @@ def evaluate_s1_topology_ab(
         baseline.ttft_p95_ms is not None
         and baseline.ttft_p95_ms > 0
         and candidate.ttft_p95_ms is not None
-        and candidate.ttft_p95_ms <= baseline.ttft_p95_ms * S1_TTFT_IMPROVEMENT_RATIO
+        and candidate.ttft_p95_ms <= baseline.ttft_p95_ms * eff.s1_ttft_improvement_ratio
     )
     checks.append(
         GateCheck(
             "ttft_p95_ms_vs_baseline",
             ttft_ok,
             candidate.ttft_p95_ms,
-            f"<= {S1_TTFT_IMPROVEMENT_RATIO}x baseline ({baseline.ttft_p95_ms} ms)",
+            f"<= {eff.s1_ttft_improvement_ratio}x baseline ({baseline.ttft_p95_ms} ms)",
         )
     )
 
@@ -482,15 +681,15 @@ def evaluate_s1_topology_ab(
         baseline.tpot_p95_ms is not None
         and baseline.tpot_p95_ms > 0
         and candidate.tpot_p95_ms is not None
-        and candidate.tpot_p95_ms <= baseline.tpot_p95_ms * S1_TPOT_REGRESSION_RATIO
-        and candidate.tpot_p95_ms <= TPOT_P95_MS_LIMIT
+        and candidate.tpot_p95_ms <= baseline.tpot_p95_ms * eff.s1_tpot_regression_ratio
+        and candidate.tpot_p95_ms <= eff.tpot_p95_ms_limit
     )
     checks.append(
         GateCheck(
             "tpot_p95_ms_vs_baseline",
             tpot_ok,
             candidate.tpot_p95_ms,
-            f"<= {S1_TPOT_REGRESSION_RATIO}x baseline AND <= {TPOT_P95_MS_LIMIT} ms",
+            f"<= {eff.s1_tpot_regression_ratio}x baseline AND <= {eff.tpot_p95_ms_limit} ms",
         )
     )
 
@@ -499,6 +698,7 @@ def evaluate_s1_topology_ab(
         verdict=GateVerdict.PASS if all_ok else GateVerdict.FAIL,
         checks=tuple(checks),
         recommendation="ADOPT_CANDIDATE" if all_ok else "KEEP_BASELINE",
+        criteria=eff.to_dict() if eff.is_custom else {},
     )
 
 

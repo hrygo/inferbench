@@ -788,6 +788,7 @@ class AutonomousRunUseCase:
 
         run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
+        ignore_acceptance_criteria = bool(run_policy.get("ignore_acceptance_criteria", False))
 
         lease_guard = _LeaseRenewalGuard(ttl_sec=lease_ttl_sec)
         lease_thread = self._start_run_lease_renewer(
@@ -862,10 +863,15 @@ class AutonomousRunUseCase:
                     lease_error = lease_guard.error or "Lease renewal failed during run"
                     overall_ok = False
                     break
-                if stage_rec.status != StageStatus.COMPLETED or stage_rec.gate_verdict == GateVerdict.FAIL:
+                if stage_rec.status != StageStatus.COMPLETED:
                     overall_ok = False
                     if failure_policy != "continue_on_failure":
                         break
+                elif stage_rec.gate_verdict == GateVerdict.FAIL:
+                    if not ignore_acceptance_criteria:
+                        overall_ok = False
+                        if failure_policy != "continue_on_failure":
+                            break
         except Exception as exc:
             run_error = exc
             overall_ok = False
@@ -890,6 +896,7 @@ class AutonomousRunUseCase:
             overall_ok=overall_ok,
             stage_summaries=stage_summaries,
             primary_stage=primary_stage,
+            ignore_acceptance_criteria=ignore_acceptance_criteria,
         )
         if run_error is not None:
             summary["error"] = {"type": type(run_error).__name__, "message": str(run_error)}
@@ -1488,9 +1495,15 @@ class AutonomousRunUseCase:
                     )
                     break
 
-                gate_eval = evaluate_safety_gates(normalized)
+                stage_criteria = (spec.extra_params or {}).get("acceptance_criteria")
+                gate_eval = evaluate_safety_gates(normalized, criteria=stage_criteria)
                 metrics_dict = normalized.to_dict()
                 metrics_dict["gate_checks"] = [c.to_dict() for c in gate_eval.checks]
+                if gate_eval.criteria:
+                    metrics_dict["acceptance_criteria"] = dict(gate_eval.criteria)
+                    metrics_dict["acceptance_criteria_mode"] = "custom"
+                else:
+                    metrics_dict["acceptance_criteria_mode"] = "standard"
                 done_rec = RunStage(
                     stage_id=stage_id,
                     run_id=run_id,
@@ -1760,7 +1773,12 @@ class AutonomousRunUseCase:
         overall_ok: bool,
         stage_summaries: list[dict[str, Any]],
         primary_stage: StageSpec,
+        ignore_acceptance_criteria: bool = False,
     ) -> dict[str, Any]:
+        has_ignored_gate_fail = ignore_acceptance_criteria and any(
+            isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.FAIL.value
+            for s in stage_summaries
+        )
         has_generic_scope = any(
             (isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.WARN.value)
             or (
@@ -1775,10 +1793,16 @@ class AutonomousRunUseCase:
             overall_verdict = "ABORTED"
         elif not overall_ok:
             overall_verdict = "FAIL"
-        elif has_generic_scope:
+        elif has_generic_scope or has_ignored_gate_fail:
             overall_verdict = "WARN"
         else:
             overall_verdict = "PASS"
+        has_custom_criteria = any(
+            isinstance(s, dict)
+            and isinstance(s.get("metrics"), dict)
+            and s["metrics"].get("acceptance_criteria_mode") == "custom"
+            for s in stage_summaries
+        )
         summary: dict[str, Any] = {
             "overall_verdict": overall_verdict,
             "semantic_scope": "generic" if has_generic_scope else "full",
@@ -1790,6 +1814,15 @@ class AutonomousRunUseCase:
             "model": primary_stage.model,
             "stages": stage_summaries,
         }
+        if ignore_acceptance_criteria:
+            summary["ignore_acceptance_criteria"] = True
+        if has_custom_criteria:
+            summary["acceptance_criteria_mode"] = "custom"
+            for s in stage_summaries:
+                m = s.get("metrics") if isinstance(s, dict) else None
+                if isinstance(m, dict) and isinstance(m.get("acceptance_criteria"), dict):
+                    summary["acceptance_criteria"] = dict(m["acceptance_criteria"])
+                    break
         stage_metrics = [
             s.get("metrics")
             for s in stage_summaries
