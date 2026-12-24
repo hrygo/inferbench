@@ -62,6 +62,7 @@ TOKEN_INHERITED_FROM_AGENT_ENV="0"
 HANDOFF_ACTIVE="0"
 HANDOFF_FILE=""
 SCRATCH_DIR=""
+PLATFORM_UPGRADE_ID=""
 
 usage() {
   cat <<'EOF'
@@ -88,6 +89,7 @@ Shared options:
   --purge                       With --uninstall, also remove data and env files
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
   --version <ID>                Release identifier prefix
+  --platform-upgrade-id <ID>    Internal platform upgrade correlation ID
   --allow-non-root              Permit custom non-root install paths
 
 Control options (all/control):
@@ -187,6 +189,7 @@ while [[ $# -gt 0 ]]; do
     --service-manager) require_arg "$1" "${2:-}"; SERVICE_MANAGER="$2"; SERVICE_MANAGER_EXPLICIT="1"; shift 2 ;;
     --keep-releases) require_arg "$1" "${2:-}"; KEEP_RELEASES="$2"; KEEP_RELEASES_EXPLICIT="1"; shift 2 ;;
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
+    --platform-upgrade-id) require_arg "$1" "${2:-}"; PLATFORM_UPGRADE_ID="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
     *) echo "Unknown arg: $1" >&2; exit 2 ;;
   esac
@@ -407,7 +410,9 @@ cleanup() {
   trap - EXIT INT TERM
   if [[ "$HANDOFF_ACTIVE" == "1" && -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
     echo "WARN: All-in-One installation did not complete; rolling back control plane and local agent..." >&2
-    if ! bash "${SCRATCH_DIR}/deploy/install-control.sh" --rollback-handoff "$HANDOFF_FILE"; then
+    if bash "${SCRATCH_DIR}/deploy/install-control.sh" --rollback-handoff "$HANDOFF_FILE"; then
+      echo "OK: coordinated rollback completed" >&2
+    else
       echo "ERROR: coordinated rollback failed; handoff retained at ${HANDOFF_FILE}" >&2
     fi
     HANDOFF_ACTIVE="0"
@@ -592,6 +597,7 @@ install_control() {
   [[ "$ROTATE_INSTALL_USER_TOKEN" == "1" ]] && args+=(--rotate-install-user-token)
   [[ "$PRINT_ADMIN_TOKEN" == "1" ]] && args+=(--print-admin-token)
   [[ "$PYTHON_BIN_EXPLICIT" == "1" && -n "$PYTHON_BIN" ]] && args+=(--python-bin "$PYTHON_BIN")
+  [[ -n "$PLATFORM_UPGRADE_ID" ]] && args+=(--platform-upgrade-id "$PLATFORM_UPGRADE_ID")
   if [[ "$CLUSTER_TOKEN_EXPLICIT" == "1" || "$TOKEN_FILE_EXPLICIT" == "1" || "$TOKEN_STDIN" == "1" || -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
     [[ -n "$TOKEN_SOURCE" ]] && args+=(--token-file "$TOKEN_SOURCE")
   fi

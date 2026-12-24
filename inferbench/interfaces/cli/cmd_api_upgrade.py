@@ -1,9 +1,10 @@
-"""`inferbench api` subcommands for Agent OTA planning and rollouts."""
+"""`inferbench api` subcommands for Agent OTA and Control Plane platform upgrades."""
 
 from __future__ import annotations
 
 import argparse
 import secrets
+from pathlib import Path
 from typing import Any
 
 UPGRADE_API_ACTIONS = frozenset(
@@ -13,10 +14,15 @@ UPGRADE_API_ACTIONS = frozenset(
         "list-upgrade-rollouts",
         "get-upgrade-rollout",
         "upgrade-rollout-action",
+        "installer-packages",
+        "upload-installer-package",
+        "platform-upgrade",
+        "platform-upgrade-status",
     }
 )
 
 _ROLLOUT_SUCCESS_STATES = frozenset({"running", "paused", "completed"})
+_PLATFORM_UPGRADE_SUCCESS_STATES = frozenset({"idle", "launching", "running", "restarting", "succeeded"})
 
 
 def register_upgrade_api_subparsers(
@@ -83,6 +89,48 @@ def register_upgrade_api_subparsers(
     )
     p_action.set_defaults(func=cmd_api)
 
+    p_inst_list = api_sub.add_parser(
+        "installer-packages",
+        help="GET /v1/system/installer-packages (uploaded All-in-One installer archives)",
+    )
+    p_inst_list.set_defaults(func=cmd_api)
+
+    p_inst_up = api_sub.add_parser(
+        "upload-installer-package",
+        help="POST /v1/system/installer-packages/upload (upload All-in-One installer tarball)",
+    )
+    p_inst_up.add_argument("--file", required=True, help="Local path to inferbench-installer-*.tar.gz")
+    p_inst_up.add_argument("--filename", default="", help="Optional target filename override")
+    p_inst_up.set_defaults(func=cmd_api)
+
+    p_plat = api_sub.add_parser(
+        "platform-upgrade",
+        help="POST /v1/system/platform-upgrade (in-place Control Plane All-in-One upgrade)",
+    )
+    p_plat.add_argument("--package-filename", required=True)
+    p_plat.add_argument("--auto-upgrade-agents", action="store_true")
+    p_plat.add_argument(
+        "--canary-first",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    p_plat.add_argument("--max-concurrency", type=int, default=2)
+    p_plat.add_argument("--busy-policy", choices=["drain_wait", "skip"], default="drain_wait")
+    p_plat.add_argument("--drain-timeout-sec", type=int, default=600)
+    p_plat.add_argument("--failure-threshold", type=int, default=2)
+    p_plat.add_argument("--allow-downgrade", action="store_true")
+    p_plat.add_argument("--wait", action="store_true")
+    p_plat.add_argument("--max-wait", type=float, default=90.0)
+    p_plat.set_defaults(func=cmd_api)
+
+    p_plat_st = api_sub.add_parser(
+        "platform-upgrade-status",
+        help="GET /v1/system/platform-upgrade/status",
+    )
+    p_plat_st.add_argument("--wait", action="store_true")
+    p_plat_st.add_argument("--max-wait", type=float, default=90.0)
+    p_plat_st.set_defaults(func=cmd_api)
+
 
 def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, int]:
     """Dispatch one upgrade API invocation and return ``(json_payload, exit_code)``."""
@@ -139,6 +187,48 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
             client.upgrade_rollout_action(str(args.rollout_id), str(args.action)),
             0,
         )
+    if action == "installer-packages":
+        return client.list_installer_packages(), 0
+    if action == "upload-installer-package":
+        file_path = Path(str(args.file)).expanduser()
+        if not file_path.is_file():
+            raise FileNotFoundError(f"Installer package file not found: {file_path}")
+        return (
+            client.upload_installer_package(
+                file_path,
+                filename=str(args.filename or "").strip() or None,
+            ),
+            0,
+        )
+    if action == "platform-upgrade":
+        payload = {
+            "package_filename": str(args.package_filename),
+            "auto_upgrade_agents": bool(args.auto_upgrade_agents),
+            "canary_first": bool(args.canary_first),
+            "max_concurrency": int(args.max_concurrency),
+            "busy_policy": str(args.busy_policy),
+            "drain_timeout_sec": int(args.drain_timeout_sec),
+            "failure_threshold": int(args.failure_threshold),
+            "allow_downgrade": bool(args.allow_downgrade),
+        }
+        result = client.start_platform_upgrade(payload)
+        waited = bool(args.wait)
+        if waited:
+            result = client.wait_platform_upgrade(
+                max_wait=float(args.max_wait),
+                allow_idle=False,
+            )
+        return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=False)
+    if action == "platform-upgrade-status":
+        waited = bool(args.wait)
+        if waited:
+            result = client.wait_platform_upgrade(
+                max_wait=float(args.max_wait),
+                allow_idle=True,
+            )
+        else:
+            result = client.get_platform_upgrade_status()
+        return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=True)
     raise ValueError(f"Unsupported upgrade api action: {action}")
 
 
@@ -147,6 +237,28 @@ def _rollout_exit_code(result: Any) -> int:
         return 0
     status = str(result.get("status") or "").strip().lower()
     if not status or status in _ROLLOUT_SUCCESS_STATES:
+        return 0
+    return 1
+
+
+def _platform_upgrade_exit_code(
+    result: Any,
+    *,
+    waited: bool = False,
+    allow_idle: bool = False,
+) -> int:
+    if not isinstance(result, dict):
+        return 0
+    status = str(result.get("status") or "").strip().lower()
+    if waited:
+        if result.get("timed_out"):
+            return 124
+        if status == "succeeded" or (allow_idle and status == "idle"):
+            return 0
+        if status in {"launching", "running", "restarting"}:
+            return 124
+        return 1
+    if not status or status in _PLATFORM_UPGRADE_SUCCESS_STATES:
         return 0
     return 1
 

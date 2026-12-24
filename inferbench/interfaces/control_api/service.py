@@ -728,13 +728,15 @@ class ControlPlaneService:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)
-        platform_upgrade_active = self.platform_upgrade.is_active()
+        active_platform_upgrade_id = self.platform_upgrade.active_upgrade_id()
+        platform_upgrade_active = bool(active_platform_upgrade_id)
         ready = not any(
             (running_experiments, active_rollouts, active_deployments, active_exports)
         ) and not platform_upgrade_active
         return {
             "ready": ready,
             "platform_upgrade_active": platform_upgrade_active,
+            "active_platform_upgrade_id": active_platform_upgrade_id,
             "running_experiments": running_experiments,
             "active_rollouts": active_rollouts,
             "active_deployments": active_deployments,
