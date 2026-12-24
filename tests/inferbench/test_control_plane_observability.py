@@ -279,13 +279,20 @@ class TestControlPlaneObservability(unittest.TestCase):
         self.assertFalse(asc.cards[1].health_ok)
 
     def test_alert_evaluation_pure_thresholds_and_retracted_delta(self) -> None:
-        prev = TelemetrySample(ts_ns=10 * _NS_PER_SEC, node_id="n1", vendor=Vendor.HYGON, engine_retracted_total=2)
+        prev = TelemetrySample(
+            ts_ns=10 * _NS_PER_SEC,
+            node_id="n1",
+            vendor=Vendor.HYGON,
+            hbm_peak_pct=50.0,
+            engine_retracted_total=2,
+        )
         cur = TelemetrySample(
             ts_ns=20 * _NS_PER_SEC,
             node_id="n1",
             vendor=Vendor.HYGON,
             hbm_peak_pct=93.5,
             engine_kv_cache_usage_pct=84.0,
+            engine_queue_depth=3,
             card_util_imbalance_pct=30.0,
             card_temp_max_c=89.0,
             hw_health_ok=False,

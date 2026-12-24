@@ -271,6 +271,10 @@ class PlanExperimentUseCase:
         for rw in routing_decision.warnings:
             warnings.append(f"Stage {st.stage_name!r}: {rw}")
         enriched_extra = dict(raw_extra)
+        for snapshot_key in ("hbm_static_reserved_pct", "member_hbm_static_reserved_pct"):
+            snapshot_val = snapshot.get(snapshot_key)
+            if snapshot_val is not None and enriched_extra.get(snapshot_key) is None:
+                enriched_extra[snapshot_key] = dict(snapshot_val) if isinstance(snapshot_val, Mapping) else snapshot_val
         for legacy_key in ("dp_rank_mode", "dp_rank_wire_mode", "is_gateway", "dp_size"):
             enriched_extra.pop(legacy_key, None)
         resolved_policy = routing_decision.policy

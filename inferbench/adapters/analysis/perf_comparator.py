@@ -203,6 +203,16 @@ class PerfComparator:
                 ]
                 hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
                 ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+                hbm_stage = max(
+                    (m for m in stage_metrics if m.get("hbm_peak_pct") is not None),
+                    key=lambda m: float(m["hbm_peak_pct"]),
+                    default={},
+                )
+                ram_stage = max(
+                    (m for m in stage_metrics if m.get("ram_peak_pct") is not None),
+                    key=lambda m: float(m["ram_peak_pct"]),
+                    default={},
+                )
                 stage_levels: set[str] = set()
                 stage_scopes: set[str] = set()
                 merged_unsup: dict[str, dict[str, str]] = {}
@@ -253,7 +263,13 @@ class PerfComparator:
                     "tpot_p95_ms": max(tpot_p95s) if tpot_p95s else None,
                     "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
                     "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
+                    "hbm_baseline_pct": hbm_stage.get("hbm_baseline_pct"),
+                    "hbm_static_reserved_pct": hbm_stage.get("hbm_static_reserved_pct"),
+                    "hbm_live_pct": hbm_stage.get("hbm_live_pct"),
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
+                    "ram_baseline_pct": ram_stage.get("ram_baseline_pct"),
+                    "ram_static_reserved_pct": ram_stage.get("ram_static_reserved_pct"),
+                    "ram_live_pct": ram_stage.get("ram_live_pct"),
                     "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
                     "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft120 else None,
                     "empty_content_count": sum(int(m["empty_content_count"]) for m in stage_metrics) if all_empty else None,
@@ -293,7 +309,13 @@ class PerfComparator:
             tpot_p95_ms=src.get("tpot_p95_ms"),
             agg_output_tps=src.get("agg_output_tps", src.get("output_tps")),
             hbm_peak_pct=src.get("hbm_peak_pct"),
+            hbm_baseline_pct=src.get("hbm_baseline_pct"),
+            hbm_static_reserved_pct=src.get("hbm_static_reserved_pct"),
+            hbm_live_pct=src.get("hbm_live_pct"),
             ram_peak_pct=src.get("ram_peak_pct"),
+            ram_baseline_pct=src.get("ram_baseline_pct"),
+            ram_static_reserved_pct=src.get("ram_static_reserved_pct"),
+            ram_live_pct=src.get("ram_live_pct"),
             retracted_delta=int(raw_retracted) if raw_retracted is not None else None,
             ttft_gt_120s_count=int(raw_ttft120) if raw_ttft120 is not None else None,
             empty_content_count=int(raw_empty) if raw_empty is not None else None,

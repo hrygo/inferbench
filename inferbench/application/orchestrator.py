@@ -22,6 +22,7 @@ from inferbench.application.service_telemetry import (
     collect_node_metrics_with_fallback,
     collect_service_telemetry,
 )
+from inferbench.domain.memory_policy import attribute_memory_pct, normalize_static_reserved_pct
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -60,6 +61,51 @@ from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 EventCallback = Callable[[dict[str, Any]], None]
 logger = logging.getLogger(__name__)
+
+
+def _with_memory_context(
+    sample: TelemetrySample,
+    *,
+    hbm_baseline_pct: float | None = None,
+    ram_baseline_pct: float | None = None,
+    hbm_static_reserved_pct: float | None = None,
+    ram_static_reserved_pct: float | None = None,
+) -> TelemetrySample:
+    updates: dict[str, Any] = {}
+    if sample.hbm_baseline_pct is None and hbm_baseline_pct is not None:
+        updates["hbm_baseline_pct"] = float(hbm_baseline_pct)
+    if sample.ram_baseline_pct is None and ram_baseline_pct is not None:
+        updates["ram_baseline_pct"] = float(ram_baseline_pct)
+    if sample.hbm_static_reserved_pct is None and hbm_static_reserved_pct is not None:
+        updates["hbm_static_reserved_pct"] = float(hbm_static_reserved_pct)
+    if sample.ram_static_reserved_pct is None and ram_static_reserved_pct is not None:
+        updates["ram_static_reserved_pct"] = float(ram_static_reserved_pct)
+    return replace(sample, **updates) if updates else sample
+
+
+def _attach_memory_result_context(
+    normalized: NormalizedBenchResult,
+    *,
+    hbm_baseline_pct: float | None,
+    ram_baseline_pct: float | None,
+    hbm_static_reserved_pct: float | None,
+    ram_static_reserved_pct: float | None,
+) -> NormalizedBenchResult:
+    hbm_base = hbm_baseline_pct if hbm_baseline_pct is not None else normalized.hbm_baseline_pct
+    ram_base = ram_baseline_pct if ram_baseline_pct is not None else normalized.ram_baseline_pct
+    hbm_static = hbm_static_reserved_pct if hbm_static_reserved_pct is not None else normalized.hbm_static_reserved_pct
+    ram_static = ram_static_reserved_pct if ram_static_reserved_pct is not None else normalized.ram_static_reserved_pct
+    hbm_attr = attribute_memory_pct(normalized.hbm_peak_pct, baseline_pct=hbm_base, static_reserved_pct=hbm_static)
+    ram_attr = attribute_memory_pct(normalized.ram_peak_pct, baseline_pct=ram_base, static_reserved_pct=ram_static)
+    return replace(
+        normalized,
+        hbm_baseline_pct=hbm_base,
+        hbm_static_reserved_pct=hbm_static,
+        hbm_live_pct=round(hbm_attr.live_pct, 2) if hbm_attr.live_pct is not None else None,
+        ram_baseline_pct=ram_base,
+        ram_static_reserved_pct=ram_static,
+        ram_live_pct=round(ram_attr.live_pct, 2) if ram_attr.live_pct is not None else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -962,6 +1008,13 @@ class AutonomousRunUseCase:
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
         peak_state: dict[str, float] | None = None,
+        hbm_baseline_pct: float | None = None,
+        ram_baseline_pct: float | None = None,
+        hbm_baseline_by_node: Mapping[str, float | None] | None = None,
+        ram_baseline_by_node: Mapping[str, float | None] | None = None,
+        hbm_static_reserved_pct: float | None = None,
+        ram_static_reserved_pct: float | None = None,
+        hbm_static_reserved_by_node: Mapping[str, float | None] | None = None,
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
@@ -1037,18 +1090,35 @@ class AutonomousRunUseCase:
                                     exc=RuntimeError(err),
                                 )
                             # Degrade gracefully: persist records from healthy members and keep stage running.
+                        hbm_base_map = hbm_baseline_by_node or {}
+                        ram_base_map = ram_baseline_by_node or {}
+                        hbm_static_map = hbm_static_reserved_by_node or {}
                         for rec in agg.records:
                             _record_peak(rec.sample, rec.scoped_hbm_peak_pct)
-                            self._artifacts.append_telemetry(run_dir, [rec.sample])
+                            enriched = _with_memory_context(
+                                rec.sample,
+                                hbm_baseline_pct=hbm_base_map.get(rec.node_id, hbm_baseline_pct),
+                                ram_baseline_pct=ram_base_map.get(rec.node_id, ram_baseline_pct),
+                                hbm_static_reserved_pct=hbm_static_map.get(rec.node_id, hbm_static_reserved_pct),
+                                ram_static_reserved_pct=ram_static_reserved_pct,
+                            )
+                            self._artifacts.append_telemetry(run_dir, [enriched])
                             self._persist_telemetry_sample(
                                 run_id=run_id,
                                 experiment_id=experiment_id,
                                 stage_id=stage_id,
                                 seq_no=seq_no,
                                 node_id=rec.node_id,
-                                sample=rec.sample,
+                                sample=enriched,
                             )
-                        should_abort, abort_reason = check_service_hbm_abort(agg, threshold_pct=hbm_abort_pct)
+                        should_abort, abort_reason = check_service_hbm_abort(
+                            agg,
+                            threshold_pct=hbm_abort_pct,
+                            baseline_by_node=hbm_baseline_by_node,
+                            static_reserved_by_node=hbm_static_reserved_by_node,
+                            baseline_pct=hbm_baseline_pct,
+                            static_reserved_pct=hbm_static_reserved_pct,
+                        )
                         if should_abort:
                             _trip(abort_reason)
                             break
@@ -1095,14 +1165,21 @@ class AutonomousRunUseCase:
                         service_id=service_id,
                     )
                     _record_peak(sample)
-                    self._artifacts.append_telemetry(run_dir, [sample])
+                    enriched = _with_memory_context(
+                        sample,
+                        hbm_baseline_pct=hbm_baseline_pct,
+                        ram_baseline_pct=ram_baseline_pct,
+                        hbm_static_reserved_pct=hbm_static_reserved_pct,
+                        ram_static_reserved_pct=ram_static_reserved_pct,
+                    )
+                    self._artifacts.append_telemetry(run_dir, [enriched])
                     self._persist_telemetry_sample(
                         run_id=run_id,
                         experiment_id=experiment_id,
                         stage_id=stage_id,
                         seq_no=seq_no,
                         node_id=node.node_id,
-                        sample=sample,
+                        sample=enriched,
                     )
                     now_emit = time.monotonic()
                     if now_emit - last_tel_emit >= 2.0:
@@ -1131,7 +1208,12 @@ class AutonomousRunUseCase:
                             }
                         )
                     hbm_pct = sample.hbm_peak_pct
-                    if hbm_pct is not None and float(hbm_pct) >= hbm_abort_pct:
+                    hbm_attr = attribute_memory_pct(
+                        hbm_pct,
+                        baseline_pct=enriched.hbm_baseline_pct,
+                        static_reserved_pct=enriched.hbm_static_reserved_pct,
+                    )
+                    if hbm_attr.pressure_pct is not None and hbm_attr.pressure_pct >= hbm_abort_pct:
                         _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
                         break
                     cur_retracted = sample.engine_retracted_total
@@ -1192,6 +1274,28 @@ class AutonomousRunUseCase:
         hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
         dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
+        hbm_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("hbm_static_reserved_pct"))
+        ram_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("ram_static_reserved_pct"))
+        hbm_static_by_node: dict[str, float] = {}
+        if spec.service_id and self._service_repo is not None:
+            try:
+                svc = self._service_repo.get_service(spec.service_id)
+            except Exception:
+                svc = None
+            snapshot = dict(getattr(svc, "discovered_snapshot", {}) or {}) if svc is not None else {}
+            snap_static = normalize_static_reserved_pct(snapshot.get("hbm_static_reserved_pct"))
+            if snap_static is not None:
+                hbm_static_reserved_pct = max(hbm_static_reserved_pct or 0.0, snap_static)
+            for raw_static_map in (
+                spec.extra_params.get("member_hbm_static_reserved_pct"),
+                snapshot.get("member_hbm_static_reserved_pct"),
+            ):
+                if isinstance(raw_static_map, Mapping):
+                    for raw_nid, raw_pct in raw_static_map.items():
+                        pct = normalize_static_reserved_pct(raw_pct)
+                        if pct is not None:
+                            nid = str(raw_nid)
+                            hbm_static_by_node[nid] = max(hbm_static_by_node.get(nid, 0.0), pct)
 
         last_err: ErrorEnvelope | None = None
         last_failure_metrics: dict[str, Any] = {}
@@ -1245,6 +1349,10 @@ class AutonomousRunUseCase:
             )
             last_failure_metrics = {}
             peak_state: dict[str, float] = {}
+            hbm_baseline_by_node: dict[str, float | None] = {}
+            ram_baseline_by_node: dict[str, float | None] = {}
+            hbm_baseline_pct: float | None = None
+            ram_baseline_pct: float | None = None
             try:
                 sample_before: Any = None
                 agg_before: Any = None
@@ -1273,15 +1381,30 @@ class AutonomousRunUseCase:
                         for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
                             if value is not None:
                                 peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        rec_hbm_base = float(scoped_hbm) if scoped_hbm is not None else None
+                        rec_ram_base = float(rec.sample.host_ram_pct) if rec.sample.host_ram_pct is not None else None
+                        hbm_baseline_by_node[rec.node_id] = rec_hbm_base
+                        ram_baseline_by_node[rec.node_id] = rec_ram_base
+                        enriched = _with_memory_context(
+                            rec.sample,
+                            hbm_baseline_pct=rec_hbm_base,
+                            ram_baseline_pct=rec_ram_base,
+                            hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=rec.node_id,
-                            sample=rec.sample,
+                            sample=enriched,
                         )
+                    hbm_base_vals = [v for v in hbm_baseline_by_node.values() if v is not None]
+                    ram_base_vals = [v for v in ram_baseline_by_node.values() if v is not None]
+                    hbm_baseline_pct = max(hbm_base_vals) if hbm_base_vals else None
+                    ram_baseline_pct = max(ram_base_vals) if ram_base_vals else None
                     baseline_retracted = agg_before.engine_retracted_total
                     if agg_before.records:
                         sample_before = agg_before.records[0].sample
@@ -1307,14 +1430,23 @@ class AutonomousRunUseCase:
                         for key, value in (("hbm_peak_pct", sample_before.hbm_peak_pct), ("ram_peak_pct", sample_before.host_ram_pct)):
                             if value is not None:
                                 peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                        self._artifacts.append_telemetry(run_dir, [sample_before])
+                        hbm_baseline_pct = float(sample_before.hbm_peak_pct) if sample_before.hbm_peak_pct is not None else None
+                        ram_baseline_pct = float(sample_before.host_ram_pct) if sample_before.host_ram_pct is not None else None
+                        enriched = _with_memory_context(
+                            sample_before,
+                            hbm_baseline_pct=hbm_baseline_pct,
+                            ram_baseline_pct=ram_baseline_pct,
+                            hbm_static_reserved_pct=hbm_static_reserved_pct,
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=node_id,
-                            sample=sample_before,
+                            sample=enriched,
                         )
                         baseline_retracted = sample_before.engine_retracted_total
 
@@ -1394,6 +1526,13 @@ class AutonomousRunUseCase:
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
                     peak_state=peak_state,
+                    hbm_baseline_pct=hbm_baseline_pct,
+                    ram_baseline_pct=ram_baseline_pct,
+                    hbm_baseline_by_node=hbm_baseline_by_node,
+                    ram_baseline_by_node=ram_baseline_by_node,
+                    hbm_static_reserved_pct=hbm_static_reserved_pct,
+                    ram_static_reserved_pct=ram_static_reserved_pct,
+                    hbm_static_reserved_by_node=hbm_static_by_node,
                 )
 
                 if lease_guard is not None:
@@ -1475,14 +1614,21 @@ class AutonomousRunUseCase:
                         for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
                             if value is not None:
                                 peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        enriched = _with_memory_context(
+                            rec.sample,
+                            hbm_baseline_pct=hbm_baseline_by_node.get(rec.node_id, hbm_baseline_pct),
+                            ram_baseline_pct=ram_baseline_by_node.get(rec.node_id, ram_baseline_pct),
+                            hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=rec.node_id,
-                            sample=rec.sample,
+                            sample=enriched,
                         )
                     if agg_after.records:
                         sample_after = agg_after.records[0].sample
@@ -1508,14 +1654,21 @@ class AutonomousRunUseCase:
                         for key, value in (("hbm_peak_pct", sample_after.hbm_peak_pct), ("ram_peak_pct", sample_after.host_ram_pct)):
                             if value is not None:
                                 peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
-                        self._artifacts.append_telemetry(run_dir, [sample_after])
+                        enriched = _with_memory_context(
+                            sample_after,
+                            hbm_baseline_pct=hbm_baseline_pct,
+                            ram_baseline_pct=ram_baseline_pct,
+                            hbm_static_reserved_pct=hbm_static_reserved_pct,
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=node_id,
-                            sample=sample_after,
+                            sample=enriched,
                         )
                 if agg_after is not None:
                     svc_updates: dict[str, Any] = {}
@@ -1535,6 +1688,13 @@ class AutonomousRunUseCase:
                     normalized = replace(normalized, **svc_updates)
                 elif sample_before is not None and sample_after is not None:
                     normalized = self._merge_engine_metrics(normalized, sample_before, sample_after, peak_state)
+                normalized = _attach_memory_result_context(
+                    normalized,
+                    hbm_baseline_pct=hbm_baseline_pct,
+                    ram_baseline_pct=ram_baseline_pct,
+                    hbm_static_reserved_pct=hbm_static_reserved_pct,
+                    ram_static_reserved_pct=ram_static_reserved_pct,
+                )
                 stage_extra_meta = {}
                 for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
                     if meta_key in spec.extra_params and meta_key not in normalized.extra:
@@ -1787,7 +1947,13 @@ class AutonomousRunUseCase:
                     tpot_p95_ms=r.get("tpot_p95_ms"),
                     agg_output_tps=r.get("agg_output_tps"),
                     hbm_peak_pct=r.get("hbm_peak_pct"),
+                    hbm_baseline_pct=r.get("hbm_baseline_pct"),
+                    hbm_static_reserved_pct=r.get("hbm_static_reserved_pct"),
+                    hbm_live_pct=r.get("hbm_live_pct"),
                     ram_peak_pct=r.get("ram_peak_pct"),
+                    ram_baseline_pct=r.get("ram_baseline_pct"),
+                    ram_static_reserved_pct=r.get("ram_static_reserved_pct"),
+                    ram_live_pct=r.get("ram_live_pct"),
                     cache_hit_rate=r.get("cache_hit_rate"),
                     retracted_delta=(
                         None
@@ -1927,6 +2093,16 @@ class AutonomousRunUseCase:
             tps_vals = [float(m["agg_output_tps"]) for m in stage_metrics if m.get("agg_output_tps") is not None]
             hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
             ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+            hbm_peak_stage = max(
+                (m for m in stage_metrics if m.get("hbm_peak_pct") is not None),
+                key=lambda m: float(m["hbm_peak_pct"]),
+                default={},
+            )
+            ram_peak_stage = max(
+                (m for m in stage_metrics if m.get("ram_peak_pct") is not None),
+                key=lambda m: float(m["ram_peak_pct"]),
+                default={},
+            )
             all_retracted = all(m.get("retracted_delta") is not None for m in stage_metrics)
             all_ttft_120s = all(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
             summary.update(
@@ -1941,7 +2117,13 @@ class AutonomousRunUseCase:
                     "tpot_p95_ms": max(tpot_p95s) if tpot_p95s else None,
                     "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
                     "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
+                    "hbm_baseline_pct": hbm_peak_stage.get("hbm_baseline_pct"),
+                    "hbm_static_reserved_pct": hbm_peak_stage.get("hbm_static_reserved_pct"),
+                    "hbm_live_pct": hbm_peak_stage.get("hbm_live_pct"),
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
+                    "ram_baseline_pct": ram_peak_stage.get("ram_baseline_pct"),
+                    "ram_static_reserved_pct": ram_peak_stage.get("ram_static_reserved_pct"),
+                    "ram_live_pct": ram_peak_stage.get("ram_live_pct"),
                     "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
                     "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft_120s else None,
                 }

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from inferbench.domain.memory_policy import attribute_memory_pct
 from inferbench.domain.models import Node, TelemetrySample
 from inferbench.domain.policies import HBM_LIVE_ABORT_PCT
 from inferbench.ports.transport import NodeTelemetryTransportPort, NodeTransportError
@@ -308,9 +309,55 @@ def check_service_hbm_abort(
     aggregate: ServiceTelemetryAggregate,
     *,
     threshold_pct: float = HBM_LIVE_ABORT_PCT,
+    baseline_by_node: Mapping[str, float | None] | None = None,
+    static_reserved_by_node: Mapping[str, float | None] | None = None,
+    baseline_pct: float | None = None,
+    static_reserved_pct: float | None = None,
 ) -> tuple[bool, str]:
-    """Return ``(should_abort, reason)`` if any member's service-scoped HBM exceeds threshold."""
-    if aggregate.hbm_peak_pct is not None and float(aggregate.hbm_peak_pct) >= float(threshold_pct):
-        node_tag = f"@{aggregate.hbm_peak_node_id}" if aggregate.hbm_peak_node_id else ""
-        return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"
+    """Return ``(should_abort, reason)`` if any member's live attributable HBM exceeds threshold.
+
+    Pre-stage baseline and declared static reservations form the floor; static occupancy
+    itself is never treated as live benchmark usage. Without reservation context the
+    measured peak is compared directly (legacy behavior).
+    """
+    base_map = baseline_by_node or {}
+    static_map = static_reserved_by_node or {}
+
+    def _breached(peak: float | None, baseline: float | None, static_reserved: float | None) -> bool:
+        if peak is None:
+            return False
+        attr = attribute_memory_pct(peak, baseline_pct=baseline, static_reserved_pct=static_reserved)
+        return attr.pressure_pct is not None and attr.pressure_pct >= float(threshold_pct)
+
+    any_member_peak = False
+    for rec in aggregate.records:
+        peak = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+        if peak is None:
+            continue
+        any_member_peak = True
+        node_id = rec.node_id or rec.sample.node_id
+        baseline = base_map.get(node_id)
+        if baseline is None:
+            baseline = baseline_pct if baseline_pct is not None else rec.sample.hbm_baseline_pct
+        static_reserved = static_map.get(node_id)
+        if static_reserved is None:
+            static_reserved = (
+                static_reserved_pct
+                if static_reserved_pct is not None
+                else rec.sample.hbm_static_reserved_pct
+            )
+        if _breached(peak, baseline, static_reserved):
+            node_tag = "@" + node_id if node_id else ""
+            return True, f"HBM_REDLINE:{float(peak):.1f}%{node_tag}"
+    if not any_member_peak:
+        node_id = aggregate.hbm_peak_node_id
+        baseline = base_map.get(node_id) if node_id is not None else None
+        if baseline is None:
+            baseline = baseline_pct
+        static_reserved = static_map.get(node_id) if node_id is not None else None
+        if static_reserved is None:
+            static_reserved = static_reserved_pct
+        if _breached(aggregate.hbm_peak_pct, baseline, static_reserved):
+            node_tag = f"@{node_id}" if node_id else ""
+            return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"
     return False, ""

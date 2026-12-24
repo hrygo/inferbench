@@ -9,6 +9,7 @@ from dataclasses import dataclass, field, fields
 from types import MappingProxyType
 from typing import Any
 
+from inferbench.domain.memory_policy import attribute_memory_pct, describe_memory_attribution
 from inferbench.domain.models import GateVerdict, NormalizedBenchResult
 
 # Hardware & SLA hard guardrails (binary GiB basis)
@@ -422,6 +423,29 @@ class GuardrailPolicy:
                    p1_slo_targets=src.get("p1_slo_targets"), noise_floor_pct=float(src.get("noise_floor_pct", 3.0)))
 
 
+def _memory_gate_check(
+    name: str,
+    measured: float | None,
+    *,
+    baseline: float | None,
+    static_reserved: float | None,
+    limit: float,
+    label: str,
+    missing_passed: bool = True,
+    missing_detail: str = "metric unavailable",
+) -> GateCheck:
+    attr = attribute_memory_pct(measured, baseline_pct=baseline, static_reserved_pct=static_reserved)
+    if attr.pressure_pct is None:
+        return GateCheck(name, missing_passed, measured, f"<= {limit}% live headroom", missing_detail)
+    return GateCheck(
+        name,
+        attr.pressure_pct <= limit,
+        round(attr.pressure_pct, 2),
+        f"<= {limit}% live headroom",
+        describe_memory_attribution(label, attr),
+    )
+
+
 def evaluate_safety_gates(
     result: NormalizedBenchResult,
     policy: GuardrailPolicy | None = None,
@@ -459,23 +483,15 @@ def evaluate_safety_gates(
             )
         )
     if result.hbm_peak_pct is not None:
-        checks.append(
-            GateCheck(
-                name="hbm_peak_pct",
-                passed=result.hbm_peak_pct <= eff.hbm_peak_pct_limit,
-                actual=round(result.hbm_peak_pct, 2),
-                threshold=f"<= {eff.hbm_peak_pct_limit}%",
-            )
-        )
+        checks.append(_memory_gate_check(
+            "hbm_peak_pct", result.hbm_peak_pct, baseline=result.hbm_baseline_pct,
+            static_reserved=result.hbm_static_reserved_pct, limit=eff.hbm_peak_pct_limit, label="HBM",
+        ))
     if result.ram_peak_pct is not None:
-        checks.append(
-            GateCheck(
-                name="ram_peak_pct",
-                passed=result.ram_peak_pct <= eff.ram_peak_pct_limit,
-                actual=round(result.ram_peak_pct, 2),
-                threshold=f"<= {eff.ram_peak_pct_limit}%",
-            )
-        )
+        checks.append(_memory_gate_check(
+            "ram_peak_pct", result.ram_peak_pct, baseline=result.ram_baseline_pct,
+            static_reserved=result.ram_static_reserved_pct, limit=eff.ram_peak_pct_limit, label="RAM",
+        ))
     if result.tpot_p95_ms is not None:
         checks.append(
             GateCheck(
@@ -580,8 +596,28 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
     add_max("error_count", result.error_count, policy.error_count_max)
     for metric_name, limit in (("retracted_delta", policy.retracted_delta_max), ("ttft_gt_120s_count", policy.ttft_gt_120s_count_max)):
         add_max(metric_name, getattr(result, metric_name), limit, required=full_scope)
-    add_max("hbm_peak_pct", result.hbm_peak_pct, policy.hbm_peak_pct_max, required=full_scope)
-    add_max("ram_peak_pct", result.ram_peak_pct, policy.ram_peak_pct_max, required=full_scope)
+    p0.append(
+        _memory_gate_check(
+            "hbm_peak_pct",
+            result.hbm_peak_pct,
+            baseline=result.hbm_baseline_pct,
+            static_reserved=result.hbm_static_reserved_pct,
+            limit=policy.hbm_peak_pct_max,
+            label="HBM",
+            missing_passed=not full_scope,
+        )
+    )
+    p0.append(
+        _memory_gate_check(
+            "ram_peak_pct",
+            result.ram_peak_pct,
+            baseline=result.ram_baseline_pct,
+            static_reserved=result.ram_static_reserved_pct,
+            limit=policy.ram_peak_pct_max,
+            label="RAM",
+            missing_passed=not full_scope,
+        )
+    )
     if policy.quality_gates:
         q = policy.quality_gates
         for key, attr in (("empty_content_count", "empty_content_count"), ("tag_leak_count", "tag_leak_count")):
@@ -664,11 +700,14 @@ def evaluate_s1_topology_ab(
             candidate.ttft_gt_120s_count,
             f"<= {eff.ttft_gt_120s_max}" if eff.ttft_gt_120s_max > 0 else "== 0",
         ),
-        GateCheck(
+        _memory_gate_check(
             "hbm_peak_pct",
-            candidate.hbm_peak_pct is not None and candidate.hbm_peak_pct <= eff.hbm_peak_pct_limit,
             candidate.hbm_peak_pct,
-            f"<= {eff.hbm_peak_pct_limit}%",
+            baseline=candidate.hbm_baseline_pct,
+            static_reserved=candidate.hbm_static_reserved_pct,
+            limit=eff.hbm_peak_pct_limit,
+            label="HBM",
+            missing_passed=False,
         ),
     ]
 

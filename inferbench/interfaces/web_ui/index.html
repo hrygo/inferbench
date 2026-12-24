@@ -1476,21 +1476,21 @@
                       <span class="criteria-preset-tag">推荐</span>
                     </span>
                     <span class="criteria-preset-desc">常规性能评估与回归对比</span>
-                    <span class="criteria-preset-meta">HBM ≤ 92% · TPOT ≤ 45ms · 0 错</span>
+                    <span class="criteria-preset-meta">HBM 动态 ≤ 92% · TPOT ≤ 45ms · 0 错</span>
                   </button>
                   <button class="criteria-preset-card" type="button" data-criteria-preset="relaxed" aria-pressed="false">
                     <span class="criteria-preset-head">
                       <span class="criteria-preset-name">宽松压测</span>
                     </span>
                     <span class="criteria-preset-desc">极限打压与容量摸高探测</span>
-                    <span class="criteria-preset-meta">HBM ≤ 98% · TPOT ≤ 80ms · 错 ≤ 5</span>
+                    <span class="criteria-preset-meta">HBM 动态 ≤ 98% · TPOT ≤ 80ms · 错 ≤ 5</span>
                   </button>
                   <button class="criteria-preset-card" type="button" data-criteria-preset="strict" aria-pressed="false">
                     <span class="criteria-preset-head">
                       <span class="criteria-preset-name">严格上线</span>
                     </span>
                     <span class="criteria-preset-desc">生产准入与 SLA 严格验收</span>
-                    <span class="criteria-preset-meta">HBM ≤ 85% · TPOT ≤ 30ms · 0 错</span>
+                    <span class="criteria-preset-meta">HBM 动态 ≤ 85% · TPOT ≤ 30ms · 0 错</span>
                   </button>
                 </div>
 
@@ -1514,8 +1514,8 @@
                       <span class="criteria-group-note">任一指标超限即判定该阶段未达标</span>
                     </div>
                     <div class="criteria-row-compact">
-                      <label class="criteria-input-card" title="显存峰值占用上限 (%)">
-                        <span class="criteria-input-name">显存峰值 (HBM)</span>
+                      <label class="criteria-input-card" title="阶段内动态 HBM 压力上限：扣除静态预留/阶段前基线后占剩余显存余量的比例 (%)">
+                        <span class="criteria-input-name">显存动态占用 (HBM)</span>
                         <span class="criteria-formula">
                           <span class="criteria-op">≤</span>
                           <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="92" />
@@ -1579,8 +1579,8 @@
                       <div class="criteria-subgroup">
                         <span class="criteria-subgroup-label">内存与稳定性</span>
                         <div class="criteria-more-grid criteria-more-grid--two">
-                          <label class="criteria-input-card" title="主机内存峰值占用上限 (%)">
-                            <span class="criteria-input-name">主机内存 (RAM)</span>
+                          <label class="criteria-input-card" title="阶段内动态 RAM 压力上限：扣除静态预留/阶段前基线后占剩余内存余量的比例 (%)">
+                            <span class="criteria-input-name">主机内存动态占用 (RAM)</span>
                             <span class="criteria-formula">
                               <span class="criteria-op">≤</span>
                               <input id="crit-ram-limit" type="number" min="10" max="100" step="0.5" value="85" />
@@ -1715,7 +1715,7 @@
                       <input id="pol-warmup" type="number" min="0" max="16" value="2" />
                     </div>
                     <div class="form-field">
-                      <label for="pol-hbm-abort">HBM 红线熔断 (%)</label>
+                      <label for="pol-hbm-abort" title="按扣除静态预留/阶段前基线后的动态 HBM 压力熔断 (%)">HBM 动态红线熔断 (%)</label>
                       <input id="pol-hbm-abort" type="number" min="70" max="99" value="95" />
                     </div>
                     <div class="form-field">

@@ -8,6 +8,7 @@ from dataclasses import asdict, dataclass, field
 from enum import StrEnum
 from typing import Any
 
+from inferbench.domain.memory_policy import attribute_memory_pct
 from inferbench.domain.models import TelemetrySample
 
 
@@ -187,48 +188,73 @@ def evaluate_telemetry_alerts(
             )
         )
 
+    # HBM/RAM alerts judge live growth above the reserved floor (explicit baseline/static
+    # reservation, else previous sample), never the raw absolute pre-reserved level.
     if sample.hbm_peak_pct is not None:
         hbm = float(sample.hbm_peak_pct)
-        if hbm >= HBM_CRITICAL_PCT:
-            _add(
-                ObservabilitySeverity.CRITICAL,
-                "hbm_critical",
-                f"HBM 显存水位红线 ({hbm:.1f}%)",
-                {"value": hbm, "threshold": HBM_CRITICAL_PCT},
-            )
-        elif hbm >= HBM_WARN_PCT:
-            _add(
-                ObservabilitySeverity.WARN,
-                "hbm_high",
-                f"HBM 显存水位偏高 ({hbm:.1f}%)",
-                {"value": hbm, "threshold": HBM_WARN_PCT},
-            )
+        hbm_prev = prev_sample.hbm_peak_pct if prev_sample is not None else None
+        hbm_attr = attribute_memory_pct(
+            hbm,
+            baseline_pct=sample.hbm_baseline_pct if sample.hbm_baseline_pct is not None else hbm_prev,
+            static_reserved_pct=sample.hbm_static_reserved_pct,
+        )
+        if hbm_attr.pressure_pct is not None and hbm_attr.has_reservation_context:
+            detail = {**hbm_attr.to_dict(), "value": hbm}
+            if hbm_attr.pressure_pct >= HBM_CRITICAL_PCT:
+                _add(
+                    ObservabilitySeverity.CRITICAL,
+                    "hbm_critical",
+                    f"HBM 动态占用红线 (原始 {hbm:.1f}%, 动态压力 {hbm_attr.pressure_pct:.1f}%)",
+                    {**detail, "threshold": HBM_CRITICAL_PCT},
+                )
+            elif hbm_attr.pressure_pct >= HBM_WARN_PCT:
+                _add(
+                    ObservabilitySeverity.WARN,
+                    "hbm_high",
+                    f"HBM 动态占用偏高 (原始 {hbm:.1f}%, 动态压力 {hbm_attr.pressure_pct:.1f}%)",
+                    {**detail, "threshold": HBM_WARN_PCT},
+                )
 
+    # High KV occupancy is expected under static reservation/capacity; alert only when
+    # paired with actual queue backpressure (requests waiting behind a saturated cache).
     if sample.engine_kv_cache_usage_pct is not None:
         kv = float(sample.engine_kv_cache_usage_pct)
-        if kv >= KV_CACHE_CRITICAL_PCT:
-            _add(
-                ObservabilitySeverity.CRITICAL,
-                "kv_cache_critical",
-                f"KV Cache 使用率危急 ({kv:.1f}%)",
-                {"value": kv, "threshold": KV_CACHE_CRITICAL_PCT},
-            )
-        elif kv >= KV_CACHE_WARN_PCT:
-            _add(
-                ObservabilitySeverity.WARN,
-                "kv_cache_high",
-                f"KV Cache 使用率偏高 ({kv:.1f}%)",
-                {"value": kv, "threshold": KV_CACHE_WARN_PCT},
-            )
+        queue_depth = sample.engine_queue_depth
+        if queue_depth is not None and int(queue_depth) > 0:
+            kv_detail = {"value": kv, "queue_depth": int(queue_depth)}
+            if kv >= KV_CACHE_CRITICAL_PCT:
+                _add(
+                    ObservabilitySeverity.CRITICAL,
+                    "kv_cache_critical",
+                    f"KV Cache 饱和且排队 ({kv:.1f}%, queue={int(queue_depth)})",
+                    {**kv_detail, "threshold": KV_CACHE_CRITICAL_PCT},
+                )
+            elif kv >= KV_CACHE_WARN_PCT:
+                _add(
+                    ObservabilitySeverity.WARN,
+                    "kv_cache_high",
+                    f"KV Cache 高位且排队 ({kv:.1f}%, queue={int(queue_depth)})",
+                    {**kv_detail, "threshold": KV_CACHE_WARN_PCT},
+                )
 
     if sample.host_ram_pct is not None:
         ram = float(sample.host_ram_pct)
-        if ram >= HOST_RAM_WARN_PCT:
+        ram_prev = prev_sample.host_ram_pct if prev_sample is not None else None
+        ram_attr = attribute_memory_pct(
+            ram,
+            baseline_pct=sample.ram_baseline_pct if sample.ram_baseline_pct is not None else ram_prev,
+            static_reserved_pct=sample.ram_static_reserved_pct,
+        )
+        if (
+            ram_attr.pressure_pct is not None
+            and ram_attr.has_reservation_context
+            and ram_attr.pressure_pct >= HOST_RAM_WARN_PCT
+        ):
             _add(
                 ObservabilitySeverity.WARN,
                 "host_ram_high",
-                f"主机内存水位偏高 ({ram:.1f}%)",
-                {"value": ram, "threshold": HOST_RAM_WARN_PCT},
+                f"主机内存动态占用偏高 (原始 {ram:.1f}%, 动态压力 {ram_attr.pressure_pct:.1f}%)",
+                {**ram_attr.to_dict(), "value": ram, "threshold": HOST_RAM_WARN_PCT},
             )
 
     if sample.card_util_imbalance_pct is not None:

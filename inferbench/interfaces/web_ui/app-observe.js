@@ -322,6 +322,12 @@ function renderTelemetryCharts(series, fallback) {
   const ttft = lastFinite(ttftPts);
   const tpot = lastFinite(tpotPts);
   const inflight = lastFinite(inflightPts);
+  const lastRow = rows.length ? rows[rows.length - 1] : {};
+  const hbmHasCtx = isNum(lastRow.hbm_baseline_pct) || isNum(lastRow.hbm_static_reserved_pct);
+  const ramHasCtx = isNum(lastRow.ram_baseline_pct) || isNum(lastRow.ram_static_reserved_pct);
+  const hbmLive = hbmHasCtx && isNum(lastRow.hbm_live_pct) ? Number(lastRow.hbm_live_pct) : null;
+  const ramLive = ramHasCtx && isNum(lastRow.ram_live_pct) ? Number(lastRow.ram_live_pct) : null;
+  const kvQueue = queue !== null && queue > 0;
 
   const padToggle = '<div class="obs-toolbar-row">' +
     '<span class="obs-toolbar-label">硬件/引擎与发压双轨趋势</span>' +
@@ -337,11 +343,11 @@ function renderTelemetryCharts(series, fallback) {
 
   return padToggle +
     '<div class="sparkline-grid sparkline-grid--obs">' +
-      renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbm !== null && hbm >= 90 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1 }) +
+      renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbmLive !== null && hbmLive >= 92 ? "danger" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
       renderSparklineCard("加速卡利用率", util !== null ? formatNumber(util, 1) + "%" : "—", utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1 }) +
       renderSparklineCard("峰值温度", temp !== null ? formatNumber(temp, 1) + "°C" : "—", tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
-      renderSparklineCard("主机 RAM / CPU", (ram !== null ? formatNumber(ram, 0) + "%" : "—") + " / " + (cpu !== null ? formatNumber(cpu, 0) + "%" : "—"), ramPts, { tone: "accent", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1 }) +
-      renderSparklineCard("KV Cache 占用", kvUse !== null ? formatNumber(kvUse, 1) + "%" : "—", kvUsagePts, { tone: kvUse !== null && kvUse >= 92 ? "danger" : "warn", min: 0, max: 100, threshold: 80, unit: "%", decimals: 1 }) +
+      renderSparklineCard("主机 RAM / CPU", (ram !== null ? formatNumber(ram, 0) + "%" : "—") + " / " + (cpu !== null ? formatNumber(cpu, 0) + "%" : "—"), ramPts, { tone: ramLive !== null && ramLive >= 85 ? "warn" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
+      renderSparklineCard("KV Cache 占用", kvUse !== null ? formatNumber(kvUse, 1) + "%" : "—", kvUsagePts, { tone: kvQueue && kvUse !== null && kvUse >= 92 ? "danger" : (kvQueue && kvUse !== null && kvUse >= 80 ? "warn" : "accent"), min: 0, max: 100, unit: "%", decimals: 1 }) +
       renderSparklineCard("前缀命中 / 排队", (hit !== null ? formatNumber(hit, 1) + "%" : "—") + " / " + (queue !== null ? formatNumber(queue, 0) : "—"), countFinite(hitPts) >= 2 ? hitPts : queuePts, { tone: "success", min: 0, unit: countFinite(hitPts) >= 2 ? "%" : "", decimals: 1 }) +
       renderSparklineCard("滑窗 TPS", tps !== null ? formatNumber(tps, 1) : "—", tpsPts, { tone: "success", min: 0, decimals: 1 }) +
       renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0 }) +

@@ -657,6 +657,8 @@ class TelemetrySample:
     hbm_used_gib: float | None = None
     hbm_total_gib: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
     card_util_avg_pct: float | None = None
     card_util_min_pct: float | None = None
     card_util_max_pct: float | None = None
@@ -668,6 +670,8 @@ class TelemetrySample:
     host_ram_used_gib: float | None = None
     host_ram_total_gib: float | None = None
     host_ram_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
     cpu_util_pct: float | None = None
     net_err_total: int | None = None
     net_drop_total: int | None = None
@@ -786,7 +790,13 @@ class NormalizedBenchResult:
     single_stream_tps: float | None = None
     cache_hit_rate: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
+    hbm_live_pct: float | None = None
     ram_peak_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
+    ram_live_pct: float | None = None
     retracted_delta: int | None = 0
     ttft_gt_120s_count: int | None = 0
     finish_length_count: int | None = 0
