@@ -589,6 +589,15 @@ class AutonomousRunUseCase:
                 if reservation is not None:
                     self._release_reservation(reservation)
                 raise RuntimeError(f"Node missing during run: {node_id}")
+            if node.draining_rollout_id:
+                from inferbench.ports.errors import NodeDrainingError
+
+                if reservation is not None:
+                    self._release_reservation(reservation)
+                raise NodeDrainingError(
+                    f"Node {node_id} is draining for upgrade rollout "
+                    f"{node.draining_rollout_id}; retry after the rollout finishes"
+                )
             target_nodes.append(node)
             nodes_by_id[node.node_id] = node
 

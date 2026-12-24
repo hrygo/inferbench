@@ -19,6 +19,7 @@ from inferbench.domain.models import (
     TelemetrySample,
 )
 from inferbench.domain.observability import ObservabilityEvent, RunProgressSample
+from inferbench.domain.upgrade import UpgradeNodeTask, UpgradeRollout
 
 
 class NodeRepoPort(Protocol):
@@ -28,6 +29,35 @@ class NodeRepoPort(Protocol):
     def get_node(self, node_id: str) -> Node | None: ...
     def list_nodes(self) -> list[Node]: ...
     def delete_node(self, node_id: str) -> bool: ...
+    def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool: ...
+    def release_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool: ...
+
+
+class UpgradeRepoPort(Protocol):
+    """Persistent OTA rollout batches and node attempts."""
+
+    def create_upgrade_rollout(
+        self,
+        rollout: UpgradeRollout,
+        tasks: Iterable[UpgradeNodeTask],
+    ) -> UpgradeRollout: ...
+    def get_upgrade_rollout(self, rollout_id: str) -> UpgradeRollout | None: ...
+    def get_upgrade_rollout_by_idempotency_key(self, key: str) -> UpgradeRollout | None: ...
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> list[UpgradeRollout]: ...
+    def list_upgrade_rollouts_by_status(self, statuses: Iterable[str]) -> list[UpgradeRollout]: ...
+    def update_upgrade_rollout(
+        self,
+        rollout_id: str,
+        *,
+        status: str | None = None,
+        updated_at: str,
+        finished_at: str | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> UpgradeRollout: ...
+    def list_upgrade_node_tasks(self, rollout_id: str) -> list[UpgradeNodeTask]: ...
+    def get_upgrade_node_task(self, rollout_id: str, node_id: str) -> UpgradeNodeTask | None: ...
+    def upsert_upgrade_node_task(self, task: UpgradeNodeTask) -> UpgradeNodeTask: ...
+    def find_active_upgrade_rollout_for_node(self, node_id: str) -> UpgradeRollout | None: ...
 
 
 class ExperimentPlanRepoPort(Protocol):
@@ -154,6 +184,7 @@ class TopologyRepoPort(Protocol):
 
 class ExperimentRepoPort(
     NodeRepoPort,
+    UpgradeRepoPort,
     ExperimentPlanRepoPort,
     RunRepoPort,
     LeaseRepoPort,

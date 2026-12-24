@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import os
 import stat
 import subprocess
+import tarfile
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from inferbench import PROTOCOL_VERSION
 from inferbench.adapters.transport.ssh_deployer import SshAgentDeployer, SshDeployRequest
 from inferbench.application.fleet import FleetService
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
@@ -227,10 +231,23 @@ class TestControlApiEnrollmentAndLeastPrivilege:
 
         pkg_dir = tmp_path / "packages"
         pkg_dir.mkdir(parents=True, exist_ok=True)
-        pkg_file = pkg_dir / "inferbench-installer-x86_64.run"
-        payload = b"#!/usr/bin/env bash\necho fake-installer\n"
-        pkg_file.write_bytes(payload)
-        expected_sha = hashlib.sha256(payload).hexdigest()
+        pkg_file = pkg_dir / "inferbench-agent-x86_64-1.6.1-20261223.tar.gz"
+        payload = io.BytesIO()
+        with tarfile.open(fileobj=payload, mode="w:gz") as archive:
+            manifest = json.dumps({
+                "arch": "x86_64",
+                "kit": "inferbench-agent",
+                "role": "agent",
+                "self_contained": True,
+                "inferbench_version": "1.6.1",
+                "protocol_version": PROTOCOL_VERSION,
+            }).encode("utf-8")
+            info = tarfile.TarInfo("kit_manifest.json")
+            info.size = len(manifest)
+            archive.addfile(info, io.BytesIO(manifest))
+        payload_bytes = payload.getvalue()
+        pkg_file.write_bytes(payload_bytes)
+        expected_sha = hashlib.sha256(payload_bytes).hexdigest()
 
         monkeypatch.setenv("INFERBENCH_AGENT_PACKAGES_DIR", str(pkg_dir))
         svc = _make_service(tmp_path, cluster_token="root-admin-tok")
@@ -249,7 +266,7 @@ class TestControlApiEnrollmentAndLeastPrivilege:
             headers={"X-Enrollment-Code": code},
         )
         assert dl.status_code == 200
-        assert dl.content == payload
+        assert dl.content == payload_bytes
         assert dl.headers.get("X-Package-SHA256") == expected_sha
 
         # Path traversal blocked
@@ -439,7 +456,10 @@ class TestShellScriptsAndWebUiContract:
     def test_web_ui_cache_busters_and_enrollment_elements(self) -> None:
         html = (REPO_ROOT / "inferbench" / "interfaces" / "web_ui" / "index.html").read_text(encoding="utf-8")
         assert "app-core.js?v=20261224r35" in html
-        assert "app-nodes.js?v=20261224r29" in html
+        assert "app-compose-helpers.js?v=20261224r37" in html
+        assert "app-compose.js?v=20261224r37" in html
+        assert "app-node-cards.js?v=20261224r37" in html
+        assert "app-nodes.js?v=20261224r37" in html
         assert "btn-cancel-deploy" in html
         assert "btn-gen-enroll-code" in html
         assert "bs-download-from-control" in html

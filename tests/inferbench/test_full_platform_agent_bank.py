@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import io
+import json
 import subprocess
+import tarfile
 from pathlib import Path
 
 import pytest
 
-from inferbench import __version__
+from inferbench import PROTOCOL_VERSION, __version__
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CONTROL_INSTALLER = REPO_ROOT / "deploy" / "install-control.sh"
@@ -26,20 +29,45 @@ def _write(path: Path, data: bytes) -> None:
     path.write_bytes(data)
 
 
+def _agent_archive(arch: str, version: str = __version__) -> bytes:
+    manifest = {
+        "arch": arch,
+        "role": "agent",
+        "self_contained": True,
+        "inferbench_version": version,
+        "protocol_version": PROTOCOL_VERSION,
+    }
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        raw = json.dumps(manifest).encode("utf-8")
+        info = tarfile.TarInfo("kit_manifest.json")
+        info.size = len(raw)
+        archive.addfile(info, io.BytesIO(raw))
+    return buffer.getvalue()
+
+
 def _make_bank(root: Path, arches: tuple[str, ...] = ("aarch64",)) -> Path:
     bank = root / "agent-packages"
     lines = []
     for arch in arches:
         relative = f"{arch}/inferbench-agent-{arch}-{__version__}-20261223.tar.gz"
-        payload = f"complete {arch} agent payload\n".encode()
+        payload = _agent_archive(arch)
         _write(bank / relative, payload)
         lines.append(f"{hashlib.sha256(payload).hexdigest()}  {relative}\n")
     _write(bank / "SHA256SUMS", "".join(lines).encode())
+    _write(
+        root / "kit_manifest.json",
+        json.dumps({
+            "inferbench_version": __version__,
+            "protocol_version": PROTOCOL_VERSION,
+            "agent_packages": [f"inferbench-agent-{arch}-{__version__}-20261223.tar.gz" for arch in arches],
+        }).encode("utf-8"),
+    )
     return bank
 
 
-def _run_seed(tmp_path: Path, local_bytes: bytes = b"x86 local installer") -> subprocess.CompletedProcess[str]:
-    local = tmp_path / f"inferbench-installer-x86_64-{__version__}-20261223.tar.gz"
+def _run_seed(tmp_path: Path, local_bytes: bytes = b"x86 local agent") -> subprocess.CompletedProcess[str]:
+    local = tmp_path / f"inferbench-agent-x86_64-{__version__}-20261223.tar.gz"
     _write(local, local_bytes)
     dest = tmp_path / "kits"
     script = tmp_path / "seed.sh"
@@ -60,13 +88,15 @@ def _run_seed(tmp_path: Path, local_bytes: bytes = b"x86 local installer") -> su
     )
 
 
-def test_installer_bank_seeds_complete_opposite_arch_and_local_pair(tmp_path: Path) -> None:
+def test_installer_bank_seeds_complete_opposite_arch_and_local_agent(
+    tmp_path: Path,
+) -> None:
     _make_bank(tmp_path)
     result = _run_seed(tmp_path)
     assert result.returncode == 0, result.stderr
     names = {path.name for path in (tmp_path / "kits").iterdir()}
     assert names == {
-        f"inferbench-installer-x86_64-{__version__}-20261223.tar.gz",
+        f"inferbench-agent-x86_64-{__version__}-20261223.tar.gz",
         f"inferbench-agent-aarch64-{__version__}-20261223.tar.gz",
     }
 
@@ -119,12 +149,21 @@ def test_missing_required_architecture_coverage_fails(tmp_path: Path) -> None:
     assert "not all-platform" in verify.stderr
 
 
-def test_install_control_requires_manifest_bank_coverage_before_state_changes() -> None:
+def test_install_control_validates_bank_before_mutation_and_seeds_after_health() -> None:
     text = CONTROL_INSTALLER.read_text(encoding="utf-8")
     assert 'manifest.get("agent_packages")' in text
-    # The installer helper may run from a temporary support-only extraction;
-    # the embedded agent bank lives in the fully extracted release staging dir.
-    assert 'seed_full_platform_agent_bank "$REL_DIR" "$AGENT_KITS_DIR"' in text
     assert 'PAYLOAD_ROOT=' not in text
-    assert 'verify_platform_agent_coverage "$AGENT_KITS_DIR"' in text
-    assert text.index("seed_full_platform_agent_bank") < text.index("Starting control plane service")
+    # Validation happens before any host mutation (before the static snapshot),
+    # while seeding into the live kits directory is deferred until the new control
+    # plane has passed its health check.
+    assert 'if ! validate_embedded_agent_bank "$REL_DIR"; then' in text
+    assert text.index('if ! validate_embedded_agent_bank "$REL_DIR"; then') < text.index(
+        'echo "==> [control] Capturing static SQLite'
+    )
+    assert 'seed_full_platform_agent_bank "$rel_dir" "$agent_kits_dir"' in text
+    assert 'verify_platform_agent_coverage "$agent_kits_dir"' in text
+    service_start = text.index("Starting control plane service")
+    assert text.find(
+        'if ! finalize_control_assets "$REL_DIR" "$AGENT_KITS_DIR" "$REQUIRE_AGENT_BANK"; then',
+        service_start,
+    ) > service_start

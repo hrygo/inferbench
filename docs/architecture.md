@@ -48,6 +48,43 @@ DRAFT ──confirm──► CONFIRMED ──► RUNNING ──► COMPLETED
 - 租约 `Lease` 以 `node_id` 为唯一：同一时刻只能有一个实验的 stage 持有节点租约；冲突返回 409 `LeaseConflictError`。续租、过期回收与 `wait` 语义详见 `application/fleet.py` 与 `interfaces/control_api/service.py`。
 - 所有 Node Agent 路由除健康检查外都需要 `X-Cluster-Token`（恒定时间比较）与 `X-Protocol-Version`。
 
+## 存量升级与 Agent 批量 OTA
+
+控制面与 Agent 的存量原地升级和免 SSH 批量 OTA 复用同一套分层边界：`domain/upgrade.py`（状态枚举与聚合）、`domain/versioning.py`（SemVer 2.0.0）、`application/agent_upgrade*.py`（规划与批次状态机）、`adapters/storage/sqlite_repo.py`（`007_upgrade_rollouts.sql` + CAS 排空）、`interfaces/control_api/*`（管理端路由与独立包下载 Router）、`interfaces/agent_api/self_upgrade*.py`（Agent 自升级）与 `deploy/*.sh`（安装器与看门狗）。
+
+### 控制面五步升级链路
+
+1. **门禁（fail-closed）**：`install-control.sh` 先做 `INSTALL_ROOT` / `STATE_DIR` 双目录磁盘预检，再用旧 `OLD_CONTROL_PORT` + `OLD_CLUSTER_TOKEN` 调用 `GET /v1/system/upgrade-readiness`（`cluster_token_dependency` 常量时间比对原始管理员 Token，拒绝个人 Token）。存在在途实验 / 活跃升级批次 / 活跃部署 / 活跃导出或探测失败时退出码 3；只有显式 `--force-restart-running` 才放行。
+2. **武装并停旧服**：置 `ROLLBACK_ARMED=1` 并在停服后验证原始 PID（不依赖可能被 manager 删除的 PID 文件）已退出或为 zombie 且 systemd unit 非 active；否则拒绝做静态快照。
+3. **静态快照**：以 `0700` / `umask 077` 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/` 用 `sqlite3.Connection.backup()` 备份 `inferbench.db` 与 `telemetry.db`，同步快照 `users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`，清单校验后置 `BACKUP_COMPLETE=1`。
+4. **原子切换**：切换 `current` 置 `CURRENT_SWITCHED=1` 并启动新控制面。
+5. **版本看门狗**：60s 内要求 `/v1/health` HTTP 200 且 `status == "ok"`、`version == inferbench_version`；失败按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段回滚（`systemctl reset-failed` 防 `start-limit-hit`，清理 `-wal`/`-shm`，恢复快照）。成功后执行或延迟执行 Agent 种子库写入与旧包轮转（保护 `current` 与 `PREV_TARGET`）。
+
+All-in-One 共享 `${INSTALL_ROOT}/current`，通过 `<state-dir>/backups/` 的 `0600` handoff 文件让控制面 `--defer-finalize`、本机 Agent `--co-located-with-control`（禁独立回滚/清理）与 `--finalize-handoff` / `--rollback-handoff` 完成跨进程原子事务。独立 Agent 的 `bootstrap-agent.sh --upgrade` 保留原 `node_id` / 工作目录并持久化实例路径，本机健康探测固定明文 `http://127.0.0.1:<agent_port>/v1/health`，与远端 `control_url` 协议解耦。
+
+### Agent 原生 OTA 数据流
+
+```text
+GET  /v1/nodes/upgrade-plan
+        → 分类 eligible / up_to_date / ahead / co_located / offline / blocked + busy
+POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
+        → AgentUpgradeService.create_rollout → upgrade_rollouts + upgrade_node_tasks
+        → worker: advance_rollout → _start_task
+              → POST http(s)://<node>/v1/self-upgrade  (X-Cluster-Token + X-Protocol-Version)
+                    → NodeAgentSelfUpgrade.start: 同步预检 + 落盘 state.json(downloading) → 202
+                    → 异步下载 /v1/nodes/agent-packages/{package_id}/download (1 MiB 分块, Range, 禁重定向)
+                    → SHA-256 + kit_manifest 校验 → 二次租约/任务复核 → 脱离升级器
+                    → 60s 看门狗 → state.json(succeeded / rolled_back / failed)
+              → 控制面每 3s 轮询 /v1/self-upgrade/status + 心跳/health 版本确认收敛终态
+```
+
+- **全局单向锁序（Agent）**：`_upgrade_lock → _watchdog → _jobs_lock`；`_stop_job()`、watchdog 回调与 `shutdown()` 不得获取 `_upgrade_lock`，避免死锁反转。`acquire_lease()` 与 `start_local_bench()` 在锁内检查 `_upgrade_in_progress`（拒绝 `409 UPGRADE_IN_PROGRESS`），异步拉起升级器前再做一次租约/任务复核（不空则 `failed/AGENT_BUSY`）。
+- **同 `upgrade_id` 幂等**：`POST /v1/self-upgrade` 在持锁后优先比对 `state.json.upgrade_id`（无论中间态还是终态均返回 `202` + 当前状态），随后才检查 `.upgrade.lock` 与活跃中间态，避免网络重试变成 `409`。
+- **崩溃收敛**：Agent 启动时若无进程持有 `.upgrade.lock`，`downloading` → `failed/AGENT_RESTARTED_DURING_DOWNLOAD`，`installing` → 版本匹配则 `succeeded` 否则 `failed/AGENT_RESTARTED_DURING_INSTALL`。控制面重启由 `reconcile_orphaned_upgrade_rollouts()` 处理 `draining` / `downloading` / `installing` / `verifying` 与 `cancelling` 批次。
+- **CAS 排空**：`acquire_node_draining_rollout(node_id, rollout_id)` 条件更新 `WHERE draining_rollout_id = ''`；`release_node_draining_rollout` 以 `WHERE node_id = ? AND draining_rollout_id = ?` 精确释放；`upsert_node()` 的 `ON CONFLICT DO UPDATE` 永不覆盖 `draining_rollout_id`。`PlanExperimentUseCase` / 确认路径遇到排空节点返回 `409 NodeDrainingError`。所有任务终态都在 `_persist_task_update` 的统一钩子释放排空锁。
+- **金丝雀与熔断不变量**：`canary_first` 第一批只派发 1 台；`skipped` 金丝雀自动顺延下一台 `pending`；任一 `failed`/`rolled_back` 金丝雀在本轮调度即 `paused`（`pause_reason="canary_failed"`），不得出现 `running` 死锁。`failure_threshold` 只统计 `failed` + `rolled_back`，且仅当 rollout 仍为 `running` 时生效，严禁覆盖 `cancelling`；`cancel` 先把 `pending`/`draining` 任务标为 `cancelled` 并立即释放排空锁，待在途任务全部终态后收敛为 `cancelled`；`retry-failed` 轮换 `upgrade_id`、递增 `attempt_count`。
+- **安全与完整性**：Agent 只接受固定 JSON 契约与强正则 ID；下载源强绑定 `control_url` 且 `follow_redirects=False`，支持 `Range` 续传与三次指数退避；整包 SHA-256、`arch`、`role`、`self_contained`、`inferbench_version` 与协议兼容全部通过后才执行安装。升级器使用 Python `fcntl.flock(O_CLOEXEC)`（`process` 模式重启不继承锁 FD），`state.json` 原子写入且 `output_tail` 经凭据/私钥脱敏并截断至 4096 字节。同步拒绝统一扁平 `ErrorEnvelope(layer=ErrorLayer.NODE_AGENT)`；`/v1/nodes/upgrade-rollouts` 缺 `X-Actor` 返回 `422 X_ACTOR_REQUIRED`，缺 `Idempotency-Key` 返回 `422 IDEMPOTENCY_KEY_REQUIRED`。
+
 ## 发压层
 
 - `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。

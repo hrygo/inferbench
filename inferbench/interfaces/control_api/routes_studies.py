@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer
 from inferbench.domain.study import ParetoAxisSpec, StudyStatus, StudyTopologyMode, new_study_id
-from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
+from inferbench.ports.errors import LeaseConflictError, NodeDrainingError, OptimisticLockError
 
 
 def _parse_actor(raw: str | None) -> str:
@@ -52,6 +52,8 @@ def _fail(exc: Exception) -> Any:
         status, code = 404, "NOT_FOUND"
     elif isinstance(exc, PermissionError):
         status, code = 403, "FORBIDDEN"
+    elif isinstance(exc, NodeDrainingError):
+        status, code = 409, "NODE_DRAINING"
     elif isinstance(exc, (OptimisticLockError, LeaseConflictError)):
         status, code = 409, "LEASE_CONFLICT"
     elif isinstance(exc, ValueError):

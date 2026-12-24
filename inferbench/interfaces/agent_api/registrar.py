@@ -89,6 +89,7 @@ class ControlPlaneRegistrar:
         capabilities_refresh_every: int = 20,
         telemetry_snapshot_fn: Callable[[], dict[str, Any] | None] | None = None,
         sampler_status_fn: Callable[[], dict[str, Any] | None] | None = None,
+        upgrade_status_fn: Callable[[], dict[str, Any] | None] | None = None,
         topology_fn: Callable[[], dict[str, Any]] | None = None,
         topology_push_every: int = 4,
         request_fn: RequestFn | None = None,
@@ -101,6 +102,7 @@ class ControlPlaneRegistrar:
         self._capabilities_fn = capabilities_fn
         self._telemetry_snapshot_fn = telemetry_snapshot_fn
         self._sampler_status_fn = sampler_status_fn
+        self._upgrade_status_fn = upgrade_status_fn
         self._topology_fn = topology_fn
         self._topology_push_every = max(0, int(topology_push_every))
         self._explicit_host_ip = host_ip.strip()
@@ -282,6 +284,17 @@ class ControlPlaneRegistrar:
                 st = self._sampler_status_fn()
                 if isinstance(st, dict) and st:
                     payload["sampler_status"] = st
+            except Exception:
+                pass
+        if self._upgrade_status_fn is not None:
+            try:
+                upgrade_state = self._upgrade_status_fn()
+                if isinstance(upgrade_state, dict) and str(upgrade_state.get("status") or "") != "idle":
+                    payload["last_upgrade"] = {
+                        key: value
+                        for key, value in upgrade_state.items()
+                        if key != "output_tail"
+                    }
             except Exception:
                 pass
         if self._last_topology_fingerprint:

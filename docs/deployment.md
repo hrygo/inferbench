@@ -230,7 +230,7 @@ inferbench api agent-packages --arch aarch64
 # 两架构都应返回完整 Agent 包；若种子被删/损坏，应重跑 canonical installer 或替换完整独立 Agent
 ```
 
-安装器解压到 `/opt/inferbench/releases/<timestamp>_<pid>`、原子切换 `current`、写入权限 `600` 的 `control.env` / `agent.env` 与 `640` 的 `/etc/inferbench/dsh-client.env`，启动后做 60s 健康检查；升级失败会回滚旧 release、环境文件、unit/进程配置并重启旧服务。常用参数包括 `--install-root`、`--env-dir`、`--state-dir`、`--port`/`--control-port`、`--token`、`--token-file`、`--dsh-group`、`--python-bin`。
+安装器解压到 `/opt/inferbench/releases/<timestamp>_<pid>`、原子切换 `current`、写入权限 `600` 的 `control.env` / `agent.env` 与 `640` 的 `/etc/inferbench/dsh-client.env`，启动后做 60s 版本健康检查；存量升级自动继承既有 `control.env` / `agent.env` / `*.manager` 配置（CLI 显式参数 > 既有配置 > 默认值），升级失败按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段自动回滚旧 release、SQLite/配置快照与 unit/进程配置并重启旧服务（详见「存量原地升级与回滚」）。常用参数包括 `--install-root`、`--env-dir`、`--state-dir`、`--port`/`--control-port`、`--token`、`--token-file`、`--dsh-group`、`--python-bin`、`--force-restart-running`。
 
 非 root 用户可使用完全自定义目录（状态、环境和日志默认落在安装根目录内）：
 
@@ -337,10 +337,64 @@ INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<v
 
 ## 升级与回滚
 
-- 安装器每次创建新 release 目录并通过 `current` 符号链接切换；新版本健康检查失败时自动切回上一个 release 并重启服务。
-- Control Plane 的 SQLite 状态位于 `--state-dir`，升级不覆盖；启动时会收敛遗留的孤儿 job 与导出任务。
-- Node Agent 重装/升级保留原节点身份（`node_id`）与工作目录；升级后由心跳自动恢复在线。
-- schema 迁移在包内 `inferbench/adapters/storage/migrations/`，随 release 生效。
+### 存量原地升级（v1.6.0+）
+
+`v1.6.0` 起的存量安装支持一行零参数原地升级：安装器自动识别既有 `control.env` / `agent.env` / `*.manager` 元数据并继承端口、Token（含 `users.json`）、`advertise-host`（完整保留原 `http`/`https` scheme）、`state-dir`、`agent-packages-dir`、`node-id`、vendor、`work-dir` 与托管方式。CLI 未显式传入的参数不会用默认值覆盖 `.env`，管理员自定义的其他 `INFERBENCH_*` 键原样保留。
+
+```bash
+# 控制面 / All-in-One / 纯 Agent 统一入口存量升级（自动识别原 mode、端口、state-dir、协议、token 与托管方式）
+tar -xzf inferbench-installer-x86_64-<version>-<date>.tar.gz deploy/install-inferbench.sh
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
+
+# 独立算力节点 Agent 手动存量升级（通常直接由控制面批量 OTA 完成）
+tar -xzf inferbench-agent-aarch64-<version>-<date>.tar.gz deploy/bootstrap-agent.sh
+sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<version>-<date>.tar.gz
+```
+
+控制面升级按五步执行：
+
+1. **磁盘与在途门禁**：预检 `INSTALL_ROOT` 与 `STATE_DIR` 可用空间，并调用 `GET /v1/system/upgrade-readiness` 检查在途实验、升级批次、部署与导出。有在途工作或探测失败时默认拒绝升级（退出码 3）；如确认可中断，追加 `--force-restart-running`。
+2. **武装回滚并停旧服**：置 `ROLLBACK_ARMED=1` 并停止旧控制面；脚本确认原始 PID 已退出（zombie 视为退出）且 systemd unit 不再 active，否则拒绝在可能仍写入的数据库上做快照。
+3. **静态快照**：先停服再以 `0700` 权限、`umask 077` 将 `inferbench.db`、`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env` 备份到 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`，并校验清单后进入下一步。
+4. **原子切换与启动**：切 `current` 软链并启动新控制面。
+5. **60s 版本看门狗**：校验 `/v1/health` 返回 HTTP 200、`status == "ok"` 且 `version` 等于目标 `inferbench_version`；通过后清除回滚武装并写入/延迟写入 Agent 种子库；旧 release 清理始终保护 `current` 与上一版本。
+
+任一环节失败按阶段自动回滚：未完成备份时仅 `systemctl reset-failed` 并重启旧服；已备份时恢复 SQLite 与全部配置快照、清理 `-wal`/`-shm`、切回旧 `current`、`systemctl reset-failed` 后重启旧服务，避免 `start-limit-hit` 死锁。升级成功的控制面会自动查询 `/v1/nodes/upgrade-plan` 并在终端打印可升级节点汇总与批量 OTA 命令提示。
+
+All-in-One（默认 `--mode all`）下，控制面与本机 Agent 共享 `${INSTALL_ROOT}/current`，升级通过 `<state-dir>/backups/` 的 `0600` handoff 文件协同：控制面以 `--defer-finalize` 暂缓种子库写入与轮转，本机 Agent 以 `bootstrap-agent.sh --co-located-with-control` 复用已切换的 `current` 且不触发独立回滚或 release 清理，本机 Agent 验收通过后 `--finalize-handoff` 才落种子与清理；任一失败或中断由统一入口 `--rollback-handoff` 恢复旧控制面、旧 Agent 与配置快照。
+
+- `--force-restart-running` 仅用于已确认可中断在途业务时绕过升级就绪门禁；默认 fail-closed。
+- Node Agent 重装/升级保留原节点身份（`node_id`）与工作目录；`agent.env` 持久化 `INFERBENCH_INSTALL_ROOT`、`INFERBENCH_ENV_DIR`、`INFERBENCH_SERVICE_MANAGER`。本机健康探测固定使用明文 `http://127.0.0.1:<agent_port>/v1/health`，与远端 `control_url` 的 `http`/`https` 协议解耦。
+- Control Plane 的 SQLite 状态位于 `--state-dir`，升级不覆盖；启动时会收敛遗留的孤儿 job、导出与升级批次中间态。schema 迁移在包内 `inferbench/adapters/storage/migrations/`，随 release 生效。
+
+### Agent 批量 OTA（免 SSH 原生单通道，v1.6.0+）
+
+已安装并在线纳管的 `v1.6.0+` Node Agent 原生内置受限白名单自升级端点（`POST /v1/self-upgrade`、`GET /v1/self-upgrade/status`），管理员无需逐台 SSH 即可批量更新。先查看版本漂移计划，再发起金丝雀批次：
+
+```bash
+# 1) 只读：全集群版本漂移、目标包摘要与节点分类（eligible / up_to_date / ahead / co_located / offline / blocked）
+inferbench api upgrade-plan
+
+# 2) 发起批次：先升 1 台金丝雀 → 受控并发滚动（默认 2）→ 跳过忙节点，遇错暂停
+inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2
+
+# 3) 轮询批次（单次 --wait 最多 95s，遵守防黑洞限制；partial_failed/cancelled 时退出码 1）
+inferbench api get-upgrade-rollout --rollout-id upg_<id> --wait
+
+# 4) 批次干预
+inferbench api upgrade-rollout-action --rollout-id upg_<id> --action pause
+inferbench api upgrade-rollout-action --rollout-id upg_<id> --action resume
+inferbench api upgrade-rollout-action --rollout-id upg_<id> --action retry-failed
+inferbench api upgrade-rollout-action --rollout-id upg_<id> --action cancel
+inferbench api list-upgrade-rollouts --limit 20
+```
+
+- **两阶段确认**：先展示 `upgrade-plan` 汇总与批次参数（`--canary-first`、`--max-concurrency 1..8`、`--busy-policy skip|drain_wait`、`--drain-timeout-sec`、`--failure-threshold`、`--allow-downgrade`），经人工确认后才创建批次（管理员 Token + `X-Actor` + `Idempotency-Key`）。Web UI 在「节点管理」顶部展示版本漂移横幅与「一键批量更新 Agent」两阶段弹窗（无任何 SSH 凭据输入框）。
+- **批次语义**：金丝雀节点 `succeeded` 后放开并发批次；`skipped` 自动顺延下一台；`failed`/`rolled_back` 立即 `paused`（`canary_failed`）。`failure_threshold` 仅统计 `failed`+`rolled_back` 且只对 `running` 生效；`drain_timeout_sec` 超时转 `skipped` 不计入熔断；`cancel` 进入 `cancelling`，在途任务收敛后转 `cancelled`；`retry-failed` 轮换生成新 `upgrade_id` 并递增 `attempt_count`。
+- **租约与排空**：`skip` 直接跳过持有活跃租约或运行中压测的节点；`drain_wait` 通过 CAS 给节点置排空态（新规划/确认返回 `409 NodeDrainingError`），等待活跃租约释放后继续；终端态必释放排空锁，心跳不会覆盖 `draining_rollout_id`。无强抢租约开关。
+- **离线与同宿边界**：同宿控制面节点（`is_control_host`/`co_located`）随控制面安装原子升级，不纳入独立 OTA（标记 `co_located`，Agent 返回 `409 CO_LOCATED_CONTROL_HOST`）；离线节点标记 `offline`，上线后重试或复用既有单机 `deploy-agent` / 自举 SSH 入口；目标架构缺少匹配 canonical 完整 Agent 包时标记 `blocked`。
+- **完整性与重启收敛**：Agent 仅从自身配置的 `control_url` 下载，禁重定向、支持 `Range` 续传，整包 SHA-256 与 `kit_manifest.json`（架构、角色、`self_contained`、版本、协议兼容）校验齐备后才由独立于被升级进程的升级器（`systemd-run` 或 `start_new_session`）执行 60s 版本看门狗与失败回滚；下载/安装中重启由 `state.json` 与 `.upgrade.lock` 收敛为可解释终态。控制面重启后 `reconcile_orphaned_upgrade_rollouts()` 收敛全部中间态。
+- 本地 CLI 检测到远端 `/v1/health.version` 与本地版本不一致时，会在 `stderr` 输出一行非阻断升级提示，不影响 `stdout` 的 JSON 结果。
 
 ## 参考
 

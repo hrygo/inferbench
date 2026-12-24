@@ -21,7 +21,7 @@
 |---|---|
 | `inferbench/` | 核心 Python 发行包（四层架构） |
 | `inferbench/interfaces/web_ui/` | 8 视图静态 Web UI（`overview` 总览 / `compose` 单次压测 / `studies` A/B/N 对照 / `runs` 实验记录 / `nodes` 算力节点 / `services` 推理服务 / `topology` 集群拓扑 / `activity` 实时动态） |
-| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（73 个工具：`tools` 67 + `node_deploy_tools` 6） |
+| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（78 个工具：`tools` 72 + `node_deploy_tools` 6） |
 | `.agents/skills/` | 11 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
 | `deploy/` | 统一安装器、systemd 模板、`inferbench-service.sh` 与 `deploy/k8s/` 本地仿真脚本 |
 | `tests/inferbench/` | 43 组离线单测与架构/契约同步门禁 |

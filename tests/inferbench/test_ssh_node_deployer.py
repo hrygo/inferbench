@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import io
+import json
 import subprocess
+import tarfile
 import time
 from pathlib import Path
 from typing import Any
@@ -10,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from inferbench import PROTOCOL_VERSION
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
     SshDeployRequest,
@@ -32,24 +36,55 @@ def _touch_kit(directory: Path, name: str, content: bytes = b"dummy-kit") -> Pat
     return path
 
 
-def test_discover_and_resolve_agent_packages_prioritizes_run_and_arch(tmp_path: Path) -> None:
-    _touch_kit(tmp_path, "inferbench-agent-x86_64.tar.gz")
-    run_x86 = _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
-    run_arm = _touch_kit(tmp_path, "inferbench-agent-aarch64.run")
-    _touch_kit(tmp_path, "inferbench-control-x86_64.tar.gz")
+def _agent_archive(arch: str, version: str = "1.6.1") -> bytes:
+    manifest = {
+        "arch": arch,
+        "kit": "inferbench-agent",
+        "role": "agent",
+        "self_contained": True,
+        "inferbench_version": version,
+        "protocol_version": PROTOCOL_VERSION,
+    }
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
+        raw = json.dumps(manifest).encode("utf-8")
+        info = tarfile.TarInfo("kit_manifest.json")
+        info.size = len(raw)
+        archive.addfile(info, io.BytesIO(raw))
+        payload = f"payload-{arch}-{version}".encode("utf-8")
+        data = tarfile.TarInfo(f"runtime-{arch}.bin")
+        data.size = len(payload)
+        archive.addfile(data, io.BytesIO(payload))
+    return buffer.getvalue()
+
+
+def _make_agent_tar(directory: Path, arch: str, version: str = "1.6.1", date: str = "20261223") -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    return _touch_kit(
+        directory,
+        f"inferbench-agent-{arch}-{version}-{date}.tar.gz",
+        _agent_archive(arch, version),
+    )
+
+
+def test_discover_and_resolve_agent_packages_prioritizes_arch_and_semver(tmp_path: Path) -> None:
+    old_x86 = _make_agent_tar(tmp_path, "x86_64", "1.6.0", "20261222")
+    new_x86 = _make_agent_tar(tmp_path, "x86_64", "1.6.1", "20261223")
+    arm = _make_agent_tar(tmp_path, "aarch64", "1.6.1", "20261223")
+    _touch_kit(tmp_path, "inferbench-control-x86_64-1.6.1-20261223.tar.gz")
+    _touch_kit(tmp_path, "inferbench-agent-x86_64.tar.gz")  # non-canonical: no manifest
+    _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
     _touch_kit(tmp_path, "random-file.txt")
 
     listed = discover_agent_packages([tmp_path], arch="x86_64")
     names = [item["filename"] for item in listed]
-    assert "inferbench-agent-x86_64.tar.gz" in names
-    assert "inferbench-control-x86_64.tar.gz" not in names
-    assert "random-file.txt" not in names
-    assert names[0] == run_x86.name
+    assert names == [new_x86.name, old_x86.name, arm.name]
+    assert all(item["package_id"] == item["sha256"][:16] for item in listed)
+    assert resolve_agent_package([tmp_path], arch="x86_64") == new_x86.resolve()
+    assert resolve_agent_package([tmp_path], arch="aarch64") == arm.resolve()
+    assert resolve_agent_package([tmp_path], arch="x86_64", explicit_path=str(old_x86)) == old_x86.resolve()
 
-    assert resolve_agent_package([tmp_path], arch="x86_64") == run_x86.resolve()
-    assert resolve_agent_package([tmp_path], arch="aarch64") == run_arm.resolve()
-
-    bad = _touch_kit(tmp_path, "inferbench-agent-x86_64.zip")
+    bad = _touch_kit(tmp_path, "inferbench-agent-x86_64-1.6.1-20261223.zip")
     with pytest.raises(ValueError, match="Unsupported agent package extension"):
         resolve_agent_package([tmp_path], arch="x86_64", explicit_path=str(bad))
 
@@ -58,7 +93,7 @@ def test_discover_and_resolve_agent_packages_prioritizes_run_and_arch(tmp_path: 
 
 
 def test_resolve_agent_package_errors_name_missing_arch_and_upload_action(tmp_path: Path) -> None:
-    x86_run = _touch_kit(tmp_path, "inferbench-installer-x86_64-20261222.run")
+    x86_tar = _make_agent_tar(tmp_path, "x86_64", "1.6.1", "20261223")
 
     with pytest.raises(FileNotFoundError) as excinfo:
         resolve_agent_package([tmp_path], arch="aarch64")
@@ -66,13 +101,13 @@ def test_resolve_agent_package_errors_name_missing_arch_and_upload_action(tmp_pa
     assert "aarch64" in message
     assert "x86_64" in message
     assert "上传安装包" in message
-    assert "inferbench-installer-aarch64-*.tar.gz" in message
+    assert "inferbench-agent-aarch64-*.tar.gz" in message
 
     with pytest.raises(FileNotFoundError, match="尚未检测到任何预置安装包"):
         resolve_agent_package([tmp_path / "empty"], arch="aarch64")
 
     with pytest.raises(ValueError, match="架构"):
-        resolve_agent_package([tmp_path], arch="aarch64", explicit_path=str(x86_run))
+        resolve_agent_package([tmp_path], arch="aarch64", explicit_path=str(x86_tar))
 
 
 def test_default_agent_package_dirs_split_env_and_dedupe(
@@ -142,7 +177,7 @@ def test_build_remote_install_command_run_and_tar_redacts_token() -> None:
 
 
 def test_ssh_deployer_root_pushes_and_installs_with_redaction(tmp_path: Path) -> None:
-    kit = _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    kit = _make_agent_tar(tmp_path, "x86_64", "1.6.1", "20261223")
     deployer = SshAgentDeployer([tmp_path])
     calls: list[list[str]] = []
     phases: list[str] = []
@@ -178,17 +213,21 @@ def test_ssh_deployer_root_pushes_and_installs_with_redaction(tmp_path: Path) ->
     assert res.installed is True
     assert res.package_name == kit.name
     assert phases == ["locating_package", "pushing_package", "installing_agent"]
-    assert len(calls) == 3
+    assert len(calls) == 4
     assert calls[0][0] == "ssh" and "mkdir -p" in calls[0][-1]
     assert calls[1][0] == "scp"
-    assert calls[2][0] == "ssh" and "bash /tmp/inferbench-deploy/inferbench-agent-x86_64.run" in calls[2][-1]
+    install_cmd = calls[2][-1]
+    assert calls[2][0] == "ssh"
+    assert "tar -xzf" in install_cmd and "deploy/bootstrap-agent.sh" in install_cmd
+    assert "--kit-tar" in install_cmd and "--token-file" in install_cmd
+    assert calls[3][0] == "ssh" and "rm -f" in calls[3][-1] and kit.name in calls[3][-1]
     assert "pw-secret-root" not in res.output_tail
     assert "tok-999" not in res.output_tail
     assert "tok-999" not in res.manual_install_command
 
 
 def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Path) -> None:
-    _touch_kit(tmp_path, "inferbench-agent-x86_64.run")
+    _make_agent_tar(tmp_path, "x86_64", "1.6.1", "20261223")
     deployer = SshAgentDeployer([tmp_path])
     calls: list[list[str]] = []
     stdin_calls: list[str | None] = []
@@ -229,7 +268,9 @@ def test_ssh_deployer_non_root_only_pushes_and_returns_sudo_command(tmp_path: Pa
     assert calls[2][0] == "ssh" and "cat >" in calls[2][-1] and "chmod 600" in calls[2][-1]
     assert "--token-file" not in calls[2][-1]
     assert stdin_calls[2] == "tok-888\n"
-    assert res.manual_install_command.startswith("sudo bash ")
+    assert "sudo bash " in res.manual_install_command
+    assert "deploy/bootstrap-agent.sh" in res.manual_install_command
+    assert "--kit-tar" in res.manual_install_command
     assert "<TOKEN_FILE_0600>" not in res.manual_install_command
     assert "--token-file /tmp/inferbench-deploy/.inferbench-token-" in res.manual_install_command
     assert "tok-888" not in res.manual_install_command
@@ -341,24 +382,25 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         content=b"zip-bytes",
     )
     assert bad_upload.status_code == 400
+    tar_name = "inferbench-agent-x86_64-1.6.1-20261223.tar.gz"
     empty_upload = client.post(
-        "/v1/nodes/agent-packages/upload?filename=inferbench-agent-x86_64.run",
+        f"/v1/nodes/agent-packages/upload?filename={tar_name}",
         headers=auth_headers,
         content=b"",
     )
     assert empty_upload.status_code == 400
 
     up_resp = client.post(
-        "/v1/nodes/agent-packages/upload?filename=inferbench-agent-x86_64.run",
+        f"/v1/nodes/agent-packages/upload?filename={tar_name}",
         headers=auth_headers,
-        content=b"#!/bin/sh\necho ok\n",
+        content=_agent_archive("x86_64"),
     )
     assert up_resp.status_code == 200
-    assert up_resp.json()["filename"] == "inferbench-agent-x86_64.run"
+    assert up_resp.json()["filename"] == tar_name
 
     pkg_resp = client.get("/v1/nodes/agent-packages?arch=x86_64", headers=auth_headers)
     assert pkg_resp.status_code == 200
-    assert pkg_resp.json()["packages"][0]["filename"] == "inferbench-agent-x86_64.run"
+    assert pkg_resp.json()["packages"][0]["filename"] == tar_name
 
     def fake_run(cmd: list[str], *, password: str, timeout_sec: int, stdin_text: str | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(cmd, 0, stdout=f"installed ok {password}", stderr="")
@@ -430,7 +472,8 @@ def test_control_api_deploy_agent_e2e_root_non_root_and_webui(tmp_path: Path) ->
         assert ops_done["status"] == "pushed"
         assert ops_done["installed"] is False
         assert ops_done["agent_verified"] is False
-        assert ops_done["manual_install_command"].startswith("sudo bash ")
+        assert "sudo bash " in ops_done["manual_install_command"]
+        assert "deploy/bootstrap-agent.sh" in ops_done["manual_install_command"]
         assert "--token-file /tmp/inferbench-deploy/.inferbench-token-" in ops_done["manual_install_command"]
         assert "<TOKEN_FILE_0600>" not in ops_done["manual_install_command"]
         assert "very-secret-password-2" not in str(ops_done)
@@ -472,7 +515,7 @@ def test_root_deploy_handles_unreachable_agent_verification_gracefully(tmp_path:
 
     kits_dir = tmp_path / "kits"
     kits_dir.mkdir()
-    _touch_kit(kits_dir, "inferbench-agent-x86_64.run")
+    _make_agent_tar(kits_dir, "x86_64", "1.6.1", "20261223")
 
     deployer = SshAgentDeployer([kits_dir])
     service = ControlPlaneService(

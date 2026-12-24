@@ -31,6 +31,7 @@ from inferbench.domain.routing_policy import (
     resolve_routing_policy,
 )
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
+from inferbench.ports.errors import NodeDrainingError
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import (
     AuditRepoPort,
@@ -81,6 +82,14 @@ class PlanExperimentUseCase:
         self._service_repo = service_repo
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
+
+    @staticmethod
+    def _reject_draining(node: Node) -> None:
+        if node.draining_rollout_id:
+            raise NodeDrainingError(
+                f"Node {node.node_id} is draining for upgrade rollout "
+                f"{node.draining_rollout_id}; wait for the rollout to finish or retry"
+            )
 
     def _validate_engine(self, st: StageSpec, *, local_node: Node | None) -> None:
         if (
@@ -160,6 +169,7 @@ class PlanExperimentUseCase:
             node = self._repo.get_node(nid)
             if node is None:
                 raise ValueError(f"Member node not registered for service {svc.service_id}: {nid}")
+            self._reject_draining(node)
             if node.status == NodeStatus.OFFLINE:
                 raise ValueError(f"Member node is offline for service {svc.service_id}: {nid}")
             if node.status == NodeStatus.DEGRADED:
@@ -325,6 +335,7 @@ class PlanExperimentUseCase:
                 node = self._repo.get_node(st.node_id)
                 if node is None:
                     raise ValueError(f"Target node not registered: {st.node_id}")
+                self._reject_draining(node)
                 if node.status == NodeStatus.OFFLINE:
                     raise ValueError(f"Target node is offline: {st.node_id}")
                 validate_stage_target_urls(

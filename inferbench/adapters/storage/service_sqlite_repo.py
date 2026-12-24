@@ -10,7 +10,6 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
 
-from inferbench.adapters.storage.sqlite_repo import LeaseConflictError
 from inferbench.domain.inference_service import (
     InferenceService,
     IsolationPolicy,
@@ -20,6 +19,7 @@ from inferbench.domain.inference_service import (
     TargetKind,
 )
 from inferbench.domain.protocol import generate_id
+from inferbench.ports.errors import LeaseConflictError, NodeDrainingError
 
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
@@ -289,6 +289,24 @@ class SqliteServiceRepo:
                     conn.execute("DELETE FROM leases WHERE expires_at <= ?", (now_iso,))
 
                 for scope in ordered:
+                    # A rollout draining reservation blocks only new run_ids.
+                    # Existing lease renewals keep their bump-free renewal path.
+                    owns_active_scope = conn.execute(
+                        "SELECT 1 FROM lease_scopes WHERE node_id = ? AND run_id = ? "
+                        "AND expires_at > ? LIMIT 1",
+                        (scope.node_id, scope.run_id, now_iso),
+                    ).fetchone()
+                    if owns_active_scope is None:
+                        draining = conn.execute(
+                            "SELECT draining_rollout_id FROM nodes WHERE node_id = ?",
+                            (scope.node_id,),
+                        ).fetchone()
+                        if draining is not None and str(draining["draining_rollout_id"] or ""):
+                            raise NodeDrainingError(
+                                f"Node {scope.node_id} is draining for upgrade rollout "
+                                f"{draining['draining_rollout_id']}; retry after the rollout finishes"
+                            )
+
                     # 1. Check conflict against active lease_scopes on this node.
                     existing_rows = conn.execute(
                         "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ?",

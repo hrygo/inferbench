@@ -72,6 +72,13 @@ from inferbench.domain.protocol import (
     is_protocol_compatible,
     parse_protocol_version,
 )
+from inferbench.domain.upgrade import (
+    UpgradeNodeStatus,
+    UpgradeNodeTask,
+    UpgradeRollout,
+    UpgradeRolloutStatus,
+)
+from inferbench.domain.versioning import SemVer, compare_versions, is_downgrade, parse_semver
 
 __all__ = [
     "BYTES_PER_GIB",
@@ -116,6 +123,11 @@ __all__ = [
     "StageSpec",
     "StageStatus",
     "TelemetrySample",
+    "SemVer",
+    "UpgradeNodeStatus",
+    "UpgradeNodeTask",
+    "UpgradeRollout",
+    "UpgradeRolloutStatus",
     "Vendor",
     "assert_experiment_transition",
     "assert_no_raw_prompt_body",
@@ -126,14 +138,17 @@ __all__ = [
     "canonical_json_sha256",
     "compute_hbm_utilization_pct",
     "compute_prefix_cache_speedup",
+    "compare_versions",
     "estimate_kv_gib_per_request",
     "evaluate_s1_topology_ab",
     "evaluate_safety_gates",
     "generate_id",
     "is_clock_skew_excessive",
+    "is_downgrade",
     "is_protocol_compatible",
     "mib_to_gib",
     "parse_protocol_version",
+    "parse_semver",
     "percentile",
     "redact_text",
     "resolve_acceptance_criteria",

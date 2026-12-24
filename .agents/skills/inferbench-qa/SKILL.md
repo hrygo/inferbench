@@ -32,13 +32,17 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
   tests/inferbench/test_cli_and_skills.py \
   tests/inferbench/test_dsh_closed_loop.py \
   tests/inferbench/test_clean_architecture_boundaries.py
+
+# 5) 存量原地升级与 Agent 批量 OTA 专项回归
+pytest -q tests/inferbench/test_inplace_upgrade_and_ota.py \
+  tests/inferbench/test_out_of_box_installer.py
 ```
 
 涉及 `pyproject.toml` 改动时运行 `python -m build --sdist --wheel --outdir dist .` 并在仓库外干净虚拟环境按 `control`/`agent`/`analysis`/`dev` 四个 extra 独立安装冒烟。
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、73 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、78 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
@@ -47,6 +51,8 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 - `tests/inferbench/test_control_plane_observability.py`：`telemetry.db` WAL、降采样、滑动窗口进度与告警评估。
 - `tests/inferbench/test_artifact_profiles.py` & `test_full_platform_agent_bank.py`：canonical installer/agent 双阶段构建、内嵌另一架构原始字节、Control 安装自动预置两架构种子、fail-closed 与兼容 `.run` 的本地回归。
 - `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：legacy `--emit-run` 本地兼容自解压包装与既有开箱安装回归；canonical Release 不走此路径。
+- `tests/inferbench/test_inplace_upgrade_and_ota.py`：存量原地升级与免 SSH 批量 OTA 专项回归——配置继承（自定义端口/目录/HTTPS/mode/纯 `agent` 零参数）、`GET /v1/system/upgrade-readiness` 双 Token 门禁与 `403/409/422/507` 错误映射、停服原始 PID 校验（含 manager 删 PID 文件后仍存活/僵尸放行）、静态备份 `0700` 与 SQLite + `users.json` + 全量配置快照、`ROLLBACK_ARMED` / `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段回滚与 `systemctl reset-failed`、All-in-One handoff 协同回滚、`cluster_token_dependency` 拒绝个人 Token、Agent `/v1/self-upgrade` 契约/幂等/锁序/启动对账、`PACKAGE_INTEGRITY_FAILED` 与 `follow_redirects=False`、金丝雀 `skipped` 顺延与失败即刻熔断、`failure_threshold` 不覆盖 `cancelling`、CAS 排空锁与终态释放、`retry-failed` 轮换 `upgrade_id`、重启全中间态收敛。
+- `tests/inferbench/test_clean_architecture_boundaries.py`：分层依赖方向 + 受控模块 800 LOC 门禁；`agent_upgrade.py` / `agent_upgrade_runtime.py` / `agent_upgrade_support.py`、`self_upgrade.py` / `self_upgrade_runner.py` / `self_upgrade_support.py`、`cmd_api_upgrade.py` 与**全部** `inferbench/interfaces/web_ui/app*.js` 均纳入检查（新拆模块与 `app-upgrade.js`、`app-node-cards.js`、`app-compose-helpers.js` 不例外）。
 - `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
 - `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
@@ -83,6 +89,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh \
 - 默认发行资产为 7 个：wheel、sdist、x86_64/aarch64 installer 各一、x86_64/aarch64 完整 Agent 各一、`SHA256SUMS`。macOS ARM64 分析包默认不构建，仅仓库变量 `BUILD_MACOS_RELEASE=true` 时显式启用（启用后共 8 个资产）。逐资产平台、用途与验收命令见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须列出实际发布的全部资产并拒绝旧杂包。
 - GitHub CI 的 `linux-agents` 在两个原生 runner 各构建一个完整 Agent；`offline-install-smoke`（x86_64）与 `linux-installer-arm64-e2e` 在各自架构构建 canonical installer、验证另一架构内嵌 Agent 字节一致，执行隔离 Docker 冒烟和 `--network=none` 下 `evalscope`（1.16.0）/ `sglang_bench`（1.0.1）E2E。`cross-arch-agent-e2e` 在 QEMU binfmt 的真实 Docker 容器中跑通两个方向：x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent；每个方向必须验证安装后**无需上传**已列出两架构完整包，再 `deploy-agent` 选到目标架构、节点 online、node/Control `doctor --strict` PASS。
 - **重型校验先询问**：全量打包默认只执行构建、静态/单测、manifest、SHA-256 与 `tar -tzf` 归档完整性门禁。Docker、K8s 或虚拟机内的运行态安装验收属于重型校验；执行前必须询问用户是否运行，用户未明确要求时跳过，并在交付中注明未执行运行态容器验收。
+- **升级/OTA 重型验收同样先询问**：`v1.6.0 → v1.6.1` 容器内原地零参数升级（验证配置/`users.json`/历史实验/双架构种子 100% 保留）与 `x86_64` + `aarch64` + 同宿 All-in-One 多节点免 SSH 批量 OTA 属运行态重型验收，仅在用户明确要求时执行；未执行时交付必须写明“未跑运行态升级/OTA 验收”。
 - 用户明确要求并实际执行重型校验后，向被 Git 忽略的本地状态文件 `var/verification-state/inferbench-qa.jsonl` 追加一行 JSON，至少记录 `timestamp`（带时区的 ISO-8601）、`commit`、`package_version`、`artifact`、`check` 与 `result`；该文件不得提交。
 
 ```bash

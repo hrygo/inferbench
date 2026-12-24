@@ -54,7 +54,12 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("POST", "/v1/nodes/enrollment-codes/verify"),
     ("POST", "/v1/nodes/enroll"),
     ("GET", "/v1/nodes/agent-packages/{filename}/download"),
+    ("GET", "/v1/nodes/agent-packages/{package_id}/download"),
     ("POST", "/v1/nodes/deploy-agent/{deploy_id}/cancel"),
+    # Internal upgrade gate, cluster-auth download, and cache-busted Web UI entrypoints.
+    ("GET", "/v1/system/upgrade-readiness"),
+    ("GET", "/"),
+    ("GET", "/index.html"),
 }
 
 
@@ -342,8 +347,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 67)
+        self.assertEqual(len(contract["tools"]), 72)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
+        self.assertEqual(len(all_tools), 78)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
@@ -360,18 +366,22 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(tool["cli_subcommand"], api_cmds, f"{tool['name']} -> {tool['cli_subcommand']}")
 
     def test_overview_and_readme_counts_and_svg_assets(self) -> None:
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        total_tools = len(contract["tools"]) + len(contract.get("node_deploy_tools", []))
         overview = OVERVIEW_PATH.read_text(encoding="utf-8")
         self.assertIn("node_deploy_tools", overview)
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个内置 profile", overview)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("73 个 Control Plane 工具", overview)
+        self.assertIn(f"{total_tools} 个 Control Plane 工具", overview)
+        self.assertNotIn("73 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", readme)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", readme)
+        self.assertIn(f"{total_tools} 个工具接口", readme)
         for svg in re.findall(r"docs/assets/[A-Za-z0-9_.-]+\.svg", readme):
             self.assertTrue((REPO_ROOT / svg).is_file(), f"missing README asset: {svg}")
 
@@ -381,6 +391,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in sorted(SKILL_NAMES):
             self.assertIn(name, agents_md)
         self.assertIn("tool_contract.json", agents_md)
+        self.assertIn(f"{total_tools} 个工具", agents_md)
 
 
 if __name__ == "__main__":
