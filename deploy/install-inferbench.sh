@@ -198,6 +198,10 @@ done
 # --- Resolve paths first so existing *.env runtime metadata can be inherited ---
 if [[ -z "$INSTALL_ROOT" ]]; then INSTALL_ROOT="/opt/inferbench"; fi
 INSTALL_ROOT="$(absolute_path "$INSTALL_ROOT")"
+if [[ -z "$ENV_DIR" && -n "${INFERBENCH_ENV_DIR:-}" ]]; then
+  ENV_DIR="${INFERBENCH_ENV_DIR}"
+  ENV_DIR_EXPLICIT="1"
+fi
 if [[ -z "$ENV_DIR" ]]; then
   if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then
     ENV_DIR="/etc/inferbench"

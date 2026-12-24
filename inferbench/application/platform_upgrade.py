@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -389,14 +390,16 @@ class PlatformUpgradeService:
                     hasher.update(chunk)
                     fh.write(chunk)
                 fh.flush()
-                os.fsync(fh.fileno())
+                await asyncio.to_thread(os.fsync, fh.fileno())
             if total_bytes == 0:
                 raise PlatformUpgradeError(
                     "EMPTY_PACKAGE",
                     "Uploaded installer package is empty",
                     status_code=422,
                 )
-            inspected = _inspect_installer_tarball(tmp, expected_arch=expected_arch)
+            inspected = await asyncio.to_thread(
+                _inspect_installer_tarball, tmp, expected_arch=expected_arch
+            )
             os.chmod(tmp, 0o644)
             os.replace(tmp, dest)
         except Exception:

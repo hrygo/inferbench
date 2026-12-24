@@ -1600,4 +1600,30 @@ def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
         res_node = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
         assert res_node.returncode == 0, res_node.stderr
 
+    # 4. Round-2 zero-friction guards: async offload on upload validation, CLI 300s default wait,
+    # INFERBENCH_ENV_DIR inheritance in install-inferbench.sh, and UI double-submit/401/90s guards
+    plat_py = (REPO_ROOT / "inferbench/application/platform_upgrade.py").read_text(encoding="utf-8")
+    assert "await asyncio.to_thread(os.fsync" in plat_py
+    assert "await asyncio.to_thread(" in plat_py and "_inspect_installer_tarball" in plat_py
+
+    inst_sh = (REPO_ROOT / "deploy/install-inferbench.sh").read_text(encoding="utf-8")
+    assert 'if [[ -z "$ENV_DIR" && -n "${INFERBENCH_ENV_DIR:-}" ]]; then' in inst_sh
+
+    import argparse
+
+    from inferbench.interfaces.cli.cmd_api_upgrade import register_upgrade_api_subparsers
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="api_action")
+    register_upgrade_api_subparsers(sub, lambda a: a)
+    ns_up = parser.parse_args(["platform-upgrade", "--package-filename", "pkg.tar.gz"])
+    ns_st = parser.parse_args(["platform-upgrade-status"])
+    assert ns_up.max_wait == 300.0
+    assert ns_st.max_wait == 300.0
+
+    assert "platformUpgradeState.starting" in pu_js
+    assert "err.status === 401 || err.status === 403" in pu_js
+    assert "disconnectedCount >= 36" in pu_js
+
+
 
