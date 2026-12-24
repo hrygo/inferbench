@@ -621,11 +621,47 @@ class PlatformUpgradeService:
         )
         return dict(state)
 
-    def _build_worker_config(self, state: dict[str, Any], package_path: Path) -> dict[str, Any]:
+    def _worker_lock_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f".plat_worker_{upgrade_id}.lock").resolve()
+
+    def _worker_fallback_path(self, upgrade_id: str) -> Path:
+        return (self.state_dir / f".plat_worker_{upgrade_id}.fallback.json").resolve()
+
+    def _is_worker_lock_held(self, upgrade_id: str) -> bool:
+        lock_path = self._worker_lock_path(upgrade_id)
+        if not lock_path.is_file():
+            return False
+        try:
+            import fcntl
+        except ImportError:  # pragma: no cover
+            return False
+        try:
+            fd = os.open(str(lock_path), os.O_RDWR)
+        except OSError:
+            return False
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
+
+    def _build_worker_config(
+        self,
+        state: dict[str, Any],
+        package_path: Path,
+        *,
+        detached_as_root: bool = False,
+    ) -> dict[str, Any]:
         upgrade_id = str(state["upgrade_id"])
         control_url = _default_control_url()
         finalize_url = f"{control_url}/v1/system/platform-upgrade/finalize"
-        use_sudo = not (callable(getattr(os, "geteuid", None)) and os.geteuid() == 0)
+        is_root = callable(getattr(os, "geteuid", None)) and os.geteuid() == 0
+        use_sudo = not (is_root or detached_as_root)
         installer_args: list[str] = [
             "--kit-tar",
             str(package_path.resolve()),
@@ -644,13 +680,16 @@ class PlatformUpgradeService:
         service_manager = os.environ.get("INFERBENCH_SERVICE_MANAGER", "").strip()
         if service_manager in {"auto", "systemd", "process", "none"}:
             installer_args.extend(["--service-manager", service_manager])
+        tmp_base = (self.state_dir / ".plat_tmp").resolve()
         return {
             "upgrade_id": upgrade_id,
             "package_path": str(package_path.resolve()),
             "finalize_url": finalize_url,
             "token_file": str((self.state_dir / f".plat_token_{upgrade_id}").resolve()),
             "log_file": str((self.state_dir / f"platform_upgrade_{upgrade_id}.log").resolve()),
-            "tmp_base": str(Path(tempfile.gettempdir())),
+            "lock_file": str(self._worker_lock_path(upgrade_id)),
+            "fallback_file": str(self._worker_fallback_path(upgrade_id)),
+            "tmp_base": str(tmp_base),
             "use_sudo": use_sudo,
             "installer_args": installer_args,
         }
@@ -672,14 +711,32 @@ class PlatformUpgradeService:
             "import urllib.error\n"
             "import urllib.request\n"
             "from pathlib import Path\n\n"
+            "try:\n"
+            "    import fcntl\n"
+            "except ImportError:\n"
+            "    fcntl = None  # type: ignore[assignment]\n\n"
             f"CFG = json.loads({cfg_json!r})\n\n"
             "def _redact(text: str, token: str) -> str:\n"
             "    out = text\n"
             "    if token:\n"
             "        out = out.replace(token, '***')\n"
-            "    out = re.sub(r'\\b(?:ib|ibnode)_[A-Za-z0-9._-]+\\b', '***', out)\n"
-            "    out = re.sub(r'(?i)(X-Cluster-Token\\s*[:=]\\s*)\\S+', r'\\1***', out)\n"
-            "    return out[-4000:]\n\n"
+            "    out = re.sub(r'(?i)(Authorization\\s*:\\s*Bearer\\s+)\\S+', r'\\1***', out)\n"
+            "    out = re.sub(\n"
+            "        r'(?i)([\"\\']?(?:X-Cluster-Token|cluster_token|password|secret|api[_-]?key)[\"\\']?\\s*[:=]\\s*[\"\\']?)[^\\s\"\\',}]+',\n"
+            "        r'\\1***',\n"
+            "        out,\n"
+            "    )\n"
+            "    out = re.sub(r'(?i)([?&](?:token|key|secret)=)[^&\\s]+', r'\\1***', out)\n"
+            "    out = re.sub(r'\\b(?:ib|ibnode)_[A-Za-z0-9._-]{8,}\\b', '***', out)\n"
+            "    return out\n\n"
+            "def _open_private_log(log_file: Path):\n"
+            "    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, 'O_NOFOLLOW', 0)\n"
+            "    fd = os.open(str(log_file), flags, 0o600)\n"
+            "    try:\n"
+            "        os.fchmod(fd, 0o600)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    return os.fdopen(fd, 'a', encoding='utf-8')\n\n"
             "def _extract_unified_installer(package_path: Path, workdir: Path) -> Path | None:\n"
             "    with tarfile.open(package_path, 'r:gz') as tf:\n"
             "        for member in tf.getmembers():\n"
@@ -695,14 +752,39 @@ class PlatformUpgradeService:
             "                os.chmod(target, 0o700)\n"
             "                return target\n"
             "    return None\n\n"
+            "def _write_fallback(fallback_file: Path, data: dict) -> None:\n"
+            "    tmp = fallback_file.with_suffix('.tmp')\n"
+            "    flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, 'O_NOFOLLOW', 0)\n"
+            "    fd = os.open(str(tmp), flags, 0o600)\n"
+            "    with os.fdopen(fd, 'w', encoding='utf-8') as fh:\n"
+            "        json.dump(data, fh, ensure_ascii=False)\n"
+            "    os.replace(tmp, fallback_file)\n\n"
             "def main() -> int:\n"
             "    upgrade_id = str(CFG['upgrade_id'])\n"
             "    package_path = Path(str(CFG['package_path']))\n"
             "    finalize_url = str(CFG['finalize_url'])\n"
             "    token_file = Path(str(CFG['token_file']))\n"
             "    log_file = Path(str(CFG['log_file']))\n"
+            "    lock_file = Path(str(CFG['lock_file']))\n"
+            "    fallback_file = Path(str(CFG['fallback_file']))\n"
+            "    tmp_base = Path(str(CFG['tmp_base']))\n"
+            "    tmp_base.mkdir(parents=True, exist_ok=True)\n"
+            "    try:\n"
+            "        os.chmod(tmp_base, 0o700)\n"
+            "    except OSError:\n"
+            "        pass\n"
+            "    lock_fd = None\n"
+            "    try:\n"
+            "        lock_fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "        if fcntl is not None:\n"
+            "            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+            "        os.ftruncate(lock_fd, 0)\n"
+            "        os.write(lock_fd, f'{os.getpid()}\\n'.encode('ascii'))\n"
+            "    except OSError:\n"
+            "        pass\n\n"
             "    token = token_file.read_text(encoding='utf-8').strip() if token_file.is_file() else ''\n"
-            "    workdir = Path(tempfile.mkdtemp(prefix=f'inferbench-plat-{upgrade_id}-', dir=str(CFG['tmp_base'])))\n"
+            "    workdir = Path(tempfile.mkdtemp(prefix=f'plat-{upgrade_id}-', dir=str(tmp_base)))\n"
+            "    os.chmod(workdir, 0o700)\n"
             "    status = 'succeeded'\n"
             "    error_code = ''\n"
             "    error_message = ''\n"
@@ -712,26 +794,38 @@ class PlatformUpgradeService:
             "            status = 'failed'\n"
             "            error_code = 'MISSING_UNIFIED_INSTALLER'\n"
             "            error_message = 'install-inferbench.sh not found in installer archive'\n"
-            "            with log_file.open('a', encoding='utf-8') as lf:\n"
+            "            with _open_private_log(log_file) as lf:\n"
             "                lf.write(error_message + '\\n')\n"
             "        else:\n"
             "            cmd: list[str] = []\n"
             "            if bool(CFG.get('use_sudo')):\n"
             "                cmd.extend(['sudo', '-n'])\n"
             "            cmd.extend(['bash', str(installer), *[str(a) for a in CFG['installer_args']]])\n"
-            "            with log_file.open('a', encoding='utf-8') as lf:\n"
-            "                proc = subprocess.run(cmd, stdout=lf, stderr=subprocess.STDOUT, check=False)\n"
-            "            if proc.returncode != 0:\n"
+            "            proc = subprocess.Popen(\n"
+            "                cmd,\n"
+            "                stdout=subprocess.PIPE,\n"
+            "                stderr=subprocess.STDOUT,\n"
+            "                text=True,\n"
+            "                encoding='utf-8',\n"
+            "                errors='replace',\n"
+            "            )\n"
+            "            with _open_private_log(log_file) as lf:\n"
+            "                assert proc.stdout is not None\n"
+            "                for line in proc.stdout:\n"
+            "                    lf.write(_redact(line, token))\n"
+            "                    lf.flush()\n"
+            "            rc = proc.wait()\n"
+            "            if rc != 0:\n"
             "                status = 'failed'\n"
             "                error_code = 'INSTALLER_FAILED'\n"
-            "                error_message = f'install-inferbench.sh exited with code {proc.returncode}'\n"
+            "                error_message = f'install-inferbench.sh exited with code {rc}'\n"
             "    except Exception as exc:\n"
             "        status = 'failed'\n"
             "        error_code = 'WORKER_EXCEPTION'\n"
-            "        error_message = str(exc)\n"
+            "        error_message = _redact(str(exc), token)\n"
             "        try:\n"
-            "            with log_file.open('a', encoding='utf-8') as lf:\n"
-            "                lf.write(f'worker exception: {exc}\\n')\n"
+            "            with _open_private_log(log_file) as lf:\n"
+            "                lf.write(f'worker exception: {error_message}\\n')\n"
             "        except OSError:\n"
             "            pass\n"
             "    finally:\n"
@@ -744,21 +838,20 @@ class PlatformUpgradeService:
             "    try:\n"
             "        if log_file.is_file():\n"
             "            raw_log = log_file.read_bytes()[-16384:].decode('utf-8', errors='replace')\n"
-            "            output_tail = _redact(raw_log, token)\n"
+            "            output_tail = _redact(raw_log, token)[-4000:]\n"
             "    except OSError:\n"
             "        output_tail = ''\n\n"
-            "    payload = json.dumps(\n"
-            "        {\n"
-            "            'upgrade_id': upgrade_id,\n"
-            "            'status': status,\n"
-            "            'error_code': error_code,\n"
-            "            'error_message': error_message,\n"
-            "            'output_tail': output_tail,\n"
-            "        },\n"
-            "        ensure_ascii=False,\n"
-            "    ).encode('utf-8')\n"
+            "    result_obj = {\n"
+            "        'upgrade_id': upgrade_id,\n"
+            "        'status': status,\n"
+            "        'error_code': error_code,\n"
+            "        'error_message': error_message,\n"
+            "        'output_tail': output_tail,\n"
+            "    }\n"
+            "    payload = json.dumps(result_obj, ensure_ascii=False).encode('utf-8')\n"
             "    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))\n"
-            "    for _ in range(15):\n"
+            "    delivered = False\n"
+            "    for _ in range(30):\n"
             "        req = urllib.request.Request(\n"
             "            finalize_url,\n"
             "            data=payload,\n"
@@ -768,10 +861,30 @@ class PlatformUpgradeService:
             "        try:\n"
             "            with opener.open(req, timeout=10.0) as resp:\n"
             "                if 200 <= resp.status < 300:\n"
+            "                    delivered = True\n"
             "                    break\n"
             "        except (urllib.error.URLError, OSError):\n"
             "            pass\n"
-            "        time.sleep(2.0)\n\n"
+            "        time.sleep(2.0)\n"
+            "    if not delivered:\n"
+            "        try:\n"
+            "            _write_fallback(fallback_file, result_obj)\n"
+            "        except OSError:\n"
+            "            pass\n\n"
+            "    if lock_fd is not None:\n"
+            "        try:\n"
+            "            if fcntl is not None:\n"
+            "                fcntl.flock(lock_fd, fcntl.LOCK_UN)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "        try:\n"
+            "            os.close(lock_fd)\n"
+            "        except OSError:\n"
+            "            pass\n"
+            "    try:\n"
+            "        lock_file.unlink(missing_ok=True)\n"
+            "    except OSError:\n"
+            "        pass\n"
             "    try:\n"
             "        Path(__file__).unlink(missing_ok=True)\n"
             "    except OSError:\n"
@@ -781,10 +894,70 @@ class PlatformUpgradeService:
             "    raise SystemExit(main())\n"
         )
 
+    def _build_launch_command(
+        self,
+        upgrade_id: str,
+        helper_path: Path,
+        *,
+        is_root: bool,
+        has_systemd: bool,
+        systemd_run_bin: str | None,
+        sudo_bin: str | None,
+        py_exec: str,
+    ) -> tuple[list[str], bool]:
+        """Return ``(launch_cmd, detached_as_root)`` ensuring cgroup isolation under systemd."""
+        unit_name = f"inferbench-plat-{upgrade_id}"
+        if has_systemd and systemd_run_bin:
+            if is_root:
+                return (
+                    [
+                        systemd_run_bin,
+                        "--quiet",
+                        "--no-block",
+                        "--collect",
+                        f"--unit={unit_name}",
+                        py_exec,
+                        str(helper_path),
+                    ],
+                    True,
+                )
+            if sudo_bin:
+                return (
+                    [
+                        sudo_bin,
+                        "-n",
+                        systemd_run_bin,
+                        "--quiet",
+                        "--no-block",
+                        "--collect",
+                        f"--unit={unit_name}",
+                        py_exec,
+                        str(helper_path),
+                    ],
+                    True,
+                )
+        return ([py_exec, str(helper_path)], is_root)
+
     def _default_launch_upgrade(self, state: dict[str, Any], package_path: Path) -> None:
         """Spawn a detached stdlib-only Python worker outside the control plane cgroup."""
         upgrade_id = str(state["upgrade_id"])
-        config = self._build_worker_config(state, package_path)
+        is_root = callable(getattr(os, "geteuid", None)) and os.geteuid() == 0
+        has_systemd = Path("/run/systemd/system").is_dir()
+        systemd_run_bin = shutil.which("systemd-run")
+        sudo_bin = shutil.which("sudo")
+        py_exec = sys.executable or shutil.which("python3") or "python3"
+        helper_path = self.state_dir / f".plat_worker_{upgrade_id}.py"
+
+        cmd, detached_as_root = self._build_launch_command(
+            upgrade_id,
+            helper_path,
+            is_root=is_root,
+            has_systemd=has_systemd,
+            systemd_run_bin=systemd_run_bin,
+            sudo_bin=sudo_bin,
+            py_exec=py_exec,
+        )
+        config = self._build_worker_config(state, package_path, detached_as_root=detached_as_root)
         token_file = Path(str(config["token_file"]))
         token_file.write_text(self._cluster_token, encoding="utf-8")
         try:
@@ -792,36 +965,24 @@ class PlatformUpgradeService:
         except OSError:
             pass
 
-        helper_path = self.state_dir / f".plat_worker_{upgrade_id}.py"
         helper_path.write_text(self._render_worker_script(config), encoding="utf-8")
         os.chmod(helper_path, 0o700)
 
-        py_exec = sys.executable or shutil.which("python3") or "python3"
-        if (
-            callable(getattr(os, "geteuid", None))
-            and os.geteuid() == 0
-            and Path("/run/systemd/system").is_dir()
-            and shutil.which("systemd-run")
-        ):
-            unit_name = f"inferbench-plat-{upgrade_id}"
-            if shutil.which("systemctl"):
+        if has_systemd and systemd_run_bin and shutil.which("systemctl"):
+            unit_name = f"inferbench-plat-{upgrade_id}.service"
+            reset_cmd = (
+                ["systemctl", "reset-failed", unit_name]
+                if is_root
+                else ([sudo_bin, "-n", "systemctl", "reset-failed", unit_name] if sudo_bin else None)
+            )
+            if reset_cmd:
                 subprocess.run(
-                    ["systemctl", "reset-failed", f"{unit_name}.service"],
+                    reset_cmd,
                     stdout=subprocess.DEVNULL,
                     stderr=subprocess.DEVNULL,
                     check=False,
                 )
-            cmd = [
-                "systemd-run",
-                "--quiet",
-                "--no-block",
-                "--collect",
-                f"--unit={unit_name}",
-                py_exec,
-                str(helper_path),
-            ]
-        else:
-            cmd = [py_exec, str(helper_path)]
+
         subprocess.Popen(
             cmd,
             stdout=subprocess.DEVNULL,
@@ -861,8 +1022,12 @@ class PlatformUpgradeService:
 
     def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         upgrade_id = str(payload.get("upgrade_id") or "").strip()
-        if not upgrade_id:
-            raise PlatformUpgradeError("INVALID_REQUEST", "upgrade_id is required", status_code=422)
+        if not upgrade_id or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", upgrade_id):
+            raise PlatformUpgradeError(
+                "INVALID_REQUEST",
+                "upgrade_id is required and must match [A-Za-z0-9_-]{1,64}",
+                status_code=422,
+            )
         status = str(payload.get("status") or "succeeded").strip().lower()
         if status not in TERMINAL_PLATFORM_UPGRADE_STATUSES:
             raise PlatformUpgradeError(
@@ -913,24 +1078,43 @@ class PlatformUpgradeService:
             if str(state.get("status") or "").lower() not in ACTIVE_PLATFORM_UPGRADE_STATUSES:
                 return None
 
+            upgrade_id = str(state.get("upgrade_id") or "").strip()
             now_dt = datetime.now(timezone.utc)
             now_iso = now_dt.isoformat(timespec="seconds")
-            target_version = str(state.get("target_version") or "")
-            if target_version and target_version == __version__:
-                state["status"] = "succeeded"
-                state["phase"] = "completed_reconciled"
-                state["new_version"] = __version__
-                state["updated_at"] = now_iso
-                state["finished_at"] = now_iso
-                self._maybe_trigger_agent_ota(state)
-                self._save_state(state)
-                self._emit(
-                    "platform_upgrade_reconciled",
-                    upgrade_id=state.get("upgrade_id"),
-                    status="succeeded",
-                    rollout_id=state.get("rollout_id"),
-                )
-                return dict(state)
+
+            # 1. If the worker finished while HTTP finalize failed, apply its fallback report.
+            if upgrade_id:
+                fb_path = self._worker_fallback_path(upgrade_id)
+                if fb_path.is_file():
+                    try:
+                        fb = json.loads(fb_path.read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        fb = None
+                    try:
+                        fb_path.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                    if isinstance(fb, dict) and str(fb.get("status") or "").lower() in TERMINAL_PLATFORM_UPGRADE_STATUSES:
+                        status = str(fb["status"]).lower()
+                        state["status"] = status
+                        state["phase"] = "completed_fallback" if status == "succeeded" else status
+                        state["new_version"] = __version__
+                        state["error_code"] = str(fb.get("error_code") or "")
+                        state["error_message"] = str(fb.get("error_message") or "")
+                        if fb.get("output_tail") is not None:
+                            state["output_tail"] = str(fb.get("output_tail") or "")[-4000:]
+                        state["updated_at"] = now_iso
+                        state["finished_at"] = now_iso
+                        if status == "succeeded":
+                            self._maybe_trigger_agent_ota(state)
+                        self._save_state(state)
+                        self._emit(
+                            "platform_upgrade_reconciled",
+                            upgrade_id=upgrade_id,
+                            status=status,
+                            rollout_id=state.get("rollout_id"),
+                        )
+                        return dict(state)
 
             started_raw = str(state.get("started_at") or "")
             elapsed = 0.0
@@ -942,6 +1126,32 @@ class PlatformUpgradeService:
                     elapsed = max(0.0, (now_dt - dt).total_seconds())
                 except ValueError:
                     elapsed = self._stale_timeout_sec + 1.0
+
+            # 2. If the detached worker is still running (e.g., All-in-One step [2/3]/[3/3]/[finalize]),
+            # DO NOT prematurely mark succeeded or trigger Agent OTA; wait for worker finalize.
+            if upgrade_id and self._is_worker_lock_held(upgrade_id) and elapsed < self._stale_timeout_sec:
+                state["phase"] = "control_restarted_awaiting_finalize"
+                state["updated_at"] = now_iso
+                self._save_state(state)
+                return dict(state)
+
+            target_version = str(state.get("target_version") or "")
+            if target_version and target_version == __version__:
+                state["status"] = "succeeded"
+                state["phase"] = "completed_reconciled"
+                state["new_version"] = __version__
+                state["updated_at"] = now_iso
+                state["finished_at"] = now_iso
+                self._maybe_trigger_agent_ota(state)
+                self._save_state(state)
+                self._emit(
+                    "platform_upgrade_reconciled",
+                    upgrade_id=upgrade_id,
+                    status="succeeded",
+                    rollout_id=state.get("rollout_id"),
+                )
+                return dict(state)
+
             if elapsed >= self._stale_timeout_sec:
                 state["status"] = "failed"
                 state["phase"] = "reconciled_timeout"
@@ -954,7 +1164,7 @@ class PlatformUpgradeService:
                 self._save_state(state)
                 self._emit(
                     "platform_upgrade_reconciled",
-                    upgrade_id=state.get("upgrade_id"),
+                    upgrade_id=upgrade_id,
                     status="failed",
                 )
                 return dict(state)

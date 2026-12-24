@@ -212,15 +212,17 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
             "allow_downgrade": bool(args.allow_downgrade),
         }
         result = client.start_platform_upgrade(payload)
-        if bool(args.wait):
+        waited = bool(args.wait)
+        if waited:
             result = client.wait_platform_upgrade(max_wait=float(args.max_wait))
-        return result, _platform_upgrade_exit_code(result)
+        return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=False)
     if action == "platform-upgrade-status":
-        if bool(args.wait):
+        waited = bool(args.wait)
+        if waited:
             result = client.wait_platform_upgrade(max_wait=float(args.max_wait))
         else:
             result = client.get_platform_upgrade_status()
-        return result, _platform_upgrade_exit_code(result)
+        return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=True)
     raise ValueError(f"Unsupported upgrade api action: {action}")
 
 
@@ -233,10 +235,23 @@ def _rollout_exit_code(result: Any) -> int:
     return 1
 
 
-def _platform_upgrade_exit_code(result: Any) -> int:
+def _platform_upgrade_exit_code(
+    result: Any,
+    *,
+    waited: bool = False,
+    allow_idle: bool = False,
+) -> int:
     if not isinstance(result, dict):
         return 0
     status = str(result.get("status") or "").strip().lower()
+    if waited:
+        if result.get("timed_out"):
+            return 124
+        if status == "succeeded" or (allow_idle and status == "idle"):
+            return 0
+        if status in {"launching", "running", "restarting"}:
+            return 124
+        return 1
     if not status or status in _PLATFORM_UPGRADE_SUCCESS_STATES:
         return 0
     return 1

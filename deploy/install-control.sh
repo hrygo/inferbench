@@ -100,6 +100,7 @@ Options:
   --version <ID>                Release directory identifier
   --allow-non-root              Permit custom non-root install paths
   --force-restart-running       Override fail-closed upgrade readiness gate
+  --platform-upgrade-id <ID>    Platform upgrade job ID for self-upgrade gate bypass
   --defer-finalize              Delay Agent-bank seeding until --finalize-handoff
   --handoff-file <PATH>         Persist transaction metadata for All-in-One coordination
   --finalize-handoff <PATH>     Seed Agent packages and prune after Agent verification
@@ -1135,6 +1136,10 @@ case "$SERVICE_MANAGER" in
 esac
 if ! [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || (( KEEP_RELEASES < 1 )); then
   echo "ERROR: --keep-releases must be a positive integer, got: ${KEEP_RELEASES}" >&2
+  exit 2
+fi
+if [[ -n "$PLATFORM_UPGRADE_ID" ]] && ! [[ "$PLATFORM_UPGRADE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "ERROR: --platform-upgrade-id must match [A-Za-z0-9_-]{1,64}, got: ${PLATFORM_UPGRADE_ID}" >&2
   exit 2
 fi
 

@@ -89,6 +89,7 @@ Shared options:
   --purge                       With --uninstall, also remove data and env files
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
   --version <ID>                Release identifier prefix
+  --platform-upgrade-id <ID>    Internal platform upgrade correlation ID
   --allow-non-root              Permit custom non-root install paths
 
 Control options (all/control):

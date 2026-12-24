@@ -43,6 +43,7 @@ function _puStatusLabel(st) {
       launching: "启动升级任务",
       installing: "执行控制面升级",
       restarting: "控制面重启中",
+      control_restarted_awaiting_finalize: "控制面已重启，等待本机收口校验",
       verifying: "校验升级结果",
     };
     return phaseMap[phase] || "升级执行中";

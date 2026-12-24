@@ -453,7 +453,8 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
     with TestClient(create_control_fastapi_app(svc)) as client:
         resp = client.get("/")
         assert resp.status_code == 200
-        assert f"app-platform-upgrade.js?v={__version__}-20261224r1" in resp.text
+        assert f"app-platform-upgrade.js?v={__version__}-20261224r2" in resp.text
+        assert f"app-upgrade.js?v={__version__}-20261224r37" in resp.text
         assert f"app-core.js?v={__version__}-20261224r35" in resp.text
 
 
@@ -735,3 +736,351 @@ def test_p0_2_control_upgrade_gate_self_upgrade_bypass_and_fail_closed(tmp_path:
     )
     assert r_busy.returncode == 3
     assert "running_experiments=1" in r_busy.stderr
+
+
+def test_egm_b1_reconcile_waits_for_live_worker_lock_and_applies_fallback(tmp_path: Path) -> None:
+    import fcntl
+    from datetime import datetime, timezone
+
+    svc = _make_service(tmp_path)
+    ota_calls: list[dict[str, Any]] = []
+    svc.platform_upgrade._trigger_agent_ota_fn = lambda payload, actor, idem: (  # type: ignore[method-assign]
+        ota_calls.append(dict(payload)) or {"rollout_id": "r_1"},
+        True,
+    )
+    state_file = tmp_path / "control" / "platform_upgrade_state.json"
+    now_iso = datetime.now(timezone.utc).isoformat()
+
+    # 1. Worker holds flock: startup reconcile must NOT mark succeeded or fire Agent OTA
+    upgrade_id = "plat_live_worker_1"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id,
+                "status": "running",
+                "phase": "launching",
+                "target_version": __version__,
+                "auto_upgrade_agents": True,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock_path = svc.platform_upgrade._worker_lock_path(upgrade_id)
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            svc.reconcile_platform_upgrade_on_startup()
+            st = svc.get_platform_upgrade_status()
+            assert st["status"] == "running"
+            assert st["phase"] == "control_restarted_awaiting_finalize"
+            assert not ota_calls
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    # 2. Worker exited and left a fallback report (e.g. rollback after HTTP finalize failed)
+    fb_path = svc.platform_upgrade._worker_fallback_path(upgrade_id)
+    fb_path.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id,
+                "status": "rolled_back",
+                "error_code": "LOCAL_AGENT_FAILED",
+                "error_message": "local agent failed",
+                "output_tail": "rollback ok",
+            }
+        ),
+        encoding="utf-8",
+    )
+    svc.reconcile_platform_upgrade_on_startup()
+    st_fb = svc.get_platform_upgrade_status()
+    assert st_fb["status"] == "rolled_back"
+    assert st_fb["error_message"] == "local agent failed"
+    assert not fb_path.exists()
+    assert not ota_calls
+
+    # 3. Worker lock NOT held & no fallback -> falls back to version-match reconciliation
+    upgrade_id2 = "plat_no_lock_2"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id2,
+                "status": "running",
+                "phase": "control_restarted_awaiting_finalize",
+                "target_version": __version__,
+                "auto_upgrade_agents": True,
+                "started_at": now_iso,
+                "updated_at": now_iso,
+            }
+        ),
+        encoding="utf-8",
+    )
+    svc.reconcile_platform_upgrade_on_startup()
+    st2 = svc.get_platform_upgrade_status()
+    assert st2["status"] == "succeeded"
+    assert len(ota_calls) == 1
+
+
+def test_egm_b2_cli_wait_exit_codes_and_reconnect_polling() -> None:
+    import argparse
+
+    from inferbench.interfaces.cli.cmd_api_upgrade import (
+        dispatch_upgrade_api,
+        register_upgrade_api_subparsers,
+    )
+    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="api_action")
+    register_upgrade_api_subparsers(sub, lambda a: a)
+
+    class _TimeoutStub:
+        def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+            return {"status": "running", "upgrade_id": "plat_t1"}
+
+        def wait_platform_upgrade(self, **kwargs: Any) -> dict[str, Any]:
+            return {"status": "running", "upgrade_id": "plat_t1", "timed_out": True}
+
+        def get_platform_upgrade_status(self) -> dict[str, Any]:
+            return {"status": "idle"}
+
+    ns_wait = parser.parse_args(["platform-upgrade", "--package-filename", "pkg.tar.gz", "--wait"])
+    payload, rc = dispatch_upgrade_api(_TimeoutStub(), ns_wait)
+    assert rc == 124
+    assert payload["timed_out"] is True
+
+    ns_status_wait = parser.parse_args(["platform-upgrade-status", "--wait"])
+    _, rc_st_timeout = dispatch_upgrade_api(_TimeoutStub(), ns_status_wait)
+    assert rc_st_timeout == 124
+
+    # Idle status returns 0 for platform-upgrade-status --wait
+    class _IdleStub:
+        def wait_platform_upgrade(self, **kwargs: Any) -> dict[str, Any]:
+            return {"status": "idle"}
+
+    _, rc_idle = dispatch_upgrade_api(_IdleStub(), ns_status_wait)
+    assert rc_idle == 0
+
+    # ControlPlaneHttpClient.wait_platform_upgrade tolerates 0/502/503/504 during restart
+    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
+    responses: list[Any] = [
+        ControlApiError(0, "connection refused"),
+        ControlApiError(502, "bad gateway"),
+        {"status": "running", "upgrade_id": "plat_poll"},
+        {"status": "succeeded", "upgrade_id": "plat_poll"},
+    ]
+
+    def _fake_status() -> dict[str, Any]:
+        item = responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    client.get_platform_upgrade_status = _fake_status  # type: ignore[method-assign]
+    final = client.wait_platform_upgrade(max_wait=5.0, poll_interval_sec=0.01)
+    assert final["status"] == "succeeded"
+
+
+def test_egm_b3_non_root_systemd_uses_sudo_systemd_run(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    cmd, detached_as_root = svc.platform_upgrade._build_launch_command(
+        "plat_nonroot_1",
+        tmp_path / "worker.py",
+        is_root=False,
+        has_systemd=True,
+        systemd_run_bin="/usr/bin/systemd-run",
+        sudo_bin="/usr/bin/sudo",
+        py_exec="/usr/bin/python3",
+    )
+    assert detached_as_root is True
+    assert cmd[:3] == ["/usr/bin/sudo", "-n", "/usr/bin/systemd-run"]
+    assert "--unit=inferbench-plat-plat_nonroot_1" in cmd
+
+    arch = _host_arch()
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(_build_installer_tarball(version="1.7.0", arch=arch))
+    cfg = svc.platform_upgrade._build_worker_config(
+        {"upgrade_id": "plat_nonroot_1"},
+        pkg_path,
+        detached_as_root=True,
+    )
+    assert cfg["use_sudo"] is False
+
+
+def test_egm_b4_worker_log_mode_0600_and_redaction_on_disk(tmp_path: Path, monkeypatch: Any) -> None:
+    import os
+    import stat
+    import subprocess
+    import sys
+
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18801")
+    svc = _make_service(tmp_path)
+    fake_installer = (
+        "#!/usr/bin/env bash\n"
+        "echo 'Authorization: Bearer tok_secret_bearer_999'\n"
+        "echo '{\"X-Cluster-Token\": \"secret_hdr_val\"}'\n"
+        "echo 'https://cp.local/v1/x?token=query_secret_1&ok=1'\n"
+        "echo 'password=my_db_pass_123 ibnode_nodekey_abcdef01'\n"
+        "exit 0\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_installer},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_redact_1"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker_redact.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+
+    site_dir = tmp_path / "site_redact"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import urllib.request\n"
+        "class _R:\n"
+        "    status = 200\n"
+        "    def __enter__(self): return self\n"
+        "    def __exit__(self, *a): return False\n"
+        "    def read(self): return b'{}'\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0): return _R()\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(worker_path)],
+        env={**os.environ, "PYTHONPATH": str(site_dir)},
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 0
+    log_file = Path(str(cfg["log_file"]))
+    assert log_file.is_file()
+    assert stat.S_IMODE(log_file.stat().st_mode) == 0o600
+    disk_log = log_file.read_text(encoding="utf-8")
+    for secret in (
+        "tok_secret_bearer_999",
+        "secret_hdr_val",
+        "query_secret_1",
+        "my_db_pass_123",
+        "ibnode_nodekey_abcdef01",
+    ):
+        assert secret not in disk_log, f"Leaked secret {secret!r} in log file"
+    assert "***" in disk_log
+
+    # Malformed upgrade_id rejected by finalize_platform_upgrade
+    try:
+        svc.finalize_platform_upgrade({"upgrade_id": "../evil", "status": "succeeded"})
+        raise AssertionError("Expected INVALID_REQUEST")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "INVALID_REQUEST"
+
+
+def test_egm_b5_cli_upload_uses_streaming_not_read_bytes(tmp_path: Path, monkeypatch: Any) -> None:
+    from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
+
+    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
+    pkg.write_bytes(b"dummy-tarball-payload")
+    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
+    called: list[tuple[str, Path]] = []
+
+    def _fake_stream(path: str, file_path: Path, **kwargs: Any) -> dict[str, Any]:
+        called.append((path, file_path))
+        return {"filename": file_path.name, "path": str(file_path)}
+
+    client.upload_file_stream = _fake_stream  # type: ignore[method-assign]
+    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read_bytes must not be called")))
+
+    res = client.upload_installer_package(pkg)
+    assert res["filename"] == pkg.name
+    assert len(called) == 1
+    assert "/v1/system/installer-packages/upload" in called[0][0]
+
+
+def test_egm_js_actor_header_and_shell_upgrade_id_forwarding(tmp_path: Path) -> None:
+    import shutil
+    import subprocess
+
+    # 1. JS runtime check for _puSafeActorHeader
+    node_bin = shutil.which("node")
+    if node_bin:
+        pu_js = (REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js").read_text(encoding="utf-8")
+        start = pu_js.index("function _puSafeActorHeader()")
+        end = pu_js.index("\n}\n", start) + 3
+        fn_src = pu_js[start:end]
+        script = (
+            fn_src
+            + "globalThis.state = { currentUser: '管理员' };"
+            + "if (_puSafeActorHeader() !== 'human') process.exit(11);"
+            + "globalThis.state = { currentUser: 'ops-admin' };"
+            + "if (_puSafeActorHeader() !== 'ops-admin') process.exit(12);"
+            + "globalThis.state = { currentUser: '  ' };"
+            + "if (_puSafeActorHeader() !== 'human') process.exit(13);"
+        )
+        res_node = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert res_node.returncode == 0, res_node.stderr
+
+    # 2. Shell forwarding: install-inferbench.sh extracts & forwards --platform-upgrade-id to install-control.sh
+    captured = tmp_path / "ctrl_args.txt"
+    stub_ctrl = f"#!/usr/bin/env bash\nprintf '%s\\n' \"$@\" > {captured}\nexit 0\n".encode("utf-8")
+    dummy_tar = tmp_path / "dummy.tar.gz"
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for rel_name, data in (
+            ("deploy/install-control.sh", stub_ctrl),
+            ("deploy/bootstrap-agent.sh", b"#!/usr/bin/env bash\nexit 0\n"),
+            ("deploy/inferbench-service.sh", b"#!/usr/bin/env bash\nexit 0\n"),
+            ("deploy/release_port_guard.py", b"print('ok')\n"),
+        ):
+            info = tarfile.TarInfo(name=rel_name)
+            info.size = len(data)
+            info.mode = 0o755
+            tf.addfile(info, io.BytesIO(data))
+    dummy_tar.write_bytes(buf.getvalue())
+    res_fwd = subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "deploy/install-inferbench.sh"),
+            "--kit-tar",
+            str(dummy_tar),
+            "--mode",
+            "control",
+            "--install-root",
+            str(tmp_path / "root"),
+            "--platform-upgrade-id",
+            "plat_fwd_1",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_fwd.returncode == 0, res_fwd.stderr
+    fwd_args = captured.read_text(encoding="utf-8").splitlines()
+    assert "--platform-upgrade-id" in fwd_args
+    assert fwd_args[fwd_args.index("--platform-upgrade-id") + 1] == "plat_fwd_1"
+
+    # 3. install-control.sh rejects invalid --platform-upgrade-id
+    res_bad_id = subprocess.run(
+        [
+            "bash",
+            str(REPO_ROOT / "deploy/install-control.sh"),
+            "--kit-tar",
+            str(dummy_tar),
+            "--allow-non-root",
+            "--install-root",
+            str(tmp_path / "root"),
+            "--platform-upgrade-id",
+            "bad id!",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad_id.returncode == 2
+    assert "--platform-upgrade-id" in res_bad_id.stderr

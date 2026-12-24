@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -217,6 +219,56 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
         except urllib.error.URLError as exc:
             raise ControlApiError(0, str(exc.reason)) from exc
 
+    def upload_file_stream(
+        self,
+        path: str,
+        file_path: Path,
+        *,
+        content_type: str = "application/octet-stream",
+        extra_headers: dict[str, str] | None = None,
+        timeout_sec: float = 600.0,
+        chunk_size: int = 1024 * 1024,
+    ) -> Any:
+        """Stream a file to the Control Plane without buffering the entire payload in RAM."""
+        parsed = urllib.parse.urlsplit(f"{self.base_url}{path}")
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ControlApiError(0, f"Unsupported control URL: {self.base_url}")
+        size = file_path.stat().st_size
+        headers = self._headers(extra_headers)
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(size)
+        req_target = parsed.path or "/"
+        if parsed.query:
+            req_target = f"{req_target}?{parsed.query}"
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(parsed.hostname, parsed.port, timeout=timeout_sec)
+        try:
+            conn.putrequest("POST", req_target)
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders()
+            with file_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    conn.send(chunk)
+            resp = conn.getresponse()
+            raw = resp.read().decode("utf-8", errors="replace")
+            if resp.status < 200 or resp.status >= 300:
+                raise ControlApiError(resp.status, raw.strip() or resp.reason)
+            return json.loads(raw) if raw.strip() else {}
+        except ControlApiError:
+            raise
+        except (http.client.HTTPException, OSError) as exc:
+            raise ControlApiError(0, str(exc)) from exc
+        finally:
+            conn.close()
+
     def health(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/health")
 
@@ -298,9 +350,9 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def upload_agent_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
         target_name = (filename or file_path.name).strip()
         qs = urllib.parse.quote(target_name)
-        return self.upload_bytes(
+        return self.upload_file_stream(
             f"/v1/nodes/agent-packages/upload?filename={qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
         )
 
@@ -310,9 +362,9 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
         target_name = (filename or file_path.name).strip()
         qs = urllib.parse.quote(target_name)
-        return self.upload_bytes(
+        return self.upload_file_stream(
             f"/v1/system/installer-packages/upload?filename={qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
             timeout_sec=600.0,
         )
@@ -331,9 +383,7 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     ) -> dict[str, Any]:
         """Poll Control Plane platform upgrade status, tolerating restart reconnects."""
 
-        import time
-
-        clamped = min(300.0, max(0.5, float(max_wait)))
+        clamped = min(900.0, max(0.5, float(max_wait)))
         deadline = time.monotonic() + clamped
         terminal = {"succeeded", "failed", "rolled_back", "idle"}
         last_state: dict[str, Any] = {"status": "restarting", "active": True}
@@ -347,7 +397,7 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
                     raise
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                return last_state
+                return {**last_state, "timed_out": True}
             time.sleep(min(max(0.1, float(poll_interval_sec)), remaining))
 
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
