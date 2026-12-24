@@ -43,6 +43,7 @@ from inferbench.application.fleet import FleetService
 from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
 from inferbench.application.planning import PlanExperimentUseCase
+from inferbench.application.platform_upgrade import PlatformUpgradeService
 from inferbench.application.service_leases import (
     acquire_agent_leases_ordered,
     build_plan_lease_scopes,
@@ -257,15 +258,62 @@ class ControlPlaneService:
         self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
         if self.auto_start_study_gate_watcher:
             self.study_gate_watcher.start()
+        self.platform_upgrade = PlatformUpgradeService(
+            state_dir=self.state_dir,
+            cluster_token=cluster_token,
+            upgrade_readiness_fn=self.upgrade_readiness,
+            trigger_agent_ota_fn=lambda payload, actor_name, idemp_key: self.create_upgrade_rollout(
+                payload,
+                actor_name=actor_name,
+                idempotency_key=idemp_key,
+                allow_during_platform_upgrade=True,
+            ),
+            get_rollout_fn=self.get_upgrade_rollout,
+            event_callback=self._publish_event,
+        )
         self.upgrade_service = AgentUpgradeService(
             self.repo,
             self.transport,
             package_catalog_fn=lambda: self.ssh_deployer.list_packages(),
             node_busy_fn=self._node_is_busy_for_upgrade,
+            platform_upgrade_active_fn=self.platform_upgrade.is_active,
             event_callback=self._publish_event,
             auto_start_workers=auto_start_upgrade_workers,
             poll_interval_sec=upgrade_poll_interval_sec,
         )
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.platform_upgrade.list_installer_packages()
+
+    async def save_installer_package_stream(
+        self,
+        filename: str,
+        chunk_iter: Any,
+        *,
+        actor_name: str = "human",
+    ) -> dict[str, Any]:
+        return await self.platform_upgrade.save_installer_package_stream(
+            filename,
+            chunk_iter,
+            actor_name=actor_name,
+        )
+
+    def start_platform_upgrade(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor_name: str = "human",
+    ) -> dict[str, Any]:
+        return self.platform_upgrade.start_platform_upgrade(payload, actor_name=actor_name)
+
+    def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return self.platform_upgrade.finalize_platform_upgrade(payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.platform_upgrade.get_platform_upgrade_status()
+
+    def reconcile_platform_upgrade_on_startup(self) -> dict[str, Any] | None:
+        return self.platform_upgrade.reconcile_on_startup()
 
     def _node_is_busy_for_upgrade(self, node_id: str) -> bool:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -292,11 +340,13 @@ class ControlPlaneService:
         *,
         actor_name: str = "",
         idempotency_key: str = "",
+        allow_during_platform_upgrade: bool = False,
     ) -> tuple[dict[str, Any], bool]:
         return self.upgrade_service.create_rollout(
             payload,
             actor_name=actor_name,
             idempotency_key=idempotency_key,
+            allow_during_platform_upgrade=allow_during_platform_upgrade,
         )
 
     def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
@@ -678,11 +728,13 @@ class ControlPlaneService:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)
+        platform_upgrade_active = self.platform_upgrade.is_active()
         ready = not any(
             (running_experiments, active_rollouts, active_deployments, active_exports)
-        )
+        ) and not platform_upgrade_active
         return {
             "ready": ready,
+            "platform_upgrade_active": platform_upgrade_active,
             "running_experiments": running_experiments,
             "active_rollouts": active_rollouts,
             "active_deployments": active_deployments,

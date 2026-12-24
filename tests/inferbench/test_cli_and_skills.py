@@ -302,6 +302,7 @@ class TestCliAndSkills(unittest.TestCase):
             .replace("__STATE_DIR__", "/data/inferbench")
             .replace("__CONTROL_PORT__", "8801")
             .replace("__PYTHON_BIN__", "/opt/inferbench/current/runtime/bin/python3")
+            .replace("__ENV_FILE__", "/etc/inferbench/control.env")
             .replace("__CLUSTER_TOKEN__", "tok")
         )
         self.assertNotIn("__", control_rendered)

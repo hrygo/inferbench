@@ -1,0 +1,829 @@
+"""Control Plane All-in-One platform upgrade & installer package management."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import threading
+from collections.abc import AsyncIterable, Callable, Mapping
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from inferbench import __version__
+from inferbench.domain.protocol import generate_id
+from inferbench.domain.versioning import compare_versions, parse_semver
+
+logger = logging.getLogger(__name__)
+
+INSTALLER_FILENAME_RE = re.compile(
+    r"^inferbench-installer-(x86_64|aarch64)-[A-Za-z0-9._-]+\.tar\.gz$"
+)
+MAX_INSTALLER_SIZE_BYTES = 1024 * 1024 * 1024  # 1 GiB
+MIN_FREE_DISK_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
+ACTIVE_PLATFORM_UPGRADE_STATUSES = frozenset({"launching", "running", "restarting"})
+TERMINAL_PLATFORM_UPGRADE_STATUSES = frozenset({"succeeded", "failed", "rolled_back"})
+
+
+class PlatformUpgradeError(Exception):
+    """Structured error surfaced by platform upgrade endpoints."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        status_code: int = 409,
+        hint: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.status_code = int(status_code)
+        self.hint = hint
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _normalize_host_arch(raw: str | None = None) -> str:
+    machine = str(raw or platform.machine() or "").strip().lower()
+    if machine in {"x86_64", "amd64"}:
+        return "x86_64"
+    if machine in {"aarch64", "arm64"}:
+        return "aarch64"
+    return machine or "x86_64"
+
+
+def _default_control_url() -> str:
+    env_url = os.environ.get("INFERBENCH_CONTROL_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+    port = os.environ.get("INFERBENCH_PORT", "").strip() or "8780"
+    return "://".join(("http", f"127.0.0.1:{port}"))
+
+
+def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) -> dict[str, Any]:
+    """Validate an All-in-One installer tarball and return its manifest metadata."""
+    try:
+        tf = tarfile.open(path, "r:gz")
+    except (tarfile.TarError, OSError) as exc:
+        raise PlatformUpgradeError(
+            "INVALID_INSTALLER_ARCHIVE",
+            f"Installer package is not a valid gzip tar archive: {exc}",
+            status_code=422,
+        ) from exc
+
+    manifest_data: dict[str, Any] | None = None
+    has_install_control = False
+    with tf:
+        for member in tf.getmembers():
+            member_path = Path(member.name)
+            if member_path.is_absolute() or ".." in member_path.parts:
+                raise PlatformUpgradeError(
+                    "UNSAFE_ARCHIVE_PATH",
+                    f"Installer archive contains unsafe path: {member.name}",
+                    status_code=422,
+                )
+            if member.issym() or member.islnk():
+                link_target = Path(member.linkname)
+                if link_target.is_absolute() or ".." in link_target.parts:
+                    raise PlatformUpgradeError(
+                        "UNSAFE_ARCHIVE_SYMLINK",
+                        f"Installer archive contains unsafe link target: {member.name}",
+                        status_code=422,
+                    )
+            norm_parts = [p for p in member_path.parts if p not in ("", ".")]
+            if norm_parts and norm_parts[-1] == "install-control.sh":
+                has_install_control = True
+            if norm_parts and norm_parts[-1] in {"manifest.json", "kit_manifest.json"} and len(norm_parts) <= 2 and member.isfile():
+                raw_file = tf.extractfile(member)
+                if raw_file is not None:
+                    try:
+                        parsed = json.loads(raw_file.read().decode("utf-8"))
+                    except (UnicodeDecodeError, ValueError) as exc:
+                        raise PlatformUpgradeError(
+                            "INVALID_INSTALLER_MANIFEST",
+                            f"manifest.json is invalid JSON: {exc}",
+                            status_code=422,
+                        ) from exc
+                    if isinstance(parsed, dict):
+                        manifest_data = parsed
+
+    if manifest_data is None:
+        raise PlatformUpgradeError(
+            "MISSING_INSTALLER_MANIFEST",
+            "Installer archive is missing manifest.json / kit_manifest.json",
+            status_code=422,
+        )
+    if not has_install_control:
+        raise PlatformUpgradeError(
+            "MISSING_CONTROL_INSTALLER",
+            "Installer archive does not contain install-control.sh (expected All-in-One installer)",
+            status_code=422,
+        )
+
+    role = str(manifest_data.get("role") or manifest_data.get("kind") or "allinone").strip().lower()
+    if role not in {"allinone", "all-in-one", "all_in_one", "installer", "control", "control_and_agent"}:
+        raise PlatformUpgradeError(
+            "NOT_ALLINONE_INSTALLER",
+            f"Archive role '{role}' is not an All-in-One installer package",
+            status_code=422,
+        )
+
+    version = str(manifest_data.get("inferbench_version") or manifest_data.get("version") or "").strip()
+    if not version:
+        raise PlatformUpgradeError(
+            "MISSING_INSTALLER_VERSION",
+            "manifest.json is missing inferbench_version",
+            status_code=422,
+        )
+    try:
+        parse_semver(version)
+    except ValueError as exc:
+        raise PlatformUpgradeError(
+            "INVALID_INSTALLER_VERSION",
+            f"manifest.json has invalid semver version '{version}': {exc}",
+            status_code=422,
+        ) from exc
+
+    pkg_arch = _normalize_host_arch(str(manifest_data.get("arch") or ""))
+    if expected_arch and pkg_arch and pkg_arch != expected_arch:
+        raise PlatformUpgradeError(
+            "INSTALLER_ARCH_CONFLICT",
+            f"Filename architecture '{expected_arch}' does not match manifest architecture '{pkg_arch}'",
+            status_code=422,
+        )
+
+    return {
+        "inferbench_version": version,
+        "arch": pkg_arch or (expected_arch or "unknown"),
+        "role": role,
+        "protocol_version": str(manifest_data.get("protocol_version") or ""),
+        "built_at": str(manifest_data.get("built_at") or ""),
+    }
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class PlatformUpgradeService:
+    """Manage All-in-One installer uploads and detached Control Plane upgrades."""
+
+    def __init__(
+        self,
+        *,
+        state_dir: Path,
+        cluster_token: str = "",
+        upgrade_readiness_fn: Callable[[], Mapping[str, Any]],
+        trigger_agent_ota_fn: Callable[[Mapping[str, Any], str, str], tuple[dict[str, Any], bool]],
+        get_rollout_fn: Callable[[str], dict[str, Any]] | None = None,
+        event_callback: Callable[[dict[str, Any]], None] | None = None,
+        host_arch: str | None = None,
+        max_package_bytes: int = MAX_INSTALLER_SIZE_BYTES,
+        min_free_disk_bytes: int = MIN_FREE_DISK_BYTES,
+        disk_usage_fn: Callable[[Path], Any] | None = None,
+        privilege_check_fn: Callable[[], bool] | None = None,
+        launcher_fn: Callable[[dict[str, Any], Path], None] | None = None,
+        stale_timeout_sec: float = 900.0,
+    ) -> None:
+        self.state_dir = Path(state_dir)
+        self.installer_dir = self.state_dir / "installers"
+        self.installer_dir.mkdir(parents=True, exist_ok=True)
+        self._state_path = self.state_dir / "platform_upgrade_state.json"
+        self._cluster_token = str(cluster_token or "")
+        self._upgrade_readiness_fn = upgrade_readiness_fn
+        self._trigger_agent_ota_fn = trigger_agent_ota_fn
+        self._get_rollout_fn = get_rollout_fn
+        self._event_callback = event_callback
+        self._host_arch = _normalize_host_arch(host_arch)
+        self._max_package_bytes = max(1024, int(max_package_bytes))
+        self._min_free_disk_bytes = max(0, int(min_free_disk_bytes))
+        self._disk_usage_fn = disk_usage_fn or shutil.disk_usage
+        self._privilege_check_fn = privilege_check_fn or self._default_privilege_check
+        self._launcher_fn = launcher_fn or self._default_launch_upgrade
+        self._stale_timeout_sec = max(1.0, float(stale_timeout_sec))
+        self._lock = threading.RLock()
+
+    def _emit(self, event_type: str, **payload: Any) -> None:
+        if self._event_callback is None:
+            return
+        try:
+            self._event_callback({"type": event_type, **payload})
+        except Exception:  # pragma: no cover
+            logger.exception("Failed to emit platform upgrade event %s", event_type)
+
+    def _load_state(self) -> dict[str, Any] | None:
+        if not self._state_path.is_file():
+            return None
+        try:
+            raw = json.loads(self._state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return dict(raw) if isinstance(raw, dict) else None
+
+    def _save_state(self, state: Mapping[str, Any]) -> None:
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        tmp = self._state_path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(dict(state), ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, self._state_path)
+
+    def is_active(self) -> bool:
+        with self._lock:
+            state = self._load_state()
+            if not state:
+                return False
+            return str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+
+    def _metadata_path(self, package_path: Path) -> Path:
+        return package_path.with_name(package_path.name + ".meta.json")
+
+    def _read_package_record(self, package_path: Path) -> dict[str, Any] | None:
+        match = INSTALLER_FILENAME_RE.fullmatch(package_path.name)
+        if match is None or not package_path.is_file():
+            return None
+        st = package_path.stat()
+        meta_path = self._metadata_path(package_path)
+        meta: dict[str, Any] | None = None
+        if meta_path.is_file():
+            try:
+                loaded = json.loads(meta_path.read_text(encoding="utf-8"))
+                if (
+                    isinstance(loaded, dict)
+                    and int(loaded.get("size_bytes") or -1) == int(st.st_size)
+                    and abs(float(loaded.get("mtime") or -1.0) - float(st.st_mtime)) < 1e-3
+                ):
+                    meta = loaded
+            except (OSError, ValueError):
+                meta = None
+        if meta is None:
+            try:
+                inspected = _inspect_installer_tarball(package_path, expected_arch=match.group(1))
+            except PlatformUpgradeError:
+                return None
+            meta = {
+                "filename": package_path.name,
+                "path": str(package_path.resolve()),
+                "arch": inspected["arch"],
+                "inferbench_version": inspected["inferbench_version"],
+                "protocol_version": inspected["protocol_version"],
+                "role": inspected["role"],
+                "sha256": _sha256_file(package_path),
+                "size_bytes": int(st.st_size),
+                "mtime": float(st.st_mtime),
+            }
+            try:
+                tmp = meta_path.with_suffix(".tmp")
+                tmp.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                os.replace(tmp, meta_path)
+            except OSError:
+                pass
+        rec = dict(meta)
+        rec["matches_host_arch"] = rec.get("arch") == self._host_arch
+        return rec
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        packages: list[dict[str, Any]] = []
+        if self.installer_dir.is_dir():
+            for entry in sorted(self.installer_dir.iterdir(), key=lambda p: p.name):
+                if not entry.name.endswith(".tar.gz"):
+                    continue
+                rec = self._read_package_record(entry)
+                if rec is not None:
+                    packages.append(rec)
+        packages.sort(key=lambda item: float(item.get("mtime") or 0.0), reverse=True)
+        return {
+            "packages": packages,
+            "host_arch": self._host_arch,
+            "current_version": __version__,
+            "installer_dir": str(self.installer_dir),
+        }
+
+    async def save_installer_package_stream(
+        self,
+        filename: str,
+        chunk_iter: AsyncIterable[bytes],
+        *,
+        actor_name: str = "human",
+    ) -> dict[str, Any]:
+        raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
+        match = INSTALLER_FILENAME_RE.fullmatch(raw_name)
+        if match is None:
+            raise PlatformUpgradeError(
+                "INVALID_INSTALLER_FILENAME",
+                "Filename must match inferbench-installer-(x86_64|aarch64)-<version>.tar.gz",
+                status_code=422,
+                hint="请上传 All-in-One 离线安装包（如 inferbench-installer-x86_64-v1.6.2.tar.gz）",
+            )
+        expected_arch = match.group(1)
+        self.installer_dir.mkdir(parents=True, exist_ok=True)
+        dest = (self.installer_dir / raw_name).resolve()
+        tmp = dest.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.part")
+        hasher = hashlib.sha256()
+        total_bytes = 0
+        try:
+            with tmp.open("wb") as fh:
+                async for chunk in chunk_iter:
+                    if not chunk:
+                        continue
+                    total_bytes += len(chunk)
+                    if total_bytes > self._max_package_bytes:
+                        raise PlatformUpgradeError(
+                            "PACKAGE_TOO_LARGE",
+                            f"Installer package exceeds {self._max_package_bytes // (1024 * 1024)} MiB limit",
+                            status_code=413,
+                        )
+                    hasher.update(chunk)
+                    fh.write(chunk)
+                fh.flush()
+                os.fsync(fh.fileno())
+            if total_bytes == 0:
+                raise PlatformUpgradeError(
+                    "EMPTY_PACKAGE",
+                    "Uploaded installer package is empty",
+                    status_code=422,
+                )
+            inspected = _inspect_installer_tarball(tmp, expected_arch=expected_arch)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, dest)
+        except Exception:
+            if tmp.exists():
+                tmp.unlink(missing_ok=True)
+            raise
+
+        st = dest.stat()
+        rec = {
+            "filename": dest.name,
+            "path": str(dest),
+            "arch": inspected["arch"],
+            "inferbench_version": inspected["inferbench_version"],
+            "protocol_version": inspected["protocol_version"],
+            "role": inspected["role"],
+            "sha256": hasher.hexdigest(),
+            "size_bytes": int(st.st_size),
+            "mtime": float(st.st_mtime),
+            "matches_host_arch": inspected["arch"] == self._host_arch,
+        }
+        meta_path = self._metadata_path(dest)
+        try:
+            meta_tmp = meta_path.with_suffix(".tmp")
+            meta_tmp.write_text(json.dumps(rec, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+            os.replace(meta_tmp, meta_path)
+        except OSError:
+            pass
+        self._emit(
+            "installer_package_uploaded",
+            filename=dest.name,
+            inferbench_version=rec["inferbench_version"],
+            arch=rec["arch"],
+            size_bytes=rec["size_bytes"],
+            actor=actor_name,
+        )
+        return rec
+
+    @staticmethod
+    def _default_privilege_check() -> bool:
+        geteuid = getattr(os, "geteuid", None)
+        if callable(geteuid) and geteuid() == 0:
+            return True
+        if shutil.which("sudo"):
+            try:
+                proc = subprocess.run(
+                    ["sudo", "-n", "true"],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=3.0,
+                    check=False,
+                )
+                return proc.returncode == 0
+            except (OSError, subprocess.SubprocessError):
+                return False
+        return False
+
+    @staticmethod
+    def _count_active_items(value: Any) -> int:
+        if isinstance(value, (list, tuple, set)):
+            return len(value)
+        if isinstance(value, int):
+            return max(0, value)
+        return 0
+
+    def start_platform_upgrade(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor_name: str = "human",
+    ) -> dict[str, Any]:
+        package_filename = Path(str(payload.get("package_filename") or "").replace("\\", "/")).name.strip()
+        if not package_filename or INSTALLER_FILENAME_RE.fullmatch(package_filename) is None:
+            raise PlatformUpgradeError(
+                "INVALID_INSTALLER_FILENAME",
+                "package_filename must match inferbench-installer-(x86_64|aarch64)-<version>.tar.gz",
+                status_code=422,
+            )
+        allow_downgrade = bool(payload.get("allow_downgrade", False))
+        auto_upgrade_agents = bool(payload.get("auto_upgrade_agents", False))
+        canary_first = bool(payload.get("canary_first", True))
+        max_concurrency = max(1, min(32, int(payload.get("max_concurrency", 2))))
+        busy_policy = str(payload.get("busy_policy") or "drain").strip().lower()
+        if busy_policy not in {"drain", "skip", "fail"}:
+            raise PlatformUpgradeError(
+                "INVALID_BUSY_POLICY",
+                f"Unsupported busy_policy: {busy_policy}",
+                status_code=422,
+            )
+        drain_timeout_sec = max(10, min(7200, int(payload.get("drain_timeout_sec", 600))))
+        failure_threshold = max(1, min(100, int(payload.get("failure_threshold", 2))))
+
+        with self._lock:
+            if self.is_active():
+                raise PlatformUpgradeError(
+                    "PLATFORM_UPGRADE_IN_PROGRESS",
+                    "A Control Plane platform upgrade is already in progress",
+                    status_code=409,
+                )
+
+            package_path = (self.installer_dir / package_filename).resolve()
+            if not package_path.is_file() or package_path.parent != self.installer_dir.resolve():
+                raise PlatformUpgradeError(
+                    "INSTALLER_NOT_FOUND",
+                    f"Installer package not found: {package_filename}",
+                    status_code=404,
+                )
+            rec = self._read_package_record(package_path)
+            if rec is None:
+                raise PlatformUpgradeError(
+                    "INVALID_INSTALLER_ARCHIVE",
+                    f"Installer package failed validation: {package_filename}",
+                    status_code=422,
+                )
+
+            if rec["arch"] != self._host_arch:
+                raise PlatformUpgradeError(
+                    "ARCH_MISMATCH",
+                    f"Installer arch '{rec['arch']}' does not match Control Plane host arch '{self._host_arch}'",
+                    status_code=422,
+                )
+
+            target_version = str(rec["inferbench_version"])
+            cmp = compare_versions(target_version, __version__)
+            if cmp < 0 and not allow_downgrade:
+                raise PlatformUpgradeError(
+                    "DOWNGRADE_NOT_ALLOWED",
+                    f"Target version {target_version} is older than current version {__version__}; set allow_downgrade=true",
+                    status_code=422,
+                )
+
+            readiness = dict(self._upgrade_readiness_fn() or {})
+            active_rollouts = self._count_active_items(readiness.get("active_rollouts"))
+            if active_rollouts > 0:
+                raise PlatformUpgradeError(
+                    "AGENT_UPGRADE_IN_PROGRESS",
+                    "Cannot start Control Plane platform upgrade while an Agent OTA rollout is active",
+                    status_code=409,
+                )
+            running_experiments = self._count_active_items(readiness.get("running_experiments"))
+            active_deployments = self._count_active_items(readiness.get("active_deployments"))
+            active_exports = self._count_active_items(readiness.get("active_exports"))
+            if not readiness.get("ready", True) or any(
+                (running_experiments, active_deployments, active_exports)
+            ):
+                raise PlatformUpgradeError(
+                    "CLUSTER_BUSY",
+                    "Control Plane has active experiments, deployments, or exports; wait until idle before upgrading",
+                    status_code=409,
+                )
+
+            usage = self._disk_usage_fn(self.state_dir)
+            free_bytes = int(getattr(usage, "free", 0))
+            if free_bytes < self._min_free_disk_bytes:
+                raise PlatformUpgradeError(
+                    "INSUFFICIENT_DISK_SPACE",
+                    f"Insufficient free disk space ({free_bytes} bytes available, {self._min_free_disk_bytes} required)",
+                    status_code=507,
+                )
+
+            if not self._privilege_check_fn():
+                raise PlatformUpgradeError(
+                    "PRIVILEGE_REQUIRED",
+                    "Control Plane process lacks root or passwordless sudo privileges to execute in-place upgrade",
+                    status_code=403,
+                    hint="请以 root 运行控制面或配置免密 sudo 后重试，或在控制面宿主机手工执行 install-control.sh --upgrade",
+                )
+
+            upgrade_id = generate_id("plat")
+            now = _now_iso()
+            state: dict[str, Any] = {
+                "upgrade_id": upgrade_id,
+                "status": "running",
+                "phase": "launching",
+                "from_version": __version__,
+                "target_version": target_version,
+                "package_filename": package_filename,
+                "package_sha256": str(rec.get("sha256") or ""),
+                "auto_upgrade_agents": auto_upgrade_agents,
+                "canary_first": canary_first,
+                "max_concurrency": max_concurrency,
+                "busy_policy": busy_policy,
+                "drain_timeout_sec": drain_timeout_sec,
+                "failure_threshold": failure_threshold,
+                "allow_downgrade": allow_downgrade,
+                "actor_name": str(actor_name or "human"),
+                "started_at": now,
+                "updated_at": now,
+                "finished_at": None,
+                "rollout_id": None,
+                "agent_ota_note": "",
+                "error_code": "",
+                "error_message": "",
+                "output_tail": "",
+            }
+            self._save_state(state)
+
+        try:
+            self._launcher_fn(dict(state), package_path)
+        except Exception as exc:
+            with self._lock:
+                failed = dict(state)
+                failed["status"] = "failed"
+                failed["phase"] = "launch_failed"
+                failed["error_code"] = "UPGRADE_LAUNCH_FAILED"
+                failed["error_message"] = str(exc)
+                failed["updated_at"] = _now_iso()
+                failed["finished_at"] = failed["updated_at"]
+                self._save_state(failed)
+            raise PlatformUpgradeError(
+                "UPGRADE_LAUNCH_FAILED",
+                f"Failed to launch detached platform upgrade worker: {exc}",
+                status_code=500,
+            ) from exc
+
+        self._emit(
+            "platform_upgrade_started",
+            upgrade_id=upgrade_id,
+            from_version=__version__,
+            target_version=target_version,
+            package_filename=package_filename,
+            actor=actor_name,
+        )
+        return dict(state)
+
+    def _default_launch_upgrade(self, state: dict[str, Any], package_path: Path) -> None:
+        """Spawn a detached shell helper outside the control plane cgroup."""
+        upgrade_id = str(state["upgrade_id"])
+        control_url = _default_control_url()
+        finalize_url = f"{control_url}/v1/system/platform-upgrade/finalize"
+        token_file = self.state_dir / f".plat_token_{upgrade_id}"
+        token_file.write_text(self._cluster_token, encoding="utf-8")
+        try:
+            os.chmod(token_file, 0o600)
+        except OSError:
+            pass
+
+        log_path = self.state_dir / f"platform_upgrade_{upgrade_id}.log"
+        prefix = "" if (callable(getattr(os, "geteuid", None)) and os.geteuid() == 0) else "sudo -n "
+        script = "\n".join(
+            [
+                "#!/usr/bin/env bash",
+                "set -euo pipefail",
+                f"WORKDIR=$(mktemp -d {shlex.quote(str(Path(tempfile.gettempdir()) / f'inferbench-plat-{upgrade_id}-XXXXXX'))})",
+                f"TOKEN_FILE={shlex.quote(str(token_file))}",
+                f"LOG_FILE={shlex.quote(str(log_path))}",
+                "cleanup() { rm -rf \"$WORKDIR\" \"$TOKEN_FILE\"; }",
+                "trap cleanup EXIT",
+                f"tar -xzf {shlex.quote(str(package_path))} -C \"$WORKDIR\"",
+                "INSTALLER=$(find \"$WORKDIR\" -maxdepth 3 -name install-control.sh -type f | head -n 1)",
+                "if [ -z \"$INSTALLER\" ]; then echo 'install-control.sh not found' >>\"$LOG_FILE\"; exit 2; fi",
+                "STATUS=succeeded",
+                "ERR_CODE=''",
+                "ERR_MSG=''",
+                f"if ! {prefix}bash \"$INSTALLER\" --upgrade --yes >>\"$LOG_FILE\" 2>&1; then",
+                "  STATUS=failed",
+                "  ERR_CODE=INSTALLER_FAILED",
+                "  ERR_MSG='install-control.sh exited non-zero'",
+                "fi",
+                "TOKEN=$(cat \"$TOKEN_FILE\" 2>/dev/null || true)",
+                "PAYLOAD=$(python3 -c 'import json,sys; print(json.dumps({\"upgrade_id\":sys.argv[1],\"status\":sys.argv[2],\"error_code\":sys.argv[3],\"error_message\":sys.argv[4]}))' "
+                f"{shlex.quote(upgrade_id)} \"$STATUS\" \"$ERR_CODE\" \"$ERR_MSG\")",
+                "for _ in 1 2 3 4 5 6 7 8 9 10; do",
+                f"  if curl -fsS -X POST -H 'Content-Type: application/json' -H \"X-Cluster-Token: $TOKEN\" --data \"$PAYLOAD\" {shlex.quote(finalize_url)} >/dev/null 2>&1; then",
+                "    break",
+                "  fi",
+                "  sleep 2",
+                "done",
+            ]
+        )
+        helper_path = self.state_dir / f".plat_worker_{upgrade_id}.sh"
+        helper_path.write_text(script + "\n", encoding="utf-8")
+        os.chmod(helper_path, 0o700)
+
+        if shutil.which("systemd-run"):
+            cmd = [
+                "systemd-run",
+                "--quiet",
+                "--collect",
+                f"--unit=inferbench-plat-{upgrade_id}",
+                "bash",
+                str(helper_path),
+            ]
+            subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+        else:
+            subprocess.Popen(
+                ["bash", str(helper_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                start_new_session=True,
+                close_fds=True,
+            )
+
+    def _maybe_trigger_agent_ota(self, state: dict[str, Any]) -> None:
+        if not state.get("auto_upgrade_agents") or state.get("rollout_id"):
+            return
+        ota_payload = {
+            "target_version": str(state.get("target_version") or __version__),
+            "all_outdated": True,
+            "canary_first": bool(state.get("canary_first", True)),
+            "max_concurrency": int(state.get("max_concurrency", 2)),
+            "busy_policy": str(state.get("busy_policy") or "drain"),
+            "drain_timeout_sec": int(state.get("drain_timeout_sec", 600)),
+            "failure_threshold": int(state.get("failure_threshold", 2)),
+            "allow_downgrade": bool(state.get("allow_downgrade", False)),
+        }
+        try:
+            rollout, _created = self._trigger_agent_ota_fn(
+                ota_payload,
+                str(state.get("actor_name") or "human"),
+                f"plat-{state['upgrade_id']}",
+            )
+            state["rollout_id"] = str(rollout.get("rollout_id") or "") or None
+            state["agent_ota_note"] = "triggered" if state["rollout_id"] else ""
+        except Exception as exc:
+            code = getattr(exc, "code", "")
+            if code == "NO_UPGRADE_TARGETS":
+                state["agent_ota_note"] = "no_outdated_agents"
+            else:
+                state["agent_ota_note"] = f"agent_ota_error:{code or type(exc).__name__}"
+                logger.warning("Auto Agent OTA after platform upgrade failed: %s", exc)
+
+    def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        upgrade_id = str(payload.get("upgrade_id") or "").strip()
+        if not upgrade_id:
+            raise PlatformUpgradeError("INVALID_REQUEST", "upgrade_id is required", status_code=422)
+        status = str(payload.get("status") or "succeeded").strip().lower()
+        if status not in TERMINAL_PLATFORM_UPGRADE_STATUSES:
+            raise PlatformUpgradeError(
+                "INVALID_STATUS",
+                f"Finalize status must be one of {sorted(TERMINAL_PLATFORM_UPGRADE_STATUSES)}",
+                status_code=422,
+            )
+
+        with self._lock:
+            state = self._load_state()
+            if not state or str(state.get("upgrade_id") or "") != upgrade_id:
+                raise PlatformUpgradeError(
+                    "UPGRADE_NOT_FOUND",
+                    f"Platform upgrade not found: {upgrade_id}",
+                    status_code=404,
+                )
+            if str(state.get("status") or "").lower() in TERMINAL_PLATFORM_UPGRADE_STATUSES:
+                return dict(state)
+
+            now = _now_iso()
+            state["status"] = status
+            state["phase"] = "completed" if status == "succeeded" else status
+            state["new_version"] = str(payload.get("new_version") or __version__)
+            state["error_code"] = str(payload.get("error_code") or "")
+            state["error_message"] = str(payload.get("error_message") or "")
+            if payload.get("output_tail") is not None:
+                state["output_tail"] = str(payload.get("output_tail") or "")[-4000:]
+            state["updated_at"] = now
+            state["finished_at"] = now
+            if status == "succeeded":
+                self._maybe_trigger_agent_ota(state)
+            self._save_state(state)
+
+        self._emit(
+            "platform_upgrade_finalized",
+            upgrade_id=upgrade_id,
+            status=status,
+            rollout_id=state.get("rollout_id"),
+            new_version=state.get("new_version"),
+        )
+        return dict(state)
+
+    def reconcile_on_startup(self) -> dict[str, Any] | None:
+        with self._lock:
+            state = self._load_state()
+            if not state:
+                return None
+            if str(state.get("status") or "").lower() not in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+                return None
+
+            now_dt = datetime.now(timezone.utc)
+            now_iso = now_dt.isoformat(timespec="seconds")
+            target_version = str(state.get("target_version") or "")
+            if target_version and target_version == __version__:
+                state["status"] = "succeeded"
+                state["phase"] = "completed_reconciled"
+                state["new_version"] = __version__
+                state["updated_at"] = now_iso
+                state["finished_at"] = now_iso
+                self._maybe_trigger_agent_ota(state)
+                self._save_state(state)
+                self._emit(
+                    "platform_upgrade_reconciled",
+                    upgrade_id=state.get("upgrade_id"),
+                    status="succeeded",
+                    rollout_id=state.get("rollout_id"),
+                )
+                return dict(state)
+
+            started_raw = str(state.get("started_at") or "")
+            elapsed = 0.0
+            if started_raw:
+                try:
+                    dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=timezone.utc)
+                    elapsed = max(0.0, (now_dt - dt).total_seconds())
+                except ValueError:
+                    elapsed = self._stale_timeout_sec + 1.0
+            if elapsed >= self._stale_timeout_sec:
+                state["status"] = "failed"
+                state["phase"] = "reconciled_timeout"
+                state["error_code"] = "UPGRADE_TIMEOUT"
+                state["error_message"] = (
+                    f"Control Plane restarted at version {__version__} without reaching {target_version}"
+                )
+                state["updated_at"] = now_iso
+                state["finished_at"] = now_iso
+                self._save_state(state)
+                self._emit(
+                    "platform_upgrade_reconciled",
+                    upgrade_id=state.get("upgrade_id"),
+                    status="failed",
+                )
+                return dict(state)
+            return None
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        with self._lock:
+            state = self._load_state()
+        if not state:
+            return {
+                "status": "idle",
+                "active": False,
+                "current_version": __version__,
+                "host_arch": self._host_arch,
+            }
+        result = dict(state)
+        result["active"] = str(result.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+        result["current_version"] = __version__
+        result["host_arch"] = self._host_arch
+        rollout_id = str(result.get("rollout_id") or "").strip()
+        if rollout_id and self._get_rollout_fn is not None:
+            try:
+                rollout = self._get_rollout_fn(rollout_id)
+                result["agent_rollout"] = {
+                    "rollout_id": rollout_id,
+                    "status": rollout.get("status"),
+                    "summary": rollout.get("summary") or {},
+                }
+            except Exception:
+                pass
+        return result
+
+
+__all__ = [
+    "ACTIVE_PLATFORM_UPGRADE_STATUSES",
+    "INSTALLER_FILENAME_RE",
+    "MAX_INSTALLER_SIZE_BYTES",
+    "MIN_FREE_DISK_BYTES",
+    "PlatformUpgradeError",
+    "PlatformUpgradeService",
+]

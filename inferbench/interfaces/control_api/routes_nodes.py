@@ -59,17 +59,20 @@ def build_agent_package_download_router(
                 scheme, _, value = authorization.partition(" ")
                 if scheme.lower() == "bearer":
                     candidate = value.strip()
-            if not service.verify_cluster_token(candidate):
+            if not (
+                service.verify_cluster_token(candidate)
+                or service.authenticate_node_token(candidate) is not None
+            ):
                 raise HTTPException(
                     status_code=401,
-                    detail="Valid X-Cluster-Token is required for OTA package download",
+                    detail="Valid X-Cluster-Token or bound node token is required for OTA package download",
                 )
             from inferbench import PROTOCOL_VERSION
             from inferbench.domain.protocol import is_protocol_compatible
 
             if not x_protocol_version or not is_protocol_compatible(x_protocol_version, PROTOCOL_VERSION):
                 raise HTTPException(
-                    status_code=401,
+                    status_code=422,
                     detail="Valid X-Protocol-Version is required for OTA package download",
                 )
             pkg = service.get_agent_package_by_id(package_id)
@@ -265,6 +268,11 @@ def build_nodes_router(
             except ValueError:
                 actor = ActorKind.HUMAN
         target_name = (filename or x_filename or "").strip()
+        if target_name.lower().startswith("inferbench-installer-"):
+            raise HTTPException(
+                status_code=422,
+                detail="All-in-One installer packages must be uploaded via /v1/system/installer-packages/upload",
+            )
         raw = await request.body()
         try:
             return service.save_agent_package(target_name, raw, actor=actor)
@@ -418,18 +426,7 @@ def build_nodes_router(
                     message="Idempotency-Key header is required",
                 ).to_dict(),
             )
-        actor_name = str(x_actor or "").strip()
-        if not actor_name:
-            from inferbench.domain.models import ErrorEnvelope, ErrorLayer
-
-            return JSONResponse(
-                status_code=422,
-                content=ErrorEnvelope(
-                    layer=ErrorLayer.CONTROL_PLANE,
-                    code="X_ACTOR_REQUIRED",
-                    message="X-Actor header is required",
-                ).to_dict(),
-            )
+        actor_name = str(x_actor or "").strip() or "human"
         try:
             result, created = service.create_upgrade_rollout(
                 body,
@@ -458,20 +455,7 @@ def build_nodes_router(
         action: str,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> Any:
-        actor_name = str(x_actor or "").strip()
-        if not actor_name:
-            from fastapi.responses import JSONResponse
-
-            from inferbench.domain.models import ErrorEnvelope, ErrorLayer
-
-            return JSONResponse(
-                status_code=422,
-                content=ErrorEnvelope(
-                    layer=ErrorLayer.CONTROL_PLANE,
-                    code="X_ACTOR_REQUIRED",
-                    message="X-Actor header is required",
-                ).to_dict(),
-            )
+        actor_name = str(x_actor or "").strip() or "human"
         try:
             return service.upgrade_rollout_action(rollout_id, action, actor_name=actor_name)
         except KeyError as exc:

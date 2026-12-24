@@ -182,26 +182,29 @@ function renderAgentPackageOptions(arch, selectPath) {
     const aMatch = String(a.arch || "").toLowerCase() === selectedArch ? 1 : 0;
     const bMatch = String(b.arch || "").toLowerCase() === selectedArch ? 1 : 0;
     const diff = bMatch - aMatch;
-    return diff !== 0 ? diff : ((b.kind === "run" ? 1 : 0) - (a.kind === "run" ? 1 : 0));
+    if (diff !== 0) return diff;
+    const aCanon = String(a.filename || "").toLowerCase().startsWith("inferbench-agent-") && String(a.filename || "").toLowerCase().endsWith(".tar.gz") ? 1 : 0;
+    const bCanon = String(b.filename || "").toLowerCase().startsWith("inferbench-agent-") && String(b.filename || "").toLowerCase().endsWith(".tar.gz") ? 1 : 0;
+    return bCanon - aCanon;
   });
   const archMatched = sorted.filter((pkg) => String(pkg.arch || "").toLowerCase() === selectedArch);
   const otherArches = Array.from(new Set(sorted
     .map((pkg) => String(pkg.arch || "unknown").toLowerCase())
     .filter((value) => value && value !== "unknown" && value !== selectedArch)));
-  let html = '<option value="">自动匹配当前架构安装包（优先 .run）</option>';
+  let html = '<option value="">自动匹配当前架构 Agent 包（优先 .tar.gz）</option>';
   for (const pkg of sorted) {
     const mismatch = String(pkg.arch || "").toLowerCase() !== selectedArch;
-    const meta = [pkg.arch || "unknown", pkg.kind === "run" ? ".run" : ".tar.gz", formatBytes(pkg.size_bytes), mismatch ? "架构不匹配" : ""].filter(Boolean).join(" · ");
+    const meta = [pkg.arch || "unknown", ".tar.gz", formatBytes(pkg.size_bytes), mismatch ? "架构不匹配" : ""].filter(Boolean).join(" · ");
     html += '<option value="' + esc(pkg.path) + '">' + esc(pkg.filename) + '（' + esc(meta) + '）</option>';
   }
   ui.nodePackageSelect.innerHTML = html;
   if (selectPath) ui.nodePackageSelect.value = selectPath;
   if (!sorted.length) {
-    ui.nodePackageHint.textContent = "控制面暂未检测到预置安装包；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+    ui.nodePackageHint.textContent = "控制面暂未检测到预置 Agent 包；请点击右上角「上传安装包」上传 inferbench-agent-" + selectedArch + "-*.tar.gz。";
   } else if (!archMatched.length) {
-    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " 安装包（" + (otherArches.length ? "当前仅有 " + otherArches.join(" / ") + " 安装包" : "当前仅有未标注架构的安装包") + "）；请点击右上角「上传安装包」上传 inferbench-installer-" + selectedArch + "-*.run。";
+    ui.nodePackageHint.textContent = "未检测到 " + selectedArch + " Agent 包（" + (otherArches.length ? "当前仅有 " + otherArches.join(" / ") + " 安装包" : "当前仅有未标注架构的安装包") + "）；请点击右上角「上传安装包」上传 inferbench-agent-" + selectedArch + "-*.tar.gz。";
   } else {
-    ui.nodePackageHint.textContent = "已在控制面检测到 " + archMatched.length + " 个 " + selectedArch + " 安装包（共 " + sorted.length + " 个），优先匹配 .run。";
+    ui.nodePackageHint.textContent = "已在控制面检测到 " + archMatched.length + " 个 " + selectedArch + " Agent 包（共 " + sorted.length + " 个），优先匹配 inferbench-agent-*.tar.gz。";
   }
 }
 
@@ -220,19 +223,18 @@ async function loadAgentPackages(selectPath) {
 async function handleAgentPackageUpload(file) {
   if (!file || pkgUploadBusy || addNodeBusy) return;
   const lower = String(file.name || "").toLowerCase();
-  if (!lower.endsWith(".run") && !lower.endsWith(".tar.gz")) {
-    ui.addNodeError.textContent = "仅支持上传 .run 或 .tar.gz 格式安装包。";
+  if (lower.startsWith("inferbench-installer-") || !lower.endsWith(".tar.gz")) {
+    ui.addNodeError.textContent = lower.startsWith("inferbench-installer-")
+      ? "All-in-One 平台安装包请在顶部「平台升级」入口上传，此处仅接收节点 Agent 包（inferbench-agent-*.tar.gz）。"
+      : "仅支持上传 .tar.gz 格式节点 Agent 安装包（inferbench-agent-<arch>-*.tar.gz）。";
     ui.addNodeError.hidden = false;
     return;
   }
   ui.addNodeError.hidden = true;
-  pkgUploadBusy = true;
-  ui.btnUploadAgentPkg.disabled = true;
-  setBtnLabel(ui.btnUploadAgentPkg, "上传中…");
+  pkgUploadBusy = true; ui.btnUploadAgentPkg.disabled = true; setBtnLabel(ui.btnUploadAgentPkg, "上传中…");
   ui.addNodeProgress.textContent = "正在上传 " + file.name + "（" + formatBytes(file.size) + "）…";
   ui.addNodeProgress.hidden = false;
   try {
-    // Use authHeaders() so X-Cluster-Token is sent from sessionStorage
     const resp = await fetch("/v1/nodes/agent-packages/upload?filename=" + encodeURIComponent(file.name), {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/octet-stream", "X-Filename": file.name, "X-Actor": "human" }),
@@ -247,10 +249,8 @@ async function handleAgentPackageUpload(file) {
     ui.addNodeError.hidden = false;
     showToast("上传失败：" + friendlyError(err), "error");
   } finally {
-    pkgUploadBusy = false;
-    ui.addNodeProgress.hidden = true;
-    ui.btnUploadAgentPkg.disabled = false;
-    setBtnLabel(ui.btnUploadAgentPkg, "上传安装包");
+    pkgUploadBusy = false; ui.addNodeProgress.hidden = true;
+    ui.btnUploadAgentPkg.disabled = false; setBtnLabel(ui.btnUploadAgentPkg, "上传安装包");
     ui.nodePackageFile.value = "";
   }
 }

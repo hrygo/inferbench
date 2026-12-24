@@ -56,6 +56,7 @@ USERS_FILE=""
 ADMIN_NAME=""
 EXPECTED_VERSION=""
 AGENT_ENV_PATH=""
+AGENT_UNIT_FILE="/etc/systemd/system/inferbench-agent.service"
 RUNTIME_PYTHON=""
 RUNTIME_PYTHON_EXEC=""
 HAD_ENV_FILE=0
@@ -66,7 +67,9 @@ HAD_RUN_DIR=0
 HAD_SQLITE_DB=0
 HAD_TELEMETRY_DB=0
 HAD_USERS_FILE=0
+HAD_NODE_TOKENS=0
 HAD_AGENT_ENV=0
+HAD_AGENT_UNIT_FILE=0
 STAGE_DIR=""
 BACKUP_DIR=""
 REL_DIR=""
@@ -537,8 +540,11 @@ control_write_handoff() {
       printf 'HAD_SQLITE_DB=%s\n' "$HAD_SQLITE_DB"
       printf 'HAD_TELEMETRY_DB=%s\n' "$HAD_TELEMETRY_DB"
       printf 'HAD_USERS_FILE=%s\n' "$HAD_USERS_FILE"
+      printf 'HAD_NODE_TOKENS=%s\n' "$HAD_NODE_TOKENS"
       printf 'HAD_AGENT_ENV=%s\n' "$HAD_AGENT_ENV"
+      printf 'HAD_AGENT_UNIT_FILE=%s\n' "$HAD_AGENT_UNIT_FILE"
       printf 'AGENT_ENV_PATH=%s\n' "${AGENT_ENV_PATH:-}"
+      printf 'AGENT_UNIT_FILE=%s\n' "${AGENT_UNIT_FILE:-/etc/systemd/system/inferbench-agent.service}"
       printf 'CONTROL_PORT=%s\n' "$CONTROL_PORT"
       printf 'OLD_VERSION=%s\n' "${OLD_VERSION:-}"
     } > "$tmp"
@@ -579,8 +585,12 @@ load_handoff_state() {
   HAD_SQLITE_DB="$(handoff_get "$file" HAD_SQLITE_DB)"
   HAD_TELEMETRY_DB="$(handoff_get "$file" HAD_TELEMETRY_DB)"
   HAD_USERS_FILE="$(handoff_get "$file" HAD_USERS_FILE)"
+  HAD_NODE_TOKENS="$(handoff_get "$file" HAD_NODE_TOKENS)"
   HAD_AGENT_ENV="$(handoff_get "$file" HAD_AGENT_ENV)"
+  HAD_AGENT_UNIT_FILE="$(handoff_get "$file" HAD_AGENT_UNIT_FILE)"
   AGENT_ENV_PATH="$(handoff_get "$file" AGENT_ENV_PATH)"
+  AGENT_UNIT_FILE="$(handoff_get "$file" AGENT_UNIT_FILE)"
+  [[ -n "$AGENT_UNIT_FILE" ]] || AGENT_UNIT_FILE="/etc/systemd/system/inferbench-agent.service"
   CONTROL_PORT="$(handoff_get "$file" CONTROL_PORT)"
   OLD_VERSION="$(handoff_get "$file" OLD_VERSION)"
   [[ -n "$BACKUP_DIR" && -n "$INSTALL_ROOT" && -n "$STATE_DIR" && -n "$CUR_LINK" ]] || {
@@ -697,9 +707,10 @@ restore_control_snapshot_files() {
   local python_bin="$1"
   "$python_bin" - \
     "$BACKUP_DIR" "$STATE_DIR" "$ENV_DIR" "$USERS_FILE" "$ENV_FILE" \
-    "$CLIENT_ENV_FILE" "$UNIT_FILE" "$BIN_DIR" "$RUN_DIR" "$AGENT_ENV_PATH" \
-    "$HAD_SQLITE_DB" "$HAD_TELEMETRY_DB" "$HAD_USERS_FILE" "$HAD_ENV_FILE" \
-    "$HAD_CLIENT_ENV" "$HAD_UNIT_FILE" "$HAD_BIN_DIR" "$HAD_RUN_DIR" "$HAD_AGENT_ENV" <<'PY'
+    "$CLIENT_ENV_FILE" "$UNIT_FILE" "$BIN_DIR" "$RUN_DIR" "${AGENT_ENV_PATH:-}" \
+    "${AGENT_UNIT_FILE:-/etc/systemd/system/inferbench-agent.service}" "$HAD_SQLITE_DB" "$HAD_TELEMETRY_DB" "$HAD_USERS_FILE" \
+    "${HAD_NODE_TOKENS:-0}" "$HAD_ENV_FILE" "$HAD_CLIENT_ENV" "$HAD_UNIT_FILE" \
+    "$HAD_BIN_DIR" "$HAD_RUN_DIR" "${HAD_AGENT_ENV:-0}" "${HAD_AGENT_UNIT_FILE:-0}" <<'PY'
 import os
 import shutil
 import stat
@@ -709,10 +720,11 @@ from pathlib import Path
 
 (
     backup_dir, state_dir, env_dir, users_file, env_file, client_env_file,
-    unit_file, bin_dir, run_dir, agent_env_path, had_sqlite_db, had_telemetry_db,
-    had_users_file, had_env_file, had_client_env, had_unit_file, had_bin_dir,
-    had_run_dir, had_agent_env,
-) = sys.argv[1:20]
+    unit_file, bin_dir, run_dir, agent_env_path, agent_unit_file,
+    had_sqlite_db, had_telemetry_db, had_users_file, had_node_tokens,
+    had_env_file, had_client_env, had_unit_file, had_bin_dir,
+    had_run_dir, had_agent_env, had_agent_unit_file,
+) = sys.argv[1:23]
 
 backup = Path(backup_dir)
 
@@ -822,10 +834,12 @@ for source_rel, target_value, had in (
     ("inferbench.db", state_dir + "/inferbench.db", had_sqlite_db),
     ("telemetry.db", state_dir + "/telemetry.db", had_telemetry_db),
     ("users.json", users_file, had_users_file),
+    ("node_tokens.json", state_dir + "/node_tokens.json", had_node_tokens),
     ("control.env", env_file, had_env_file),
     ("dsh-client.env", client_env_file, had_client_env),
     ("inferbench-control.service", unit_file, had_unit_file),
     ("agent.env", agent_env_path, had_agent_env),
+    ("inferbench-agent.service", agent_unit_file, had_agent_unit_file),
 ):
     if had == "1":
         source = backup / source_rel
@@ -846,10 +860,12 @@ for suffix in ("-wal", "-shm"):
     unlink_if_present(Path(state_dir + "/inferbench.db" + suffix))
     unlink_if_present(Path(state_dir + "/telemetry.db" + suffix))
 restore_optional_file("users.json", users_file, 0o600, had_users_file)
+restore_optional_file("node_tokens.json", state_dir + "/node_tokens.json", 0o600, had_node_tokens)
 restore_optional_file("control.env", env_file, 0o600, had_env_file)
 restore_optional_file("dsh-client.env", client_env_file, 0o644, had_client_env)
 restore_optional_file("inferbench-control.service", unit_file, 0o644, had_unit_file)
 restore_optional_file("agent.env", agent_env_path, 0o600, had_agent_env)
+restore_optional_file("inferbench-agent.service", agent_unit_file, 0o644, had_agent_unit_file)
 
 if had_bin_dir == "1":
     replace_directory(backup / "bin", Path(bin_dir))
@@ -887,7 +903,7 @@ restore_control_snapshot() {
     if [[ "$HAD_UNIT_FILE" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
       systemctl disable inferbench-control.service >/dev/null 2>&1 || true
     fi
-    if [[ "$HAD_AGENT_ENV" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+    if [[ "${HAD_AGENT_ENV:-0}" -eq 0 || "${HAD_AGENT_UNIT_FILE:-0}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
       systemctl stop inferbench-agent.service >/dev/null 2>&1 || true
       systemctl disable inferbench-agent.service >/dev/null 2>&1 || true
     fi
@@ -1590,7 +1606,9 @@ capture_control_backup() {
   HAD_SQLITE_DB=0
   HAD_TELEMETRY_DB=0
   HAD_USERS_FILE=0
+  HAD_NODE_TOKENS=0
   HAD_AGENT_ENV=0
+  HAD_AGENT_UNIT_FILE=0
   AGENT_ENV_PATH="${ENV_DIR}/agent.env"
   mkdir -p "${STATE_DIR}/backups"
   chmod 700 "${STATE_DIR}/backups"
@@ -1605,23 +1623,27 @@ capture_control_backup() {
       backup_sqlite_db "$STATE_DIR/telemetry.db" "$BACKUP_DIR/telemetry.db"
     fi
     if [[ -f "$USERS_FILE" ]]; then cp -p "$USERS_FILE" "$BACKUP_DIR/users.json"; fi
+    if [[ -f "$STATE_DIR/node_tokens.json" ]]; then cp -p "$STATE_DIR/node_tokens.json" "$BACKUP_DIR/node_tokens.json"; fi
     if [[ -f "$ENV_FILE" ]]; then cp -p "$ENV_FILE" "$BACKUP_DIR/control.env"; fi
     if [[ -f "$CLIENT_ENV_FILE" ]]; then cp -p "$CLIENT_ENV_FILE" "$BACKUP_DIR/dsh-client.env"; fi
     if [[ -f "$UNIT_FILE" ]]; then cp -p "$UNIT_FILE" "$BACKUP_DIR/inferbench-control.service"; fi
     if [[ -d "$BIN_DIR" ]]; then cp -a "$BIN_DIR" "$BACKUP_DIR/bin"; fi
     if [[ -d "$RUN_DIR" ]]; then cp -a "$RUN_DIR" "$BACKUP_DIR/run"; fi
     if [[ -f "$AGENT_ENV_PATH" ]]; then cp -p "$AGENT_ENV_PATH" "$BACKUP_DIR/agent.env"; fi
+    if [[ -f "$AGENT_UNIT_FILE" ]]; then cp -p "$AGENT_UNIT_FILE" "$BACKUP_DIR/inferbench-agent.service"; fi
   )
   chmod -R go-rwx "$BACKUP_DIR" 2>/dev/null || true
   if [[ -f "$STATE_DIR/inferbench.db" ]]; then HAD_SQLITE_DB=1; fi
   if [[ -f "$STATE_DIR/telemetry.db" ]]; then HAD_TELEMETRY_DB=1; fi
   if [[ -f "$USERS_FILE" ]]; then HAD_USERS_FILE=1; fi
+  if [[ -f "$STATE_DIR/node_tokens.json" ]]; then HAD_NODE_TOKENS=1; fi
   if [[ -f "$ENV_FILE" ]]; then HAD_ENV_FILE=1; fi
   if [[ -f "$CLIENT_ENV_FILE" ]]; then HAD_CLIENT_ENV=1; fi
   if [[ -f "$UNIT_FILE" ]]; then HAD_UNIT_FILE=1; fi
   if [[ -d "$BIN_DIR" ]]; then HAD_BIN_DIR=1; fi
   if [[ -d "$RUN_DIR" ]]; then HAD_RUN_DIR=1; fi
   if [[ -f "$AGENT_ENV_PATH" ]]; then HAD_AGENT_ENV=1; fi
+  if [[ -f "$AGENT_UNIT_FILE" ]]; then HAD_AGENT_UNIT_FILE=1; fi
   if ! write_backup_manifest "$BACKUP_DIR" "$RUNTIME_PYTHON"; then
     echo "ERROR: failed to write control backup manifest" >&2
     return 1
@@ -1896,6 +1918,7 @@ for key, value in {
     "__STATE_DIR__": systemd_arg(state_dir),
     "__CONTROL_PORT__": port,
     "__PYTHON_BIN__": systemd_arg(python_bin),
+    "__ENV_FILE__": systemd_arg(env_file),
 }.items():
     text = text.replace(key, value)
 text = text.replace("/etc/inferbench/control.env", env_file)

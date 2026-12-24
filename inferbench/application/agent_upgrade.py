@@ -49,6 +49,7 @@ class AgentUpgradeService(AgentUpgradeRuntimeMixin):
         *,
         package_catalog_fn: Callable[[], Iterable[Mapping[str, Any]]],
         node_busy_fn: Callable[[str], bool] | None = None,
+        platform_upgrade_active_fn: Callable[[], bool] | None = None,
         event_callback: Callable[[dict[str, Any]], None] | None = None,
         auto_start_workers: bool = True,
         poll_interval_sec: float = 1.0,
@@ -58,6 +59,7 @@ class AgentUpgradeService(AgentUpgradeRuntimeMixin):
         self.transport = transport
         self._package_catalog_fn = package_catalog_fn
         self._node_busy_fn = node_busy_fn or self._default_node_busy
+        self._platform_upgrade_active_fn = platform_upgrade_active_fn
         self._event_callback = event_callback
         self._auto_start_workers = bool(auto_start_workers)
         self._poll_interval_sec = max(0.05, float(poll_interval_sec))
@@ -163,7 +165,18 @@ class AgentUpgradeService(AgentUpgradeRuntimeMixin):
         *,
         actor_name: str = "",
         idempotency_key: str = "",
+        allow_during_platform_upgrade: bool = False,
     ) -> tuple[dict[str, Any], bool]:
+        if (
+            not allow_during_platform_upgrade
+            and self._platform_upgrade_active_fn is not None
+            and self._platform_upgrade_active_fn()
+        ):
+            raise AgentUpgradeError(
+                "PLATFORM_UPGRADE_IN_PROGRESS",
+                "Cannot start Agent OTA rollout while a Control Plane platform upgrade is active",
+                status_code=409,
+            )
         try:
             request = self._normalize_request(payload)
         except (TypeError, ValueError) as exc:

@@ -24,6 +24,7 @@ from inferbench.interfaces.control_api.routes_nodes import (
 from inferbench.interfaces.control_api.routes_observability import build_observability_router
 from inferbench.interfaces.control_api.routes_services import build_services_router
 from inferbench.interfaces.control_api.routes_studies import build_studies_router
+from inferbench.interfaces.control_api.routes_system import build_system_router
 from inferbench.interfaces.control_api.routes_topology import build_topology_router
 from inferbench.interfaces.control_api.routes_users import build_users_router
 from inferbench.interfaces.control_api.schemas import (
@@ -48,6 +49,7 @@ def create_control_fastapi_app(
 
     @asynccontextmanager
     async def _lifespan(_app: Any) -> Any:
+        service.reconcile_platform_upgrade_on_startup()
         if service.auto_start_fleet_observer:
             service.fleet_observer.start()
         try:
@@ -239,6 +241,13 @@ def create_control_fastapi_app(
     app.include_router(
         build_users_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
     )
+    app.include_router(
+        build_system_router(
+            service,
+            admin_dependencies=admin_deps,
+            cluster_token_dependency=cluster_token_dependency,
+        )
+    )
     app.include_router(build_agent_router(auth_dependencies=auth_deps, skills_dir=skills_dir))
 
     if ui_dir.is_dir():
@@ -254,12 +263,17 @@ def create_control_fastapi_app(
             )
 
             def _replace(match: re.Match[str]) -> str:
-                params = [
-                    part
-                    for part in (match.group("query") or "").split("&")
-                    if part and not part.lower().startswith("v=")
-                ]
-                params.append(f"v={__version__}")
+                existing_v = ""
+                params: list[str] = []
+                for part in (match.group("query") or "").split("&"):
+                    if not part:
+                        continue
+                    if part.lower().startswith("v="):
+                        existing_v = part.split("=", 1)[1].strip()
+                    else:
+                        params.append(part)
+                version_tag = f"{__version__}-{existing_v}" if existing_v else __version__
+                params.append(f"v={version_tag}")
                 quote_char = match.group("quote")
                 return (
                     f'{match.group("attr")}={quote_char}{match.group("url")}'

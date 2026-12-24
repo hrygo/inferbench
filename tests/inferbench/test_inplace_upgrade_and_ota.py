@@ -279,13 +279,14 @@ def test_upgrade_routes_require_actor_and_self_upgrade_errors_are_flat(tmp_path:
         auto_start_fleet_observer=False,
     )
     with TestClient(create_control_fastapi_app(control)) as client:
+        # M1: omitting X-Actor defaults to "human" (does not fail with 422 X_ACTOR_REQUIRED)
         response = client.post(
             "/v1/nodes/upgrade-rollouts",
             headers={"X-Cluster-Token": "cluster-token", "Idempotency-Key": "idem-1"},
             json={"node_ids": ["n1"], "target_version": "1.6.2"},
         )
-        assert response.status_code == 422
-        assert response.json()["code"] == "X_ACTOR_REQUIRED"
+        assert response.status_code == 404
+        assert response.json()["code"] != "X_ACTOR_REQUIRED"
 
     class _Collector:
         def capabilities(self) -> NodeCapabilities:
