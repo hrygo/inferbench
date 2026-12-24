@@ -471,6 +471,15 @@ function syncCriteriaUi() {
     ui.criteriaSummaryChip.classList.toggle("policy-badge--warn", ignoreChecked);
     ui.criteriaSummaryChip.classList.toggle("policy-badge--accent", !ignoreChecked && count > 0);
   }
+  syncJourneyStrategyNote();
+}
+
+function syncJourneyStrategyNote() {
+  if (!ui.journeyStrategyNote) return;
+  const critLabel = ui.criteriaSummaryChip ? (ui.criteriaSummaryChip.textContent || "").trim() : "标准";
+  const engineLabel = state.engine === "auto" ? "自动" : state.engine;
+  const modeLabel = state.loadMode === "local_agent" ? "本地" : "远端";
+  ui.journeyStrategyNote.textContent = (critLabel || "标准") + " · " + engineLabel + " · " + modeLabel;
 }
 
 function hasSoakAtomSelected() {
@@ -684,7 +693,7 @@ function syncJourney() {
   const onlineCount = state.nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length;
   if (ui.journeyNodeNote) ui.journeyNodeNote.textContent = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId || state.selectedNode || (onlineCount ? onlineCount + " 台在线" : "无在线节点"));
   if (ui.journeyScenarioNote) ui.journeyScenarioNote.textContent = recipe ? cleanCatalogTitle(recipe.title) : (checkedCount ? ("自定义 " + checkedCount + " 项") : "模板或原子");
-  if (ui.journeyStrategyNote) ui.journeyStrategyNote.textContent = (state.engine === "auto" ? "自动" : state.engine) + " · " + (state.loadMode === "local_agent" ? "本地" : "远端");
+  syncJourneyStrategyNote();
   if (typeof renderComposeServiceBanner === "function") renderComposeServiceBanner();
   renderExecutionBlueprint();
 }
@@ -1150,7 +1159,7 @@ function wireComposeEvents() {
       const k = stepEl.getAttribute("data-journey-step");
       if (k === "node") scrollToElement($("compose-section-node"));
       else if (k === "scenario") scrollToElement($("compose-section-scenario"));
-      else if (k === "strategy") scrollToElement($("compose-section-strategy"));
+      else if (k === "strategy") scrollToElement($("compose-section-criteria") || $("compose-section-strategy"));
       else if (k === "draft") ui.btnQuickPlan.focus();
       else if (k === "confirm") { if (state.lastDraftId && !ui.draftCallout.hidden) ui.btnDraftConfirm.focus(); else { state.filter = "draft"; renderLedger(); setView("runs"); } }
     });

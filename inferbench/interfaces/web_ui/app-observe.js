@@ -150,7 +150,7 @@ function renderSparklineCard(title, valueText, points, opts) {
   const tone = o.tone || "accent";
   if (nums.length < 2) {
     return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
-      '<div class="sparkline-head"><span>' + esc(title) + '</span><strong>' + esc(valueText) + '</strong></div>' +
+      '<div class="sparkline-head"><span class="sparkline-title" title="' + esc(title) + '">' + esc(title) + '</span><strong class="sparkline-value" title="' + esc(valueText) + '">' + esc(valueText) + '</strong></div>' +
       '<div class="sparkline-empty">' + (nums.length === 1 ? "仅 1 个采样点" : "等待采样数据") + '</div>' +
     '</div>';
   }
@@ -181,7 +181,7 @@ function renderSparklineCard(title, valueText, points, opts) {
   const fmt = o.unit ? ((x) => formatNumber(x, o.decimals !== undefined ? o.decimals : 1) + o.unit) : ((x) => formatNumber(x, 1));
   const gid = "sg_" + (++sparklineGradientSeq);
   return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
-    '<div class="sparkline-head"><span>' + esc(title) + '</span><strong>' + esc(valueText) + '</strong></div>' +
+    '<div class="sparkline-head"><span class="sparkline-title" title="' + esc(title) + '">' + esc(title) + '</span><strong class="sparkline-value" title="' + esc(valueText) + '">' + esc(valueText) + '</strong></div>' +
     '<svg class="sparkline-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
       '<defs><linearGradient id="' + esc(gid) + '" x1="0" y1="0" x2="0" y2="1">' +
         '<stop offset="0%" stop-color="currentColor" stop-opacity="0.22" />' +

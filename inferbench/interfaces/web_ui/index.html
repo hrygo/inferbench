@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261224r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261224r64" />
+  <link rel="stylesheet" href="./styles.css?v=20261224r65" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1331,8 +1331,8 @@
               <button class="journey-step" type="button" data-journey-step="strategy">
                 <span class="journey-no" data-step-no="3">3</span>
                 <span class="journey-copy">
-                  <span class="journey-label">发压策略</span>
-                  <span class="journey-note" id="journey-strategy-note">自动 · 远端</span>
+                  <span class="journey-label">验收与发压</span>
+                  <span class="journey-note" id="journey-strategy-note">标准 · 自动 · 远端</span>
                 </span>
               </button>
             </li>
@@ -1450,7 +1450,156 @@
               </div>
             </fieldset>
 
-            <!-- Section C: Load Generation Strategy -->
+            <!-- Section C: Acceptance Criteria -->
+            <fieldset class="panel compose-section compose-section--criteria" id="compose-section-criteria">
+              <div class="form-section-head criteria-section-head">
+                <div class="criteria-section-title">
+                  <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
+                  <legend>验收标准</legend>
+                  <span class="policy-badge" id="criteria-summary-chip">标准</span>
+                </div>
+                <div class="criteria-section-actions">
+                  <button class="btn-text-action" id="btn-criteria-reset" type="button" hidden>恢复默认</button>
+                </div>
+              </div>
+              <p class="criteria-section-desc">先明确实验达标门禁，再配置发压策略；若某阶段未达标，默认中止后续阶段。</p>
+
+              <div class="criteria-body" id="criteria-disclosure">
+                <div class="criteria-preset-grid" id="criteria-preset-chips" role="group" aria-label="验收标准预设">
+                  <button class="criteria-preset-card" type="button" data-criteria-preset="standard" aria-pressed="true">
+                    <span class="criteria-preset-head">
+                      <span class="criteria-preset-name">标准</span>
+                      <span class="criteria-preset-tag">推荐</span>
+                    </span>
+                    <span class="criteria-preset-desc">常规性能评估与回归对比</span>
+                    <span class="criteria-preset-meta">HBM ≤ 92% · TPOT ≤ 45ms · 0 错</span>
+                  </button>
+                  <button class="criteria-preset-card" type="button" data-criteria-preset="relaxed" aria-pressed="false">
+                    <span class="criteria-preset-head">
+                      <span class="criteria-preset-name">宽松压测</span>
+                    </span>
+                    <span class="criteria-preset-desc">极限打压与容量摸高探测</span>
+                    <span class="criteria-preset-meta">HBM ≤ 98% · TPOT ≤ 80ms · 错 ≤ 5</span>
+                  </button>
+                  <button class="criteria-preset-card" type="button" data-criteria-preset="strict" aria-pressed="false">
+                    <span class="criteria-preset-head">
+                      <span class="criteria-preset-name">严格上线</span>
+                    </span>
+                    <span class="criteria-preset-desc">生产准入与 SLA 严格验收</span>
+                    <span class="criteria-preset-meta">HBM ≤ 85% · TPOT ≤ 30ms · 0 错</span>
+                  </button>
+                </div>
+
+                <div class="criteria-ignore-bar">
+                  <label class="criteria-ignore-toggle">
+                    <input id="crit-ignore" type="checkbox" />
+                    <span class="criteria-switch" aria-hidden="true"></span>
+                    <span class="criteria-ignore-copy">
+                      <span class="criteria-ignore-title">忽略验收标准</span>
+                      <span class="criteria-ignore-sub">仍记录达标状态，但未达标不中断后续阶段</span>
+                    </span>
+                    <span class="criteria-ignore-badge">仅记录 · 不中断</span>
+                  </label>
+                  <p class="criteria-ignore-hint" id="criteria-ignore-hint" hidden>已开启忽略模式：仍按下方阈值评估并记录达标结果，但验收不通过不会中断后续阶段执行。</p>
+                </div>
+
+                <div class="criteria-fields-wrap" id="criteria-fields-wrap">
+                  <div class="criteria-group">
+                    <div class="criteria-group-head">
+                      <span class="criteria-group-label">核心门禁阈值</span>
+                      <span class="criteria-group-note">任一指标超限即判定该阶段未达标</span>
+                    </div>
+                    <div class="criteria-row-compact">
+                      <label class="criteria-input-card" title="显存峰值占用上限 (%)">
+                        <span class="criteria-input-name">显存峰值 (HBM)</span>
+                        <span class="criteria-formula">
+                          <span class="criteria-op">≤</span>
+                          <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="92" />
+                          <span class="criteria-unit">%</span>
+                        </span>
+                      </label>
+                      <label class="criteria-input-card" title="每字生成延迟 P95 上限 (ms)">
+                        <span class="criteria-input-name">每字延迟 TPOT P95</span>
+                        <span class="criteria-formula">
+                          <span class="criteria-op">≤</span>
+                          <input id="crit-tpot-limit" type="number" min="1" max="10000" step="1" value="45" />
+                          <span class="criteria-unit">ms</span>
+                        </span>
+                      </label>
+                      <label class="criteria-input-card" title="允许最大错误请求数">
+                        <span class="criteria-input-name">最大错误请求</span>
+                        <span class="criteria-formula">
+                          <span class="criteria-op">≤</span>
+                          <input id="crit-error-max" type="number" min="0" max="100000" step="1" value="0" />
+                          <span class="criteria-unit">次</span>
+                        </span>
+                      </label>
+                    </div>
+                  </div>
+
+                  <details class="criteria-more" id="criteria-more">
+                    <summary>
+                      <span class="criteria-more-title">扩展维度阈值</span>
+                      <span class="criteria-more-sub">主机内存 · 首字延迟 · 吞吐下限 · KV 回退</span>
+                    </summary>
+                    <div class="criteria-more-body">
+                      <div class="criteria-subgroup">
+                        <span class="criteria-subgroup-label">延迟与吞吐</span>
+                        <div class="criteria-more-grid">
+                          <label class="criteria-input-card" title="首字延迟 P95 上限 (ms)，留空表示不限">
+                            <span class="criteria-input-name">首字延迟 TTFT P95</span>
+                            <span class="criteria-formula">
+                              <span class="criteria-op">≤</span>
+                              <input id="crit-ttft-limit" type="number" min="1" max="600000" step="50" placeholder="不限" />
+                              <span class="criteria-unit">ms</span>
+                            </span>
+                          </label>
+                          <label class="criteria-input-card" title="最低聚合输出吞吐 (tok/s)，留空表示不限">
+                            <span class="criteria-input-name">聚合输出吞吐</span>
+                            <span class="criteria-formula">
+                              <span class="criteria-op">≥</span>
+                              <input id="crit-min-tps" type="number" min="0.1" max="1000000" step="1" placeholder="不限" />
+                              <span class="criteria-unit">tok/s</span>
+                            </span>
+                          </label>
+                          <label class="criteria-input-card" title="首字延迟超过 120 秒的最大请求数">
+                            <span class="criteria-input-name">超慢首字 (&gt;120s)</span>
+                            <span class="criteria-formula">
+                              <span class="criteria-op">≤</span>
+                              <input id="crit-ttft120-max" type="number" min="0" max="100000" step="1" value="0" />
+                              <span class="criteria-unit">次</span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                      <div class="criteria-subgroup">
+                        <span class="criteria-subgroup-label">内存与稳定性</span>
+                        <div class="criteria-more-grid criteria-more-grid--two">
+                          <label class="criteria-input-card" title="主机内存峰值占用上限 (%)">
+                            <span class="criteria-input-name">主机内存 (RAM)</span>
+                            <span class="criteria-formula">
+                              <span class="criteria-op">≤</span>
+                              <input id="crit-ram-limit" type="number" min="10" max="100" step="0.5" value="85" />
+                              <span class="criteria-unit">%</span>
+                            </span>
+                          </label>
+                          <label class="criteria-input-card" title="允许最大 KV 缓存回退增量">
+                            <span class="criteria-input-name">KV 缓存回退增量</span>
+                            <span class="criteria-formula">
+                              <span class="criteria-op">≤</span>
+                              <input id="crit-retracted-max" type="number" min="0" max="100000" step="1" value="0" />
+                              <span class="criteria-unit">次</span>
+                            </span>
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+                  </details>
+                </div>
+              </div>
+            </fieldset>
+
+            <!-- Section D: Load Generation Strategy -->
             <fieldset class="panel compose-section" id="compose-section-strategy">
               <div class="form-section-head">
                 <legend>发压策略</legend>
@@ -1572,70 +1721,6 @@
                         <option value="2">2 进程（多核）</option>
                         <option value="4">4 进程（极限吞吐）</option>
                       </select>
-                    </div>
-                  </div>
-                </details>
-
-                <details class="policy-disclosure" id="criteria-disclosure">
-                  <summary>
-                    <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
-                    <span>验收标准</span>
-                    <span class="policy-badge" id="criteria-summary-chip">标准</span>
-                  </summary>
-                  <div class="criteria-body">
-                    <div class="criteria-toolbar">
-                      <div class="duration-chips" id="criteria-preset-chips" role="group" aria-label="验收标准预设">
-                        <button class="dur-chip" type="button" data-criteria-preset="standard" aria-pressed="true">标准</button>
-                        <button class="dur-chip" type="button" data-criteria-preset="relaxed" aria-pressed="false">宽松压测</button>
-                        <button class="dur-chip" type="button" data-criteria-preset="strict" aria-pressed="false">严格上线</button>
-                      </div>
-                      <button class="btn-text-action" id="btn-criteria-reset" type="button" hidden>重置</button>
-                    </div>
-                    <label class="node-checkbox criteria-ignore-toggle">
-                      <input id="crit-ignore" type="checkbox" />
-                      <span>忽略验收标准（不达标不中断后续阶段）</span>
-                    </label>
-                    <p class="criteria-ignore-hint" id="criteria-ignore-hint" hidden>开启后仍按下方阈值记录达标结果，但验收不通过不会中断后续阶段执行。</p>
-                    <div class="criteria-fields-wrap" id="criteria-fields-wrap">
-                      <div class="criteria-row-compact">
-                        <label class="criteria-field" title="显存峰值占用上限 (%)">
-                          <span>HBM ≤ %</span>
-                          <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="92" />
-                        </label>
-                        <label class="criteria-field" title="每字生成延迟 P95 上限 (ms)">
-                          <span>TPOT P95 ≤ ms</span>
-                          <input id="crit-tpot-limit" type="number" min="1" max="10000" step="1" value="45" />
-                        </label>
-                        <label class="criteria-field" title="允许最大错误请求数">
-                          <span>错误 ≤</span>
-                          <input id="crit-error-max" type="number" min="0" max="100000" step="1" value="0" />
-                        </label>
-                      </div>
-                      <details class="criteria-more" id="criteria-more">
-                        <summary>更多阈值（RAM / TTFT / 吞吐 / 回退）</summary>
-                        <div class="criteria-more-grid">
-                          <label class="criteria-field" title="主机内存峰值占用上限 (%)">
-                            <span>RAM ≤ %</span>
-                            <input id="crit-ram-limit" type="number" min="10" max="100" step="0.5" value="85" />
-                          </label>
-                          <label class="criteria-field" title="首字延迟 P95 上限 (ms)，留空表示不限">
-                            <span>TTFT P95 ≤ ms</span>
-                            <input id="crit-ttft-limit" type="number" min="1" max="600000" step="50" placeholder="不限" />
-                          </label>
-                          <label class="criteria-field" title="最低聚合输出吞吐 (tok/s)，留空表示不限">
-                            <span>吞吐 ≥ tok/s</span>
-                            <input id="crit-min-tps" type="number" min="0.1" max="1000000" step="1" placeholder="不限" />
-                          </label>
-                          <label class="criteria-field" title="允许最大 KV 缓存回退增量">
-                            <span>回退 ≤</span>
-                            <input id="crit-retracted-max" type="number" min="0" max="100000" step="1" value="0" />
-                          </label>
-                          <label class="criteria-field" title="首字延迟超过 120 秒的最大请求数">
-                            <span>TTFT&gt;120s ≤</span>
-                            <input id="crit-ttft120-max" type="number" min="0" max="100000" step="1" value="0" />
-                          </label>
-                        </div>
-                      </details>
                     </div>
                   </div>
                 </details>
@@ -2855,8 +2940,8 @@
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
-  <script src="./app-compose.js?v=20261224r3"></script>
-  <script src="./app-observe.js?v=20261224r1"></script>
+  <script src="./app-compose.js?v=20261224r4"></script>
+  <script src="./app-observe.js?v=20261224r2"></script>
   <script src="./app-node-observe.js?v=20261224r4"></script>
   <script src="./app-runs.js?v=20261224r3"></script>
   <script src="./app-nodes.js?v=20261224r29"></script>
