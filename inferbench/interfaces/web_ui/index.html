@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261222r11" />
-  <link rel="stylesheet" href="./styles.css?v=20261223r55" />
+  <link rel="stylesheet" href="./styles.css?v=20261223r59" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -59,22 +59,32 @@
       <circle cx="22.9" cy="7.3" r="1.25" fill="#FFFFFF" />
     </symbol>
 
-    <!-- Navigation (SF-Symbols-inspired optical 24x24 grid) -->
+    <!-- Navigation (Unified SF-Symbols-inspired optical 24x24 duotone grid) -->
     <symbol id="ic-nav-overview" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.25" y="3.25" width="7.5" height="8.5" rx="2.4" />
-      <rect x="3.25" y="3.25" width="7.5" height="8.5" rx="2.4" />
-      <rect x="13.25" y="3.25" width="7.5" height="5.75" rx="2.2" />
-      <rect x="3.25" y="14.25" width="7.5" height="6.5" rx="2.2" />
-      <rect class="ic-duotone" x="13.25" y="11.5" width="7.5" height="9.25" rx="2.4" />
-      <rect x="13.25" y="11.5" width="7.5" height="9.25" rx="2.4" />
+      <rect class="ic-duotone" x="3.25" y="3.25" width="7.5" height="8.5" rx="2.35" />
+      <rect x="3.25" y="3.25" width="7.5" height="8.5" rx="2.35" />
+      <rect x="13.25" y="3.25" width="7.5" height="5.75" rx="2.15" />
+      <rect x="3.25" y="14.25" width="7.5" height="6.5" rx="2.15" />
+      <rect class="ic-duotone" x="13.25" y="11.5" width="7.5" height="9.25" rx="2.35" />
+      <rect x="13.25" y="11.5" width="7.5" height="9.25" rx="2.35" />
     </symbol>
     <symbol id="ic-nav-compose" viewBox="0 0 24 24">
-      <path class="ic-duotone" d="M5.9 13.6h8.6l1.9 3.6c.7 1.3-.2 2.8-1.7 2.8H5.7c-1.5 0-2.4-1.5-1.7-2.8l1.9-3.6Z" />
+      <path class="ic-duotone" d="M5.8 13.6h8.8l1.85 3.55c.68 1.3-.24 2.85-1.7 2.85H5.65c-1.46 0-2.38-1.55-1.7-2.85L5.8 13.6Z" />
       <path d="M7.6 3.5h5.2" />
-      <path d="M8.6 3.5v4.8L4 17.1c-.7 1.3.2 2.9 1.7 2.9h9c1.5 0 2.4-1.6 1.7-2.9l-4.6-8.8V3.5" />
+      <path d="M8.6 3.5v4.8L3.95 17.15c-.68 1.3.24 2.85 1.7 2.85h9.1c1.46 0 2.38-1.55 1.7-2.85L11.8 8.3V3.5" />
       <path d="M6.2 13.6h8" />
       <circle cx="9.2" cy="16.8" r="0.85" fill="currentColor" stroke="none" />
       <path d="M18.2 3.8v5.2M15.6 6.4h5.2" />
+    </symbol>
+    <symbol id="ic-nav-studies" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="13.75" y="3.75" width="7" height="6.2" rx="2.1" />
+      <rect x="13.75" y="3.75" width="7" height="6.2" rx="2.1" />
+      <rect class="ic-duotone" x="13.75" y="14.05" width="7" height="6.2" rx="2.1" />
+      <rect x="13.75" y="14.05" width="7" height="6.2" rx="2.1" />
+      <circle class="ic-duotone" cx="5.6" cy="12" r="2.35" />
+      <circle cx="5.6" cy="12" r="2.35" />
+      <path d="M8 12h1.6c1.1 0 1.75-.65 1.75-1.75V8.6c0-1.1.65-1.75 1.75-1.75h.65" />
+      <path d="M9.6 12c1.1 0 1.75.65 1.75 1.75v1.65c0 1.1.65 1.75 1.75 1.75h.65" />
     </symbol>
     <symbol id="ic-nav-runs" viewBox="0 0 24 24">
       <rect class="ic-duotone" x="4.25" y="4.6" width="15.5" height="16.15" rx="2.45" />
@@ -86,27 +96,33 @@
       <path d="M11.2 15.4h3.6" />
     </symbol>
     <symbol id="ic-nav-nodes" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3.25" y="3.75" width="17.5" height="6.75" rx="2.4" />
-      <rect x="3.25" y="3.75" width="17.5" height="6.75" rx="2.4" />
-      <rect x="3.25" y="13.5" width="17.5" height="6.75" rx="2.4" />
+      <rect class="ic-duotone" x="3.25" y="3.75" width="17.5" height="6.75" rx="2.35" />
+      <rect x="3.25" y="3.75" width="17.5" height="6.75" rx="2.35" />
+      <rect x="3.25" y="13.5" width="17.5" height="6.75" rx="2.35" />
       <circle cx="7.2" cy="7.12" r="1" fill="currentColor" stroke="none" />
       <circle cx="7.2" cy="16.88" r="1" fill="currentColor" stroke="none" />
       <path d="M10.75 7.12h6M10.75 16.88h6" />
     </symbol>
-    <symbol id="ic-nav-activity" viewBox="0 0 24 24">
-      <rect class="ic-duotone" x="3" y="4" width="18" height="16" rx="4.2" />
-      <rect x="3" y="4" width="18" height="16" rx="4.2" />
-      <path d="M5.8 12.4h2.5l1.8-4.4 2.8 8 1.9-3.6h3.4" />
+    <symbol id="ic-nav-services" viewBox="0 0 24 24">
+      <path class="ic-duotone" d="M12 3.35 20.25 7.7 12 12.05 3.75 7.7 12 3.35Z" />
+      <path d="M12 3.35 20.25 7.7 12 12.05 3.75 7.7 12 3.35Z" />
+      <path d="M3.75 12.1 12 16.45l8.25-4.35" />
+      <path d="M3.75 16.35 12 20.65l8.25-4.3" />
     </symbol>
     <symbol id="ic-nav-topology" viewBox="0 0 24 24">
       <path d="M10.55 8.15 7.05 15.35M13.45 8.15l3.5 7.2M8.55 18h6.9" />
-      <circle class="ic-duotone" cx="12" cy="5.75" r="2.7" />
-      <circle cx="12" cy="5.75" r="2.7" />
+      <circle class="ic-duotone" cx="12" cy="5.75" r="2.65" />
+      <circle cx="12" cy="5.75" r="2.65" />
       <circle cx="12" cy="5.75" r="0.85" fill="currentColor" stroke="none" />
-      <circle class="ic-duotone" cx="5.75" cy="18" r="2.55" />
-      <circle cx="5.75" cy="18" r="2.55" />
-      <circle class="ic-duotone" cx="18.25" cy="18" r="2.55" />
-      <circle cx="18.25" cy="18" r="2.55" />
+      <circle class="ic-duotone" cx="5.75" cy="18" r="2.5" />
+      <circle cx="5.75" cy="18" r="2.5" />
+      <circle class="ic-duotone" cx="18.25" cy="18" r="2.5" />
+      <circle cx="18.25" cy="18" r="2.5" />
+    </symbol>
+    <symbol id="ic-nav-activity" viewBox="0 0 24 24">
+      <rect class="ic-duotone" x="3.25" y="4" width="17.5" height="16" rx="4" />
+      <rect x="3.25" y="4" width="17.5" height="16" rx="4" />
+      <path d="M6 12.4h2.4l1.75-4.35 2.7 7.9 1.85-3.55h3.3" />
     </symbol>
 
     <!-- Topbar & Theme -->
@@ -361,7 +377,7 @@
           </svg>
         </button>
         <span class="topbar-crumb-sep" aria-hidden="true"></span>
-        <span class="brand-context" id="topbar-view-crumb">概览</span>
+        <span class="brand-context" id="topbar-view-crumb">总览</span>
       </div>
     </div>
     <div class="topbar-actions">
@@ -742,41 +758,45 @@
   <main id="main-content" class="app-shell" hidden>
     <aside class="sidebar" aria-label="主导航">
       <nav class="sidebar-nav">
-        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page" title="概览">
+        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page" title="总览">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg>
-          <span>概览</span>
+          <span>总览</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="compose" title="新建实验">
+        <span class="nav-group-label" aria-hidden="true">实验评测</span>
+        <button class="nav-item" type="button" data-view-target="compose" title="单次压测">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg>
-          <span>新建实验</span>
+          <span>单次压测</span>
+        </button>
+        <button class="nav-item" type="button" data-view-target="studies" title="A/B/N 对照">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg>
+          <span>A/B/N 对照</span>
+          <span class="nav-badge nav-badge--accent" id="nav-studies-badge" hidden>0</span>
         </button>
         <button class="nav-item" type="button" data-view-target="runs" title="实验记录">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
           <span>实验记录</span>
           <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
         </button>
+        <span class="nav-group-label" aria-hidden="true">算力资源</span>
         <button class="nav-item" type="button" data-view-target="nodes" title="算力节点">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
           <span>算力节点</span>
           <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="studies" title="多臂 Study">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
-          <span>多臂研究</span>
-        </button>
         <button class="nav-item" type="button" data-view-target="services" title="推理服务">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg>
           <span>推理服务</span>
           <span class="nav-badge nav-badge--quiet" id="nav-services-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="topology" title="推理拓扑">
+        <button class="nav-item" type="button" data-view-target="topology" title="集群拓扑">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
-          <span>推理拓扑</span>
+          <span>集群拓扑</span>
           <span class="nav-badge nav-badge--quiet" id="nav-topology-badge" hidden>0</span>
         </button>
-        <button class="nav-item" type="button" data-view-target="activity" title="实时活动">
+        <span class="nav-group-label" aria-hidden="true">观测审计</span>
+        <button class="nav-item" type="button" data-view-target="activity" title="实时动态">
           <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg>
-          <span>实时活动</span>
+          <span>实时动态</span>
           <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
           <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
         </button>
@@ -801,10 +821,116 @@
     </aside>
 
     <div class="content-area">
-      <header class="page-header">
+      <header class="page-header" data-view="overview">
+        <div class="page-header-art" aria-hidden="true">
+          <!-- overview: engraved inference math whisper -->
+          <svg class="header-motif" data-header-art="overview" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round">
+              <path d="M20 56 C120 52 190 22 290 26 S460 44 620 14" stroke-width="1.1" stroke-opacity="0.22" stroke-dasharray="3 5" />
+              <circle cx="290" cy="26" r="2.6" fill="currentColor" fill-opacity="0.28" stroke="none" />
+              <circle cx="486" cy="30" r="2.2" fill="currentColor" fill-opacity="0.24" stroke="none" />
+            </g>
+            <g class="panel-math" fill="currentColor" stroke="currentColor">
+              <g class="math-twinkle math-twinkle--a" transform="translate(88, 30)">
+                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">L</tspan> = <tspan font-style="italic">λ</tspan> · <tspan font-style="italic">W</tspan></text>
+              </g>
+              <g class="math-twinkle math-twinkle--b" transform="translate(218, 46)">
+                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.5">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan> − 1)·TPOT</text>
+              </g>
+              <g class="math-twinkle math-twinkle--c" transform="translate(468, 28)">
+                <text x="0" y="0" font-size="12.5" stroke="none"><tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7.5" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.5" font-style="italic">t</tspan>|<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.5">&lt;t</tspan>)</text>
+              </g>
+            </g>
+          </svg>
+          <!-- compose: step concurrency staircase + arrival curve -->
+          <svg class="header-motif" data-header-art="compose" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M40 58 H128 V46 H224 V34 H326 V22 H436 V14 H596" stroke-width="1.35" stroke-opacity="0.26" />
+              <path d="M40 60 C168 56 266 30 390 22 S524 16 604 10" stroke-width="1.1" stroke-opacity="0.20" stroke-dasharray="4 5" />
+              <path d="M128 58v7M224 58v7M326 58v7M436 58v7M536 58v7" stroke-width="1" stroke-opacity="0.22" />
+            </g>
+            <g class="panel-math" fill="currentColor">
+              <text x="456" y="46" font-size="12.5" fill-opacity="0.30"><tspan font-style="italic">λ</tspan>(<tspan font-style="italic">t</tspan>) → <tspan font-style="italic">C</tspan><tspan baseline-shift="sub" font-size="7.5">1…k</tspan></text>
+            </g>
+          </svg>
+          <!-- studies: A/B/N split branch + Pareto frontier -->
+          <svg class="header-motif" data-header-art="studies" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M46 36 H148 C176 36 186 18 220 18 H332 M148 36 C176 36 186 54 220 54 H332" stroke-width="1.3" stroke-opacity="0.26" />
+              <path d="M396 58 C448 54 494 34 532 18 C554 10 578 8 606 8" stroke-width="1.35" stroke-opacity="0.28" stroke-dasharray="4 4" />
+              <path d="M388 62 H612 M388 62 V10" stroke-width="0.95" stroke-opacity="0.18" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="148" cy="36" r="3" fill-opacity="0.30" />
+              <circle cx="332" cy="18" r="3.4" fill-opacity="0.36" />
+              <circle cx="332" cy="54" r="2.8" fill-opacity="0.22" />
+              <circle cx="532" cy="18" r="3.5" fill-opacity="0.38" />
+              <circle cx="496" cy="46" r="3" fill="none" stroke="currentColor" stroke-width="1.1" stroke-opacity="0.28" stroke-dasharray="2 2" />
+            </g>
+            <g class="panel-math" fill="currentColor">
+              <text x="412" y="24" font-size="12" fill-opacity="0.30"><tspan font-style="italic">Δμ</tspan> ± <tspan font-style="italic">z</tspan>·<tspan font-style="italic">σ</tspan></text>
+            </g>
+          </svg>
+          <!-- runs: ledger grid + performance trend sparkline -->
+          <svg class="header-motif" data-header-art="runs" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round">
+              <path d="M48 18h544M48 38h544M48 58h544M160 8v58M296 8v58M432 8v58M568 8v58" stroke-width="0.85" stroke-opacity="0.14" />
+              <path d="M68 52 L144 38 L220 44 L296 24 L376 32 L456 16 L544 22" stroke-width="1.4" stroke-opacity="0.28" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="144" cy="38" r="2.5" fill-opacity="0.28" />
+              <circle cx="296" cy="24" r="2.8" fill-opacity="0.34" />
+              <circle cx="456" cy="16" r="3.2" fill-opacity="0.38" />
+            </g>
+          </svg>
+          <!-- nodes: isometric compute blades + heartbeat -->
+          <svg class="header-motif" data-header-art="nodes" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">
+              <polygon points="486,10 532,26 486,42 440,26" stroke-width="1.15" stroke-opacity="0.26" />
+              <polygon points="486,26 532,42 486,58 440,42" stroke-width="1.05" stroke-opacity="0.20" />
+              <polygon points="562,20 600,34 562,48 524,34" stroke-width="1" stroke-opacity="0.22" stroke-dasharray="3 4" />
+              <path d="M56 42 H198 L216 20 L234 58 L252 30 L268 42 H396" stroke-width="1.35" stroke-opacity="0.28" />
+            </g>
+          </svg>
+          <!-- services: API gateway routing arcs + endpoint rings -->
+          <svg class="header-motif" data-header-art="services" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round">
+              <circle cx="548" cy="36" r="24" stroke-width="1.1" stroke-opacity="0.24" />
+              <circle cx="548" cy="36" r="44" stroke-width="1" stroke-opacity="0.16" stroke-dasharray="3 5" />
+              <path d="M62 36 C172 36 228 14 358 14 C444 14 494 24 548 36" stroke-width="1.3" stroke-opacity="0.26" />
+              <path d="M62 36 C188 36 254 58 374 58 C456 58 502 48 548 36" stroke-width="1.15" stroke-opacity="0.20" stroke-dasharray="4 5" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="62" cy="36" r="3" fill-opacity="0.30" />
+              <circle cx="358" cy="14" r="2.6" fill-opacity="0.30" />
+              <circle cx="374" cy="58" r="2.6" fill-opacity="0.26" />
+              <circle cx="548" cy="36" r="3.6" fill-opacity="0.36" />
+            </g>
+          </svg>
+          <!-- topology: blueprint grid + PD/DP flow arcs -->
+          <svg class="header-motif" data-header-art="topology" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round">
+              <path d="M60 18h520M60 36h520M60 54h520M160 8v56M320 8v56M480 8v56" stroke-width="0.8" stroke-opacity="0.14" />
+              <path class="topo-flow-quiet" d="M88 36 C184 10 272 10 356 36 S500 62 586 36" stroke-width="1.5" stroke-opacity="0.32" />
+              <circle cx="160" cy="36" r="11" stroke-width="1.1" stroke-opacity="0.24" />
+              <circle cx="480" cy="36" r="14" stroke-width="1.1" stroke-opacity="0.24" stroke-dasharray="3 4" />
+            </g>
+          </svg>
+          <!-- activity: live SSE oscilloscope waveform -->
+          <svg class="header-motif" data-header-art="activity" viewBox="0 0 640 72" preserveAspectRatio="xMidYMid slice" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M40 38 H148 L166 18 L186 56 L206 26 L226 38 H344 L364 12 L386 60 L408 24 L428 38 H596" stroke-width="1.35" stroke-opacity="0.28" />
+              <path d="M40 38 H596" stroke-width="0.85" stroke-opacity="0.14" stroke-dasharray="3 5" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="364" cy="12" r="3" fill-opacity="0.36" />
+              <circle cx="364" cy="12" r="6.5" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.22" />
+            </g>
+          </svg>
+        </div>
         <div class="page-header-copy">
           <div class="page-title-row">
-            <h1 id="page-title">概览</h1>
+            <h1 id="page-title">总览</h1>
             <span class="sse-pill" id="sse-status-pill" data-state="idle" hidden>未连接</span>
           </div>
           <p id="page-subtitle">实时态势与算力容量。</p>
@@ -838,9 +964,13 @@
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
             <span class="btn-label">添加节点</span>
           </button>
+          <button class="btn btn--primary" id="btn-open-create-study" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+            <span class="btn-label">新建对照实验</span>
+          </button>
           <button class="btn btn--primary" id="btn-header-primary" type="button" data-view-target="compose">
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
-            <span class="btn-label">新建实验</span>
+            <span class="btn-label">单次压测</span>
           </button>
         </div>
       </header>
@@ -881,6 +1011,38 @@
             <path class="hero-art-wave hero-art-wave--secondary" d="M300 280 C424 270 492 204 590 184 S724 156 812 114" fill="none" stroke="var(--hero-accent-2)" stroke-width="1.3" stroke-dasharray="4 6" stroke-linecap="round" />
             <circle class="hero-art-beacon" cx="522" cy="146" r="5" fill="var(--hero-accent)" fill-opacity="0.24" />
             <circle cx="522" cy="146" r="2.2" fill="var(--hero-accent-2)" />
+            <!-- Engraved LLM & Inference Mathematical Formulas (echoes login screen) -->
+            <g class="panel-math hero-panel-math" fill="currentColor" stroke="currentColor">
+              <g class="math-twinkle math-twinkle--a" transform="translate(462, 42)">
+                <text x="0" y="0" font-size="14.5" stroke="none">
+                  <tspan font-style="italic">Attention</tspan>(<tspan font-style="italic">Q, K, V</tspan>) = <tspan font-style="normal" font-size="13.5">softmax</tspan>(
+                </text>
+                <g transform="translate(182, 0)">
+                  <text x="15" y="-7.5" text-anchor="middle" font-size="11.5" font-style="italic" stroke="none">QK<tspan baseline-shift="super" font-size="7.5" font-style="normal">T</tspan></text>
+                  <line x1="0" y1="-2.5" x2="30" y2="-2.5" stroke-width="0.95" />
+                  <text x="15" y="10.5" text-anchor="middle" font-size="10.5" stroke="none">√<tspan font-style="italic">d</tspan><tspan baseline-shift="sub" font-size="7.2" font-style="italic">k</tspan></text>
+                </g>
+                <text x="216" y="0" font-size="14.5" stroke="none">)<tspan font-style="italic">V</tspan></text>
+              </g>
+              <g class="math-twinkle math-twinkle--b" transform="translate(578, 128)">
+                <text x="0" y="0" font-size="13" stroke="none"><tspan font-style="italic">Goodput</tspan> =</text>
+                <g transform="translate(70, 0)">
+                  <text x="48" y="-7" text-anchor="middle" font-size="10.5" stroke="none">∑ <tspan font-style="italic">𝕀</tspan>(SLO) · <tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7">tok</tspan></text>
+                  <line x1="0" y1="-2" x2="96" y2="-2" stroke-width="0.9" />
+                  <text x="48" y="10" text-anchor="middle" font-size="10.5" stroke="none"><tspan font-style="italic">T</tspan> · <tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7">GPU</tspan></text>
+                </g>
+              </g>
+              <g class="math-twinkle math-twinkle--c" transform="translate(474, 214)">
+                <text x="0" y="0" font-size="12.5" stroke="none">
+                  <tspan font-style="italic">T</tspan><tspan baseline-shift="sub" font-size="7.5">total</tspan> = TTFT + (<tspan font-style="italic">N</tspan><tspan baseline-shift="sub" font-size="7.2">out</tspan> − 1) · TPOT
+                </text>
+              </g>
+              <g class="math-twinkle math-twinkle--d" transform="translate(612, 260)">
+                <text x="0" y="0" font-size="12" stroke="none">
+                  <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan>) = ∏<tspan baseline-shift="sub" font-size="7.2" font-style="italic">t</tspan> <tspan font-style="italic">P</tspan>(<tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.2" font-style="italic">t</tspan> | <tspan font-style="italic">x</tspan><tspan baseline-shift="sub" font-size="7.2">&lt;<tspan font-style="italic">t</tspan></tspan>)
+                </text>
+              </g>
+            </g>
             <path class="art-ai-spark" d="M626 52 C627.2 57.5 628.8 59.1 634.3 60.3 C628.8 61.5 627.2 63.1 626 68.6 C624.8 63.1 623.2 61.5 617.7 60.3 C623.2 59.1 624.8 57.5 626 52 Z" fill="var(--hero-accent-2)" fill-opacity="0.62" />
           </svg>
 
@@ -1542,68 +1704,134 @@
         <div id="topo-subpanel" class="topo-subpanel" hidden></div>
       </section>
 
+      <!-- View: A/B/N Controlled Study Workbench -->
       <section id="view-studies" class="app-view" data-view-panel="studies" hidden>
-        <div class="study-layout">
-          <section class="panel study-main-panel" aria-label="多臂 Study 工作台">
-            <div class="study-toolbar">
-              <label>当前 Study <select id="study-select" aria-label="选择 Study"></select></label>
-              <button class="btn btn--secondary" id="study-refresh" type="button">刷新</button>
-              <span class="status-pill" id="study-status-badge">未选择</span>
-            </div>
-            <div id="study-message" class="study-message" role="status" aria-live="polite"></div>
-            <div id="study-gate" class="study-gate" hidden></div>
-            <div id="study-summary" class="study-summary"></div>
-            <div class="study-actions">
-              <button class="btn btn--secondary" type="button" data-study-action="validate">静态校验</button>
-              <button class="btn btn--secondary" type="button" data-study-action="preflight">臂 Preflight</button>
-              <button class="btn btn--secondary" type="button" data-study-action="preflight-dry-run">Preflight Dry Run</button>
-              <button class="btn btn--primary" type="button" data-study-action="confirm">确认启动</button>
-              <button class="btn btn--secondary" type="button" data-study-action="resume">Resume</button>
-              <button class="btn btn--secondary" type="button" data-study-action="retry">重试臂</button>
-              <button class="btn btn--secondary" type="button" data-study-action="skip">跳过臂</button>
-              <button class="btn btn--danger" type="button" data-study-action="abort">中止 Study</button>
-              <button class="btn btn--secondary" type="button" data-study-action="waiver">记录豁免</button>
-              <button class="btn btn--secondary" type="button" data-study-action="select-winner">锁定胜者</button>
-              <button class="btn btn--secondary" type="button" data-study-action="finals">装配 Finals</button>
-              <button class="btn btn--secondary" type="button" data-study-action="s4">触发 S4</button>
-              <button class="btn btn--secondary" type="button" data-study-action="promote-seal">Phase 1 Seal</button>
-              <button class="btn btn--primary" type="button" data-study-action="promote-publish">Phase 2 Publish</button>
-              <button class="btn btn--primary" type="button" data-study-action="promote-all">Seal + Publish</button>
-              <button class="btn btn--danger" type="button" data-study-action="rollback">一键回滚</button>
-            </div>
-            <details class="study-inputs" open>
-              <summary>操作参数（arm / track / winner / baseline / reason / waiver / gate token）</summary>
-              <div class="study-input-grid">
-                <label>arm <input id="study-arm" placeholder="A0 或 ARM-..." autocomplete="off"></label>
-                <label>track <input id="study-track" placeholder="DP4+EP4 或 TRK-..." autocomplete="off"></label>
-                <label>winner(s) <input id="study-winner" placeholder="DP-Prod,DP-Alt" autocomplete="off"></label>
-                <label>baseline <input id="study-baseline" placeholder="A0" autocomplete="off"></label>
-                <label>reason <input id="study-reason" placeholder="审批 / 故障说明" autocomplete="off"></label>
-                <label>waiver <select id="study-waiver-code"><option>COMPARABILITY_SUITE_MISMATCH</option><option>COMPARABILITY_ENV_MISMATCH</option><option>GENERIC_SCOPE_OVERRIDE</option><option>FINALS_WINDOW_EXPIRED</option></select></label>
-                <label>gate_token <input id="study-token" type="password" autocomplete="off" placeholder="from callback / SSE"></label>
-                <label>node_ids <input id="study-node-ids" placeholder="node-1,node-2" autocomplete="off"></label>
-                <label>atoms <input id="study-atoms" placeholder="a,b" autocomplete="off"></label>
-                <label>switch mode <input id="study-switch-mode" placeholder="default / rolling" autocomplete="off"></label>
-                <label><input id="study-auto-resume" type="checkbox"> auto_resume_if_idle</label>
-                <label>approved Wave arms (JSON) <input id="study-approved-wave-arms" placeholder='[{"label":"B1","role":"challenger"}]' autocomplete="off"></label>
-                <label>final_verdict_type <select id="study-final-verdict-type"><option value="">auto</option><option>SINGLE_WINNER</option><option>DUAL_POOL_COMPLEMENTARY</option><option>INCONCLUSIVE</option></select></label>
-                <label>routing_split_policy (JSON) <input id="study-routing-policy" placeholder='{"c_star":4,"low_concurrency_arm":"A0","high_concurrency_arm":"B0","high_concurrency_min":5}' autocomplete="off"></label>
+        <div class="study-shell">
+          <!-- Left Master Rail -->
+          <aside class="panel study-rail" aria-label="对照实验列表">
+            <div class="study-rail-head">
+              <div class="study-rail-title-row">
+                <h2 class="panel-mini-title">对照实验</h2>
+                <span class="study-count-pill" id="study-list-count">0</span>
               </div>
-            </details>
-            <div class="study-scorecard-wrap">
-              <div class="study-scorecard-head"><h2>多臂记分卡</h2><button class="btn btn--secondary" id="study-score-btn" type="button">计算记分卡</button></div>
-              <div id="study-scorecard"></div>
-              <div id="study-svg" class="study-pareto"></div>
+              <button class="btn btn--ghost btn--small" id="study-refresh" type="button" title="刷新列表" aria-label="刷新对照实验列表">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+              </button>
+            </div>
+            <div class="study-rail-controls">
+              <div class="study-search-wrap">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-search"></use></svg>
+                <input id="study-search" type="search" placeholder="搜索名称或 ID…" autocomplete="off" aria-label="搜索对照实验" />
+              </div>
+              <div class="study-filter-pills" id="study-filter-pills" role="group" aria-label="按状态筛选">
+                <button type="button" data-study-filter="all" aria-pressed="true">全部</button>
+                <button type="button" data-study-filter="active" aria-pressed="false">进行中</button>
+                <button type="button" data-study-filter="gate" aria-pressed="false">待审批</button>
+                <button type="button" data-study-filter="done" aria-pressed="false">已结束</button>
+              </div>
+            </div>
+            <div id="study-list" class="study-list" role="listbox" aria-label="对照实验"></div>
+          </aside>
+
+          <!-- Right Detail Workbench -->
+          <section class="study-workbench" aria-label="A/B/N 对照实验工作台">
+            <div id="study-message" class="study-message" role="status" aria-live="polite" hidden></div>
+
+            <!-- Empty Welcome State -->
+            <div id="study-empty-state" class="panel study-empty-hero">
+              <div class="study-empty-icon" aria-hidden="true">
+                <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-nav-studies"></use></svg>
+              </div>
+              <h2>开启受控 A/B/N 对照实验</h2>
+              <p>在一套闭环流程中完成多臂方案设计、环境预检、人工门禁审批、客观记分卡比对与线上采纳发布。</p>
+              <div class="study-empty-steps">
+                <div class="study-empty-step"><span>1</span><strong>定义对照臂</strong><small>选择基准组与实验组，支持可视化配置或 YAML 导入</small></div>
+                <div class="study-empty-step"><span>2</span><strong>受控执行与门禁</strong><small>自动校验可比性，关键切臂节点人工确认放行</small></div>
+                <div class="study-empty-step"><span>3</span><strong>记分卡与采纳</strong><small>一键生成帕累托记分卡，两阶段封存发布或回滚</small></div>
+              </div>
+              <button class="btn btn--primary" id="study-empty-create" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+                <span class="btn-label">新建对照实验</span>
+              </button>
+            </div>
+
+            <!-- Active Study View -->
+            <div id="study-active-view" class="study-active-view" hidden>
+              <div class="panel study-header-card">
+                <svg class="study-card-art" viewBox="0 0 360 120" preserveAspectRatio="xMaxYMin slice" aria-hidden="true" focusable="false">
+                  <g fill="none" stroke="currentColor" stroke-linecap="round">
+                    <path d="M110 98 C168 92 216 58 264 28 C294 12 322 8 352 6" stroke-width="1.3" stroke-opacity="0.22" stroke-dasharray="4 4" />
+                    <path d="M104 104 H352 M104 104 V14" stroke-width="0.85" stroke-opacity="0.14" />
+                  </g>
+                  <g fill="currentColor">
+                    <circle cx="216" cy="58" r="3" fill-opacity="0.28" />
+                    <circle cx="264" cy="28" r="3.6" fill-opacity="0.34" />
+                    <circle cx="242" cy="82" r="3" fill="none" stroke="currentColor" stroke-width="1" stroke-opacity="0.22" stroke-dasharray="2 2" />
+                  </g>
+                </svg>
+                <div class="study-header-top">
+                  <div class="study-header-copy">
+                    <div class="study-eyebrow">
+                      <span class="status-pill" id="study-status-badge">未选择</span>
+                      <span class="study-id-chip" id="study-id-chip" translate="no"></span>
+                      <span class="study-mode-chip" id="study-mode-chip"></span>
+                    </div>
+                    <h2 id="study-title">—</h2>
+                    <p class="study-meta-line" id="study-meta-line"></p>
+                  </div>
+                  <div class="study-cta-bar" id="study-cta-bar"></div>
+                </div>
+                <ol class="study-stepper" id="study-stepper" aria-label="实验闭环进度"></ol>
+              </div>
+
+              <!-- Plain-Chinese Next-Step Guidance Banner -->
+              <div id="study-guidance" class="study-guidance" hidden></div>
+
+              <!-- Prominent Gate Approval Card (shown only when WAITING_GATE) -->
+              <div id="study-gate" class="panel study-gate-card" hidden></div>
+
+              <!-- Compact KPI Readout -->
+              <div id="study-kpis" class="study-kpi-strip"></div>
+
+              <!-- Tabbed Workspace -->
+              <div class="panel study-tabs-panel">
+                <div class="study-tabbar" role="tablist" aria-label="实验详情视图">
+                  <button class="study-tab is-active" type="button" role="tab" aria-selected="true" data-study-tab="tracks">轨道与实验臂</button>
+                  <button class="study-tab" type="button" role="tab" aria-selected="false" data-study-tab="scorecard">记分卡与帕累托</button>
+                  <button class="study-tab" type="button" role="tab" aria-selected="false" data-study-tab="events">动态与审计</button>
+                </div>
+
+                <div class="study-tab-pane" data-study-pane="tracks">
+                  <div id="study-tracks-container" class="study-tracks-container"></div>
+                </div>
+
+                <div class="study-tab-pane" data-study-pane="scorecard" hidden>
+                  <div class="study-scorecard-bar">
+                    <label class="study-inline-field">
+                      <span>基准臂 (Baseline)</span>
+                      <select id="study-baseline-select" aria-label="选择基准臂"></select>
+                    </label>
+                    <button class="btn btn--secondary btn--small" id="study-score-btn" type="button">
+                      <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+                      <span class="btn-label">计算记分卡</span>
+                    </button>
+                  </div>
+                  <div id="study-scorecard" class="study-scorecard-body"></div>
+                  <div id="study-svg" class="study-pareto"></div>
+                </div>
+
+                <div class="study-tab-pane" data-study-pane="events" hidden>
+                  <div id="study-waivers-list" class="study-waivers-list"></div>
+                  <h3 class="study-subhead">实时事件流（study.*）</h3>
+                  <div id="study-events" class="study-events" aria-live="polite"></div>
+                  <details class="study-spec-disclosure">
+                    <summary>查看原始 Study Spec / 状态 JSON</summary>
+                    <pre id="study-raw-json" class="study-raw-json" translate="no"></pre>
+                  </details>
+                </div>
+              </div>
             </div>
           </section>
-          <aside class="panel study-side-panel" aria-label="Study 创建与事件">
-            <h2>Canonical Study Spec（YAML / JSON）</h2>
-            <p class="study-muted">零依赖 YAML 子集：支持块映射、块列表与行内 {k: v} / [a, b]。创建入口 POST /v1/studies。</p>
-            <textarea id="study-yaml" rows="16" spellcheck="false" placeholder="study_id: STU-...&#10;name: ...&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
-            <button class="btn btn--primary" id="study-create" type="button">校验并创建 Study</button>
-            <h3>实时事件（study.*）</h3>
-            <div id="study-events" class="study-events" aria-live="polite"></div>
-          </aside>
         </div>
       </section>
 
@@ -1651,10 +1879,13 @@
 
     <nav class="mobile-tabbar" aria-label="移动端导航">
       <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>概览</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>总览</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="compose">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>新建</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>压测</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="studies">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg><span>对照</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="runs">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>记录</span>
@@ -1662,17 +1893,14 @@
       <button class="mobile-tab" type="button" data-view-target="nodes">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
       </button>
-      <button class="mobile-tab" type="button" data-view-target="studies">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>研究</span>
-      </button>
       <button class="mobile-tab" type="button" data-view-target="services">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg><span>服务</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg><span>服务</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="topology">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg><span>拓扑</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="activity">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>活动</span>
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>动态</span>
       </button>
     </nav>
   </main>
@@ -2354,6 +2582,109 @@
     </div>
   </dialog>
 
+  <!-- Dialog: Create A/B/N Controlled Study -->
+  <dialog id="create-study-dialog" class="action-dialog modal--lg study-create-dialog" closedby="any" aria-labelledby="create-study-title">
+    <form id="create-study-form" class="modal-shell" method="dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="create-study-title">新建 A/B/N 对照实验</h2>
+          <p class="modal-sub">填写基准组与实验组配置，或直接粘贴 YAML / JSON 方案自动校验创建。</p>
+        </div>
+        <button class="btn btn--ghost btn--small" type="button" data-close-dialog="create-study-dialog" aria-label="关闭">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+        </button>
+      </div>
+      <div class="study-create-mode-bar" role="tablist" aria-label="创建方式">
+        <button class="study-seg-btn is-active" type="button" data-create-mode="visual" aria-selected="true">可视化向导</button>
+        <button class="study-seg-btn" type="button" data-create-mode="yaml" aria-selected="false">YAML / JSON 源码</button>
+      </div>
+      <div class="modal-body study-create-body">
+        <div id="study-create-error" class="study-form-error" role="alert" hidden></div>
+        <div id="study-create-visual">
+          <div class="study-preset-bar" id="sc-presets" role="group" aria-label="快捷实验场景预设">
+            <span class="study-preset-label">一键场景预设</span>
+            <button type="button" class="study-preset-chip" data-study-preset="ab">标准 A/B 对比</button>
+            <button type="button" class="study-preset-chip" data-study-preset="matrix">多臂矩阵 (3 臂)</button>
+            <button type="button" class="study-preset-chip" data-study-preset="ofat">OFAT 单因子消融</button>
+            <button type="button" class="study-preset-chip" data-study-preset="tournament">多轨锦标赛</button>
+          </div>
+          <div class="study-form-grid">
+            <label class="study-field">
+              <span>实验名称 <em>*</em></span>
+              <input id="sc-name" type="text" placeholder="例如：DeepSeek-R1 KV-Cache 量化对比" autocomplete="off" />
+            </label>
+            <label class="study-field">
+              <span>对照模式</span>
+              <select id="sc-mode">
+                <option value="two_arm_ab">双臂 A/B 对照（two_arm_ab）</option>
+                <option value="multi_arm_matrix">多臂矩阵 A/B/N（multi_arm_matrix · ≥3 臂）</option>
+                <option value="ofat_orthogonal">OFAT 单因子正交（ofat_orthogonal）</option>
+                <option value="multi_track_tournament">多轨锦标赛（multi_track_tournament）</option>
+              </select>
+            </label>
+            <label class="study-field">
+              <span>主轨道名称</span>
+              <input id="sc-track" type="text" value="exploration" placeholder="exploration" autocomplete="off" />
+            </label>
+            <label class="study-field">
+              <span>目标推理服务（可选）</span>
+              <select id="sc-service"><option value="">不限定 / 按臂指定</option></select>
+            </label>
+          </div>
+          <div class="study-field study-field--block">
+            <span>评测原子阶段（Atoms）</span>
+            <div class="study-atom-chips" id="sc-atoms">
+              <button type="button" class="study-chip is-selected" data-atom="prefill">prefill</button>
+              <button type="button" class="study-chip is-selected" data-atom="decode">decode</button>
+              <button type="button" class="study-chip" data-atom="concurrency">concurrency</button>
+              <button type="button" class="study-chip" data-atom="long_context">long_context</button>
+              <button type="button" class="study-chip" data-atom="throughput">throughput</button>
+              <button type="button" class="study-chip" data-atom="latency">latency</button>
+            </div>
+          </div>
+          <div class="study-arms-section">
+            <div class="study-arms-head">
+              <span>对照实验臂（至少 1 个基准组 + 1 个实验组）</span>
+              <button class="btn btn--secondary btn--small" id="sc-add-arm" type="button">
+                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+                <span class="btn-label">添加实验臂</span>
+              </button>
+            </div>
+            <div id="sc-arms-list" class="study-arms-builder"></div>
+          </div>
+        </div>
+        <div id="study-create-yaml" hidden>
+          <p class="study-muted">支持完整 JSON 或零依赖 YAML 子集（块映射、块列表与行内对象/数组），与可视化向导双向同步。</p>
+          <textarea id="study-yaml" class="study-yaml-editor" rows="16" spellcheck="false" placeholder="name: DeepSeek-R1 KV-Cache 对比&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn--ghost" type="button" data-close-dialog="create-study-dialog">取消</button>
+        <button class="btn btn--primary" id="study-create" type="button">校验并创建</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Dialog: Contextual Study Action -->
+  <dialog id="study-action-dialog" class="action-dialog modal--md study-action-dialog" closedby="any" aria-labelledby="study-action-title">
+    <form id="study-action-form" class="modal-shell" method="dialog">
+      <div class="modal-header">
+        <div>
+          <h2 id="study-action-title">执行操作</h2>
+          <p class="modal-sub" id="study-action-desc"></p>
+        </div>
+        <button class="btn btn--ghost btn--small" type="button" data-close-dialog="study-action-dialog" aria-label="关闭">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="study-action-fields"></div>
+      <div class="modal-footer">
+        <button class="btn btn--ghost" type="button" data-close-dialog="study-action-dialog">取消</button>
+        <button class="btn btn--primary" id="study-action-submit" type="submit">确认执行</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261222r34"></script>
@@ -2366,8 +2697,8 @@
   <script src="./app-topology.js?v=20261222r31"></script>
   <script src="./app-activity.js?v=20261222r20"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261223r46"></script>
-  <script src="./app-studies.js?v=20261223r01"></script>
+  <script src="./app-workspace.js?v=20261223r49"></script>
+  <script src="./app-studies.js?v=20261223r04"></script>
   <script src="./app.js?v=20261223r41"></script>
 </body>
 </html>

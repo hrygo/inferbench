@@ -1,15 +1,17 @@
 # Agent-First 无 UI 端到端剧本与 Web UI 并行对照
 
-## 1. Web UI 6 视图 ↔ Agent Skills & CLI 100% 并行矩阵
+## 1. Web UI 8 视图 ↔ Agent Skills & CLI 100% 并行矩阵
 
-| Web UI 视图 | 主责 Skills | 等价 `inferbench api` 命令 |
+| Web UI 视图（分组） | 主责 Skills | 等价 `inferbench api` 命令 |
 |---|---|---|
-| 概览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events` |
-| 编排（`compose`） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan`（另配 `inferbench init-spec`） |
-| 运行（`runs`） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
-| 节点（`nodes`） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
-| 拓扑（`topology`） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
-| 活动（`activity`） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
+| 总览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events` |
+| 单次压测（`compose` · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan`（另配 `inferbench init-spec`） |
+| A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `study-create`、`studies`、`study`、`study-validate`、`study-preflight`、`study-confirm`、`study-resume`、`study-retry-arm`、`study-skip-arm`、`study-waiver`、`study-scorecard`、`study-select-winner`、`study-finals`、`study-s4`、`study-promote`、`study-rollback`、`study-abort` |
+| 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
+| 算力节点（`nodes` · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
+| 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `services`、`service`、`register-service`、`update-service`、`delete-service`、`sync-services` |
+| 集群拓扑（`topology` · 算力资源） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
+| 实时动态（`activity` · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
 
 ## 2. 全链路无 UI 剧本（Day-0 → 压测 → 离线分析与归档）
 

@@ -200,23 +200,23 @@ tracks:
 
 ## 3. 21 个 Study 工具三轨速查表
 
-| 阶段 | HTTP 路由 | `inferbench api` | `inferbench study` | 关键头 / 说明 |
-|---|---|---|---|---|
-| 创建 | `POST /v1/studies` | `study-create --spec-file <f> --validate` | `create -f <f> --validate` | 仅落库 `DRAFT`，不触发压测 |
-| 事后聚合 | `POST /v1/studies/aggregate` | `study-aggregate --control r1:A0 --arm r2:B0` | `aggregate --control r1:A0 --arm r2:B0 --out r.html` | 历史 Run 聚合记分卡 |
-| 列表 / 详情 | `GET /v1/studies` / `/{id}` | `studies` / `study --study-id <id>` | `list` / `show --study <id>` | 只读查询 |
-| 修改草稿 | `PATCH /v1/studies/{id}` | `study-update --study-id <id> --if-match <v> --patch-json '{...}'` | — | 仅 `DRAFT`/`WAITING_GATE`；需 `If-Match` |
-| 静态校验 | `POST /v1/studies/{id}/validate` | `study-validate --study-id <id>` | — | 只读零副作用 |
-| 单臂预检 | `POST /v1/studies/{id}/arms/{ref}/preflight` | `study-preflight --study-id <id> --arm <ref> --dry-run` | `preflight --study <id> --arm <ref> --dry-run` | 支持 `--dry-run` 只读预检 |
-| 确认执行 | `POST /v1/studies/{id}/confirm` | `study-confirm --study-id <id> --if-match <v> --idempotency-key <k>` | `confirm --study <id>` | 需人工确认 + `If-Match` + `Idempotency-Key` |
-| 门禁恢复 | `POST /v1/studies/{id}/resume` | `study-resume --study-id <id> --if-match <v> --token <t>` | `resume --study <id> --token <t>` | 切臂握手或 `--approve-wave-arms` |
-| 重试 / 跳过 | `POST /v1/studies/{id}/arms/{ref}/retry\|skip` | `study-retry-arm` / `study-skip-arm` | `retry-arm` / `skip-arm` | 需 `If-Match` |
-| 中止 | `POST /v1/studies/{id}/abort` | `study-abort --study-id <id> --if-match <v> --reason <r>` | `abort --study <id> --reason <r>` | 释放租约并取消活跃 Run |
-| 豁免 | `POST\|GET /v1/studies/{id}/waivers` | `study-waiver` / `study-waivers` | `waiver add\|list` | `COMPARABILITY_SUITE_MISMATCH` 等 4 枚举 |
-| 记分卡 | `GET /v1/studies/{id}/scorecard` | `study-scorecard --study-id <id>` | `scorecard --study <id> --format html --out f.html` | K 臂对比、Bootstrap CI、Pareto |
-| 锁定胜者 | `POST /v1/studies/{id}/tracks/{t}/select-winner` | `study-select-winner` | `select-winner` | `SINGLE_WINNER` / `DUAL_POOL_COMPLEMENTARY` |
-| 组装决赛 | `POST /v1/studies/{id}/finals` | `study-finals --study-id <id> --if-match <v>` | `finals --study <id> --confirm` | 汇总各 exploration track 胜者 |
-| S4 摸顶 | `POST /v1/studies/{id}/s4` | `study-s4 --study-id <id> --arm <ref> --if-match <v>` | `s4 --study <id> --arm <ref>` | 合规臂长稳/摸顶验证 |
-| 两阶段采纳 | `POST /v1/studies/{id}/promote` | `study-promote --phase seal\|publish\|all` | `promote --phase all` | 幂等 `seal -> publish` |
-| 一键回滚 | `POST /v1/studies/{id}/rollback` | `study-rollback --study-id <id> --if-match <v> --reason <r>` | `rollback --study <id> --reason <r>` | 回滚至 `rollback_baseline_arm_id` |
-| 臂级追踪 | `GET /v1/studies/{id}/arms/{ref}/trace` | `study-trace --study-id <id> --arm <ref>` | — | 查询臂关联 Run 与追踪清单 |
+| 阶段 | `tool_contract.json` 工具名 | HTTP 路由 | `inferbench api` | `inferbench study` | 关键头 / 说明 |
+|---|---|---|---|---|---|
+| 创建 | `create_study` | `POST /v1/studies` | `study-create --spec-file <f> --validate` | `create -f <f> --validate` | 仅落库 `DRAFT`，不触发压测 |
+| 事后聚合 | `aggregate_study` | `POST /v1/studies/aggregate` | `study-aggregate --control r1:A0 --arm r2:B0` | `aggregate --control r1:A0 --arm r2:B0 --out r.html` | 历史 Run 聚合记分卡 |
+| 列表 / 详情 | `list_studies` / `get_study` | `GET /v1/studies` / `/{id}` | `studies` / `study --study-id <id>` | `list` / `show --study <id>` | 只读查询 |
+| 修改草稿 | `patch_study` | `PATCH /v1/studies/{id}` | `study-update --study-id <id> --if-match <v> --patch-json '{...}'` | — | 仅 `DRAFT`/`WAITING_GATE`；需 `If-Match` |
+| 静态校验 | `validate_study` | `POST /v1/studies/{id}/validate` | `study-validate --study-id <id>` | — | 只读零副作用 |
+| 单臂预检 | `preflight_study_arm` | `POST /v1/studies/{id}/arms/{ref}/preflight` | `study-preflight --study-id <id> --arm <ref> --dry-run` | `preflight --study <id> --arm <ref> --dry-run` | 支持 `--dry-run` 只读预检 |
+| 确认执行 | `confirm_study` | `POST /v1/studies/{id}/confirm` | `study-confirm --study-id <id> --if-match <v> --idempotency-key <k>` | `confirm --study <id>` | 需人工确认 + `If-Match` + `Idempotency-Key` |
+| 门禁恢复 | `resume_study` | `POST /v1/studies/{id}/resume` | `study-resume --study-id <id> --if-match <v> --token <t>` | `resume --study <id> --token <t>` | 切臂握手或 `--approve-wave-arms` |
+| 重试 / 跳过 | `retry_study_arm` / `skip_study_arm` | `POST /v1/studies/{id}/arms/{ref}/retry\|skip` | `study-retry-arm` / `study-skip-arm` | `retry-arm` / `skip-arm` | 需 `If-Match` |
+| 中止 | `abort_study` | `POST /v1/studies/{id}/abort` | `study-abort --study-id <id> --if-match <v> --reason <r>` | `abort --study <id> --reason <r>` | 释放租约并取消活跃 Run |
+| 豁免 | `record_study_waiver` / `list_study_waivers` | `POST\|GET /v1/studies/{id}/waivers` | `study-waiver` / `study-waivers` | `waiver add\|list` | `COMPARABILITY_SUITE_MISMATCH` 等 4 枚举 |
+| 记分卡 | `get_study_scorecard` | `GET /v1/studies/{id}/scorecard` | `study-scorecard --study-id <id>` | `scorecard --study <id> --format html --out f.html` | K 臂对比、Bootstrap CI、Pareto |
+| 锁定胜者 | `select_study_winner` | `POST /v1/studies/{id}/tracks/{t}/select-winner` | `study-select-winner` | `select-winner` | `SINGLE_WINNER` / `DUAL_POOL_COMPLEMENTARY` |
+| 组装决赛 | `assemble_study_finals` | `POST /v1/studies/{id}/finals` | `study-finals --study-id <id> --if-match <v>` | `finals --study <id> --confirm` | 汇总各 exploration track 胜者 |
+| S4 摸顶 | `start_study_s4` | `POST /v1/studies/{id}/s4` | `study-s4 --study-id <id> --arm <ref> --if-match <v>` | `s4 --study <id> --arm <ref>` | 合规臂长稳/摸顶验证 |
+| 两阶段采纳 | `promote_study` | `POST /v1/studies/{id}/promote` | `study-promote --phase seal\|publish\|all` | `promote --phase all` | 幂等 `seal -> publish` |
+| 一键回滚 | `rollback_study` | `POST /v1/studies/{id}/rollback` | `study-rollback --study-id <id> --if-match <v> --reason <r>` | `rollback --study <id> --reason <r>` | 回滚至 `rollback_baseline_arm_id` |
+| 臂级追踪 | `get_study_arm_trace` | `GET /v1/studies/{id}/arms/{ref}/trace` | `study-trace --study-id <id> --arm <ref>` | — | 查询臂关联 Run 与追踪清单 |
