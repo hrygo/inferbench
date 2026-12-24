@@ -10,9 +10,9 @@ GitHub Release 默认发布 **7 个资产：6 个安装/分发包 + 1 个 `SHA25
 |---|---|---|
 | `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
 | `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev` |
-| `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **x86_64 生产统一安装包**：完整 P1 运行时、`pydeps/`、工具链、11 Skills、AGENTS.md、离线分析与证据仓、统一安装器；`agent-packages/aarch64/` 内嵌另一架构**完整独立 Agent 原始归档**与 `SHA256SUMS`。解压执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`；安装后 Control 自动校验并预置 x86_64 + aarch64 两个完整 Agent，可直接 `deploy-agent` 异构节点 |
+| `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **x86_64 生产统一安装包**：完整 P1 运行时、`pydeps/`、工具链、11 Skills、运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）与研发说明 `AGENTS.md`、离线分析与证据仓、统一安装器；`agent-packages/aarch64/` 内嵌另一架构**完整独立 Agent 原始归档**与 `SHA256SUMS`。解压执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`；安装后 Control 自动校验并预置 x86_64 + aarch64 两个完整 Agent，可直接 `deploy-agent` 异构节点 |
 | `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | **aarch64 生产统一安装包**：同上，`agent-packages/x86_64/` 内嵌 x86_64 完整独立 Agent；安装后自动预置两架构完整 Agent |
-| `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 x86_64 installer 内嵌副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/AGENTS.md/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包 |
+| `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 x86_64 installer 内嵌副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包 |
 | `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整、独立、可单独安装的 aarch64 节点 Agent，不降级为最小 core；与 aarch64 installer 内嵌副本逐字节相同） |
 | `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（可选） | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面或 launchd/systemd |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 校验清单（`sha256sum --check SHA256SUMS`；macOS 用 `shasum -a 256 -c SHA256SUMS`） |
@@ -145,6 +145,7 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o inferbench-agent-skills.zip 
 
 - 认证头：`X-Cluster-Token: <personal-token>` 或 `Authorization: Bearer <personal-token>`；`X-Actor` 仍表示 `human` / `dsh_agent` / `scheduler`。
 - 远程分发端点（均需个人 Token）：`GET /v1/agent/manifest`、`GET /v1/agent/agents-md`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract`、`GET /v1/agent/bundle`；`/openapi.json` 仍可直接读取。
+- 分发的 `AGENTS.md` 是单一职责运行时指南，源为仓库 `.agents/AGENTS.md`（根 `AGENTS.md` 的运行时子集）；`/v1/agent/agents-md` 返回其内容，`/v1/agent/bundle` 将其置于 zip 根，安装器软链 `~/.agents/AGENTS.md` 与 `~/.agents/skills/AGENTS.md` 也指向已安装版本的 `.agents/AGENTS.md`。
 - 控制面按 `--skills-dir` → `INFERBENCH_SKILLS_DIR` → 安装根 `.agents/skills` 顺序发现技能目录；离线安装器已包含 `.agents/skills`。若使用无技能目录的 pip 安装，请显式设置 `INFERBENCH_SKILLS_DIR`。
 - 安全边界：远程访问走 HTTPS 反向代理或受信内网/VPN；`ssh-test` / `deploy-agent` 的 `ssh_password` 位于请求体且可省略（留空时使用控制机默认 SSH 密钥/agent 登录），明文 HTTP 仅限受信本机/内网；Token 与 SSH 密码不得进入聊天、URL 或日志。
 

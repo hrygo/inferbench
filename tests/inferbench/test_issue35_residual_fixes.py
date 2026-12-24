@@ -135,6 +135,9 @@ def test_remote_agent_agents_md_and_tool_contract_parity(tmp_path: Path) -> None
     assert body["available"] is True
     assert body["filename"] == "AGENTS.md"
     assert "inferbench-operator" in body["content"]
+    runtime_agents_md = (REPO_ROOT / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
+    assert body["content"] == runtime_agents_md
+    assert "仓库定位与架构边界" not in body["content"]
 
     contract = client.get("/v1/agent/tool-contract", headers=headers)
     assert contract.status_code == 200
@@ -232,7 +235,7 @@ def test_setup_sync_replaces_existing_external_symlinks_safely(tmp_path: Path) -
     """Running `inferbench setup` on a control host with installer symlinks must not fail or mutate `/opt/...`."""
     opt_current = tmp_path / "opt-current"
     (opt_current / ".agents" / "skills" / "inferbench-operator").mkdir(parents=True)
-    orig_agents = opt_current / "AGENTS.md"
+    orig_agents = opt_current / ".agents" / "AGENTS.md"
     orig_skill = opt_current / ".agents" / "skills" / "inferbench-operator" / "SKILL.md"
     orig_agents.write_text("# Original Opt AGENTS\n", encoding="utf-8")
     orig_skill.write_text("# Original Opt Skill\n", encoding="utf-8")

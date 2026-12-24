@@ -142,6 +142,7 @@ class TestDshClosedLoop(unittest.TestCase):
             artifacts = OfflineKitBuilder(repo_root).build(arches=("x86_64",), output_dir=Path(td))
             with tarfile.open(artifacts[0].archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
+                runtime_agents_md = tar.extractfile(".agents/AGENTS.md").read()
                 archive_skills = {
                     member.name: hashlib.sha256(tar.extractfile(member).read()).hexdigest()
                     for member in tar.getmembers()
@@ -154,6 +155,11 @@ class TestDshClosedLoop(unittest.TestCase):
             }
             self.assertEqual(archive_skills, source_skills)
             self.assertIn("AGENTS.md", names)
+            self.assertIn(".agents/AGENTS.md", names)
+            self.assertEqual(
+                runtime_agents_md,
+                (repo_root / ".agents" / "AGENTS.md").read_bytes(),
+            )
             self.assertIn("docs/architecture/inference-optimization/inferbench-agent-skills.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.csv", names)

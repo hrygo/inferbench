@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import hashlib
 import io
 import json
@@ -361,6 +362,56 @@ def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
     )
 
 
+def _build_warmup_requests(planned: list[PlannedRequest], count: int) -> list[PlannedRequest]:
+    """Build disposable warmup probes without consuming measured requests or prompts."""
+
+    out: list[PlannedRequest] = []
+    for ordinal, req in enumerate(planned[: max(0, count)]):
+        payload = copy.deepcopy(req.payload)
+        marker = f"\n\n[inferbench warmup probe {ordinal}]"
+        messages = payload.get("messages")
+        mutated = False
+        if isinstance(messages, list):
+            for msg in reversed(messages):
+                if not isinstance(msg, dict) or msg.get("role") != "user":
+                    continue
+                content = msg.get("content")
+                if isinstance(content, str):
+                    msg["content"] = content + marker
+                    mutated = True
+                    break
+                if isinstance(content, list):
+                    for part in reversed(content):
+                        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+                            part["text"] = part["text"] + marker
+                            mutated = True
+                            break
+                    if mutated:
+                        break
+            if not mutated:
+                messages.append({"role": "user", "content": marker.strip()})
+                mutated = True
+        elif isinstance(payload.get("prompt"), str):
+            payload["prompt"] = payload["prompt"] + marker
+            mutated = True
+        if not mutated:
+            continue
+        out.append(
+            PlannedRequest(
+                req_id=f"{req.req_id}__warmup_{ordinal}",
+                template_id=req.template_id,
+                worker_url=req.worker_url,
+                payload=payload,
+                prompt_tokens_est=req.prompt_tokens_est,
+                user_id=req.user_id,
+                turn_idx=req.turn_idx,
+                is_cold=False,
+                extra=dict(req.extra),
+            )
+        )
+    return out
+
+
 class _LiveAccumulator:
     """Thread-safe bounded streaming accumulator for 24h runs."""
 
@@ -595,7 +646,8 @@ class HttpxAsyncLoadGen:
                 checkpoint_store=checkpoint_store,
                 prepared_routing=prepared_routing,
             )
-            wall_sec = max(0.001, time.monotonic() - t0)
+            measured_wall = meta.pop("_measurement_wall_sec", None)
+            wall_sec = max(0.001, float(measured_wall) if measured_wall is not None else time.monotonic() - t0)
             stream_meta = meta.pop("_stream_stats", None)
             if writer is not None:
                 traces, dropped = writer.close()
@@ -1031,13 +1083,18 @@ class HttpxAsyncLoadGen:
                 async with cp_io_lock:
                     await asyncio.to_thread(checkpoint_store.save, payload)
 
+        warmup_sec = 0.0
+        measurement_wall_sec: float | None = None
         if not already_completed:
             async with httpx2.AsyncClient(timeout=timeout, limits=limits) as client:
                 if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned:
-                    w_reqs = planned[: min(warmup_n, len(planned))]
-                    await asyncio.gather(
-                        *(
-                            self._send_one_httpx(
+                    warmup_started = time.monotonic()
+                    w_reqs = _build_warmup_requests(planned, min(warmup_n, len(planned)))
+                    warmup_sem = asyncio.Semaphore(conc)
+
+                    async def _warmup_one(w: PlannedRequest) -> None:
+                        async with warmup_sem:
+                            await self._send_one_httpx(
                                 client,
                                 w,
                                 headers,
@@ -1049,10 +1106,15 @@ class HttpxAsyncLoadGen:
                                 executor=executor,
                                 record_routing=False,
                             )
-                            for w in w_reqs
-                        )
+
+                    await asyncio.gather(
+                        *(_warmup_one(w) for w in w_reqs)
                     )
-                    acc.t0 = time.monotonic()
+                    warmup_sec = max(0.0, time.monotonic() - warmup_started)
+                measurement_started = time.monotonic()
+                if duration_sec > 0:
+                    deadline = measurement_started + max(0.0, duration_sec - prior_elapsed_sec)
+                acc.t0 = measurement_started
 
                 async def _worker() -> None:
                     nonlocal reasoning_toks, total_comp_toks
@@ -1125,6 +1187,7 @@ class HttpxAsyncLoadGen:
                     worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
                     await asyncio.gather(*(_worker() for _ in range(worker_n)))
                 finally:
+                    measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
                     if lag_monitor is not None:
                         lag_summary = await lag_monitor.stop()
 
@@ -1133,7 +1196,10 @@ class HttpxAsyncLoadGen:
             "transport": "httpx_async",
             "circuit_breaker_tripped": bool(cb and cb.tripped),
             "warmup_requests": min(warmup_n, len(planned)) if spec.profile not in ("env_probe", "intel") else 0,
+            "warmup_sec": round(warmup_sec, 4),
         }
+        if measurement_wall_sec is not None:
+            meta["_measurement_wall_sec"] = measurement_wall_sec
         meta = attach_routing_metadata(meta, prepared)
         if lag_summary is not None:
             meta["event_loop_lag"] = lag_summary
@@ -1347,7 +1413,7 @@ class HttpxAsyncLoadGen:
         pacer = self._build_pacer(spec)
         warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
         warmup_reqs = (
-            planned[: min(warmup_n, len(planned))]
+            _build_warmup_requests(planned, min(warmup_n, len(planned)))
             if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
             else []
         )
@@ -1606,12 +1672,17 @@ class HttpxAsyncLoadGen:
                 cp_state["last_save_count"] = acc.count
 
         traces: list[RequestTraceRecord] = []
+        warmup_sec = 0.0
+        measurement_wall_sec: float | None = None
         if not already_completed:
             if warmup_reqs:
+                warmup_started = time.monotonic()
                 with ThreadPoolExecutor(max_workers=max(1, min(spec.concurrency, len(warmup_reqs)))) as wpool:
                     list(wpool.map(lambda r: _send_one(r, record_trace=False), warmup_reqs))
-                if acc is not None:
-                    acc.t0 = time.monotonic()
+                warmup_sec = max(0.0, time.monotonic() - warmup_started)
+            measurement_started = time.monotonic()
+            if acc is not None:
+                acc.t0 = measurement_started
             if duration_sec > 0 and acc is not None:
                 remaining_duration = max(0.0, duration_sec - prior_elapsed_sec) if resumed_from_checkpoint else duration_sec
                 deadline = time.monotonic() + remaining_duration
@@ -1641,10 +1712,14 @@ class HttpxAsyncLoadGen:
             else:
                 with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
                     traces = list(pool.map(_send_one, planned))
+            measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
         meta: dict[str, Any] = {
             "transport": "urllib_threadpool",
         }
         meta = attach_routing_metadata(meta, prepared)
+        meta["warmup_sec"] = round(warmup_sec, 4)
+        if measurement_wall_sec is not None:
+            meta["_measurement_wall_sec"] = measurement_wall_sec
         if warmup_reqs:
             meta["warmup_requests"] = len(warmup_reqs)
         if totals["so_fallback_count"] > 0:

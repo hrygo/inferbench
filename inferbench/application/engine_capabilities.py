@@ -92,6 +92,32 @@ class EngineResolutionDecision:
         }
 
 
+TOKENIZER_REQUIRED_ENGINES: frozenset[str] = frozenset(
+    {LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value}
+)
+
+
+def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *, model: str = "") -> str | None:
+    """Return the unmet offline tokenizer prerequisite for external benchmark engines."""
+
+    engine_name = str(engine or "").strip().lower()
+    if engine_name not in TOKENIZER_REQUIRED_ENGINES:
+        return None
+    configured = str(extra_params.get("tokenizer_path") or extra_params.get("tokenizer") or "").strip()
+    download_flag = extra_params.get("allow_tokenizer_download")
+    allow_download = download_flag is True or (
+        isinstance(download_flag, (int, float)) and not isinstance(download_flag, bool) and bool(download_flag)
+    ) or str(download_flag or "").strip().lower() in {"1", "true", "yes", "on"}
+    model_is_path = str(model or "").strip().startswith(("/", "~/", "./"))
+    if configured or allow_download or model_is_path:
+        return None
+    return (
+        f"missing tokenizer configuration for {engine_name}: set extra_params.tokenizer_path "
+        "to the node-local tokenizer directory (or named tokenizer alias), set "
+        "extra_params.allow_tokenizer_download=true for an explicitly approved download, or use engine='httpx'"
+    )
+
+
 ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = {
     "env_probe_and_liveness": ("node_agent_probe",),
     "baseline_smoke": ("single_turn_uniform",),
@@ -398,9 +424,15 @@ def resolve_atom_engine_decision(
     available_engines: Collection[str] | None = None,
     routing_policy: DPRoutingPolicy | None = None,
     routing_sensitivity: str | None = None,
+    engine_prerequisite_errors: Mapping[str, str] | None = None,
 ) -> EngineResolutionDecision:
     """Resolve the execution engine for an atom with strict semantic auto-routing."""
     sens = str(routing_sensitivity or atom.routing_sensitivity or "stateless_load").strip().lower()
+    prerequisite_errors = {
+        str(engine_name).strip().lower(): str(detail).strip()
+        for engine_name, detail in (engine_prerequisite_errors or {}).items()
+        if str(detail).strip()
+    }
 
     if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
         return EngineResolutionDecision(
@@ -454,6 +486,9 @@ def resolve_atom_engine_decision(
             skipped_reasons.append(
                 f"{cand_norm}:routing_capability" if cap.routing_degraded else f"{cand_norm}:generic_only"
             )
+            continue
+        if cand_norm in prerequisite_errors:
+            skipped_reasons.append(f"{cand_norm}:{prerequisite_errors[cand_norm]}")
             continue
         if cand_norm == LoadGenEngine.HTTPX.value or cand_norm in avail_set:
             reason = cap.reason
