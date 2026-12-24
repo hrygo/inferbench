@@ -263,6 +263,8 @@ class NodeAgentService:
         self._topology_collector_fn = topology_collector_fn
         self._topo_lock = threading.Lock()
         self._topo_cache: tuple[float, dict[str, Any]] | None = None
+        self._last_forced_topo_refresh_mono: float | None = None
+        self._forced_topo_refresh_cooldown_sec: float = 5.0
         self._watchdog = AgentLeaseWatchdog(node_id)
         self._work_root = work_root or Path(tempfile.gettempdir()) / "inferbench-agent"
         self._work_root.mkdir(parents=True, exist_ok=True)
@@ -337,7 +339,11 @@ class NodeAgentService:
         return sample.to_dict()
 
     def _allowed_metrics_scope(self) -> tuple[frozenset[str], frozenset[str]]:
-        extra_hosts: set[str] = set(self._topology_allowed_hosts)
+        with self._topo_lock:
+            topo_hosts = self._topology_allowed_hosts
+            topo_urls = self._topology_metrics_urls
+            topo_netns = self._topology_netns_pids
+        extra_hosts: set[str] = set(topo_hosts)
         if self._host_ip:
             host_ip = self._host_ip.strip().lower()
             if host_ip and host_ip not in ("0.0.0.0", "::"):
@@ -346,7 +352,7 @@ class NodeAgentService:
             clean_host = host.strip().lower()
             if clean_host:
                 extra_hosts.add(clean_host)
-        allowed_urls = frozenset(self._topology_metrics_urls) | frozenset(self._topology_netns_pids)
+        allowed_urls = frozenset(topo_urls) | frozenset(topo_netns)
         return frozenset(extra_hosts), allowed_urls
 
     def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
@@ -366,12 +372,19 @@ class NodeAgentService:
             if not allowed and not self._allow_remote_metrics_urls and not topo_refreshed:
                 parsed = urllib.parse.urlsplit(url)
                 if parsed.scheme in ("http", "https") and (parsed.hostname or "").strip():
+                    now_mono = time.monotonic()
                     with self._topo_lock:
-                        topo_missing = self._topo_cache is None
-                    if topo_missing:
+                        should_refresh = (
+                            self._topo_cache is None
+                            or self._last_forced_topo_refresh_mono is None
+                            or (now_mono - self._last_forced_topo_refresh_mono) >= self._forced_topo_refresh_cooldown_sec
+                        )
+                        if should_refresh:
+                            self._last_forced_topo_refresh_mono = now_mono
+                    if should_refresh:
                         topo_refreshed = True
                         try:
-                            self.probe_topology()
+                            self.probe_topology(force_refresh=True)
                         except Exception:
                             pass
                         extra_hosts, allowed_urls = self._allowed_metrics_scope()
@@ -758,13 +771,15 @@ class NodeAgentService:
             )
             snap_dict = snap.to_dict()
         discovered_metrics_urls = _topology_metrics_urls(snap_dict)
-        self._topology_netns_pids = _topology_endpoint_pids(snap_dict, flag="is_metrics_target")
-        self._topology_allowed_hosts = _topology_allowed_hosts(snap_dict)
-        if discovered_metrics_urls != self._topology_metrics_urls:
-            self._topology_metrics_urls = discovered_metrics_urls
-            self._metrics_urls_cache = (0.0, ())
-        if self._topology_cache_ttl_sec > 0:
-            with self._topo_lock:
+        netns_pids = _topology_endpoint_pids(snap_dict, flag="is_metrics_target")
+        allowed_hosts = _topology_allowed_hosts(snap_dict)
+        with self._topo_lock:
+            self._topology_netns_pids = netns_pids
+            self._topology_allowed_hosts = allowed_hosts
+            if discovered_metrics_urls != self._topology_metrics_urls:
+                self._topology_metrics_urls = discovered_metrics_urls
+                self._metrics_urls_cache = (0.0, ())
+            if self._topology_cache_ttl_sec > 0:
                 self._topo_cache = (time.monotonic(), dict(snap_dict))
         return snap_dict
 
