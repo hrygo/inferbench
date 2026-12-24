@@ -21,16 +21,23 @@ dist/
 wheelhouse/
 .uv/
 
-# Local environment & secrets — NEVER commit real hosts, IPs, accounts or tokens
+# Local environment, certificates & secrets — NEVER commit real hosts, IPs, accounts or tokens
 .env
 .env.*
 *.env.local
 *.local.env
+*.local.json
 !.env.example
 !**/*.env.example
 .secrets/
+secrets/
 *.pem
 *.key
+*.p12
+*.pfx
+*.cert
+*.crt
+*.der
 id_rsa*
 id_ed25519*
 
@@ -59,21 +66,60 @@ handback_*.zip
 *_raw.tgz
 *.jsonl.gz
 
-# Runtime data, outputs, logs
+# Promo video production kit (large BGM/video media & browser/render caches)
+scripts/promo-kit/assets/*.m4a
+scripts/promo-kit/assets/*.mp3
+scripts/promo-kit/assets/*.wav
+scripts/promo-kit/assets/*.mp4
+scripts/promo-kit/assets/*.mov
+.hyperframes/
+node_modules/
+playwright-report/
+test-results/
+
+# Runtime data, outputs, logs & patches
 var/
 output/
+artifacts/
 inputs/
 backups/
+logs/
 tmp/
 *.tmp
+*.temp
 *.bak
 *.log
 *.pid
 *.sock
+*.patch
+*.diff
 nohup.out
 
-# Local git worktrees
+# Local git worktrees (keep .agents/AGENTS.md & .agents/skills/ tracked)
 .worktrees/
+.agents/worktrees/
+
+# AI coding & agent tools local cache/session state
+.gemini/
+.claude/
+.claude.json
+.cursor/
+.cursorrules.local
+.codex/
+.windsurf/
+.aider*
+.cline/
+.roo/
+.continue/
+.copilot/
+.codeium/
+.opencode/
+.superpowers/
+.workbuddy/
+.workbuddy-ai/
+.codebase-memory/
+agent-transcripts/
+*.prompt.tmp
 
 # OS / editor
 .DS_Store
