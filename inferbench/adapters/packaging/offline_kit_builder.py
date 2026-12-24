@@ -715,7 +715,7 @@ Key installer options:
 - `--state-dir <DIR>`: SQLite/export state dir (default `/var/lib/inferbench`)
 - `--env-dir <DIR>`: config dir (default `/etc/inferbench`)
 - `--service-manager auto|systemd|process|none`: auto-selects systemd on Linux hosts or process supervisor in containers
-- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 10 Skills
+- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 11 Skills
 - `--dsh-group <GROUP>`: group allowed to read `/etc/inferbench/dsh-client.env`
 - `--token-file <PATH>`: reuse an existing cluster token instead of auto-generating one
 

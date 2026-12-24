@@ -28,7 +28,7 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 ### Canonical release profiles and all-platform agent bank
 
 - `inferbench/adapters/packaging/artifact_profiles.py` 是 profile 表与 `ROLE_ARCHIVE_SPECS` 的唯一来源；Linux 支持架构固定为 `x86_64` + `aarch64`。installer 只能有本机架构唯一归档与恰好一个 opposite `embedded` Agent，缺、重复、self 或错 manifest/role/arch 即 fail-closed；非 installer 提供内嵌 Agent 被拒绝。
-- installer 的归档内容不得二次包装或重新压缩 Agent 字节：内嵌文件就是同一次 Release 独立发布 Agent 的 `.tar.gz` 原始字节（size + SHA-256 完全一致），并可从 `agent-packages/SHA256SUMS` 独立校验相对路径。`is_pruned_payload_path` 仅用于运行时/依赖/工具链内非运行时测试与开发文件，不能剪掉任何 Agent-capable 功能、10 Skills、离线分析/证据仓或 `deploy/`。
+- installer 的归档内容不得二次包装或重新压缩 Agent 字节：内嵌文件就是同一次 Release 独立发布 Agent 的 `.tar.gz` 原始字节（size + SHA-256 完全一致），并可从 `agent-packages/SHA256SUMS` 独立校验相对路径。`is_pruned_payload_path` 仅用于运行时/依赖/工具链内非运行时测试与开发文件，不能剪掉任何 Agent-capable 功能、11 Skills、离线分析/证据仓或 `deploy/`。
 - Control 的 canonical installer 安装时、在修改 Control 状态或服务之前，先校验完整 payload 与种子库：验证 `agent-packages/SHA256SUMS`（严格名称、相对安全路径、非符号链接、regular file、无重复架构），再逐文件密合校验并 `seed_agent_package_file` 到 `INFERBENCH_AGENT_PACKAGES_DIR`。manifest 含 `agent_packages` 的 canonical 安装要求 x86_64 与 aarch64 两个完整包均成功落位（`REQUIRE_AGENT_BANK`；只有本地兼容诊断可显式 `INFERBENCH_REQUIRE_AGENT_BANK=0`），否则安装非零、不会宣称可用。
 - `deploy/verify-cross-arch-agent.sh` 必须真实执行 x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent：在隔离 Docker 网络创建容器，用 `--platform` + QEMU binfmt 真正执行另一架构；安装 Control 后先删除原安装归档/解压副本，再断言两架构 API 列表/种子 tar 完整，随后通过 `deploy-agent` 自动选择目标架构完整 Agent、`agent_verified=true`、两节点 online、Control 与目标节点 `doctor --strict` PASS。任何 mock、同架构替代或跳过方向均不通过。
 

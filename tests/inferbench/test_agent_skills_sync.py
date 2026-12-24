@@ -103,7 +103,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
         self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
 
-    def test_eight_skills_have_valid_structure_and_references(self) -> None:
+    def test_all_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
         name_re = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -128,6 +128,30 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertTrue(refs, f"expected at least one non-empty reference doc in {name}/references/")
             for rel_ref in rel_link_re.findall(text):
                 self.assertTrue((skill_dir / rel_ref).is_file(), f"{name} broken reference link: {rel_ref}")
+
+    def test_offline_kit_allowlists_all_current_skills(self) -> None:
+        from inferbench.adapters.packaging.offline_kit_builder import (
+            CONTROL_PLANE_REQUIRED_PATHS,
+            OFFLINE_KIT_ALLOWLIST,
+        )
+
+        actual = {path.name for path in SKILLS_ROOT.iterdir() if path.is_dir()}
+        allowed_skill_dirs = {
+            entry for entry in OFFLINE_KIT_ALLOWLIST if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            allowed_skill_dirs,
+            {f".agents/skills/{name}" for name in actual},
+            "OFFLINE_KIT_ALLOWLIST must add every current .agents/skills directory",
+        )
+        required_skill_docs = {
+            entry for entry in CONTROL_PLANE_REQUIRED_PATHS if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            required_skill_docs,
+            {f".agents/skills/{name}/SKILL.md" for name in actual},
+            "CONTROL_PLANE_REQUIRED_PATHS must require every current skill's SKILL.md",
+        )
 
     def test_skills_cover_current_feature_surface(self) -> None:
         self.assertIn("inferbench doctor --strict", _skill_text("inferbench-operator"))
