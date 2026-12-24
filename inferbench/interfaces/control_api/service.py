@@ -73,6 +73,7 @@ from inferbench.interfaces.composition import (
     build_telemetry_store,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
+from inferbench.interfaces.control_api.enrollment import EnrollmentCodeStore, NodeTokenStore
 from inferbench.interfaces.control_api.events import EventHub
 from inferbench.interfaces.control_api.reconciler import (
     find_persisted_job_by_idempotency,
@@ -143,12 +144,20 @@ class ControlPlaneService:
             admin_name=admin_name,
         )
         self.sse_tickets = SseTicketStore()
+        self.enrollment_store = EnrollmentCodeStore(self.state_dir / "enrollment_codes.json")
+        self.node_token_store = NodeTokenStore(self.state_dir / "node_tokens.json")
         self.auto_start_fleet_observer = bool(auto_start_fleet_observer)
 
         self.repo = SqliteExperimentRepo(self.db_path)
         self.telemetry_store = build_telemetry_store(self.telemetry_db_path)
         self.artifacts = LocalArtifactStore(self.artifacts_dir)
-        self.transport = transport or HttpNodeClient(cluster_token=cluster_token)
+        self.transport = transport or HttpNodeClient(
+            cluster_token=cluster_token,
+            token_resolver=self.node_token_store.get_token,
+        )
+        set_resolver = getattr(self.transport, "set_token_resolver", None)
+        if transport is not None and callable(set_resolver):
+            set_resolver(self.node_token_store.get_token)
         self.router = loadgen_router or build_default_loadgen_router(SubprocessCommandRunner())
         self.ssh_deployer = ssh_deployer or SshAgentDeployer(self._default_agent_package_dirs())
         self._agent_verify_timeout_sec = max(0.0, float(agent_verify_timeout_sec))
@@ -177,6 +186,7 @@ class ControlPlaneService:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._exports: dict[str, dict[str, Any]] = {}
         self._deploys: dict[str, dict[str, Any]] = {}
+        self._deploy_cancels: dict[str, threading.Event] = {}
 
         self.fleet_observer = build_fleet_observability_service(
             node_repo=self.repo,
@@ -328,6 +338,87 @@ class ControlPlaneService:
         """Resolve a Control Plane access token without exposing the token value."""
 
         return self.authenticator.authenticate(token)
+
+    def authenticate_node_token(self, token: str | None) -> str | None:
+        """Resolve a per-node ``ibnode_`` token to its bound ``node_id``."""
+
+        return self.node_token_store.authenticate_node_token(token)
+
+    def create_enrollment_code(
+        self,
+        payload: dict[str, Any] | None = None,
+        *,
+        actor: Principal | None = None,
+    ) -> dict[str, Any]:
+        body = dict(payload or {})
+        ttl_hours = int(body.get("ttl_hours", 24))
+        max_uses = int(body.get("max_uses", 1))
+        note = str(body.get("note") or "")
+        created_by = actor.name if actor is not None else "admin"
+        meta, plaintext = self.enrollment_store.create_code(
+            ttl_hours=ttl_hours,
+            max_uses=max_uses,
+            note=note,
+            created_by=created_by,
+        )
+        self._publish_event(
+            {
+                "type": "enrollment_code_created",
+                "code_id": meta["code_id"],
+                "max_uses": meta["max_uses"],
+                "expires_at": meta["expires_at"],
+                "actor": created_by,
+            }
+        )
+        return {"code": plaintext, **meta}
+
+    def list_enrollment_codes(self, *, include_inactive: bool = True) -> list[dict[str, Any]]:
+        return self.enrollment_store.list_codes(include_inactive=include_inactive)
+
+    def revoke_enrollment_code(
+        self,
+        code_id: str,
+        *,
+        actor: Principal | None = None,
+    ) -> dict[str, Any]:
+        meta = self.enrollment_store.revoke_code(code_id)
+        self._publish_event(
+            {
+                "type": "enrollment_code_revoked",
+                "code_id": meta["code_id"],
+                "actor": actor.name if actor is not None else "admin",
+            }
+        )
+        return meta
+
+    def verify_enrollment_code(self, code: str | None) -> dict[str, Any] | None:
+        return self.enrollment_store.verify_code(code)
+
+    def enroll_node(self, code: str | None, payload: dict[str, Any]) -> dict[str, Any]:
+        node_id = str(payload.get("node_id") or "").strip()
+        host_ip = str(payload.get("host_ip") or "").strip()
+        if not node_id:
+            raise ValueError("node_id is required")
+        if not host_ip:
+            raise ValueError("host_ip is required")
+        code_meta = self.enrollment_store.consume_code(code, node_id=node_id)
+        reg_payload = dict(payload)
+        reg_payload["allow_recreate"] = True
+        node_dict = self.register_node(reg_payload)
+        agent_token = self.node_token_store.issue_token(node_id, enrolled_via=code_meta["code_id"])
+        self._publish_event(
+            {
+                "type": "node_enrolled",
+                "node_id": node_id,
+                "code_id": code_meta["code_id"],
+            }
+        )
+        return {
+            "node_id": node_id,
+            "agent_token": agent_token,
+            "node": node_dict,
+            "enrollment": code_meta,
+        }
 
     def list_users(self) -> list[dict[str, Any]]:
         return self.authenticator.user_store.list_users()
@@ -936,6 +1027,23 @@ class ControlPlaneService:
         )
         return rec
 
+    def resolve_agent_package_download(self, filename: str) -> tuple[Path, str]:
+        import hashlib
+
+        clean = Path(str(filename or "").replace("\\", "/")).name.strip()
+        if not clean or clean in (".", ".."):
+            raise ValueError("filename is required")
+        for pkg in self.ssh_deployer.list_packages():
+            if pkg.get("filename") == clean:
+                path = Path(str(pkg["path"])).resolve()
+                if path.is_file():
+                    h = hashlib.sha256()
+                    with path.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    return path, h.hexdigest()
+        raise FileNotFoundError(f"Agent package not found: {clean}")
+
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.ssh_deployer.probe_host(
             ssh_host=str(payload.get("ssh_host") or "").strip(),
@@ -1074,6 +1182,9 @@ class ControlPlaneService:
             package_path=str(resolved_pkg),
             remote_dir=remote_dir,
         )
+        cancel_event = threading.Event()
+        with self._lock:
+            self._deploy_cancels[deploy_id] = cancel_event
         self._publish_event(
             {"type": "node_deploy_started", "deploy_id": deploy_id, "node_id": node_id, "mode": mode, "actor": actor.value}
         )
@@ -1084,10 +1195,17 @@ class ControlPlaneService:
 
         def _worker() -> None:
             try:
-                result = self.ssh_deployer.deploy(deploy_req, on_phase=_on_phase)
+                result = self.ssh_deployer.deploy(
+                    deploy_req,
+                    on_phase=_on_phase,
+                    cancel_event=cancel_event,
+                )
                 agent_verified = False
                 final_message = result.message
                 if result.status == "installed":
+                    # SSH deploy writes the shared cluster_token into agent.env; revoke any
+                    # prior per-node token so outbound health/lease calls authenticate cleanly.
+                    self.node_token_store.revoke_node(node_id)
                     self.register_node(node_payload)
                     with self._lock:
                         rec["phase"] = "verifying_agent"
@@ -1104,8 +1222,8 @@ class ControlPlaneService:
                     rec.update(result.to_dict())
                     rec["agent_verified"] = agent_verified
                     rec["message"] = final_message
-                    rec["phase"] = "done" if result.status != "failed" else rec["phase"]
-                ev_type = "node_deploy_completed" if result.status != "failed" else "node_deploy_failed"
+                    rec["phase"] = "done" if result.status not in ("failed", "cancelled") else rec["phase"]
+                ev_type = "node_deploy_completed" if result.status not in ("failed", "cancelled") else "node_deploy_failed"
                 self._publish_event(
                     {
                         "type": ev_type,
@@ -1127,6 +1245,9 @@ class ControlPlaneService:
                 self._publish_event(
                     {"type": "node_deploy_failed", "deploy_id": deploy_id, "node_id": node_id, "status": "failed"}
                 )
+            finally:
+                with self._lock:
+                    self._deploy_cancels.pop(deploy_id, None)
 
         threading.Thread(target=_worker, daemon=True, name=f"ctrl-deploy-{deploy_id}").start()
         return dict(rec)
@@ -1136,6 +1257,20 @@ class ControlPlaneService:
             rec = self._deploys.get(deploy_id)
             if rec is None:
                 raise KeyError(f"Deploy job not found: {deploy_id}")
+            return dict(rec)
+
+    def cancel_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self._deploys.get(deploy_id)
+            if rec is None:
+                raise KeyError(f"Deploy job not found: {deploy_id}")
+            ev = self._deploy_cancels.get(deploy_id)
+            if ev is not None:
+                ev.set()
+            if rec.get("status") == "running":
+                rec["status"] = "cancelled"
+                rec["message"] = "部署任务已取消。"
+                rec["error"] = "cancelled"
             return dict(rec)
 
     def list_nodes(self) -> list[dict[str, Any]]:
@@ -1208,6 +1343,7 @@ class ControlPlaneService:
                 "abort or wait before removing."
             )
         self.fleet.delete_node(node_id)
+        self.node_token_store.revoke_node(node_id)
         self.telemetry_store.delete_node_snapshot(node_id)
         tombstones = self._load_tombstones()
         tombstones.add(node_id)
@@ -2160,30 +2296,58 @@ class ControlPlaneService:
     def build_bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         control_url = str(payload.get("control_url") or "")
         kit_tar = str(payload.get("kit_tar") or "inferbench-installer-x86_64.tar.gz")
-        token_file = str(payload.get("token_file") or "/root/inferbench.token")
+        token_file = str(payload.get("token_file") or "")
+        enroll_code = str(payload.get("enroll_code") or "").strip()
+        download_from_control = bool(payload.get("download_from_control", False))
         node_id = str(payload["node_id"]) if payload.get("node_id") else None
         host_ip = str(payload["host_ip"]) if payload.get("host_ip") else None
         vendor = str(payload["vendor"]) if payload.get("vendor") else None
         port = int(payload["port"]) if payload.get("port") else None
+        package_sha256: str | None = None
+        if download_from_control and kit_tar and kit_tar != "auto":
+            try:
+                _pkg_path, package_sha256 = self.resolve_agent_package_download(kit_tar)
+            except (FileNotFoundError, ValueError):
+                package_sha256 = None
         cmd = self.fleet.build_bootstrap_command(
             control_url=control_url,
             kit_tar=kit_tar,
-            token_file=token_file,
+            token_file=token_file or None,
+            enroll_code=enroll_code or None,
+            download_from_control=download_from_control,
+            package_sha256=package_sha256,
             node_id=node_id,
             host_ip=host_ip,
             vendor=vendor,
             port=port,
         )
+        if enroll_code:
+            token_setup_hint = (
+                "命令已内嵌 24 小时节点注册码（仅限节点注册，不可调用管理接口）：直接复制到目标机执行即可，"
+                "无需翻找或粘贴管理员主密钥。安装时会自动换发该节点专属 Token 并写入 600 权限的 agent.env。"
+            )
+        elif token_file:
+            token_setup_hint = (
+                f"{token_file} 是目标机上的 Token 文件路径：写入控制面 control.env（默认 "
+                "/etc/inferbench/control.env）里的 INFERBENCH_CLUSTER_TOKEN 并 chmod 600 后执行命令，"
+                "安装完成后请删除。"
+            )
+        else:
+            token_setup_hint = (
+                "执行命令后按提示粘贴管理员 Token（不回显）；无需手工创建 Token 文件。"
+                "Token 即控制面 control.env 里的 INFERBENCH_CLUSTER_TOKEN（集群管理员 Token，非个人访问令牌），仅经标准输入传给安装脚本，"
+                "不进入命令行或 shell 历史；安装完成后自动写入 600 权限的 agent.env。"
+            )
         return {
             "command": cmd,
             "control_url": control_url,
             "kit_tar": kit_tar,
-            "token_file": token_file,
-            "token_transfer_required": True,
-            "token_setup_hint": (
-                f"先在目标机创建权限 600 的 {token_file}，再执行命令；"
-                "Token 来源为控制面 control.env，严禁写入命令行、历史或日志。"
-            ),
+            "token_file": token_file or None,
+            "enroll_code_embedded": bool(enroll_code),
+            "download_from_control": download_from_control,
+            "package_sha256": package_sha256,
+            "token_transfer_required": not bool(enroll_code),
+            "token_setup_hint": token_setup_hint,
             "node_id": node_id,
             "host_ip": host_ip,
             "vendor": vendor,

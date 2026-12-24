@@ -47,6 +47,14 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/agent/bundle"),
     # Design-doc compatibility alias for the /v1 rediscover tool.
     ("POST", "/api/v1/services/{service_id}/rediscover"),
+    # Node enrollment handshake, binary package download, and Web UI deploy-cancel control routes.
+    ("POST", "/v1/nodes/enrollment-codes"),
+    ("GET", "/v1/nodes/enrollment-codes"),
+    ("DELETE", "/v1/nodes/enrollment-codes/{code_id}"),
+    ("POST", "/v1/nodes/enrollment-codes/verify"),
+    ("POST", "/v1/nodes/enroll"),
+    ("GET", "/v1/nodes/agent-packages/{filename}/download"),
+    ("POST", "/v1/nodes/deploy-agent/{deploy_id}/cancel"),
 }
 
 

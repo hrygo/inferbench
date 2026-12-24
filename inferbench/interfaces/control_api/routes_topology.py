@@ -13,13 +13,15 @@ def build_topology_router(
     *,
     auth_dependencies: list[Any],
     admin_dependencies: list[Any] | None = None,
+    node_or_admin_dependencies: list[Any] | None = None,
 ) -> Any:
     from fastapi import APIRouter, HTTPException
 
     router = APIRouter(dependencies=auth_dependencies)
     admin_deps = list(admin_dependencies or [])
+    node_or_admin_deps = list(node_or_admin_dependencies if node_or_admin_dependencies is not None else admin_deps)
 
-    @router.post("/v1/nodes/{node_id}/topology", dependencies=admin_deps)
+    @router.post("/v1/nodes/{node_id}/topology", dependencies=node_or_admin_deps)
     def post_node_topology(node_id: str, body: NodeTopologyReportRequest) -> dict[str, Any]:
         try:
             return service.ingest_node_topology(node_id, model_to_dict(body))
