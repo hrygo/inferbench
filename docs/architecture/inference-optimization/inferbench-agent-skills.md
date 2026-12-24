@@ -41,8 +41,8 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的 AGENTS.md 内容（纯文本 JSON） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 44 工具契约 |
-| `GET /v1/agent/bundle` | 全部 8 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 73 工具契约 |
+| `GET /v1/agent/bundle` | 全部 11 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
 
@@ -96,11 +96,11 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（44 个工具全量映射）
+## 5. 工具契约（73 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 38 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 67 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
 
-### 5.1 `tools`（38 个）
+### 5.1 `tools`（67 个）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|

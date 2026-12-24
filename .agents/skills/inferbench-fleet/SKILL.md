@@ -31,7 +31,7 @@ canonical `deploy-agent` 普通路径**不需要上传**：Control 的任一架�
 
 | 包 | 适用场景 | 备注 |
 |---|---|---|
-| `inferbench-agent-<arch>-<version>-<date>.tar.gz` | canonical **完整、独立自包含**节点 Agent；Control 自动预置的首选节点包，也可替换/轮换种子时显式上传 | manifest `kit=inferbench-agent, role=agent, arch=<arch>, installer_script=deploy/bootstrap-agent.sh`，runtime/pydeps/toolchains/10 Skills/离线分析完整；远程自动解出 `bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用 |
+| `inferbench-agent-<arch>-<version>-<date>.tar.gz` | canonical **完整、独立自包含**节点 Agent；Control 自动预置的首选节点包，也可替换/轮换种子时显式上传 | manifest `kit=inferbench-agent, role=agent, arch=<arch>, installer_script=deploy/bootstrap-agent.sh`，runtime/pydeps/toolchains/11 Skills/离线分析完整；远程自动解出 `bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用 |
 | `inferbench-installer-<arch>-<version>-<date>.tar.gz` | 仅作为 Control 本机平台的 canonical 统一安装包（`all/control`）；其内嵌另一架构完整 Agent 由 Control 安装自动登记 | 不作为独立节点替换种子上传；`self` 完整归档随 Control 安装纳入种子；Control 与目标架构不同仍自动选另一架构完整 Agent 包；显式 `package_path` 架构不一致拒绝 |
 
 `upload-agent-package` 只用于替换/轮换显式输入的**完整独立 Agent**（文件名含 `inferbench-agent-<arch>-<version>-<date>.tar.gz`、tar 可读、大小 <= 512 MiB）；本地兼容 `.run`/旧包不作为 canonical 发布路径。种子缺失/校验失败时安装严格非零，`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅可作本地兼容调试，不得作为交付通过依据。

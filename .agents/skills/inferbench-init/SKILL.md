@@ -91,7 +91,7 @@ sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<versio
   --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-每个架构的独立 Agent 都是完整、可单独安装的节点包：不需宿主 Python、pip、curl 或外网；自带 Python 运行时、`pydeps/`、外部工具链、`deploy/`、离线分析与证据仓及全部 10 个 Skills。Release 的 Linux 生产路径不再发布 legacy kit 或 control 角色归档；本地 `build-kit` 默认/兼容模式仅供开发验证，生成物不应作为 Release 分发给用户。
+每个架构的独立 Agent 都是完整、可单独安装的节点包：不需宿主 Python、pip、curl 或外网；自带 Python 运行时、`pydeps/`、外部工具链、`deploy/`、离线分析与证据仓及全部 11 个 Skills。Release 的 Linux 生产路径不再发布 legacy kit 或 control 角色归档；本地 `build-kit` 默认/兼容模式仅供开发验证，生成物不应作为 Release 分发给用户。
 
 ### 路径 C：wheel / sdist（Python 集成，非气隙全功能包）
 

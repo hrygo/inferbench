@@ -655,6 +655,14 @@ jobs:
             --directory release-assets \
             --version "$RELEASE_VERSION"
 
+      - name: Verify release archives match the tagged Agent Skills snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python .github/scripts/verify_release_skills.py \
+            --directory release-assets \
+            --repo-root .
+
       - name: Generate SHA-256 checksums
         shell: bash
         run: |

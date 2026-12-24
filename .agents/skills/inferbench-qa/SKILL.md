@@ -38,7 +38,7 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：10 个 Skill 的 frontmatter / `openai.yaml` / `references/`、52 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、73 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
@@ -78,7 +78,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh \
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
-- 校验全量离线包**包含**全部 10 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
+- 校验全量离线包**包含**全部 11 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `tar -tzf inferbench-*.tar.gz >/dev/null` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产恰为 8 个：wheel、sdist、x86_64/aarch64 installer 各一、x86_64/aarch64 完整 Agent 各一、macOS ARM64 分析包、`SHA256SUMS`。逐资产平台、用途与验收命令见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须列出全部 8 行并拒绝旧杂包。
 - GitHub CI 的 `linux-agents` 在两个原生 runner 各构建一个完整 Agent；`offline-install-smoke`（x86_64）与 `linux-installer-arm64-e2e` 在各自架构构建 canonical installer、验证另一架构内嵌 Agent 字节一致，执行隔离 Docker 冒烟和 `--network=none` 下 `evalscope`（1.16.0）/ `sglang_bench`（1.0.1）E2E。`cross-arch-agent-e2e` 在 QEMU binfmt 的真实 Docker 容器中跑通两个方向：x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent；每个方向必须验证安装后**无需上传**已列出两架构完整包，再 `deploy-agent` 选到目标架构、节点 online、node/Control `doctor --strict` PASS。

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import re
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 from types import ModuleType
@@ -575,3 +577,97 @@ def test_verify_release_assets_rejects_missing_or_stale_artifact_versions(
     stale.rename(tmp_path / "inferbench-installer-x86_64-20261223.tar.gz")
     with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
         helper.verify_release_assets(tmp_path, "1.5.0")
+
+
+def _write_skill_archive(path: Path, files: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+
+def _write_release_skill_archives(tmp_path: Path) -> None:
+    skills_root = REPO_ROOT / ".agents" / "skills"
+    all_skill_files = {
+        path.relative_to(REPO_ROOT).as_posix(): path.read_bytes()
+        for path in skills_root.rglob("*")
+        if path.is_file()
+    }
+    linux_files = {**all_skill_files, "AGENTS.md": (REPO_ROOT / "AGENTS.md").read_bytes()}
+    macos_skills = {"inferbench-analysis", "inferbench-qa"}
+    macos_files = {
+        name: data
+        for name, data in all_skill_files.items()
+        if name.split("/")[2] in macos_skills
+    }
+    for kind in ("agent", "installer"):
+        for arch in ("x86_64", "aarch64"):
+            _write_skill_archive(
+                tmp_path / f"inferbench-{kind}-{arch}-1.5.0-20261223.tar.gz",
+                linux_files,
+            )
+    _write_skill_archive(
+        tmp_path / "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz",
+        macos_files,
+    )
+
+
+def test_verify_release_skills_accepts_exact_tag_snapshot(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_skills")
+    _write_release_skill_archives(tmp_path)
+
+    verified = helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    assert len(verified) == 5
+
+
+def test_verify_release_skills_rejects_changed_or_missing_skill_bytes(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_skills")
+    _write_release_skill_archives(tmp_path)
+    agent = tmp_path / "inferbench-agent-x86_64-1.5.0-20261223.tar.gz"
+    skill_files = {
+        path.relative_to(REPO_ROOT).as_posix(): path.read_bytes()
+        for path in (REPO_ROOT / ".agents" / "skills").rglob("*")
+        if path.is_file()
+    }
+    skill_files["AGENTS.md"] = (REPO_ROOT / "AGENTS.md").read_bytes()
+
+    changed = dict(skill_files)
+    changed[".agents/skills/inferbench-study/SKILL.md"] += b"\nstale\n"
+    _write_skill_archive(agent, changed)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    missing = dict(skill_files)
+    missing.pop(".agents/skills/inferbench-study/SKILL.md")
+    _write_skill_archive(agent, missing)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    stale_agents_md = {**skill_files, "AGENTS.md": b"stale agents.md\n"}
+    _write_skill_archive(agent, stale_agents_md)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+
+def test_release_skill_verifier_macos_scope_matches_builder() -> None:
+    helper = _load_script("verify_release_skills")
+    from inferbench.adapters.packaging.macos_analysis_builder import ANALYSIS_BUNDLE_ALLOWLIST
+
+    builder_scope = {
+        entry.split("/")[2]
+        for entry in ANALYSIS_BUNDLE_ALLOWLIST
+        if entry.startswith(".agents/skills/")
+    }
+    assert set(helper.MACOS_SKILL_NAMES) == builder_scope
+
+
+def test_release_workflow_verifies_tag_skill_snapshot_before_publish() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    publish_job = _job(workflow, "publish")
+    verify_at = publish_job.index("python .github/scripts/verify_release_skills.py")
+    assert "--directory release-assets" in publish_job[verify_at:]
+    assert "--repo-root ." in publish_job[verify_at:]
+    assert verify_at < publish_job.index("python .github/scripts/publish_release_assets.py")
+    assert verify_at < publish_job.index("Generate SHA-256 checksums")
