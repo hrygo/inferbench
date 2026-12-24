@@ -27,11 +27,11 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 
 ### 安装/初始化场景速判（防止错误路由）
 
-- **Linux 裸机/VM 生产** → `$inferbench-init` 路径 A：`inferbench-installer-<arch>-<version>-<date>.tar.gz`（内嵌另一架构完整 Agent；解压后执行 `deploy/install-inferbench.sh --kit-tar <archive>`，支持 `all`/`control`/`agent`）。气隙独立节点可用路径 B 的完整 `inferbench-agent-<arch>-<version>-<date>.tar.gz`。
+- **Linux 裸机/VM 生产** → `$inferbench-init` 路径 A：`inferbench-installer-<arch>-<date>.tar.gz`（内嵌另一架构完整 Agent；解压后执行 `deploy/install-inferbench.sh --kit-tar <archive>`，支持 `all`/`control`/`agent`）。气隙独立节点可用路径 B 的完整 `inferbench-agent-<arch>-<date>.tar.gz`。
 - **Python 集成 / CI / 自定义镜像** → `$inferbench-init` 路径 C：wheel/sdist 仅提供 Python 包与 extras（`control`/`agent`/`analysis`/`dev`），不含自带运行时、工具链与 10 个 Skills；不要承诺 `doctor --strict` 6/6。
 - **容器 / K8s / 非 root** → `$inferbench-init` 路径 A（`--service-manager process` / `none`、`--install-root`、`--allow-non-root`）；跨 Pod 验收转 `$inferbench-qa` 的 `verify-installer-k8s.sh`。
 - **独立/批量/异构算力节点** → Control installer 安装后已自动预置 x86_64 与 aarch64 两个完整 Agent 包；每个远程节点按架构通过 `deploy-agent --arch <target>` 逐个纳管，**普通路径无需上传**；若种子缺失，先修 Control 安装，不要用 upload 掩盖失败。安装包选择/手工加入路由 `$inferbench-init`，SSH 预检/部署/替换种子与租约治理路由 `$inferbench-fleet`；跨节点 `deploy-agent` 必须传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`；完整 Agent `.tar.gz` 自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用。
-- **Apple Silicon macOS** → `$inferbench-init` 路径 E 初始化 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，分析与证据仓转 `$inferbench-analysis`；不存在原生 macOS 控制面、Linux installer/Agent 或 launchd/systemd。
+- **Apple Silicon macOS** → `$inferbench-init` 路径 E 初始化 `inferbench-analysis-macos-arm64-<date>.tar.gz`，分析与证据仓转 `$inferbench-analysis`；不存在原生 macOS 控制面、Linux installer/Agent 或 launchd/systemd。
 - **完整矩阵**：`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`（官方发行物清单 × 环境 × 角色 × 验收 × 回滚）。
 
 ## 2. 两阶段执行契约（无 UI 全闭环）

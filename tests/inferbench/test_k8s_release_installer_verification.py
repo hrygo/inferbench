@@ -6,8 +6,6 @@ import os
 import subprocess
 from pathlib import Path
 
-from inferbench import __version__
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 VERIFY_SCRIPT = REPO_ROOT / "deploy" / "k8s" / "verify-installer-k8s.sh"
 INSTALLER_DOCKERFILE = REPO_ROOT / "deploy" / "k8s" / "installer.Dockerfile"
@@ -66,16 +64,9 @@ def test_verify_installer_k8s_rejects_noncanonical_canonical_archive(tmp_path: P
     assert result.returncode == 1
     assert "canonical installer must match" in result.stderr
 
-    unversioned = tmp_path / "inferbench-installer-aarch64-20261223.tar.gz"
-    unversioned.write_bytes(b"not-a-versioned-release-installer")
-    result = _run_verify(tmp_path, INFERBENCH_INSTALLER_ARCHIVE=str(unversioned))
-
-    assert result.returncode == 1
-    assert "canonical installer must match" in result.stderr
-
 
 def test_verify_installer_k8s_checks_installer_against_sibling_sha256sums(tmp_path: Path) -> None:
-    artifact = tmp_path / f"inferbench-installer-aarch64-{__version__}-20261223.tar.gz"
+    artifact = tmp_path / "inferbench-installer-aarch64-20261223.tar.gz"
     artifact.write_bytes(b"released-installer-bytes")
     (tmp_path / "SHA256SUMS").write_text(
         f"{'0' * 64}  {artifact.name}\n",

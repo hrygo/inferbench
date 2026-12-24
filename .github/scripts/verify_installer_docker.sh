@@ -10,8 +10,8 @@ set -euo pipefail
 # 5. verify all nodes are online and `doctor --strict` passes on every node.
 #
 # Required:
-#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-<arch>-<version>-<date>.tar.gz
-#   INFERBENCH_AGENT_ARCHIVE=/path/to/inferbench-agent-<arch>-<version>-<date>.tar.gz
+#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-<arch>-<date>.tar.gz
+#   INFERBENCH_AGENT_ARCHIVE=/path/to/inferbench-agent-<arch>-<date>.tar.gz
 
 INSTALLER="${INFERBENCH_INSTALLER_ARCHIVE:-}"
 AGENT_INSTALLER="${INFERBENCH_AGENT_ARCHIVE:-}"
@@ -43,7 +43,7 @@ case "$INSTALLER_NAME" in
     VENDOR="hygon"
     ;;
   *)
-    die "installer archive must match inferbench-installer-<arch>-<version>-<date>.tar.gz: $INSTALLER_NAME"
+    die "installer archive must match inferbench-installer-<arch>-<date>.tar.gz: $INSTALLER_NAME"
     ;;
 esac
 

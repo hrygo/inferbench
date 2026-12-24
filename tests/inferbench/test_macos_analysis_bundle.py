@@ -5,7 +5,6 @@ from __future__ import annotations
 import io
 import json
 import os
-import re
 import subprocess
 import tarfile
 import tempfile
@@ -14,7 +13,6 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any, Sequence
 
-from inferbench import __version__
 from inferbench.adapters.packaging import MacOSAnalysisBundleBuilder
 from inferbench.interfaces.cli.main import build_parser
 from inferbench.interfaces.cli.main import main as cli_main
@@ -123,10 +121,7 @@ class TestMacOSAnalysisBundleBuilder(unittest.TestCase):
 
             self.assertEqual(built.target, "macos-arm64")
             self.assertEqual(len(built.sha256), 64)
-            self.assertRegex(
-                built.archive_path.name,
-                rf"^inferbench-analysis-macos-arm64-{re.escape(__version__)}-\d{{8}}\.tar\.gz$",
-            )
+            self.assertRegex(built.archive_path.name, r"^inferbench-analysis-macos-arm64-\d{8}\.tar\.gz$")
             with tarfile.open(built.archive_path, "r:gz") as archive:
                 members = {member.name: member for member in archive.getmembers()}
                 names = set(members)

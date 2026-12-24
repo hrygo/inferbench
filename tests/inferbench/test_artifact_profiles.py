@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import io
 import json
-import re
 import shutil
 import tarfile
 from contextlib import redirect_stdout
@@ -13,7 +12,6 @@ from pathlib import Path
 
 import pytest
 
-from inferbench import __version__
 from inferbench.adapters.packaging import OfflineKitBuilder
 from inferbench.adapters.packaging.artifact_profiles import ARTIFACT_PROFILES, ArtifactProfile
 from inferbench.interfaces.cli.main import build_parser
@@ -81,10 +79,6 @@ def test_agent_profile_builds_only_canonical_full_agent_archive(tmp_path: Path) 
     assert set(agents) == {"x86_64", "aarch64"}
     for arch, built in agents.items():
         assert built.archive_path.name.startswith(f"inferbench-agent-{arch}-")
-        assert re.fullmatch(
-            rf"inferbench-agent-{arch}-{re.escape(__version__)}-\d{{8}}\.tar\.gz",
-            built.archive_path.name,
-        )
         assert built.profile == "agent"
         assert not built.embedded_agents
         with tarfile.open(built.archive_path, "r:gz") as archive:
@@ -115,10 +109,6 @@ def test_installer_embeds_exact_opposite_arch_agent_and_bank_checksum(tmp_path: 
 
     assert installer.profile == "installer"
     assert installer.archive_path.name.startswith("inferbench-installer-x86_64-")
-    assert re.fullmatch(
-        rf"inferbench-installer-x86_64-{re.escape(__version__)}-\d{{8}}\.tar\.gz",
-        installer.archive_path.name,
-    )
     assert list((tmp_path / "release").glob("*.tar.gz")) == [installer.archive_path]
     embedded_path = f"agent-packages/aarch64/{arm_agent.archive_path.name}"
     with tarfile.open(installer.archive_path, "r:gz") as archive:

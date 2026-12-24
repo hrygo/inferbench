@@ -32,12 +32,10 @@ def verify_release_assets(directory: Path, version: str) -> list[str]:
             f"Expected version {version} in wheel and sdist, found {wheels} and {sdists}"
         )
     remaining = files - {wheels[0], sdists[0]}
-    escaped_version = re.escape(version)
     for arch in ("x86_64", "aarch64"):
         for kind in ("installer", "agent"):
-            pattern = re.compile(
-                rf"inferbench-{kind}-{arch}-{escaped_version}-\d{{8}}\.tar\.gz"
-            )
+            # Double braces keep {8} a regex quantifier inside this f-string.
+            pattern = re.compile(rf"inferbench-{kind}-{arch}-\d{{8}}\.tar\.gz")
             matches = sorted(name for name in remaining if pattern.fullmatch(name))
             if len(matches) != 1:
                 raise ValueError(
@@ -48,10 +46,7 @@ def verify_release_assets(directory: Path, version: str) -> list[str]:
     macos = sorted(
         name
         for name in remaining
-        if re.fullmatch(
-            rf"inferbench-analysis-macos-arm64-{escaped_version}-\d{{8}}\.tar\.gz",
-            name,
-        )
+        if re.fullmatch(r"inferbench-analysis-macos-arm64-\d{8}\.tar\.gz", name)
     )
     if len(macos) > 1:
         raise ValueError(

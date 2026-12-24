@@ -87,20 +87,20 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh \
 
 ```bash
 # 仅在用户明确要求后运行：canonical installer Docker 冒烟（需匹配架构 installer + 本机架构独立 Agent；不会操作 kubectl context）
-INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
-INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<version>-<date>.tar.gz" \
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
 # 仅在用户明确要求后运行：Linux ARM64 canonical installer 工具链端到端验收（--network=none；--agent-tar 为该 aarch64 installer 内嵌的 x86_64 独立 Agent）
 bash deploy/verify-offline-kit-arm64.sh \
-  --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
-  --agent-tar "$PWD/var/dist/inferbench-agent-x86_64-<version>-<date>.tar.gz" \
+  --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+  --agent-tar "$PWD/var/dist/inferbench-agent-x86_64-<date>.tar.gz" \
   --output-json /tmp/offline_kit_e2e_report.json
 
 # 仅在用户明确要求且 Linux x86_64 Docker 已注册 arm64 QEMU binfmt 时运行：两个方向真实容器交付
 bash deploy/verify-cross-arch-agent.sh \
-  --x86-installer "$PWD/var/dist/inferbench-installer-x86_64-<version>-<date>.tar.gz" \
-  --aarch64-installer "$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
+  --x86-installer "$PWD/var/dist/inferbench-installer-x86_64-<date>.tar.gz" \
+  --aarch64-installer "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
   --output-json /tmp/cross_arch_agent_e2e_report.json
 ```
 
@@ -114,7 +114,7 @@ bash deploy/verify-cross-arch-agent.sh \
 # 2) 三向 1221 A/B 对照（Baseline-B / 1221A / 1221B → export → analyze → compare）
 bash deploy/k8s/run-1221-ab-k8s.sh --quick
 # 3) canonical Release installer 跨 Pod 与 all-in-one 验收（发布版 tar.gz，与 SHA256SUMS 同目录）
-INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<version>-<date>.tar.gz \
+INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz \
   bash deploy/k8s/verify-installer-k8s.sh
 # 本地 `.run` 可选兼容：INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run
 ```

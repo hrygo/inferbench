@@ -12,7 +12,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from inferbench import __version__
 from inferbench.adapters.loadgen.external.toolchain import (
     CORE_RUNTIME_PYTHON_VERSION,
     EXTERNAL_TOOL_SPECS,
@@ -334,15 +333,13 @@ class OfflineKitBuilder:
         if embedded_agent_archives and profile_spec.name != "installer":
             raise ValueError("embedded agent archives are only accepted by the installer profile")
         output_dir.mkdir(parents=True, exist_ok=True)
-        build_date = datetime.now(timezone.utc).strftime("%Y%m%d")
+        ts = datetime.now(timezone.utc).strftime("%Y%m%d")
         results: list[BuiltKitArtifact] = []
 
         for arch in arches:
             if arch not in ("x86_64", "aarch64"):
                 raise ValueError(f"Unsupported architecture: {arch}")
-            archive = output_dir / (
-                f"{profile_spec.prefix}-{arch}-{__version__}-{build_date}.tar.gz"
-            )
+            archive = output_dir / f"{profile_spec.prefix}-{arch}-{ts}.tar.gz"
             runtime_dir = (runtime_dirs or {}).get(arch)
             dependency_dir = (dependency_dirs or {}).get(arch)
             tool_runtime_dir = (tool_runtime_dirs or {}).get(arch)

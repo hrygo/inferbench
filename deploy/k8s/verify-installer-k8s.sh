@@ -4,7 +4,7 @@ set -euo pipefail
 # Real Kubernetes acceptance for the unified installer.
 # Covers (1) separate control + agent pods and (2) default all-in-one mode.
 # Preferred canonical release installer:
-#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-aarch64-<version>-<date>.tar.gz \
+#   INFERBENCH_INSTALLER_ARCHIVE=/path/to/inferbench-installer-aarch64-<date>.tar.gz \
 #     bash deploy/k8s/verify-installer-k8s.sh
 # Legacy local-compat self-extracting installer:
 #   INFERBENCH_RUN_INSTALLER=/path/to/inferbench-installer-aarch64-<date>.run \
@@ -25,7 +25,7 @@ elif [[ -n "$LEGACY_RUN_INSTALLER" ]]; then
   INSTALLER_FILE="$LEGACY_RUN_INSTALLER"
   INSTALLER_KIND="legacy-run"
 else
-  echo "ERROR: set INFERBENCH_INSTALLER_ARCHIVE to a canonical inferbench-installer-<arch>-<version>-<date>.tar.gz release installer (or INFERBENCH_RUN_INSTALLER for a legacy local .run)" >&2
+  echo "ERROR: set INFERBENCH_INSTALLER_ARCHIVE to a canonical inferbench-installer-<arch>-<date>.tar.gz release installer (or INFERBENCH_RUN_INSTALLER for a legacy local .run)" >&2
   exit 2
 fi
 if [[ ! -f "$INSTALLER_FILE" ]]; then
@@ -55,8 +55,8 @@ if [[ "$INSTALLER_BASENAME" != *"${EXPECTED_ARCH}"* ]]; then
   exit 1
 fi
 if [[ "$INSTALLER_KIND" == "canonical" ]]; then
-  if [[ ! "$INSTALLER_BASENAME" =~ ^inferbench-installer-${EXPECTED_ARCH}-[0-9]+\.[0-9]+\.[0-9]+-[0-9]{8}\.tar\.gz$ ]]; then
-    echo "ERROR: canonical installer must match inferbench-installer-${EXPECTED_ARCH}-<version>-<date>.tar.gz: ${INSTALLER_BASENAME}" >&2
+  if [[ ! "$INSTALLER_BASENAME" =~ ^inferbench-installer-${EXPECTED_ARCH}-[0-9]{8}\.tar\.gz$ ]]; then
+    echo "ERROR: canonical installer must match inferbench-installer-${EXPECTED_ARCH}-<date>.tar.gz: ${INSTALLER_BASENAME}" >&2
     exit 1
   fi
   if [[ -f "$(dirname "$INSTALLER_FILE")/SHA256SUMS" ]]; then

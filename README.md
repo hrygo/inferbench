@@ -35,15 +35,15 @@
 
 ### 方式 A：生产 / 内网离线部署（推荐）
 
-从 Release 获取**与服务器 CPU 架构匹配**的 `inferbench-installer-<arch>-<version>-<date>.tar.gz` 统一安装包（可先用 `SHA256SUMS` 校验）。每个 installer 已内嵌另一架构的完整独立 Agent；安装后 Control 自动预置 `x86_64` 与 `aarch64` 完整 Agent 包，可直接通过 `deploy-agent` 纳管异构算力节点，无需再上传或解包重压：
+从 Release 获取**与服务器 CPU 架构匹配**的 `inferbench-installer-<arch>-<date>.tar.gz` 统一安装包（可先用 `SHA256SUMS` 校验）。每个 installer 已内嵌另一架构的完整独立 Agent；安装后 Control 自动预置 `x86_64` 与 `aarch64` 完整 Agent 包，可直接通过 `deploy-agent` 纳管异构算力节点，无需再上传或解包重压：
 
 ```bash
 # 1. 解压统一安装包（含完整运行时、统一安装器与 QUICKSTART.md）
-tar -xzf inferbench-installer-<arch>-<version>-<date>.tar.gz
+tar -xzf inferbench-installer-<arch>-<date>.tar.gz
 
 # 2. 一键安装控制面 + 本机 Agent（自动适配 systemd 或纯进程托管）
 sudo bash deploy/install-inferbench.sh \
-  --kit-tar ./inferbench-installer-<arch>-<version>-<date>.tar.gz --mode all
+  --kit-tar ./inferbench-installer-<arch>-<date>.tar.gz --mode all
 
 # 3. 六项就绪门禁体检（全部 PASS 即就绪）
 inferbench doctor --strict

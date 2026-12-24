@@ -11,7 +11,6 @@ import sys
 import tarfile
 from pathlib import Path
 
-from inferbench import __version__ as INFERBENCH_VERSION
 from inferbench.adapters.packaging.offline_kit_builder import CONTROL_PLANE_REQUIRED_PATHS
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -138,9 +137,9 @@ def _run(*args: str | Path) -> subprocess.CompletedProcess[str]:
 
 
 def _pair(tmp_path: Path) -> tuple[Path, Path, Path]:
-    x86 = tmp_path / f"inferbench-agent-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    arm = tmp_path / f"inferbench-agent-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    installer = tmp_path / f"inferbench-installer-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    x86 = tmp_path / "inferbench-agent-x86_64-20261223.tar.gz"
+    arm = tmp_path / "inferbench-agent-aarch64-20261223.tar.gz"
+    installer = tmp_path / "inferbench-installer-x86_64-20261223.tar.gz"
     _make_agent(x86, "x86_64")
     _make_agent(arm, "aarch64")
     _make_installer(installer, "x86_64", arm)
@@ -159,9 +158,9 @@ def test_static_verifier_accepts_canonical_pair_and_reports_real_digests(tmp_pat
 
 
 def test_static_verifier_accepts_aarch64_installer_embedding_x86_agent(tmp_path: Path) -> None:
-    x86 = tmp_path / f"inferbench-agent-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    arm = tmp_path / f"inferbench-agent-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    installer = tmp_path / f"inferbench-installer-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    x86 = tmp_path / "inferbench-agent-x86_64-20261223.tar.gz"
+    arm = tmp_path / "inferbench-agent-aarch64-20261223.tar.gz"
+    installer = tmp_path / "inferbench-installer-aarch64-20261223.tar.gz"
     _make_agent(x86, "x86_64")
     _make_agent(arm, "aarch64")
     _make_installer(installer, "aarch64", x86)
@@ -173,9 +172,9 @@ def test_static_verifier_accepts_aarch64_installer_embedding_x86_agent(tmp_path:
 
 
 def test_static_verifier_rejects_embedded_byte_mismatch(tmp_path: Path) -> None:
-    x86 = tmp_path / f"inferbench-agent-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    arm = tmp_path / f"inferbench-agent-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    installer = tmp_path / f"inferbench-installer-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    x86 = tmp_path / "inferbench-agent-x86_64-20261223.tar.gz"
+    arm = tmp_path / "inferbench-agent-aarch64-20261223.tar.gz"
+    installer = tmp_path / "inferbench-installer-x86_64-20261223.tar.gz"
     _make_agent(x86, "x86_64")
     _make_agent(arm, "aarch64")
     _make_installer(installer, "x86_64", arm, nested_override=arm.read_bytes() + b"tampered")
@@ -185,13 +184,13 @@ def test_static_verifier_rejects_embedded_byte_mismatch(tmp_path: Path) -> None:
 
 
 def test_static_verifier_rejects_wrong_manifest_arch_and_missing_payload(tmp_path: Path) -> None:
-    wrong = tmp_path / f"inferbench-agent-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    wrong = tmp_path / "inferbench-agent-aarch64-20261223.tar.gz"
     _make_agent(wrong, "x86_64")
     result = _run("--agent", wrong)
     assert result.returncode != 0
     assert "manifest arch" in result.stderr
 
-    missing = tmp_path / f"inferbench-agent-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    missing = tmp_path / "inferbench-agent-x86_64-20261223.tar.gz"
     _make_agent(missing, "x86_64", missing="QUICKSTART.md")
     result = _run("--agent", missing)
     assert result.returncode != 0
@@ -199,10 +198,10 @@ def test_static_verifier_rejects_wrong_manifest_arch_and_missing_payload(tmp_pat
 
 
 def test_static_verifier_rejects_legacy_names_bad_sha_and_incomplete_pair(tmp_path: Path) -> None:
-    x86 = tmp_path / f"inferbench-agent-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    arm = tmp_path / f"inferbench-agent-aarch64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    installer = tmp_path / f"inferbench-installer-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
-    legacy = tmp_path / f"inferbench-control-x86_64-{INFERBENCH_VERSION}-20261223.tar.gz"
+    x86 = tmp_path / "inferbench-agent-x86_64-20261223.tar.gz"
+    arm = tmp_path / "inferbench-agent-aarch64-20261223.tar.gz"
+    installer = tmp_path / "inferbench-installer-x86_64-20261223.tar.gz"
+    legacy = tmp_path / "inferbench-control-x86_64-20261223.tar.gz"
     _make_agent(x86, "x86_64")
     _make_agent(arm, "aarch64")
     _make_agent(legacy, "x86_64")
@@ -219,15 +218,3 @@ def test_static_verifier_rejects_legacy_names_bad_sha_and_incomplete_pair(tmp_pa
     result = _run("--installer", installer, "--agent", arm)
     assert result.returncode != 0
     assert "requires both standalone agents" in result.stderr
-
-
-def test_static_verifier_rejects_unversioned_and_stale_archive_names(tmp_path: Path) -> None:
-    for name in (
-        "inferbench-agent-x86_64-20261223.tar.gz",
-        "inferbench-agent-x86_64-1.5.0-20261223.tar.gz",
-    ):
-        stale = tmp_path / name
-        _make_agent(stale, "x86_64")
-        result = _run("--agent", stale)
-        assert result.returncode != 0
-        assert "canonical release agent archive name" in result.stderr

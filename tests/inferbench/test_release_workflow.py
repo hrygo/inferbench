@@ -17,11 +17,11 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEASE_ASSETS = (
     "inferbench-1.0.1-py3-none-any.whl",
     "inferbench-1.0.1.tar.gz",
-    "inferbench-installer-x86_64-1.0.1-20261222.tar.gz",
-    "inferbench-agent-x86_64-1.0.1-20261222.tar.gz",
-    "inferbench-installer-aarch64-1.0.1-20261222.tar.gz",
-    "inferbench-agent-aarch64-1.0.1-20261222.tar.gz",
-    "inferbench-analysis-macos-arm64-1.0.1-20261222.tar.gz",
+    "inferbench-installer-x86_64-20261222.tar.gz",
+    "inferbench-agent-x86_64-20261222.tar.gz",
+    "inferbench-installer-aarch64-20261222.tar.gz",
+    "inferbench-agent-aarch64-20261222.tar.gz",
+    "inferbench-analysis-macos-arm64-20261222.tar.gz",
     "SHA256SUMS",
 )
 
@@ -277,12 +277,6 @@ def test_release_inventory_documents_every_published_asset() -> None:
         helper.describe_asset("inferbench-unknown.whl", "1.0.1")
     with pytest.raises(ValueError, match="No release-note description registered"):
         helper.describe_asset("inferbench-installer-x86_64-20261222.run", "1.0.1")
-    with pytest.raises(ValueError, match="No release-note description registered"):
-        helper.describe_asset("inferbench-installer-x86_64-20261222.tar.gz", "1.0.1")
-    with pytest.raises(ValueError, match="No release-note description registered"):
-        helper.describe_asset(
-            "inferbench-installer-x86_64-1.4.1-20261222.tar.gz", "1.0.1"
-        )
     for legacy in (
         "inferbench-offline-kit-x86_64-20261222.tar.gz",
         "inferbench-control-aarch64-20261222.tar.gz",
@@ -524,11 +518,11 @@ def test_extractor_logs_every_nested_file_with_relative_name_and_size(
 _VERSIONED_ASSETS = (
     "inferbench-1.5.0-py3-none-any.whl",
     "inferbench-1.5.0.tar.gz",
-    "inferbench-installer-x86_64-1.5.0-20261223.tar.gz",
-    "inferbench-agent-x86_64-1.5.0-20261223.tar.gz",
-    "inferbench-installer-aarch64-1.5.0-20261223.tar.gz",
-    "inferbench-agent-aarch64-1.5.0-20261223.tar.gz",
-    "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz",
+    "inferbench-installer-x86_64-20261223.tar.gz",
+    "inferbench-agent-x86_64-20261223.tar.gz",
+    "inferbench-installer-aarch64-20261223.tar.gz",
+    "inferbench-agent-aarch64-20261223.tar.gz",
+    "inferbench-analysis-macos-arm64-20261223.tar.gz",
 )
 
 
@@ -539,7 +533,7 @@ def test_verify_release_assets_accepts_complete_asset_set(tmp_path: Path) -> Non
 
     assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS)
 
-    (tmp_path / "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz").unlink()
+    (tmp_path / "inferbench-analysis-macos-arm64-20261223.tar.gz").unlink()
     assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS[:-1])
 
 
@@ -547,8 +541,8 @@ def test_verify_release_assets_rejects_unrecognized_installer_name(tmp_path: Pat
     helper = _load_script("verify_release_assets")
     for name in _VERSIONED_ASSETS:
         (tmp_path / name).write_bytes(b"asset")
-    (tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz").rename(
-        tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz.bak"
+    (tmp_path / "inferbench-installer-x86_64-20261223.tar.gz").rename(
+        tmp_path / "inferbench-installer-x86_64-20261223.tar.gz.bak"
     )
 
     with pytest.raises(
@@ -559,19 +553,3 @@ def test_verify_release_assets_rejects_unrecognized_installer_name(tmp_path: Pat
     assert "all files:" in message
     for name in _VERSIONED_ASSETS:
         assert name in message
-
-
-def test_verify_release_assets_rejects_missing_or_stale_artifact_versions(
-    tmp_path: Path,
-) -> None:
-    helper = _load_script("verify_release_assets")
-    for name in _VERSIONED_ASSETS:
-        (tmp_path / name).write_bytes(b"asset")
-    installer = tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz"
-    stale = tmp_path / "inferbench-installer-x86_64-1.4.1-20261223.tar.gz"
-    installer.rename(stale)
-    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
-        helper.verify_release_assets(tmp_path, "1.5.0")
-    stale.rename(tmp_path / "inferbench-installer-x86_64-20261223.tar.gz")
-    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
-        helper.verify_release_assets(tmp_path, "1.5.0")

@@ -8,7 +8,7 @@ set -euo pipefail
 #   * manifest, SHA256SUMS, and all-platform full-payload requirements.
 #
 # Usage:
-#   verify_cross_arch_agent_delivery.sh --agent <inferbench-agent-ARCH-VERSION-DATE.tar.gz> [...]
+#   verify_cross_arch_agent_delivery.sh --agent <inferbench-agent-ARCH-DATE.tar.gz> [...]
 #   verify_cross_arch_agent_delivery.sh --installer <installer.tar.gz> \
 #       --agent <both standalone agent archives> [...]
 
@@ -47,17 +47,11 @@ import re
 import tarfile
 from pathlib import Path
 
-from inferbench import __version__
 from inferbench.adapters.packaging.offline_kit_builder import CONTROL_PLANE_REQUIRED_PATHS
 
 SUPPORTED_ARCHES = ("x86_64", "aarch64")
-escaped_version = re.escape(__version__)
-AGENT_NAME = re.compile(
-    rf"^inferbench-agent-(x86_64|aarch64)-{escaped_version}-\d{{8}}\.tar\.gz$"
-)
-INSTALLER_NAME = re.compile(
-    rf"^inferbench-installer-(x86_64|aarch64)-{escaped_version}-\d{{8}}\.tar\.gz$"
-)
+AGENT_NAME = re.compile(r"^inferbench-agent-(x86_64|aarch64)-\d{8}\.tar\.gz$")
+INSTALLER_NAME = re.compile(r"^inferbench-installer-(x86_64|aarch64)-\d{8}\.tar\.gz$")
 REQUIRED_PAYLOAD = set(CONTROL_PLANE_REQUIRED_PATHS) | {
     "runtime/bin/python3",
     "pydeps/fastapi/__init__.py",
