@@ -24,6 +24,9 @@ const MODE_LABELS = {
   two_arm_ab: "双臂 A/B", multi_arm_matrix: "多臂矩阵 A/B/N",
   ofat_orthogonal: "OFAT 单因子正交", multi_track_tournament: "多轨锦标赛",
 };
+const STUDY_ROLE_LABELS = { control: "基线", challenger: "候选", candidate: "候选" };
+const STUDY_VERDICT_LABELS = { PASS_GREEN: "通过", PASS_YELLOW: "有条件通过", DISQUALIFIED: "不合格", INCOMPARABLE: "不可比", PENDING: "待裁决" };
+const STUDY_CI_LABELS = { available: "可用", computed: "已计算", not_available: "暂不可用", insufficient_samples: "样本不足" };
 const WAIVER_OPTIONS = [
   ["COMPARABILITY_SUITE_MISMATCH", "评测集不一致豁免 (COMPARABILITY_SUITE_MISMATCH)"],
   ["COMPARABILITY_ENV_MISMATCH", "硬件/环境不一致豁免 (COMPARABILITY_ENV_MISMATCH)"],
@@ -314,7 +317,7 @@ function renderStudyTracks(study) {
       return '<div class="study-wave-block"><div class="study-wave-label">Wave ' + studyEsc(w.wave_no || 1) + (w.status ? (" · " + studyEsc(w.status)) : "") + '</div><div class="study-arm-grid">' + armsHtml + '</div></div>';
     }).join("");
     return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(tName) + '</span>' +
-      (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control">Finals</span>' : '') +
+      (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control" title="Finals">决赛轮</span>' : '') +
       (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
       (admin ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">锁定轨道胜者</button>' : '') + '</div>' + wavesHtml + '</div>';
   }).join("");
@@ -367,16 +370,24 @@ function renderStudyScorecard(card) {
   const rows = (card.rows || []).map((row) => {
     const m = row.metrics || {};
     const gpNum = Number(m.goodput_tok_s_per_gpu), hasGp = Number.isFinite(gpNum) && m.goodput_tok_s_per_gpu != null;
-    const gpHtml = hasGp ? ('<div class="study-gp-cell"><span>' + studyEsc(gpNum.toFixed(1)) + '</span><div class="study-gp-track"><div class="study-gp-bar" style="width:' + (maxGp > 0 ? Math.max(6, Math.round(gpNum / maxGp * 100)) : 0) + '%"></div></div></div>') : "not_measured";
-    const tpot = m.s2b_tpot_p95_ms == null ? (m.tpot_p95_ms == null ? "not_measured" : m.tpot_p95_ms) : m.s2b_tpot_p95_ms;
+    const gpHtml = hasGp ? ('<div class="study-gp-cell"><span>' + studyEsc(gpNum.toFixed(1)) + '</span><div class="study-gp-track"><div class="study-gp-bar" style="width:' + (maxGp > 0 ? Math.max(6, Math.round(gpNum / maxGp * 100)) : 0) + '%"></div></div></div>') : '<span class="study-muted">未测</span>';
+    const tpotRaw = m.s2b_tpot_p95_ms == null ? m.tpot_p95_ms : m.s2b_tpot_p95_ms;
+    const tpotHtml = tpotRaw == null ? '<span class="study-muted">未测</span>' : studyEsc(tpotRaw);
     const err = m.error_count == null ? "—" : m.error_count;
     const v = row.verdict || "PENDING";
+    const vLabel = STUDY_VERDICT_LABELS[v] || v;
+    const roleRaw = String(row.role || "");
+    const roleLabel = STUDY_ROLE_LABELS[roleRaw] || roleRaw || "—";
     return '<tr class="' + (v === "PASS_GREEN" ? "is-winner" : "") + '"><td><strong>' + studyEsc(row.label || row.arm_id) + '</strong></td>' +
-      '<td>' + studyEsc(row.role || "—") + '</td><td><span class="study-verdict study-verdict-' + studyEsc(v) + '">' + studyEsc(v) + '</span></td>' +
-      '<td>' + gpHtml + '</td><td>' + studyEsc(tpot) + '</td><td>' + studyEsc(err) + '</td></tr>';
+      '<td title="' + studyEsc(roleRaw) + '">' + studyEsc(roleLabel) + '</td><td><span class="study-verdict study-verdict-' + studyEsc(v) + '" title="' + studyEsc(v) + '">' + studyEsc(vLabel) + '</span></td>' +
+      '<td>' + gpHtml + '</td><td>' + tpotHtml + '</td><td>' + studyEsc(err) + '</td></tr>';
   }).join("");
-  host.innerHTML = '<div class="study-card-head"><strong>终局裁决：' + studyEsc(card.final_verdict || "PENDING") + '</strong>' +
-    '<span>CI：' + studyEsc(card.ci_status || "not_available") + '</span><span>基准臂：' + studyEsc(card.baseline_arm_id || "—") + '</span></div>' +
+  const finalV = card.final_verdict || "PENDING";
+  const finalVLabel = STUDY_VERDICT_LABELS[finalV] || finalV;
+  const ciRaw = card.ci_status || "not_available";
+  const ciLabel = STUDY_CI_LABELS[ciRaw] || ciRaw;
+  host.innerHTML = '<div class="study-card-head"><strong title="' + studyEsc(finalV) + '">终局裁决：' + studyEsc(finalVLabel) + '</strong>' +
+    '<span title="' + studyEsc(ciRaw) + '">置信区间：' + studyEsc(ciLabel) + '</span><span>基准臂：' + studyEsc(card.baseline_arm_id || "—") + '</span></div>' +
     '<div class="study-table-wrap"><table class="study-table"><thead><tr><th>实验臂</th><th>角色</th><th>裁决</th><th>Goodput (tok/s/GPU)</th><th>TPOT P95 (ms)</th><th>错误数</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="6">暂无臂数据</td></tr>') + '</tbody></table></div>';
   renderStudyParetoSvg(card);

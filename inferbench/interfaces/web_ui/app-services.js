@@ -16,10 +16,10 @@ const SVC_KIND_LABELS = {
   gateway: "外部网关",
 };
 
-const SVC_MODE_LABELS = {
-  direct: "direct",
-  gateway: "gateway",
-  router: "router",
+const SVC_POLICY_LABELS = {
+  exclusive_nodes: "整机独占",
+  device_scoped: "按卡隔离",
+  shared_readonly: "共享只读",
 };
 
 const SVC_SOURCE_LABELS = {
@@ -28,8 +28,32 @@ const SVC_SOURCE_LABELS = {
   external_gateway: "外部网关",
 };
 
+const SVC_STATUS_LABELS = {
+  active: "运行中",
+  healthy: "运行中",
+  online: "在线",
+  stale: "已过期",
+  degraded: "降级",
+  archived: "已归档",
+  offline: "离线",
+  unhealthy: "异常",
+};
+
+const SVC_ATTR_SRC_LABELS = {
+  smi: "SMI",
+  device_mount: "挂载",
+  env: "环境变量",
+  k8s_limit_count: "K8s配额",
+  inferred: "推断",
+};
+
 function _svcEl(id) {
   return document.getElementById(id);
+}
+
+function _svcPolicyLabel(policy) {
+  const key = String(policy || "exclusive_nodes").trim();
+  return SVC_POLICY_LABELS[key] || key;
 }
 
 function _svcTopologyLabel(svc) {
@@ -50,34 +74,39 @@ function _svcTopologyLabel(svc) {
 function _svcDeviceAttributionHtml(svc) {
   const members = Array.isArray(svc.members) ? svc.members : [];
   if (!members.length) {
-    return '<span class="meta-chip">未绑定节点</span>';
+    return '<span class="svc-attr-chip svc-attr-chip--muted">未绑定节点</span>';
   }
   return members.map((m) => {
     const nid = String(m.node_id || "—");
     const role = m.role && m.role !== "unified" ? ("/" + String(m.role)) : "";
     const devs = Array.isArray(m.physical_device_indices) ? m.physical_device_indices : [];
     const src = String(m.device_attribution_source || "").toLowerCase();
-    let devText = "未归属(整机锁)";
     if (devs.length > 0) {
-      const srcLabel = src === "smi" ? "smi" : (src === "env" ? "env" : (src || "inferred"));
-      devText = "卡[" + devs.join(",") + "] (" + srcLabel + ")";
+      const srcLabel = SVC_ATTR_SRC_LABELS[src] || src || "推断";
+      const text = nid + role + " · 卡[" + devs.join(",") + "] · " + srcLabel;
+      return '<span class="svc-attr-chip svc-attr-chip--pinned" title="' + esc(text) + '">' + esc(text) + '</span>';
     }
-    return '<span class="meta-chip">' + esc(nid + role) + ' · ' + esc(devText) + '</span>';
+    const text = nid + role + " · 整机锁";
+    return '<span class="svc-attr-chip svc-attr-chip--fallback" title="' + esc(nid + role + " · 未归属卡号，默认整机锁") + '">' + esc(text) + '</span>';
   }).join("");
 }
 
 function _svcStatusBadge(status) {
   const st = String(status || "unknown").toLowerCase();
+  const label = SVC_STATUS_LABELS[st] || st;
   if (st === "healthy" || st === "online" || st === "active") {
-    return '<span class="badge badge--completed">' + esc(st) + '</span>';
+    return '<span class="badge badge--completed" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
   }
   if (st === "stale" || st === "degraded") {
-    return '<span class="badge badge--draft">' + esc(st) + '</span>';
+    return '<span class="badge badge--draft" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
   }
-  if (st === "archived" || st === "offline" || st === "unhealthy") {
-    return '<span class="badge badge--failed">' + esc(st) + '</span>';
+  if (st === "archived") {
+    return '<span class="badge badge--neutral" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
   }
-  return '<span class="badge">' + esc(st) + '</span>';
+  if (st === "offline" || st === "unhealthy") {
+    return '<span class="badge badge--failed" title="状态: ' + esc(st) + '">' + esc(label) + '</span>';
+  }
+  return '<span class="badge">' + esc(label) + '</span>';
 }
 
 function _svcFilteredItems() {
@@ -124,7 +153,7 @@ function renderComposeServiceBanner() {
   const svc = getActiveComposeService();
   const name = svc ? String(svc.display_name || svc.service_id) : sid;
   const topo = svc ? _svcTopologyLabel(svc) : "逻辑服务";
-  const policy = svc ? String(svc.isolation_policy || "exclusive_nodes") : "exclusive_nodes";
+  const policy = svc ? _svcPolicyLabel(svc.isolation_policy) : _svcPolicyLabel("exclusive_nodes");
   const members = svc && Array.isArray(svc.members) ? svc.members : [];
   const memberDesc = members.length ? (members.length + " 成员节点") : "外部网关（免锁）";
   banner.hidden = false;
@@ -183,55 +212,77 @@ function renderServices() {
     const name = String(svc.display_name || svc.name || sid);
     const model = Array.isArray(svc.models) && svc.models.length ? svc.models.map((m) => String(m)).join(", ") : "—";
     const topoLabel = _svcTopologyLabel(svc);
-    const accessMode = SVC_MODE_LABELS[String(svc.target_kind || "direct")] || String(svc.target_kind || "direct");
+    const targetKind = String(svc.target_kind || "direct");
+    const kindLabel = SVC_KIND_LABELS[targetKind] || targetKind;
+    const showKindTag = kindLabel !== topoLabel && targetKind !== "direct";
     const srcLabel = SVC_SOURCE_LABELS[String(svc.source || "")] || String(svc.source || "—");
     const urls = _svcEntryUrls(svc);
-    const policy = String(svc.isolation_policy || "exclusive_nodes");
+    const urlText = urls.length ? urls.join(", ") : "";
+    const policyRaw = String(svc.isolation_policy || "exclusive_nodes");
+    const policyLabel = _svcPolicyLabel(policyRaw);
     const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
     const leaseHtml = leases.length
-      ? leases.map((l) => '<span class="meta-chip meta-chip--accent">租约: ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
-      : '<span class="meta-chip">空闲</span>';
+      ? leases.map((l) => '<span class="svc-tag svc-tag--busy" title="活跃压测租约">租约 · ' + esc(l.owner_name || l.holder || l.run_id || "active") + '</span>').join("")
+      : '<span class="svc-tag svc-tag--idle">空闲</span>';
     const adminAllowed = typeof isAdmin !== "function" || isAdmin();
     const editBtn = adminAllowed
       ? '<button class="btn btn--secondary btn--small" type="button" data-svc-edit="' + esc(sid) + '">编辑</button>'
       : "";
     const isDiscovered = String(svc.source || "") === "discovered";
-    const isArchived = String(svc.status || "").toLowerCase() === "archived";
+    const statusLower = String(svc.status || "").toLowerCase();
+    const isArchived = statusLower === "archived";
+    const isStale = statusLower === "stale" || statusLower === "offline" || statusLower === "unhealthy";
     let actionBtn = "";
     if (adminAllowed) {
       if (isDiscovered && isArchived) {
         actionBtn = '<button class="btn btn--secondary btn--small" type="button" data-svc-restore="' + esc(sid) + '">恢复</button>';
       } else {
         const delLabel = isDiscovered ? "归档" : "移除";
-        actionBtn = '<button class="btn btn--ghost btn--small" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>';
+        const delCls = isDiscovered ? "btn btn--ghost btn--small" : "btn btn--danger-ghost btn--small";
+        actionBtn = '<button class="' + delCls + '" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>';
       }
     }
-    return '<article class="node-card service-card" role="listitem" data-service-id="' + esc(sid) + '">' +
-      '<div class="node-card-head">' +
-        '<div class="node-card-title">' +
-          '<strong class="node-card-id">' + esc(name) + '</strong>' +
-          '<span class="node-card-meta">' + esc(sid) + ' · ' + esc(srcLabel) + '</span>' +
+    const cardMod = isArchived ? " is-archived" : (isStale ? " is-stale" : "");
+    const urlHtml = urlText
+      ? '<button class="service-copy-url" type="button" data-svc-copy-url="' + esc(urlText) + '" title="点击复制入口地址：' + esc(urlText) + '">' +
+          '<span>' + esc(urlText) + '</span>' + iconSvg("ic-copy", "ui-icon--xs") +
+        '</button>'
+      : '<span class="service-spec-empty">—</span>';
+    const modelHtml = model !== "—"
+      ? '<span class="service-spec-mono" title="' + esc(model) + '">' + esc(model) + '</span>'
+      : '<span class="service-spec-empty">—</span>';
+    return '<article class="node-card service-card' + cardMod + '" role="listitem" data-service-id="' + esc(sid) + '">' +
+      '<header class="service-card-head">' +
+        '<div class="service-card-title">' +
+          '<strong class="service-card-name" title="' + esc(name) + '">' + esc(name) + '</strong>' +
+          '<div class="service-card-sub">' +
+            '<button class="service-card-id" type="button" data-svc-copy-id="' + esc(sid) + '" title="点击复制服务 ID">' + esc(sid) + '</button>' +
+            '<span class="service-card-dot" aria-hidden="true">·</span>' +
+            '<span class="service-card-src">' + esc(srcLabel) + '</span>' +
+          '</div>' +
         '</div>' +
         _svcStatusBadge(svc.status) +
-      '</div>' +
-      '<div class="atom-meta-row">' +
-        '<span class="meta-chip meta-chip--accent">' + esc(topoLabel) + '</span>' +
-        '<span class="meta-chip">' + esc(accessMode) + '</span>' +
-        '<span class="meta-chip">' + esc(policy) + '</span>' +
+      '</header>' +
+      '<div class="service-card-tags">' +
+        '<span class="svc-tag svc-tag--accent">' + esc(topoLabel) + '</span>' +
+        (showKindTag ? '<span class="svc-tag">' + esc(kindLabel) + '</span>' : '') +
+        '<span class="svc-tag" title="隔离策略: ' + esc(policyRaw) + '">' + esc(policyLabel) + '</span>' +
         leaseHtml +
       '</div>' +
-      '<dl class="diagnostics-list">' +
-        '<div><dt>模型</dt><dd>' + esc(model) + '</dd></div>' +
-        '<div><dt>入口地址</dt><dd>' + esc(urls.length ? urls.join(", ") : "—") + '</dd></div>' +
-        '<div><dt>物理卡归属</dt><dd>' + _svcDeviceAttributionHtml(svc) + '</dd></div>' +
+      '<dl class="service-card-specs">' +
+        '<div class="service-spec-row"><dt>模型</dt><dd>' + modelHtml + '</dd></div>' +
+        '<div class="service-spec-row"><dt>入口地址</dt><dd>' + urlHtml + '</dd></div>' +
+        '<div class="service-spec-row service-spec-row--chips"><dt>物理卡归属</dt><dd class="service-attr-list">' + _svcDeviceAttributionHtml(svc) + '</dd></div>' +
       '</dl>' +
-      '<div class="node-card-actions">' +
-        '<button class="btn btn--primary btn--small" type="button" data-svc-compose="' + esc(sid) + '">' +
+      '<footer class="service-card-actions">' +
+        '<button class="btn btn--primary btn--small service-cta-btn" type="button" data-svc-compose="' + esc(sid) + '">' +
           iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">以此服务发起压测</span>' +
         '</button>' +
-        editBtn +
-        actionBtn +
-      '</div>' +
+        '<div class="service-card-sub-actions">' +
+          editBtn +
+          actionBtn +
+        '</div>' +
+      '</footer>' +
     '</article>';
   }).join("");
   renderComposeServiceBanner();
@@ -491,7 +542,7 @@ function openDeleteServiceDialog(serviceId) {
   const leases = Array.isArray(svc.active_leases) ? svc.active_leases : [];
   if (kicker) kicker.textContent = isDiscovered ? "确认操作 · 归档自动发现服务" : "危险操作 · 移除逻辑服务";
   if (title) title.textContent = isDiscovered ? "确认归档该推理服务？" : "确认移除该推理服务？";
-  if (copy) copy.textContent = isDiscovered ? "自动发现服务将标记为 archived（保留历史与覆写），后续可通过编辑恢复。" : "手工/外部网关服务将被永久移除，此操作不可撤销。";
+  if (copy) copy.textContent = isDiscovered ? "自动发现服务将标记为已归档（保留历史与覆写），后续可随时恢复。" : "手工/外部网关服务将被永久移除，此操作不可撤销。";
   if (factsEl) {
     const facts = [
       ["服务名", String(svc.display_name || svc.service_id)],
@@ -582,6 +633,18 @@ function wireServicesEvents() {
     grid.addEventListener("click", (ev) => {
       const el = ev.target instanceof Element ? ev.target : null;
       if (!el) return;
+      const copyUrlBtn = el.closest("[data-svc-copy-url]");
+      if (copyUrlBtn) {
+        const val = copyUrlBtn.getAttribute("data-svc-copy-url") || "";
+        if (val && typeof copyTextWithToast === "function") copyTextWithToast(val, "入口地址");
+        return;
+      }
+      const copyIdBtn = el.closest("[data-svc-copy-id]");
+      if (copyIdBtn) {
+        const val = copyIdBtn.getAttribute("data-svc-copy-id") || "";
+        if (val && typeof copyTextWithToast === "function") copyTextWithToast(val, "服务 ID");
+        return;
+      }
       const compBtn = el.closest("[data-svc-compose]");
       if (compBtn) {
         launchComposeFromService(compBtn.getAttribute("data-svc-compose"));
