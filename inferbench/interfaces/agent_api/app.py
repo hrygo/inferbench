@@ -156,16 +156,65 @@ def _accepts_kwarg(fn: Any, name: str) -> bool:
         return False
 
 
-def _is_allowed_metrics_url(url: str, *, allow_remote: bool = False) -> bool:
-    parsed = urllib.parse.urlsplit(url.strip())
+def _topology_allowed_hosts(snapshot: Any) -> frozenset[str]:
+    """Collect hostnames/IPs belonging to local containers and services in a topology snapshot."""
+    if not isinstance(snapshot, dict):
+        return frozenset()
+    hosts: set[str] = set()
+    containers = snapshot.get("containers")
+    if isinstance(containers, list):
+        for container in containers:
+            if not isinstance(container, dict):
+                continue
+            pod_ip = str(container.get("k8s_pod_ip") or "").strip().lower()
+            if pod_ip:
+                hosts.add(pod_ip)
+    services = snapshot.get("services")
+    if isinstance(services, list):
+        for service in services:
+            if not isinstance(service, dict):
+                continue
+            endpoints = service.get("endpoints")
+            if not isinstance(endpoints, list):
+                continue
+            for endpoint in endpoints:
+                if not isinstance(endpoint, dict):
+                    continue
+                raw_host = str(endpoint.get("host") or "").strip().lower()
+                if raw_host:
+                    hosts.add(raw_host)
+                raw_url = str(endpoint.get("url") or "").strip()
+                if raw_url:
+                    parsed = urllib.parse.urlsplit(raw_url)
+                    ep_host = (parsed.hostname or "").strip().lower()
+                    if ep_host:
+                        hosts.add(ep_host)
+    return frozenset(hosts)
+
+
+def _is_allowed_metrics_url(
+    url: str,
+    *,
+    allow_remote: bool = False,
+    extra_allowed_hosts: frozenset[str] = frozenset(),
+    allowed_urls: frozenset[str] = frozenset(),
+) -> bool:
+    clean_url = url.strip()
+    parsed = urllib.parse.urlsplit(clean_url)
     if parsed.scheme not in ("http", "https"):
+        return False
+    try:
+        _ = parsed.port
+    except ValueError:
         return False
     host = (parsed.hostname or "").strip().lower()
     if not host:
         return False
     if allow_remote:
         return True
-    if host in _LOOPBACK_HOSTS:
+    if clean_url in allowed_urls:
+        return True
+    if host in _LOOPBACK_HOSTS or host in extra_allowed_hosts:
         return True
     try:
         addr = ipaddress.ip_address(host)
@@ -174,7 +223,7 @@ def _is_allowed_metrics_url(url: str, *, allow_remote: bool = False) -> bool:
     except ValueError:
         pass
     try:
-        local_ips = {socket.gethostbyname(socket.gethostname())}
+        local_ips = {socket.gethostbyname(socket.gethostname()).strip().lower()}
     except OSError:
         local_ips = set()
     return host in local_ips
@@ -236,6 +285,7 @@ class NodeAgentService:
         self._metrics_urls_cache: tuple[float, tuple[str, ...]] = (0.0, ())
         self._topology_metrics_urls: tuple[str, ...] = ()
         self._topology_netns_pids: dict[str, int] = {}
+        self._topology_allowed_hosts: frozenset[str] = frozenset()
         self._collector_accepts_netns = _accepts_kwarg(collector.collect, "netns_pid_by_url")
         self._telemetry_buffer = TelemetryRingBuffer(capacity=telemetry_buffer_capacity)
         self._telemetry_sampler = BackgroundTelemetrySampler(
@@ -286,14 +336,53 @@ class NodeAgentService:
             sample = self._collector.collect(node_id=self._node_id, metrics_urls=metrics_urls)
         return sample.to_dict()
 
+    def _allowed_metrics_scope(self) -> tuple[frozenset[str], frozenset[str]]:
+        extra_hosts: set[str] = set(self._topology_allowed_hosts)
+        if self._host_ip:
+            host_ip = self._host_ip.strip().lower()
+            if host_ip and host_ip not in ("0.0.0.0", "::"):
+                extra_hosts.add(host_ip)
+        for host in self._allowed_target_hosts:
+            clean_host = host.strip().lower()
+            if clean_host:
+                extra_hosts.add(clean_host)
+        allowed_urls = frozenset(self._topology_metrics_urls) | frozenset(self._topology_netns_pids)
+        return frozenset(extra_hosts), allowed_urls
+
     def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
         validated: list[str] = []
+        extra_hosts, allowed_urls = self._allowed_metrics_scope()
+        topo_refreshed = False
         for raw_url in metrics_urls:
             url = str(raw_url).strip()
             if not url:
                 continue
-            if not _is_allowed_metrics_url(url, allow_remote=self._allow_remote_metrics_urls):
-                raise ValueError(f"Disallowed metrics_url (must be local http/https endpoint): {url!r}")
+            allowed = _is_allowed_metrics_url(
+                url,
+                allow_remote=self._allow_remote_metrics_urls,
+                extra_allowed_hosts=extra_hosts,
+                allowed_urls=allowed_urls,
+            )
+            if not allowed and not self._allow_remote_metrics_urls and not topo_refreshed:
+                parsed = urllib.parse.urlsplit(url)
+                if parsed.scheme in ("http", "https") and (parsed.hostname or "").strip():
+                    with self._topo_lock:
+                        topo_missing = self._topo_cache is None
+                    if topo_missing:
+                        topo_refreshed = True
+                        try:
+                            self.probe_topology()
+                        except Exception:
+                            pass
+                        extra_hosts, allowed_urls = self._allowed_metrics_scope()
+                        allowed = _is_allowed_metrics_url(
+                            url,
+                            allow_remote=self._allow_remote_metrics_urls,
+                            extra_allowed_hosts=extra_hosts,
+                            allowed_urls=allowed_urls,
+                        )
+            if not allowed:
+                raise ValueError(f"Disallowed metrics_url (must be local or node-topology http/https endpoint): {url!r}")
             validated.append(url)
         return tuple(validated)
 
@@ -670,6 +759,7 @@ class NodeAgentService:
             snap_dict = snap.to_dict()
         discovered_metrics_urls = _topology_metrics_urls(snap_dict)
         self._topology_netns_pids = _topology_endpoint_pids(snap_dict, flag="is_metrics_target")
+        self._topology_allowed_hosts = _topology_allowed_hosts(snap_dict)
         if discovered_metrics_urls != self._topology_metrics_urls:
             self._topology_metrics_urls = discovered_metrics_urls
             self._metrics_urls_cache = (0.0, ())

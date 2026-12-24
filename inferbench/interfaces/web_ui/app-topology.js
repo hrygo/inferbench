@@ -1,6 +1,6 @@
 "use strict";
-// Global Inference Topology Studio: multi-node PD+DP disaggregated SVG graph,
-// container/K8s matrix, drift change log, and interactive endpoint inspector.
+// Global Inference Topology Studio: model-grouped single-row toolbar, noise filtering,
+// multi-node PD+DP SVG flow graphs, compact standalone instance grid, and clean inspector.
 
 const ARCH_LABELS = {
   pd_dp_disaggregated: "多机 PD+DP 分离",
@@ -19,7 +19,7 @@ const ROLE_LABELS = {
   unified: "统一推理",
   kv_store: "KV 存储",
   exporter: "指标采集",
-  unknown: "未识别"
+  unknown: "推理实例"
 };
 
 const FRESH_LABELS = { fresh: "实时", aging: "老化", stale: "过期", missing: "未探测" };
@@ -38,8 +38,8 @@ const ATTR_SOURCE_LABELS = {
   smi: "SMI 实时归属",
   device_mount: "设备挂载",
   env: "环境变量",
-  k8s_limit_count: "K8s 限额(保守)",
-  unknown: "未知"
+  k8s_limit_count: "K8s 限额",
+  unknown: ""
 };
 
 function _findMatchingServiceForCluster(clusterId, url) {
@@ -62,7 +62,9 @@ function _findMatchingServiceForCluster(clusterId, url) {
 
 let topoData = null;
 let topoSubView = "graph"; // graph | nodes | changes
-let topoClusterId = "all";
+let topoModelFilter = "all";
+let topoArchFilter = "all"; // all | pd | router | standalone
+let topoSearchQuery = "";
 let topoSelectedInstanceId = "";
 let topoRefreshBusy = false;
 let topoLoadError = "";
@@ -71,11 +73,74 @@ function initTopologyUi() {
   ui.topoSummary = $("topo-summary");
   ui.topoClusterTabs = $("topo-cluster-tabs");
   ui.topoModeTabs = $("topo-mode-tabs");
+  ui.topoSearch = $("topo-search");
+  ui.topoArchSelect = $("topo-arch-filter");
+  ui.topoFilterMeta = $("topo-filter-meta");
   ui.topoCanvas = $("topo-canvas");
   ui.topoInspector = $("topo-inspector");
   ui.topoSubpanel = $("topo-subpanel");
   ui.btnRefreshTopology = $("btn-refresh-topology");
   ui.navTopoBadge = $("nav-topology-badge");
+}
+
+function _clusterInstances(cluster, instMap) {
+  const ids = []
+    .concat(cluster.router_ids || [])
+    .concat(cluster.prefill_ids || [])
+    .concat(cluster.decode_ids || [])
+    .concat(cluster.unified_ids || []);
+  return ids.map((id) => instMap.get(id)).filter(Boolean);
+}
+
+function isNoiseTopoCluster(cluster, instMap) {
+  if (!cluster || typeof cluster !== "object") return true;
+  const name = String(cluster.name || cluster.cluster_id || "").toLowerCase();
+  const models = Array.isArray(cluster.models) ? cluster.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  const insts = _clusterInstances(cluster, instMap);
+  const engines = insts.map((i) => String(i.engine || "").trim().toLowerCase()).filter(Boolean);
+  const hasRealEngine = engines.some((e) => e !== "unknown" && e !== "nginx_gateway" && e !== "nginx");
+  const hasEndpoints = Array.isArray(cluster.recommended_loadgen_endpoints) && cluster.recommended_loadgen_endpoints.length > 0;
+
+  if (!models.length && (/^unknown[-_]?cluster/.test(name) || name === "unknown")) return true;
+  if (!models.length && !hasRealEngine && !hasEndpoints) return true;
+  if (!models.length && engines.length > 0 && engines.every((e) => e === "unknown" || e === "nginx_gateway" || e === "nginx")) return true;
+  return false;
+}
+
+function _clusterModelKey(cluster, instMap) {
+  const models = Array.isArray(cluster.models) ? cluster.models.map((m) => String(m || "").trim()).filter(Boolean) : [];
+  if (models.length) return models[0];
+  const insts = _clusterInstances(cluster, instMap);
+  const eng = insts.map((i) => String(i.engine || "").trim()).find((e) => e && e.toLowerCase() !== "unknown");
+  return cluster.name || eng || cluster.cluster_id || "推理集群";
+}
+
+function _clusterArchBucket(cluster) {
+  const arch = String(cluster.architecture || "standalone");
+  if (arch === "pd_dp_disaggregated" || arch === "pd_disaggregated" || arch === "multi_node_dp" || arch === "multi_node_tp_pp") {
+    return "pd";
+  }
+  if (arch === "router_pool") return "router";
+  return "standalone";
+}
+
+function _displayRole(role) {
+  const key = String(role || "").toLowerCase();
+  if (!key || key === "unknown") return "推理实例";
+  return ROLE_LABELS[key] || role;
+}
+
+function _getCleanTopoClusters() {
+  const clusters = (topoData && Array.isArray(topoData.clusters)) ? topoData.clusters : [];
+  const instances = (topoData && Array.isArray(topoData.instances)) ? topoData.instances : [];
+  const instMap = new Map(instances.map((i) => [i.instance_id, i]));
+  const valid = [];
+  let hiddenNoise = 0;
+  clusters.forEach((c) => {
+    if (isNoiseTopoCluster(c, instMap)) hiddenNoise += 1;
+    else valid.push(c);
+  });
+  return { valid, hiddenNoise, instMap };
 }
 
 async function loadGlobalTopology() {
@@ -85,7 +150,8 @@ async function loadGlobalTopology() {
     topoLoadError = "";
     topoData = data;
     if (ui.navTopoBadge) {
-      const cnt = (data && data.summary && data.summary.cluster_count) || 0;
+      const { valid } = _getCleanTopoClusters();
+      const cnt = valid.length || (data && data.summary && data.summary.cluster_count) || 0;
       ui.navTopoBadge.textContent = String(cnt);
       ui.navTopoBadge.hidden = cnt <= 0;
     }
@@ -113,9 +179,14 @@ function renderTopoSummary() {
     return;
   }
   const s = (topoData && topoData.summary) || {};
+  const { valid, hiddenNoise, instMap } = _getCleanTopoClusters();
+  const validInstCount = valid.reduce((acc, c) => acc + _clusterInstances(c, instMap).length, 0);
+  const clusterSub = hiddenNoise > 0
+    ? ("已过滤 " + hiddenNoise + " 项非推理")
+    : ((s.router_count || 0) + " 网关");
   const cells = [
-    ["推理集群", s.cluster_count || 0, (s.router_count || 0) + " 网关"],
-    ["推理实例", s.instance_count || 0, "P " + (s.prefill_count || 0) + " · D " + (s.decode_count || 0)],
+    ["推理集群", valid.length, clusterSub],
+    ["推理实例", validInstCount || s.instance_count || 0, "P " + (s.prefill_count || 0) + " · D " + (s.decode_count || 0)],
     ["K8s 容器", s.container_count || 0, (s.node_count || 0) + " 节点"],
     ["推荐发压入口", s.recommended_loadgen_count || 0, "北向直达"],
     ["Metrics 端点", s.metrics_endpoint_count || 0, (s.exporter_count || 0) + " Exporter"],
@@ -130,15 +201,25 @@ function renderTopoSummary() {
 
 function renderClusterTabs() {
   if (!ui.topoClusterTabs) return;
-  const clusters = (topoData && Array.isArray(topoData.clusters)) ? topoData.clusters : [];
-  if (topoClusterId !== "all" && !clusters.some((c) => c.cluster_id === topoClusterId)) topoClusterId = "all";
-  const btns = ['<button type="button" class="topo-chip" data-topo-cluster="all" aria-pressed="' + (topoClusterId === "all") + '">全部集群 <span>' + clusters.length + '</span></button>'];
-  clusters.forEach((c) => {
-    const label = c.name || c.cluster_id;
-    const archTag = ARCH_LABELS[c.architecture] || c.architecture;
+  const { valid, instMap } = _getCleanTopoClusters();
+  const groupCounts = new Map();
+  valid.forEach((c) => {
+    const key = _clusterModelKey(c, instMap);
+    groupCounts.set(key, (groupCounts.get(key) || 0) + 1);
+  });
+  const sortedGroups = Array.from(groupCounts.entries()).sort((a, b) => {
+    if (b[1] !== a[1]) return b[1] - a[1];
+    return a[0].localeCompare(b[0]);
+  });
+  if (topoModelFilter !== "all" && !groupCounts.has(topoModelFilter)) topoModelFilter = "all";
+
+  const btns = [
+    '<button type="button" class="topo-chip" data-topo-model="all" aria-pressed="' + (topoModelFilter === "all") + '">全部模型 <em>' + valid.length + '</em></button>'
+  ];
+  sortedGroups.forEach(([modelKey, count]) => {
     btns.push(
-      '<button type="button" class="topo-chip" data-topo-cluster="' + esc(c.cluster_id) + '" aria-pressed="' + (topoClusterId === c.cluster_id) + '">' +
-        '<span>' + esc(label) + '</span><em>' + esc(archTag) + '</em>' +
+      '<button type="button" class="topo-chip" data-topo-model="' + esc(modelKey) + '" aria-pressed="' + (topoModelFilter === modelKey) + '" title="' + esc(modelKey) + '">' +
+        '<span>' + esc(_shorten(modelKey, 28)) + '</span><em>' + esc(count) + '</em>' +
       '</button>'
     );
   });
@@ -155,12 +236,53 @@ function _parLabel(par) {
   if ((p.dp_size || 1) > 1) bits.push("DP" + p.dp_size);
   if ((p.ep_size || 1) > 1) bits.push("EP" + p.ep_size);
   if (p.dp_rank !== null && p.dp_rank !== undefined) bits.push("r" + p.dp_rank);
-  return bits.length ? bits.join("·") : "单卡/默认";
+  return bits.length ? bits.join("·") : "单卡";
 }
 
 function _shorten(str, maxLen) {
   const s = String(str || "");
   return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
+}
+
+function _renderStandaloneCard(cluster, inst) {
+  const selected = topoSelectedInstanceId === inst.instance_id;
+  const isStale = inst.lifecycle_state === "stale";
+  const par = inst.parallelism || {};
+  const portTxt = (inst.listen_ports && inst.listen_ports[0]) ? (":" + inst.listen_ports[0]) : "";
+  const hostAddr = String(inst.node_id || "") + portTxt;
+  const podTxt = inst.k8s_pod_name ? _shorten(inst.k8s_pod_name, 26) : (inst.pid ? ("PID " + inst.pid) : "");
+  const hasLg = (inst.endpoints || []).some((ep) => ep.is_loadgen_target);
+  const hasMet = (inst.endpoints || []).some((ep) => ep.is_metrics_target);
+  const dotCls = inst.health_status === "healthy" ? "is-ok" : (inst.health_status === "degraded" ? "is-warn" : "is-idle");
+  const modelName = (cluster.models && cluster.models[0]) || cluster.name || inst.engine;
+  const rec = (cluster.recommended_loadgen_endpoints || []).find((e) => e.recommended) || (cluster.recommended_loadgen_endpoints || [])[0];
+  const phys = Array.isArray(inst.physical_device_indices) && inst.physical_device_indices.length
+    ? inst.physical_device_indices
+    : (Array.isArray(inst.allocated_devices) ? inst.allocated_devices : []);
+  const devBadge = phys.length ? ('<span class="cap-chip">卡 [' + esc(phys.slice(0, 4).join(",")) + (phys.length > 4 ? " +" + (phys.length - 4) : "") + ']</span>') : "";
+
+  return '<article class="topo-inst-card' + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(inst.instance_id) + '" tabindex="0" role="button" aria-pressed="' + (selected ? "true" : "false") + '">' +
+    '<div class="topo-inst-head">' +
+      '<div class="topo-inst-title-wrap">' +
+        '<span class="topo-inst-dot ' + dotCls + '" aria-hidden="true"></span>' +
+        '<strong class="topo-inst-model" title="' + esc(modelName) + '">' + esc(modelName) + '</strong>' +
+      '</div>' +
+      '<span class="obs-engine-pill">' + esc(inst.engine || "engine") + '</span>' +
+    '</div>' +
+    '<div class="topo-inst-addr">' +
+      '<code title="' + esc(hostAddr) + '">' + esc(hostAddr) + '</code>' +
+      '<span>' + esc(_parLabel(par)) + '</span>' +
+      (podTxt ? '<span class="topo-inst-pod" title="' + esc(inst.k8s_pod_name || podTxt) + '">' + esc(podTxt) + '</span>' : "") +
+    '</div>' +
+    '<div class="topo-inst-foot">' +
+      '<div class="topo-inst-tags">' +
+        (hasLg ? '<span class="cap-chip cap-chip--topo">压测入口</span>' : "") +
+        (hasMet ? '<span class="cap-chip cap-chip--engine">Metrics</span>' : "") +
+        devBadge +
+      '</div>' +
+      (rec ? '<button class="btn btn--secondary btn--small topo-inst-btn" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || modelName) + '" data-topo-compose-cluster="' + esc(cluster.cluster_id) + '">压测</button>' : "") +
+    '</div>' +
+  '</article>';
 }
 
 function _drawClusterSvg(cluster, instMap, allEdges) {
@@ -182,31 +304,31 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
 
   const CARD_W = 196;
   const CARD_H = 84;
-  const GAP_Y = 20;
-  const TOP_Y = 58;
+  const GAP_Y = 18;
+  const TOP_Y = 48;
 
   const cols = [];
   if (isPD) {
-    if (routers.length) cols.push({ title: "北向路由 / 网关", tone: "router", x: 30, items: routers });
-    const px = routers.length ? 290 : 40;
+    if (routers.length) cols.push({ title: "北向路由 / 网关", tone: "router", x: 28, items: routers });
+    const px = routers.length ? 286 : 36;
     if (pSorted.length) cols.push({ title: "Prefill 计算池", tone: "prefill", x: px, items: pSorted });
-    const dx = px + CARD_W + 130;
+    const dx = px + CARD_W + 126;
     if (dSorted.length) cols.push({ title: "Decode 生成池", tone: "decode", x: dx, items: dSorted });
-    if (uSorted.length) cols.push({ title: "其他实例", tone: "unified", x: dx + CARD_W + 64, items: uSorted });
+    if (uSorted.length) cols.push({ title: "其他实例", tone: "unified", x: dx + CARD_W + 60, items: uSorted });
   } else {
-    if (routers.length) cols.push({ title: "北向路由 / 网关", tone: "router", x: 40, items: routers });
-    const ux = routers.length ? 330 : 40;
+    if (routers.length) cols.push({ title: "北向路由 / 网关", tone: "router", x: 36, items: routers });
+    const ux = routers.length ? 320 : 36;
     if (uSorted.length) cols.push({ title: cluster.architecture === "multi_node_dp" ? "多机 DP 工作池" : "推理服务实例", tone: "unified", x: ux, items: uSorted });
   }
 
   const maxRows = Math.max(1, ...cols.map((c) => c.items.length));
-  const svgW = Math.max(760, cols.length ? (cols[cols.length - 1].x + CARD_W + 40) : 760);
-  const svgH = Math.max(264, TOP_Y + maxRows * (CARD_H + GAP_Y) + 54);
+  const svgW = Math.max(660, cols.length ? (cols[cols.length - 1].x + CARD_W + 36) : 660);
+  const svgH = Math.max(176, TOP_Y + maxRows * (CARD_H + GAP_Y) + 28);
 
   const pos = new Map();
   cols.forEach((col) => {
     const colH = col.items.length * CARD_H + Math.max(0, col.items.length - 1) * GAP_Y;
-    const availH = svgH - TOP_Y - 26;
+    const availH = svgH - TOP_Y - 20;
     const startY = TOP_Y + Math.max(0, Math.round((availH - colH) / 2));
     col.items.forEach((item, idx) => {
       pos.set(item.instance_id, { x: col.x, y: startY + idx * (CARD_H + GAP_Y), w: CARD_W, h: CARD_H, colTone: col.tone });
@@ -225,15 +347,15 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
       const busLbl = (cluster.transfer_backend || "KV").toUpperCase() + " KV 总线";
       busSvg =
         '<g class="topo-fabric-bus">' +
-          '<line x1="' + bx + '" y1="' + (TOP_Y - 12) + '" x2="' + bx + '" y2="' + (svgH - 22) + '" />' +
-          '<rect x="' + (bx - 58) + '" y="' + (TOP_Y - 24) + '" width="116" height="20" rx="10" />' +
-          '<text x="' + bx + '" y="' + (TOP_Y - 10) + '" text-anchor="middle">' + esc(busLbl) + '</text>' +
+          '<line x1="' + bx + '" y1="' + (TOP_Y - 10) + '" x2="' + bx + '" y2="' + (svgH - 16) + '" />' +
+          '<rect x="' + (bx - 58) + '" y="' + (TOP_Y - 22) + '" width="116" height="20" rx="10" />' +
+          '<text x="' + bx + '" y="' + (TOP_Y - 8) + '" text-anchor="middle">' + esc(busLbl) + '</text>' +
         '</g>';
     }
   }
 
   const colHeaders = cols.map((c) =>
-    '<text class="topo-col-label" x="' + (c.x + CARD_W / 2) + '" y="24" text-anchor="middle">' + esc(c.title) + ' (' + c.items.length + ')</text>'
+    '<text class="topo-col-label" x="' + (c.x + CARD_W / 2) + '" y="22" text-anchor="middle">' + esc(c.title) + ' (' + c.items.length + ')</text>'
   ).join("");
 
   const edgesSvg = edges.map((e) => {
@@ -246,11 +368,10 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
     if (sameCol) {
       const ex = s.x + s.w;
       const sy = s.y + s.h / 2, ty = t.y + t.h / 2;
-      const bulge = 40;
+      const bulge = 38;
       d = "M" + ex + " " + sy + " C" + (ex + bulge) + " " + sy + " " + (ex + bulge) + " " + ty + " " + ex + " " + ty;
       lx = ex + bulge - 6; ly = (sy + ty) / 2;
     } else if (isSkip) {
-      // Skip-column edge (e.g. Router -> Decode bypassing Prefill pool): route cleanly underneath
       const x1 = s.x + s.w / 2;
       const y1 = s.y + s.h;
       const x2 = t.x + t.w / 2;
@@ -288,13 +409,16 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
     const clipId = "topo-clip-" + String(cluster.cluster_id || "c").replace(/[^a-zA-Z0-9_-]/g, "_") + "-" + idx;
     const r = 10;
     const metX = box.x + (hasLg ? 66 : 15);
-    return '<g class="topo-node topo-node--' + esc(inst.role) + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(iid) + '" tabindex="0" role="button" aria-pressed="' + (selected ? "true" : "false") + '" aria-label="' + esc(inst.engine + " " + inst.role + " " + inst.node_id) + '">' +
+    const roleTitle = (inst.role && inst.role !== "unknown")
+      ? (_displayRole(inst.role) + " · " + inst.engine)
+      : String(inst.engine || "推理实例");
+    return '<g class="topo-node topo-node--' + esc(inst.role) + (selected ? " is-selected" : "") + (isStale ? " is-stale" : "") + '" data-topo-select="' + esc(iid) + '" tabindex="0" role="button" aria-pressed="' + (selected ? "true" : "false") + '" aria-label="' + esc(roleTitle + " " + inst.node_id) + '">' +
       '<defs><clipPath id="' + esc(clipId) + '"><rect x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" /></clipPath></defs>' +
       '<rect class="topo-node-bg" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" />' +
       '<rect class="topo-node-stripe" x="' + box.x + '" y="' + box.y + '" width="5" height="' + box.h + '" clip-path="url(#' + esc(clipId) + ')" />' +
       '<rect class="topo-node-card" x="' + box.x + '" y="' + box.y + '" width="' + box.w + '" height="' + box.h + '" rx="' + r + '" fill="none" />' +
       '<circle class="topo-node-dot ' + dotCls + '" cx="' + (box.x + box.w - 15) + '" cy="' + (box.y + 19) + '" r="4" />' +
-      '<text class="topo-node-title" x="' + (box.x + 15) + '" y="' + (box.y + 23) + '">' + esc(_shorten((ROLE_LABELS[inst.role] || inst.role) + " · " + inst.engine, 20)) + '</text>' +
+      '<text class="topo-node-title" x="' + (box.x + 15) + '" y="' + (box.y + 23) + '">' + esc(_shorten(roleTitle, 20)) + '</text>' +
       '<text class="topo-node-meta" x="' + (box.x + 15) + '" y="' + (box.y + 41) + '">' + esc(inst.node_id + portTxt + " · " + _parLabel(par)) + '</text>' +
       '<text class="topo-node-sub" x="' + (box.x + 15) + '" y="' + (box.y + 57) + '">' + esc(pod) + '</text>' +
       '<g class="topo-node-tags">' +
@@ -306,16 +430,21 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
 
   const rec = (cluster.recommended_loadgen_endpoints || []).find((e) => e.recommended);
   const archLbl = ARCH_LABELS[cluster.architecture] || cluster.architecture;
-  const hostBadges = (cluster.node_ids || []).map((nid) => '<span class="topo-host-chip">' + esc(nid) + '</span>').join("");
+  const hostBadges = typeof renderArrayChips === "function"
+    ? renderArrayChips(cluster.node_ids || [], { maxVisible: 6, chipClass: "topo-host-chip", wrapClass: "card-chip-list card-chip-list--inline" })
+    : (cluster.node_ids || []).map((nid) => '<span class="topo-host-chip" title="' + esc(nid) + '">' + esc(nid) + '</span>').join("");
+  const modelsInfo = typeof formatBoundedList === "function"
+    ? formatBoundedList(cluster.models || [], { maxVisible: 3, sep: ", ", empty: "在线推理集群" })
+    : { text: (cluster.models || []).join(", ") || "在线推理集群", fullText: (cluster.models || []).join(", ") || "在线推理集群" };
   const markerPrefix = "topo-arrow-" + String(cluster.cluster_id || "c").replace(/[^a-zA-Z0-9_-]/g, "_");
   return '<article class="topo-cluster-card">' +
     '<header class="topo-cluster-head">' +
       '<div>' +
-        '<div class="topo-cluster-title-row"><h3>' + esc(cluster.name) + '</h3><span class="badge badge--running">' + esc(archLbl) + '</span>' +
+        '<div class="topo-cluster-title-row"><h3 title="' + esc(cluster.name) + '">' + esc(cluster.name) + '</h3><span class="badge badge--running">' + esc(archLbl) + '</span>' +
         (cluster.transfer_backend ? '<span class="cap-chip">' + esc(cluster.transfer_backend.toUpperCase()) + '</span>' : "") +
-        (cluster.k8s_namespace ? '<span class="cap-chip">ns/' + esc(cluster.k8s_namespace) + '</span>' : "") +
+        (cluster.k8s_namespace ? '<span class="cap-chip" title="ns/' + esc(cluster.k8s_namespace) + '">ns/' + esc(cluster.k8s_namespace) + '</span>' : "") +
         '</div>' +
-        '<p class="topo-cluster-sub">' + esc((cluster.models || []).join(", ") || "未识别模型") + ' · ' + esc((cluster.node_ids || []).length) + ' 节点 · ' + esc((cluster.recommended_loadgen_endpoints || []).length) + ' 接口</p>' +
+        '<p class="topo-cluster-sub" title="' + esc(modelsInfo.fullText) + '">' + esc(modelsInfo.text) + ' · ' + esc((cluster.node_ids || []).length) + ' 节点 · ' + esc((cluster.recommended_loadgen_endpoints || []).length) + ' 接口</p>' +
       '</div>' +
       '<div class="topo-cluster-actions">' +
         (rec ? '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(rec.url) + '" data-topo-compose-node="' + esc(rec.node_id) + '" data-topo-compose-model="' + esc((rec.models && rec.models[0]) || (cluster.models && cluster.models[0]) || "") + '" data-topo-compose-cluster="' + esc(cluster.cluster_id) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">用推荐入口压测</span></button>' : "") +
@@ -338,20 +467,82 @@ function _drawClusterSvg(cluster, instMap, allEdges) {
 
 function renderTopoGraphPanel() {
   if (!ui.topoCanvas) return;
-  const clusters = (topoData && Array.isArray(topoData.clusters)) ? topoData.clusters : [];
-  const instances = (topoData && Array.isArray(topoData.instances)) ? topoData.instances : [];
+  const { valid, instMap } = _getCleanTopoClusters();
   const edges = (topoData && Array.isArray(topoData.edges)) ? topoData.edges : [];
-  if (!clusters.length) {
+  if (!valid.length) {
+    if (ui.topoFilterMeta) ui.topoFilterMeta.textContent = "";
     ui.topoCanvas.innerHTML = '<div class="empty-state"><span class="empty-state-icon">' + iconSvg("ic-nav-topology", "ui-icon--lg") + '</span><strong>尚未发现推理服务拓扑</strong><span>节点 Agent 上报环境快照后将自动绘制全局 PD/DP 拓扑；也可点击右上角「全网重探」。</span></div>';
     return;
   }
-  const instMap = new Map(instances.map((i) => [i.instance_id, i]));
-  const visible = topoClusterId === "all" ? clusters : clusters.filter((c) => c.cluster_id === topoClusterId);
-  if (!topoSelectedInstanceId && visible.length) {
-    const first = (visible[0].router_ids && visible[0].router_ids[0]) || (visible[0].prefill_ids && visible[0].prefill_ids[0]) || (visible[0].unified_ids && visible[0].unified_ids[0]) || "";
-    topoSelectedInstanceId = first;
+
+  const q = topoSearchQuery.trim().toLowerCase();
+  const filtered = valid.filter((c) => {
+    if (topoModelFilter !== "all" && _clusterModelKey(c, instMap) !== topoModelFilter) return false;
+    if (topoArchFilter !== "all" && _clusterArchBucket(c) !== topoArchFilter) return false;
+    if (q) {
+      const insts = _clusterInstances(c, instMap);
+      const hay = [
+        c.name, c.cluster_id, (c.models || []).join(" "), (c.node_ids || []).join(" "),
+        insts.map((i) => [i.engine, i.node_id, (i.listen_ports || []).join(" "), i.k8s_pod_name].join(" ")).join(" ")
+      ].join(" ").toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  if (ui.topoFilterMeta) {
+    ui.topoFilterMeta.textContent = filtered.length === valid.length
+      ? ("共 " + valid.length + " 项")
+      : ("显示 " + filtered.length + " / " + valid.length);
   }
-  ui.topoCanvas.innerHTML = visible.map((c) => _drawClusterSvg(c, instMap, edges)).join("");
+
+  if (!filtered.length) {
+    ui.topoCanvas.innerHTML = '<div class="empty-state"><strong>无匹配的推理拓扑</strong><span>尝试清空搜索词或切换模型/架构筛选。</span></div>';
+    return;
+  }
+
+  const multiClusters = [];
+  const standalonePairs = [];
+  filtered.forEach((c) => {
+    const insts = _clusterInstances(c, instMap);
+    const isSingle = insts.length === 1 && c.architecture === "standalone" && !(c.router_ids && c.router_ids.length);
+    if (isSingle) standalonePairs.push({ cluster: c, inst: insts[0] });
+    else multiClusters.push(c);
+  });
+
+  const visibleInstIds = new Set();
+  multiClusters.forEach((c) => _clusterInstances(c, instMap).forEach((i) => visibleInstIds.add(i.instance_id)));
+  standalonePairs.forEach(({ inst }) => visibleInstIds.add(inst.instance_id));
+
+  if (!topoSelectedInstanceId || !visibleInstIds.has(topoSelectedInstanceId)) {
+    if (multiClusters.length) {
+      const firstInsts = _clusterInstances(multiClusters[0], instMap);
+      topoSelectedInstanceId = firstInsts[0] ? firstInsts[0].instance_id : "";
+    } else if (standalonePairs.length) {
+      topoSelectedInstanceId = standalonePairs[0].inst.instance_id;
+    }
+  }
+
+  const parts = [];
+  if (multiClusters.length) {
+    parts.push(multiClusters.map((c) => _drawClusterSvg(c, instMap, edges)).join(""));
+  }
+  if (standalonePairs.length) {
+    const headHtml =
+      '<div class="topo-section-bar">' +
+        '<div><strong>单机独立部署实例</strong><span>' + esc(standalonePairs.length) + ' 个在线实例 · 点击卡片查看右侧详情</span></div>' +
+        '<button class="btn btn--secondary btn--small" type="button" data-topo-open-services="1">查看推理服务</button>' +
+      '</div>';
+    parts.push(
+      '<section class="topo-standalone-section">' +
+        headHtml +
+        '<div class="topo-standalone-grid">' +
+          standalonePairs.map(({ cluster, inst }) => _renderStandaloneCard(cluster, inst)).join("") +
+        '</div>' +
+      '</section>'
+    );
+  }
+  ui.topoCanvas.innerHTML = parts.join("");
 }
 
 function renderTopoInspector() {
@@ -359,45 +550,58 @@ function renderTopoInspector() {
   const instances = (topoData && Array.isArray(topoData.instances)) ? topoData.instances : [];
   const inst = instances.find((i) => i.instance_id === topoSelectedInstanceId);
   if (!inst) {
-    ui.topoInspector.innerHTML = '<p class="empty-note">点击拓扑图中的任意实例节点查看并行度、K8s 容器与可用端点。</p>';
+    ui.topoInspector.innerHTML = '<p class="empty-note">点击左侧拓扑节点或实例卡片查看并行度、物理卡归属与可用端点。</p>';
     return;
   }
   const par = inst.parallelism || {};
   const eps = Array.isArray(inst.endpoints) ? inst.endpoints : [];
   const lgEps = eps.filter((e) => e.is_loadgen_target);
   const metEps = eps.filter((e) => e.is_metrics_target);
-  const flagRows = Object.entries(inst.key_flags || {}).slice(0, 10);
-  const HEALTH_LABELS = { healthy: "健康", degraded: "降级", unhealthy: "异常", unknown: "未知" };
+  const flagRows = Object.entries(inst.key_flags || {});
+  const HEALTH_LABELS = { healthy: "健康", degraded: "降级", unhealthy: "异常", unknown: "待探测" };
   const freshTxt = FRESH_LABELS[inst.freshness] || inst.freshness || "";
   const freshPill = freshTxt && inst.freshness !== "fresh"
     ? ' <span class="topo-fresh-pill is-' + esc(inst.freshness === "stale" ? "stale" : "aging") + '">' + esc(freshTxt) + '</span>'
     : (freshTxt ? ' <span class="topo-fresh-pill is-fresh">' + esc(freshTxt) + '</span>' : "");
   const podFull = inst.k8s_pod_name ? ((inst.k8s_namespace ? inst.k8s_namespace + "/" : "") + inst.k8s_pod_name) : "";
+  const roleLabel = _displayRole(inst.role);
+  const archLabel = ARCH_LABELS[inst.deployment_pattern] || inst.deployment_pattern || "";
+  const modeText = (inst.role && inst.role !== "unknown") ? (roleLabel + " · " + archLabel) : (archLabel || roleLabel);
+  const isDisagg = inst.role === "prefill" || inst.role === "decode" || String(inst.deployment_pattern || "").includes("pd");
+
   const facts = [
     ["引擎 / 版本", inst.engine + (inst.engine_version ? " v" + inst.engine_version : ""), ""],
-    ["角色 / 模式", (ROLE_LABELS[inst.role] || inst.role) + " · " + (ARCH_LABELS[inst.deployment_pattern] || inst.deployment_pattern), ""],
-    ["并行拓扑", _parLabel(par) + (par.nnodes > 1 ? (" · " + par.node_rank + "/" + par.nnodes + " 节点") : ""), ""],
-    ["KV 传输", par.disaggregation_transfer_backend ? par.disaggregation_transfer_backend.toUpperCase() : "—", ""],
-    ["Bootstrap 端口", par.bootstrap_port ? String(par.bootstrap_port) : "—", "is-mono"],
-    ["会合地址", par.dist_init_addr || "—", "is-mono"],
-    ["承载节点", inst.node_id, "", freshPill],
-    ["K8s Pod", podFull || "宿主机 / 裸金属", podFull ? "is-mono is-pod" : ""],
-    (() => {
-      const phys = Array.isArray(inst.physical_device_indices) && inst.physical_device_indices.length ? inst.physical_device_indices : (Array.isArray(inst.allocated_devices) ? inst.allocated_devices : []);
-      const src = String(inst.device_attribution_source || "unknown").toLowerCase();
-      const srcBadge = ' <span class="topo-attr-badge is-' + esc(src) + '">' + esc(ATTR_SOURCE_LABELS[src] || src) + '</span>';
-      return ["物理卡归属", phys.length ? ("[" + phys.join(", ") + "]") : "—", "is-mono", srcBadge];
-    })()
+    ["部署模式", modeText, ""],
+    ["并行拓扑", _parLabel(par) + (par.nnodes > 1 ? (" · " + par.node_rank + "/" + par.nnodes + " 节点") : ""), ""]
   ];
+  if (isDisagg || par.disaggregation_transfer_backend) {
+    facts.push(["KV 传输", par.disaggregation_transfer_backend ? par.disaggregation_transfer_backend.toUpperCase() : "—", ""]);
+  }
+  if (isDisagg || par.bootstrap_port) {
+    facts.push(["Bootstrap 端口", par.bootstrap_port ? String(par.bootstrap_port) : "—", "is-mono"]);
+  }
+  if (par.dist_init_addr) {
+    facts.push(["会合地址", par.dist_init_addr, "is-mono"]);
+  }
+  facts.push(["承载节点", inst.node_id, "", freshPill]);
+  facts.push(["运行环境", podFull || "宿主机 / 裸金属", podFull ? "is-mono is-pod" : ""]);
+  const phys = Array.isArray(inst.physical_device_indices) && inst.physical_device_indices.length
+    ? inst.physical_device_indices
+    : (Array.isArray(inst.allocated_devices) ? inst.allocated_devices : []);
+  const src = String(inst.device_attribution_source || "unknown").toLowerCase();
+  const srcLabel = ATTR_SOURCE_LABELS[src] || "";
+  const srcBadge = srcLabel ? (' <span class="topo-attr-badge is-' + esc(src) + '">' + esc(srcLabel) + '</span>') : "";
+  facts.push(["物理卡归属", phys.length ? ("[" + phys.join(", ") + "]") : "—", "is-mono", srcBadge]);
 
   const ownerCluster = ((topoData && Array.isArray(topoData.clusters)) ? topoData.clusters : []).find((c) =>
     (c.router_ids || []).includes(inst.instance_id) || (c.prefill_ids || []).includes(inst.instance_id) || (c.decode_ids || []).includes(inst.instance_id) || (c.unified_ids || []).includes(inst.instance_id)
   );
   const ownerClusterId = ownerCluster ? String(ownerCluster.cluster_id || "") : "";
+  const modelTitle = (inst.models && inst.models[0]) || (ownerCluster && ownerCluster.models && ownerCluster.models[0]) || "";
   const lgHtml = lgEps.map((ep) =>
     '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--running">发压</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
     '<div class="topo-ep-btns topo-ep-btns--pair">' +
-      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc((inst.models && inst.models[0]) || "") + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入新建实验</button>' +
+      '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc(modelTitle) + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入新建实验</button>' +
       '<button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
     '</div></div>'
   ).join("");
@@ -406,9 +610,9 @@ function renderTopoInspector() {
     '<div class="topo-ep-btns"><button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制地址</button></div></div>'
   ).join("");
 
-  const healthLbl = HEALTH_LABELS[inst.health_status] || inst.health_status || "未知";
+  const healthLbl = HEALTH_LABELS[inst.health_status] || inst.health_status || "待探测";
   const inspHtml =
-    '<div class="topo-insp-head"><div><span class="dialog-kicker">' + esc(ROLE_LABELS[inst.role] || inst.role) + '</span><h3>' + esc(inst.engine + " · " + inst.node_id) + '</h3></div>' +
+    '<div class="topo-insp-head"><div><span class="dialog-kicker">' + esc(roleLabel) + '</span><h3>' + esc((modelTitle || inst.engine) + " · " + inst.node_id) + '</h3></div>' +
     '<span class="badge badge--' + (inst.health_status === "healthy" ? "completed" : (inst.health_status === "degraded" ? "draft" : "neutral")) + '" title="' + esc(inst.health_status || "") + '">' + esc(healthLbl) + '</span></div>' +
     '<dl class="topo-insp-dl">' + facts.map(([k, v, cls, extra]) => {
       const emptyCls = v === "—" ? " is-empty" : "";
@@ -417,7 +621,16 @@ function renderTopoInspector() {
     }).join("") + '</dl>' +
     (lgHtml ? '<div class="topo-insp-sec"><h4>发压端点</h4>' + lgHtml + '</div>' : "") +
     (metHtml ? '<div class="topo-insp-sec"><h4>Metrics 端点</h4>' + metHtml + '</div>' : "") +
-    (flagRows.length ? '<div class="topo-insp-sec"><h4>关键启动参数（已脱敏）</h4><div class="topo-flag-list">' + flagRows.map(([k, v]) => '<code>' + esc(k) + '=' + esc(v) + '</code>').join("") + '</div></div>' : "");
+    (flagRows.length ? '<div class="topo-insp-sec"><h4>关键启动参数（已脱敏）</h4>' +
+      (typeof renderArrayChips === "function"
+        ? renderArrayChips(flagRows, {
+            maxVisible: 6,
+            wrapClass: "topo-flag-list card-chip-list",
+            renderItem: ([k, v]) => '<code title="' + esc(k + '=' + v) + '">' + esc(k) + '=' + esc(v) + '</code>',
+            itemLabel: ([k, v]) => k + "=" + v,
+          })
+        : '<div class="topo-flag-list">' + flagRows.slice(0, 10).map(([k, v]) => '<code title="' + esc(k + '=' + v) + '">' + esc(k) + '=' + esc(v) + '</code>').join("") + '</div>') +
+      '</div>' : "");
   if (typeof setHtmlIfChanged === "function") setHtmlIfChanged(ui.topoInspector, inspHtml);
   else ui.topoInspector.innerHTML = inspHtml;
 }
@@ -437,7 +650,14 @@ function renderTopoSubpanel() {
         '</tbody></table></div>'
       ) : '<p class="empty-note">未探测到容器工作负载。</p>';
       return '<article class="panel topo-node-detail"><div class="topo-cluster-head"><div><h3>' + esc(n.node_id) + ' <span class="badge badge--' + (n.freshness === "fresh" ? "completed" : (n.freshness === "aging" ? "draft" : "offline")) + '">' + esc(FRESH_LABELS[n.freshness] || n.freshness) + '</span></h3>' +
-        '<p class="topo-cluster-sub">' + esc(n.host_ip) + ' · ' + esc(k8s.in_kubernetes ? ("K8s / " + k8s.runtime_name) : (k8s.runtime_name || "裸金属")) + ' · ' + esc((hw.interconnect || "").toUpperCase()) + ((hw.rdma_interfaces && hw.rdma_interfaces.length) ? (" · RDMA " + hw.rdma_interfaces.join(",")) : "") + ' · rev ' + esc(n.revision_no || 0) + '</p></div>' +
+        (() => {
+          const rdmaInfo = (hw.rdma_interfaces && hw.rdma_interfaces.length)
+            ? (typeof formatBoundedList === "function" ? formatBoundedList(hw.rdma_interfaces, { maxVisible: 4, sep: "," }) : { text: hw.rdma_interfaces.join(","), fullText: hw.rdma_interfaces.join(",") })
+            : null;
+          const sub = String(n.host_ip || "") + ' · ' + (k8s.in_kubernetes ? ("K8s / " + k8s.runtime_name) : (k8s.runtime_name || "裸金属")) + ' · ' + String((hw.interconnect || "").toUpperCase()) + (rdmaInfo ? (" · RDMA " + rdmaInfo.text) : "") + ' · rev ' + String(n.revision_no || 0);
+          const subFull = rdmaInfo ? sub.replace("RDMA " + rdmaInfo.text, "RDMA " + rdmaInfo.fullText) : sub;
+          return '<p class="topo-cluster-sub" title="' + esc(subFull) + '">' + esc(sub) + '</p></div>';
+        })() +
         (typeof isAdmin === "function" && !isAdmin() ? "" : '<button class="btn btn--secondary btn--small" type="button" data-topo-refresh-node="' + esc(n.node_id) + '">重探节点</button>') + '</div>' + cRows + '</article>';
     }).join("") || '<p class="empty-note">暂无节点数据。</p>';
     return;
@@ -460,6 +680,7 @@ function renderTopologyView() {
     });
   }
   const showGraph = topoSubView === "graph";
+  if (ui.topoClusterTabs) ui.topoClusterTabs.hidden = !showGraph;
   if (ui.topoCanvas) ui.topoCanvas.parentElement.hidden = !showGraph;
   if (ui.topoSubpanel) ui.topoSubpanel.hidden = showGraph;
   if (showGraph) {
@@ -521,9 +742,9 @@ function wireTopologyEvents() {
   if (ui.btnRefreshTopology) ui.btnRefreshTopology.addEventListener("click", () => { void handleRefreshAllTopologies(); });
   if (ui.topoClusterTabs) {
     ui.topoClusterTabs.addEventListener("click", (ev) => {
-      const btn = ev.target instanceof Element ? ev.target.closest("[data-topo-cluster]") : null;
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-topo-model]") : null;
       if (!btn) return;
-      topoClusterId = btn.getAttribute("data-topo-cluster") || "all";
+      topoModelFilter = btn.getAttribute("data-topo-model") || "all";
       topoSelectedInstanceId = "";
       renderTopologyView();
     });
@@ -536,21 +757,36 @@ function wireTopologyEvents() {
       renderTopologyView();
     });
   }
+  if (ui.topoSearch) {
+    ui.topoSearch.addEventListener("input", () => {
+      topoSearchQuery = ui.topoSearch.value || "";
+      renderTopoGraphPanel();
+      renderTopoInspector();
+    });
+  }
+  if (ui.topoArchSelect) {
+    ui.topoArchSelect.addEventListener("change", () => {
+      topoArchFilter = ui.topoArchSelect.value || "all";
+      renderTopoGraphPanel();
+      renderTopoInspector();
+    });
+  }
   const viewEl = $("view-topology");
   if (viewEl) {
     viewEl.addEventListener("click", (ev) => {
       const el = ev.target instanceof Element ? ev.target : null;
       if (!el) return;
-      const sel = el.closest("[data-topo-select]");
-      if (sel) { topoSelectedInstanceId = sel.getAttribute("data-topo-select"); renderTopoGraphPanel(); renderTopoInspector(); return; }
-      const cp = el.closest("[data-topo-copy]");
-      if (cp) { copyTextWithToast(cp.getAttribute("data-topo-copy"), "端点 URL"); return; }
-      if (el.closest("[data-topo-open-services]")) { setView("services"); return; }
       const cmp = el.closest("[data-topo-compose-url]");
       if (cmp) {
+        ev.stopPropagation();
         applyTopologyToCompose(cmp.getAttribute("data-topo-compose-url"), cmp.getAttribute("data-topo-compose-node"), cmp.getAttribute("data-topo-compose-model"), cmp.getAttribute("data-topo-compose-cluster"));
         return;
       }
+      const cp = el.closest("[data-topo-copy]");
+      if (cp) { copyTextWithToast(cp.getAttribute("data-topo-copy"), "端点 URL"); return; }
+      if (el.closest("[data-topo-open-services]")) { setView("services"); return; }
+      const sel = el.closest("[data-topo-select]");
+      if (sel) { topoSelectedInstanceId = sel.getAttribute("data-topo-select"); renderTopoGraphPanel(); renderTopoInspector(); return; }
       const rfn = el.closest("[data-topo-refresh-node]");
       if (rfn) {
         const nid = rfn.getAttribute("data-topo-refresh-node");

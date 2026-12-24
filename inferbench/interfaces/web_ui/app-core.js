@@ -714,3 +714,75 @@ function setHtmlIfChanged(el, html) {
   el.dataset.lastHtml = next;
   return true;
 }
+
+function formatBoundedList(items, options) {
+  const opts = options || {};
+  const arr = (Array.isArray(items) ? items : (items === null || items === undefined || items === "" ? [] : [items]))
+    .map((v) => String(v === null || v === undefined ? "" : v).trim())
+    .filter(Boolean);
+  const sep = opts.sep !== undefined ? String(opts.sep) : ", ";
+  const empty = opts.empty !== undefined ? String(opts.empty) : "—";
+  const maxVisible = Math.max(1, Number(opts.maxVisible || 3));
+  if (!arr.length) return { text: empty, fullText: empty, total: 0, overflowCount: 0 };
+  const fullText = arr.join(sep);
+  if (arr.length <= maxVisible) return { text: fullText, fullText, total: arr.length, overflowCount: 0 };
+  const overflowCount = arr.length - maxVisible;
+  const text = arr.slice(0, maxVisible).join(sep) + " +" + overflowCount;
+  return { text, fullText, total: arr.length, overflowCount };
+}
+
+function renderArrayChips(items, options) {
+  const opts = options || {};
+  const raw = Array.isArray(items) ? items : (items === null || items === undefined ? [] : [items]);
+  const list = raw.filter((v) => v !== null && v !== undefined && v !== "");
+  const emptyHtml = opts.emptyHtml !== undefined ? String(opts.emptyHtml) : "";
+  if (!list.length) return emptyHtml;
+  const maxVisible = Math.max(1, Number(opts.maxVisible || 4));
+  const chipClass = String(opts.chipClass || "meta-chip");
+  const wrapClass = String(opts.wrapClass || "card-chip-list");
+  const expandable = opts.expandable !== false;
+  const renderItem = typeof opts.renderItem === "function" ? opts.renderItem : null;
+
+  const toChipHtml = (item, idx) => {
+    if (renderItem) {
+      const rendered = renderItem(item, idx);
+      if (typeof rendered === "string") return rendered;
+      if (rendered && typeof rendered === "object") {
+        const txt = String(rendered.text !== undefined ? rendered.text : "");
+        const ttl = String(rendered.title !== undefined ? rendered.title : txt);
+        const cls = rendered.cls ? (chipClass + " " + rendered.cls) : chipClass;
+        return '<span class="' + esc(cls) + '" title="' + esc(ttl) + '">' + esc(txt) + '</span>';
+      }
+    }
+    const txt = String(item);
+    return '<span class="' + esc(chipClass) + '" title="' + esc(txt) + '">' + esc(txt) + '</span>';
+  };
+
+  const toLabel = (item, idx) => {
+    if (typeof opts.itemLabel === "function") return String(opts.itemLabel(item, idx) || "");
+    if (renderItem) {
+      const r = renderItem(item, idx);
+      if (r && typeof r === "object") return String(r.title || r.text || "");
+    }
+    return String(item);
+  };
+
+  const visibleHtml = list.slice(0, maxVisible).map((it, idx) => toChipHtml(it, idx)).join("");
+  if (list.length <= maxVisible) {
+    return '<div class="' + esc(wrapClass) + '">' + visibleHtml + '</div>';
+  }
+  const rest = list.slice(maxVisible);
+  const moreLabel = "+" + rest.length;
+  const restTitle = "另有 " + rest.length + " 项：" + rest.map((it, idx) => toLabel(it, maxVisible + idx)).filter(Boolean).join("、");
+  if (!expandable) {
+    return '<div class="' + esc(wrapClass) + '">' + visibleHtml +
+      '<span class="card-array-more card-array-more--static" title="' + esc(restTitle) + '">' + esc(moreLabel) + '</span></div>';
+  }
+  const hiddenHtml = rest.map((it, idx) => toChipHtml(it, maxVisible + idx)).join("");
+  return '<div class="' + esc(wrapClass) + '" data-array-wrap="1">' +
+    visibleHtml +
+    '<span class="card-chip-extra" data-array-extra="1" hidden>' + hiddenHtml + '</span>' +
+    '<button class="card-array-more" type="button" data-array-toggle="1" data-more-label="' + esc(moreLabel) + '" aria-expanded="false" title="' + esc(restTitle) + '">' + esc(moreLabel) + '</button>' +
+  '</div>';
+}
+

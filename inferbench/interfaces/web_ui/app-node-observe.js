@@ -1,7 +1,7 @@
 "use strict";
 // Non-experiment fleet/node real-time observability drawer (zero external deps).
 // Renders live telemetry summary, multi-window sparklines, per-card matrix,
-// redacted inference process fingerprints, models, sampler controls, and alert timeline.
+// noise-filtered inference processes & grouped models, sampler controls, and aggregated alert timeline.
 
 const NODE_OBS_STATE = {
   openNodeId: "",
@@ -14,6 +14,157 @@ let nodeObsLiveRefreshTimer = 0;
 let nodeObsLiveRefreshDue = 0;
 let clusterOverviewRefreshTimer = 0;
 let clusterOverviewRefreshDue = 0;
+
+const _NOISE_PROC_RE = /^(docker-proxy|containerd|containerd-shim|kube-proxy|sshd|systemd|supervisord|node|npm|python-http|envoy-admin)$/i;
+const _WEB_UI_NAME_RE = /(frontend|console|web[-_]?\d*$|dashboard|argus|grafana|prometheus|kibana|jaeger|portal)/i;
+const _KNOWN_INFERENCE_ENGINES = new Set([
+  "vllm", "vllm-ascend", "vllm_ascend", "sglang", "sglang_router", "mindie",
+  "tgi", "trtllm", "tensorrt-llm", "lmdeploy", "ollama", "xinference",
+  "llama.cpp", "llama_cpp", "router", "coordinator", "mooncake", "nixl", "dynamo"
+]);
+
+function isMeaningfulInferenceProcess(proc) {
+  if (!proc || typeof proc !== "object") return false;
+  const eng = String(proc.engine_hint || proc.engine || "").trim().toLowerCase();
+  const pname = String(proc.process_name || proc.name || "").trim();
+  const pnameLower = pname.toLowerCase();
+  if (!eng || eng === "unknown" || eng === "none" || eng === "n/a") return false;
+  if (_NOISE_PROC_RE.test(pnameLower)) return false;
+  if (eng === "nginx_gateway" || eng === "nginx") {
+    const flags = proc.key_flags && typeof proc.key_flags === "object" ? Object.keys(proc.key_flags) : [];
+    if (_WEB_UI_NAME_RE.test(pnameLower) && !flags.length) return false;
+  }
+  if (_KNOWN_INFERENCE_ENGINES.has(eng)) return true;
+  if (eng === "nginx_gateway") return !_WEB_UI_NAME_RE.test(pnameLower);
+  return true;
+}
+
+function groupOnlineModels(models) {
+  const mods = Array.isArray(models) ? models : [];
+  const valid = mods.filter((m) => {
+    if (!m || typeof m !== "object") return false;
+    const names = Array.isArray(m.models) ? m.models.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    return Boolean(m.ok || names.length);
+  });
+  const byModel = new Map();
+  valid.forEach((m) => {
+    const names = Array.isArray(m.models) ? m.models.map((x) => String(x || "").trim()).filter(Boolean) : [];
+    const port = m.port !== undefined && m.port !== null ? String(m.port) : "";
+    const keys = names.length ? names : ["在线推理端点"];
+    keys.forEach((name) => {
+      if (!byModel.has(name)) byModel.set(name, { model: name, ports: [], ok: false });
+      const entry = byModel.get(name);
+      if (port && !entry.ports.includes(port)) entry.ports.push(port);
+      if (m.ok) entry.ok = true;
+    });
+  });
+  return Array.from(byModel.values()).map((g) => {
+    g.ports.sort((a, b) => Number(a) - Number(b));
+    return g;
+  });
+}
+
+function _parseEventAlert(ev) {
+  const rawTitle = String((ev && (ev.title || ev.event_type)) || "事件").trim();
+  const sevRaw = String((ev && ev.severity) || "info").toLowerCase();
+  const sev = sevRaw === "critical" || sevRaw === "error" ? "critical" : (sevRaw === "warn" || sevRaw === "warning" ? "warn" : "info");
+  const tsMs = ev && ev.ts_ns ? Math.round(Number(ev.ts_ns) / 1e6) : null;
+
+  let baseTitle = rawTitle;
+  let metricNum = null;
+  let metricUnit = "";
+  let isDelta = false;
+  let metricRaw = "";
+
+  const m = rawTitle.match(/^(.*?)\s*[（(]\s*([+-]?\d+(?:\.\d+)?)\s*(%|°C|℃|ms|s|次|条)?\s*[)）]\s*$/);
+  if (m && m[1].trim()) {
+    baseTitle = m[1].trim();
+    const numStr = m[2];
+    const parsed = Number(numStr);
+    if (Number.isFinite(parsed)) {
+      metricNum = parsed;
+      metricUnit = m[3] || "";
+      isDelta = numStr.startsWith("+") || numStr.startsWith("-");
+      metricRaw = numStr + metricUnit;
+    }
+  }
+  return { rawTitle, baseTitle, sev, tsMs, metricNum, metricUnit, isDelta, metricRaw, seqNo: ev && ev.seq_no };
+}
+
+function _formatSpanDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 1000) return "";
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return sec + "s";
+  const min = Math.round(sec / 60);
+  if (min < 60) return min + "m";
+  const hr = Math.floor(min / 60);
+  const rem = min % 60;
+  return rem ? (hr + "h " + rem + "m") : (hr + "h");
+}
+
+function aggregateObsEvents(events) {
+  const list = Array.isArray(events) ? events : [];
+  const groups = new Map();
+  const sevRank = { critical: 0, warn: 1, info: 2 };
+
+  list.forEach((ev) => {
+    const p = _parseEventAlert(ev);
+    const key = p.sev + "::" + p.baseTitle;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        severity: p.sev,
+        title: p.baseTitle,
+        count: 0,
+        latestTs: p.tsMs,
+        earliestTs: p.tsMs,
+        latestMetric: p.metricNum,
+        latestMetricRaw: p.metricRaw,
+        metricUnit: p.metricUnit,
+        isDelta: p.isDelta,
+        sumDelta: 0,
+        minVal: p.metricNum,
+        maxVal: p.metricNum,
+        hasNum: false,
+        items: []
+      });
+    }
+    const g = groups.get(key);
+    g.count += 1;
+    if (p.tsMs !== null) {
+      if (g.latestTs === null || p.tsMs > g.latestTs) {
+        g.latestTs = p.tsMs;
+        if (p.metricNum !== null) {
+          g.latestMetric = p.metricNum;
+          g.latestMetricRaw = p.metricRaw;
+        }
+      }
+      if (g.earliestTs === null || p.tsMs < g.earliestTs) g.earliestTs = p.tsMs;
+    }
+    if (p.metricNum !== null) {
+      g.hasNum = true;
+      if (!g.metricUnit && p.metricUnit) g.metricUnit = p.metricUnit;
+      if (p.isDelta) {
+        g.isDelta = true;
+        g.sumDelta += p.metricNum;
+      }
+      if (g.minVal === null || p.metricNum < g.minVal) g.minVal = p.metricNum;
+      if (g.maxVal === null || p.metricNum > g.maxVal) g.maxVal = p.metricNum;
+    }
+    g.items.push(p);
+  });
+
+  const result = Array.from(groups.values());
+  result.forEach((g) => {
+    g.items.sort((a, b) => (b.tsMs || 0) - (a.tsMs || 0));
+  });
+  result.sort((a, b) => {
+    const sr = (sevRank[a.severity] ?? 9) - (sevRank[b.severity] ?? 9);
+    if (sr !== 0) return sr;
+    return (b.latestTs || 0) - (a.latestTs || 0);
+  });
+  return result;
+}
 
 function scheduleNodeObserveLiveRefresh() {
   if (nodeObsLiveRefreshTimer) return;
@@ -198,12 +349,22 @@ function renderNodeTelemetryStrip(node, options) {
   '</div>';
 }
 
+function computeBalancedGridCols(count) {
+  const n = Math.max(0, Number(count) || 0);
+  if (n <= 1) return 1;
+  if (n <= 4) return n;
+  if (n <= 6) return 3;
+  if (n === 9) return 3;
+  return 4;
+}
+
 function renderCardHardwareMatrix(cards) {
   const list = Array.isArray(cards) ? cards : [];
   if (!list.length) {
     return '<p class="empty-note">当前采样暂未返回单卡明细（待采集器推送）。</p>';
   }
-  return '<div class="card-matrix-grid">' + list.map((c) => {
+  const cols = computeBalancedGridCols(list.length);
+  return '<div class="card-matrix-grid" data-cols="' + esc(cols) + '" style="--grid-cols:' + esc(cols) + '">' + list.map((c) => {
     const idx = c.card_index !== undefined ? c.card_index : "—";
     const hbm = Number.isFinite(Number(c.hbm_pct)) ? Number(c.hbm_pct) : null;
     const util = Number.isFinite(Number(c.util_pct)) ? Number(c.util_pct) : null;
@@ -223,42 +384,140 @@ function renderCardHardwareMatrix(cards) {
 }
 
 function renderNodeProcessesPanel(processes, models) {
-  const procs = Array.isArray(processes) ? processes : [];
-  const mods = Array.isArray(models) ? models : [];
-  const modHtml = mods.length
-    ? '<div class="obs-model-row">' + mods.map((m) => {
-        const names = Array.isArray(m.models) && m.models.length ? m.models.join(", ") : (m.ok ? "在线" : "不可达");
-        return '<span class="cap-chip' + (m.ok ? " cap-chip--engine" : "") + '">:' + esc(m.port) + ' · ' + esc(names) + '</span>';
-      }).join("") + '</div>'
-    : '<p class="empty-note">暂未探测到本地推理模型端点。</p>';
+  const validProcs = (Array.isArray(processes) ? processes : [])
+    .filter(isMeaningfulInferenceProcess)
+    .sort((a, b) => {
+      const ae = String(a.engine_hint || "").localeCompare(String(b.engine_hint || ""));
+      if (ae !== 0) return ae;
+      return Number(a.port || 0) - Number(b.port || 0);
+    });
+  const modelGroups = groupOnlineModels(models);
 
-  if (!procs.length) {
-    return '<div class="obs-subpanel"><h3 class="panel-mini-title">在线模型与推理进程</h3>' + modHtml + '<p class="empty-note">暂未发现监听端口对应的推理进程指纹。</p></div>';
+  const modHtml = modelGroups.length
+    ? '<div class="obs-model-groups">' + modelGroups.map((g) => {
+        const portsHtml = typeof renderArrayChips === "function"
+          ? renderArrayChips(g.ports.map((p) => ":" + p), {
+              maxVisible: 4,
+              chipClass: "cap-chip cap-chip--engine",
+              wrapClass: "card-chip-list card-chip-list--end"
+            })
+          : g.ports.map((p) => '<span class="cap-chip cap-chip--engine">:' + esc(p) + '</span>').join("");
+        return '<div class="obs-model-group">' +
+          '<div class="obs-model-group-name"><span class="hw-health-dot ' + (g.ok ? "is-ok" : "is-bad") + '"></span><strong title="' + esc(g.model) + '">' + esc(g.model) + '</strong></div>' +
+          portsHtml +
+        '</div>';
+      }).join("") + '</div>'
+    : '<p class="empty-note">暂未探测到可用推理模型端点。</p>';
+
+  const procMeta = validProcs.length ? (validProcs.length + " 个实例") : "无运行实例";
+  if (!validProcs.length) {
+    return '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">在线模型与推理进程</h3><span class="obs-section-meta">' + esc(procMeta) + '</span></div>' + modHtml + '<p class="empty-note">当前未发现已识别的推理引擎进程。</p></div>';
   }
-  const rows = procs.map((p) => {
-    const flags = p.key_flags && typeof p.key_flags === "object"
-      ? Object.entries(p.key_flags).map(([k, v]) => '<span class="obs-flag-chip">' + esc(k) + '=' + esc(v) + '</span>').join("")
+  const rows = validProcs.map((p) => {
+    const flagEntries = p.key_flags && typeof p.key_flags === "object" ? Object.entries(p.key_flags) : [];
+    const flagsHtml = flagEntries.length
+      ? (typeof renderArrayChips === "function"
+          ? renderArrayChips(flagEntries, {
+              maxVisible: 6,
+              wrapClass: "obs-flag-row card-chip-list",
+              renderItem: ([k, v]) => '<span class="obs-flag-chip" title="' + esc(k + '=' + v) + '">' + esc(k) + '=' + esc(v) + '</span>',
+              itemLabel: ([k, v]) => k + "=" + v,
+            })
+          : '<div class="obs-flag-row">' + flagEntries.map(([k, v]) => '<span class="obs-flag-chip" title="' + esc(k + '=' + v) + '">' + esc(k) + '=' + esc(v) + '</span>').join("") + '</div>')
       : "";
+    const eng = String(p.engine_hint || "").trim();
+    const pname = String(p.process_name || "").trim();
+    const portTxt = p.port ? (":" + p.port) : "";
     return '<article class="obs-proc-card">' +
-      '<div class="obs-proc-head"><strong>' + esc(p.engine_hint || "未知引擎") + ' · :' + esc(p.port) + '</strong><span>PID ' + esc(p.pid) + ' · ' + esc(p.process_name || "") + '</span></div>' +
-      (flags ? '<div class="obs-flag-row">' + flags + '</div>' : "") +
+      '<div class="obs-proc-head">' +
+        '<div class="obs-proc-id">' +
+          '<span class="obs-engine-pill">' + esc(eng) + '</span>' +
+          (portTxt ? '<code class="obs-proc-port">' + esc(portTxt) + '</code>' : "") +
+          (pname ? '<strong class="obs-proc-name" title="' + esc(pname) + '">' + esc(pname) + '</strong>' : "") +
+        '</div>' +
+        '<span class="obs-proc-pid" title="PID ' + esc(p.pid) + '">PID ' + esc(p.pid) + '</span>' +
+      '</div>' +
+      flagsHtml +
     '</article>';
   }).join("");
-  return '<div class="obs-subpanel"><h3 class="panel-mini-title">在线模型与推理进程（已脱敏）</h3>' + modHtml + '<div class="obs-proc-list">' + rows + '</div></div>';
+  return '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">在线模型与推理进程</h3><span class="obs-section-meta">' + esc(procMeta) + '</span></div>' + modHtml + '<div class="obs-proc-list">' + rows + '</div></div>';
 }
 
 function renderObsEventsList(events, emptyText) {
   const list = Array.isArray(events) ? events : [];
   if (!list.length) return '<p class="empty-note">' + esc(emptyText || "暂无告警或状态事件。") + '</p>';
-  return '<div class="obs-events-list">' + list.slice(0, 20).map((ev) => {
-    const sev = String(ev.severity || "info").toLowerCase();
-    const tsMs = ev.ts_ns ? Math.round(Number(ev.ts_ns) / 1e6) : null;
-    const clock = tsMs ? formatClock(new Date(tsMs)) : "—";
-    return '<div class="obs-event-item is-' + esc(sev) + '">' +
-      '<span class="obs-sev-pill">' + esc(sev === "critical" ? "危急" : (sev === "warn" ? "告警" : "信息")) + '</span>' +
-      '<div class="obs-event-body"><strong>' + esc(ev.title || ev.event_type || "事件") + '</strong><span>' + esc(clock) + (ev.seq_no !== null && ev.seq_no !== undefined ? (' · 阶段 ' + esc(ev.seq_no)) : "") + '</span></div>' +
+
+  const groups = aggregateObsEvents(list);
+  const critCount = groups.filter((g) => g.severity === "critical").length;
+  const warnCount = groups.filter((g) => g.severity === "warn").length;
+  const infoCount = groups.filter((g) => g.severity === "info").length;
+
+  const summaryPills = [
+    critCount ? '<span class="obs-agg-pill is-critical">危急 ' + critCount + '</span>' : "",
+    warnCount ? '<span class="obs-agg-pill is-warn">告警 ' + warnCount + '</span>' : "",
+    infoCount ? '<span class="obs-agg-pill is-info">提示 ' + infoCount + '</span>' : ""
+  ].filter(Boolean).join("");
+
+  const summaryBar =
+    '<div class="obs-agg-summary">' +
+      '<div class="obs-agg-pills">' + summaryPills + '</div>' +
+      '<span class="obs-agg-total">已汇聚 ' + esc(groups.length) + ' 类 · 共 ' + esc(list.length) + ' 次</span>' +
     '</div>';
-  }).join("") + '</div>';
+
+  const cardsHtml = groups.map((g) => {
+    const sevLabel = g.severity === "critical" ? "危急" : (g.severity === "warn" ? "告警" : "信息");
+    const latestClock = g.latestTs ? formatClock(new Date(g.latestTs)) : "—";
+    const spanTxt = g.latestTs && g.earliestTs && g.latestTs > g.earliestTs
+      ? ("持续 " + _formatSpanDuration(g.latestTs - g.earliestTs))
+      : "";
+
+    let metricSummary = "";
+    if (g.hasNum) {
+      if (g.isDelta) {
+        const sumSign = g.sumDelta >= 0 ? "+" : "";
+        const sumTxt = sumSign + formatNumber(g.sumDelta, g.metricUnit === "%" ? 1 : 0) + g.metricUnit;
+        metricSummary = g.count > 1
+          ? ("累计 " + sumTxt + (g.latestMetricRaw ? (" · 最近 " + g.latestMetricRaw) : ""))
+          : ("本次 " + (g.latestMetricRaw || sumTxt));
+      } else {
+        const digits = g.metricUnit === "%" ? 1 : 0;
+        const latestTxt = g.latestMetric !== null ? (formatNumber(g.latestMetric, digits) + g.metricUnit) : g.latestMetricRaw;
+        if (g.count > 1 && g.minVal !== null && g.maxVal !== null) {
+          if (Math.abs(g.maxVal - g.minVal) < 0.05) {
+            metricSummary = "持续 " + latestTxt;
+          } else {
+            metricSummary = "最新 " + latestTxt + " · 范围 " + formatNumber(g.minVal, digits) + "–" + formatNumber(g.maxVal, digits) + g.metricUnit;
+          }
+        } else {
+          metricSummary = "当前 " + latestTxt;
+        }
+      }
+    }
+
+    const historyHtml = g.count > 1
+      ? '<details class="obs-agg-history"><summary>查看最近 ' + Math.min(5, g.items.length) + ' 次触发</summary><ul>' +
+          g.items.slice(0, 5).map((it) => {
+            const clk = it.tsMs ? formatClock(new Date(it.tsMs)) : "—";
+            return '<li><time>' + esc(clk) + '</time><span>' + esc(it.metricRaw || it.rawTitle) + (it.seqNo !== null && it.seqNo !== undefined ? (' · 阶段 ' + esc(it.seqNo)) : "") + '</span></li>';
+          }).join("") +
+        '</ul></details>'
+      : "";
+
+    return '<article class="obs-event-item obs-event-agg is-' + esc(g.severity) + '">' +
+      '<div class="obs-agg-top">' +
+        '<span class="obs-sev-pill">' + esc(sevLabel) + '</span>' +
+        '<strong class="obs-agg-title" title="' + esc(g.title) + '">' + esc(g.title) + '</strong>' +
+        (g.count > 1 ? '<span class="obs-agg-count" title="窗口内共触发 ' + esc(g.count) + ' 次">×' + esc(g.count) + '</span>' : "") +
+      '</div>' +
+      '<div class="obs-agg-meta">' +
+        (metricSummary ? '<span class="obs-agg-metric">' + esc(metricSummary) + '</span>' : "") +
+        '<span class="obs-agg-time">最近 ' + esc(latestClock) + (spanTxt ? (" · " + esc(spanTxt)) : "") + '</span>' +
+      '</div>' +
+      historyHtml +
+    '</article>';
+  }).join("");
+
+  return summaryBar + '<div class="obs-events-list">' + cardsHtml + '</div>';
 }
 
 function renderNodeObserveCharts(samples) {
@@ -345,7 +604,8 @@ function renderNodeObserveDrawer(obs, tel) {
   const cards = Array.isArray(obs && obs.cards) ? obs.cards : [];
   const healthyCards = cards.filter((c) => c.health_ok !== false).length;
   const cardMeta = cards.length ? (healthyCards + " / " + cards.length + " 健康") : "待采集";
-  const eventMeta = events.length ? (events.length + " 条") : "无异常";
+  const aggGroups = aggregateObsEvents(events);
+  const eventMeta = events.length ? (aggGroups.length + " 类 · " + events.length + " 次") : "无异常";
 
   bodyEl.innerHTML =
     collectorAlert +
@@ -359,7 +619,7 @@ function renderNodeObserveDrawer(obs, tel) {
     '</section>' +
     '<div class="obs-two-col">' +
       renderNodeProcessesPanel(obs ? obs.processes : [], obs ? obs.models : []) +
-      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (events.length ? ' is-warn' : '') + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
+      '<div class="obs-subpanel"><div class="obs-section-head"><h3 class="panel-mini-title">节点事件与告警</h3><span class="obs-section-meta' + (events.length ? (aggGroups.some((g) => g.severity === "critical") ? ' is-danger' : ' is-warn') : '') + '">' + esc(eventMeta) + '</span></div>' + renderObsEventsList(events, "窗口内无告警或状态变更。") + '</div>' +
     '</div>';
 }
 

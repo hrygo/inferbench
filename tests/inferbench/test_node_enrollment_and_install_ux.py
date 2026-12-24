@@ -439,7 +439,7 @@ class TestShellScriptsAndWebUiContract:
     def test_web_ui_cache_busters_and_enrollment_elements(self) -> None:
         html = (REPO_ROOT / "inferbench" / "interfaces" / "web_ui" / "index.html").read_text(encoding="utf-8")
         assert "app-core.js?v=20261224r35" in html
-        assert "app-nodes.js?v=20261224r28" in html
+        assert "app-nodes.js?v=20261224r29" in html
         assert "btn-cancel-deploy" in html
         assert "btn-gen-enroll-code" in html
         assert "bs-download-from-control" in html
@@ -449,6 +449,8 @@ class TestShellScriptsAndWebUiContract:
         ).read_text(encoding="utf-8")
         assert 'job.status === "cancelled"' in app_nodes_js
         assert "handleGenerateEnrollCode" in app_nodes_js
+        assert "selectNode(nodeId, { stayInView: true });" in app_nodes_js
+        assert "selectNode(nodeId);" not in app_nodes_js
 
     def test_bootstrap_and_installer_closed_loop_guards(self) -> None:
         bootstrap_text = (REPO_ROOT / "deploy" / "bootstrap-agent.sh").read_text(encoding="utf-8")
