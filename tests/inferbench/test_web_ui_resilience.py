@@ -819,6 +819,125 @@ process.stdout.write("OK");
         for cls in (".obs-sev-group", ".obs-stage-ledger", ".ui-disclosure-more", ".stage-disclosure", ".topo-group-disclosure"):
             self.assertIn(cls, css)
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_compose_override_panel_exposes_kv_pool_and_coding_prefix_knobs(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const elements = new Map();
+function makeEl(id, val = "") {
+  const listeners = {};
+  const el = {
+    id,
+    value: String(val),
+    hidden: false,
+    innerHTML: "",
+    addEventListener(evt, fn) { listeners[evt] = fn; },
+    click() { if (listeners.click) listeners.click(); },
+  };
+  elements.set(id, el);
+  return el;
+}
+const panel = makeEl("atom-override-panel");
+const context = {
+  console,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  JSON,
+  Set,
+  Map,
+  $: (id) => elements.get(id) || null,
+  esc: (v) => String(v),
+  iconSvg: () => "",
+  cleanCatalogTitle: (t) => String(t),
+  freshFlow: () => ({}),
+  showToast: () => {},
+  ui: { atomOverridePanel: panel },
+  state: { atomOverrides: {} },
+  catalogCache: {
+    atoms: [
+      {
+        atom_id: "kv_cache_eviction_thrash",
+        title: "KV 缓存驱逐与抖动压测",
+        stage_templates: [{ concurrency: 12, num_requests: 24, prompt_tokens: 16384, max_tokens: 128, extra_params: { pool_count: 3, shared_prefix_ratio: 0.8 } }],
+      },
+      {
+        atom_id: "coding_multiturn_session",
+        title: "长程编码多轮会话",
+        stage_templates: [{ concurrency: 6, num_requests: 24, prompt_tokens: 12288, max_tokens: 384, extra_params: { turns_per_user: 4, tool_pause_ms: 250 } }],
+      },
+    ],
+  },
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;syncPolicyUi = () => {}; renderExecutionBlueprint = () => {}; globalThis.__composeTest = { setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel };",
+  context,
+);
+
+// 1. kv_cache_eviction_thrash override flow
+elements.clear();
+for (const [id, val] of [["ov-conc", 16], ["ov-reqs", 32], ["ov-ptok", 153600], ["ov-mtok", 1024], ["ov-rate", ""], ["ov-pool-count", 16], ["ov-prefix-ratio", 0.9]]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+const btnApplyKv = makeEl("btn-ov-apply");
+context.__composeTest.setEditing("kv_cache_eviction_thrash");
+context.__composeTest.renderAtomOverridePanel();
+if (!panel.innerHTML.includes("独立前缀池数") || !panel.innerHTML.includes("前缀复用比例")) {
+  throw new Error("missing Chinese KV eviction tuning labels: " + panel.innerHTML);
+}
+btnApplyKv.click();
+const kvOv = context.state.atomOverrides.kv_cache_eviction_thrash;
+if (!kvOv || kvOv.extra_params.pool_count !== 16 || kvOv.extra_params.shared_prefix_ratio !== 0.9) {
+  throw new Error("unexpected KV eviction override: " + JSON.stringify(kvOv));
+}
+
+// 2. coding_multiturn_session override flow
+elements.clear();
+for (const [id, val] of [["ov-conc", 8], ["ov-reqs", 24], ["ov-ptok", 153600], ["ov-mtok", 1024], ["ov-rate", ""], ["ov-prefix-mode", "per_session"], ["ov-prefix-ratio", 0.9], ["ov-sys-tokens", 4096], ["ov-turns", 3]]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+const btnApplyCoding = makeEl("btn-ov-apply");
+context.__composeTest.setEditing("coding_multiturn_session");
+context.__composeTest.renderAtomOverridePanel();
+for (const label of ["前缀隔离模式", "前缀复用比例", "公共系统前缀 Tokens", "单会话轮数"]) {
+  if (!panel.innerHTML.includes(label)) {
+    throw new Error("missing Chinese coding tuning label " + label);
+  }
+}
+btnApplyCoding.click();
+const codingOv = context.state.atomOverrides.coding_multiturn_session;
+if (
+  !codingOv ||
+  codingOv.extra_params.session_prefix_mode !== "per_session" ||
+  codingOv.extra_params.shared_prefix_ratio !== 0.9 ||
+  codingOv.extra_params.shared_system_tokens !== 4096 ||
+  codingOv.extra_params.turns_per_user !== 3
+) {
+  throw new Error("unexpected coding override: " + JSON.stringify(codingOv));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "compose_override_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-compose.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

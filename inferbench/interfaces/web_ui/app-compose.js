@@ -554,12 +554,34 @@ function renderAtomOverridePanel() {
   const atom = (catalogCache.atoms || []).find((a) => a.atom_id === editingOverrideAtomId);
   if (!atom) { editingOverrideAtomId = null; ui.atomOverridePanel.hidden = true; return; }
   const tmpl = (atom.stage_templates && atom.stage_templates[0]) || {};
+  const tmplEx = tmpl.extra_params || {};
   const ov = state.atomOverrides[editingOverrideAtomId] || {};
   const ex = ov.extra_params || {};
   const isSoak = atom.atom_id === "soak_endurance_stability";
+  const isKvEvict = atom.atom_id === "kv_cache_eviction_thrash";
+  const isCodingMulti = atom.atom_id === "coding_multiturn_session";
   const recipeDefaultDur = (isSoak && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : 0;
-  const defDur = Number(ex.duration_sec || recipeDefaultDur || (tmpl.extra_params && tmpl.extra_params.duration_sec) || (isSoak ? 300 : 0));
-  const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmpl.extra_params && tmpl.extra_params.request_rate !== undefined ? tmpl.extra_params.request_rate : "");
+  const defDur = Number(ex.duration_sec || recipeDefaultDur || tmplEx.duration_sec || (isSoak ? 300 : 0));
+  const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmplEx.request_rate !== undefined ? tmplEx.request_rate : "");
+  const defPoolCount = Number(ex.pool_count ?? tmplEx.pool_count ?? 3);
+  const defPrefixRatio = Number(ex.shared_prefix_ratio ?? tmplEx.shared_prefix_ratio ?? (isCodingMulti ? 0.65 : 0.80));
+  const defPrefixMode = String(ex.session_prefix_mode ?? tmplEx.session_prefix_mode ?? "shared_root");
+  const defSysTokens = Number(ex.shared_system_tokens ?? tmplEx.shared_system_tokens ?? 0);
+  const defTurns = Number(ex.turns_per_user ?? tmplEx.turns_per_user ?? 4);
+  const extraFields = isSoak
+    ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>'
+    : isKvEvict
+      ? '<label><span>独立前缀池数</span><input id="ov-pool-count" type="number" min="2" max="64" value="' + esc(defPoolCount) + '" /></label>' +
+        '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.30" max="0.95" step="0.05" value="' + esc(defPrefixRatio) + '" /></label>'
+      : isCodingMulti
+        ? '<label><span>前缀隔离模式</span><select id="ov-prefix-mode">' +
+            '<option value="shared_root"' + (defPrefixMode !== "per_session" ? " selected" : "") + '>共享仓库根前缀 (shared_root)</option>' +
+            '<option value="per_session"' + (defPrefixMode === "per_session" ? " selected" : "") + '>每会话独立长前缀 (per_session)</option>' +
+          '</select></label>' +
+          '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.10" max="0.95" step="0.05" value="' + esc(defPrefixRatio) + '" /></label>' +
+          '<label><span>公共系统前缀 Tokens</span><input id="ov-sys-tokens" type="number" min="0" max="32768" step="256" value="' + esc(defSysTokens) + '" /></label>' +
+          '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(defTurns) + '" /></label>'
+        : '<div></div>';
   ui.atomOverridePanel.hidden = false;
   ui.atomOverridePanel.innerHTML =
     '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
@@ -570,7 +592,7 @@ function renderAtomOverridePanel() {
       '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
       '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
       '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
-      (isSoak ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>' : '<div></div>') +
+      extraFields +
     '</div>' +
     '<div class="override-actions"><button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
     '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
@@ -588,6 +610,21 @@ function renderAtomOverridePanel() {
     if (rVal && Number(rVal) > 0) next.extra_params.request_rate = Number(rVal);
     const dEl = $("ov-dur");
     if (dEl && Number(dEl.value) >= 60) next.extra_params.duration_sec = Math.min(86400, Number(dEl.value));
+    const pEl = $("ov-pool-count");
+    if (pEl && Number.isFinite(Number(pEl.value))) next.extra_params.pool_count = Math.max(2, Math.min(64, Math.round(Number(pEl.value))));
+    const prEl = $("ov-prefix-ratio");
+    if (prEl && Number.isFinite(Number(prEl.value))) {
+      const minRatio = isKvEvict ? 0.3 : 0.1;
+      next.extra_params.shared_prefix_ratio = Math.round(Math.max(minRatio, Math.min(0.95, Number(prEl.value))) * 100) / 100;
+    }
+    const pmEl = $("ov-prefix-mode");
+    if (pmEl && (pmEl.value === "per_session" || pmEl.value === "shared_root")) next.extra_params.session_prefix_mode = pmEl.value;
+    const sysEl = $("ov-sys-tokens");
+    if (sysEl && Number.isFinite(Number(sysEl.value)) && Number(sysEl.value) >= 0) {
+      next.extra_params.shared_system_tokens = Math.max(0, Math.min(32768, Math.round(Number(sysEl.value))));
+    }
+    const tEl = $("ov-turns");
+    if (tEl && Number(tEl.value) >= 1) next.extra_params.turns_per_user = Math.max(1, Math.min(50, Math.round(Number(tEl.value))));
     state.atomOverrides[editingOverrideAtomId] = next;
     editingOverrideAtomId = null;
     resetFlowForChoiceChange();

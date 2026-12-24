@@ -55,7 +55,12 @@
 - 默认合成：`sessions`（8）、`turns_per_session`（4）、`seed`（42）、`system_prompt`。
 - trace 回放：`trace_path`（本地 JSONL / OTel GenAI trace）或 `trace_records`，以及 `repeat`（是否循环）。
 
-## 6. SSE 计量、思考控制与预热 `extra_params`
+## 6. 多会话独立长前缀 `extra_params`（DP / Cache-Aware Router 压测）
+
+- `kv_cache_eviction_thrash`：支持 `pool_count`（`2–64`，默认 `3`）与 `shared_prefix_ratio`（`0.30–0.95`，默认 `0.80`），每个前缀池使用独立内容盐值与池级 `user_id`（`kve_pool_XX`），可在 Web UI 单原子「调参」中直接配置 `独立前缀池数` 与 `前缀复用比例`。
+- `coding_long_horizon`：新增 `session_prefix_mode`（`shared_root` 默认 | `per_session` 每会话独立长前缀）、`shared_prefix_ratio`（`0.10–0.95`，默认 `0.65`）与 `shared_system_tokens`（`0–32768`，默认 `0`，仅 `per_session` 模式下置于最前端），支持模拟“少量公共 System Prompt + 每会话各自独立长上下文 + 90% 跨轮复用”的多 Rank 真实负载，并在 Web UI「长程编码多轮会话」调参面板直接暴露。
+
+## 7. SSE 计量、思考控制与预热 `extra_params`
 
 - `include_usage`：流式 OpenAI-compatible 请求默认注入 `stream_options.include_usage=true`，优先用服务端 `usage.completion_tokens`、`usage.completion_tokens_details.reasoning_tokens`、`usage.generation_duration` 计算 TPOT、TPS 与思考占比；设为 `false` 可关闭注入以兼容特殊网关。
 - `chat_template_kwargs`：按阶段透传并合并到请求体，例如 `{"enable_thinking": false}` 可关闭思考模型的长 CoT；`tool_call_gate` 与 `structured_json_constrained` 默认关闭思考，可用 `disable_thinking: false` 恢复。

@@ -46,12 +46,12 @@ EXTENDED_ATOM_CATALOG: dict[str, AtomSpec] = {
         atom_id="kv_cache_eviction_thrash",
         category="kv_cache",
         title="KV 缓存驱逐与抖动压测 (KV Eviction Thrash)",
-        purpose="在高并发下轮换 3 组独立 16K 共享前缀工作集，触发 Radix/APC 驱逐与重算，检测 retracted 抖动及 TTFT P99 尖峰。",
+        purpose="在高并发下轮换 K 组独立共享前缀工作集（默认 3 组，支持 2–64 组与最高 95% 前缀复用），验证多 Rank 缓存分布、Radix/APC 驱逐与 TTFT P99 尖峰。",
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("KvCacheEvictionThrashProfile", "HttpxAsyncLoadGen"),
         primary_metrics=("ttft_p95_ms", "ttft_p99_ms", "retracted_delta", "cache_hit_rate"),
-        tuning_knobs=("pool_count", "--mem-fraction-static", "--schedule-policy", "--enable-prefix-caching"),
+        tuning_knobs=("pool_count", "shared_prefix_ratio", "--mem-fraction-static", "--schedule-policy", "--enable-prefix-caching"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="kv_eviction",
