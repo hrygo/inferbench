@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from inferbench import __version__
 from inferbench.adapters.loadgen.external.toolchain import (
     CORE_RUNTIME_PYTHON_VERSION,
     EXTERNAL_TOOL_SPECS,
@@ -333,13 +334,15 @@ class OfflineKitBuilder:
         if embedded_agent_archives and profile_spec.name != "installer":
             raise ValueError("embedded agent archives are only accepted by the installer profile")
         output_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d")
+        build_date = datetime.now(timezone.utc).strftime("%Y%m%d")
         results: list[BuiltKitArtifact] = []
 
         for arch in arches:
             if arch not in ("x86_64", "aarch64"):
                 raise ValueError(f"Unsupported architecture: {arch}")
-            archive = output_dir / f"{profile_spec.prefix}-{arch}-{ts}.tar.gz"
+            archive = output_dir / (
+                f"{profile_spec.prefix}-{arch}-{__version__}-{build_date}.tar.gz"
+            )
             runtime_dir = (runtime_dirs or {}).get(arch)
             dependency_dir = (dependency_dirs or {}).get(arch)
             tool_runtime_dir = (tool_runtime_dirs or {}).get(arch)
@@ -712,7 +715,7 @@ Key installer options:
 - `--state-dir <DIR>`: SQLite/export state dir (default `/var/lib/inferbench`)
 - `--env-dir <DIR>`: config dir (default `/etc/inferbench`)
 - `--service-manager auto|systemd|process|none`: auto-selects systemd on Linux hosts or process supervisor in containers
-- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 10 Skills
+- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 11 Skills
 - `--dsh-group <GROUP>`: group allowed to read `/etc/inferbench/dsh-client.env`
 - `--token-file <PATH>`: reuse an existing cluster token instead of auto-generating one
 

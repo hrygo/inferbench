@@ -30,7 +30,7 @@
 
 `--kit-tar`、`--port`、`--token`、`--token-file`、`--install-root`、`--state-dir`、`--env-dir`、`--advertise-host`、`--service-manager`、`--dsh-group`、`--python-bin`、`--version`、`--allow-non-root`。
 
-canonical installer 安装成功后，会在任何 Control 状态变更之前自动验证并登记**全平台完整 Agent 种子**：当前安装归档自本机架构（计入 `self`），以及 `agent-packages/<opposite-arch>/inferbench-agent-<opposite-arch>-<date>.tar.gz` 的原始内嵌字节（计入 `embedded`）。它读取 `agent-packages/SHA256SUMS` 并逐包校验后复制/硬链到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`。manifest 的 `agent_packages` 若声明了种子但缺任一 x86_64/aarch64 完整包，严格安装以非零失败（`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅用于本地兼容调试，不应绕过生产门禁）。无须把另一架构角色归档手工放同目录，也无须上传后才可部署。
+canonical installer 安装成功后，会在任何 Control 状态变更之前自动验证并登记**全平台完整 Agent 种子**：当前安装归档自本机架构（计入 `self`），以及 `agent-packages/<opposite-arch>/inferbench-agent-<opposite-arch>-<version>-<date>.tar.gz` 的原始内嵌字节（计入 `embedded`）。它读取 `agent-packages/SHA256SUMS` 并逐包校验后复制/硬链到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`。manifest 的 `agent_packages` 若声明了种子但缺任一 x86_64/aarch64 完整包，严格安装以非零失败（`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅用于本地兼容调试，不应绕过生产门禁）。无须把另一架构角色归档手工放同目录，也无须上传后才可部署。
 
 ### `deploy/bootstrap-agent.sh`（Agent 单角色）
 
@@ -73,7 +73,7 @@ canonical installer 安装成功后，会在任何 Control 状态变更之前自
 |---|---|---|
 | `client_env: FAIL` | `dsh-client.env` 存在但当前用户无读权限 | 使用 `--dsh-group <你的组>` 重装，或按提示执行 `sudo chgrp $(id -gn) <env-file>`；也可设置 `INFERBENCH_ENV_FILE` |
 | `client_env: WARN` | 缺少 `dsh-client.env` 或其中没有 `INFERBENCH_CONTROL_URL` | 用 canonical `inferbench-installer-*.tar.gz` / 完整 `inferbench-agent-*.tar.gz` 安装入口（`install-inferbench.sh` / `bootstrap-agent.sh`）生成；wheel/源码环境手工创建 env 文件并设置 `INFERBENCH_ENV_FILE` |
-| `skills_and_contract: WARN` | wheel/sdist 未携带 Skills，或 `INFERBENCH_SKILLS_DIR` 未指向含 `inferbench-*` 的目录 | 气隙全功能请改用 canonical 统一 installer 或完整 Agent `.tar.gz`（内含全部 10 Skills）；Python 集成请设置 `INFERBENCH_SKILLS_DIR=<repo>/.agents/skills` |
+| `skills_and_contract: WARN` | wheel/sdist 未携带 Skills，或 `INFERBENCH_SKILLS_DIR` 未指向含 `inferbench-*` 的目录 | 气隙全功能请改用 canonical 统一 installer 或完整 Agent `.tar.gz`（内含全部 11 Skills）；Python 集成请设置 `INFERBENCH_SKILLS_DIR=<repo>/.agents/skills` |
 | `external_toolchains: WARN` | 控制机未安装便携工具包或未配置 `INFERBENCH_TOOLCHAIN_ROOT` | 使用完整 `--self-contained` 安装包或执行 `inferbench toolchain status` 检查；最小 K8s 验收镜像允许该 WARN |
 | `control_plane: FAIL` | 控制面未启动、端口不匹配或 Token 不一致 | 检查 `inferbench-service control status` / `logs 100` 及 `control.env` Token |
 | 容器中 systemd 报错 | 容器未运行 PID 1 systemd | 追加 `--service-manager process`（`auto` 模式下通常会自动切换）；`none` 模式需手工启动进程 |
