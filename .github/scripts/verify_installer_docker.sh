@@ -199,18 +199,44 @@ set -eu
 set -a
 . /etc/inferbench/control.env
 set +a
-inferbench api upload-agent-package --file "/tmp/$1" --filename "$1"
+/opt/inferbench/current/runtime/bin/python3 - "$1" <<"PY"
+import os
+import sys
+import urllib.parse
+import urllib.request
+
+name = sys.argv[1]
+port = os.environ["INFERBENCH_CONTROL_PORT"]
+url = "http://127.0.0.1:" + port + "/v1/system/installer-packages/upload?filename=" + urllib.parse.quote(name)
+with open("/tmp/" + name, "rb") as archive:
+    payload = archive.read()
+request = urllib.request.Request(
+    url,
+    data=payload,
+    method="POST",
+    headers={
+        "X-Cluster-Token": os.environ["INFERBENCH_CLUSTER_TOKEN"],
+        "X-Actor": "human",
+        "X-Filename": name,
+        "Content-Type": "application/octet-stream",
+    },
+)
+with urllib.request.urlopen(request, timeout=600) as response:
+    print(response.read().decode("utf-8"))
+PY
 ' sh "$INSTALLER_NAME" | python3 -c '
 import json
 import sys
 
 data = json.load(sys.stdin)
 path = data.get("path", "")
+assert data.get("filename") == sys.argv[1], data
+assert data.get("arch") == sys.argv[2], data
 assert isinstance(path, str) and path, data
 print(path)
-'
+' "$INSTALLER_NAME" "$EXPECTED_ARCH"
 )"
-[[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "upload-agent-package returned empty path"
+[[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "installer-package upload returned empty path"
 
 docker exec "$CONTROL" sh -c '
 set -eu
@@ -223,14 +249,13 @@ inferbench api agent-packages --arch "$2"
 import json
 import sys
 
-expected_arch, installer_name, agent_name = sys.argv[1:]
+expected_arch, agent_name = sys.argv[1:]
 data = json.load(sys.stdin)
 packages = {item["filename"]: item for item in data["packages"]}
-assert installer_name in packages, packages
 assert agent_name in packages, packages
-assert packages[installer_name]["arch"] == expected_arch, packages[installer_name]
 assert packages[agent_name]["arch"] == expected_arch, packages[agent_name]
-' "$EXPECTED_ARCH" "$INSTALLER_NAME" "$AGENT_INSTALLER_NAME"
+assert not any(name.startswith("inferbench-installer-") for name in packages), packages
+' "$EXPECTED_ARCH" "$AGENT_INSTALLER_NAME"
 
 SSH_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$SSH_NODE")"
 AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$AGENT_NODE")"
