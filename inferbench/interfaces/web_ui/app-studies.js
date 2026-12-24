@@ -24,17 +24,9 @@ const MODE_LABELS = {
   two_arm_ab: "双臂 A/B", multi_arm_matrix: "多臂矩阵 A/B/N",
   ofat_orthogonal: "OFAT 单因子正交", multi_track_tournament: "多轨锦标赛",
 };
-const STUDY_ROLE_LABELS = {
-  control: "基线", challenger: "候选", candidate: "候选",
-};
-const STUDY_VERDICT_LABELS = {
-  PASS_GREEN: "通过", PASS_YELLOW: "有条件通过",
-  DISQUALIFIED: "不合格", INCOMPARABLE: "不可比", PENDING: "待裁决",
-};
-const STUDY_CI_LABELS = {
-  available: "可用", computed: "已计算",
-  not_available: "暂不可用", insufficient_samples: "样本不足",
-};
+const STUDY_ROLE_LABELS = { control: "基线", challenger: "候选", candidate: "候选" };
+const STUDY_VERDICT_LABELS = { PASS_GREEN: "通过", PASS_YELLOW: "有条件通过", DISQUALIFIED: "不合格", INCOMPARABLE: "不可比", PENDING: "待裁决" };
+const STUDY_CI_LABELS = { available: "可用", computed: "已计算", not_available: "暂不可用", insufficient_samples: "样本不足" };
 const WAIVER_OPTIONS = [
   ["COMPARABILITY_SUITE_MISMATCH", "评测集不一致豁免 (COMPARABILITY_SUITE_MISMATCH)"],
   ["COMPARABILITY_ENV_MISMATCH", "硬件/环境不一致豁免 (COMPARABILITY_ENV_MISMATCH)"],
