@@ -15,7 +15,15 @@ PORT_ALIAS=""
 CONTROL_URL=""
 ADVERTISE_HOST=""
 CLUSTER_TOKEN=""
+ENROLL_CODE=""
 TOKEN_FILE=""
+TOKEN_STDIN="0"
+DELETE_TOKEN_FILE="0"
+DRY_RUN="0"
+ASSUME_YES="0"
+SKIP_PREFLIGHT="${INFERBENCH_SKIP_REMOTE_PREFLIGHT:-0}"
+UNINSTALL="0"
+PURGE="0"
 STATE_DIR=""
 WORK_DIR=""
 NODE_ID=""
@@ -44,8 +52,16 @@ Shared options:
   --install-root <DIR>          Versioned install root (default: /opt/inferbench)
   --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
   --service-manager <MODE>      auto | systemd | process | none (default: auto)
+  --enroll-code <CODE>          24h node enrollment code for --mode agent
   --token <TOKEN>               Cluster token (control generates one when omitted)
   --token-file <PATH>           Read the cluster token from a file
+  --token-stdin                 Read the cluster token from one stdin line (never argv)
+  --delete-token-file           Remove --token-file after agent.env is written
+  --dry-run                     Preview installation plan without modifying the host
+  -y, --yes                     Skip interactive confirmation prompts
+  --skip-preflight              Skip remote control-plane preflight checks
+  --uninstall                   Uninstall agent service (--mode agent)
+  --purge                       With --uninstall, also remove data and env files
   --python-bin <PATH>           Use an existing Python 3.14 instead of bundled runtime
   --version <ID>                Release identifier prefix
   --allow-non-root              Permit custom non-root install paths
@@ -101,7 +117,15 @@ while [[ $# -gt 0 ]]; do
     --control-url) require_arg "$1" "${2:-}"; CONTROL_URL="$2"; shift 2 ;;
     --advertise-host) require_arg "$1" "${2:-}"; ADVERTISE_HOST="$2"; shift 2 ;;
     --token) require_arg "$1" "${2:-}"; CLUSTER_TOKEN="$2"; shift 2 ;;
+    --enroll-code) require_arg "$1" "${2:-}"; ENROLL_CODE="$2"; shift 2 ;;
     --token-file) require_arg "$1" "${2:-}"; TOKEN_FILE="$2"; shift 2 ;;
+    --token-stdin) TOKEN_STDIN="1"; shift 1 ;;
+    --delete-token-file) DELETE_TOKEN_FILE="1"; shift 1 ;;
+    --dry-run) DRY_RUN="1"; shift 1 ;;
+    -y|--yes) ASSUME_YES="1"; shift 1 ;;
+    --skip-preflight) SKIP_PREFLIGHT="1"; shift 1 ;;
+    --uninstall) UNINSTALL="1"; shift 1 ;;
+    --purge) PURGE="1"; shift 1 ;;
     --state-dir) require_arg "$1" "${2:-}"; STATE_DIR="$2"; shift 2 ;;
     --work-dir) require_arg "$1" "${2:-}"; WORK_DIR="$2"; shift 2 ;;
     --node-id) require_arg "$1" "${2:-}"; NODE_ID="$2"; shift 2 ;;
@@ -140,6 +164,29 @@ if [[ ! -f "$KIT_TAR" ]]; then
   echo "ERROR: kit archive not found: ${KIT_TAR}" >&2
   exit 2
 fi
+if [[ -n "$ENROLL_CODE" ]]; then
+  if [[ -n "$CLUSTER_TOKEN" || -n "$TOKEN_FILE" || "$TOKEN_STDIN" == "1" ]]; then
+    echo "ERROR: --enroll-code is mutually exclusive with --token, --token-file, and --token-stdin" >&2
+    exit 2
+  fi
+fi
+if [[ "$TOKEN_STDIN" == "1" ]]; then
+  if [[ -n "$CLUSTER_TOKEN" || -n "$TOKEN_FILE" ]]; then
+    echo "ERROR: --token-stdin is mutually exclusive with --token and --token-file" >&2
+    exit 2
+  fi
+  if [[ -t 0 ]]; then
+    IFS= read -rsp 'InferBench 管理员 Token（不回显）: ' CLUSTER_TOKEN || true
+    printf '\n' >&2
+  else
+    IFS= read -r CLUSTER_TOKEN || true
+  fi
+  CLUSTER_TOKEN="${CLUSTER_TOKEN//[[:space:]]/}"
+  if [[ -z "$CLUSTER_TOKEN" ]]; then
+    echo "ERROR: --token-stdin requires a token line on stdin" >&2
+    exit 2
+  fi
+fi
 if [[ -n "$TOKEN_FILE" && -n "$CLUSTER_TOKEN" ]]; then
   echo "ERROR: --token and --token-file are mutually exclusive" >&2
   exit 2
@@ -148,16 +195,16 @@ if [[ -z "$CLUSTER_TOKEN" && -n "$TOKEN_FILE" && ! -r "$TOKEN_FILE" ]]; then
   echo "ERROR: token file is not readable: ${TOKEN_FILE}" >&2
   exit 2
 fi
-if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
+if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" && -z "$ENROLL_CODE" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
   CLUSTER_TOKEN="$INFERBENCH_INSTALL_TOKEN"
 fi
-if [[ "$MODE" == "agent" ]]; then
+if [[ "$MODE" == "agent" && "$UNINSTALL" != "1" ]]; then
   if [[ -z "$CONTROL_URL" ]]; then
     echo "ERROR: --control-url is required for --mode agent" >&2
     exit 2
   fi
-  if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" ]]; then
-    echo "ERROR: --token, --token-file, or INFERBENCH_INSTALL_TOKEN is required for --mode agent" >&2
+  if [[ -z "$CLUSTER_TOKEN" && -z "$TOKEN_FILE" && -z "$ENROLL_CODE" ]]; then
+    echo "ERROR: --enroll-code, --token-stdin, --token, --token-file, or INFERBENCH_INSTALL_TOKEN is required for --mode agent" >&2
     exit 2
   fi
 fi
@@ -263,11 +310,19 @@ CHILD_FLAGS=()
 if [[ "$ALLOW_NON_ROOT" -eq 1 ]]; then CHILD_FLAGS+=(--allow-non-root); fi
 
 TOKEN_SOURCE="$TOKEN_FILE"
+VERIFY_TOKEN_SOURCE="$TOKEN_FILE"
 if [[ -n "$CLUSTER_TOKEN" ]]; then
   TOKEN_SOURCE="${SCRATCH_DIR}/install.token"
+  VERIFY_TOKEN_SOURCE="$TOKEN_SOURCE"
   (
     umask 077
     printf '%s' "$CLUSTER_TOKEN" > "$TOKEN_SOURCE"
+  )
+elif [[ "$DELETE_TOKEN_FILE" == "1" && -n "$TOKEN_FILE" && -r "$TOKEN_FILE" ]]; then
+  VERIFY_TOKEN_SOURCE="${SCRATCH_DIR}/verify.token"
+  (
+    umask 077
+    cp "$TOKEN_FILE" "$VERIFY_TOKEN_SOURCE"
   )
 fi
 
@@ -408,7 +463,6 @@ install_agent() {
   local args=(
     --kit-tar "$KIT_TAR"
     --control-url "$target_control_url"
-    --token-file "$token_path"
     --port "$AGENT_PORT"
     --install-root "$INSTALL_ROOT"
     --env-dir "$ENV_DIR"
@@ -417,6 +471,15 @@ install_agent() {
     --version "$agent_version"
     ${CHILD_FLAGS[@]+"${CHILD_FLAGS[@]}"}
   )
+  if [[ -n "$ENROLL_CODE" ]]; then
+    args+=(--enroll-code "$ENROLL_CODE")
+  else
+    args+=(--token-file "$token_path")
+  fi
+  [[ "$DELETE_TOKEN_FILE" == "1" ]] && args+=(--delete-token-file)
+  [[ "$DRY_RUN" == "1" ]] && args+=(--dry-run)
+  [[ "$ASSUME_YES" == "1" ]] && args+=(--yes)
+  [[ "$SKIP_PREFLIGHT" == "1" ]] && args+=(--skip-preflight)
   [[ -n "$WORK_DIR" ]] && args+=(--work-dir "$WORK_DIR")
   [[ -n "$NODE_ID" ]] && args+=(--node-id "$NODE_ID")
   [[ -n "$HOST_IP" ]] && args+=(--host-ip "$HOST_IP")
@@ -480,23 +543,34 @@ if [[ "$MODE" == "control" ]]; then
 fi
 
 if [[ "$MODE" == "agent" ]]; then
-  if [[ -z "$TOKEN_SOURCE" ]]; then
-    echo "ERROR: cluster token is required" >&2
+  if [[ "$UNINSTALL" == "1" ]]; then
+    un_args=(--uninstall --install-root "$INSTALL_ROOT" --env-dir "$ENV_DIR" ${CHILD_FLAGS[@]+"${CHILD_FLAGS[@]}"})
+    [[ -n "$WORK_DIR" ]] && un_args+=(--work-dir "$WORK_DIR")
+    [[ "$PURGE" == "1" ]] && un_args+=(--purge)
+    bash "${SCRATCH_DIR}/deploy/bootstrap-agent.sh" "${un_args[@]}"
+    exit 0
+  fi
+  if [[ -z "$TOKEN_SOURCE" && -z "$ENROLL_CODE" ]]; then
+    echo "ERROR: cluster token or --enroll-code is required" >&2
     exit 2
   fi
+  if [[ "$DRY_RUN" == "1" ]]; then
+    install_agent "${VERSION}-agent" "$CONTROL_URL" "$TOKEN_SOURCE"
+    exit 0
+  fi
   NODE_BASELINE=""
-  if [[ "$SERVICE_MANAGER" != "none" ]]; then
-    if [[ -x "$RUNTIME_PYTHON" ]] && ! NODE_BASELINE="$(capture_node_observation "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON")"; then
+  if [[ "$SERVICE_MANAGER" != "none" && -z "$ENROLL_CODE" ]]; then
+    if [[ -x "$RUNTIME_PYTHON" ]] && ! NODE_BASELINE="$(capture_node_observation "$CONTROL_URL" "$NODE_ID" "$VERIFY_TOKEN_SOURCE" "$RUNTIME_PYTHON")"; then
       echo "ERROR: unable to capture existing node state before agent installation" >&2
       exit 1
     fi
   fi
   echo "==> Installing agent node and waiting for registration..."
   install_agent "${VERSION}-agent" "$CONTROL_URL" "$TOKEN_SOURCE"
-  if [[ "$SERVICE_MANAGER" != "none" ]]; then
+  if [[ "$SERVICE_MANAGER" != "none" && -z "$ENROLL_CODE" ]]; then
     echo "==> Verifying node ${NODE_ID} registration at ${CONTROL_URL} (up to 45s)..."
-    wait_for_node "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
-    show_association "$CONTROL_URL" "$NODE_ID" "$TOKEN_SOURCE" "$RUNTIME_PYTHON"
+    wait_for_node "$CONTROL_URL" "$NODE_ID" "$VERIFY_TOKEN_SOURCE" "$RUNTIME_PYTHON" "$NODE_BASELINE"
+    show_association "$CONTROL_URL" "$NODE_ID" "$VERIFY_TOKEN_SOURCE" "$RUNTIME_PYTHON"
   fi
   echo "OK: agent ${NODE_ID} joined ${CONTROL_URL}"
   exit 0

@@ -78,6 +78,8 @@ sudo bash deploy/install-inferbench.sh \
 
 独立完整 Agent：`inferbench-agent-<arch>-<version>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<version>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。Control 的 canonical installer 安装后自动把本机与内嵌另一架构的完整 Agent 归档预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；`inferbench api agent-packages --arch aarch64` 与 `--arch x86_64` 应同时可列出完整包，异构部署直接由 `deploy-agent` 自动选择。Release 不发布独立 control 或 legacy 角色包；`deploy/install-control.sh` 与本地 `build-kit` 旧路径仅保留开发兼容。
 
+Web UI 或 `inferbench api bootstrap` 生成的自举命令带 `--token-stdin`：在目标节点提示处粘贴控制面 `/etc/inferbench/control.env` 的 `INFERBENCH_CLUSTER_TOKEN` 即可（`read -rsp` 不回显、仅经 stdin），无需手工创建 token 文件；自动化脚本可管道输入，或继续用 `--token-file <PATH>`（600 文件）。
+
 非 root 注意：统一安装器检测到非 root 时会自动开启 `--allow-non-root` 并要求可写 `--install-root`；直接调用 `install-control.sh` / `bootstrap-agent.sh` 时必须显式传 `--allow-non-root`。在容器/K8s 无 systemd 环境中使用 `--service-manager process`，镜像构建期静态铺包用 `--service-manager none`。
 
 > **节点级安装边界**：`--mode all` 只安装控制面所在主机的本机 Agent；每个远程算力节点仍须接入一次，但 Control 已自动预置 x86_64 与 aarch64 完整 Agent 包：`deploy-agent --arch <目标架构>` 会从本地种子库选匹配的完整 Agent，无需手工上传、解包或重压；也可在目标机手工用独立 Agent 包 `--mode agent`。执行细节转 `$inferbench-fleet`。

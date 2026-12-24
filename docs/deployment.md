@@ -240,7 +240,7 @@ bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<versi
   --mode all --install-root "$HOME/inferbench" --control-port 18800 --agent-port 18810
 ```
 
-`--mode all` 只启动控制面所在主机的本机 Agent；每个远程算力节点仍须单独部署一次 Agent，但 Control 已自动预置 x86_64 与 aarch64 两个完整 Agent 包，可按目标架构直接 `deploy-agent --arch <x86_64|aarch64>`（无需手工上传）。也可以在控制机生成带 Token 的单行引导命令后到目标节点执行：
+`--mode all` 只启动控制面所在主机的本机 Agent；每个远程算力节点仍须单独部署一次 Agent，但 Control 已自动预置 x86_64 与 aarch64 两个完整 Agent 包，可按目标架构直接 `deploy-agent --arch <x86_64|aarch64>`（无需手工上传）。也可以在控制机生成单行引导命令，到目标节点执行后按提示粘贴管理员 Token（不回显）：
 
 ```bash
 inferbench api bootstrap --target-control-url http://<control-host>:8800 \
@@ -248,17 +248,17 @@ inferbench api bootstrap --target-control-url http://<control-host>:8800 \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-或直接把完整独立 Agent 归档与权限 `600` 的 token 文件复制到目标节点，解压后执行：
+也可以把完整独立 Agent 归档复制到目标节点后直接执行（同样会提示粘贴 Token）：
 
 ```bash
 tar -xzf inferbench-agent-x86_64-<version>-<date>.tar.gz
 sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-x86_64-<version>-<date>.tar.gz \
   --mode agent --control-url http://<control-host>:8800 \
-  --token-file /root/inferbench.token \
+  --token-stdin \
   --node-id <NODE_ID> --host-ip <NODE_IP>
 ```
 
-`--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`control.env` 中的 token 可直接作为 `--token-file` 来源；token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
+`--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`--token-stdin` 在终端里提示输入管理员 Token（`read -rsp` 不回显；非终端逐行读取），直接粘贴控制面 `/etc/inferbench/control.env`（`<env-dir>` 以实际安装为准）里的 `INFERBENCH_CLUSTER_TOKEN` 即可，**不用手工创建 token 文件**。自动化脚本仍可使用 `--token-stdin` 管道或 `--token-file <PATH>`（目标机上的 600 文件）；不要用 `--token` 把明文放进命令行历史或日志。token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
 
 独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 

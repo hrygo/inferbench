@@ -514,27 +514,39 @@ function showToast(message, tone) {
   window.setTimeout(() => { toast.remove(); }, 3200);
 }
 
+function fallbackCopyText(text) {
+  // A modal <dialog> lives in the top layer and makes everything outside it inert.
+  // Mount the scratch textarea inside the open dialog; a textarea appended to
+  // <body> cannot hold a selection, so execCommand("copy") returns true but copies nothing.
+  const host = document.querySelector("dialog[open]") || document.body;
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.setAttribute("readonly", "");
+  ta.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;opacity:0;pointer-events:none;";
+  host.appendChild(ta);
+  let ok = false;
+  try {
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    ok = document.execCommand("copy") === true;
+  } catch (err) {
+    ok = false;
+  }
+  ta.remove();
+  return ok;
+}
+
 function copyTextWithToast(text, label) {
   if (!text) return;
   const msg = "已复制" + (label || "内容") + "到剪贴板。";
+  const fail = () => showToast("复制失败，请手动选中复制。", "error");
+  const fallback = () => { if (fallbackCopyText(text)) showToast(msg, "ok"); else fail(); };
   if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(text).then(() => showToast(msg, "ok")).catch(() => {
-      showToast("复制失败，请手动选中复制。", "error");
-    });
+    navigator.clipboard.writeText(text).then(() => showToast(msg, "ok")).catch(fallback);
     return;
   }
-  const ta = document.createElement("textarea");
-  ta.value = text;
-  ta.style.cssText = "position:fixed;opacity:0;";
-  document.body.appendChild(ta);
-  ta.select();
-  try {
-    document.execCommand("copy");
-    showToast(msg, "ok");
-  } catch (err) {
-    showToast("复制失败，请手动选中复制。", "error");
-  }
-  ta.remove();
+  fallback();
 }
 
 function scrollToElement(node) {

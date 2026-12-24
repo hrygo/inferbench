@@ -3,11 +3,19 @@ set -euo pipefail
 umask 022
 
 # Single-line target-node bootstrap & atomic upgrade with health watchdog + full auto-rollback.
-# Usage: sudo bash bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ> [--node-id <ID>] [--port 8810]
+# Usage: sudo bash bootstrap-agent.sh --control-url <URL> --enroll-code <CODE> --kit-tar <TAR_GZ> [--node-id <ID>] [--port 8810]
 
 CONTROL_URL=""
 CLUSTER_TOKEN=""
+ENROLL_CODE=""
 TOKEN_FILE=""
+TOKEN_STDIN="0"
+DELETE_TOKEN_FILE="0"
+DRY_RUN="0"
+ASSUME_YES="0"
+SKIP_PREFLIGHT="${INFERBENCH_SKIP_REMOTE_PREFLIGHT:-0}"
+UNINSTALL="0"
+PURGE="0"
 KIT_TAR=""
 NODE_ID="$(hostname -s)"
 HOST_IP=""
@@ -29,14 +37,17 @@ SERVICE_MANAGER="auto"
 
 usage() {
   cat <<'EOF'
-Usage: bootstrap-agent.sh --control-url <URL> --token <TOKEN> --kit-tar <TAR_GZ> [options]
+Usage: bootstrap-agent.sh --control-url <URL> [--enroll-code <CODE> | --token-stdin | --token-file <PATH> | --token <TOKEN>] --kit-tar <TAR_GZ> [options]
 
 Options:
+  --enroll-code <CODE>          24h node enrollment code (exchanged for a per-node agent token)
+  --token-stdin                 Read the cluster token from one stdin line (never argv)
+  --token-file <PATH>           Read cluster token from a file
+  --delete-token-file           Remove --token-file after agent.env is written
   --node-id <ID>                Node identifier (default: short hostname)
   --host-ip <IP>                Advertised node IP (default: detected route IP)
   --vendor <hygon|ascend|nvidia> Hardware vendor profile (default: auto-detect)
   --port <PORT>                 Agent listen port (default: 8810)
-  --token-file <PATH>           Read cluster token from a file
   --install-root <DIR>          Versioned install root (default: /opt/inferbench)
   --work-dir <DIR>              Agent job workspace
   --env-dir <DIR>               Environment files directory (default: /etc/inferbench)
@@ -48,6 +59,11 @@ Options:
   --is-control-host             Mark this agent node as co-located with the control plane
   --node-roles <ROLES>          Comma-separated node roles (e.g. control,agent)
   --allow-non-root              Permit custom non-root install paths
+  --dry-run                     Run preflight checks and print installation plan without modifying the host
+  -y, --yes                     Skip interactive confirmation prompts
+  --skip-preflight              Skip remote control-plane reachability/auth preflight
+  --uninstall                   Stop and remove inferbench-agent service and installation links
+  --purge                       With --uninstall, also remove agent work-dir and env files
 EOF
 }
 
@@ -78,7 +94,15 @@ while [[ $# -gt 0 ]]; do
       shift 2
       ;;
     --token) require_arg "$1" "${2:-}"; CLUSTER_TOKEN="$2"; shift 2 ;;
+    --enroll-code) require_arg "$1" "${2:-}"; ENROLL_CODE="$2"; shift 2 ;;
     --token-file) require_arg "$1" "${2:-}"; TOKEN_FILE="$2"; shift 2 ;;
+    --token-stdin) TOKEN_STDIN="1"; shift 1 ;;
+    --delete-token-file) DELETE_TOKEN_FILE="1"; shift 1 ;;
+    --dry-run) DRY_RUN="1"; shift 1 ;;
+    -y|--yes) ASSUME_YES="1"; shift 1 ;;
+    --skip-preflight) SKIP_PREFLIGHT="1"; shift 1 ;;
+    --uninstall) UNINSTALL="1"; shift 1 ;;
+    --purge) PURGE="1"; shift 1 ;;
     --kit-tar) require_arg "$1" "${2:-}"; KIT_TAR="$2"; shift 2 ;;
     --node-id) require_arg "$1" "${2:-}"; NODE_ID="$2"; shift 2 ;;
     --host-ip) require_arg "$1" "${2:-}"; HOST_IP="$2"; shift 2 ;;
@@ -99,6 +123,56 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
+if [[ "$UNINSTALL" == "1" ]]; then
+  if [[ "${EUID:-$(id -u)}" -ne 0 && "$ALLOW_NON_ROOT" != "1" ]]; then
+    echo "ERROR: --uninstall must run as root (re-run with sudo, or pass --allow-non-root)" >&2
+    exit 1
+  fi
+  INSTALL_ROOT="$(absolute_path "$INSTALL_ROOT")"
+  if [[ -z "$ENV_DIR" ]]; then
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then ENV_DIR="/etc/inferbench"; else ENV_DIR="${INSTALL_ROOT}/etc/inferbench"; fi
+  fi
+  if [[ -z "$WORK_DIR" ]]; then
+    if [[ "${EUID:-$(id -u)}" -eq 0 ]]; then WORK_DIR="/var/lib/inferbench-agent"; else WORK_DIR="${INSTALL_ROOT}/agent-state"; fi
+  fi
+  ENV_DIR="$(absolute_path "$ENV_DIR")"
+  WORK_DIR="$(absolute_path "$WORK_DIR")"
+  echo "==> [agent] Uninstalling inferbench-agent (install_root=${INSTALL_ROOT})..."
+  if [[ -x "${INSTALL_ROOT}/bin/inferbench-service" ]]; then
+    "${INSTALL_ROOT}/bin/inferbench-service" agent stop >/dev/null 2>&1 || true
+  fi
+  if [[ "${EUID:-$(id -u)}" -eq 0 ]] && command -v systemctl >/dev/null 2>&1; then
+    systemctl stop inferbench-agent.service 2>/dev/null || true
+    systemctl disable inferbench-agent.service 2>/dev/null || true
+    rm -f /etc/systemd/system/inferbench-agent.service
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+  rm -f "${INSTALL_ROOT}/run/inferbench-agent.pid" "${INSTALL_ROOT}/run/inferbench-agent.manager" "${INSTALL_ROOT}/run/inferbench-agent.env-path"
+  if [[ ! -f "${ENV_DIR}/control.env" ]]; then
+    rm -f "${INSTALL_ROOT}/current" "${INSTALL_ROOT}/bin/inferbench" "${INSTALL_ROOT}/bin/inferbench-service"
+    if [[ -L /usr/local/bin/inferbench ]]; then rm -f /usr/local/bin/inferbench 2>/dev/null || true; fi
+    if [[ -L /usr/local/bin/inferbench-service ]]; then rm -f /usr/local/bin/inferbench-service 2>/dev/null || true; fi
+  fi
+  if [[ "$PURGE" == "1" ]]; then
+    rm -f "${ENV_DIR}/agent.env"
+    rm -rf "$WORK_DIR"
+    if [[ ! -f "${ENV_DIR}/control.env" ]]; then
+      rm -f "${ENV_DIR}/dsh-client.env"
+      rm -rf "${INSTALL_ROOT}/releases"
+    fi
+    echo "OK: inferbench-agent uninstalled and purged (work_dir=${WORK_DIR}, env=${ENV_DIR}/agent.env)"
+  else
+    echo "OK: inferbench-agent stopped and uninstalled (config/data preserved; pass --purge to remove)"
+  fi
+  exit 0
+fi
+
+if [[ -n "$ENROLL_CODE" ]]; then
+  if [[ -n "$CLUSTER_TOKEN" || -n "$TOKEN_FILE" || "$TOKEN_STDIN" == "1" ]]; then
+    echo "ERROR: --enroll-code is mutually exclusive with --token, --token-file, and --token-stdin" >&2
+    exit 2
+  fi
+fi
 if [[ -n "$TOKEN_FILE" ]]; then
   if [[ -n "$CLUSTER_TOKEN" ]]; then
     echo "ERROR: --token and --token-file are mutually exclusive" >&2
@@ -110,18 +184,35 @@ if [[ -n "$TOKEN_FILE" ]]; then
   fi
   CLUSTER_TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
 fi
-if [[ -z "$CLUSTER_TOKEN" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
+if [[ "$TOKEN_STDIN" == "1" ]]; then
+  if [[ -n "$CLUSTER_TOKEN" || -n "$TOKEN_FILE" ]]; then
+    echo "ERROR: --token-stdin is mutually exclusive with --token and --token-file" >&2
+    exit 2
+  fi
+  if [[ -t 0 ]]; then
+    IFS= read -rsp 'InferBench 管理员 Token（不回显）: ' CLUSTER_TOKEN || true
+    printf '\n' >&2
+  else
+    IFS= read -r CLUSTER_TOKEN || true
+  fi
+  CLUSTER_TOKEN="${CLUSTER_TOKEN//[[:space:]]/}"
+  if [[ -z "$CLUSTER_TOKEN" ]]; then
+    echo "ERROR: --token-stdin requires a token line on stdin" >&2
+    exit 2
+  fi
+fi
+if [[ -z "$CLUSTER_TOKEN" && -z "$ENROLL_CODE" && -n "${INFERBENCH_INSTALL_TOKEN:-}" ]]; then
   CLUSTER_TOKEN="$INFERBENCH_INSTALL_TOKEN"
 fi
-if [[ -z "$CLUSTER_TOKEN" && -n "${INFERBENCH_CLUSTER_TOKEN:-}" ]]; then
+if [[ -z "$CLUSTER_TOKEN" && -z "$ENROLL_CODE" && -n "${INFERBENCH_CLUSTER_TOKEN:-}" ]]; then
   CLUSTER_TOKEN="$INFERBENCH_CLUSTER_TOKEN"
 fi
 if [[ -z "$HOST_IP" && -n "${INFERBENCH_HOST_IP:-}" ]]; then
   HOST_IP="$INFERBENCH_HOST_IP"
 fi
 
-if [[ -z "$CONTROL_URL" || -z "$CLUSTER_TOKEN" || -z "$KIT_TAR" ]]; then
-  echo "ERROR: --control-url, --token (or --token-file), and --kit-tar are required" >&2
+if [[ -z "$CONTROL_URL" || ( -z "$CLUSTER_TOKEN" && -z "$ENROLL_CODE" ) || -z "$KIT_TAR" ]]; then
+  echo "ERROR: --control-url, --enroll-code (or --token-stdin / --token-file / --token), and --kit-tar are required" >&2
   exit 2
 fi
 
@@ -160,8 +251,12 @@ case "$SERVICE_MANAGER" in
   auto|systemd|process|none) ;;
   *) echo "ERROR: --service-manager must be auto, systemd, process, or none" >&2; exit 2 ;;
 esac
-if ! [[ "$CLUSTER_TOKEN" =~ ^[A-Za-z0-9._:+/=@~-]+$ ]]; then
+if [[ -n "$CLUSTER_TOKEN" ]] && ! [[ "$CLUSTER_TOKEN" =~ ^[A-Za-z0-9._:+/=@~-]+$ ]]; then
   echo "ERROR: cluster token must contain only URL-safe characters (letters, digits, . _ : + / = @ ~ -)" >&2
+  exit 2
+fi
+if [[ -n "$ENROLL_CODE" ]] && ! [[ "$ENROLL_CODE" =~ ^[A-Za-z0-9._:+/=@~-]+$ ]]; then
+  echo "ERROR: --enroll-code must contain only URL-safe characters" >&2
   exit 2
 fi
 case "$CONTROL_URL" in
@@ -231,6 +326,146 @@ if command -v df >/dev/null 2>&1; then
     exit 1
   fi
 fi
+
+verify_control_token() {
+  local tok="$1"
+  local base="${CONTROL_URL%/}"
+  if command -v curl >/dev/null 2>&1; then
+    local code
+    code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 8 -H "X-Cluster-Token: ${tok}" "${base}/v1/nodes" 2>/dev/null || printf '000')"
+    if [[ "$code" == "200" ]]; then return 0; fi
+    if [[ "$code" == "401" || "$code" == "403" ]]; then return 41; fi
+    return 52
+  fi
+  return 0
+}
+
+verify_or_redeem_enroll_code() {
+  local mode="$1" # verify | redeem
+  local base="${CONTROL_URL%/}"
+  local py_cmd="${2:-${PYTHON_BIN:-python3}}"
+  if [[ ! -x "$py_cmd" ]] && ! command -v "$py_cmd" >/dev/null 2>&1; then
+    py_cmd="python3"
+  fi
+  if [[ "$mode" == "verify" ]]; then
+    if command -v curl >/dev/null 2>&1; then
+      local code
+      code="$(curl -sS -o /dev/null -w '%{http_code}' --connect-timeout 4 --max-time 8 -X POST -H "X-Enrollment-Code: ${ENROLL_CODE}" -H 'Content-Type: application/json' -d '{}' "${base}/v1/nodes/enrollment-codes/verify" 2>/dev/null || printf '000')"
+      if [[ "$code" == "200" ]]; then return 0; fi
+      if [[ "$code" == "401" || "$code" == "403" ]]; then
+        echo "ERROR: 节点注册码无效、已过期、已用尽或已作废，请在 Web UI 重新生成。" >&2
+        return 1
+      fi
+      echo "ERROR: 无法连接控制面 ${CONTROL_URL}（HTTP=${code}），请检查网络与控制面地址。" >&2
+      return 1
+    fi
+    return 0
+  fi
+  local detected_ip="$HOST_IP"
+  if [[ -z "$detected_ip" ]]; then
+    detected_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    [[ -n "$detected_ip" ]] || detected_ip="127.0.0.1"
+  fi
+  local enroll_out=""
+  if command -v "$py_cmd" >/dev/null 2>&1; then
+    if ! enroll_out="$(INFERBENCH_ENROLL_CODE="$ENROLL_CODE" "$py_cmd" - "${base}/v1/nodes/enroll" "$NODE_ID" "$detected_ip" "$ARCH" "$VENDOR" "$AGENT_PORT" <<'PY'
+import json, os, sys, urllib.error, urllib.request
+url, node_id, host_ip, arch, vendor, port = sys.argv[1:7]
+code = os.environ["INFERBENCH_ENROLL_CODE"]
+payload = json.dumps({
+    "node_id": node_id,
+    "host_ip": host_ip,
+    "arch": arch,
+    "vendor": vendor,
+    "agent_port": int(port),
+}).encode("utf-8")
+req = urllib.request.Request(
+    url,
+    data=payload,
+    headers={"Content-Type": "application/json", "X-Enrollment-Code": code},
+    method="POST",
+)
+try:
+    with urllib.request.urlopen(req, timeout=10.0) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+        tok = str(data.get("agent_token") or "").strip()
+        if not tok:
+            sys.stderr.write("ERROR: 控制面未返回节点专属 agent_token\n")
+            sys.exit(1)
+        sys.stdout.write(tok)
+except urllib.error.HTTPError as exc:
+    body = exc.read().decode("utf-8", errors="replace")
+    sys.stderr.write(f"ERROR: 注册码换取节点凭证失败 (HTTP {exc.code}): {body}\n")
+    sys.exit(1)
+except Exception as exc:
+    sys.stderr.write(f"ERROR: 无法连接控制面 {url}: {exc}\n")
+    sys.exit(1)
+PY
+)"; then
+      return 1
+    fi
+  else
+    echo "ERROR: --enroll-code requires python3 to exchange the enrollment code with ${CONTROL_URL}" >&2
+    return 1
+  fi
+  CLUSTER_TOKEN="${enroll_out//[[:space:]]/}"
+  if [[ -z "$CLUSTER_TOKEN" ]]; then
+    echo "ERROR: failed to obtain per-node agent token from ${CONTROL_URL}" >&2
+    return 1
+  fi
+  echo "OK: [agent] 已使用 24h 注册码完成节点注册并换发专属节点 Token"
+}
+
+# Preflight remote control-plane checks (skip in static staging mode --service-manager none or --skip-preflight).
+if [[ "$SKIP_PREFLIGHT" != "1" && ( "$SERVICE_MANAGER" != "none" || "$DRY_RUN" == "1" || -n "$ENROLL_CODE" ) ]]; then
+  if [[ -n "$ENROLL_CODE" ]]; then
+    if [[ "$DRY_RUN" == "1" ]]; then
+      verify_or_redeem_enroll_code verify || exit 1
+    else
+      verify_or_redeem_enroll_code verify || exit 1
+    fi
+  elif [[ "$TOKEN_STDIN" == "1" && -t 0 ]]; then
+    for _retry in 1 2 3; do
+      rc=0
+      verify_control_token "$CLUSTER_TOKEN" || rc=$?
+      if [[ "$rc" -eq 0 ]]; then
+        break
+      elif [[ "$rc" -eq 41 ]]; then
+        echo "WARN: 粘贴的 Token 被控制面拒绝（401/403），可能粘错或误填了个人令牌。" >&2
+        if (( _retry == 3 )); then
+          echo "ERROR: 连续 3 次 Token 校验失败，已中止安装（未改动系统）。" >&2
+          exit 1
+        fi
+        IFS= read -rsp "请重新粘贴 InferBench 管理员 Token（第 $((_retry + 1))/3 次，不回显）: " CLUSTER_TOKEN || true
+        printf '\n' >&2
+        CLUSTER_TOKEN="${CLUSTER_TOKEN//[[:space:]]/}"
+      else
+        echo "WARN: 预检未能连接控制面 ${CONTROL_URL}（将按离线模式继续，请安装后确认网络可达）。" >&2
+        break
+      fi
+    done
+  fi
+fi
+
+if [[ "$DRY_RUN" == "1" ]]; then
+  echo "==> [dry-run] InferBench Agent 安装计划预览（未对本机做任何修改）"
+  echo "    node_id       : ${NODE_ID}"
+  echo "    control_url   : ${CONTROL_URL}"
+  echo "    auth_mode     : $(if [[ -n "$ENROLL_CODE" ]]; then echo '24h enrollment-code -> per-node token'; elif [[ "$TOKEN_STDIN" == "1" ]]; then echo 'token-stdin'; elif [[ -n "$TOKEN_FILE" ]]; then echo "token-file (${TOKEN_FILE})"; else echo 'token'; fi)"
+  echo "    arch / vendor : ${ARCH} / ${VENDOR}"
+  echo "    agent_port    : ${AGENT_PORT}"
+  echo "    install_root  : ${INSTALL_ROOT}"
+  echo "    env_dir       : ${ENV_DIR}"
+  echo "    work_dir      : ${WORK_DIR}"
+  echo "    service_mgr   : ${SERVICE_MANAGER}"
+  echo "    kit_tar       : ${KIT_TAR}"
+  echo "OK: [dry-run] preflight passed"
+  exit 0
+fi
+
+# Enrollment code redemption is deferred until after kit extraction, arch/dependency
+# verification, and port guard checks so we use the kit's bundled Python 3.14 and
+# never burn a single-use code on local pre-install failures.
 
 RELEASES_DIR="${INSTALL_ROOT}/releases"
 REL_DIR="${RELEASES_DIR}/${VERSION}"
@@ -493,6 +728,10 @@ if [[ "$IS_CONTROL_HOST" == "1" && -z "$NODE_ROLES" ]]; then
   NODE_ROLES="control,agent"
 fi
 
+if [[ -n "$ENROLL_CODE" ]]; then
+  verify_or_redeem_enroll_code redeem "$RUNTIME_PYTHON" || rollback
+fi
+
 (
   umask 077
   ENV_TMP="${ENV_FILE}.tmp.$$"
@@ -517,6 +756,10 @@ fi
   chmod 600 "$ENV_TMP"
   mv -f "$ENV_TMP" "$ENV_FILE"
 )
+if [[ "$DELETE_TOKEN_FILE" == "1" && -n "$TOKEN_FILE" && -f "$TOKEN_FILE" ]]; then
+  rm -f "$TOKEN_FILE" || true
+  echo "OK: [agent] 已自动清理临时 Token 文件 ${TOKEN_FILE}"
+fi
 
 if [[ ! -f "${ENV_DIR}/control.env" || ! -f "$CLIENT_ENV_FILE" ]]; then
   (

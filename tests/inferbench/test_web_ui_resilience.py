@@ -223,5 +223,68 @@ process.stdout.write("OK");
         self.assertIn('if (action.startsWith("promote-")) studyRequirePublishOk(result);', source)
 
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_copy_fallback_uses_open_dialog_and_reports_failures(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const state = { copied: "", execResult: true, selected: null };
+function makeTextarea() {
+  return { value: "", style: {}, attrs: {}, parent: null,
+    setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener() {},
+    focus() {},
+    select() { state.selected = this; },
+    setSelectionRange() {},
+    remove() { this.removed = true; if (state.selected === this) state.selected = null; } };
+}
+const toastRegion = { children: [],
+  appendChild(node) { this.children.push(node); node.remove = () => { const i = this.children.indexOf(node); if (i >= 0) this.children.splice(i, 1); }; },
+  get firstElementChild() { return this.children[0] || null; } };
+const dialog = { children: [], appendChild(node) { this.children.push(node); node.parent = dialog; } };
+const body = { children: [], appendChild(node) { this.children.push(node); node.parent = body; } };
+const document = { body,
+  querySelector(sel) { return sel === "dialog[open]" ? dialog : null; },
+  createElement() { return makeTextarea(); },
+  execCommand(cmd) {
+    if (cmd !== "copy") return false;
+    if (!state.execResult) return false;
+    if (state.selected && state.selected.parent === dialog) state.copied = state.selected.value;
+    return true;
+  } };
+const navigator = {};
+const context = { console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error,
+  encodeURIComponent, decodeURIComponent, document, navigator, state: {}, setTimeout, clearTimeout };
+context.window = context;
+context.__toastRegion = toastRegion;
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__copyTest = { copyTextWithToast };", context);
+vm.runInContext("ui.toastRegion = __toastRegion;", context);
+context.__copyTest.copyTextWithToast("secret-token", "个人访问令牌");
+if (state.copied !== "secret-token") throw new Error("modal fallback did not copy the token");
+if (!dialog.children.some((x) => x.value === "secret-token")) throw new Error("fallback textarea was not mounted in the open dialog");
+if (body.children.length) throw new Error("fallback textarea was mounted in the inert body");
+const okToast = toastRegion.children[toastRegion.children.length - 1];
+if (!okToast || okToast.textContent.indexOf("已复制") !== 0) throw new Error("missing success toast");
+state.execResult = false;
+context.__copyTest.copyTextWithToast("another-token", "cmd");
+const errToast = toastRegion.children[toastRegion.children.length - 1];
+if (!errToast || errToast.textContent.indexOf("复制失败") !== 0) throw new Error("failed copy was reported as success");
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "copy_fallback_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-core.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+
 if __name__ == "__main__":
     unittest.main()

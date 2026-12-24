@@ -39,6 +39,76 @@ class TestUnifiedInstallerContract(unittest.TestCase):
             check=False,
         )
 
+    def test_token_stdin_accepts_piped_token_without_argv_or_token_file(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            kit = Path(td) / "placeholder.tar.gz"
+            kit.write_bytes(b"not-a-real-kit")
+            agent = subprocess.run(
+                [
+                    "bash",
+                    str(_AGENT),
+                    "--allow-non-root",
+                    "--control-url",
+                    "http://127.0.0.1:8800",
+                    "--kit-tar",
+                    str(kit),
+                    "--port",
+                    "99999",
+                    "--token-stdin",
+                ],
+                input="admin-token\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(agent.returncode, 2)
+            self.assertIn("--port must be an integer", agent.stderr)
+            self.assertNotIn("admin-token", agent.stderr)
+
+            unified = subprocess.run(
+                [
+                    "bash",
+                    str(_UNIFIED),
+                    "--allow-non-root",
+                    "--kit-tar",
+                    str(kit),
+                    "--mode",
+                    "agent",
+                    "--control-url",
+                    "http://127.0.0.1:8800",
+                    "--agent-port",
+                    "99999",
+                    "--token-stdin",
+                ],
+                input="admin-token\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(unified.returncode, 2)
+            self.assertIn("--agent-port must be an integer", unified.stderr)
+            self.assertNotIn("admin-token", unified.stderr)
+
+            conflict = subprocess.run(
+                ["bash", str(_AGENT), "--allow-non-root", "--token", "x", "--token-stdin"],
+                input="admin-token\n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(conflict.returncode, 2)
+            self.assertIn("mutually exclusive", conflict.stderr)
+
+            empty = subprocess.run(
+                ["bash", str(_AGENT), "--allow-non-root", "--token-stdin"],
+                input="   \n",
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(empty.returncode, 2)
+            self.assertIn("--token-stdin requires a token line on stdin", empty.stderr)
+
     def test_agent_mode_requires_control_url_and_token_before_extracting(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             kit = Path(td) / "placeholder.tar.gz"

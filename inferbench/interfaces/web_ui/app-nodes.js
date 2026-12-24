@@ -15,6 +15,12 @@ let sshTestBusy = false;
 let deleteNodeBusy = false;
 let pendingDeleteNodeId = "";
 let bsTimer = 0;
+let bsKitTouched = false;
+let activeEnrollCode = "";
+let activeEnrollMeta = null;
+let bsOnlinePollTimer = 0;
+let bsBaselineNodeIds = new Set();
+let activeDeployId = "";
 
 function initAddNodeUi() {
   ui.nodeFilters = $("node-filters");
@@ -43,7 +49,18 @@ function initAddNodeUi() {
   ui.bsControlUrl = $("bs-control-url");
   ui.bsKitTar = $("bs-kit-tar");
   ui.bsCmdPreview = $("bootstrap-cmd-preview");
+  ui.bsTokenHint = $("bootstrap-token-hint");
+  ui.bsDownloadFromControl = $("bs-download-from-control");
+  ui.bsEnrollMulti = $("bs-enroll-multi");
+  ui.btnGenEnrollCode = $("btn-gen-enroll-code");
+  ui.btnRevokeEnrollCode = $("btn-revoke-enroll-code");
+  ui.bsEnrollStatus = $("bs-enroll-status");
+  ui.bsOutputTitle = $("bs-output-title");
+  ui.bsOnlineReceipt = $("bs-online-receipt");
   ui.btnCopyBootstrap = $("btn-copy-bootstrap");
+  ui.btnCancelDeploy = $("btn-cancel-deploy");
+  ui.nodeControlUrlWarn = $("node-control-url-warn");
+  ui.bsControlUrlWarn = $("bs-control-url-warn");
   ui.nodeAutoSelectWrap = $("node-auto-select-wrap");
   ui.nodeAutoSelect = $("node-auto-select");
   ui.nodeSshUser = $("node-ssh-user");
@@ -305,6 +322,28 @@ function syncVendorArchSegs() {
   }
 }
 
+function isLoopbackControlUrl(value) {
+  try {
+    const host = String(new URL(String(value || "")).hostname || "").toLowerCase();
+    return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]" || host === "0.0.0.0";
+  } catch (err) {
+    return false;
+  }
+}
+
+function syncControlUrlWarnings() {
+  if (ui.nodeControlUrlWarn) ui.nodeControlUrlWarn.hidden = !isLoopbackControlUrl(ui.nodeControlUrl.value);
+  if (ui.bsControlUrlWarn) ui.bsControlUrlWarn.hidden = !isLoopbackControlUrl(ui.bsControlUrl.value);
+}
+
+function defaultBootstrapKitName(arch) {
+  const want = String(arch || "x86_64").toLowerCase();
+  const list = Array.isArray(cachedAgentPackages) ? cachedAgentPackages : [];
+  const match = list.find((p) => String(p.arch || "").toLowerCase() === want && /\.tar\.gz$/i.test(String(p.filename || "")))
+    || list.find((p) => String(p.arch || "").toLowerCase() === want);
+  return match ? String(match.filename) : ("inferbench-installer-" + want + ".tar.gz");
+}
+
 function setAddNodeMode(mode) {
   addNodeMode = (mode === "manual" || mode === "bootstrap") ? mode : "ssh";
   ui.addNodeModeTabs.querySelectorAll("[data-node-mode]").forEach((btn) => {
@@ -393,6 +432,10 @@ async function loadAgentPackages(selectPath) {
     cachedAgentPackages = Array.isArray(res && res.packages) ? res.packages : [];
   } catch (err) { cachedAgentPackages = []; }
   renderAgentPackageOptions(ui.nodeArchInput.value || "x86_64", selectPath);
+  if (!bsKitTouched) {
+    ui.bsKitTar.value = defaultBootstrapKitName(ui.nodeArchInput.value || "x86_64");
+    if (addNodeMode === "bootstrap") scheduleBootstrapPreview();
+  }
 }
 
 async function handleAgentPackageUpload(file) {
@@ -464,10 +507,19 @@ async function handleTestSshClick() {
     if (res.arch === "x86_64" || res.arch === "aarch64") {
       ui.nodeArchInput.value = res.arch;
       addNodeArchTouched = true;
-      syncVendorArchSegs();
       void loadAgentPackages();
     }
-    if (res.hostname && !ui.nodeHostnameInput.value.trim()) ui.nodeHostnameInput.value = res.hostname;
+    if (res.vendor && (res.vendor === "hygon" || res.vendor === "ascend" || res.vendor === "nvidia" || res.vendor === "cpu")) {
+      ui.nodeVendorInput.value = res.vendor;
+    }
+    if (typeof res.card_count === "number" && res.card_count > 0 && ui.nodeCardsInput) {
+      ui.nodeCardsInput.value = String(res.card_count);
+    }
+    if (res.hostname) {
+      if (!ui.nodeHostnameInput.value.trim()) ui.nodeHostnameInput.value = res.hostname;
+      if (!ui.nodeIdInput.value.trim()) ui.nodeIdInput.value = res.hostname;
+    }
+    syncVendorArchSegs();
     syncSshInstallState();
   } catch (err) {
     setFeedback(ui.sshTestStatus, "SSH 探测失败：" + friendlyError(err), "error");
@@ -475,6 +527,105 @@ async function handleTestSshClick() {
     sshTestBusy = false;
     ui.btnTestSsh.disabled = false;
     setBtnLabel(ui.btnTestSsh, "测试 SSH 连通性");
+  }
+}
+
+function stopBootstrapOnlineWatcher() {
+  if (bsOnlinePollTimer) {
+    window.clearInterval(bsOnlinePollTimer);
+    bsOnlinePollTimer = 0;
+  }
+}
+
+function startBootstrapOnlineWatcher() {
+  stopBootstrapOnlineWatcher();
+  bsBaselineNodeIds = new Set((state.nodes || []).map((n) => String(n.node_id || "")));
+  const targetId = ui.nodeIdInput ? ui.nodeIdInput.value.trim() : "";
+  if (ui.bsOnlineReceipt) {
+    ui.bsOnlineReceipt.textContent = "已复制命令：正在监听目标节点上线状态…";
+    ui.bsOnlineReceipt.hidden = false;
+  }
+  const deadline = Date.now() + 10 * 60 * 1000;
+  bsOnlinePollTimer = window.setInterval(async () => {
+    if (!ui.addNodeDialog || !ui.addNodeDialog.open || Date.now() > deadline) {
+      stopBootstrapOnlineWatcher();
+      return;
+    }
+    try {
+      const nodes = await fetchJson("/v1/nodes");
+      const list = Array.isArray(nodes) ? nodes : [];
+      const matched = list.find((n) => {
+        const nid = String(n.node_id || "");
+        const online = String(n.status || "").toLowerCase() === "online";
+        if (!online) return false;
+        if (targetId) return nid === targetId;
+        return !bsBaselineNodeIds.has(nid);
+      });
+      if (matched) {
+        stopBootstrapOnlineWatcher();
+        if (ui.bsOnlineReceipt) {
+          ui.bsOnlineReceipt.textContent = "节点 " + matched.node_id + " 已成功接入并在线！";
+          ui.bsOnlineReceipt.hidden = false;
+        }
+        showToast("节点已上线：" + matched.node_id, "ok");
+        void refreshAll();
+      }
+    } catch (_err) {
+      // Keep polling quietly while user executes bootstrap command.
+    }
+  }, 3000);
+}
+
+function renderEnrollCodeStatus() {
+  if (!ui.bsEnrollStatus) return;
+  if (!activeEnrollCode || !activeEnrollMeta) {
+    ui.bsEnrollStatus.textContent = "";
+    ui.bsEnrollStatus.hidden = true;
+    if (ui.btnRevokeEnrollCode) ui.btnRevokeEnrollCode.hidden = true;
+    if (ui.bsOutputTitle) ui.bsOutputTitle.textContent = "复制到目标节点执行，按提示粘贴管理员 Token（不回显）";
+    return;
+  }
+  const rem = typeof activeEnrollMeta.remaining_uses === "number" ? activeEnrollMeta.remaining_uses : activeEnrollMeta.max_uses;
+  const exp = activeEnrollMeta.expires_at ? String(activeEnrollMeta.expires_at).replace("T", " ").replace("+00:00", " UTC") : "24 小时内";
+  ui.bsEnrollStatus.textContent = "已启用 24h 注册码（" + (activeEnrollMeta.code_prefix || "ibjoin_...") + " · 剩余可用 " + rem + "/" + activeEnrollMeta.max_uses + " 次 · 有效期至 " + exp + "）";
+  ui.bsEnrollStatus.hidden = false;
+  if (ui.btnRevokeEnrollCode) ui.btnRevokeEnrollCode.hidden = false;
+  if (ui.bsOutputTitle) ui.bsOutputTitle.textContent = "已内嵌 24 小时节点注册码：直接复制到目标节点执行，无需粘贴主密钥";
+}
+
+async function handleGenerateEnrollCode() {
+  if (!state.connected) return;
+  const multi = Boolean(ui.bsEnrollMulti && ui.bsEnrollMulti.checked);
+  if (ui.btnGenEnrollCode) ui.btnGenEnrollCode.disabled = true;
+  try {
+    const res = await fetchJson("/v1/nodes/enrollment-codes", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ttl_hours: 24, max_uses: multi ? 20 : 1, note: multi ? "batch-bootstrap" : "single-bootstrap" })
+    });
+    activeEnrollCode = String((res && res.code) || "");
+    activeEnrollMeta = res || null;
+    renderEnrollCodeStatus();
+    await generateBootstrapCommand();
+    showToast("已生成 24 小时节点注册码并写入命令。", "ok");
+  } catch (err) {
+    showToast("生成注册码失败：" + friendlyError(err), "error");
+  } finally {
+    if (ui.btnGenEnrollCode) ui.btnGenEnrollCode.disabled = false;
+  }
+}
+
+async function handleRevokeEnrollCode() {
+  if (!activeEnrollMeta || !activeEnrollMeta.code_id) return;
+  try {
+    await fetchJson("/v1/nodes/enrollment-codes/" + encodeURIComponent(activeEnrollMeta.code_id), { method: "DELETE" });
+    activeEnrollCode = "";
+    activeEnrollMeta = null;
+    renderEnrollCodeStatus();
+    await generateBootstrapCommand();
+    showToast("已作废当前注册码。", "ok");
+  } catch (err) {
+    showToast("作废注册码失败：" + friendlyError(err), "error");
   }
 }
 
@@ -488,7 +639,9 @@ async function generateBootstrapCommand() {
   const advertisedUrl = (state.health && state.health.control_url) ? String(state.health.control_url).trim() : "";
   const payload = {
     control_url: (ui.bsControlUrl.value.trim() || advertisedUrl || window.location.origin || ""),
-    kit_tar: ui.bsKitTar.value.trim() || ("inferbench-offline-kit-" + (ui.nodeArchInput.value || "x86_64") + ".tar.gz"),
+    kit_tar: ui.bsKitTar.value.trim() || ("inferbench-installer-" + (ui.nodeArchInput.value || "x86_64") + ".tar.gz"),
+    enroll_code: activeEnrollCode || null,
+    download_from_control: Boolean(ui.bsDownloadFromControl && ui.bsDownloadFromControl.checked),
     node_id: ui.nodeIdInput.value.trim() || null,
     host_ip: ui.nodeIpInput.value.trim() || null,
     vendor: ui.nodeVendorInput.value || null,
@@ -500,10 +653,14 @@ async function generateBootstrapCommand() {
       body: JSON.stringify(payload)
     });
     const command = (res && res.command) || "";
-    const hint = res && res.token_setup_hint ? ("\n\n# " + res.token_setup_hint) : "";
-    ui.bsCmdPreview.textContent = command ? (command + hint) : "未能生成命令";
+    ui.bsCmdPreview.textContent = command || "未能生成命令";
+    if (ui.bsTokenHint) {
+      ui.bsTokenHint.textContent = res && res.token_setup_hint ? String(res.token_setup_hint) : "";
+      ui.bsTokenHint.hidden = !ui.bsTokenHint.textContent;
+    }
   } catch (err) {
     ui.bsCmdPreview.textContent = "生成失败：" + friendlyError(err);
+    if (ui.bsTokenHint) { ui.bsTokenHint.textContent = ""; ui.bsTokenHint.hidden = true; }
   }
 }
 
@@ -527,7 +684,15 @@ function openAddNodeDialog(prefillNode, mode) {
   const origin = advertisedOrigin || (/^https?:\/\//i.test(window.location.origin || "") ? window.location.origin : "");
   ui.nodeControlUrl.value = origin;
   ui.bsControlUrl.value = origin;
-  ui.bsKitTar.value = "inferbench-offline-kit-" + ui.nodeArchInput.value + ".tar.gz";
+  bsKitTouched = false;
+  stopBootstrapOnlineWatcher();
+  activeEnrollCode = "";
+  activeEnrollMeta = null;
+  activeDeployId = "";
+  if (ui.bsOnlineReceipt) { ui.bsOnlineReceipt.textContent = ""; ui.bsOnlineReceipt.hidden = true; }
+  if (ui.btnCancelDeploy) ui.btnCancelDeploy.hidden = true;
+  renderEnrollCodeStatus();
+  ui.bsKitTar.value = defaultBootstrapKitName(ui.nodeArchInput.value || "x86_64");
   ui.addNodeError.hidden = true;
   ui.addNodeProgress.hidden = true;
   ui.addNodeSteps.hidden = true;
@@ -535,6 +700,7 @@ function openAddNodeDialog(prefillNode, mode) {
   setFeedback(ui.sshTestStatus, "", null);
   addNodeArchTouched = Boolean(node);
   syncVendorArchSegs();
+  syncControlUrlWarnings();
   setAddNodeMode(mode || (node ? "ssh" : "ssh"));
   ui.addNodeDialog.showModal();
   void loadAgentPackages();
@@ -548,7 +714,7 @@ async function pollDeployJob(deployId) {
     renderDeploySteps(job.phase || "pushing_package");
     ui.addNodeProgress.textContent = job.message || ("部署中：" + (job.phase || ""));
     ui.addNodeProgress.hidden = false;
-    if (job.status === "installed" || job.status === "pushed" || job.status === "failed") return job;
+    if (job.status === "installed" || job.status === "pushed" || job.status === "failed" || job.status === "cancelled") return job;
     await new Promise((r) => window.setTimeout(r, 800));
   }
   throw new Error("推送或安装超时，请稍后检查节点状态。");
@@ -604,10 +770,12 @@ async function handleAddNodeSubmit(ev) {
       return;
     }
     const started = await fetchJson("/v1/nodes/deploy-agent", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(deployPayload) });
+    activeDeployId = started.deploy_id || "";
+    if (ui.btnCancelDeploy) { ui.btnCancelDeploy.hidden = !activeDeployId; ui.btnCancelDeploy.disabled = false; }
     const job = await pollDeployJob(started.deploy_id);
-    if (job.status === "failed") {
+    if (job.status === "failed" || job.status === "cancelled") {
       const failureParts = [job.message, job.error].filter((part) => part && String(part).trim());
-      ui.addNodeError.textContent = shortError(failureParts.join(" · ") || "部署失败");
+      ui.addNodeError.textContent = shortError(failureParts.join(" · ") || (job.status === "cancelled" ? "部署已取消" : "部署失败"));
       ui.addNodeError.hidden = false;
       if (job.output_tail) { ui.addNodeLog.textContent = job.output_tail; ui.addNodeLogWrap.hidden = false; ui.addNodeLogWrap.open = true; }
       return;
@@ -617,7 +785,8 @@ async function handleAddNodeSubmit(ev) {
     if (job.status === "pushed" && job.manual_install_command) {
       ui.nodeActionStatus.classList.add("is-ok");
       ui.nodeActionStatus.innerHTML = esc("安装包已推送至 " + nodeId + "，请执行：") +
-        '<div class="deploy-cmd-box"><code>' + esc(job.manual_install_command) + '</code><button class="btn btn--secondary btn--small" type="button" id="btn-copy-install-cmd">复制命令</button></div>';
+        '<div class="deploy-cmd-box"><code>' + esc(job.manual_install_command) + '</code><button class="btn btn--secondary btn--small" type="button" id="btn-copy-install-cmd">复制命令</button></div>' +
+        (job.message ? '<span class="field-hint" style="display:block">' + esc(job.message) + '</span>' : '');
       const cb = $("btn-copy-install-cmd");
       if (cb) cb.addEventListener("click", () => copyTextWithToast(job.manual_install_command, "安装命令"));
     } else {
@@ -631,6 +800,8 @@ async function handleAddNodeSubmit(ev) {
     ui.addNodeError.hidden = false;
   } finally {
     addNodeBusy = false;
+    activeDeployId = "";
+    if (ui.btnCancelDeploy) ui.btnCancelDeploy.hidden = true;
     ui.nodeSshPassword.value = "";
     ui.btnAddNodeSubmit.disabled = false;
     ui.btnAddNodeCancel.disabled = false;
@@ -792,7 +963,8 @@ function wireAddNodeEvents() {
     if (ev.target && ev.target.name === "arch_seg") {
       ui.nodeArchInput.value = ev.target.value;
       addNodeArchTouched = true;
-      ui.bsKitTar.value = "inferbench-offline-kit-" + ev.target.value + ".tar.gz";
+      bsKitTouched = false;
+      ui.bsKitTar.value = defaultBootstrapKitName(ev.target.value);
       renderAgentPackageOptions(ev.target.value);
       if (addNodeMode === "bootstrap") scheduleBootstrapPreview();
     }
@@ -800,7 +972,35 @@ function wireAddNodeEvents() {
   [ui.nodeIdInput, ui.nodeIpInput, ui.nodePortInput, ui.bsControlUrl, ui.bsKitTar].forEach((inp) => {
     if (inp) inp.addEventListener("input", () => { if (addNodeMode === "bootstrap") scheduleBootstrapPreview(); });
   });
-  ui.btnCopyBootstrap.addEventListener("click", () => copyTextWithToast(ui.bsCmdPreview.textContent, "离线自举命令"));
+  if (ui.bsKitTar) ui.bsKitTar.addEventListener("input", () => { bsKitTouched = true; });
+  [ui.nodeControlUrl, ui.bsControlUrl].forEach((inp) => {
+    if (inp) inp.addEventListener("input", syncControlUrlWarnings);
+  });
+  if (ui.bsDownloadFromControl) ui.bsDownloadFromControl.addEventListener("change", () => {
+    if (ui.bsDownloadFromControl.checked && !activeEnrollCode) {
+      void handleGenerateEnrollCode();
+      return;
+    }
+    if (addNodeMode === "bootstrap") scheduleBootstrapPreview();
+  });
+  if (ui.btnGenEnrollCode) ui.btnGenEnrollCode.addEventListener("click", () => { void handleGenerateEnrollCode(); });
+  if (ui.btnRevokeEnrollCode) ui.btnRevokeEnrollCode.addEventListener("click", () => { void handleRevokeEnrollCode(); });
+  if (ui.btnCancelDeploy) ui.btnCancelDeploy.addEventListener("click", async () => {
+    if (!activeDeployId) return;
+    ui.btnCancelDeploy.disabled = true;
+    try {
+      await fetchJson("/v1/nodes/deploy-agent/" + encodeURIComponent(activeDeployId) + "/cancel", { method: "POST" });
+      showToast("已发送取消部署请求。", "ok");
+    } catch (err) {
+      showToast("取消部署失败：" + friendlyError(err), "error");
+      ui.btnCancelDeploy.disabled = false;
+    }
+  });
+  if (ui.addNodeDialog) ui.addNodeDialog.addEventListener("close", stopBootstrapOnlineWatcher);
+  ui.btnCopyBootstrap.addEventListener("click", () => {
+    copyTextWithToast(ui.bsCmdPreview.textContent, "离线自举命令");
+    startBootstrapOnlineWatcher();
+  });
   ui.btnUploadAgentPkg.addEventListener("click", () => { if (!pkgUploadBusy && !addNodeBusy) ui.nodePackageFile.click(); });
   ui.nodePackageFile.addEventListener("change", () => { const f = ui.nodePackageFile.files && ui.nodePackageFile.files[0]; if (f) void handleAgentPackageUpload(f); });
   ui.btnTestSsh.addEventListener("click", () => { void handleTestSshClick(); });
