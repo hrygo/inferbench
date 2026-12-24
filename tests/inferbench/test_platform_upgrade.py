@@ -32,6 +32,7 @@ def _build_installer_tarball(
     version: str = "1.7.0",
     arch: str | None = None,
     extra_entries: dict[str, bytes] | None = None,
+    symlinks: dict[str, str] | None = None,
 ) -> bytes:
     buf = io.BytesIO()
     manifest = {
@@ -53,6 +54,11 @@ def _build_installer_tarball(
             info = tarfile.TarInfo(name=name)
             info.size = len(data)
             tf.addfile(info, io.BytesIO(data))
+        for name, target in (symlinks or {}).items():
+            info = tarfile.TarInfo(name=name)
+            info.type = tarfile.SYMTYPE
+            info.linkname = target
+            tf.addfile(info)
     return buf.getvalue()
 
 
@@ -148,6 +154,34 @@ def test_b1_installer_upload_validation_and_rbac(tmp_path: Path) -> None:
         body = r_list.json()
         assert body["host_arch"] == arch
         assert any(p["filename"] == good_name for p in body["packages"])
+
+        # Canonical runtimes contain internal relative symlinks (e.g. terminfo aliases)
+        link_name = f"inferbench-installer-{arch}-1.7.1.tar.gz"
+        internal_link_bytes = _build_installer_tarball(
+            version="1.7.1",
+            arch=arch,
+            symlinks={"runtime/share/terminfo/1/1178": "../2/1178"},
+        )
+        r_link_ok = client.post(
+            f"/v1/system/installer-packages/upload?filename={link_name}",
+            headers={"X-Cluster-Token": "cluster-secret-token"},
+            content=internal_link_bytes,
+        )
+        assert r_link_ok.status_code == 200, r_link_ok.text
+
+        # A symlink that escapes the archive root is still rejected with 422
+        external_link_bytes = _build_installer_tarball(
+            version="1.7.2",
+            arch=arch,
+            symlinks={"runtime/share/terminfo/1/1178": "../../../../../../etc/passwd"},
+        )
+        r_link_escape = client.post(
+            f"/v1/system/installer-packages/upload?filename=inferbench-installer-{arch}-1.7.2.tar.gz",
+            headers={"X-Cluster-Token": "cluster-secret-token"},
+            content=external_link_bytes,
+        )
+        assert r_link_escape.status_code == 422
+        assert r_link_escape.json()["code"] == "UNSAFE_ARCHIVE_SYMLINK"
 
         # Uploading All-in-One installer to Agent package endpoint is rejected with 422
         r_wrong_ep = client.post(

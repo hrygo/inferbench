@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import platform
+import posixpath
 import re
 import shlex
 import shutil
@@ -96,8 +97,23 @@ def _inspect_installer_tarball(path: Path, *, expected_arch: str | None = None) 
                     status_code=422,
                 )
             if member.issym() or member.islnk():
-                link_target = Path(member.linkname)
-                if link_target.is_absolute() or ".." in link_target.parts:
+                link_target = member.linkname
+                if member.issym():
+                    # Symlink targets are relative to the link's directory. Canonical
+                    # runtimes contain internal symlinks with ".." (e.g. terminfo
+                    # aliases), so allow them only when they stay inside the archive.
+                    base = posixpath.dirname(member.name)
+                    resolved_target = posixpath.normpath(posixpath.join(base, link_target))
+                else:
+                    resolved_target = posixpath.normpath(link_target)
+                escapes_archive = (
+                    not link_target
+                    or posixpath.isabs(link_target)
+                    or resolved_target == ".."
+                    or resolved_target.startswith("../")
+                    or resolved_target.startswith("/")
+                )
+                if escapes_archive:
                     raise PlatformUpgradeError(
                         "UNSAFE_ARCHIVE_SYMLINK",
                         f"Installer archive contains unsafe link target: {member.name}",
