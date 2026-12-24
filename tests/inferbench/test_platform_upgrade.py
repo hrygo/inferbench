@@ -1323,3 +1323,191 @@ def test_r2_nit_upload_file_stream_http_chunks_and_error(tmp_path: Path, monkeyp
     except ControlApiError as exc:
         assert exc.status_code == 422
         assert "bad archive" in str(exc)
+
+
+def test_r3_reconcile_live_lock_dead_timeout_fallback_order_and_rollback_strict(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import fcntl
+    import os
+    import subprocess
+    import sys
+
+    svc = _make_service(tmp_path)
+    state_file = tmp_path / "control" / "platform_upgrade_state.json"
+
+    # 1. Live worker holding flock even past stale_timeout_sec must NOT be force-failed
+    upgrade_id = "plat_slow_live_1"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id,
+                "status": "running",
+                "phase": "launching",
+                "target_version": "9.9.9",
+                "started_at": "2020-01-01T00:00:00+00:00",
+                "updated_at": "2020-01-01T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    lock_path = svc.platform_upgrade._worker_lock_path(upgrade_id)
+    with lock_path.open("a+", encoding="utf-8") as lock_fh:
+        fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            svc.reconcile_platform_upgrade_on_startup()
+            st = svc.get_platform_upgrade_status()
+            assert st["status"] == "running"
+            assert st["phase"] == "control_restarted_awaiting_finalize"
+        finally:
+            fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+
+    # 2. Once worker is dead (lock released) and past stale_timeout_sec, get_platform_upgrade_status
+    # reconciles it to failed (UPGRADE_TIMEOUT) without needing a Control Plane restart
+    st_dead = svc.get_platform_upgrade_status()
+    assert st_dead["status"] == "failed"
+    assert st_dead["error_code"] == "UPGRADE_TIMEOUT"
+    assert st_dead["active"] is False
+
+    # 3. _apply_fallback_if_present must NOT unlink fallback file if _save_state fails
+    fb_uid = "plat_fb_save_fail"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": fb_uid,
+                "status": "running",
+                "phase": "launching",
+                "target_version": "1.7.0",
+                "started_at": "2026-12-25T00:00:00+00:00",
+                "updated_at": "2026-12-25T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fb_path = svc.platform_upgrade._worker_fallback_path(fb_uid)
+    fb_path.write_text(json.dumps({"upgrade_id": fb_uid, "status": "failed", "error_code": "X"}), encoding="utf-8")
+    real_save = svc.platform_upgrade._save_state
+    monkeypatch.setattr(svc.platform_upgrade, "_save_state", lambda _s: (_ for _ in ()).throw(OSError("disk full")))
+    try:
+        svc.get_platform_upgrade_status()
+        raise AssertionError("Expected OSError")
+    except OSError:
+        pass
+    assert fb_path.is_file(), "fallback file must remain on disk if _save_state fails"
+    monkeypatch.setattr(svc.platform_upgrade, "_save_state", real_save)
+    st_ok = svc.get_platform_upgrade_status()
+    assert st_ok["status"] == "failed"
+    assert not fb_path.exists()
+
+    # 4. Interrupted rollback (no OK marker) must stay 'failed', NOT falsely report 'rolled_back'
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18803")
+    fake_killed_rb = (
+        "#!/usr/bin/env bash\n"
+        "echo 'WARN: All-in-One installation did not complete; rolling back control plane and local agent...' >&2\n"
+        "exit 137\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_killed_rb},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_killed_rb"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker_killed_rb.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+    site_dir = tmp_path / "site_killed_rb"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import io, urllib.error, urllib.request\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b''))\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(worker_path)],
+        env={**os.environ, "PYTHONPATH": str(site_dir)},
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 1
+    fb_killed = json.loads(Path(str(cfg["fallback_file"])).read_text(encoding="utf-8"))
+    assert fb_killed["status"] == "failed"
+    assert fb_killed["error_code"] == "INSTALLER_FAILED"
+
+
+def test_r3_cli_wait_allow_idle_and_stream_upload_json_or_early_reject(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import http.client
+
+    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
+
+    # 1. wait_platform_upgrade(allow_idle=False) keeps polling past transient 'idle'
+    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
+    seq = [{"status": "idle"}, {"status": "running"}, {"status": "succeeded"}]
+    client.get_platform_upgrade_status = lambda: seq.pop(0)  # type: ignore[method-assign]
+    res = client.wait_platform_upgrade(max_wait=5.0, poll_interval_sec=0.01, allow_idle=False)
+    assert res["status"] == "succeeded"
+
+    # 2. upload_file_stream converts non-JSON 200 body to ControlApiError & surfaces early 413 on BrokenPipeError
+    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
+    pkg.write_bytes(b"x" * (2 * 1024 * 1024))
+    mode = {"scenario": "bad_json"}
+
+    class _FakeResp:
+        def __init__(self, status: int, body: bytes, reason: str = "OK") -> None:
+            self.status = status
+            self.reason = reason
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+    class _FakeConn:
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            pass
+
+        def putrequest(self, method: str, target: str) -> None:
+            pass
+
+        def putheader(self, key: str, value: str) -> None:
+            pass
+
+        def endheaders(self) -> None:
+            pass
+
+        def send(self, data: bytes) -> None:
+            if mode["scenario"] == "early_413":
+                raise BrokenPipeError("server closed connection")
+
+        def getresponse(self) -> _FakeResp:
+            if mode["scenario"] == "early_413":
+                return _FakeResp(413, b'{"message": "too large"}', "Payload Too Large")
+            return _FakeResp(200, b"<html>proxy error</html>", "OK")
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(http.client, "HTTPConnection", _FakeConn)
+    try:
+        client.upload_installer_package(pkg)
+        raise AssertionError("Expected ControlApiError for non-JSON 200")
+    except ControlApiError as exc:
+        assert exc.status_code == 200
+        assert "Invalid JSON response" in str(exc)
+
+    mode["scenario"] = "early_413"
+    try:
+        client.upload_installer_package(pkg)
+        raise AssertionError("Expected ControlApiError 413 on BrokenPipeError")
+    except ControlApiError as exc:
+        assert exc.status_code == 413
+        assert "too large" in str(exc)
+

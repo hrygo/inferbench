@@ -214,12 +214,18 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
         result = client.start_platform_upgrade(payload)
         waited = bool(args.wait)
         if waited:
-            result = client.wait_platform_upgrade(max_wait=float(args.max_wait))
+            result = client.wait_platform_upgrade(
+                max_wait=float(args.max_wait),
+                allow_idle=False,
+            )
         return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=False)
     if action == "platform-upgrade-status":
         waited = bool(args.wait)
         if waited:
-            result = client.wait_platform_upgrade(max_wait=float(args.max_wait))
+            result = client.wait_platform_upgrade(
+                max_wait=float(args.max_wait),
+                allow_idle=True,
+            )
         else:
             result = client.get_platform_upgrade_status()
         return result, _platform_upgrade_exit_code(result, waited=waited, allow_idle=True)

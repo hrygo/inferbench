@@ -262,7 +262,8 @@ class PlatformUpgradeService:
             return None
         try:
             raw = json.loads(self._state_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except (OSError, ValueError) as exc:
+            logger.warning("Failed to read platform upgrade state %s: %s", self._state_path, exc)
             return None
         return dict(raw) if isinstance(raw, dict) else None
 
@@ -477,7 +478,16 @@ class PlatformUpgradeService:
         allow_downgrade = bool(payload.get("allow_downgrade", False))
         auto_upgrade_agents = bool(payload.get("auto_upgrade_agents", False))
         canary_first = bool(payload.get("canary_first", True))
-        max_concurrency = max(1, min(8, int(payload.get("max_concurrency", 2))))
+        try:
+            max_concurrency = max(1, min(8, int(payload.get("max_concurrency", 2))))
+            drain_timeout_sec = max(10, min(7200, int(payload.get("drain_timeout_sec", 600))))
+            failure_threshold = max(1, min(100, int(payload.get("failure_threshold", 2))))
+        except (TypeError, ValueError) as exc:
+            raise PlatformUpgradeError(
+                "INVALID_REQUEST",
+                f"Invalid numeric upgrade parameter: {exc}",
+                status_code=422,
+            ) from exc
         raw_busy_policy = str(payload.get("busy_policy") or "drain_wait").strip().lower()
         busy_policy = "drain_wait" if raw_busy_policy == "drain" else raw_busy_policy
         if busy_policy not in {"drain_wait", "skip"}:
@@ -486,10 +496,14 @@ class PlatformUpgradeService:
                 f"Unsupported busy_policy: {raw_busy_policy} (must be 'drain_wait' or 'skip')",
                 status_code=422,
             )
-        drain_timeout_sec = max(10, min(7200, int(payload.get("drain_timeout_sec", 600))))
-        failure_threshold = max(1, min(100, int(payload.get("failure_threshold", 2))))
 
         with self._lock:
+            cur_state = self._load_state()
+            if cur_state and str(cur_state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+                now_dt = datetime.now(timezone.utc)
+                now_iso = now_dt.isoformat(timespec="seconds")
+                if self._apply_fallback_if_present(cur_state, now_iso=now_iso) is None:
+                    self._reconcile_dead_timed_out_state(cur_state, now_dt=now_dt)
             if self.is_active():
                 raise PlatformUpgradeError(
                     "PLATFORM_UPGRADE_IN_PROGRESS",
@@ -598,14 +612,20 @@ class PlatformUpgradeService:
             self._launcher_fn(dict(state), package_path)
         except Exception as exc:
             with self._lock:
-                failed = dict(state)
-                failed["status"] = "failed"
-                failed["phase"] = "launch_failed"
-                failed["error_code"] = "UPGRADE_LAUNCH_FAILED"
-                failed["error_message"] = str(exc)
-                failed["updated_at"] = _now_iso()
-                failed["finished_at"] = failed["updated_at"]
-                self._save_state(failed)
+                current = self._load_state()
+                if (
+                    current
+                    and str(current.get("upgrade_id") or "") == upgrade_id
+                    and str(current.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES
+                ):
+                    failed = dict(current)
+                    failed["status"] = "failed"
+                    failed["phase"] = "launch_failed"
+                    failed["error_code"] = "UPGRADE_LAUNCH_FAILED"
+                    failed["error_message"] = str(exc)
+                    failed["updated_at"] = _now_iso()
+                    failed["finished_at"] = failed["updated_at"]
+                    self._save_state(failed)
             raise PlatformUpgradeError(
                 "UPGRADE_LAUNCH_FAILED",
                 f"Failed to launch detached platform upgrade worker: {exc}",
@@ -799,12 +819,7 @@ class PlatformUpgradeService:
             "    os.replace(tmp, fallback_file)\n"
             "    _chown_to_control_owner(fallback_file)\n\n"
             "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
-            "    if 'OK: coordinated rollback completed' in output_tail:\n"
-            "        return True\n"
-            "    return (\n"
-            "        'rolling back control plane and local agent' in output_tail\n"
-            "        and 'coordinated rollback failed' not in output_tail\n"
-            "    )\n\n"
+            "    return 'OK: coordinated rollback completed' in output_tail\n\n"
             "def main() -> int:\n"
             "    upgrade_id = str(CFG['upgrade_id'])\n"
             "    package_path = Path(str(CFG['package_path']))\n"
@@ -1020,23 +1035,31 @@ class PlatformUpgradeService:
         )
         self._prune_old_worker_logs()
         config = self._build_worker_config(state, package_path, detached_as_root=detached_as_root)
+        private_flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0)
         token_file = Path(str(config["token_file"]))
-        token_file.write_text(self._cluster_token, encoding="utf-8")
+        tok_fd = os.open(str(token_file), private_flags, 0o600)
         try:
-            os.chmod(token_file, 0o600)
+            os.fchmod(tok_fd, 0o600)
         except OSError:
             pass
+        with os.fdopen(tok_fd, "w", encoding="utf-8") as tfh:
+            tfh.write(self._cluster_token)
 
         # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
         lock_path = Path(str(config["lock_file"]))
         try:
-            lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+            lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
             os.close(lock_fd)
         except OSError:
             pass
 
-        helper_path.write_text(self._render_worker_script(config), encoding="utf-8")
-        os.chmod(helper_path, 0o700)
+        helper_fd = os.open(str(helper_path), private_flags, 0o700)
+        try:
+            os.fchmod(helper_fd, 0o700)
+        except OSError:
+            pass
+        with os.fdopen(helper_fd, "w", encoding="utf-8") as hfh:
+            hfh.write(self._render_worker_script(config))
 
         if has_systemd and systemd_run_bin and shutil.which("systemctl"):
             unit_name = f"inferbench-plat-{upgrade_id}.service"
@@ -1153,14 +1176,18 @@ class PlatformUpgradeService:
             fb = json.loads(fb_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             fb = None
-        try:
-            fb_path.unlink(missing_ok=True)
-        except OSError:
-            pass
         if not isinstance(fb, dict):
+            try:
+                fb_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             return None
         status = str(fb.get("status") or "").strip().lower()
         if status not in TERMINAL_PLATFORM_UPGRADE_STATUSES:
+            try:
+                fb_path.unlink(missing_ok=True)
+            except OSError:
+                pass
             return None
         state["status"] = status
         state["phase"] = "completed_fallback" if status == "succeeded" else status
@@ -1174,11 +1201,57 @@ class PlatformUpgradeService:
         if status == "succeeded":
             self._maybe_trigger_agent_ota(state)
         self._save_state(state)
+        try:
+            fb_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         self._emit(
             "platform_upgrade_reconciled",
             upgrade_id=upgrade_id,
             status=status,
             rollout_id=state.get("rollout_id"),
+        )
+        return dict(state)
+
+    def _elapsed_since_start(self, state: Mapping[str, Any], now_dt: datetime) -> float:
+        started_raw = str(state.get("started_at") or "")
+        if not started_raw:
+            return 0.0
+        try:
+            dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return max(0.0, (now_dt - dt).total_seconds())
+        except ValueError:
+            return self._stale_timeout_sec + 1.0
+
+    def _reconcile_dead_timed_out_state(
+        self,
+        state: dict[str, Any],
+        *,
+        now_dt: datetime,
+    ) -> dict[str, Any] | None:
+        upgrade_id = str(state.get("upgrade_id") or "").strip()
+        if upgrade_id and self._is_worker_lock_held(upgrade_id):
+            return None
+        elapsed = self._elapsed_since_start(state, now_dt)
+        if elapsed < self._stale_timeout_sec:
+            return None
+        now_iso = now_dt.isoformat(timespec="seconds")
+        target_version = str(state.get("target_version") or "")
+        state["status"] = "failed"
+        state["phase"] = "reconciled_timeout"
+        state["error_code"] = "UPGRADE_TIMEOUT"
+        state["error_message"] = (
+            f"Platform upgrade worker exited or timed out without reaching {target_version} (current {__version__})"
+        )
+        state["updated_at"] = now_iso
+        state["finished_at"] = now_iso
+        self._save_state(state)
+        self._emit(
+            "platform_upgrade_reconciled",
+            upgrade_id=upgrade_id,
+            status="failed",
         )
         return dict(state)
 
@@ -1199,20 +1272,9 @@ class PlatformUpgradeService:
             if fallback_applied is not None:
                 return fallback_applied
 
-            started_raw = str(state.get("started_at") or "")
-            elapsed = 0.0
-            if started_raw:
-                try:
-                    dt = datetime.fromisoformat(started_raw.replace("Z", "+00:00"))
-                    if dt.tzinfo is None:
-                        dt = dt.replace(tzinfo=timezone.utc)
-                    elapsed = max(0.0, (now_dt - dt).total_seconds())
-                except ValueError:
-                    elapsed = self._stale_timeout_sec + 1.0
-
-            # 2. If the detached worker is still running (e.g., All-in-One step [2/3]/[3/3]/[finalize]),
-            # DO NOT prematurely mark succeeded or trigger Agent OTA; wait for worker finalize.
-            if upgrade_id and self._is_worker_lock_held(upgrade_id) and elapsed < self._stale_timeout_sec:
+            # 2. If the detached worker is still running (holding flock), NEVER force-fail or
+            # prematurely mark succeeded — wait for its finalize callback.
+            if upgrade_id and self._is_worker_lock_held(upgrade_id):
                 state["phase"] = "control_restarted_awaiting_finalize"
                 state["updated_at"] = now_iso
                 self._save_state(state)
@@ -1235,31 +1297,21 @@ class PlatformUpgradeService:
                 )
                 return dict(state)
 
-            if elapsed >= self._stale_timeout_sec:
-                state["status"] = "failed"
-                state["phase"] = "reconciled_timeout"
-                state["error_code"] = "UPGRADE_TIMEOUT"
-                state["error_message"] = (
-                    f"Control Plane restarted at version {__version__} without reaching {target_version}"
-                )
-                state["updated_at"] = now_iso
-                state["finished_at"] = now_iso
-                self._save_state(state)
-                self._emit(
-                    "platform_upgrade_reconciled",
-                    upgrade_id=upgrade_id,
-                    status="failed",
-                )
-                return dict(state)
-            return None
+            return self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
 
     def get_platform_upgrade_status(self) -> dict[str, Any]:
         with self._lock:
             state = self._load_state()
             if state and str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
-                applied = self._apply_fallback_if_present(state, now_iso=_now_iso())
+                now_dt = datetime.now(timezone.utc)
+                now_iso = now_dt.isoformat(timespec="seconds")
+                applied = self._apply_fallback_if_present(state, now_iso=now_iso)
                 if applied is not None:
                     state = applied
+                else:
+                    timed_out = self._reconcile_dead_timed_out_state(state, now_dt=now_dt)
+                    if timed_out is not None:
+                        state = timed_out
         if not state:
             return {
                 "status": "idle",

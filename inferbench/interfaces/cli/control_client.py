@@ -251,17 +251,34 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
             for key, value in headers.items():
                 conn.putheader(key, value)
             conn.endheaders()
+            send_exc: OSError | None = None
             with file_path.open("rb") as fh:
                 while True:
                     chunk = fh.read(chunk_size)
                     if not chunk:
                         break
-                    conn.send(chunk)
-            resp = conn.getresponse()
+                    try:
+                        conn.send(chunk)
+                    except (BrokenPipeError, ConnectionResetError) as exc:
+                        send_exc = exc
+                        break
+            try:
+                resp = conn.getresponse()
+            except (http.client.HTTPException, OSError) as exc:
+                if send_exc is not None:
+                    raise ControlApiError(0, str(send_exc)) from send_exc
+                raise ControlApiError(0, str(exc)) from exc
             raw = resp.read().decode("utf-8", errors="replace")
             if resp.status < 200 or resp.status >= 300:
                 raise ControlApiError(resp.status, raw.strip() or resp.reason)
-            return json.loads(raw) if raw.strip() else {}
+            if send_exc is not None:
+                raise ControlApiError(0, str(send_exc)) from send_exc
+            if not raw.strip():
+                return {}
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ControlApiError(resp.status, f"Invalid JSON response: {raw.strip()[:200]}") from exc
         except ControlApiError:
             raise
         except (http.client.HTTPException, OSError) as exc:
@@ -380,12 +397,13 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
         *,
         max_wait: float = 90.0,
         poll_interval_sec: float = 2.0,
+        allow_idle: bool = True,
     ) -> dict[str, Any]:
         """Poll Control Plane platform upgrade status, tolerating restart reconnects."""
 
         clamped = min(900.0, max(0.5, float(max_wait)))
         deadline = time.monotonic() + clamped
-        terminal = {"succeeded", "failed", "rolled_back", "idle"}
+        terminal = {"succeeded", "failed", "rolled_back"} | ({"idle"} if allow_idle else set())
         last_state: dict[str, Any] = {"status": "restarting", "active": True}
         while True:
             try:
