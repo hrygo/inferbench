@@ -323,6 +323,10 @@ def test_analyzer_picks_latest_artifact_per_member_path() -> None:
         assert analyzed["intel_result_count"] == 1
         assert analyzed["intel_results"][0]["passed_count"] == 1
         assert analyzed["intel_results"][0]["empty_content_count"] == 0
+        assert analyzed["intel_results"][0]["intel_score"] == 100.0
+        assert json.loads(analyzed["intel_results"][0]["breakdown_json"])["dimensions"] == {
+            "general_reasoning": {"total": 1, "passed": 1, "pass_rate": 1.0}
+        }
 
 
 def test_allow_artifact_upgrade_appends_without_mutating_round() -> None:
@@ -414,6 +418,7 @@ def test_allow_artifact_upgrade_appends_without_mutating_round() -> None:
         analyzed = WarehouseAnalyzer(wh, vault).analyze_round(ruid)
         assert analyzed["intel_results"][0]["passed_count"] == 1
         assert analyzed["intel_results"][0]["empty_content_count"] == 0
+        assert analyzed["intel_results"][0]["intel_score"] == 100.0
 
 
 def test_allow_artifact_upgrade_compares_hw_observation_physically() -> None:
