@@ -1,6 +1,6 @@
 ---
 name: inferbench-fleet
-description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 连通预检、一键部署、自举命令生成、心跳与时钟漂移治理、S0 预检、活体模型探活、独占租约与节点删除（Hygon BW1100 / Ascend 910B3）。支持 100% 脱离 Web UI 通过 Control Plane HTTP API（`inferbench api` 可选）完成全部节点操作；不负责实验矩阵设计、实时遥测曲线（转 $inferbench-observability）或离线分析。
+description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 连通预检、一键部署、自举命令生成、版本漂移扫描与免 SSH 原生批量 OTA（金丝雀/受控并发/失败熔断）、心跳与时钟漂移治理、S0 预检、活体模型探活、独占租约与节点删除（Hygon BW1100 / Ascend 910B3）。支持 100% 脱离 Web UI 通过 Control Plane HTTP API（`inferbench api` 可选）完成全部节点操作；不负责实验矩阵设计、实时遥测曲线（转 $inferbench-observability）或离线分析。
 ---
 
 # InferBench 节点舰队与租约治理（HTTP API 并行，CLI 可选）
@@ -24,6 +24,11 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 | 发起 SSH 一键部署 | `POST /v1/nodes/deploy-agent` | `inferbench api deploy-agent --node-id <id> --host-ip <ip> --ssh-user <u> --wait` |
 | 查询部署任务状态 | `GET /v1/nodes/deploy-agent/{deploy_id}` | `inferbench api deploy-status --deploy-id <did>` |
 | 删除节点（租约保护） | `DELETE /v1/nodes/{node_id}` | `inferbench api delete-node --node-id <id>` |
+| 查看版本漂移与升级计划 | `GET /v1/nodes/upgrade-plan` | `inferbench api upgrade-plan [--target-version <ver>] [--allow-downgrade]` |
+| 发起批量 OTA 批次 | `POST /v1/nodes/upgrade-rollouts` | `inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2 [--busy-policy skip\|drain_wait] [--wait]` |
+| 列出升级批次 | `GET /v1/nodes/upgrade-rollouts` | `inferbench api list-upgrade-rollouts [--limit N] [--offset N]` |
+| 查询批次详情 | `GET /v1/nodes/upgrade-rollouts/{rollout_id}` | `inferbench api get-upgrade-rollout --rollout-id <id> [--wait]` |
+| 干预批次 | `POST /v1/nodes/upgrade-rollouts/{rollout_id}/{action}` | `inferbench api upgrade-rollout-action --rollout-id <id> --action pause\|resume\|cancel\|retry-failed` |
 
 ## 2. Canonical 完整 Agent 种子与上传契约
 
@@ -94,7 +99,35 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
 3. 返回的命令带 `--token-stdin`：在目标节点执行后会提示粘贴管理员 Token（不回显；即控制面 `control.env` 的 `INFERBENCH_CLUSTER_TOKEN`，非个人令牌），直接粘贴即可，**无需手工创建 token 文件**，token 只经 stdin 传入。自动化脚本仍可用 `--token-stdin` 管道或 `--token-file <PATH>`；不要用 `--token` 把明文放进命令行历史或日志。
 
-## 5. 在线核验与租约保护
+## 5. 存量 Agent 批量 OTA（免 SSH 原生单通道，v1.6.0+）
+
+面向已安装并在线纳管的 `v1.6.0+` Node Agent，Control Plane 提供版本漂移扫描与批量滚动 OTA，无需逐台 SSH 也没有任何 SSH 密码输入。`upgrade-plan` 及全部升级批次接口使用管理员 Token；`POST /v1/nodes/upgrade-rollouts` 还必须带 `X-Actor` 与 `Idempotency-Key`（同键同载荷幂等返回既有批次，不同载荷返回 `409 IDEMPOTENCY_CONFLICT`）。
+
+```bash
+# 1) 只读扫描：packages 摘要与 nodes 分类（eligible / up_to_date / ahead / co_located / offline / blocked + busy）
+inferbench api upgrade-plan
+
+# 2) 向用户展示计划与批次参数并获确认后创建批次（默认金丝雀先升 1 台 + 并发 2 + 跳过忙节点 + 遇错暂停）
+inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2 \
+  --busy-policy skip --failure-threshold 1
+# 也可指定 --node-id <id>（可重复）或 --busy-policy drain_wait --drain-timeout-sec 1800
+
+# 3) 轮询批次（单次 --wait <= 95s；partial_failed / cancelled 时退出码 1）
+inferbench api get-upgrade-rollout --rollout-id upg_<id> --wait
+inferbench api list-upgrade-rollouts --limit 20
+
+# 4) 按状态干预：pause / resume / cancel / retry-failed
+inferbench api upgrade-rollout-action --rollout-id upg_<id> --action retry-failed
+```
+
+- **节点分类**：`eligible` 为在线、非同宿、版本落后且目标架构存在匹配 canonical 完整 Agent 包；`up_to_date` / `ahead` 默认不选（`ahead` 仅 `allow_downgrade=true` 可显式选中）；`co_located` 随控制面原子升级、不纳入独立 OTA；`offline` 需上线后重试或走既有单机 SSH 部署；`blocked` 为缺少匹配目标版本完整包的架构。
+- **租约与排空**：`skip`（默认）跳过持有活跃租约或运行中压测的节点；`drain_wait` 通过 CAS 排空锁拒绝新实验规划（`409 NodeDrainingError`），等待活跃租约自然释放，超时转 `skipped`（不计入失败熔断）。无强抢租约开关，禁止用 OTA 中断在途压测。
+- **滚动与熔断**：`canary_first` 首台 `succeeded` 后才放开并发（`max_concurrency` 1..8）；金丝雀 `skipped` 自动顺延下一台；金丝雀 `failed`/`rolled_back` 无论 `failure_threshold` 为何立即 `paused`（`canary_failed`）。`failure_threshold` 仅统计 `failed`+`rolled_back` 且只对 `running` 生效，不覆盖 `cancelling`；`cancel` 进入 `cancelling`，在途任务收敛后转 `cancelled`；`retry-failed` 轮换新 `upgrade_id` 并递增 `attempt_count`。
+- **同宿与离线边界**：同宿控制面节点（`is_control_host=true` / `co_located`）直接调用 `/v1/self-upgrade` 会返回 `409 CO_LOCATED_CONTROL_HOST`，只能随控制面安装器升级；离线节点无法 OTA，待上线后重试或复用既有单机 `deploy-agent` / `bootstrap` 入口。
+- **Web UI**：「节点管理」顶部版本漂移横幅（`控制面 v<ver> · N/M 台节点可一键升级`）与「一键批量更新 Agent」两阶段确认弹窗（按「可一键 OTA / 当前实验中 / 离线·阻塞 / 同宿随控制面同步」分组，无 SSH 密码输入框）；进度看板经 SSE 刷新阶段、尝试次数与脱敏日志，并提供暂停/继续/重试失败/取消。
+- **验收依据**：以 `inferbench api nodes` 的 `status=online` 与 `agent_version==target_version` 为准；`GET /v1/self-upgrade/status` 返回 Agent 侧 `state.json`（`status`、`error_code`、`rolled_back`、脱敏 `output_tail` ≤ 4096B）。控制面重启会自动收敛中间态，Agent 下载/安装中重启也会收敛为显式失败或成功。
+
+## 6. 在线核验与租约保护
 
 核验每个节点 `GET /v1/nodes` 返回字段（控制面本机 Agent 与所有远程节点都要逐条核对）：
 - `status == "online"`（心跳超 `90s` 自动收敛为 `offline`）
@@ -109,12 +142,12 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 
 节点列表公开返回 `active_lease`、`lease_holder` 与 `planned_by`；多人可同时规划同一节点，进入执行后规划占用自动清除并转为独占租约，租约记录实际执行者显示名。冲突信息包含占用者显示名、实验 ID 与到期时间，便于直接沟通或改选节点。
 
-## 6. 强制红线
+## 7. 强制红线
 
 - **服务器无固定角色**：严禁根据节点名、历史注释或旧文档推断所承载模型，一律以实时 `nodes` / `models` / `topology-global` 为准。
 - **零明文凭据**：每位使用者配置自己的 `INFERBENCH_TOKEN`；`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证。严禁回显 Token、SSH 口令或私钥；Control Plane 以临时 `SSH_ASKPASS` 执行，不落 SQLite/SSE/响应。
 - **租约冲突禁强抢**：遇 `409 LeaseConflictError` 先核查持锁显示名、`experiment_id`、`run_id` 与到期时间。
 
-## 7. 参考速查
+## 8. 参考速查
 
 - SSH 部署状态机、包命名规则、鉴权头与租约看门狗细节：[references/ssh-deploy-and-leases.md](references/ssh-deploy-and-leases.md)

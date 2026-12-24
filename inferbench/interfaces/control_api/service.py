@@ -38,6 +38,7 @@ from inferbench.adapters.transport.ssh_deployer import (
     SshDeployRequest,
     resolve_agent_package,
 )
+from inferbench.application.agent_upgrade import AgentUpgradeService
 from inferbench.application.fleet import FleetService
 from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
@@ -127,6 +128,8 @@ class ControlPlaneService:
         study_gate_timeout_sec: float = 14400.0,
         study_gate_backoff_max_sec: float = 300.0,
         auto_start_study_gate_watcher: bool = False,
+        upgrade_poll_interval_sec: float = 1.0,
+        auto_start_upgrade_workers: bool = True,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -254,6 +257,65 @@ class ControlPlaneService:
         self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
         if self.auto_start_study_gate_watcher:
             self.study_gate_watcher.start()
+        self.upgrade_service = AgentUpgradeService(
+            self.repo,
+            self.transport,
+            package_catalog_fn=lambda: self.ssh_deployer.list_packages(),
+            node_busy_fn=self._node_is_busy_for_upgrade,
+            event_callback=self._publish_event,
+            auto_start_workers=auto_start_upgrade_workers,
+            poll_interval_sec=upgrade_poll_interval_sec,
+        )
+
+    def _node_is_busy_for_upgrade(self, node_id: str) -> bool:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.repo.purge_expired_leases(now_iso)
+        self.service_repo.purge_expired_lease_scopes(now_iso)
+        if self.repo.get_lease(node_id) is not None:
+            return True
+        return bool(self.service_repo.list_lease_scopes_for_node(node_id, now_iso=now_iso))
+
+    def upgrade_plan(
+        self,
+        *,
+        target_version: str | None = None,
+        allow_downgrade: bool = False,
+    ) -> dict[str, Any]:
+        return self.upgrade_service.plan(
+            target_version=target_version,
+            allow_downgrade=allow_downgrade,
+        )
+
+    def create_upgrade_rollout(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor_name: str = "",
+        idempotency_key: str = "",
+    ) -> tuple[dict[str, Any], bool]:
+        return self.upgrade_service.create_rollout(
+            payload,
+            actor_name=actor_name,
+            idempotency_key=idempotency_key,
+        )
+
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        return self.upgrade_service.list_rollouts(limit=limit, offset=offset)
+
+    def get_upgrade_rollout(self, rollout_id: str) -> dict[str, Any]:
+        return self.upgrade_service.get_rollout(rollout_id)
+
+    def upgrade_rollout_action(
+        self,
+        rollout_id: str,
+        action: str,
+        *,
+        actor_name: str = "",
+    ) -> dict[str, Any]:
+        return self.upgrade_service.action(rollout_id, action, actor_name=actor_name)
+
+    def reconcile_orphaned_upgrade_rollouts(self) -> list[str]:
+        return self.upgrade_service.reconcile_orphaned_upgrade_rollouts()
 
     def _resolve_study_gate_target(self, bundle: Any, arm: Any) -> tuple[str, str] | None:
         service_id = str(getattr(arm, "service_id", "") or "")
@@ -344,6 +406,15 @@ class ControlPlaneService:
         """Resolve a per-node ``ibnode_`` token to its bound ``node_id``."""
 
         return self.node_token_store.authenticate_node_token(token)
+
+    def verify_cluster_token(self, token: str | None) -> bool:
+        """Constant-time check for the raw Control<->Agent cluster token."""
+
+        candidate = str(token or "")
+        expected = str(self.cluster_token or "")
+        if not candidate or not expected:
+            return False
+        return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
 
     def create_enrollment_code(
         self,
@@ -532,6 +603,7 @@ class ControlPlaneService:
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
+        self.upgrade_service.shutdown()
         self.study_gate_watcher.stop()
         close_runner = getattr(self.study_runner, "close", None)
         if close_runner is not None:
@@ -580,6 +652,42 @@ class ControlPlaneService:
         if advertised_url:
             info["control_url"] = advertised_url
         return info
+
+    def upgrade_readiness(self) -> dict[str, Any]:
+        """Read-only safety gate used by the control-plane installer."""
+
+        running_experiments = [
+            experiment.experiment_id
+            for experiment in self.repo.list_experiments()
+            if experiment.status in {ExperimentStatus.CONFIRMED, ExperimentStatus.RUNNING}
+        ]
+        active_rollouts = [
+            rollout.rollout_id
+            for rollout in self.repo.list_upgrade_rollouts_by_status(
+                ("running", "paused", "cancelling")
+            )
+        ]
+        with self._lock:
+            active_deployments = [
+                deploy_id
+                for deploy_id, rec in self._deploys.items()
+                if str(rec.get("status") or "").lower() == "running"
+            ]
+        active_exports: list[str] = []
+        for rec in [*self.repo.list_exports(status="running"), *self._exports.values()]:
+            export_id = str(rec.get("export_id") or "")
+            if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
+                active_exports.append(export_id)
+        ready = not any(
+            (running_experiments, active_rollouts, active_deployments, active_exports)
+        )
+        return {
+            "ready": ready,
+            "running_experiments": running_experiments,
+            "active_rollouts": active_rollouts,
+            "active_deployments": active_deployments,
+            "active_exports": active_exports,
+        }
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         from inferbench.domain.protocol import is_protocol_compatible
@@ -985,6 +1093,15 @@ class ControlPlaneService:
             "packages": self.ssh_deployer.list_packages(arch=arch),
             "search_dirs": [str(d) for d in self.ssh_deployer.search_dirs],
         }
+
+    def get_agent_package_by_id(self, package_id: str) -> dict[str, Any] | None:
+        clean = str(package_id or "").strip().lower()
+        if len(clean) != 16 or any(ch not in "0123456789abcdef" for ch in clean):
+            return None
+        for pkg in self.ssh_deployer.list_packages():
+            if str(pkg.get("package_id") or "").lower() == clean:
+                return dict(pkg)
+        return None
 
     def save_agent_package(
         self,
@@ -2067,6 +2184,13 @@ class ControlPlaneService:
                 node = self.repo.get_node(node_id)
                 if node is None:
                     raise ValueError(f"Node missing during confirm: {node_id}")
+                if node.draining_rollout_id:
+                    from inferbench.ports.errors import NodeDrainingError
+
+                    raise NodeDrainingError(
+                        f"Node {node_id} is draining for upgrade rollout "
+                        f"{node.draining_rollout_id}; retry after the rollout finishes"
+                    )
                 target_nodes.append(node)
 
             effective_stages = []

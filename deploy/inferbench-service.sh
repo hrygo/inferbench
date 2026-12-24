@@ -147,6 +147,15 @@ start_process() {
     # shellcheck disable=SC1090 - installer-generated KEY="VALUE" file.
     source "$ENV_FILE"
     set +a
+    # Never leak inherited upgrade locks or other non-stdio descriptors into
+    # the restarted daemon.  Python's flock/FD paths use O_CLOEXEC, but a
+    # process-mode restart still inspects the parent descriptor table.
+    for fd_path in /proc/self/fd/*; do
+      fd="${fd_path##*/}"
+      if [[ "$fd" =~ ^[0-9]+$ ]] && (( fd > 2 )); then
+        eval "exec ${fd}>&-" 2>/dev/null || true
+      fi
+    done
     nohup "${INSTALL_ROOT}/bin/inferbench" "$SERVICE" \
       >> "$LOG_FILE" 2>&1 < /dev/null &
     child_pid="$!"

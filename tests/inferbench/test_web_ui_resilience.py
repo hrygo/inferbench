@@ -553,7 +553,7 @@ process.stdout.write("OK");
         topo_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   Date,
@@ -623,7 +623,17 @@ process.stdout.write("OK");
         with tempfile.TemporaryDirectory() as td:
             t1 = Path(td) / "topo_ux_harness.js"
             t1.write_text(topo_harness, encoding="utf-8")
-            r1 = subprocess.run(["node", str(t1), str(_WEB_UI / "app-topology.js")], capture_output=True, text=True, check=False)
+            r1 = subprocess.run(
+                [
+                    "node",
+                    str(t1),
+                    str(_WEB_UI / "app-topology-helpers.js"),
+                    str(_WEB_UI / "app-topology.js"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             self.assertEqual(r1.returncode, 0, r1.stderr)
             self.assertEqual(r1.stdout, "OK")
 

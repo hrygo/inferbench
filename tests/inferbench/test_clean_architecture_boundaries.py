@@ -125,7 +125,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
 
     def test_atomic_and_ledger_modules_respect_loc_budget(self) -> None:
         """New/refactored modules must stay under the 800-LOC ceiling."""
-        checked = (
+        checked = [
             INFERBENCH_ROOT / "application" / "atom_catalog.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "atomic_profiles.py",
             INFERBENCH_ROOT / "adapters" / "ledger" / "publication_bridge.py",
@@ -168,6 +168,22 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "interfaces" / "cli" / "study_http_client.py",
             INFERBENCH_ROOT / "ports" / "study_repo.py",
             INFERBENCH_ROOT / "ports" / "study_comparator.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade_runtime.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade_support.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_runner.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_support.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api_upgrade.py",
+            INFERBENCH_ROOT / "domain" / "upgrade.py",
+            INFERBENCH_ROOT / "domain" / "versioning.py",
+        ]
+        # Every web UI app module shares the same LOC ceiling, including any
+        # newly added app-*.js helper modules.
+        checked.extend(
+            path
+            for path in sorted((INFERBENCH_ROOT / "interfaces" / "web_ui").glob("app*.js"))
+            if path not in checked
         )
         violations: list[str] = []
         for path in checked:

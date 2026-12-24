@@ -96,7 +96,11 @@ class TestCliAndSkills(unittest.TestCase):
                 "promote_study",
                 "rollback_study",
                 "get_study_arm_trace",
-
+                "plan_agent_upgrades",
+                "create_upgrade_rollout",
+                "list_upgrade_rollouts",
+                "get_upgrade_rollout",
+                "upgrade_rollout_action",
             },
         )
         self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")
@@ -315,6 +319,7 @@ class TestCliAndSkills(unittest.TestCase):
             .replace("__CONTROL_URL__", "http://localhost:8800")
             .replace("__WORK_DIR__", "/var/lib/inferbench-agent")
             .replace("__PYTHON_BIN__", "/opt/inferbench/current/runtime/bin/python3")
+            .replace("__ENV_FILE__", "/etc/inferbench/agent.env")
             .replace("__CLUSTER_TOKEN__", "tok")
         )
         self.assertNotIn("__", agent_rendered)

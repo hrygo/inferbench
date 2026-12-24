@@ -6,6 +6,7 @@ import inspect
 import ipaddress
 import json
 import logging
+import os
 import re
 import shutil
 import socket
@@ -33,6 +34,10 @@ from inferbench.domain.protocol import is_protocol_compatible
 from inferbench.domain.topology import is_conforming_topology_instance, parse_openai_models_payload
 from inferbench.interfaces.agent_api.lease_watchdog import AgentLeaseWatchdog
 from inferbench.interfaces.agent_api.ring_buffer import BackgroundTelemetrySampler, TelemetryRingBuffer
+from inferbench.interfaces.agent_api.self_upgrade import (
+    AgentUpgradeRequestError,
+    NodeAgentSelfUpgrade,
+)
 from inferbench.ports.collector import CollectorPort
 
 logger = logging.getLogger(__name__)
@@ -240,6 +245,12 @@ class NodeAgentService:
         collector: CollectorPort,
         loadgen_router: LoadGenRouter,
         work_root: Path | None = None,
+        control_url: str = "",
+        install_root: Path | str | None = None,
+        env_dir: Path | str | None = None,
+        service_manager: str = "auto",
+        is_control_host: bool = False,
+        node_roles: tuple[str, ...] | str = (),
         max_retained_jobs: int = 32,
         max_concurrent_jobs: int = 1,
         capabilities_cache_ttl_sec: float = 5.0,
@@ -266,6 +277,26 @@ class NodeAgentService:
         self._watchdog = AgentLeaseWatchdog(node_id)
         self._work_root = work_root or Path(tempfile.gettempdir()) / "inferbench-agent"
         self._work_root.mkdir(parents=True, exist_ok=True)
+        self._upgrade_lock = threading.RLock()
+        self._control_url = str(control_url or "").strip()
+        self._install_root = Path(
+            install_root or os.environ.get("INFERBENCH_INSTALL_ROOT") or "/opt/inferbench"
+        )
+        self._env_dir = Path(env_dir or os.environ.get("INFERBENCH_ENV_DIR") or "/etc/inferbench")
+        self._service_manager = str(
+            service_manager or os.environ.get("INFERBENCH_SERVICE_MANAGER") or "auto"
+        ).strip().lower()
+        self._is_control_host = bool(is_control_host)
+        if isinstance(node_roles, str):
+            roles = tuple(part.strip() for part in node_roles.split(",") if part.strip())
+        else:
+            roles = tuple(str(part).strip() for part in node_roles if str(part).strip())
+        if not roles:
+            env_roles = os.environ.get("INFERBENCH_NODE_ROLES", "")
+            roles = tuple(part.strip() for part in env_roles.split(",") if part.strip())
+        if self._is_control_host and not roles:
+            roles = ("control", "agent")
+        self._node_roles = roles
         self._max_retained_jobs = max(1, int(max_retained_jobs))
         self._max_concurrent_jobs = max(1, int(max_concurrent_jobs))
         self._capabilities_cache_ttl_sec = max(0.0, float(capabilities_cache_ttl_sec))
@@ -280,6 +311,20 @@ class NodeAgentService:
         self._job_stops: dict[str, Callable[[], bool]] = {}
         self._job_dirs: dict[str, Path] = {}
         self._jobs_lock = threading.RLock()
+        self._self_upgrade = NodeAgentSelfUpgrade(
+            node_id=node_id,
+            cluster_token=cluster_token,
+            control_url=self._control_url,
+            work_root=self._work_root,
+            install_root=self._install_root,
+            env_dir=self._env_dir,
+            service_manager=self._service_manager,
+            is_control_host=self._is_control_host,
+            agent_port=self._agent_port,
+            upgrade_lock=self._upgrade_lock,
+            active_leases_fn=self._active_lease_summaries,
+            running_jobs_fn=self._has_running_jobs,
+        )
         self._caps_lock = threading.Lock()
         self._caps_cache: tuple[float, dict[str, Any]] | None = None
         self._metrics_urls_cache: tuple[float, tuple[str, ...]] = (0.0, ())
@@ -483,6 +528,15 @@ class NodeAgentService:
                 if self._caps_cache is not None and (now - self._caps_cache[0]) < self._capabilities_cache_ttl_sec:
                     return dict(self._caps_cache[1])
         caps = self._collector.capabilities().to_dict()
+        caps.update(
+            {
+                "service_manager": self._service_manager,
+                "install_root": str(self._install_root),
+                "is_control_host": bool(self._is_control_host),
+                "co_located": bool(self._is_control_host),
+                "roles": list(self._node_roles),
+            }
+        )
         if self._allowed_target_hosts:
             caps["allowed_target_hosts"] = list(self._allowed_target_hosts)
         if self._capabilities_cache_ttl_sec > 0:
@@ -815,13 +869,21 @@ class NodeAgentService:
         ttl_sec: int,
         device_scope: tuple[int, ...] | None = None,
     ) -> dict[str, Any]:
-        return self._watchdog.acquire(
-            run_id=run_id,
-            idempotency_key=idempotency_key,
-            holder=holder,
-            ttl_sec=ttl_sec,
-            device_scope=device_scope,
-        ).to_dict()
+        with self._upgrade_lock:
+            if self._self_upgrade.in_progress():
+                raise AgentUpgradeRequestError(
+                    code="UPGRADE_IN_PROGRESS",
+                    message="Agent upgrade is in progress; no new leases can be acquired",
+                    status_code=409,
+                    retryable=True,
+                )
+            return self._watchdog.acquire(
+                run_id=run_id,
+                idempotency_key=idempotency_key,
+                holder=holder,
+                ttl_sec=ttl_sec,
+                device_scope=device_scope,
+            ).to_dict()
 
     def renew_lease(self, *, run_id: str, ttl_sec: int) -> dict[str, Any]:
         return self._watchdog.renew(run_id=run_id, ttl_sec=ttl_sec).to_dict()
@@ -829,7 +891,35 @@ class NodeAgentService:
     def release_lease(self, *, run_id: str) -> dict[str, Any]:
         return {"ok": True, "released": self._watchdog.release(run_id=run_id)}
 
+    def _active_lease_summaries(self) -> list[dict[str, object]]:
+        return self._watchdog.active_leases()
+
+    def _has_running_jobs(self) -> bool:
+        with self._jobs_lock:
+            return any(record.get("status") == "running" for record in self._jobs.values())
+
     def start_local_bench(self, *, job_id: str, run_id: str, spec_dict: dict[str, Any]) -> dict[str, Any]:
+        with self._upgrade_lock:
+            if self._self_upgrade.in_progress():
+                raise AgentUpgradeRequestError(
+                    code="UPGRADE_IN_PROGRESS",
+                    message="Agent upgrade is in progress; no new local benchmark can start",
+                    status_code=409,
+                    retryable=True,
+                )
+            return self._start_local_bench_locked(
+                job_id=job_id,
+                run_id=run_id,
+                spec_dict=spec_dict,
+            )
+
+    def _start_local_bench_locked(
+        self,
+        *,
+        job_id: str,
+        run_id: str,
+        spec_dict: dict[str, Any],
+    ) -> dict[str, Any]:
         job_dir = self._safe_job_dir(job_id)
         self._watchdog.require_active(run_id=run_id)
         concurrency = int(spec_dict.get("concurrency", 10))
@@ -940,6 +1030,15 @@ class NodeAgentService:
         t.start()
         return {"ok": True, "job_id": job_id, "status": "running"}
 
+    def start_self_upgrade(self, payload: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+        return self._self_upgrade.start(payload)
+
+    def get_self_upgrade_status(self) -> dict[str, Any]:
+        return self._self_upgrade.status()
+
+    def get_upgrade_summary(self) -> dict[str, Any]:
+        return self._self_upgrade.status()
+
     def get_local_bench(self, job_id: str) -> dict[str, Any]:
         with self._jobs_lock:
             if job_id not in self._jobs:
@@ -970,6 +1069,7 @@ class NodeAgentService:
     def shutdown(self) -> None:
         """Gracefully stop background telemetry sampler, local bench jobs, and lease timers on process exit."""
         self._telemetry_sampler.stop()
+        self._self_upgrade.shutdown()
         self._watchdog.shutdown()
         with self._jobs_lock:
             stops = [
@@ -987,7 +1087,10 @@ class NodeAgentService:
 def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None = None) -> Any:
     """Create FastAPI ASGI app exposing the strict whitelist Node Agent API."""
     from fastapi import Depends, FastAPI, Header, HTTPException  # type: ignore[import-not-found]
-    from pydantic import BaseModel, Field  # type: ignore[import-not-found]
+    from fastapi.exception_handlers import request_validation_exception_handler  # type: ignore[import-not-found]
+    from fastapi.exceptions import RequestValidationError  # type: ignore[import-not-found]
+    from fastapi.responses import JSONResponse  # type: ignore[import-not-found]
+    from pydantic import BaseModel, ConfigDict, Field  # type: ignore[import-not-found]
 
     class _CollectMetricsBody(BaseModel):
         metrics_urls: list[str] = Field(default_factory=list)
@@ -1015,6 +1118,16 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         run_id: str | None = Field(default=None, max_length=128)
         spec: dict[str, Any]
 
+    class _SelfUpgradeBody(BaseModel):
+        model_config = ConfigDict(extra="forbid")
+
+        upgrade_id: str
+        package_id: str
+        expected_sha256: str
+        target_version: str
+        size_bytes: int = Field(default=0)
+        allow_downgrade: bool = False
+
     @asynccontextmanager
     async def _lifespan(_app: Any) -> Any:
         if registrar is not None:
@@ -1028,6 +1141,27 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
 
     app = FastAPI(title="inferbench-agent", version=__version__, lifespan=_lifespan)
 
+    @app.exception_handler(RequestValidationError)
+    async def _request_validation_handler(request: Any, exc: RequestValidationError) -> Any:
+        errors = exc.errors()
+        body_only = bool(errors) and all(
+            err.get("loc") and str(err.get("loc")[0]) == "body" for err in errors
+        )
+        if request.url.path == "/v1/self-upgrade" and body_only:
+            fields = sorted({str(err.get("loc", ())[-1]) for err in errors if err.get("loc")})
+            message = "Invalid self-upgrade request"
+            if fields:
+                message += f" (fields: {', '.join(fields[:8])})"
+            envelope = ErrorEnvelope(
+                layer=ErrorLayer.NODE_AGENT,
+                code="INVALID_IDENTIFIER",
+                message=message,
+                retryable=False,
+                hint="Provide valid upgrade_id, package_id, expected_sha256, and SemVer target_version",
+            )
+            return JSONResponse(status_code=422, content=envelope.to_dict())
+        return await request_validation_exception_handler(request, exc)
+
     def _auth(
         x_cluster_token: str = Header(default=""),
         x_protocol_version: str = Header(default=PROTOCOL_VERSION),
@@ -1037,6 +1171,18 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         except AgentAuthError as exc:
             raise HTTPException(status_code=401, detail=str(exc)) from exc
 
+    def _auth_strict_protocol(
+        x_cluster_token: str = Header(default=""),
+        x_protocol_version: str = Header(...),
+    ) -> None:
+        try:
+            service.verify_headers(token=x_cluster_token, protocol_version=x_protocol_version)
+        except AgentAuthError as exc:
+            raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    def _upgrade_error_response(exc: AgentUpgradeRequestError) -> Any:
+        return JSONResponse(status_code=exc.status_code, content=exc.to_response_dict())
+
     @app.get("/v1/health", dependencies=[Depends(_auth)])
     def get_health() -> dict[str, Any]:
         return service.health()
@@ -1044,6 +1190,18 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
     @app.get("/v1/capabilities", dependencies=[Depends(_auth)])
     def get_capabilities() -> dict[str, Any]:
         return service.capabilities()
+
+    @app.post("/v1/self-upgrade", dependencies=[Depends(_auth_strict_protocol)])
+    def post_self_upgrade(body: _SelfUpgradeBody) -> Any:
+        try:
+            response_body, _created = service.start_self_upgrade(dict(body.model_dump()))
+        except AgentUpgradeRequestError as exc:
+            return _upgrade_error_response(exc)
+        return JSONResponse(status_code=202, content=response_body)
+
+    @app.get("/v1/self-upgrade/status", dependencies=[Depends(_auth_strict_protocol)])
+    def get_self_upgrade_status() -> dict[str, Any]:
+        return service.get_self_upgrade_status()
 
     @app.post("/v1/collect/metrics", dependencies=[Depends(_auth)])
     def post_collect_metrics(body: _CollectMetricsBody) -> dict[str, Any]:
@@ -1099,7 +1257,7 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         return service.probe_topology(force_refresh=bool(refresh))
 
     @app.post("/v1/lease/acquire", dependencies=[Depends(_auth)])
-    def post_lease_acquire(body: _LeaseAcquireBody) -> dict[str, Any]:
+    def post_lease_acquire(body: _LeaseAcquireBody) -> Any:
         try:
             return service.acquire_lease(
                 run_id=body.run_id,
@@ -1108,6 +1266,8 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
                 ttl_sec=body.ttl_sec,
                 device_scope=tuple(body.device_scope) if body.device_scope is not None else None,
             )
+        except AgentUpgradeRequestError as exc:
+            return _upgrade_error_response(exc)
         except RuntimeError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -1123,13 +1283,15 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         return service.release_lease(run_id=body.run_id)
 
     @app.post("/v1/bench/start", dependencies=[Depends(_auth)])
-    def post_bench_start(body: _BenchStartBody) -> dict[str, Any]:
+    def post_bench_start(body: _BenchStartBody) -> Any:
         try:
             return service.start_local_bench(
                 job_id=body.job_id,
                 run_id=body.run_id or body.job_id,
                 spec_dict=dict(body.spec),
             )
+        except AgentUpgradeRequestError as exc:
+            return _upgrade_error_response(exc)
         except (KeyError, ValueError) as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except RuntimeError as exc:

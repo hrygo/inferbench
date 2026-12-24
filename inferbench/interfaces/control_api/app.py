@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,10 @@ from inferbench import __version__
 from inferbench.interfaces.control_api.routes_agent import build_agent_router
 from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
 from inferbench.interfaces.control_api.routes_exports import build_exports_router
-from inferbench.interfaces.control_api.routes_nodes import build_nodes_router
+from inferbench.interfaces.control_api.routes_nodes import (
+    build_agent_package_download_router,
+    build_nodes_router,
+)
 from inferbench.interfaces.control_api.routes_observability import build_observability_router
 from inferbench.interfaces.control_api.routes_services import build_services_router
 from inferbench.interfaces.control_api.routes_studies import build_studies_router
@@ -129,6 +133,19 @@ def create_control_fastapi_app(
 
     auth_deps = [Depends(_verify_token)]
 
+    def _verify_cluster_token(
+        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
+        authorization: str | None = Header(default=None),
+    ) -> None:
+        candidate = _extract_token(x_cluster_token, authorization)
+        if not service.verify_cluster_token(candidate):
+            raise HTTPException(
+                status_code=401,
+                detail="Valid raw cluster token is required for this internal operation",
+            )
+
+    cluster_token_dependency = [Depends(_verify_cluster_token)]
+
     def _require_admin(request: Request, _verified: None = Depends(_verify_token)) -> None:
         principal = getattr(request.state, "principal", None)
         if principal is None or not getattr(principal, "is_admin", False):
@@ -157,7 +174,9 @@ def create_control_fastapi_app(
     def health() -> dict[str, Any]:
         return service.health()
 
-    from fastapi.responses import FileResponse
+    @app.get("/v1/system/upgrade-readiness", dependencies=cluster_token_dependency)
+    def upgrade_readiness() -> dict[str, Any]:
+        return service.upgrade_readiness()
 
     @app.post("/v1/nodes/enrollment-codes/verify")
     def verify_enrollment_code(
@@ -185,37 +204,12 @@ def create_control_fastapi_app(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-    @app.get("/v1/nodes/agent-packages/{filename}/download")
-    def download_agent_package(
-        filename: str,
-        x_enrollment_code: str | None = Header(default=None, alias="X-Enrollment-Code"),
-        x_cluster_token: str | None = Header(default=None, alias="X-Cluster-Token"),
-        authorization: str | None = Header(default=None),
-    ) -> Any:
-        authorized = False
-        if x_enrollment_code and service.verify_enrollment_code(x_enrollment_code) is not None:
-            authorized = True
-        else:
-            cand = _extract_token(x_cluster_token, authorization)
-            if service.authenticate_token(cand) is not None or service.authenticate_node_token(cand) is not None:
-                authorized = True
-        if not authorized:
-            raise HTTPException(
-                status_code=401,
-                detail="Valid X-Enrollment-Code or access token is required to download agent packages",
-            )
-        try:
-            pkg_path, sha256_hex = service.resolve_agent_package_download(filename)
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-        return FileResponse(
-            path=str(pkg_path),
-            filename=pkg_path.name,
-            media_type="application/octet-stream",
-            headers={"X-Package-SHA256": sha256_hex},
+    app.include_router(
+        build_agent_package_download_router(
+            service,
+            cluster_token_dependency=cluster_token_dependency,
         )
+    )
 
     app.include_router(
         build_nodes_router(
@@ -248,6 +242,40 @@ def create_control_fastapi_app(
     app.include_router(build_agent_router(auth_dependencies=auth_deps, skills_dir=skills_dir))
 
     if ui_dir.is_dir():
+        from fastapi.responses import HTMLResponse
+
+        index_path = ui_dir / "index.html"
+
+        def _versioned_index_html() -> str:
+            raw = index_path.read_text(encoding="utf-8")
+            pattern = re.compile(
+                r'(?P<attr>src|href)=(?P<quote>["\'])(?P<url>\./[^"\'?#]+\.(?:js|css|svg))'
+                r'(?:\?(?P<query>[^"\']*))?(?P=quote)'
+            )
+
+            def _replace(match: re.Match[str]) -> str:
+                params = [
+                    part
+                    for part in (match.group("query") or "").split("&")
+                    if part and not part.lower().startswith("v=")
+                ]
+                params.append(f"v={__version__}")
+                quote_char = match.group("quote")
+                return (
+                    f'{match.group("attr")}={quote_char}{match.group("url")}'
+                    f'?{"&".join(params)}{quote_char}'
+                )
+
+            return pattern.sub(_replace, raw)
+
+        @app.get("/", include_in_schema=False)
+        @app.get("/index.html", include_in_schema=False)
+        def index_html() -> Any:
+            return HTMLResponse(
+                _versioned_index_html(),
+                headers={"Cache-Control": "no-cache"},
+            )
+
         class _RevalidatingStaticFiles(StaticFiles):
             async def get_response(self, path: str, scope: Any) -> Any:
                 response = await super().get_response(path, scope)

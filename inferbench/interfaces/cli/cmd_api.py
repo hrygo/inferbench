@@ -13,6 +13,11 @@ from inferbench.interfaces.cli.cmd_api_study import (
     dispatch_study_api,
     register_study_api_subparsers,
 )
+from inferbench.interfaces.cli.cmd_api_upgrade import (
+    UPGRADE_API_ACTIONS,
+    dispatch_upgrade_api,
+    register_upgrade_api_subparsers,
+)
 from inferbench.interfaces.cli.runtime_paths import default_component_dir
 
 
@@ -77,6 +82,14 @@ def cmd_api(args: argparse.Namespace) -> int:
             cluster_token=_resolve_access_token(args),
             actor=args.actor,
         )
+        if action != "health":
+            warn_version = getattr(client, "warn_if_version_mismatch", None)
+            if callable(warn_version):
+                warn_version()
+        if action in UPGRADE_API_ACTIONS:
+            payload, rc = dispatch_upgrade_api(client, args)
+            _print_json(payload)
+            return rc
         if action in STUDY_API_ACTIONS:
             _print_json(dispatch_study_api(client, args))
             return 0
@@ -621,4 +634,5 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
+    register_upgrade_api_subparsers(api_sub, cmd_api)
     register_study_api_subparsers(api_sub, cmd_api)

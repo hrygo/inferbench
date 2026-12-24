@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from inferbench import __version__
+from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.loadgen.external.toolchain import (
     CORE_RUNTIME_PYTHON_VERSION,
     EXTERNAL_TOOL_SPECS,
@@ -92,14 +92,17 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app-core.js",
     "inferbench/interfaces/web_ui/app-activity.js",
     "inferbench/interfaces/web_ui/app-blueprint.js",
+    "inferbench/interfaces/web_ui/app-compose-helpers.js",
     "inferbench/interfaces/web_ui/app-compose.js",
     "inferbench/interfaces/web_ui/app-node-observe.js",
+    "inferbench/interfaces/web_ui/app-node-cards.js",
     "inferbench/interfaces/web_ui/app-nodes.js",
     "inferbench/interfaces/web_ui/app-observe.js",
     "inferbench/interfaces/web_ui/app-runs.js",
     "inferbench/interfaces/web_ui/app-studies.js",
     "inferbench/interfaces/web_ui/app-services.js",
     "inferbench/interfaces/web_ui/app-topology.js",
+    "inferbench/interfaces/web_ui/app-upgrade.js",
     "inferbench/interfaces/web_ui/app-users.js",
     "inferbench/interfaces/web_ui/app-workspace.js",
     "inferbench/interfaces/web_ui/styles.css",
@@ -111,6 +114,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/adapters/storage/migrations/004_inference_services.sql",
     "inferbench/adapters/storage/migrations/005_inference_service_routing_fields.sql",
     "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql",
+    "inferbench/adapters/storage/migrations/007_upgrade_rollouts.sql",
     ".agents/skills/inferbench-operator/SKILL.md",
     ".agents/skills/inferbench-init/SKILL.md",
     ".agents/skills/inferbench-fleet/SKILL.md",
@@ -492,6 +496,16 @@ class OfflineKitBuilder:
                 raise ValueError(
                     f"embedded agent arch mismatch: expected {expected_arch}, got {manifest.get('arch')!r}"
                 )
+            if manifest.get("inferbench_version") != __version__:
+                raise ValueError(
+                    "embedded agent inferbench_version mismatch: "
+                    f"expected {__version__!r}, got {manifest.get('inferbench_version')!r}"
+                )
+            if manifest.get("protocol_version") != PROTOCOL_VERSION:
+                raise ValueError(
+                    "embedded agent protocol_version mismatch: "
+                    f"expected {PROTOCOL_VERSION!r}, got {manifest.get('protocol_version')!r}"
+                )
             if (
                 manifest.get("self_contained") is not True
                 or manifest.get("has_bundled_runtime") is not True
@@ -646,6 +660,8 @@ class OfflineKitBuilder:
                 "toolchain_python_target": "3.13+",
                 "toolchain_python_version": TOOL_RUNTIME_PYTHON_VERSION,
                 "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "inferbench_version": __version__,
+                "protocol_version": PROTOCOL_VERSION,
                 "file_count": file_count,
                 "quickstart": "QUICKSTART.md",
                 "has_bundled_runtime": has_runtime,
@@ -690,7 +706,7 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
-SQLite migrations (`001_init.sql` through `006_multi_arm_studies.sql`),
+SQLite migrations (`001_init.sql` through `007_upgrade_rollouts.sql`),
 `dsh_skills/tool_contract.json`, all 11 Agent Skills, `AGENTS.md`, `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
@@ -808,7 +824,7 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`006` + 11 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`007` + 11 Agent Skills + `AGENTS.md` + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
 The canonical Release installer also embeds the opposite architecture's complete,

@@ -1855,6 +1855,17 @@
             <span class="fleet-inline-summary" id="fleet-summary">等待载入节点</span>
           </div>
 
+          <div id="upgrade-drift-banner" class="upgrade-drift-banner" role="status" hidden>
+            <div class="upgrade-drift-copy">
+              <span class="upgrade-drift-icon" aria-hidden="true">↥</span>
+              <div>
+                <strong>Agent 版本漂移</strong>
+                <span id="upgrade-drift-text">正在检查节点版本…</span>
+              </div>
+            </div>
+            <button id="btn-upgrade-all" class="btn btn--primary btn--small" type="button">一键批量更新 Agent</button>
+          </div>
+
           <p id="node-action-status" class="inline-feedback preflight-feedback" role="status" aria-live="polite"></p>
           <div id="nodes-tbody" class="node-grid" role="list" aria-label="算力节点列表"></div>
           <div id="node-empty" class="empty-state" hidden>
@@ -2938,17 +2949,54 @@
     </form>
   </dialog>
 
+  <!-- Dialog: Batch Agent OTA confirmation (no SSH credentials) -->
+  <dialog id="upgrade-confirm-dialog" class="action-dialog modal--lg upgrade-dialog" aria-labelledby="upgrade-confirm-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="upgrade-confirm-title">确认批量更新 Agent</h2>
+          <p class="modal-sub">通过控制面内部 HTTPS/HTTP 通道直接分发并校验安装包，全程无需 SSH。</p>
+        </div>
+        <button class="btn btn--ghost btn--small" type="button" id="btn-upgrade-confirm-cancel" aria-label="关闭">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="upgrade-confirm-body"></div>
+      <div class="modal-footer">
+        <button class="btn btn--ghost" type="button" id="btn-upgrade-confirm-cancel-footer">取消</button>
+        <button class="btn btn--primary" type="button" id="btn-upgrade-confirm">确认并开始升级</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Dialog: Batch Agent OTA progress board -->
+  <dialog id="upgrade-progress-dialog" class="action-dialog modal--lg upgrade-dialog" aria-labelledby="upgrade-progress-title">
+    <div class="modal-shell">
+      <div class="modal-header">
+        <div>
+          <h2 id="upgrade-progress-title">Agent 批量更新进度</h2>
+          <p class="modal-sub">SSE 实时刷新；可暂停派发、取消剩余节点或重试失败/跳过节点。</p>
+        </div>
+      </div>
+      <div class="modal-body" id="upgrade-progress-body"></div>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
   <script src="./app-blueprint.js?v=20261224r2"></script>
-  <script src="./app-compose.js?v=20261224r7"></script>
+  <script src="./app-compose-helpers.js?v=20261224r37"></script>
+  <script src="./app-compose.js?v=20261224r37"></script>
   <script src="./app-observe.js?v=20261224r2"></script>
   <script src="./app-node-observe.js?v=20261224r4"></script>
-  <script src="./app-runs.js?v=20261224r5"></script>
-  <script src="./app-nodes.js?v=20261224r29"></script>
+  <script src="./app-runs.js?v=20261224r3"></script>
+  <script src="./app-upgrade.js?v=20261224r36"></script>
+  <script src="./app-node-cards.js?v=20261224r37"></script>
+  <script src="./app-nodes.js?v=20261224r37"></script>
   <script src="./app-services.js?v=20261224r32"></script>
-  <script src="./app-topology.js?v=20261224r2"></script>
+  <script src="./app-topology-helpers.js?v=20261224r1"></script>
+  <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261224r21"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r49"></script>
