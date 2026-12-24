@@ -10,7 +10,7 @@ Environment=INFERBENCH_STATE_DIR=__STATE_DIR__
 Environment=INFERBENCH_CONTROL_PORT=__CONTROL_PORT__
 Environment=PYTHONPATH=__INSTALL_ROOT__/current:__INSTALL_ROOT__/current/pydeps
 Environment=INFERBENCH_TOOLCHAIN_ROOT=__INSTALL_ROOT__/current/toolchains
-EnvironmentFile=-/etc/inferbench/control.env
+EnvironmentFile=-__ENV_FILE__
 ExecStart=__PYTHON_BIN__ -m inferbench.interfaces.cli.main control --state-dir __STATE_DIR__ --host 0.0.0.0 --port __CONTROL_PORT__
 Restart=always
 RestartSec=3

@@ -271,6 +271,11 @@ class TestBundledExternalToolchain(unittest.TestCase):
                     target_urls=("http://127.0.0.1:30000/v1/chat/completions",),
                     concurrency=2,
                     num_requests=4,
+                    extra_params=(
+                        {"allow_tokenizer_download": True}
+                        if engine in (LoadGenEngine.SGLANG_BENCH, LoadGenEngine.VLLM_BENCH)
+                        else {}
+                    ),
                 )
                 with tempfile.TemporaryDirectory() as work:
                     res = router.run(spec, work_dir=Path(work), job_id=f"job-{engine.value}")

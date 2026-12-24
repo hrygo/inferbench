@@ -229,8 +229,9 @@ process.stdout.write("OK");
 const fs = require("fs");
 const vm = require("vm");
 const bp = fs.readFileSync(process.argv[2], "utf8");
-const compose = fs.readFileSync(process.argv[3], "utf8");
-const catalog = JSON.parse(fs.readFileSync(process.argv[4], "utf8"));
+const composeHelpers = fs.readFileSync(process.argv[3], "utf8");
+const compose = fs.readFileSync(process.argv[4], "utf8");
+const catalog = JSON.parse(fs.readFileSync(process.argv[5], "utf8"));
 const recipes = [{ recipe_id: "speculative_rollout_gate", title: "投机解码上线门禁 (Speculative Rollout Gate)", atom_ids: ["env_probe_and_liveness", "baseline_smoke", "spec_decode_code_edit", "tool_call_structured_gate", "intel_5d_eval"] }];
 const catalogCache = { atoms: catalog, recipes, control_available_engines: ["httpx"] };
 const state = {
@@ -262,7 +263,7 @@ const context = {
   cleanCatalogTitle: (t) => String(t || "").replace(/\s*[（(][A-Za-z0-9\s\-_+/→·.,%&]+[)）]\s*$/, "").trim() || String(t || ""),
 };
 vm.createContext(context);
-vm.runInContext(bp + "\n" + compose + "\n;syncPolicyUi = () => {}; globalThis.__compose = { renderExecutionBlueprint };", context);
+vm.runInContext(bp + "\n" + composeHelpers + "\n" + compose + "\n;syncPolicyUi = () => {}; globalThis.__compose = { renderExecutionBlueprint };", context);
 context.__compose.renderExecutionBlueprint();
 const html = preview.innerHTML;
 for (const needle of ["环境探测与探活", "基准冒烟测试", "投机解码代码编辑阶梯", "低并发档", "中并发档", "高并发档", "结构化工具调用与 TP 质量门禁", "综合智能题库评测"]) {
@@ -283,7 +284,7 @@ process.stdout.write("OK");
             script.write_text(harness, encoding="utf-8")
             catalog.write_text(json.dumps(list_atoms(), ensure_ascii=False), encoding="utf-8")
             res = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-blueprint.js"), str(_WEB_UI / "app-compose.js"), str(catalog)],
+                ["node", str(script), str(_WEB_UI / "app-blueprint.js"), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js"), str(catalog)],
                 capture_output=True,
                 text=True,
                 check=False,

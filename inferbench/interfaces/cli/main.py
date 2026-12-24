@@ -97,10 +97,12 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
     recovered_arms = svc.recover_study_arm_executions()
-    if reconciled or reconciled_exports or recovered_arms:
+    reconciled_upgrades = svc.reconcile_orphaned_upgrade_rollouts()
+    if reconciled or reconciled_exports or recovered_arms or reconciled_upgrades:
         print(
             f"Reconciled {len(reconciled)} orphaned job(s) and "
-            f"{len(reconciled_exports)} export(s) and {recovered_arms} Study arm execution(s) after restart",
+            f"{len(reconciled_exports)} export(s), {recovered_arms} Study arm execution(s), "
+            f"and {len(reconciled_upgrades)} upgrade rollout(s) after restart",
             file=sys.stderr,
         )
     skills_dir = str(getattr(args, "skills_dir", "") or "").strip()
@@ -150,6 +152,11 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
         allowed_target_hosts=getattr(args, "allowed_target_hosts", ""),
         telemetry_sample_interval_sec=float(args.telemetry_interval),
         auto_start_sampler=not bool(args.no_auto_sampler),
+        control_url=control_url,
+        install_root=getattr(args, "install_root", "") or None,
+        env_dir=getattr(args, "env_dir", "") or None,
+        service_manager=str(getattr(args, "service_manager", "") or "auto"),
+        is_control_host=bool(getattr(args, "is_control_host", False)),
     )
     registrar: ControlPlaneRegistrar | None = None
     if control_url:
@@ -165,6 +172,7 @@ def _cmd_serve_agent(args: argparse.Namespace) -> int:
             interval_sec=float(args.heartbeat_interval),
             telemetry_snapshot_fn=svc.latest_telemetry,
             sampler_status_fn=svc.get_telemetry_sampler_status,
+            upgrade_status_fn=svc.get_upgrade_summary,
         )
     app = create_agent_fastapi_app(svc, registrar=registrar)
     try:
@@ -474,6 +482,28 @@ def build_parser() -> argparse.ArgumentParser:
     p_agent.add_argument("--cluster-token", default=os.environ.get("INFERBENCH_CLUSTER_TOKEN", ""))
     p_agent.add_argument("--control-url", default=os.environ.get("INFERBENCH_CONTROL_URL", ""))
     p_agent.add_argument("--host-ip", default=os.environ.get("INFERBENCH_HOST_IP", ""))
+    p_agent.add_argument(
+        "--install-root",
+        default=os.environ.get("INFERBENCH_INSTALL_ROOT", ""),
+        help="Installed InferBench release root (default: INFERBENCH_INSTALL_ROOT or /opt/inferbench)",
+    )
+    p_agent.add_argument(
+        "--env-dir",
+        default=os.environ.get("INFERBENCH_ENV_DIR", ""),
+        help="Runtime environment directory (default: INFERBENCH_ENV_DIR or /etc/inferbench)",
+    )
+    p_agent.add_argument(
+        "--service-manager",
+        default=os.environ.get("INFERBENCH_SERVICE_MANAGER", "auto"),
+        help="Service manager used for detached self-upgrade (auto|systemd|process|none)",
+    )
+    p_agent.add_argument(
+        "--is-control-host",
+        action="store_true",
+        default=os.environ.get("INFERBENCH_IS_CONTROL_HOST", "").strip().lower()
+        in {"1", "true", "yes", "on"},
+        help="Mark this Agent as co-located with the control plane (excluded from OTA)",
+    )
     p_agent.add_argument("--heartbeat-interval", type=float, default=15.0)
     p_agent.add_argument(
         "--allow-remote-metrics-urls",

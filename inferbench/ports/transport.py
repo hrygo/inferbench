@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, Protocol
+from typing import Any, Mapping, Protocol
 
 from inferbench.domain.models import ErrorEnvelope, Lease, Node, NodeCapabilities, StageSpec, TelemetrySample
 
@@ -29,6 +29,10 @@ class NodeLifecycleTransportPort(Protocol):
     def probe_processes(self, node: Node, *, ports: tuple[int, ...] = ()) -> dict[str, Any]: ...
 
     def probe_topology(self, node: Node, *, refresh: bool = False) -> dict[str, Any]: ...
+
+    def start_self_upgrade(self, node: Node, payload: Mapping[str, Any]) -> dict[str, Any]: ...
+
+    def get_self_upgrade_status(self, node: Node) -> dict[str, Any]: ...
 
 
 class NodeTelemetryTransportPort(Protocol):

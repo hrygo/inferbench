@@ -31,6 +31,7 @@ from inferbench.domain.routing_policy import (
     resolve_routing_policy,
 )
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
+from inferbench.ports.errors import NodeDrainingError
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import (
     AuditRepoPort,
@@ -82,6 +83,14 @@ class PlanExperimentUseCase:
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
 
+    @staticmethod
+    def _reject_draining(node: Node) -> None:
+        if node.draining_rollout_id:
+            raise NodeDrainingError(
+                f"Node {node.node_id} is draining for upgrade rollout "
+                f"{node.draining_rollout_id}; wait for the rollout to finish or retry"
+            )
+
     def _validate_engine(self, st: StageSpec, *, local_node: Node | None) -> None:
         if (
             st.engine == LoadGenEngine.HTTPX
@@ -119,6 +128,14 @@ class PlanExperimentUseCase:
                     f"External runner {st.engine.value!r} is unavailable on the Control Plane: "
                     f"{detail or 'toolchain probe failed'}"
                 )
+        from inferbench.application.engine_capabilities import tokenizer_prerequisite_error
+
+        tokenizer_error = tokenizer_prerequisite_error(st.engine.value, st.extra_params, model=st.model)
+        if tokenizer_error:
+            raise ValueError(
+                f"Stage {st.stage_name!r} uses {st.engine.value!r} but has an unmet prerequisite: "
+                f"{tokenizer_error}"
+            )
 
     def _warn_active_leases(self, node_id: str, now_iso: str, warnings: list[str]) -> None:
         active_lease = self._repo.get_lease(node_id)
@@ -160,6 +177,7 @@ class PlanExperimentUseCase:
             node = self._repo.get_node(nid)
             if node is None:
                 raise ValueError(f"Member node not registered for service {svc.service_id}: {nid}")
+            self._reject_draining(node)
             if node.status == NodeStatus.OFFLINE:
                 raise ValueError(f"Member node is offline for service {svc.service_id}: {nid}")
             if node.status == NodeStatus.DEGRADED:
@@ -325,6 +343,7 @@ class PlanExperimentUseCase:
                 node = self._repo.get_node(st.node_id)
                 if node is None:
                     raise ValueError(f"Target node not registered: {st.node_id}")
+                self._reject_draining(node)
                 if node.status == NodeStatus.OFFLINE:
                     raise ValueError(f"Target node is offline: {st.node_id}")
                 validate_stage_target_urls(

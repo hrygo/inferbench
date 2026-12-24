@@ -299,10 +299,11 @@ def test_compose_experiment_uses_node_listening_port_when_target_port_omitted(tm
     assert stages
     assert any("30000" in str(st) for st in stages)
 
-def test_offline_kit_and_installer_ship_agents_md_and_all_eleven_skills(tmp_path: Path) -> None:
+def test_offline_kit_and_installer_ship_runtime_agents_md_and_all_eleven_skills(tmp_path: Path) -> None:
     from inferbench.adapters.packaging.offline_kit_builder import OFFLINE_KIT_ALLOWLIST
 
     assert "AGENTS.md" in OFFLINE_KIT_ALLOWLIST
+    assert ".agents/AGENTS.md" in OFFLINE_KIT_ALLOWLIST
     assert ".agents/skills/inferbench-admin" in OFFLINE_KIT_ALLOWLIST
     assert ".agents/skills/inferbench-onboarding" in OFFLINE_KIT_ALLOWLIST
     assert ".agents/skills/inferbench-study" in OFFLINE_KIT_ALLOWLIST
@@ -313,8 +314,8 @@ def test_offline_kit_and_installer_ship_agents_md_and_all_eleven_skills(tmp_path
     install_ctrl = (repo_root / "deploy" / "install-control.sh").read_text(encoding="utf-8")
     assert 'link_skills_bundle "${INSTALL_HOME}/.agents/skills" "$INSTALL_OWNER" "${INSTALL_HOME}/.agents"' in install_ctrl
     assert 'link_skills_bundle "$DSH_SKILLS_TARGET"' in install_ctrl
-    assert 'ln -sfn "${CUR_LINK}/AGENTS.md" "${skills_dir}/AGENTS.md"' in install_ctrl
-    assert 'ln -sfn "${CUR_LINK}/AGENTS.md" "${parent_agents_dir}/AGENTS.md"' in install_ctrl
+    assert 'ln -sfn "${CUR_LINK}/.agents/AGENTS.md" "${skills_dir}/AGENTS.md"' in install_ctrl
+    assert 'ln -sfn "${CUR_LINK}/.agents/AGENTS.md" "${parent_agents_dir}/AGENTS.md"' in install_ctrl
     assert 'ADMIN_LABEL="${INSTALL_USER:-initial-admin}"' in install_ctrl
 
     app_users_js = (repo_root / "inferbench" / "interfaces" / "web_ui" / "app-users.js").read_text(encoding="utf-8")

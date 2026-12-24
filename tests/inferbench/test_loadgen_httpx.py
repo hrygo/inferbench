@@ -82,6 +82,43 @@ class _FakeAsyncClient:
         return _FakeAsyncSSEStream(self.lines)
 
 
+class _TimedWarmupStream(_FakeAsyncSSEStream):
+    def __init__(self, lines: list[str], client: _TimedWarmupAsyncClient, delay_sec: float) -> None:
+        super().__init__(lines)
+        self._client = client
+        self._delay_sec = delay_sec
+
+    async def __aenter__(self) -> _TimedWarmupStream:
+        self._client.active += 1
+        self._client.max_active = max(self._client.max_active, self._client.active)
+        return self
+
+    async def __aexit__(self, *args: object) -> bool:
+        self._client.active -= 1
+        return False
+
+    async def aiter_lines(self):  # type: ignore[no-untyped-def]
+        for line in self._lines:
+            if self._delay_sec:
+                await asyncio.sleep(self._delay_sec)
+            yield line
+
+
+class _TimedWarmupAsyncClient(_FakeAsyncClient):
+    def __init__(self, lines: list[str], *, delay_sec: float) -> None:
+        super().__init__(lines)
+        self.delay_sec = delay_sec
+        self.active = 0
+        self.max_active = 0
+
+    def stream(
+        self, method: str, url: str, *, json: dict[str, object], headers: dict[str, str]
+    ) -> _TimedWarmupStream:  # type: ignore[override]
+        self.payloads.append(json)
+        is_warmup = "inferbench warmup probe" in str(json)
+        return _TimedWarmupStream(self.lines, self, self.delay_sec if is_warmup else 0.0)
+
+
 def _tool_call_lines(tool_json: str) -> list[str]:
     return [
         _sse_frame({"choices": [{"delta": {"reasoning_content": "internal </think> thought"}}]}),
@@ -296,10 +333,55 @@ class TestLoadGenHttpx(unittest.TestCase):
         with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client):
             traces, meta = asyncio.run(engine._execute_httpx(planned, spec=spec, stop_ev=threading.Event()))
         self.assertEqual(len(client.payloads), 4)
+        self.assertIn("inferbench warmup probe", json.dumps(client.payloads[0], ensure_ascii=False))
+        self.assertTrue(
+            all("inferbench warmup probe" not in json.dumps(payload) for payload in client.payloads[1:])
+        )
         self.assertEqual([t.req_id for t in traces], ["w_0", "w_1", "w_2"])
         self.assertEqual(meta["warmup_requests"], 1)
+        self.assertIn("warmup_sec", meta)
         normalized = engine._aggregate(spec=spec, traces=traces, wall_sec=1.0, meta=meta, planned=planned)
         self.assertEqual(normalized.total_requests, 3)
+
+    def test_httpx_warmup_is_bounded_and_measurement_window_excludes_warmup_time(self) -> None:
+        if httpx_engine.httpx2 is None:  # pragma: no cover - dev extra always ships httpx2
+            self.skipTest("httpx2 not installed")
+        lines = [
+            _sse_frame({"choices": [{"delta": {"content": "hi"}}]}),
+            _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+        client = _TimedWarmupAsyncClient(lines, delay_sec=0.025)
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="smoke_warm",
+            node_id="n1",
+            profile="smoke",
+            concurrency=2,
+            num_requests=3,
+            extra_params={"warmup_requests": 3, "slo_ttft_ms": 1_000_000, "slo_tpot_ms": 1_000_000},
+        )
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+            httpx_engine.httpx2, "AsyncClient", return_value=client
+        ):
+            res = engine.run(spec, work_dir=Path(td), job_id="job_smoke_warm")
+
+        self.assertEqual(res.normalized.total_requests, 3)
+        self.assertEqual(len(res.traces), 3)
+        self.assertTrue(all("warmup" not in t.req_id for t in res.traces))
+        self.assertEqual(len(client.payloads), 6)
+        warmups, measured = client.payloads[:3], client.payloads[3:]
+        self.assertTrue(all("inferbench warmup probe" in json.dumps(p) for p in warmups))
+        self.assertFalse(any("inferbench warmup probe" in json.dumps(p) for p in measured))
+        self.assertLessEqual(client.max_active, spec.concurrency)
+        self.assertGreater(res.extra_metadata["warmup_sec"], 0.05)
+        self.assertLess(res.normalized.wall_sec, res.extra_metadata["warmup_sec"])
+        total_out = sum(t.completion_tokens for t in res.traces)
+        self.assertAlmostEqual(res.normalized.agg_output_tps or 0.0, total_out / res.normalized.wall_sec, places=1)
+        goodput = res.normalized.extra["goodput"]
+        self.assertEqual(goodput["slo_compliant_count"], 3)
+        self.assertAlmostEqual(goodput["goodput_rps"], 3 / res.normalized.wall_sec, places=1)
 
     def test_urllib_fallback_uses_usage_and_separates_reasoning(self) -> None:
         tool_json = '{"tool": "read_file", "arguments": {"path": "a.py"}}'

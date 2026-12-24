@@ -13,7 +13,6 @@ except ImportError:  # pragma: no cover
     Request = Any
     StreamingResponse = Any
 
-from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError
 from inferbench.domain.models import ActorKind
 from inferbench.interfaces.control_api.schemas import (
     ExperimentComposeRequest,
@@ -22,6 +21,7 @@ from inferbench.interfaces.control_api.schemas import (
     model_to_dict,
 )
 from inferbench.interfaces.control_api.service import ControlPlaneService
+from inferbench.ports.errors import LeaseConflictError, NodeDrainingError, OptimisticLockError
 from inferbench.ports.transport import NodeTransportError
 
 
@@ -130,7 +130,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except (OptimisticLockError, LeaseConflictError) as exc:
+        except (OptimisticLockError, LeaseConflictError, NodeDrainingError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         except NodeTransportError as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc

@@ -18,7 +18,7 @@ class TestWebUiResilience(unittest.TestCase):
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const calls = [];
 const btn = { onclick: null, getAttribute: () => "300" };
 const slot = {
@@ -129,7 +129,7 @@ vm.runInContext(
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const icon = { textContent: "" };
 const title = { textContent: "暂无匹配的实验" };
 const message = { textContent: "调整筛选条件，或立即生成一份新草稿。" };
@@ -175,7 +175,7 @@ process.stdout.write("OK");
             script = Path(td) / "empty_ledger_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-runs.js")],
+                ["node", str(script), str(_WEB_UI / "app-runs-helpers.js"), str(_WEB_UI / "app-runs.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -188,7 +188,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = { console, $: () => null, loadStudy: () => {}, studySetMessage: () => {} };
 vm.createContext(context);
 vm.runInContext(js + "\n;globalThis.__studyTest = { handleStudyEvent, studyRequirePublishOk, studyUi };", context);
@@ -228,7 +228,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const state = { copied: "", execResult: true, selected: null };
 function makeTextarea() {
   return { value: "", style: {}, attrs: {}, parent: null,
@@ -290,7 +290,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   Date,
@@ -383,7 +383,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 class FakeElement {}
 const listeners = {};
 const extra = { hidden: true };
@@ -464,7 +464,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   Date,
@@ -540,7 +540,7 @@ process.stdout.write("OK");
             script = Path(td) / "node_observe_ux_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-node-observe.js")],
+                ["node", str(script), str(_WEB_UI / "app-node-observe-alerts.js"), str(_WEB_UI / "app-node-observe.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -553,7 +553,7 @@ process.stdout.write("OK");
         topo_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   Date,
@@ -595,7 +595,7 @@ process.stdout.write("OK");
         svc_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   String,
@@ -623,7 +623,17 @@ process.stdout.write("OK");
         with tempfile.TemporaryDirectory() as td:
             t1 = Path(td) / "topo_ux_harness.js"
             t1.write_text(topo_harness, encoding="utf-8")
-            r1 = subprocess.run(["node", str(t1), str(_WEB_UI / "app-topology.js")], capture_output=True, text=True, check=False)
+            r1 = subprocess.run(
+                [
+                    "node",
+                    str(t1),
+                    str(_WEB_UI / "app-topology-helpers.js"),
+                    str(_WEB_UI / "app-topology.js"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
             self.assertEqual(r1.returncode, 0, r1.stderr)
             self.assertEqual(r1.stdout, "OK")
 
@@ -638,7 +648,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console,
   Number,
@@ -688,7 +698,7 @@ process.stdout.write("OK");
             script = Path(td) / "balanced_grid_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-node-observe.js")],
+                ["node", str(script), str(_WEB_UI / "app-node-observe-alerts.js"), str(_WEB_UI / "app-node-observe.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -707,7 +717,7 @@ process.stdout.write("OK");
         obs_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
   esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
@@ -741,7 +751,7 @@ process.stdout.write("OK");
         act_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
   esc: (v) => String(v == null ? "" : v),
@@ -767,7 +777,7 @@ process.stdout.write("OK");
         runs_harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const context = {
   console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
   STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
@@ -804,14 +814,14 @@ if (!failHtml.includes(" open>")) {
 process.stdout.write("OK");
 """
         with tempfile.TemporaryDirectory() as td:
-            for name, src, target in (
-                ("obs_tier_harness.js", obs_harness, _WEB_UI / "app-node-observe.js"),
-                ("act_group_harness.js", act_harness, _WEB_UI / "app-activity.js"),
-                ("runs_stage_harness.js", runs_harness, _WEB_UI / "app-runs.js"),
+            for name, src, targets in (
+                ("obs_tier_harness.js", obs_harness, (_WEB_UI / "app-node-observe-alerts.js", _WEB_UI / "app-node-observe.js")),
+                ("act_group_harness.js", act_harness, (_WEB_UI / "app-activity.js",)),
+                ("runs_stage_harness.js", runs_harness, (_WEB_UI / "app-runs-helpers.js", _WEB_UI / "app-runs.js")),
             ):
                 script = Path(td) / name
                 script.write_text(src, encoding="utf-8")
-                res = subprocess.run(["node", str(script), str(target)], capture_output=True, text=True, check=False)
+                res = subprocess.run(["node", str(script), *[str(t) for t in targets]], capture_output=True, text=True, check=False)
                 self.assertEqual(res.returncode, 0, f"{name} failed: {res.stderr}")
                 self.assertEqual(res.stdout, "OK")
 
@@ -824,7 +834,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const elements = new Map();
 function makeEl(id, val = "") {
   const listeners = {};
@@ -930,7 +940,7 @@ process.stdout.write("OK");
             script = Path(td) / "compose_override_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-compose.js")],
+                ["node", str(script), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js")],
                 capture_output=True,
                 text=True,
                 check=False,
