@@ -50,6 +50,7 @@ from inferbench.domain.topology import (
     TopologyEdge,
     canonical_topology_fingerprint,
     compute_effective_dp_size,
+    is_conforming_topology_instance,
 )
 from inferbench.ports.storage import ExperimentRepoPort
 
@@ -247,10 +248,16 @@ class TopologyService:
         )
         # Normalize loopback hosts (e.g. pull refresh when agent omitted --host-ip)
         snap = _normalize_snapshot_hosts(snap, node.host_ip)
+        # Enforce topology conformance at ingest so non-conforming noise from
+        # legacy agents never enters snapshots, revisions, or change events.
+        conforming_services = tuple(s for s in snap.services if is_conforming_topology_instance(s))
+        filtered_count = len(snap.services) - len(conforming_services)
+        snap = NodeTopologySnapshot(**{**snap.__dict__, "node_id": node_id, "services": conforming_services})
         # Recompute canonical fingerprint deterministically
         fp = canonical_topology_fingerprint(snap.to_dict())[:24]
         snap = NodeTopologySnapshot(**{**snap.__dict__, "node_id": node_id, "fingerprint": fp})
         summary = _summarize_snapshot(snap)
+        summary["filtered_instance_count"] = filtered_count
 
         existing = self._repo.get_node_topology(node_id)
         if existing and existing.get("fingerprint") == fp:
@@ -274,6 +281,10 @@ class TopologyService:
             }
 
         old_snap = NodeTopologySnapshot.from_dict(existing["snapshot"]) if existing and existing.get("snapshot") else None
+        if old_snap is not None:
+            old_conforming = tuple(s for s in old_snap.services if is_conforming_topology_instance(s))
+            if len(old_conforming) != len(old_snap.services):
+                old_snap = NodeTopologySnapshot(**{**old_snap.__dict__, "services": old_conforming})
         next_rev = int(existing.get("revision_no", 0)) + 1 if existing else 1
         changes = _diff_snapshots(node_id, old_snap, snap, received_at)
         diff_summary = {
@@ -331,6 +342,17 @@ class TopologyService:
             }
         fresh, age = _freshness_state(rec.get("received_at", ""), node.status.value)
         revs = self._repo.list_topology_revisions(node_id, limit=20)
+        snapshot = rec.get("snapshot")
+        summary = dict(rec.get("summary") or {})
+        if isinstance(snapshot, Mapping) and isinstance(snapshot.get("services"), list):
+            raw_services = snapshot["services"]
+            clean_services = [s for s in raw_services if is_conforming_topology_instance(s)]
+            if len(clean_services) != len(raw_services):
+                snapshot = {**snapshot, "services": clean_services}
+                summary["service_count"] = len(clean_services)
+                summary["filtered_instance_count"] = int(summary.get("filtered_instance_count") or 0) + (
+                    len(raw_services) - len(clean_services)
+                )
         return {
             "node_id": node_id,
             "status": node.status.value,
@@ -340,8 +362,8 @@ class TopologyService:
             "fingerprint": rec.get("fingerprint", ""),
             "collected_at": rec.get("collected_at", ""),
             "received_at": rec.get("received_at", ""),
-            "summary": rec.get("summary", {}),
-            "snapshot": rec.get("snapshot"),
+            "summary": summary,
+            "snapshot": snapshot,
             "revisions": revs,
         }
 
@@ -364,6 +386,7 @@ class TopologyService:
         all_instances: list[dict[str, Any]] = []
         all_containers: list[dict[str, Any]] = []
         exporters: list[dict[str, Any]] = []
+        filtered_instance_count = 0
 
         for node in nodes:
             rec = topo_by_node.get(node.node_id)
@@ -373,6 +396,15 @@ class TopologyService:
                 lc = "active" if fresh in ("fresh", "aging") else "stale"
                 hw_dict = snap.hardware.to_dict()
                 k8s_dict = snap.k8s.to_dict()
+                persisted_filtered = int((rec.get("summary") or {}).get("filtered_instance_count") or 0)
+                conforming_services = []
+                runtime_filtered = 0
+                for s in snap.services:
+                    if is_conforming_topology_instance(s):
+                        conforming_services.append(s)
+                    else:
+                        runtime_filtered += 1
+                filtered_instance_count += persisted_filtered + runtime_filtered
                 out_nodes.append(
                     {
                         "node_id": node.node_id,
@@ -391,7 +423,7 @@ class TopologyService:
                         "hardware": hw_dict,
                         "k8s": k8s_dict,
                         "container_count": len(snap.containers),
-                        "service_count": len(snap.services),
+                        "service_count": len(conforming_services),
                     }
                 )
                 for c in snap.containers:
@@ -399,7 +431,7 @@ class TopologyService:
                     cd["node_id"] = node.node_id
                     cd["freshness"] = fresh
                     all_containers.append(cd)
-                for s in snap.services:
+                for s in conforming_services:
                     sd = s.to_dict()
                     sd["host_ip"] = node.host_ip
                     sd["freshness"] = fresh
@@ -733,6 +765,7 @@ class TopologyService:
             "recommended_loadgen_count": recommended_count,
             "metrics_endpoint_count": global_metrics_count,
             "stale_node_count": stale_nodes,
+            "filtered_instance_count": filtered_instance_count,
         }
 
         combined_instances = all_instances + exporters

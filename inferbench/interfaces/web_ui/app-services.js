@@ -266,7 +266,11 @@ async function handleSyncServices() {
     const c = Number((res && res.created) || 0);
     const u = Number((res && res.updated) || 0);
     const s = Number((res && res.marked_stale) || 0);
-    const msg = "拓扑同步完成：新增 " + c + " · 更新 " + u + " · 过期 " + s;
+    const f = Number((res && res.filtered) || 0);
+    const p = Number((res && res.purged) || 0);
+    let msg = "拓扑同步完成：新增 " + c + " · 更新 " + u + " · 过期 " + s;
+    if (f > 0) msg += " · 过滤 " + f;
+    if (p > 0) msg += " · 清理 " + p;
     if (feedback) setFeedback(feedback, msg, "ok");
     showToast(msg, "ok");
     await loadServices();
