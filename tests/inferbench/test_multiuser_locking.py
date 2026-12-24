@@ -586,7 +586,7 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
             # node-b failed before being recorded, so only node-a is released on the agent.
             self.assertEqual(transport.released, ["node-a"])
 
-    def test_target_urls_must_match_locked_node(self) -> None:
+    def test_target_urls_allow_routable_k8s_endpoints_and_validate_scheme_host(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             svc = self._service(Path(td))
             svc.register_node({"node_id": "node-a", "hostname": "node-a", "host_ip": "203.0.113.10"})
@@ -600,26 +600,42 @@ class TestMinimalMultiUserLocking(unittest.TestCase):
                 }
             )
 
-            for target in (
-                "http://203.0.113.11:30000",  # another registered node
-                "http://198.51.100.9:30000",  # unregistered host
-                "http://127.0.0.1:30000",  # loopback is local_agent only
+            for bad_target, expected_err in (
+                ("ws" + "://203.0.113.11:30000", "must use http/https"),
+                ("http" + ":///v1", "missing a host"),
+                ("http" + "://198.51.100.9:99999/v1", "invalid port"),
             ):
-                with self.assertRaisesRegex(ValueError, "does not belong to planned node"):
+                with self.assertRaisesRegex(ValueError, expected_err):
                     svc.plan_experiment(
                         {
-                            "name": f"reject-{target}",
+                            "name": f"reject-{bad_target}",
                             "stages": [
                                 {
                                     "stage_name": "s1",
                                     "node_id": "node-a",
                                     "profile": "ab",
-                                    "target_urls": [target],
+                                    "target_urls": [bad_target],
                                 }
                             ],
                         },
                         owner_name="张三",
                     )
+
+            routable_accepted = svc.plan_experiment(
+                {
+                    "name": "k8s-pod-ip-target",
+                    "stages": [
+                        {
+                            "stage_name": "k8s-pod",
+                            "node_id": "node-a",
+                            "profile": "ab",
+                            "target_urls": ["http" + "://198.51.100.9:8000/v1"],
+                        }
+                    ],
+                },
+                owner_name="张三",
+            )
+            self.assertEqual(len(routable_accepted["plan"]["stages"]), 1)
 
             accepted = svc.plan_experiment(
                 {

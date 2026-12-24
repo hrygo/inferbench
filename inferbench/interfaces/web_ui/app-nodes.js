@@ -766,7 +766,7 @@ async function handleAddNodeSubmit(ev) {
       setFeedback(ui.nodeActionStatus, "已注册节点 " + nodeId + "（" + hostIp + ":" + agentPort + "）。", "ok");
       showToast("已注册节点：" + nodeId, "ok");
       await refreshAll();
-      if (ui.nodeAutoSelect.checked) selectNode(nodeId);
+      if (ui.nodeAutoSelect.checked) selectNode(nodeId, { stayInView: true });
       return;
     }
     const started = await fetchJson("/v1/nodes/deploy-agent", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(deployPayload) });
@@ -794,7 +794,7 @@ async function handleAddNodeSubmit(ev) {
     }
     showToast("节点 " + nodeId + " 处理完成", "ok");
     await refreshAll();
-    if (ui.nodeAutoSelect.checked) selectNode(nodeId);
+    if (ui.nodeAutoSelect.checked) selectNode(nodeId, { stayInView: true });
   } catch (err) {
     ui.addNodeError.textContent = friendlyError(err);
     ui.addNodeError.hidden = false;
