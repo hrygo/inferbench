@@ -13,7 +13,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import threading
 from collections.abc import AsyncIterable, Callable, Mapping
 from datetime import datetime, timezone
