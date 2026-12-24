@@ -378,10 +378,18 @@ class TestLoadGenHttpx(unittest.TestCase):
         self.assertGreater(res.extra_metadata["warmup_sec"], 0.05)
         self.assertLess(res.normalized.wall_sec, res.extra_metadata["warmup_sec"])
         total_out = sum(t.completion_tokens for t in res.traces)
-        self.assertAlmostEqual(res.normalized.agg_output_tps or 0.0, total_out / res.normalized.wall_sec, places=1)
+        # wall_sec is persisted rounded to 3 decimals, while the throughput
+        # values are calculated from the unrounded duration. Allow that
+        # half-millisecond envelope instead of making the test timing-flaky
+        # when the measured window is only a few milliseconds long.
+        wall_low = max(0.0005, res.normalized.wall_sec - 0.0005)
+        wall_high = res.normalized.wall_sec + 0.0005
+        self.assertGreaterEqual(res.normalized.agg_output_tps or 0.0, total_out / wall_high)
+        self.assertLessEqual(res.normalized.agg_output_tps or 0.0, total_out / wall_low)
         goodput = res.normalized.extra["goodput"]
         self.assertEqual(goodput["slo_compliant_count"], 3)
-        self.assertAlmostEqual(goodput["goodput_rps"], 3 / res.normalized.wall_sec, places=1)
+        self.assertGreaterEqual(goodput["goodput_rps"], 3 / wall_high)
+        self.assertLessEqual(goodput["goodput_rps"], 3 / wall_low)
 
     def test_urllib_fallback_uses_usage_and_separates_reasoning(self) -> None:
         tool_json = '{"tool": "read_file", "arguments": {"path": "a.py"}}'

@@ -13,6 +13,7 @@ from unittest import mock
 
 from inferbench.adapters.collectors.container_net import (
     read_proc_cmdline,
+    read_proc_descendant_pids,
     read_proc_listen_ports,
     read_proc_local_ip,
 )
@@ -75,6 +76,18 @@ class TestProcContainerHelpers(unittest.TestCase):
             )
             self.assertEqual(read_proc_listen_ports(root, 9999), ())
             self.assertEqual(read_proc_local_ip(root, 9999), "")
+            self.assertEqual(read_proc_descendant_pids(root, 9999), ())
+
+    def test_reads_descendant_pids_breadth_first_with_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            for pid, children in ((9000, "9001 9002"), (9001, "9003"), (9002, ""), (9003, "")):
+                task = root / "proc" / str(pid) / "task" / str(pid)
+                task.mkdir(parents=True, exist_ok=True)
+                (task / "children").write_text(children + "\n", encoding="utf-8")
+            self.assertEqual(read_proc_descendant_pids(root, 9000), (9001, 9002, 9003))
+            self.assertEqual(read_proc_descendant_pids(root, 9000, limit=2), (9001, 9002))
+            self.assertEqual(read_proc_descendant_pids(root, 0), ())
 
 
 class TestContainerInferenceDiscovery(unittest.TestCase):
@@ -321,6 +334,229 @@ class TestContainerInferenceDiscovery(unittest.TestCase):
         self.assertEqual([ep.url for ep in api_eps], ["http://10.244.9.9:30000"])
         self.assertIn((2001, "http://127.0.0.1:30000/v1/models"), probed)
         self.assertFalse(any(":23456" in url for _pid, url in probed))
+
+
+class TestSglangRouterContainerDiscovery(unittest.TestCase):
+    def test_sgl_router_named_container_is_recognized_and_probed(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_proc_net(root, 3001, port=8000, extra_ports=(29000,), local_ip="10.244.20.5")
+            cid = "d" * 64
+            ps = json.dumps(
+                {
+                    "containers": [
+                        {
+                            "id": cid,
+                            "state": "CONTAINER_RUNNING",
+                            "metadata": {"name": "sgl-router"},
+                            "image": {"image": "<registry>/sgl-router:<verified-tag>"},
+                            "labels": {
+                                "io.kubernetes.pod.namespace": "llm",
+                                "io.kubernetes.pod.name": "ds-router-0",
+                                "io.kubernetes.pod.uid": "uid-router",
+                            },
+                        }
+                    ]
+                }
+            )
+            insp = json.dumps(
+                {
+                    "info": {
+                        "pid": 3001,
+                        "runtimeSpec": {
+                            "process": {
+                                "args": [
+                                    "--host",
+                                    "0.0.0.0",
+                                    "--port",
+                                    "8000",
+                                    "--worker-urls",
+                                    "http://127.0.0.1:8001",
+                                    "--policy",
+                                    "cache_aware",
+                                    "--dp-aware",
+                                    "--prometheus-port",
+                                    "29000",
+                                ]
+                            },
+                            "linux": {"namespaces": [{"type": "network", "path": "/var/run/netns/cni-router"}]},
+                        },
+                    },
+                    "status": {},
+                }
+            )
+            runner = _FakeRunner(
+                {("crictl", "ps", "-o", "json"): ps, ("crictl", "inspect", cid): insp}
+            )
+
+            def fake_netns(pid: int, url: str, _timeout: float) -> tuple[int, str]:
+                if url.endswith("/v1/models"):
+                    return 200, json.dumps({"data": [{"id": "DeepSeek-V4-Flash"}]})
+                if url.endswith("/workers"):
+                    return 200, json.dumps({"workers": [{"url": "http://127.0.0.1:8001"}]})
+                if ":29000/metrics" in url:
+                    return 200, "# HELP router_requests_total requests\nrouter_requests_total 1\n"
+                if url.endswith("/health") or url.endswith("/readiness"):
+                    return 200, "ok"
+                return 404, ""
+
+            snap = collect_node_topology(
+                node_id="CP-03",
+                host_ip="10.0.0.53",
+                runner=runner,
+                process_entries=[],
+                http_get=lambda url, _t: (_ for _ in ()).throw(ConnectionRefusedError(url)),
+                netns_http_get=fake_netns,
+                fs_root=root,
+            )
+
+        self.assertEqual(len(snap.services), 1)
+        router = snap.services[0]
+        self.assertEqual(router.engine, "sglang_router")
+        self.assertEqual(router.role, "router")
+        self.assertEqual(router.listen_ports, (8000, 29000))
+        self.assertEqual(router.models, ("DeepSeek-V4-Flash",))
+        self.assertIn("http://127.0.0.1:8001", router.upstream_targets)
+        self.assertTrue(
+            any(ep.is_loadgen_target and ep.url == "http://10.244.20.5:8000" for ep in router.endpoints)
+        )
+        self.assertTrue(
+            any(ep.kind == "router_admin" and ep.url.endswith("/workers") for ep in router.endpoints)
+        )
+        self.assertTrue(
+            any(ep.is_metrics_target and ep.metrics_format == "router" for ep in router.endpoints)
+        )
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = NodeAgentService(
+                node_id="CP-03",
+                cluster_token="tok_probe_router",
+                collector=_StubCollector(),  # type: ignore[arg-type]
+                loadgen_router=build_default_loadgen_router(_FakeRunner({})),
+                work_root=Path(td),
+                topology_collector_fn=lambda node_id, caps: snap.to_dict(),
+            )
+            svc.probe_topology(force_refresh=True)
+
+            def fake_fetch(url: str, _timeout: float) -> dict[str, Any]:
+                if url == "http://10.244.20.5:8000/v1/models":
+                    return {"data": [{"id": "DeepSeek-V4-Flash"}]}
+                raise ConnectionRefusedError(url)
+
+            models_res = svc.probe_models(fetch_json=fake_fetch)
+
+        router_eps = [ep for ep in models_res["endpoints"] if ep.get("base_url") == "http://10.244.20.5:8000"]
+        self.assertEqual(len(router_eps), 1)
+        self.assertTrue(router_eps[0]["ok"])
+        self.assertEqual(router_eps[0]["engine"], "sglang_router")
+        self.assertEqual(models_res["models"], ["DeepSeek-V4-Flash"])
+
+    def test_colocated_worker_and_router_in_one_container_are_split(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            _write_proc_net(root, 5001, port=8000, extra_ports=(8001, 29000), local_ip="10.244.30.7")
+            task = root / "proc" / "5001" / "task" / "5001"
+            task.mkdir(parents=True, exist_ok=True)
+            (task / "children").write_text("5002 5003\n", encoding="utf-8")
+            for child_pid, argv in (
+                (
+                    5002,
+                    b"python3\x00-m\x00sglang.launch_server\x00--model-path\x00/models/DeepSeek-V4-Flash\x00"
+                    b"--tp\x008\x00--port\x008001\x00",
+                ),
+                (
+                    5003,
+                    b"python3\x00-m\x00sglang_router.launch_router\x00--host\x000.0.0.0\x00--port\x008000\x00"
+                    b"--worker-urls\x00http://127.0.0.1:8001\x00--prometheus-port\x0029000\x00",
+                ),
+            ):
+                (root / "proc" / str(child_pid)).mkdir(parents=True, exist_ok=True)
+                (root / "proc" / str(child_pid) / "cmdline").write_bytes(argv)
+            cid = "e" * 64
+            ps = json.dumps(
+                {
+                    "containers": [
+                        {
+                            "id": cid,
+                            "state": "CONTAINER_RUNNING",
+                            "metadata": {"name": "sglang-pd"},
+                            "image": {"image": "lmsysorg/sglang:v0.5.18"},
+                            "labels": {
+                                "io.kubernetes.pod.namespace": "llm",
+                                "io.kubernetes.pod.name": "ds-pd-0",
+                                "io.kubernetes.pod.uid": "uid-pd",
+                            },
+                        }
+                    ]
+                }
+            )
+            insp = json.dumps(
+                {
+                    "info": {
+                        "pid": 5001,
+                        "runtimeSpec": {
+                            "process": {
+                                "args": [
+                                    "/bin/sh",
+                                    "-c",
+                                    "python3 -m sglang.launch_server --model-path /models/DeepSeek-V4-Flash "
+                                    "--tp 8 --port 8001 & python3 -m sglang_router.launch_router "
+                                    "--host 0.0.0.0 --port 8000 --worker-urls http://127.0.0.1:8001 "
+                                    "--prometheus-port 29000",
+                                ]
+                            },
+                            "linux": {"namespaces": [{"type": "network", "path": "/var/run/netns/cni-pd"}]},
+                        },
+                    },
+                    "status": {},
+                }
+            )
+            runner = _FakeRunner(
+                {("crictl", "ps", "-o", "json"): ps, ("crictl", "inspect", cid): insp}
+            )
+
+            def fake_netns(pid: int, url: str, _timeout: float) -> tuple[int, str]:
+                if url.endswith("/v1/models"):
+                    return 200, json.dumps({"data": [{"id": "DeepSeek-V4-Flash"}]})
+                if url.endswith("/workers"):
+                    return 200, json.dumps({"workers": [{"url": "http://127.0.0.1:8001"}]})
+                if ":29000/metrics" in url:
+                    return 200, "# HELP router_requests_total requests\nrouter_requests_total 1\n"
+                if url.endswith("/health"):
+                    return 200, "{}"
+                return 404, ""
+
+            snap = collect_node_topology(
+                node_id="CP-04",
+                host_ip="10.0.0.54",
+                runner=runner,
+                process_entries=[],
+                http_get=lambda url, _t: (_ for _ in ()).throw(ConnectionRefusedError(url)),
+                netns_http_get=fake_netns,
+                fs_root=root,
+            )
+
+        self.assertEqual(len(snap.services), 2)
+        by_engine = {svc.engine: svc for svc in snap.services}
+        self.assertEqual(set(by_engine), {"sglang", "sglang_router"})
+
+        worker = by_engine["sglang"]
+        self.assertEqual(worker.pid, 5002)
+        self.assertEqual(worker.role, "unified")
+        self.assertEqual(worker.parallelism.tp_size, 8)
+        self.assertEqual(worker.models, ("DeepSeek-V4-Flash",))
+        self.assertTrue(
+            any(ep.is_loadgen_target and ep.url == "http://10.244.30.7:8001" for ep in worker.endpoints)
+        )
+
+        router = by_engine["sglang_router"]
+        self.assertEqual(router.pid, 5003)
+        self.assertEqual(router.role, "router")
+        self.assertEqual(router.models, ("DeepSeek-V4-Flash",))
+        self.assertTrue(
+            any(ep.is_loadgen_target and ep.url == "http://10.244.30.7:8000" for ep in router.endpoints)
+        )
+        self.assertTrue(any(ep.kind == "router_admin" for ep in router.endpoints))
 
 
 class _StubCollector:
@@ -603,6 +839,62 @@ class TestAgentNetnsMetricsScrape(unittest.TestCase):
                 svc.collect_metrics(metrics_urls=(f"http://{blocked_host}:8000/metrics",))
             with self.assertRaises(ValueError):
                 svc.collect_metrics(metrics_urls=(f"http://{pod_ip}:99999/metrics",))
+
+    def test_validate_metrics_urls_refreshes_stale_topology_cache(self) -> None:
+        runner = _FakeRunner({})
+        collector = _RecordingNetnsCollector()
+        old_snap = _container_snapshot()
+        new_pod_ip = "10.244.1.25"
+        new_snap = json.loads(json.dumps(old_snap))
+        for container in new_snap.get("containers") or ():
+            if container.get("k8s_pod_ip") == "10.244.1.10":
+                container["k8s_pod_ip"] = new_pod_ip
+        new_snap["services"][0]["endpoints"] = [
+            {
+                **ep,
+                "host": new_pod_ip if ep.get("host") == "10.244.1.10" else ep.get("host"),
+                "url": str(ep.get("url") or "").replace("10.244.1.10", new_pod_ip),
+            }
+            for ep in new_snap["services"][0]["endpoints"]
+        ]
+        snapshots = [old_snap, new_snap]
+        topo_calls = 0
+
+        def fake_topo(*, node_id: str, caps: dict[str, Any]) -> dict[str, Any]:
+            nonlocal topo_calls
+            idx = min(topo_calls, len(snapshots) - 1)
+            topo_calls += 1
+            return snapshots[idx]
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = NodeAgentService(
+                node_id="N-1",
+                cluster_token="tok_netns",
+                collector=collector,  # type: ignore[arg-type]
+                loadgen_router=build_default_loadgen_router(runner),
+                work_root=Path(td),
+                host_ip="203.0.113.10",
+                topology_cache_ttl_sec=60.0,
+                topology_collector_fn=fake_topo,
+            )
+            # Warm the cache with the old Pod IP first.
+            svc.probe_topology()
+            self.assertEqual(topo_calls, 1)
+
+            # After a Pod restart assigns a new IP within the cache TTL, validation
+            # must force-refresh the topology instead of returning HTTP 400.
+            new_metrics = f"http://{new_pod_ip}:8000/metrics"
+            svc.collect_metrics(metrics_urls=(new_metrics,))
+            self.assertEqual(topo_calls, 2)
+            self.assertEqual(collector.collect_calls[-1], (new_metrics,))
+            self.assertEqual(collector.netns_calls[-1], {new_metrics: 1001})
+
+            # Repeated permanently blocked URLs inside the cooldown window must not
+            # trigger another forced topology scan, and must still be rejected.
+            blocked_url = f"http://{blocked_ip}:8000/metrics" if (blocked_ip := "198.51.100.99") else ""
+            with self.assertRaises(ValueError):
+                svc.collect_metrics(metrics_urls=(blocked_url,))
+            self.assertEqual(topo_calls, 2)
 
 
 if __name__ == "__main__":
