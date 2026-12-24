@@ -1,0 +1,135 @@
+---
+name: inferbench-study
+description: InferBench 多臂 A/B/N 对照实验（Study）交互式设计与全生命周期编排技能。当用户提出一个模糊的对比实验想法，或提供一份完整/半完整的实验方案 Markdown 文档，需要通过多轮精准追问补齐缺口、核验实时拓扑与服务、执行静态/OFAT/引擎规则预检并最终完成 Study 创建（`POST /v1/studies`、`inferbench study create`、`inferbench api study-create`），以及后续预检、门禁恢复、记分卡评估、Finals 决赛与两阶段发布/回滚时使用；单实验规划转 `$inferbench-loadgen`，节点纳管转 `$inferbench-fleet`，离线归档入仓转 `$inferbench-analysis`。
+---
+
+# InferBench 多臂 A/B/N Study 交互式创建与编排
+
+本技能将用户的**实验想法**或**完整实验方案 Markdown** 转化为通过静态校验的规范 Study Spec，并在集群控制面完成 Study 创建（`DRAFT`），随后衔接预检、门禁执行、多臂记分卡、Finals 与两阶段采纳/回滚闭环。
+
+> **远程执行（HTTP-First，无需本机 CLI）**：只需控制面地址 `INFERBENCH_CONTROL_URL` 与使用者个人 Token `INFERBENCH_TOKEN`。请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现全部技能与 `/v1/agent/tool-contract`。本机已装 CLI 时，可使用 `inferbench api study-*`（远程 HTTP）或 `inferbench study ...`（本地控制面）。
+
+## 1. 入口判定：三种输入模式
+
+收到用户输入后，先识别属于哪一类输入，决定追问策略（**绝不机械照搬模板问用户已经给出的信息**）：
+
+| 输入模式 | 典型特征 | 处理策略 |
+|---|---|---|
+| **模式 A：实验想法（Idea-First）** | 一两句话目标，如「想测 SGLang 上 TP8 和 DP4+EP4 哪个长上下文更优」或「对比 3 组 speculative 参数」 | 先查实时集群服务/节点/模型，基于现状推荐默认架构与原子套件，按优先级分 1–3 轮聚焦追问补齐必填槽位 |
+| **模式 B：实验方案 Markdown（Doc-First）** | 用户粘贴或指定一份 `.md` 实验方案（含背景、路线/波次/实验臂表、参数、SLO、验收标准等） | 先结构化抽取全量字段映射为 Study Spec 草案，执行**缺口审计 + 静态/引擎规则预查 + 实时服务对齐**，仅针对**缺失项或冲突项**精准追问 |
+| **模式 C：历史 Run 事后聚合（Retrospective）** | 已有多个已完成的 `run_id`，只想事后聚合对比并出记分卡 | 跳过多臂编排创建，直接确认 `control` / `arm` / `quality_anchor` 映射，调用 `POST /v1/studies/aggregate`（`study-aggregate`） |
+
+完整交互追问协议、6 维度槽位表与冲突审计清单见：[references/interactive-intake-protocol.md](references/interactive-intake-protocol.md)。
+
+## 2. 交互式创建标准流程（5 步闭环）
+
+### 第 1 步：实时环境摸底（严禁凭猜测填服务/模型）
+
+在追问前先静默或显式查询集群实时状态，让追问带**真实可选项**而非开放式填空：
+
+```bash
+# 远程 HTTP（任意 Agent 首选）
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/services"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
+
+# 本机 CLI 等价命令
+inferbench api nodes
+inferbench api services
+inferbench api atoms
+```
+
+- 核验目标 `service_id`、在线 `node_id`、实际部署模型与引擎（`sglang` / `vllm` / `mindie`）。
+- 若目标服务尚未登记或拓扑过期，先按 `$inferbench-topology` 刷新或提醒用户确认 `service_id`；严禁编造不存在的 `service_id` 或节点。
+
+### 第 2 步：信息抽取与缺口/冲突审计
+
+将用户输入（想法或 Markdown）映射到规范 Study Spec 的 6 个核心维度：
+
+1. **实验身份与拓扑模式（`topology_mode`）**：
+   - `two_arm_ab`：严格 **2 个臂**（1 Control + 1 Challenger）。
+   - `multi_arm_matrix`：**K ≥ 3 个臂**矩阵对比。
+   - `ofat_orthogonal`：单变量正交对照；除 `control` 外，每个臂必须指定 `parent_label` / `parent_arm_id` 或 `parent_ref`，且相对父臂若同时改多个非联动参数会触发 `OFAT_CONFOUNDING_WARN`（内置联动参数对：`max_running_requests` + `cuda_graph_max_bs`）。
+   - `multi_track_tournament`：多赛道总—分—总锦标赛；必须包含 **≥ 2 条 `exploration` 赛道 + 恰好 1 条 `finals` 赛道**，可配置结构化 `spawn_rules`（严禁字符串表达式，仅允许 `all`/`any` + `{arm, metric, op, value}` 安全 AST）。
+2. **硬件对齐与切臂模式**：
+   - `hardware_alignment`：`same_host_serial`（同机串行，默认，可比性最强）/ `parallel_explore_serial_finals`（探索并行、决赛同机串行）/ `matched_node_parallel`（同构节点并行）。
+   - `default_switch_mode`：`manual_gate`（人工切臂 + `gate_token` 握手，默认安全）/ `managed_k8s` / `managed_ssh`。
+3. **Track / Wave / Arm 矩阵**：
+   - 每个臂唯一 `label`、`role`（`control` / `challenger` / `quality_anchor` / `finalist`）、`service_id`、`engine`、`cli_params`、`effective_server_info`、可选 `parent_label` / `parent_ref`、`purpose`、`expected_goal`。
+4. **测试套件（`suite_spec`）**：
+   - `atoms`（来自 19 个内置原子实验，非空）、`replicates`（`>= 1`，如需 Bootstrap 置信区间建议 `>= 3`）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
+5. **护栏策略（`guardrail_policy`，只紧不松）**：
+   - `p0_safety_floor`：不得放宽系统底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
+   - `p0_quality_gates`：可选质量门禁（如 `tag_leak_count_max: 0`、`ufffd_count_max: 0`、`empty_content_count_max: 0`、`dp_accept_spread_max <= 0.8`、`lcb45_delta_vs_quality_anchor_min`）。
+   - `p1_slo_targets`：不得放宽默认红黄绿线（默认 `s2b_tpot_p95_ms <= 45/50ms`、`s2b_hot_cache_hit_rate >= 0.90/0.85`、`s3_short_ttft_p95_regression_pct <= 20%`）。
+6. **可比性与帕累托视角**：
+   - `comparability_policy`（`require_same_suite_checksum`、`require_same_hardware_class_fingerprint`、`forbid_mixed_semantic_scope`、`finals_max_window_hours`）。
+   - `pareto_axes`（默认 `goodput_tok_s_per_gpu` maximize vs `s2b_tpot_p95_ms` minimize）。
+
+### 第 3 步：精准多轮追问（Convergence Loop）
+
+遵循以下追问纪律，避免无效反复：
+
+1. **先展示已抽取/已确认项，再问缺口**：尤其是模式 B（Markdown 方案），先用简明摘要表列出已解析的 Track/Wave/Arm 与参数，再逐项指出缺失或冲突点。
+2. **每轮最多 2–4 个高价值问题**：优先按「目标与拓扑 → 臂参数与服务绑定 → 套件/复测次数 → 护栏/切臂方式」收敛；能给出合理默认值的项采用「默认建议 + 确认/修改」方式。
+3. **前置拦截已知静态错误**（不要等 `POST /v1/studies` 报错才问）：
+   - `two_arm_ab` 臂数 != 2，或 `multi_arm_matrix` 臂数 < 3；
+   - `multi_track_tournament` 缺少 `finals` 赛道或探索赛道 < 2；
+   - `ofat_orthogonal` 非 `control` 臂缺少 `parent_label`/`parent_ref`，或单臂改动多个非联动变量；
+   - SGLang 静态规则冲突：
+     - `enable_dp_attention=true` 时 `cli_params.chunked_prefill_size != effective_server_info.chunked_prefill_size * dp_size`（`DP_CHUNK_SCALE_MISMATCH`）；
+     - 每 rank CUDA Graph 槽位 `ceil(mrr / dp_size) * (spec_block_size + 1) > cuda_graph_max_bs`（`CUDA_GRAPH_SLOT_EXCEEDED`）或 DP 下 `> 128`（`DEEP_EP_TOKEN_LIMIT_EXCEEDED`）；
+   - 用户要求放宽 P0 安全底线或 P1 默认 SLO（直接说明系统禁止放宽，确认是否改为收紧或保持默认）。
+
+### 第 4 步：创建前最终确认（展示摘要 + 规范 Spec）
+
+在所有必填槽位闭合且无静态错误后，向用户展示：
+- **Study 摘要表**：`name`、`topology_mode`、`hardware_alignment`、`default_switch_mode`、全部 Track/Wave/Arm（含 `label`、`role`、`parent`、`service_id`、关键 `cli_params` 差异）、`suite_spec.atoms` 与 `replicates`、关键 `guardrail_policy` 阈值与潜在 `warnings`。
+- 若需要留档，可同时生成规范 YAML 文件（如 `<study_slug>.yaml`）。
+- 明确询问用户确认后，再执行创建。
+
+### 第 5 步：创建 Study 并立即静态校验
+
+创建 Study 仅持久化为 `DRAFT` 草稿，**绝不触发实际压测**。推荐创建时直接带 `validate=true`：
+
+```bash
+# 方式 1：远程 HTTP（任意 Agent 首选）
+curl -sS -X POST \
+  -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
+  -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d @study_spec.json \
+  "$INFERBENCH_CONTROL_URL/v1/studies?validate=true"
+
+# 方式 2：本机 CLI 调用远程控制面
+inferbench api study-create --spec-file study.yaml --validate
+
+# 方式 3：本机直接操作控制面状态目录
+inferbench study create -f study.yaml --validate
+```
+
+- 创建成功后返回 `study_id`、`resource_version`、`suite_checksum` 与完整树结构；可补充调用 `POST /v1/studies/{study_id}/validate`（`inferbench api study-validate --study-id <id>`）复核 `errors` / `warnings`。
+- 若用户需微调草稿，使用带乐观锁的 `PATCH /v1/studies/{study_id}`（`If-Match: <resource_version>`，`inferbench api study-update`），不要重复创建垃圾草稿。
+
+## 3. 创建后的执行与评估衔接（硬门禁不越权）
+
+Study 创建为 `DRAFT` 后，**未经用户再次明确确认，不得自动发起 `confirm` 执行压测**。用户要求推进执行时，按以下闭环衔接：
+
+1. **只读 Preflight Dry-Run**：`POST /v1/studies/{study_id}/arms/{arm_ref}/preflight`（`dry_run: true`），核验引擎指纹与 Gate-0 路由就绪。
+2. **人工确认启动**：`POST /v1/studies/{study_id}/confirm`（必须带 `If-Match`、`Idempotency-Key`、`X-Actor`）。
+3. **切臂 / 波次门禁恢复**：进入 `WAITING_GATE` 后，引导运维完成服务切换或审批新波次，调用 `POST /v1/studies/{study_id}/resume`（传 `token` 或 `approved_wave_arms`）。异常处理使用 `retry-arm` / `skip-arm` / `waiver` / `abort`。
+4. **记分卡与晋级决策**：`GET /v1/studies/{study_id}/scorecard` → `select-winner` →（锦标赛）`finals` → `s4` 摸顶验证 → 两阶段幂等 `promote`（`seal` / `publish` / `all`）→ 异常时一键 `rollback`。
+5. **Web UI 闭环协同**：所有通过本技能创建的 `DRAFT` 与状态变更都会实时同步至 Web UI 的 **A/B/N 对照（`studies`）** 工作台（5 步闭环进度条、待审批门禁卡片、按臂内联操作与记分卡/帕累托图），支持在对话与 Web 控制台之间无缝接力。
+
+## 4. 强制红线
+
+1. **草稿创建与确认执行分离**：本技能可按用户意图交互式完成 `DRAFT` 创建与静态校验，但调用 `study-confirm` / `study-finals` / `study-s4` / `study-promote` / `study-rollback` 前必须获得用户显式确认，并携带 `If-Match` + `Idempotency-Key` + `X-Actor`。
+2. **绝不猜测集群事实**：`service_id`、节点、模型与实时引擎配置必须来自 `/v1/services`、`/v1/nodes` 或用户显式确认的方案；禁止虚构 ID。
+3. **护栏只紧不松**：严禁构造放宽 P0 安全底线或 P1 默认红黄绿线的 `guardrail_policy`。
+4. **零明文凭据与零原始 Prompt 落盘**：不在 Study YAML、日志或汇报中回显 `INFERBENCH_TOKEN`、`gate_token` 或任何 API Key。
+5. **安全 AST 约束**：`spawn_rules` 仅允许结构化 AST（`all` / `any` / `{arm, metric, op, value}`），禁止拼接可执行字符串表达式。
+
+## 5. 参考文档
+
+- 交互式双模式追问协议（想法模式 vs Markdown 方案抽取、6 维度槽位矩阵、冲突审计清单与确认摘要卡模板）：[references/interactive-intake-protocol.md](references/interactive-intake-protocol.md)
+- Canonical Study YAML/JSON Schema、4 种拓扑模式完整示例与 21 个 Study 工具三轨速查表：[references/study-spec-schema-and-examples.md](references/study-spec-schema-and-examples.md)

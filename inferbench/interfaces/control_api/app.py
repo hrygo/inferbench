@@ -19,6 +19,7 @@ from inferbench.interfaces.control_api.routes_exports import build_exports_route
 from inferbench.interfaces.control_api.routes_nodes import build_nodes_router
 from inferbench.interfaces.control_api.routes_observability import build_observability_router
 from inferbench.interfaces.control_api.routes_services import build_services_router
+from inferbench.interfaces.control_api.routes_studies import build_studies_router
 from inferbench.interfaces.control_api.routes_topology import build_topology_router
 from inferbench.interfaces.control_api.routes_users import build_users_router
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -116,6 +117,7 @@ def create_control_fastapi_app(
         build_services_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
     )
     app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_studies_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps))
     app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
     app.include_router(
         build_users_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)

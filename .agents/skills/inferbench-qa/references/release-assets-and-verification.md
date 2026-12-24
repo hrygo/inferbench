@@ -8,11 +8,11 @@ Release 工作流 `.github/workflows/release.yml` 发布的资产固定为 **7 �
 |---|---|---|---|
 | `inferbench-<version>.tar.gz` | 任意 Python >=3.12 | sdist 源码包；用于二次构建/审计，不携带运行时、工具链与 Skills 目录 | 解包包含 `pyproject.toml`、`README.md`、`inferbench/**`（含 migrations、templates、web_ui、tool_contract.json）；从 sdist 重建 wheel 成功 |
 | `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | 纯 Python wheel；extras `control`/`agent`/`analysis`/`dev`；Python 集成/CI/自定义镜像 | `twine check --strict`；干净 venv 安装后 `inferbench --version`、版本号与 metadata 一致、`Provides-Extra` 为四个 extra；无 `app/` 顶层目录 |
-| `inferbench-installer-x86_64-<date>.tar.gz` | Linux `x86_64` | canonical 统一安装包（`all`）：完整 P1 runtime/pydeps/工具链/10 Skills/AGENTS.md/离线分析/证据仓及 installer 脚本；`agent-packages/aarch64/inferbench-agent-aarch64-<date>.tar.gz` 内嵌**另一架构完整独立 Agent 原始归档**与 `agent-packages/SHA256SUMS` | manifest `kit=inferbench-installer, role=all, arch=x86_64, installer_script=deploy/install-inferbench.sh, self_contained/has_bundled_runtime/has_pydeps/has_tool_runtime/has_toolchains/external_tools_ready=true`；`agent_packages` 恰列 self + 1 个 embedded opposite；内嵌文件 SHA-256/size 与该架构独立 Release Agent 完全一致；`.github/scripts/verify_cross_arch_agent_delivery.sh` 通过；完整 E2E 见下 |
-| `inferbench-installer-aarch64-<date>.tar.gz` | Linux `aarch64` | 同上（本机 aarch64；`agent-packages/x86_64/` 内嵌 x86_64 完整 Agent） | 同上（arch=aarch64，opposite=x86_64）；`tar -tzf` 无 `.run` 嵌套 |
-| `inferbench-agent-x86_64-<date>.tar.gz` | Linux `x86_64` | canonical **完整、独立自包含**节点 Agent：runtime/pydeps/工具链/10 Skills/AGENTS.md/离线分析/证据仓、`deploy/bootstrap-agent.sh`；可用于目标机手工安装或替换 Control 种子 | manifest `kit=inferbench-agent, role=agent, arch=x86_64, installer_script=deploy/bootstrap-agent.sh, self_contained/has_bundled_runtime/has_pydeps/has_tool_runtime/has_toolchains/external_tools_ready=true`；完整 payload 可达；只能由 `--artifact-profile agent` 产出；字节与 x86_64 installer 内嵌副本一致 |
-| `inferbench-agent-aarch64-<date>.tar.gz` | Linux `aarch64` | 同上（完整独立 aarch64 Agent，不因 ARM 而只装最小运行面） | 同上（arch=aarch64）；字节与 aarch64 installer 内嵌副本一致 |
-| `inferbench-analysis-macos-arm64-<date>.tar.gz` | macOS `arm64`（Apple Silicon） | 离线分析包：便携 Python 3.14、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa`、`deploy/k8s/` | 文件名匹配 `inferbench-analysis-macos-arm64-\d{8}\.tar\.gz`；manifest `schema=inferbench.analysis-bundle.v1`、`platform=macos`、`arch=arm64`；真实 `analyze` / `warehouse migrate/ingest/inspect` 冒烟；无 Linux 安装脚本、无 systemd 模板 |
+| `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | canonical 统一安装包（`all`）：完整 P1 runtime/pydeps/工具链/11 Skills/AGENTS.md/离线分析/证据仓及 installer 脚本；`agent-packages/aarch64/inferbench-agent-aarch64-<version>-<date>.tar.gz` 内嵌**另一架构完整独立 Agent 原始归档**与 `agent-packages/SHA256SUMS` | manifest `kit=inferbench-installer, role=all, arch=x86_64, installer_script=deploy/install-inferbench.sh, self_contained/has_bundled_runtime/has_pydeps/has_tool_runtime/has_toolchains/external_tools_ready=true`；`agent_packages` 恰列 self + 1 个 embedded opposite；内嵌文件 SHA-256/size 与该架构独立 Release Agent 完全一致；`.github/scripts/verify_cross_arch_agent_delivery.sh` 通过；完整 E2E 见下 |
+| `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（本机 aarch64；`agent-packages/x86_64/` 内嵌 x86_64 完整 Agent） | 同上（arch=aarch64，opposite=x86_64）；`tar -tzf` 无 `.run` 嵌套 |
+| `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | canonical **完整、独立自包含**节点 Agent：runtime/pydeps/工具链/11 Skills/AGENTS.md/离线分析/证据仓、`deploy/bootstrap-agent.sh`；可用于目标机手工安装或替换 Control 种子 | manifest `kit=inferbench-agent, role=agent, arch=x86_64, installer_script=deploy/bootstrap-agent.sh, self_contained/has_bundled_runtime/has_pydeps/has_tool_runtime/has_toolchains/external_tools_ready=true`；完整 payload 可达；只能由 `--artifact-profile agent` 产出；字节与 x86_64 installer 内嵌副本一致 |
+| `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整独立 aarch64 Agent，不因 ARM 而只装最小运行面） | 同上（arch=aarch64）；字节与 aarch64 installer 内嵌副本一致 |
+| `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz` | macOS `arm64`（Apple Silicon） | 离线分析包：便携 Python 3.14、`pydantic`/`jinja2`、`bin/inferbench`、`inferbench-analysis` + `inferbench-qa`、`deploy/k8s/` | 文件名匹配 `inferbench-analysis-macos-arm64-<version>-\d{8}\.tar\.gz`；manifest `schema=inferbench.analysis-bundle.v1`、`platform=macos`、`arch=arm64`；真实 `analyze` / `warehouse migrate/ingest/inspect` 冒烟；无 Linux 安装脚本、无 systemd 模板 |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 清单 | `sha256sum --check SHA256SUMS` 全部 OK；资产集合无遗漏、无多余 |
 
 ## 2. 平台与用途速查（Release Note 必须逐包列明）
@@ -36,13 +36,13 @@ for archive in release-assets/*.tar.gz; do tar -tzf "$archive" >/dev/null; done
 # 2) 逐包内容 / 构建门禁（CI 已执行，定位回归时复用）
 # 2) 逐资产验包与单元回归
 bash .github/scripts/verify_cross_arch_agent_delivery.sh \
-  --installer release-assets/inferbench-installer-x86_64-<date>.tar.gz \
-  --agent release-assets/inferbench-agent-x86_64-<date>.tar.gz \
-  --agent release-assets/inferbench-agent-aarch64-<date>.tar.gz
+  --installer release-assets/inferbench-installer-x86_64-<version>-<date>.tar.gz \
+  --agent release-assets/inferbench-agent-x86_64-<version>-<date>.tar.gz \
+  --agent release-assets/inferbench-agent-aarch64-<version>-<date>.tar.gz
 bash .github/scripts/verify_cross_arch_agent_delivery.sh \
-  --installer release-assets/inferbench-installer-aarch64-<date>.tar.gz \
-  --agent release-assets/inferbench-agent-x86_64-<date>.tar.gz \
-  --agent release-assets/inferbench-agent-aarch64-<date>.tar.gz
+  --installer release-assets/inferbench-installer-aarch64-<version>-<date>.tar.gz \
+  --agent release-assets/inferbench-agent-x86_64-<version>-<date>.tar.gz \
+  --agent release-assets/inferbench-agent-aarch64-<version>-<date>.tar.gz
 pytest -q tests/inferbench/test_release_workflow.py \
   tests/inferbench/test_artifact_profiles.py \
   tests/inferbench/test_full_platform_agent_bank.py \
@@ -57,12 +57,12 @@ pytest -q tests/inferbench/test_release_workflow.py \
 #    - macOS 分析包: ./bin/inferbench --version + analyze + warehouse migrate/ingest/inspect
 
 # 4) 仅在用户明确要求后：真实 Docker 隔离验收（CI 对应 offline-install-smoke job）
-INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-x86_64-<date>.tar.gz" \
-INFERBENCH_AGENT_ARCHIVE="$PWD/release-assets/inferbench-agent-x86_64-<date>.tar.gz" \
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-x86_64-<version>-<date>.tar.gz" \
+INFERBENCH_AGENT_ARCHIVE="$PWD/release-assets/inferbench-agent-x86_64-<version>-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
 # 5) 仅在用户明确要求后：本地 Docker Desktop Kubernetes 真实安装包验收
-INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz" \
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
   bash deploy/k8s/verify-installer-k8s.sh
 ```
 

@@ -298,9 +298,15 @@ class PlanExperimentUseCase:
         actor: ActorKind = ActorKind.HUMAN,
         owner_name: str = "",
         notes: str = "",
+        experiment_id: str | None = None,
     ) -> PlanValidationResult:
         if not stages:
             raise ValueError("Experiment plan must include at least one stage")
+        existing_experiment = self._repo.get_experiment(experiment_id) if experiment_id else None
+        if experiment_id and existing_experiment is None:
+            raise ValueError(f"Experiment not found: {experiment_id}")
+        if existing_experiment is not None and existing_experiment.status not in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED):
+            raise ValueError("follow-up verification plan requires a terminal Experiment")
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         warnings: list[str] = []
@@ -375,7 +381,7 @@ class PlanExperimentUseCase:
                 )
             normalized_stages.append(replace(st_resolved, extra_params=enriched_extra))
 
-        exp_id = generate_id("exp")
+        exp_id = existing_experiment.experiment_id if existing_experiment is not None else generate_id("exp")
         plan_id = generate_id("plan")
         est_dur = sum(max(1, s.estimated_duration_sec) for s in normalized_stages)
         stage_tuple = tuple(normalized_stages)
@@ -391,6 +397,8 @@ class PlanExperimentUseCase:
             resource_version=1,
             created_at=now_iso,
         )
+        if existing_experiment is not None:
+            exp = existing_experiment
         plan = ExperimentPlan(
             plan_id=plan_id,
             experiment_id=exp_id,
@@ -401,7 +409,10 @@ class PlanExperimentUseCase:
             created_at=now_iso,
             notes=notes,
         )
-        self._repo.create_experiment(exp, plan)
+        if existing_experiment is None:
+            self._repo.create_experiment(exp, plan)
+        else:
+            plan = self._repo.append_plan(plan, expected_experiment_version=existing_experiment.resource_version)
         target_nodes = sorted({nid for stage in stage_tuple for nid in stage.effective_node_ids()})
         self._repo.append_audit_event(
             AuditEvent(
@@ -418,6 +429,7 @@ class PlanExperimentUseCase:
                     "service_ids": sorted({s.service_id for s in stage_tuple if s.service_id}),
                     "owner_name": exp.owner_name,
                     "warnings": warnings,
+                    "appended_to_experiment": existing_experiment is not None,
                 },
             )
         )

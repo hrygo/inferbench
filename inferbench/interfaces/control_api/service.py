@@ -10,17 +10,27 @@ import threading
 import time
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.analysis.comparability_guard import compute_hardware_class_fingerprint, extract_node_identity
+from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+from inferbench.adapters.collectors.arm_preflight import ArmPreflight
+from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
 from inferbench.adapters.export.handback_v2_exporter import ExportScope
+from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
+from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.study_revision_store import SqliteStudyRevisionStore
+from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+from inferbench.adapters.storage.warehouse_revision import seal_study_revision
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
@@ -36,7 +46,14 @@ from inferbench.application.service_leases import (
     build_plan_lease_scopes,
     release_agent_leases_reverse,
 )
+from inferbench.application.study_execution import ExperimentStudyRunner
+from inferbench.application.study_gate_watcher import StudyGateWatcher
+from inferbench.application.study_orchestrator import StudyOrchestrator
+from inferbench.application.study_publication import StudyPublicationService
+from inferbench.application.study_service import StudyService
+from inferbench.application.study_validator import StudyValidator
 from inferbench.application.topology_service import TopologyService
+from inferbench.application.wave_promoter import WavePromoter
 from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy, TargetKind
 from inferbench.domain.models import (
     ActorKind,
@@ -97,6 +114,17 @@ class ControlPlaneService:
         max_cached_exports: int = 200,
         auto_start_fleet_observer: bool = False,
         telemetry_sync_interval_sec: float = 15.0,
+        study_runner: Any | None = None,
+        study_lease_acquirer: Any | None = None,
+        study_is_node_busy: Any | None = None,
+        study_gate_token_ttl_sec: int = 900,
+        study_gate_stable_match_count: int = 2,
+        study_gate_resolver: Any | None = None,
+        study_gate_probe: Any | None = None,
+        study_gate_interval_sec: float = 10.0,
+        study_gate_timeout_sec: float = 14400.0,
+        study_gate_backoff_max_sec: float = 300.0,
+        auto_start_study_gate_watcher: bool = False,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -170,6 +198,131 @@ class ControlPlaneService:
             service_repo=self.service_repo,
             event_callback=self._publish_event,
         )
+        self.study_repo = StudySqliteRepo(self.repo)
+        self.study_comparator = MultiArmComparator()
+        self.study_validator = StudyValidator({"sglang": SGLangValidationRule()})
+        self.study_runner = study_runner if study_runner is not None else ExperimentStudyRunner(
+            self.study_repo, plan=self.plan_experiment, confirm=self.confirm_experiment_async, get_job=self.get_job,
+            list_jobs=lambda: self.repo.list_jobs(),
+            arm_metadata=self._study_arm_environment_metadata,
+            verdict_evaluator=self._evaluate_study_arm_verdict,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.study_orchestrator = StudyOrchestrator(
+            self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
+            comparator=self.study_comparator,
+            runner=self.study_runner,
+            lease_releaser=self._release_study_leases,
+            lease_acquirer=study_lease_acquirer,
+            is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
+            gate_token_ttl_sec=study_gate_token_ttl_sec,
+            stable_match_count=study_gate_stable_match_count,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
+                                          lease_releaser=self._release_study_leases,
+                                          event_callback=lambda event, data: self._publish_event({"event_type": event, **data}))
+        self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
+                                          validator=self.study_validator, orchestrator=self.study_orchestrator,
+                                          promoter=self.wave_promoter, run_repo=self.repo)
+        self.study_publication = StudyPublicationService(
+            self.study_repo, self.study_comparator, sealer=seal_study_revision,
+            revision_store=SqliteStudyRevisionStore(self.db_path),
+            publisher=partial(publish_study_adoption, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
+            rollback_publisher=partial(publish_study_rollback, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.study_gate_watcher = StudyGateWatcher(
+            self.study_repo, self.study_orchestrator,
+            resolve_target=study_gate_resolver or self._resolve_study_gate_target,
+            probe_fingerprint=study_gate_probe or self._probe_study_gate_fingerprint,
+            interval_sec=study_gate_interval_sec, timeout_sec=study_gate_timeout_sec,
+            stable_match_count=study_gate_stable_match_count, max_backoff_sec=study_gate_backoff_max_sec,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
+        if self.auto_start_study_gate_watcher:
+            self.study_gate_watcher.start()
+
+    def _resolve_study_gate_target(self, bundle: Any, arm: Any) -> tuple[str, str] | None:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return None
+        service = self.service_registry.get_service(service_id)
+        nodes = list(service.get("member_node_ids") or [])
+        urls = list(service.get("effective_entry_urls") or service.get("entry_urls") or [])
+        if not nodes or not urls:
+            return None
+        return str(nodes[0]), str(urls[0])
+
+    def _study_arm_environment_metadata(self, arm: Any) -> dict[str, Any]:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return {}
+        service = self.service_registry.get_service(service_id)
+        node_ids = list(service.get("member_node_ids") or [])
+        if not node_ids:
+            return {}
+        fingerprints: list[str | None] = []
+        for node_id in node_ids:
+            node = self.repo.get_node(node_id)
+            if node is None:
+                fingerprints.append(None)
+                continue
+            fields: dict[str, Any] = {"vendor": node.vendor.value}
+            caps = node.capabilities
+            count = int((caps.card_count if caps is not None else 0) or node.card_count or 0)
+            if count > 0:
+                fields["card_count"] = count
+            if caps is not None and caps.card_model:
+                fields["card_model"] = caps.card_model
+            if caps is not None and caps.hbm_per_card_gib > 0 and count > 0:
+                fields["hbm_gib"] = round(float(caps.hbm_per_card_gib) * count, 6)
+            fingerprints.append(compute_hardware_class_fingerprint(fields) if len(fields) >= 3 else None)
+        metadata: dict[str, Any] = {}
+        if fingerprints and fingerprints[0] and len(set(fingerprints)) == 1:
+            metadata["hardware_class_fingerprint"] = fingerprints[0]
+        if len(node_ids) == 1:
+            metadata["node_identity"] = extract_node_identity({"node_id": str(node_ids[0])})
+        return metadata
+
+    def _evaluate_study_arm_verdict(self, study: Any, arm: Any, summary: Mapping[str, Any]) -> str:
+        bundle = self.study_repo.get_study(study.study_id)
+        card = self.study_comparator.evaluate_study(
+            bundle, baseline_arm_id=arm.arm_id, run_summaries={arm.arm_id: [dict(summary)]}
+        )
+        row = next((item for item in card.rows if item.get("arm_id") == arm.arm_id), None)
+        if row is None:
+            raise ValueError("comparator produced no row for completed Study arm")
+        return str(row["verdict"])
+
+    def _probe_study_gate_fingerprint(self, endpoint: str, arm: Any) -> dict[str, Any] | None:
+        from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver
+
+        raw = SGLangRuntimeDriver(timeout_sec=5.0).probe_fingerprint(endpoint)
+        if not raw.get("_reachable"):
+            return None
+        return raw
+
+    def _release_study_leases(self, study_id: str, runs: Any) -> None:
+        failures: list[str] = []
+        for run in runs:
+            run_id = getattr(run, "run_id", "")
+            if not run_id:
+                continue
+            try:
+                self.service_repo.release_lease_scopes(run_id)
+            except Exception as exc:
+                failures.append(f"scope release {run_id}: {exc}")
+            for node in self.repo.list_nodes():
+                lease = self.repo.get_lease(node.node_id)
+                if lease is not None and lease.run_id == run_id:
+                    try:
+                        self.repo.release_lease(node.node_id, run_id=run_id)
+                    except Exception as exc:
+                        failures.append(f"lease release {node.node_id}/{run_id}: {exc}")
+        if failures:
+            raise RuntimeError("failed to release study leases: " + "; ".join(failures))
 
     def authenticate_token(self, token: str | None) -> Principal | None:
         """Resolve a Control Plane access token without exposing the token value."""
@@ -287,10 +440,29 @@ class ControlPlaneService:
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
+        self.study_gate_watcher.stop()
+        close_runner = getattr(self.study_runner, "close", None)
+        if close_runner is not None:
+            close_runner()
         self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
-        self._event_hub.publish(payload)
+        def sanitize(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: sanitize(v) for k, v in value.items() if k != "gate_token"}
+            if isinstance(value, list):
+                return [sanitize(v) for v in value]
+            if isinstance(value, tuple):
+                return tuple(sanitize(v) for v in value)
+            if isinstance(value, str):
+                return re.sub(
+                    r"(?i)(--token(?:=|\s+))\S+|\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+                    lambda m: (m.group(1) + "<gate_token>") if m.group(1) else "<gate_token>",
+                    value,
+                )
+            return value
+
+        self._event_hub.publish(sanitize(dict(payload)))
 
     def _check_control_engine(self, engine: LoadGenEngine) -> tuple[bool, str]:
         availability = self.router.availability(engine)
@@ -1191,6 +1363,7 @@ class ControlPlaneService:
         *,
         actor: ActorKind = ActorKind.HUMAN,
         owner_name: str = "",
+        experiment_id: str = "",
     ) -> dict[str, Any]:
         self.fleet.reconcile_stale_nodes()
         raw_stages = payload.get("stages") or []
@@ -1245,6 +1418,7 @@ class ControlPlaneService:
             actor=actor,
             owner_name=owner_name,
             notes=str(payload.get("notes", "")),
+            experiment_id=experiment_id or None,
         )
         target_nodes = sorted({nid for stage in res.plan.stages for nid in stage.effective_node_ids()})
         self._publish_event(
@@ -1367,9 +1541,12 @@ class ControlPlaneService:
         planned = self.plan_experiment(spec, actor=actor, owner_name=owner_name)
         return {"composed_spec": spec, **planned}
 
-    def list_experiments(self) -> list[dict[str, Any]]:
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
         for exp in self.repo.list_experiments():
+            if exp.experiment_id in linked and not include_study_arms:
+                continue
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
             item["target_nodes"] = (
@@ -1576,6 +1753,7 @@ class ControlPlaneService:
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
         principal: Principal | None = None,
+        allow_terminal_existing: bool = False,
     ) -> dict[str, Any]:
         executor_name = str(principal.name if principal is not None else "").strip()
         with self._lock:
@@ -1606,11 +1784,17 @@ class ControlPlaneService:
                         self._prune_cache_locked(self._jobs, self._max_cached_jobs)
                     return dict(persisted)
 
+            terminal_retry = bool(
+                allow_terminal_existing
+                and exp.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+            )
+            if terminal_retry:
+                expected_version = exp.resource_version
             if exp.resource_version != expected_version:
                 raise OptimisticLockError(
                     f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp.resource_version}"
                 )
-            if exp.status != ExperimentStatus.DRAFT:
+            if exp.status != ExperimentStatus.DRAFT and not terminal_retry:
                 raise OptimisticLockError(
                     f"Experiment {experiment_id} is not DRAFT (current={exp.status.value})"
                 )
@@ -1760,6 +1944,7 @@ class ControlPlaneService:
                     lease_ttl_sec=lease_ttl_sec,
                     lease_holder=lease_holder,
                     reservation=reservation,
+                    allow_terminal_existing=allow_terminal_existing,
                 )
                 if run.status == ExperimentStatus.COMPLETED:
                     job_status = "completed"
@@ -1881,6 +2066,10 @@ class ControlPlaneService:
         if agent_release_targets:
             self._release_agent_leases(agent_release_targets)
         return reconciled
+
+    def recover_study_arm_executions(self) -> int:
+        recover = getattr(self.study_runner, "recover", None)
+        return int(recover()) if recover is not None else 0
 
     def reconcile_orphaned_exports(self) -> list[str]:
         """Fail closed on asynchronous exports interrupted by a Control Plane restart."""

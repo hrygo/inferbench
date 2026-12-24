@@ -27,6 +27,7 @@ from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
+from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
 from inferbench.interfaces.control_api.auth import load_user_tokens
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -90,14 +91,16 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
         auto_start_fleet_observer=True,
+        auto_start_study_gate_watcher=True,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
-    if reconciled or reconciled_exports:
+    recovered_arms = svc.recover_study_arm_executions()
+    if reconciled or reconciled_exports or recovered_arms:
         print(
             f"Reconciled {len(reconciled)} orphaned job(s) and "
-            f"{len(reconciled_exports)} export(s) after restart",
+            f"{len(reconciled_exports)} export(s) and {recovered_arms} Study arm execution(s) after restart",
             file=sys.stderr,
         )
     skills_dir = str(getattr(args, "skills_dir", "") or "").strip()
@@ -650,6 +653,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.set_defaults(func=_cmd_init_spec)
 
     register_atoms_subparsers(sub)
+    register_study_subparsers(sub)
     register_api_subparser(sub)
     register_setup_subparser(sub)
 

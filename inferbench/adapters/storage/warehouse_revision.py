@@ -70,7 +70,11 @@ def _json_text(value: Any, *, default: Any) -> str:
             parsed = json.loads(value)
         except json.JSONDecodeError:
             parsed = default
-        return value if isinstance(parsed, (dict, list)) else json.dumps(default, ensure_ascii=False, separators=(",", ":"))
+        return (
+            value
+            if isinstance(parsed, (dict, list))
+            else json.dumps(default, ensure_ascii=False, separators=(",", ":"))
+        )
     return json.dumps(default if value is None else value, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
 
 
@@ -134,11 +138,15 @@ def validate_revision_arms(conn: sqlite3.Connection, arms: list[Mapping[str, Any
         def _round_suites(round_id: str) -> set[str]:
             perf_names = {
                 str(row["suite_name"])
-                for row in conn.execute("SELECT DISTINCT suite_name FROM bench_perf_stages WHERE round_uid=?", (round_id,))
+                for row in conn.execute(
+                    "SELECT DISTINCT suite_name FROM bench_perf_stages WHERE round_uid=?", (round_id,)
+                )
             }
             intel_names = {
                 str(row["suite_name"])
-                for row in conn.execute("SELECT DISTINCT suite_name FROM bench_intel_results WHERE round_uid=?", (round_id,))
+                for row in conn.execute(
+                    "SELECT DISTINCT suite_name FROM bench_intel_results WHERE round_uid=?", (round_id,)
+                )
             }
             return perf_names | intel_names
 
@@ -257,10 +265,7 @@ def _spec_decode_drift_findings(
             "code": "UNINTENDED_DRIFT",
             "severity": "P2",
             "blocking": False,
-            "summary": (
-                "unintended_drift: spec_decode.num_drafts_total "
-                f"(round {round_key})"
-            ),
+            "summary": (f"unintended_drift: spec_decode.num_drafts_total (round {round_key})"),
         }
         key = (finding["code"], finding["summary"])
         if key not in seen:
@@ -346,7 +351,9 @@ def seal_revision_row(
     supersedes = str(record.get("supersedes_revision_id") or (latest["revision_id"] if latest else ""))
     findings = _json_value(record.get("technical_findings_json"), default=[])
     findings = findings if isinstance(findings, list) else []
-    existing = {(str(item.get("code") or ""), str(item.get("summary") or "")) for item in findings if isinstance(item, Mapping)}
+    existing = {
+        (str(item.get("code") or ""), str(item.get("summary") or "")) for item in findings if isinstance(item, Mapping)
+    }
     for finding in _dq2_findings(conn, arms):
         key = (finding["code"], finding["summary"])
         if key not in existing:
@@ -359,9 +366,10 @@ def seal_revision_row(
             "comparison_basis_json is required",
             code="REVISION_COMPARISON_BASIS_INVALID",
         )
-    if not isinstance(comparison_basis.get("metric_definitions_version"), str) or not str(
-        comparison_basis.get("metric_definitions_version")
-    ).strip():
+    if (
+        not isinstance(comparison_basis.get("metric_definitions_version"), str)
+        or not str(comparison_basis.get("metric_definitions_version")).strip()
+    ):
         raise RevisionConstraintError(
             "metric_definitions_version is required",
             code="REVISION_COMPARISON_BASIS_INVALID",
@@ -369,8 +377,10 @@ def seal_revision_row(
     workload_signature = comparison_basis.get("workload_signature")
     workload_signatures = comparison_basis.get("workload_signatures")
     has_signature = isinstance(workload_signature, str) and bool(workload_signature.strip())
-    has_signatures = isinstance(workload_signatures, list) and bool(workload_signatures) and all(
-        isinstance(item, str) and item.strip() for item in workload_signatures
+    has_signatures = (
+        isinstance(workload_signatures, list)
+        and bool(workload_signatures)
+        and all(isinstance(item, str) and item.strip() for item in workload_signatures)
     )
     if not has_signature and not has_signatures:
         raise RevisionConstraintError(
@@ -379,8 +389,7 @@ def seal_revision_row(
         )
     round_uids = [str(arm["round_uid"]) for arm in arms]
     round_rows_for_basis = [
-        conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone()
-        for uid in round_uids
+        conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (uid,)).fetchone() for uid in round_uids
     ]
     declared_list = sorted(_declared_variation_names([r for r in round_rows_for_basis if r is not None]))
     comparison_basis["baseline_round_uids"] = [
@@ -389,9 +398,7 @@ def seal_revision_row(
     comparison_basis["candidate_round_uids"] = [
         str(arm["round_uid"]) for arm in arms if str(arm.get("arm_role")) == "recommended_candidate"
     ]
-    comparison_basis["calculation_keys"] = {
-        str(arm["round_uid"]): str(arm["calculation_key"]) for arm in arms
-    }
+    comparison_basis["calculation_keys"] = {str(arm["round_uid"]): str(arm["calculation_key"]) for arm in arms}
     comparison_basis["declared_variations"] = declared_list
     conn.execute(
         """
@@ -461,3 +468,141 @@ def enrich_round_metadata_row(
     )
     updated = conn.execute("SELECT * FROM bench_rounds WHERE round_uid=?", (existing["round_uid"],)).fetchone()
     return {**dict(updated), "disposition": "METADATA_ENRICHED"}
+
+
+# --- Multi-arm Study sealed revision ---------------------------------------
+
+import hashlib as _hashlib_rev  # noqa: E402
+from dataclasses import dataclass as _dc_rev  # noqa: E402
+from datetime import datetime as _dt_rev  # noqa: E402
+
+from inferbench.domain.policies import FORBIDDEN_TRACE_BODY_KEYS as _FORBIDDEN_TRACE_BODY_KEYS  # noqa: E402
+
+_FORBIDDEN_STUDY_KEYS = frozenset(
+    {
+        "prompt",
+        "response",
+        "body",
+        "messages",
+        "authorization",
+        "token",
+        "gate_token",
+        "api_key",
+        "secret",
+        "password",
+        "cookie",
+        "headers",
+        "raw_prompt",
+        "prompt_text",
+        "input_text",
+        "response_text",
+        "gate_token_hash",
+        "token_hash",
+        "client_secret",
+        "x-api-key",
+        "access_token",
+        "refresh_token",
+    }
+) | _FORBIDDEN_TRACE_BODY_KEYS
+
+
+def _sanitize_study_value(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        out: dict[str, Any] = {}
+        for key, item in value.items():
+            lk = str(key).lower()
+            if lk in _FORBIDDEN_STUDY_KEYS or lk in {"x-api-key", "access_token", "refresh_token"}:
+                continue
+            out[str(key)] = _sanitize_study_value(item)
+        return out
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_study_value(v) for v in value]
+    if isinstance(value, str):
+        from inferbench.domain.policies import redact_text
+
+        return redact_text(value)
+    return value
+
+
+@_dc_rev(frozen=True)
+class SealedRevision:
+    revision_id: str
+    study_id: str
+    sealed_summary_sha256: str
+    supersedes_summary_sha256: str
+    payload: dict[str, Any]
+    payload_bytes: int
+    created_at: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "revision_id": self.revision_id,
+            "study_id": self.study_id,
+            "sealed_summary_sha256": self.sealed_summary_sha256,
+            "supersedes_summary_sha256": self.supersedes_summary_sha256,
+            "payload_bytes": self.payload_bytes,
+            "created_at": self.created_at,
+        }
+
+
+def _as_rev_dict(value: Any) -> Any:
+    if hasattr(value, "to_dict"):
+        return _as_rev_dict(value.to_dict())
+    if isinstance(value, Mapping):
+        return {k: _as_rev_dict(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_rev_dict(v) for v in value]
+    if _dc_rev is not None and is_dataclass_rev(value) and not isinstance(value, type):
+        return {f.name: _as_rev_dict(getattr(value, f.name)) for f in fields_rev(value)}
+    return value
+
+
+from dataclasses import fields as fields_rev  # noqa: E402
+from dataclasses import is_dataclass as is_dataclass_rev  # noqa: E402
+
+
+def _rev_json_default(value: Any) -> Any:
+    raise TypeError(f"unsupported study revision value type: {type(value).__name__}")
+
+
+def seal_study_revision(
+    bundle: Any, scorecard: Any, supersedes_summary_sha256: str | None = None, *, sealed_at: str | None = None
+) -> SealedRevision:
+    """Build a deterministic, redacted, content-addressed immutable Study revision."""
+    if isinstance(bundle, Mapping):
+        b = bundle
+        study = b.get("study")
+    else:
+        study = getattr(bundle, "study", None)
+        b = bundle.to_dict() if hasattr(bundle, "to_dict") else {}
+    study_dict = _as_rev_dict(study) or (b.get("study") if isinstance(b, Mapping) else {})
+    if not isinstance(study_dict, Mapping):
+        raise ValueError("seal_study_revision requires a StudyBundle")
+    supersedes = str(supersedes_summary_sha256 or "").strip().lower()
+    if supersedes and (len(supersedes) != 64 or any(c not in "0123456789abcdef" for c in supersedes)):
+        raise ValueError("supersedes_summary_sha256 must be a lowercase sha256 hex digest")
+    study_clean = _sanitize_study_value(dict(study_dict))
+    study_clean.pop("gate_token_hash", None)
+    payload: dict[str, Any] = {
+        "schema": "inferbench.study.sealed.v1",
+        "study": study_clean,
+        "scorecard": _sanitize_study_value(_as_rev_dict(scorecard)),
+        "supersedes_summary_sha256": supersedes or None,
+    }
+    for key in ("tracks", "waves", "arms", "arm_runs", "waivers"):
+        if isinstance(b, Mapping) and key in b:
+            payload[key] = _sanitize_study_value(_as_rev_dict(b.get(key)))
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=_rev_json_default).encode(
+        "utf-8"
+    )
+    digest = _hashlib_rev.sha256(canonical).hexdigest()
+    created = sealed_at or _dt_rev.now(timezone.utc).isoformat(timespec="seconds")
+    return SealedRevision(
+        revision_id=f"SREV-{digest[:16].upper()}",
+        study_id=str(study_clean.get("study_id") or ""),
+        sealed_summary_sha256=digest,
+        supersedes_summary_sha256=supersedes,
+        payload=payload,
+        payload_bytes=len(canonical),
+        created_at=created,
+    )

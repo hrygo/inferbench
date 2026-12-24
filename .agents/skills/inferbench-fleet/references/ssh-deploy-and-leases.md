@@ -11,7 +11,7 @@
 
 - 控制面按顺序扫描：`INFERBENCH_AGENT_PACKAGES_DIR`（支持 `:` 分隔多个目录；控制面安装器默认写入 `<install-root>/kits`）→ `<state_dir>/kits` → `/opt/inferbench/kits` → `dist/kits`；重复目录自动去重。
 - **安装自动预置**：任一架构 canonical Control installer（`--mode all/control`）验证 `agent-packages/SHA256SUMS` 后，把本机架构完整归档与本机 manifest `agent_packages` 所声明的另一架构内嵌完整归档（原始 `.tar.gz` 字节）复制/硬链到 `INFERBENCH_AGENT_PACKAGES_DIR`，并在 `control.env` 写入该目录。无需手工同目录铺垫或上传；验证两架构 `agent-packages --arch x86_64|aarch64` 均非空。
-- `POST /v1/nodes/agent-packages/upload` 接收 raw body，上限 **512 MiB**，用于**替换/轮换**完整独立 `inferbench-agent-<arch>-<date>.tar.gz`（Manifest role=`agent`、完整 runtime/pydeps/toolchains/10 Skills/离线分析），落盘至第一个搜索目录。文件名必须显式区分 `x86_64`/`aarch64`；旧 `.run`、仅控制面包或 source-only 产物不属于 canonical 节点种子。
+- `POST /v1/nodes/agent-packages/upload` 接收 raw body，上限 **512 MiB**，用于**替换/轮换**完整独立 `inferbench-agent-<arch>-<version>-<date>.tar.gz`（Manifest role=`agent`、完整 runtime/pydeps/toolchains/11 Skills/离线分析），落盘至第一个搜索目录。文件名必须显式区分 `x86_64`/`aarch64`；旧 `.run`、仅控制面包或 source-only 产物不属于 canonical 节点种子。
 - 异构 Control→Agent 仍在 Control 与目标节点各执行一次安装/部署；Control 自动预置的另一架构包应能通过 `deploy-agent --arch <opposite-arch>` 自动选中，`package_name` 为 `inferbench-agent-<target_arch>-*`。`self` 与 `embedded` 两个包都是完整平台，不会装成最小 core 或错误角色。
 - 目标架构缺包表示种子/安装异常，`deploy-agent` 错误列出已检测架构；先检查控制面安装日志、`agent-packages/SHA256SUMS`/manifest 与 `INFERBENCH_AGENT_PACKAGES_DIR`，并用匹配 Control 架构的 canonical installer 修复。严重缺失会 fail-closed。仅替换种子时上传同架构完整独立 Agent；显式 `package_path` 架构与目标节点不一致会被直接拒绝。
 

@@ -107,8 +107,8 @@ class TestStorageAndExport(unittest.TestCase):
             run_id="run_1",
             idempotency_key="idem_1",
             holder="ctrl",
-            acquired_at="2026-12-19T12:00:00Z",
-            expires_at="2026-12-19T12:10:00Z",
+            acquired_at="2099-12-19T12:00:00Z",
+            expires_at="2099-12-19T12:10:00Z",
         )
         self.repo.acquire_lease(lease1)
 
@@ -117,14 +117,14 @@ class TestStorageAndExport(unittest.TestCase):
             run_id="run_2",
             idempotency_key="idem_2",
             holder="ctrl",
-            acquired_at="2026-12-19T12:05:00Z",
-            expires_at="2026-12-19T12:15:00Z",
+            acquired_at="2099-12-19T12:05:00Z",
+            expires_at="2099-12-19T12:15:00Z",
         )
         with self.assertRaises(LeaseConflictError):
             self.repo.acquire_lease(lease_conflict)
 
         # Expired lease purge allows takeover
-        purged = self.repo.purge_expired_leases("2026-12-19T12:11:00Z")
+        purged = self.repo.purge_expired_leases("2099-12-19T12:11:00Z")
         self.assertEqual(purged, 1)
         self.repo.acquire_lease(lease_conflict)
         self.assertEqual(self.repo.get_lease("node-4").run_id, "run_2")  # type: ignore[union-attr]

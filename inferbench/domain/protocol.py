@@ -19,8 +19,10 @@ EXPERIMENT_TRANSITIONS: dict[ExperimentStatus, frozenset[ExperimentStatus]] = {
         ExperimentStatus.FAILED,
         ExperimentStatus.ABORTED,
     }),
-    ExperimentStatus.COMPLETED: frozenset(),
-    ExperimentStatus.FAILED: frozenset(),
+    # A Study arm owns exactly one Experiment. Its follow-up Retry and S4 Runs
+    # reopen that same Experiment while keeping the immutable Run history intact.
+    ExperimentStatus.COMPLETED: frozenset({ExperimentStatus.RUNNING}),
+    ExperimentStatus.FAILED: frozenset({ExperimentStatus.RUNNING}),
     ExperimentStatus.ABORTED: frozenset(),
 }
 

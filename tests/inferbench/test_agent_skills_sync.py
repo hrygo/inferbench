@@ -24,6 +24,7 @@ SKILL_NAMES = {
     "inferbench-init",
     "inferbench-fleet",
     "inferbench-loadgen",
+    "inferbench-study",
     "inferbench-observability",
     "inferbench-topology",
     "inferbench-analysis",
@@ -77,6 +78,7 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_services.py",
         "routes_agent.py",
         "routes_users.py",
+        "routes_studies.py",
     ):
         txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
         for method, path in pattern.findall(txt):
@@ -89,6 +91,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in (
             "inferbench-operator",
             "inferbench-loadgen",
+            "inferbench-study",
             "inferbench-fleet",
             "inferbench-observability",
             "inferbench-topology",
@@ -100,7 +103,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
         self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
 
-    def test_eight_skills_have_valid_structure_and_references(self) -> None:
+    def test_all_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
         name_re = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -126,11 +129,50 @@ class TestAgentSkillsSync(unittest.TestCase):
             for rel_ref in rel_link_re.findall(text):
                 self.assertTrue((skill_dir / rel_ref).is_file(), f"{name} broken reference link: {rel_ref}")
 
+    def test_offline_kit_allowlists_all_current_skills(self) -> None:
+        from inferbench.adapters.packaging.offline_kit_builder import (
+            CONTROL_PLANE_REQUIRED_PATHS,
+            OFFLINE_KIT_ALLOWLIST,
+        )
+
+        actual = {path.name for path in SKILLS_ROOT.iterdir() if path.is_dir()}
+        allowed_skill_dirs = {
+            entry for entry in OFFLINE_KIT_ALLOWLIST if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            allowed_skill_dirs,
+            {f".agents/skills/{name}" for name in actual},
+            "OFFLINE_KIT_ALLOWLIST must add every current .agents/skills directory",
+        )
+        required_skill_docs = {
+            entry for entry in CONTROL_PLANE_REQUIRED_PATHS if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            required_skill_docs,
+            {f".agents/skills/{name}/SKILL.md" for name in actual},
+            "CONTROL_PLANE_REQUIRED_PATHS must require every current skill's SKILL.md",
+        )
+
     def test_skills_cover_current_feature_surface(self) -> None:
         self.assertIn("inferbench doctor --strict", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-init", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-observability", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-study", _skill_text("inferbench-operator"))
+
+        study = _skill_text("inferbench-study")
+        for token in (
+            "two_arm_ab",
+            "multi_arm_matrix",
+            "ofat_orthogonal",
+            "multi_track_tournament",
+            "/v1/studies",
+            "study-create",
+            "study-validate",
+            "interactive-intake-protocol.md",
+            "study-spec-schema-and-examples.md",
+        ):
+            self.assertIn(token, study)
 
         init_skill = _skill_text("inferbench-init")
         for token in (
@@ -208,7 +250,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "wheel",
             "sdist",
             "另一架构",
-            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "inferbench-analysis-macos-arm64-<version>-<date>.tar.gz",
             "--mode all",
             "--service-manager process",
             "--service-manager none",
@@ -217,8 +259,8 @@ class TestAgentSkillsSync(unittest.TestCase):
             "dsh-client.env",
             "inferbench-service",
             "doctor --strict",
-            "inferbench-installer-<arch>-<date>.tar.gz",
-            "inferbench-agent-<arch>-<date>.tar.gz",
+            "inferbench-installer-<arch>-<version>-<date>.tar.gz",
+            "inferbench-agent-<arch>-<version>-<date>.tar.gz",
             "另一架构完整 Agent",
             "agent-packages",
         ):
@@ -228,17 +270,17 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertTrue(matrix_path.is_file(), "missing installation scenario matrix")
         matrix = matrix_path.read_text(encoding="utf-8")
         for token in (
-            "inferbench-installer-x86_64-<date>.tar.gz",
-            "inferbench-installer-aarch64-<date>.tar.gz",
-            "inferbench-agent-x86_64-<date>.tar.gz",
-            "inferbench-agent-aarch64-<date>.tar.gz",
+            "inferbench-installer-x86_64-<version>-<date>.tar.gz",
+            "inferbench-installer-aarch64-<version>-<date>.tar.gz",
+            "inferbench-agent-x86_64-<version>-<date>.tar.gz",
+            "inferbench-agent-aarch64-<version>-<date>.tar.gz",
             "agent_packages",
             "agent-packages/SHA256SUMS",
             "自动预置",
             "完整独立",
             "inferbench-<version>-py3-none-any.whl",
             "inferbench-<version>.tar.gz",
-            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "inferbench-analysis-macos-arm64-<version>-<date>.tar.gz",
             "SHA256SUMS",
             "systemd",
             "process",
@@ -292,7 +334,7 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 46)
+        self.assertEqual(len(contract["tools"]), 67)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
@@ -316,7 +358,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("52 个 Control Plane 工具", overview)
+        self.assertIn("73 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
