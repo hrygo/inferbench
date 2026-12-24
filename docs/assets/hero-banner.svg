@@ -94,7 +94,7 @@
     </g>
     <rect x="64" y="236" width="3.5" height="34" rx="1.75" fill="#1D4ED8"/>
     <text x="82" y="246" font-size="14.5" font-weight="700" fill="#0F172A">对话与网页双入口</text>
-    <text x="82" y="268" font-size="12.5" font-weight="500" fill="#475569">8 大智能技能与 6 视图界面并行</text>
+    <text x="82" y="268" font-size="12.5" font-weight="500" fill="#475569">11 大智能技能与 8 视图界面并行</text>
 
     <g filter="url(#card-shadow)">
       <rect x="337" y="220" width="253" height="66" rx="12" fill="#FFFFFF" stroke="#DBE7F5" stroke-width="1.2"/>

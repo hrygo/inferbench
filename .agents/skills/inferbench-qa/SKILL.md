@@ -38,7 +38,7 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：10 个 Skill 的 frontmatter / `openai.yaml` / `references/`、52 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、73 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
@@ -78,7 +78,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh \
 ```
 
 - 改动 `.agents/skills/`、`inferbench-agent-skills.md` 或 `tool_contract.json` 后必须重跑 `build-kit`。
-- 校验全量离线包**包含**全部 10 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
+- 校验全量离线包**包含**全部 11 个技能（含 `inferbench-analysis`）及其 `references/`，以及完整离线分析、证据仓与发布桥模块（warehouse / vault / `publication_bridge` / `cmd_evidence` / `analysis_uc` / `domain/evidence.py` / `002_benchmark_warehouse.sql`），并包含统一 500 题题库表与当前智力测试基线（`intel-question-bank-500.*`、`intel-baseline*`）。
 - 逐个执行 `tar -tzf inferbench-*.tar.gz >/dev/null` 并核对 `SHA256SUMS`（无 `.txt` 后缀）；文本文件严禁 UTF-8 BOM 或 CRLF。
 - 全量发行资产恰为 8 个：wheel、sdist、x86_64/aarch64 installer 各一、x86_64/aarch64 完整 Agent 各一、macOS ARM64 分析包、`SHA256SUMS`。逐资产平台、用途与验收命令见 [references/release-assets-and-verification.md](references/release-assets-and-verification.md)；Release Note 必须列出全部 8 行并拒绝旧杂包。
 - GitHub CI 的 `linux-agents` 在两个原生 runner 各构建一个完整 Agent；`offline-install-smoke`（x86_64）与 `linux-installer-arm64-e2e` 在各自架构构建 canonical installer、验证另一架构内嵌 Agent 字节一致，执行隔离 Docker 冒烟和 `--network=none` 下 `evalscope`（1.16.0）/ `sglang_bench`（1.0.1）E2E。`cross-arch-agent-e2e` 在 QEMU binfmt 的真实 Docker 容器中跑通两个方向：x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent；每个方向必须验证安装后**无需上传**已列出两架构完整包，再 `deploy-agent` 选到目标架构、节点 online、node/Control `doctor --strict` PASS。
@@ -87,20 +87,20 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh \
 
 ```bash
 # 仅在用户明确要求后运行：canonical installer Docker 冒烟（需匹配架构 installer + 本机架构独立 Agent；不会操作 kubectl context）
-INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
-INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<date>.tar.gz" \
+INFERBENCH_INSTALLER_ARCHIVE="$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
+INFERBENCH_AGENT_ARCHIVE="$PWD/var/dist/inferbench-agent-aarch64-<version>-<date>.tar.gz" \
   bash .github/scripts/verify_installer_docker.sh
 
 # 仅在用户明确要求后运行：Linux ARM64 canonical installer 工具链端到端验收（--network=none；--agent-tar 为该 aarch64 installer 内嵌的 x86_64 独立 Agent）
 bash deploy/verify-offline-kit-arm64.sh \
-  --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
-  --agent-tar "$PWD/var/dist/inferbench-agent-x86_64-<date>.tar.gz" \
+  --installer-tar "$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
+  --agent-tar "$PWD/var/dist/inferbench-agent-x86_64-<version>-<date>.tar.gz" \
   --output-json /tmp/offline_kit_e2e_report.json
 
 # 仅在用户明确要求且 Linux x86_64 Docker 已注册 arm64 QEMU binfmt 时运行：两个方向真实容器交付
 bash deploy/verify-cross-arch-agent.sh \
-  --x86-installer "$PWD/var/dist/inferbench-installer-x86_64-<date>.tar.gz" \
-  --aarch64-installer "$PWD/var/dist/inferbench-installer-aarch64-<date>.tar.gz" \
+  --x86-installer "$PWD/var/dist/inferbench-installer-x86_64-<version>-<date>.tar.gz" \
+  --aarch64-installer "$PWD/var/dist/inferbench-installer-aarch64-<version>-<date>.tar.gz" \
   --output-json /tmp/cross_arch_agent_e2e_report.json
 ```
 
@@ -114,7 +114,7 @@ bash deploy/verify-cross-arch-agent.sh \
 # 2) 三向 1221 A/B 对照（Baseline-B / 1221A / 1221B → export → analyze → compare）
 bash deploy/k8s/run-1221-ab-k8s.sh --quick
 # 3) canonical Release installer 跨 Pod 与 all-in-one 验收（发布版 tar.gz，与 SHA256SUMS 同目录）
-INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<date>.tar.gz \
+INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<version>-<date>.tar.gz \
   bash deploy/k8s/verify-installer-k8s.sh
 # 本地 `.run` 可选兼容：INFERBENCH_RUN_INSTALLER=$PWD/var/dist/inferbench-installer-aarch64-<date>.run
 ```

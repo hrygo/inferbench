@@ -10,7 +10,7 @@
 
 [![CI](https://github.com/hrygo/inferbench/actions/workflows/ci.yml/badge.svg)](https://github.com/hrygo/inferbench/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4ED8.svg)](https://www.python.org/)
-[![Agent-First: 10 Skills](https://img.shields.io/badge/Agent--First-10%20Skills%20%C2%B7%2051%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
+[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2073%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
 [![Air-Gap: x86_64 | aarch64](https://img.shields.io/badge/Air--Gap-.tar.gz%20%7C%20x86__64%20%26%20aarch64-059669.svg)](docs/deployment.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-334155.svg)](LICENSE)
 
@@ -35,15 +35,15 @@
 
 ### 方式 A：生产 / 内网离线部署（推荐）
 
-从 Release 获取**与服务器 CPU 架构匹配**的 `inferbench-installer-<arch>-<date>.tar.gz` 统一安装包（可先用 `SHA256SUMS` 校验）。每个 installer 已内嵌另一架构的完整独立 Agent；安装后 Control 自动预置 `x86_64` 与 `aarch64` 完整 Agent 包，可直接通过 `deploy-agent` 纳管异构算力节点，无需再上传或解包重压：
+从 Release 获取**与服务器 CPU 架构匹配**的 `inferbench-installer-<arch>-<version>-<date>.tar.gz` 统一安装包（可先用 `SHA256SUMS` 校验）。每个 installer 已内嵌另一架构的完整独立 Agent；安装后 Control 自动预置 `x86_64` 与 `aarch64` 完整 Agent 包，可直接通过 `deploy-agent` 纳管异构算力节点，无需再上传或解包重压：
 
 ```bash
 # 1. 解压统一安装包（含完整运行时、统一安装器与 QUICKSTART.md）
-tar -xzf inferbench-installer-<arch>-<date>.tar.gz
+tar -xzf inferbench-installer-<arch>-<version>-<date>.tar.gz
 
 # 2. 一键安装控制面 + 本机 Agent（自动适配 systemd 或纯进程托管）
 sudo bash deploy/install-inferbench.sh \
-  --kit-tar ./inferbench-installer-<arch>-<date>.tar.gz --mode all
+  --kit-tar ./inferbench-installer-<arch>-<version>-<date>.tar.gz --mode all
 
 # 3. 六项就绪门禁体检（全部 PASS 即就绪）
 inferbench doctor --strict
@@ -88,7 +88,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 </p>
 
 <p align="center">
-  <img src="docs/assets/agent-skills-map.svg" alt="InferBench 1+9 Agent Skills Ecosystem" width="100%" />
+  <img src="docs/assets/agent-skills-map.svg" alt="InferBench 1+10 Agent Skills Ecosystem" width="100%" />
 </p>
 
 详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 73 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
