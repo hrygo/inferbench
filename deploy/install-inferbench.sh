@@ -410,7 +410,9 @@ cleanup() {
   trap - EXIT INT TERM
   if [[ "$HANDOFF_ACTIVE" == "1" && -n "$HANDOFF_FILE" && -f "$HANDOFF_FILE" ]]; then
     echo "WARN: All-in-One installation did not complete; rolling back control plane and local agent..." >&2
-    if ! bash "${SCRATCH_DIR}/deploy/install-control.sh" --rollback-handoff "$HANDOFF_FILE"; then
+    if bash "${SCRATCH_DIR}/deploy/install-control.sh" --rollback-handoff "$HANDOFF_FILE"; then
+      echo "OK: coordinated rollback completed" >&2
+    else
       echo "ERROR: coordinated rollback failed; handoff retained at ${HANDOFF_FILE}" >&2
     fi
     HANDOFF_ACTIVE="0"

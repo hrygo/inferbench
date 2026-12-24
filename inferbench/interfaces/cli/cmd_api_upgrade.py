@@ -115,7 +115,7 @@ def register_upgrade_api_subparsers(
         default=True,
     )
     p_plat.add_argument("--max-concurrency", type=int, default=2)
-    p_plat.add_argument("--busy-policy", choices=["drain", "skip", "fail"], default="drain")
+    p_plat.add_argument("--busy-policy", choices=["drain_wait", "skip"], default="drain_wait")
     p_plat.add_argument("--drain-timeout-sec", type=int, default=600)
     p_plat.add_argument("--failure-threshold", type=int, default=2)
     p_plat.add_argument("--allow-downgrade", action="store_true")

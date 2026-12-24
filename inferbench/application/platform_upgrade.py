@@ -477,12 +477,13 @@ class PlatformUpgradeService:
         allow_downgrade = bool(payload.get("allow_downgrade", False))
         auto_upgrade_agents = bool(payload.get("auto_upgrade_agents", False))
         canary_first = bool(payload.get("canary_first", True))
-        max_concurrency = max(1, min(32, int(payload.get("max_concurrency", 2))))
-        busy_policy = str(payload.get("busy_policy") or "drain").strip().lower()
-        if busy_policy not in {"drain", "skip", "fail"}:
+        max_concurrency = max(1, min(8, int(payload.get("max_concurrency", 2))))
+        raw_busy_policy = str(payload.get("busy_policy") or "drain_wait").strip().lower()
+        busy_policy = "drain_wait" if raw_busy_policy == "drain" else raw_busy_policy
+        if busy_policy not in {"drain_wait", "skip"}:
             raise PlatformUpgradeError(
                 "INVALID_BUSY_POLICY",
-                f"Unsupported busy_policy: {busy_policy}",
+                f"Unsupported busy_policy: {raw_busy_policy} (must be 'drain_wait' or 'skip')",
                 status_code=422,
             )
         drain_timeout_sec = max(10, min(7200, int(payload.get("drain_timeout_sec", 600))))
@@ -636,7 +637,11 @@ class PlatformUpgradeService:
         except ImportError:  # pragma: no cover
             return False
         try:
-            fd = os.open(str(lock_path), os.O_RDWR)
+            fd = os.open(str(lock_path), os.O_RDONLY)
+        except PermissionError:
+            # Conservatively assume an unreadable lock file (e.g. root-owned) may still be held.
+            logger.warning("Cannot open worker lock file %s due to permissions; assuming active", lock_path)
+            return True
         except OSError:
             return False
         try:
@@ -650,6 +655,18 @@ class PlatformUpgradeService:
         finally:
             os.close(fd)
 
+    def _prune_old_worker_logs(self, *, keep: int = 20) -> None:
+        try:
+            logs = sorted(
+                self.state_dir.glob("platform_upgrade_*.log"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+            for old in logs[max(1, int(keep)):]:
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     def _build_worker_config(
         self,
         state: dict[str, Any],
@@ -662,6 +679,10 @@ class PlatformUpgradeService:
         finalize_url = f"{control_url}/v1/system/platform-upgrade/finalize"
         is_root = callable(getattr(os, "geteuid", None)) and os.geteuid() == 0
         use_sudo = not (is_root or detached_as_root)
+        getuid = getattr(os, "getuid", None)
+        getgid = getattr(os, "getgid", None)
+        owner_uid = int(getuid()) if callable(getuid) else None
+        owner_gid = int(getgid()) if callable(getgid) else None
         installer_args: list[str] = [
             "--kit-tar",
             str(package_path.resolve()),
@@ -690,6 +711,8 @@ class PlatformUpgradeService:
             "lock_file": str(self._worker_lock_path(upgrade_id)),
             "fallback_file": str(self._worker_fallback_path(upgrade_id)),
             "tmp_base": str(tmp_base),
+            "owner_uid": owner_uid,
+            "owner_gid": owner_gid,
             "use_sudo": use_sudo,
             "installer_args": installer_args,
         }
@@ -716,13 +739,26 @@ class PlatformUpgradeService:
             "except ImportError:\n"
             "    fcntl = None  # type: ignore[assignment]\n\n"
             f"CFG = json.loads({cfg_json!r})\n\n"
+            "def _chown_to_control_owner(path: Path) -> None:\n"
+            "    uid = CFG.get('owner_uid')\n"
+            "    gid = CFG.get('owner_gid')\n"
+            "    geteuid = getattr(os, 'geteuid', None)\n"
+            "    chown = getattr(os, 'chown', None)\n"
+            "    if uid is None or gid is None or not callable(geteuid) or not callable(chown):\n"
+            "        return\n"
+            "    if geteuid() != 0:\n"
+            "        return\n"
+            "    try:\n"
+            "        chown(str(path), int(uid), int(gid))\n"
+            "    except OSError:\n"
+            "        pass\n\n"
             "def _redact(text: str, token: str) -> str:\n"
             "    out = text\n"
             "    if token:\n"
             "        out = out.replace(token, '***')\n"
             "    out = re.sub(r'(?i)(Authorization\\s*:\\s*Bearer\\s+)\\S+', r'\\1***', out)\n"
             "    out = re.sub(\n"
-            "        r'(?i)([\"\\']?(?:X-Cluster-Token|cluster_token|password|secret|api[_-]?key)[\"\\']?\\s*[:=]\\s*[\"\\']?)[^\\s\"\\',}]+',\n"
+            "        r'(?i)([\"\\']?(?:X-Cluster-Token|INFERBENCH_(?:CLUSTER_|INSTALL_)?TOKEN|cluster_token|password|secret|api[_-]?key|\\btoken\\b)[\"\\']?\\s*[:=]\\s*[\"\\']?)[^\\s\"\\',}]+',\n"
             "        r'\\1***',\n"
             "        out,\n"
             "    )\n"
@@ -736,6 +772,7 @@ class PlatformUpgradeService:
             "        os.fchmod(fd, 0o600)\n"
             "    except OSError:\n"
             "        pass\n"
+            "    _chown_to_control_owner(log_file)\n"
             "    return os.fdopen(fd, 'a', encoding='utf-8')\n\n"
             "def _extract_unified_installer(package_path: Path, workdir: Path) -> Path | None:\n"
             "    with tarfile.open(package_path, 'r:gz') as tf:\n"
@@ -758,7 +795,16 @@ class PlatformUpgradeService:
             "    fd = os.open(str(tmp), flags, 0o600)\n"
             "    with os.fdopen(fd, 'w', encoding='utf-8') as fh:\n"
             "        json.dump(data, fh, ensure_ascii=False)\n"
-            "    os.replace(tmp, fallback_file)\n\n"
+            "    _chown_to_control_owner(tmp)\n"
+            "    os.replace(tmp, fallback_file)\n"
+            "    _chown_to_control_owner(fallback_file)\n\n"
+            "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
+            "    if 'OK: coordinated rollback completed' in output_tail:\n"
+            "        return True\n"
+            "    return (\n"
+            "        'rolling back control plane and local agent' in output_tail\n"
+            "        and 'coordinated rollback failed' not in output_tail\n"
+            "    )\n\n"
             "def main() -> int:\n"
             "    upgrade_id = str(CFG['upgrade_id'])\n"
             "    package_path = Path(str(CFG['package_path']))\n"
@@ -773,9 +819,11 @@ class PlatformUpgradeService:
             "        os.chmod(tmp_base, 0o700)\n"
             "    except OSError:\n"
             "        pass\n"
+            "    _chown_to_control_owner(tmp_base)\n"
             "    lock_fd = None\n"
             "    try:\n"
             "        lock_fd = os.open(str(lock_file), os.O_RDWR | os.O_CREAT, 0o600)\n"
+            "        _chown_to_control_owner(lock_file)\n"
             "        if fcntl is not None:\n"
             "            fcntl.flock(lock_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
             "        os.ftruncate(lock_fd, 0)\n"
@@ -788,6 +836,7 @@ class PlatformUpgradeService:
             "    status = 'succeeded'\n"
             "    error_code = ''\n"
             "    error_message = ''\n"
+            "    installer_rc = 0\n"
             "    try:\n"
             "        installer = _extract_unified_installer(package_path, workdir)\n"
             "        if installer is None:\n"
@@ -814,11 +863,11 @@ class PlatformUpgradeService:
             "                for line in proc.stdout:\n"
             "                    lf.write(_redact(line, token))\n"
             "                    lf.flush()\n"
-            "            rc = proc.wait()\n"
-            "            if rc != 0:\n"
+            "            installer_rc = proc.wait()\n"
+            "            if installer_rc != 0:\n"
             "                status = 'failed'\n"
             "                error_code = 'INSTALLER_FAILED'\n"
-            "                error_message = f'install-inferbench.sh exited with code {rc}'\n"
+            "                error_message = f'install-inferbench.sh exited with code {installer_rc}'\n"
             "    except Exception as exc:\n"
             "        status = 'failed'\n"
             "        error_code = 'WORKER_EXCEPTION'\n"
@@ -841,6 +890,10 @@ class PlatformUpgradeService:
             "            output_tail = _redact(raw_log, token)[-4000:]\n"
             "    except OSError:\n"
             "        output_tail = ''\n\n"
+            "    if status == 'failed' and installer_rc != 0 and _detect_coordinated_rollback(output_tail):\n"
+            "        status = 'rolled_back'\n"
+            "        error_code = 'INSTALLER_ROLLED_BACK'\n"
+            "        error_message = f'install-inferbench.sh exited with code {installer_rc} (coordinated rollback completed)'\n\n"
             "    result_obj = {\n"
             "        'upgrade_id': upgrade_id,\n"
             "        'status': status,\n"
@@ -863,6 +916,14 @@ class PlatformUpgradeService:
             "                if 200 <= resp.status < 300:\n"
             "                    delivered = True\n"
             "                    break\n"
+            "        except urllib.error.HTTPError as exc:\n"
+            "            try:\n"
+            "                with _open_private_log(log_file) as lf:\n"
+            "                    lf.write(f'finalize HTTP {exc.code}\\n')\n"
+            "            except OSError:\n"
+            "                pass\n"
+            "            if 400 <= int(exc.code) < 500:\n"
+            "                break\n"
             "        except (urllib.error.URLError, OSError):\n"
             "            pass\n"
             "        time.sleep(2.0)\n"
@@ -957,11 +1018,20 @@ class PlatformUpgradeService:
             sudo_bin=sudo_bin,
             py_exec=py_exec,
         )
+        self._prune_old_worker_logs()
         config = self._build_worker_config(state, package_path, detached_as_root=detached_as_root)
         token_file = Path(str(config["token_file"]))
         token_file.write_text(self._cluster_token, encoding="utf-8")
         try:
             os.chmod(token_file, 0o600)
+        except OSError:
+            pass
+
+        # Pre-create lock file owned by Control Plane user so non-root startup can always inspect it.
+        lock_path = Path(str(config["lock_file"]))
+        try:
+            lock_fd = os.open(str(lock_path), os.O_WRONLY | os.O_CREAT, 0o600)
+            os.close(lock_fd)
         except OSError:
             pass
 
@@ -994,12 +1064,14 @@ class PlatformUpgradeService:
     def _maybe_trigger_agent_ota(self, state: dict[str, Any]) -> None:
         if not state.get("auto_upgrade_agents") or state.get("rollout_id"):
             return
+        raw_bp = str(state.get("busy_policy") or "drain_wait").strip().lower()
+        normalized_bp = "drain_wait" if raw_bp in {"", "drain"} else raw_bp
         ota_payload = {
             "target_version": str(state.get("target_version") or __version__),
             "all_outdated": True,
             "canary_first": bool(state.get("canary_first", True)),
-            "max_concurrency": int(state.get("max_concurrency", 2)),
-            "busy_policy": str(state.get("busy_policy") or "drain"),
+            "max_concurrency": max(1, min(8, int(state.get("max_concurrency", 2)))),
+            "busy_policy": normalized_bp,
             "drain_timeout_sec": int(state.get("drain_timeout_sec", 600)),
             "failure_threshold": int(state.get("failure_threshold", 2)),
             "allow_downgrade": bool(state.get("allow_downgrade", False)),
@@ -1070,6 +1142,46 @@ class PlatformUpgradeService:
         )
         return dict(state)
 
+    def _apply_fallback_if_present(self, state: dict[str, Any], *, now_iso: str) -> dict[str, Any] | None:
+        upgrade_id = str(state.get("upgrade_id") or "").strip()
+        if not upgrade_id:
+            return None
+        fb_path = self._worker_fallback_path(upgrade_id)
+        if not fb_path.is_file():
+            return None
+        try:
+            fb = json.loads(fb_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            fb = None
+        try:
+            fb_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        if not isinstance(fb, dict):
+            return None
+        status = str(fb.get("status") or "").strip().lower()
+        if status not in TERMINAL_PLATFORM_UPGRADE_STATUSES:
+            return None
+        state["status"] = status
+        state["phase"] = "completed_fallback" if status == "succeeded" else status
+        state["new_version"] = __version__
+        state["error_code"] = str(fb.get("error_code") or "")
+        state["error_message"] = str(fb.get("error_message") or "")
+        if fb.get("output_tail") is not None:
+            state["output_tail"] = str(fb.get("output_tail") or "")[-4000:]
+        state["updated_at"] = now_iso
+        state["finished_at"] = now_iso
+        if status == "succeeded":
+            self._maybe_trigger_agent_ota(state)
+        self._save_state(state)
+        self._emit(
+            "platform_upgrade_reconciled",
+            upgrade_id=upgrade_id,
+            status=status,
+            rollout_id=state.get("rollout_id"),
+        )
+        return dict(state)
+
     def reconcile_on_startup(self) -> dict[str, Any] | None:
         with self._lock:
             state = self._load_state()
@@ -1083,38 +1195,9 @@ class PlatformUpgradeService:
             now_iso = now_dt.isoformat(timespec="seconds")
 
             # 1. If the worker finished while HTTP finalize failed, apply its fallback report.
-            if upgrade_id:
-                fb_path = self._worker_fallback_path(upgrade_id)
-                if fb_path.is_file():
-                    try:
-                        fb = json.loads(fb_path.read_text(encoding="utf-8"))
-                    except (OSError, ValueError):
-                        fb = None
-                    try:
-                        fb_path.unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    if isinstance(fb, dict) and str(fb.get("status") or "").lower() in TERMINAL_PLATFORM_UPGRADE_STATUSES:
-                        status = str(fb["status"]).lower()
-                        state["status"] = status
-                        state["phase"] = "completed_fallback" if status == "succeeded" else status
-                        state["new_version"] = __version__
-                        state["error_code"] = str(fb.get("error_code") or "")
-                        state["error_message"] = str(fb.get("error_message") or "")
-                        if fb.get("output_tail") is not None:
-                            state["output_tail"] = str(fb.get("output_tail") or "")[-4000:]
-                        state["updated_at"] = now_iso
-                        state["finished_at"] = now_iso
-                        if status == "succeeded":
-                            self._maybe_trigger_agent_ota(state)
-                        self._save_state(state)
-                        self._emit(
-                            "platform_upgrade_reconciled",
-                            upgrade_id=upgrade_id,
-                            status=status,
-                            rollout_id=state.get("rollout_id"),
-                        )
-                        return dict(state)
+            fallback_applied = self._apply_fallback_if_present(state, now_iso=now_iso)
+            if fallback_applied is not None:
+                return fallback_applied
 
             started_raw = str(state.get("started_at") or "")
             elapsed = 0.0
@@ -1173,6 +1256,10 @@ class PlatformUpgradeService:
     def get_platform_upgrade_status(self) -> dict[str, Any]:
         with self._lock:
             state = self._load_state()
+            if state and str(state.get("status") or "").lower() in ACTIVE_PLATFORM_UPGRADE_STATUSES:
+                applied = self._apply_fallback_if_present(state, now_iso=_now_iso())
+                if applied is not None:
+                    state = applied
         if not state:
             return {
                 "status": "idle",

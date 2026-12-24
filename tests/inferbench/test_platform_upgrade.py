@@ -1084,3 +1084,242 @@ def test_egm_js_actor_header_and_shell_upgrade_id_forwarding(tmp_path: Path) -> 
     )
     assert res_bad_id.returncode == 2
     assert "--platform-upgrade-id" in res_bad_id.stderr
+
+
+def test_r2_b1_busy_policy_alignment_and_legacy_alias(tmp_path: Path) -> None:
+    from inferbench.application.agent_upgrade_support import normalize_upgrade_request
+
+    svc = _make_service(tmp_path)
+    arch = _host_arch()
+    pkg_name = f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    (svc.platform_upgrade.installer_dir / pkg_name).write_bytes(
+        _build_installer_tarball(version="1.7.0", arch=arch)
+    )
+    svc.platform_upgrade._launcher_fn = lambda job, _pkg: None  # type: ignore[method-assign]
+    ota_payloads: list[dict[str, Any]] = []
+
+    def _capture_ota(payload: Any, actor: str, idem: str) -> tuple[dict[str, Any], bool]:
+        # Validate directly against real Agent OTA normalizer so enum/range mismatches cannot slip through
+        normalized = normalize_upgrade_request(payload)
+        ota_payloads.append(normalized)
+        return {"rollout_id": "rollout_r2_1"}, True
+
+    svc.platform_upgrade._trigger_agent_ota_fn = _capture_ota  # type: ignore[method-assign]
+
+    # Unsupported "fail" is rejected with 422
+    try:
+        svc.platform_upgrade.start_platform_upgrade(
+            {"package_filename": pkg_name, "busy_policy": "fail"}
+        )
+        raise AssertionError("Expected INVALID_BUSY_POLICY")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "INVALID_BUSY_POLICY"
+
+    # Legacy alias "drain" normalizes to "drain_wait" and passes Agent OTA validation
+    job = svc.platform_upgrade.start_platform_upgrade(
+        {"package_filename": pkg_name, "auto_upgrade_agents": True, "busy_policy": "drain"}
+    )
+    assert job["busy_policy"] == "drain_wait"
+    fin = svc.platform_upgrade.finalize_platform_upgrade(
+        {"upgrade_id": job["upgrade_id"], "status": "succeeded"}
+    )
+    assert fin["rollout_id"] == "rollout_r2_1"
+    assert len(ota_payloads) == 1
+    assert ota_payloads[0]["busy_policy"] == "drain_wait"
+
+
+def test_r2_b2_worker_owner_and_permission_safe_lock_check(tmp_path: Path, monkeypatch: Any) -> None:
+    import os
+
+    svc = _make_service(tmp_path)
+    arch = _host_arch()
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(_build_installer_tarball(version="1.7.0", arch=arch))
+    cfg = svc.platform_upgrade._build_worker_config(
+        {"upgrade_id": "plat_owner_1"}, pkg_path, detached_as_root=True
+    )
+    assert cfg["owner_uid"] == os.getuid()
+    assert cfg["owner_gid"] == os.getgid()
+    script = svc.platform_upgrade._render_worker_script(cfg)
+    assert "_chown_to_control_owner" in script
+
+    # If lock file cannot be opened due to PermissionError, conservatively report held (True)
+    lock_path = svc.platform_upgrade._worker_lock_path("plat_perm_1")
+    lock_path.write_text("12345\n", encoding="utf-8")
+    real_open = os.open
+
+    def _deny_open(path: str, flags: int, *args: Any, **kwargs: Any) -> int:
+        if path == str(lock_path):
+            assert flags == os.O_RDONLY
+            raise PermissionError("root-owned lock file")
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(os, "open", _deny_open)
+    assert svc.platform_upgrade._is_worker_lock_held("plat_perm_1") is True
+
+
+def test_r2_m2_status_poll_consumes_fallback_without_restart(tmp_path: Path) -> None:
+    svc = _make_service(tmp_path)
+    state_file = tmp_path / "control" / "platform_upgrade_state.json"
+    upgrade_id = "plat_fb_live_1"
+    state_file.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id,
+                "status": "running",
+                "phase": "launching",
+                "target_version": "1.7.0",
+                "auto_upgrade_agents": False,
+                "started_at": "2026-12-25T00:00:00+00:00",
+                "updated_at": "2026-12-25T00:00:00+00:00",
+            }
+        ),
+        encoding="utf-8",
+    )
+    fb_path = svc.platform_upgrade._worker_fallback_path(upgrade_id)
+    fb_path.write_text(
+        json.dumps(
+            {
+                "upgrade_id": upgrade_id,
+                "status": "failed",
+                "error_code": "INSTALLER_FAILED",
+                "error_message": "preflight failed before restart",
+                "output_tail": "disk full",
+            }
+        ),
+        encoding="utf-8",
+    )
+    st = svc.get_platform_upgrade_status()
+    assert st["status"] == "failed"
+    assert st["active"] is False
+    assert st["error_code"] == "INSTALLER_FAILED"
+    assert not fb_path.exists()
+
+
+def test_r2_m3_m4_worker_rollback_detection_4xx_abort_and_env_redaction(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import os
+    import subprocess
+    import sys
+
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18802")
+    svc = _make_service(tmp_path)
+    fake_installer = (
+        "#!/usr/bin/env bash\n"
+        "echo 'INFERBENCH_CLUSTER_TOKEN=env_secret_cluster_val'\n"
+        "echo 'token=plain_kv_secret_val'\n"
+        "echo 'WARN: All-in-One installation did not complete; rolling back control plane and local agent...' >&2\n"
+        "echo 'OK: coordinated rollback completed' >&2\n"
+        "exit 1\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_installer},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_rb_1"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker_rb.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+
+    attempts_file = tmp_path / "attempts.txt"
+    site_dir = tmp_path / "site_rb"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import io, os, urllib.error, urllib.request\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        with open(os.environ['TEST_ATTEMPTS_FILE'], 'a', encoding='utf-8') as f:\n"
+        "            f.write('1\\n')\n"
+        "        raise urllib.error.HTTPError(req.full_url, 401, 'Unauthorized', {}, io.BytesIO(b''))\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(worker_path)],
+        env={**os.environ, "PYTHONPATH": str(site_dir), "TEST_ATTEMPTS_FILE": str(attempts_file)},
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 1
+    # Non-retryable 401 aborts immediately (1 attempt, not 30) and writes fallback
+    assert len(attempts_file.read_text(encoding="utf-8").splitlines()) == 1
+    fb_path = Path(str(cfg["fallback_file"]))
+    assert fb_path.is_file()
+    fb = json.loads(fb_path.read_text(encoding="utf-8"))
+    assert fb["status"] == "rolled_back"
+    assert fb["error_code"] == "INSTALLER_ROLLED_BACK"
+    assert "env_secret_cluster_val" not in fb["output_tail"]
+    assert "plain_kv_secret_val" not in fb["output_tail"]
+
+
+def test_r2_nit_upload_file_stream_http_chunks_and_error(tmp_path: Path, monkeypatch: Any) -> None:
+    import http.client
+
+    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
+
+    captured: dict[str, Any] = {"headers": {}, "chunks": []}
+    resp_state: dict[str, Any] = {"status": 200, "body": b'{"ok": true}'}
+
+    class _FakeResp:
+        def __init__(self, status: int, body: bytes) -> None:
+            self.status = status
+            self._body = body
+
+        def read(self) -> bytes:
+            return self._body
+
+    class _FakeHTTPConnection:
+        def __init__(self, host: str, port: int | None = None, timeout: float = 0.0) -> None:
+            captured["host"] = host
+            captured["port"] = port
+
+        def putrequest(self, method: str, target: str) -> None:
+            captured["method"] = method
+            captured["target"] = target
+
+        def putheader(self, key: str, value: str) -> None:
+            captured["headers"][key] = value
+
+        def endheaders(self) -> None:
+            captured["ended"] = True
+
+        def send(self, data: bytes) -> None:
+            captured["chunks"].append(data)
+
+        def getresponse(self) -> _FakeResp:
+            return _FakeResp(resp_state["status"], resp_state["body"])
+
+        def close(self) -> None:
+            captured["closed"] = True
+
+    monkeypatch.setattr(http.client, "HTTPConnection", _FakeHTTPConnection)
+    payload_bytes = b"stream-chunk-" * 100000  # ~1.3 MiB -> >= 2 chunks at 1 MiB
+    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
+    pkg.write_bytes(payload_bytes)
+    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok-stream")
+    res = client.upload_installer_package(pkg)
+    assert res == {"ok": True}
+    assert captured["method"] == "POST"
+    assert captured["headers"]["X-Cluster-Token"] == "tok-stream"
+    assert captured["headers"]["Content-Type"] == "application/octet-stream"
+    assert captured["headers"]["Content-Length"] == str(len(payload_bytes))
+    assert len(captured["chunks"]) >= 2
+    assert b"".join(captured["chunks"]) == payload_bytes
+    assert captured["closed"] is True
+
+    # Non-2xx status raises ControlApiError with parsed message
+    resp_state["status"] = 422
+    resp_state["body"] = b'{"message": "bad archive"}'
+    try:
+        client.upload_installer_package(pkg)
+        raise AssertionError("Expected ControlApiError")
+    except ControlApiError as exc:
+        assert exc.status_code == 422
+        assert "bad archive" in str(exc)

@@ -3044,14 +3044,13 @@
             </div>
             <div class="form-field col-2">
               <label for="pu-opt-concurrency">最大并发数</label>
-              <input id="pu-opt-concurrency" type="number" min="1" max="32" value="2" />
+              <input id="pu-opt-concurrency" type="number" min="1" max="8" value="2" />
             </div>
             <div class="form-field col-2">
               <label for="pu-opt-busy-policy">节点忙碌策略</label>
               <select id="pu-opt-busy-policy">
-                <option value="drain" selected>排空等待 (drain)</option>
+                <option value="drain_wait" selected>排空等待 (drain_wait)</option>
                 <option value="skip">跳过忙碌节点 (skip)</option>
-                <option value="fail">遇忙失败 (fail)</option>
               </select>
             </div>
             <div class="form-field col-6">

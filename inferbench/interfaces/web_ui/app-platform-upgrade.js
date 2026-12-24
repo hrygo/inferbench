@@ -33,12 +33,15 @@ function _puFormatBytes(n) {
   return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
 }
 
+const _PU_ACTIVE_STATUSES = new Set(["launching", "running", "restarting"]);
+
 function _puStatusLabel(st) {
   const status = st?.status || "idle";
   const phase = st?.phase || "";
   if (status === "succeeded") return "升级完成";
+  if (status === "rolled_back") return "已回滚";
   if (status === "failed") return "升级失败";
-  if (status === "running") {
+  if (_PU_ACTIVE_STATUSES.has(status)) {
     const phaseMap = {
       launching: "启动升级任务",
       installing: "执行控制面升级",
@@ -46,7 +49,7 @@ function _puStatusLabel(st) {
       control_restarted_awaiting_finalize: "控制面已重启，等待本机收口校验",
       verifying: "校验升级结果",
     };
-    return phaseMap[phase] || "升级执行中";
+    return phaseMap[phase] || phaseMap[status] || "升级执行中";
   }
   return "空闲";
 }
@@ -55,12 +58,12 @@ function _puStatusBadgeClass(st) {
   const status = st?.status || "idle";
   if (status === "succeeded") return "badge badge--ok";
   if (status === "failed") return "badge badge--danger";
-  if (status === "running") return "badge badge--warn";
+  if (status === "rolled_back" || _PU_ACTIVE_STATUSES.has(status)) return "badge badge--warn";
   return "badge";
 }
 
 function _puIsActiveStatus(st) {
-  return Boolean(st && st.status === "running");
+  return Boolean(st && _PU_ACTIVE_STATUSES.has(st.status));
 }
 
 function _puSetProgress(pct, text) {
@@ -176,7 +179,7 @@ function renderPlatformUpgradeStatus() {
     const baseErr = st.error_message || st.error_code || "";
     const tail = String(st.output_tail || "").trim();
     const errText = tail ? `${baseErr}\n\n${tail.slice(-1200)}` : baseErr;
-    if (errText && st.status === "failed") {
+    if (errText && (st.status === "failed" || st.status === "rolled_back")) {
       errEl.hidden = false;
       errEl.textContent = errText;
     } else {
@@ -337,7 +340,7 @@ async function handleStartPlatformUpgrade() {
   const canaryFirst = Boolean($("pu-opt-canary")?.checked);
   const allowDowngrade = Boolean($("pu-opt-downgrade")?.checked);
   const maxConc = Number($("pu-opt-concurrency")?.value || 2);
-  const busyPolicy = $("pu-opt-busy-policy")?.value || "drain";
+  const busyPolicy = $("pu-opt-busy-policy")?.value || "drain_wait";
 
   const ok = window.confirm(
     "确认立即执行控制面原地升级？升级期间控制面服务将短暂重启（约 15–45 秒），页面会自动重连并追踪进度。"
@@ -388,6 +391,9 @@ function wirePlatformUpgradeEvents() {
   $("btn-pu-close")?.addEventListener("click", () => {
     const dlg = $("platform-upgrade-dialog");
     if (dlg?.open) dlg.close();
+  });
+  $("platform-upgrade-dialog")?.addEventListener("close", () => {
+    _puStopPolling();
   });
   $("btn-pu-upload")?.addEventListener("click", () => {
     $("pu-installer-file")?.click();
