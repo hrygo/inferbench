@@ -59,7 +59,8 @@ inferbench api atoms
 4. **测试套件（`suite_spec`）**：
    - `atoms`（来自 19 个内置原子实验，非空）、`replicates`（`>= 1`，如需 Bootstrap 置信区间建议 `>= 3`）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
 5. **护栏策略（`guardrail_policy`，只紧不松）**：
-   - `p0_safety_floor`：不得放宽系统底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
+   - `p0_safety_floor`：不得放宽系统底层数值底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
+   - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。
    - `p0_quality_gates`：可选质量门禁（如 `tag_leak_count_max: 0`、`ufffd_count_max: 0`、`empty_content_count_max: 0`、`dp_accept_spread_max <= 0.8`、`lcb45_delta_vs_quality_anchor_min`）。
    - `p1_slo_targets`：不得放宽默认红黄绿线（默认 `s2b_tpot_p95_ms <= 45/50ms`、`s2b_hot_cache_hit_rate >= 0.90/0.85`、`s3_short_ttft_p95_regression_pct <= 20%`）。
 6. **可比性与帕累托视角**：

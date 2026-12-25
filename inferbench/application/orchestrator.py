@@ -42,6 +42,7 @@ from inferbench.domain.models import (
     TelemetrySample,
 )
 from inferbench.domain.observability import (
+    CARD_IMBALANCE_ACTIVE_AVG_PCT,
     ObservabilityEvent,
     ObservabilitySeverity,
     RunProgressSample,
@@ -51,6 +52,9 @@ from inferbench.domain.policies import (
     DEFAULT_MAX_STAGE_RETRIES,
     HBM_LIVE_ABORT_PCT,
     evaluate_safety_gates,
+    models_probe_available,
+    resolve_acceptance_criteria,
+    retractions_expected_enabled,
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
@@ -63,6 +67,58 @@ EventCallback = Callable[[dict[str, Any]], None]
 logger = logging.getLogger(__name__)
 
 
+def _card_load_is_active(sample: TelemetrySample) -> bool:
+    """Whether the sampled node shows an active workload window for card imbalance."""
+    avg = sample.card_util_avg_pct
+    if avg is not None and float(avg) >= CARD_IMBALANCE_ACTIVE_AVG_PCT:
+        return True
+    for field_name in ("engine_running_requests", "engine_queue_depth"):
+        value = getattr(sample, field_name, None)
+        if value is not None and int(value) > 0:
+            return True
+    return False
+
+
+def _card_role_symmetric_for_stage(
+    eff_nodes: list[Any],
+    member_roles: Mapping[str, str] | None,
+    member_devices: Mapping[str, tuple[int, ...]] | None,
+    *,
+    service_roles: Any = None,
+    service_architecture: str = "",
+) -> bool:
+    """Symmetric-role proof for card-spread alerts on this stage's nodes.
+
+    Mixed PD/disaggregated roles, heterogeneous vendors/card counts, or a partial
+    device scope cannot be compared as one homogeneous symmetric role pool.
+    """
+    if "pd" in str(service_architecture or "").strip().lower():
+        return False
+    roles: set[str] = set()
+    for raw_role in service_roles or ():
+        role = str(raw_role or "unified").strip().lower()
+        if role:
+            roles.add(role)
+    vendors: set[str] = set()
+    card_counts: set[int] = set()
+    roles_map = member_roles or {}
+    devices_map = member_devices or {}
+    for obj in eff_nodes:
+        nid = str(getattr(obj, "node_id", "") or "")
+        role = str(roles_map.get(nid) or "unified").strip().lower()
+        roles.add(role)
+        raw_vendor = getattr(obj, "vendor", None)
+        if raw_vendor is not None:
+            vendors.add(str(getattr(raw_vendor, "value", raw_vendor)).strip().lower())
+        count = int(getattr(obj, "card_count", 0) or 0)
+        if count > 0:
+            card_counts.add(count)
+        scoped = devices_map.get(nid)
+        if scoped and count and len(tuple(scoped)) != count:
+            return False
+    return len(roles) <= 1 and len(vendors) <= 1 and len(card_counts) <= 1
+
+
 def _with_memory_context(
     sample: TelemetrySample,
     *,
@@ -70,6 +126,7 @@ def _with_memory_context(
     ram_baseline_pct: float | None = None,
     hbm_static_reserved_pct: float | None = None,
     ram_static_reserved_pct: float | None = None,
+    card_role_symmetric: bool | None = None,
 ) -> TelemetrySample:
     updates: dict[str, Any] = {}
     if sample.hbm_baseline_pct is None and hbm_baseline_pct is not None:
@@ -80,6 +137,9 @@ def _with_memory_context(
         updates["hbm_static_reserved_pct"] = float(hbm_static_reserved_pct)
     if sample.ram_static_reserved_pct is None and ram_static_reserved_pct is not None:
         updates["ram_static_reserved_pct"] = float(ram_static_reserved_pct)
+    if sample.card_role_symmetric is None and card_role_symmetric is not None:
+        updates["card_role_symmetric"] = bool(card_role_symmetric)
+        updates["card_load_active"] = _card_load_is_active(sample)
     return replace(sample, **updates) if updates else sample
 
 
@@ -1004,6 +1064,8 @@ class AutonomousRunUseCase:
         member_metrics_urls: dict[str, tuple[str, ...]] | None = None,
         member_roles: dict[str, str] | None = None,
         baseline_retracted: int | None = None,
+        retracted_delta_abort_max: int | None = None,
+        card_role_symmetric: bool | None = None,
         hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
@@ -1101,6 +1163,7 @@ class AutonomousRunUseCase:
                                 ram_baseline_pct=ram_base_map.get(rec.node_id, ram_baseline_pct),
                                 hbm_static_reserved_pct=hbm_static_map.get(rec.node_id, hbm_static_reserved_pct),
                                 ram_static_reserved_pct=ram_static_reserved_pct,
+                                card_role_symmetric=card_role_symmetric,
                             )
                             self._artifacts.append_telemetry(run_dir, [enriched])
                             self._persist_telemetry_sample(
@@ -1123,13 +1186,11 @@ class AutonomousRunUseCase:
                             _trip(abort_reason)
                             break
                         cur_retracted = agg.engine_retracted_total
-                        if (
-                            baseline_retracted is not None
-                            and cur_retracted is not None
-                            and int(cur_retracted) > int(baseline_retracted)
-                        ):
-                            _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                            break
+                        if baseline_retracted is not None and cur_retracted is not None and retracted_delta_abort_max is not None:
+                            delta = int(cur_retracted) - int(baseline_retracted)
+                            if delta > int(retracted_delta_abort_max):
+                                _trip(f"RETRACTED_DELTA:{delta}")
+                                break
                         now_emit = time.monotonic()
                         if now_emit - last_tel_emit >= 2.0:
                             last_tel_emit = now_emit
@@ -1171,6 +1232,7 @@ class AutonomousRunUseCase:
                         ram_baseline_pct=ram_baseline_pct,
                         hbm_static_reserved_pct=hbm_static_reserved_pct,
                         ram_static_reserved_pct=ram_static_reserved_pct,
+                        card_role_symmetric=card_role_symmetric,
                     )
                     self._artifacts.append_telemetry(run_dir, [enriched])
                     self._persist_telemetry_sample(
@@ -1217,13 +1279,11 @@ class AutonomousRunUseCase:
                         _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
                         break
                     cur_retracted = sample.engine_retracted_total
-                    if (
-                        baseline_retracted is not None
-                        and cur_retracted is not None
-                        and int(cur_retracted) > int(baseline_retracted)
-                    ):
-                        _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                        break
+                    if baseline_retracted is not None and cur_retracted is not None and retracted_delta_abort_max is not None:
+                        delta = int(cur_retracted) - int(baseline_retracted)
+                        if delta > int(retracted_delta_abort_max):
+                            _trip(f"RETRACTED_DELTA:{delta}")
+                            break
                 except Exception as exc:
                     self._report_storage_failure(
                         component="run_monitor",
@@ -1272,11 +1332,24 @@ class AutonomousRunUseCase:
         stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
         max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
         hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
+        raw_stage_criteria = (spec.extra_params or {}).get("acceptance_criteria")
+        try:
+            effective_stage_criteria = resolve_acceptance_criteria(raw_stage_criteria)
+        except Exception:
+            effective_stage_criteria = resolve_acceptance_criteria(None)
+        retracted_expected = retractions_expected_enabled(effective_stage_criteria.expected_retractions, spec.profile)
+        retracted_delta_abort_max: int | None = None if retracted_expected else int(effective_stage_criteria.retracted_delta_max)
+        if stage_policy.get("retracted_delta_abort_max") is not None and str(stage_policy.get("retracted_delta_abort_max")).strip() != "":
+            try:
+                retracted_delta_abort_max = max(0, min(100_000, int(stage_policy["retracted_delta_abort_max"])))
+            except (TypeError, ValueError):
+                retracted_delta_abort_max = int(effective_stage_criteria.retracted_delta_max)
         dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
         hbm_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("hbm_static_reserved_pct"))
         ram_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("ram_static_reserved_pct"))
         hbm_static_by_node: dict[str, float] = {}
+        svc: Any = None
         if spec.service_id and self._service_repo is not None:
             try:
                 svc = self._service_repo.get_service(spec.service_id)
@@ -1296,6 +1369,14 @@ class AutonomousRunUseCase:
                         if pct is not None:
                             nid = str(raw_nid)
                             hbm_static_by_node[nid] = max(hbm_static_by_node.get(nid, 0.0), pct)
+        service_roles = [getattr(member, "role", "") for member in getattr(svc, "members", ()) or ()] if svc is not None else None
+        card_role_symmetric = _card_role_symmetric_for_stage(
+            eff_nodes,
+            member_roles,
+            member_devices,
+            service_roles=service_roles,
+            service_architecture=str(getattr(svc, "architecture", "") or "") if svc is not None else "",
+        )
 
         last_err: ErrorEnvelope | None = None
         last_failure_metrics: dict[str, Any] = {}
@@ -1391,6 +1472,7 @@ class AutonomousRunUseCase:
                             ram_baseline_pct=rec_ram_base,
                             hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
                             ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
                         )
                         self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
@@ -1438,6 +1520,7 @@ class AutonomousRunUseCase:
                             ram_baseline_pct=ram_baseline_pct,
                             hbm_static_reserved_pct=hbm_static_reserved_pct,
                             ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
                         )
                         self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
@@ -1522,6 +1605,8 @@ class AutonomousRunUseCase:
                     member_metrics_urls=member_metrics_urls,
                     member_roles=member_roles,
                     baseline_retracted=baseline_retracted,
+                    retracted_delta_abort_max=retracted_delta_abort_max,
+                    card_role_symmetric=card_role_symmetric,
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
@@ -1620,6 +1705,7 @@ class AutonomousRunUseCase:
                             ram_baseline_pct=ram_baseline_by_node.get(rec.node_id, ram_baseline_pct),
                             hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
                             ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
                         )
                         self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
@@ -1660,6 +1746,7 @@ class AutonomousRunUseCase:
                             ram_baseline_pct=ram_baseline_pct,
                             hbm_static_reserved_pct=hbm_static_reserved_pct,
                             ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
                         )
                         self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
@@ -1859,8 +1946,11 @@ class AutonomousRunUseCase:
         try:
             health_res = self._transport.health(node)
             extra_out["agent_health"] = health_res
-            if isinstance(health_res, dict) and health_res.get("status") not in (None, "ok", "healthy", True):
-                probe_ok = False
+            if isinstance(health_res, dict):
+                raw_status = health_res.get("status")
+                status_ok = raw_status is None or raw_status is True or str(raw_status).strip().lower() in ("ok", "healthy")
+                if health_res.get("ok") is False or not status_ok:
+                    probe_ok = False
         except Exception as exc:
             extra_out["agent_health_error"] = str(exc)
             probe_ok = False
@@ -1876,8 +1966,11 @@ class AutonomousRunUseCase:
             try:
                 models_res = self._transport.probe_models(node, ports=ports)
                 extra_out["models_probe"] = models_res
+                if not models_probe_available(models_res):
+                    probe_ok = False
             except Exception as exc:
                 extra_out["models_probe_error"] = str(exc)
+                probe_ok = False
 
         if spec.extra_params.get("collect_preflight", False):
             try:
@@ -1885,6 +1978,14 @@ class AutonomousRunUseCase:
                 extra_out["preflight_bytes"] = len(raw_pf) if isinstance(raw_pf, (bytes, bytearray)) else 0
             except Exception as exc:
                 extra_out["preflight_error"] = str(exc)
+
+        collector_status = str(getattr(sample_before, "collector_status", "") or "").strip().lower()
+        extra_out["collector_status"] = collector_status or "unavailable"
+        raw_collector_error = str(getattr(sample_before, "collector_error", "") or "").strip()
+        if raw_collector_error:
+            extra_out["collector_error"] = raw_collector_error
+        if collector_status not in ("ok", "healthy"):
+            probe_ok = False
 
         wall_sec = round(max(0.001, time.monotonic() - t0), 3)
         hbm_pct = sample_before.hbm_peak_pct if sample_before is not None else None

@@ -663,6 +663,10 @@ class TelemetrySample:
     card_util_min_pct: float | None = None
     card_util_max_pct: float | None = None
     card_util_imbalance_pct: float | None = None
+    # Alert context: imbalance is actionable only for a symmetric-role service/node
+    # during an active-load window. None means the caller did not supply that proof.
+    card_role_symmetric: bool | None = None
+    card_load_active: bool | None = None
     card_temp_max_c: float | None = None
     card_power_total_w: float | None = None
     card_clock_avg_mhz: float | None = None

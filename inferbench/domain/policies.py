@@ -24,6 +24,18 @@ CLOCK_SKEW_WARN_MS = 100.0
 S1_TTFT_IMPROVEMENT_RATIO = 0.85
 S1_TPOT_REGRESSION_RATIO = 1.15
 
+# Profiles whose documented purpose is to intentionally provoke KV-cache eviction and
+# retraction.  Their retracted_delta is recorded for diagnosis, not treated as a
+# zero-tolerance failure, unless a caller opts back into strict gating.
+EVICTION_INTENT_PROFILES = frozenset({"kv_cache_eviction_thrash"})
+
+
+def retractions_expected_enabled(setting: bool | None, profile: str) -> bool:
+    """Resolve tri-state retraction policy (None = infer from experiment intent)."""
+    if setting is not None:
+        return bool(setting)
+    return str(profile or "").strip().lower() in EVICTION_INTENT_PROFILES
+
 # Default unattended orchestrator retry & circuit breaker policy
 DEFAULT_MAX_STAGE_RETRIES = 2
 DEFAULT_RETRY_BACKOFF_SEC = (5.0, 15.0, 30.0)
@@ -101,6 +113,18 @@ def _parse_float_criterion(name: str, value: Any, *, lo: float, hi: float) -> fl
     return round(parsed, 4)
 
 
+def _parse_bool_criterion(name: str, value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered in ("1", "true", "yes", "on"):
+            return True
+        if lowered in ("0", "false", "no", "off", ""):
+            return False
+    raise ValueError(f"Acceptance criterion {name!r} must be a boolean, got {value!r}")
+
+
 @dataclass(frozen=True)
 class AcceptanceCriteria:
     """Per-experiment acceptance gate thresholds layered on top of standard defaults."""
@@ -115,6 +139,7 @@ class AcceptanceCriteria:
     min_agg_output_tps: float | None = None
     s1_ttft_improvement_ratio: float = S1_TTFT_IMPROVEMENT_RATIO
     s1_tpot_regression_ratio: float = S1_TPOT_REGRESSION_RATIO
+    expected_retractions: bool | None = None
 
     @classmethod
     def standard(cls) -> AcceptanceCriteria:
@@ -132,6 +157,7 @@ class AcceptanceCriteria:
             "min_agg_output_tps": self.min_agg_output_tps,
             "s1_ttft_improvement_ratio": self.s1_ttft_improvement_ratio,
             "s1_tpot_regression_ratio": self.s1_tpot_regression_ratio,
+            "expected_retractions": self.expected_retractions,
         }
 
     def diff_from_standard(self) -> dict[str, dict[str, Any]]:
@@ -219,6 +245,16 @@ def resolve_acceptance_criteria(
             if _present("s1_tpot_regression_ratio")
             else defaults.s1_tpot_regression_ratio
         ),
+        expected_retractions=(
+            None
+            if "expected_retractions" in overrides
+            and (overrides["expected_retractions"] is None or str(overrides["expected_retractions"]).strip() == "")
+            else _parse_bool_criterion("expected_retractions", overrides["expected_retractions"])
+            if "expected_retractions" in overrides
+            else False
+            if _present("retracted_delta_max")
+            else defaults.expected_retractions
+        ),
     )
 
 
@@ -258,6 +294,7 @@ class GuardrailPolicy:
     quality_gates: dict[str, float | int] | None
     p1_slo_targets: dict[str, dict[str, float]]
     noise_floor_pct: float
+    expected_retractions: bool | None
 
     @staticmethod
     def _comparable(value: Any) -> Any:
@@ -277,7 +314,7 @@ class GuardrailPolicy:
 
     def __init__(self, p0_safety_floor: Any = None, p0_quality_gates: Any = None,
                  p1_slo_targets: dict[str, dict[str, float]] | None = None,
-                 noise_floor_pct: float = 3.0, **kwargs: Any) -> None:
+                 noise_floor_pct: float = 3.0, expected_retractions: Any = None, **kwargs: Any) -> None:
         def number(name: str, value: Any, *, integer: bool = False, minimum: float | None = None,
                    maximum: float | None = None) -> float | int:
             if isinstance(value, bool):
@@ -401,6 +438,9 @@ class GuardrailPolicy:
             merged[key] = {**effective, **({"green_min": green, "yellow_min": yellow} if any(k.endswith("_min") for k in effective) else {"green_max": green, "yellow_max": yellow})}
         object.__setattr__(self, "p1_slo_targets", freeze(merged))
         object.__setattr__(self, "noise_floor_pct", float(number("noise_floor_pct", noise_floor_pct, minimum=0.0)))
+        if expected_retractions is not None:
+            expected_retractions = _parse_bool_criterion("expected_retractions", expected_retractions)
+        object.__setattr__(self, "expected_retractions", expected_retractions)
 
     @property
     def p0_safety_floor(self) -> dict[str, Any]:
@@ -414,13 +454,15 @@ class GuardrailPolicy:
 
     def to_dict(self) -> dict[str, Any]:
         return {"p0_safety_floor": self.p0_safety_floor, "p0_quality_gates": self.p0_quality_gates or {},
-                "p1_slo_targets": {k: dict(v) for k, v in self.p1_slo_targets.items()}, "noise_floor_pct": self.noise_floor_pct}
+                "p1_slo_targets": {k: dict(v) for k, v in self.p1_slo_targets.items()}, "noise_floor_pct": self.noise_floor_pct,
+                "expected_retractions": self.expected_retractions}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> GuardrailPolicy:
         src = dict(data or {})
         return cls(p0_safety_floor=src.get("p0_safety_floor"), p0_quality_gates=src.get("p0_quality_gates"),
-                   p1_slo_targets=src.get("p1_slo_targets"), noise_floor_pct=float(src.get("noise_floor_pct", 3.0)))
+                   p1_slo_targets=src.get("p1_slo_targets"), noise_floor_pct=float(src.get("noise_floor_pct", 3.0)),
+                   expected_retractions=src.get("expected_retractions", None))
 
 
 def _memory_gate_check(
@@ -446,6 +488,119 @@ def _memory_gate_check(
     )
 
 
+def _retracted_delta_gate_check(actual: int | None, *, limit: int, expected: bool) -> GateCheck:
+    """Record expected eviction retractions without turning them into a safety failure."""
+    if expected:
+        return GateCheck(
+            name="retracted_delta",
+            passed=True,
+            actual=actual if actual is not None else "unavailable",
+            threshold="observed (intentional eviction)",
+            detail="Expected retraction metric is recorded for diagnosis, not treated as FAIL or abort",
+        )
+    return GateCheck(
+        name="retracted_delta",
+        passed=actual is not None and actual <= limit,
+        actual=actual,
+        threshold=f"<= {limit}" if limit > 0 else "== 0",
+    )
+
+
+def models_probe_available(probe: Mapping[str, Any] | None) -> bool:
+    """Whether a node model-probe payload proves at least one OpenAI model is available."""
+    if not isinstance(probe, Mapping) or probe.get("ok") is False:
+        return False
+    endpoints = probe.get("endpoints")
+    if isinstance(endpoints, (list, tuple)):
+        if endpoints:
+            return any(
+                isinstance(ep, Mapping)
+                and ep.get("ok") is not False
+                and bool(ep.get("models"))
+                for ep in endpoints
+            )
+        return False
+    models = probe.get("models")
+    return isinstance(models, (list, tuple, set)) and len(models) > 0
+
+
+def _agent_health_probe_ok(extra: Mapping[str, Any]) -> bool:
+    if extra.get("agent_health_error"):
+        return False
+    health = extra.get("agent_health")
+    if not isinstance(health, Mapping):
+        return True
+    if health.get("ok") is False:
+        return False
+    status = health.get("status")
+    if status is None or status is True:
+        return True
+    return str(status).strip().lower() in ("ok", "healthy")
+
+
+def evaluate_env_probe_gate(result: NormalizedBenchResult) -> GateEvaluation:
+    """Lightweight liveness gate: connectivity/model availability/collector health only.
+
+    Deliberately excludes workload saturation/latency/eviction gates: an env_probe stage
+    performs no generation load and must not fail on ambient hardware or performance baselines.
+    """
+    extra = result.extra if isinstance(result.extra, Mapping) else {}
+    connectivity_ok = int(result.error_count or 0) == 0 and int(result.ok_count or 0) >= 1
+    checks: list[GateCheck] = [
+        GateCheck(
+            name="env_probe_connectivity",
+            passed=connectivity_ok,
+            actual={"error_count": result.error_count, "ok_count": result.ok_count},
+            threshold="error_count == 0 and ok_count >= 1",
+        )
+    ]
+    if extra.get("agent_health_error") or "agent_health" in extra:
+        checks.append(
+            GateCheck(
+                name="env_probe_agent_health",
+                passed=_agent_health_probe_ok(extra),
+                actual=extra.get("agent_health", extra.get("agent_health_error")),
+                threshold="status in {ok, healthy}",
+            )
+        )
+    if "models_probe_error" in extra and extra.get("models_probe_error") is not None:
+        checks.append(
+            GateCheck(
+                name="env_probe_model_availability",
+                passed=False,
+                actual=extra.get("models_probe_error") or "model probe failed",
+                threshold=">= 1 model available",
+            )
+        )
+    elif "models_probe" in extra:
+        probe = extra.get("models_probe")
+        checks.append(
+            GateCheck(
+                name="env_probe_model_availability",
+                passed=models_probe_available(probe if isinstance(probe, Mapping) else None),
+                actual=probe,
+                threshold=">= 1 model available",
+            )
+        )
+    if "collector_status" in extra:
+        status = str(extra.get("collector_status") or "").strip().lower()
+        checks.append(
+            GateCheck(
+                name="env_probe_collector_health",
+                passed=status in ("ok", "healthy"),
+                actual=status or "unavailable",
+                threshold="status in {ok, healthy}",
+            )
+        )
+    all_ok = all(check.passed for check in checks)
+    return GateEvaluation(
+        verdict=GateVerdict.PASS if all_ok else GateVerdict.FAIL,
+        checks=tuple(checks),
+        recommendation="ENV_PROBE_PASS" if all_ok else "ENV_PROBE_FAIL",
+        criteria={"gate_scope": "env_probe_liveness"},
+    )
+
+
 def evaluate_safety_gates(
     result: NormalizedBenchResult,
     policy: GuardrailPolicy | None = None,
@@ -453,6 +608,8 @@ def evaluate_safety_gates(
     criteria: AcceptanceCriteria | Mapping[str, Any] | None = None,
 ) -> GateEvaluation:
     """Evaluate single-run fail-closed safety guardrails using standard or custom criteria."""
+    if result.profile == "env_probe":
+        return evaluate_env_probe_gate(result)
     if policy is not None:
         return _evaluate_guardrail_policy(result, policy)
     eff = resolve_acceptance_criteria(criteria)
@@ -466,11 +623,10 @@ def evaluate_safety_gates(
     ]
     if result.retracted_delta is not None:
         checks.append(
-            GateCheck(
-                name="retracted_delta",
-                passed=result.retracted_delta <= eff.retracted_delta_max,
-                actual=result.retracted_delta,
-                threshold=f"<= {eff.retracted_delta_max}" if eff.retracted_delta_max > 0 else "== 0",
+            _retracted_delta_gate_check(
+                result.retracted_delta,
+                limit=eff.retracted_delta_max,
+                expected=retractions_expected_enabled(eff.expected_retractions, result.profile),
             )
         )
     if result.ttft_gt_120s_count is not None:
@@ -594,8 +750,18 @@ def _evaluate_guardrail_policy(result: NormalizedBenchResult, policy: GuardrailP
         else:
             p0.append(GateCheck(name, float(actual) <= float(limit), actual, f"<= {limit}"))
     add_max("error_count", result.error_count, policy.error_count_max)
-    for metric_name, limit in (("retracted_delta", policy.retracted_delta_max), ("ttft_gt_120s_count", policy.ttft_gt_120s_count_max)):
-        add_max(metric_name, getattr(result, metric_name), limit, required=full_scope)
+    expected_retractions = retractions_expected_enabled(policy.expected_retractions, result.profile)
+    if expected_retractions:
+        p0.append(
+            _retracted_delta_gate_check(
+                result.retracted_delta,
+                limit=policy.retracted_delta_max,
+                expected=True,
+            )
+        )
+    else:
+        add_max("retracted_delta", result.retracted_delta, policy.retracted_delta_max, required=full_scope)
+    add_max("ttft_gt_120s_count", result.ttft_gt_120s_count, policy.ttft_gt_120s_count_max, required=full_scope)
     p0.append(
         _memory_gate_check(
             "hbm_peak_pct",
@@ -688,11 +854,10 @@ def evaluate_s1_topology_ab(
             candidate.error_count,
             f"<= {eff.error_count_max}" if eff.error_count_max > 0 else "== 0",
         ),
-        GateCheck(
-            "retracted_delta",
-            candidate.retracted_delta is not None and candidate.retracted_delta <= eff.retracted_delta_max,
+        _retracted_delta_gate_check(
             candidate.retracted_delta,
-            f"<= {eff.retracted_delta_max}" if eff.retracted_delta_max > 0 else "== 0",
+            limit=eff.retracted_delta_max,
+            expected=retractions_expected_enabled(eff.expected_retractions, candidate.profile),
         ),
         GateCheck(
             "ttft_gt_120s_count",

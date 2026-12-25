@@ -140,6 +140,8 @@ KV_CACHE_WARN_PCT = 80.0
 KV_CACHE_CRITICAL_PCT = 92.0
 HOST_RAM_WARN_PCT = 85.0
 CARD_IMBALANCE_WARN_PCT = 25.0
+# A utilization spread on an idle (or near-idle) node is not actionable imbalance.
+CARD_IMBALANCE_ACTIVE_AVG_PCT = 20.0
 CARD_TEMP_WARN_C = 80.0
 CARD_TEMP_CRITICAL_C = 88.0
 
@@ -158,6 +160,8 @@ def evaluate_telemetry_alerts(
     run_id: str = "",
     stage_id: str = "",
     seq_no: int | None = None,
+    card_role_symmetric: bool | None = None,
+    card_load_active: bool | None = None,
 ) -> list[ObservabilityEvent]:
     """Deterministically evaluate a TelemetrySample into structured alert events (pure, zero I/O)."""
     nid = node_id or sample.node_id
@@ -257,7 +261,9 @@ def evaluate_telemetry_alerts(
                 {**ram_attr.to_dict(), "value": ram, "threshold": HOST_RAM_WARN_PCT},
             )
 
-    if sample.card_util_imbalance_pct is not None:
+    role_symmetric = card_role_symmetric if card_role_symmetric is not None else sample.card_role_symmetric
+    load_active = card_load_active if card_load_active is not None else sample.card_load_active
+    if sample.card_util_imbalance_pct is not None and role_symmetric is True and load_active is True:
         imb = float(sample.card_util_imbalance_pct)
         if imb >= CARD_IMBALANCE_WARN_PCT:
             _add(
@@ -269,6 +275,8 @@ def evaluate_telemetry_alerts(
                     "threshold": CARD_IMBALANCE_WARN_PCT,
                     "util_min": sample.card_util_min_pct,
                     "util_max": sample.card_util_max_pct,
+                    "role_symmetric": True,
+                    "load_active": True,
                 },
             )
 

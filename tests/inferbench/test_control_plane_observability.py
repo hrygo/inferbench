@@ -294,6 +294,8 @@ class TestControlPlaneObservability(unittest.TestCase):
             engine_kv_cache_usage_pct=84.0,
             engine_queue_depth=3,
             card_util_imbalance_pct=30.0,
+            card_role_symmetric=True,
+            card_load_active=True,
             card_temp_max_c=89.0,
             hw_health_ok=False,
             engine_retracted_total=5,
