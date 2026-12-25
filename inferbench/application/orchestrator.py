@@ -65,6 +65,25 @@ from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 EventCallback = Callable[[dict[str, Any]], None]
 logger = logging.getLogger(__name__)
 
+_ACTIVE_STOP_ERROR_CODES: dict[str, tuple[ErrorLayer, str]] = {
+    "ABORTED_BY_ACTOR": (ErrorLayer.CONTROL_PLANE, "ABORTED_BY_ACTOR"),
+    "LEASE_RENEWAL_FAILED": (ErrorLayer.CONTROL_PLANE, "LEASE_RENEWAL_FAILED"),
+}
+
+
+def _stage_abort_envelope(reason: str, *, tripped: bool = True, detail: str = "") -> ErrorEnvelope:
+    """Map an active stage stop reason to a non-retryable error envelope."""
+
+    if not tripped:
+        layer, code = ErrorLayer.CONTROL_PLANE, "STAGE_STOPPED"
+    else:
+        layer, code = _ACTIVE_STOP_ERROR_CODES.get(
+            reason, (ErrorLayer.TARGET_LLM, "LIVE_SAFETY_GATE_TRIPPED")
+        )
+    message = f"Stage aborted mid-flight: {reason}" if reason else "Stage stopped mid-flight"
+    hint = f"underlying error: {detail[:240]}" if detail else ""
+    return ErrorEnvelope(layer=layer, code=code, message=message, retryable=False, hint=hint)
+
 
 def _card_load_is_active(sample: TelemetrySample) -> bool:
     """Whether the sampled node shows an active workload window for card imbalance."""
@@ -1444,6 +1463,24 @@ class AutonomousRunUseCase:
         t.start()
         return stop_ev, t, tripped_reasons
 
+    def _stage_stop_error(
+        self,
+        *,
+        tripped_reasons: list[str],
+        stop_reasons: list[str],
+        aborted: bool,
+        detail: str = "",
+    ) -> ErrorEnvelope | None:
+        """Return the active-stop envelope when this stage was stopped rather than self-failed."""
+
+        if tripped_reasons:
+            return _stage_abort_envelope(tripped_reasons[0], detail=detail)
+        if stop_reasons:
+            return _stage_abort_envelope(stop_reasons[0], tripped=False, detail=detail)
+        if aborted:
+            return _stage_abort_envelope("ABORTED_BY_ACTOR", detail=detail)
+        return None
+
     def _execute_stage_with_retry(
         self,
         *,
@@ -1582,6 +1619,7 @@ class AutonomousRunUseCase:
             stop_mon: threading.Event | None = None
             mon_thread: threading.Thread | None = None
             tripped_reasons: list[str] = []
+            stop_reasons: list[str] = []
             lease_abort_cb: Callable[[str], None] | None = None
             stage_job_id = (
                 f"{run_id}_{spec.seq_no}_{attempt}"
@@ -1693,7 +1731,13 @@ class AutonomousRunUseCase:
                         )
                         baseline_retracted = sample_before.engine_retracted_total
 
-                def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
+                def _stop_active_stage(
+                    _reason: str,
+                    _job_id: str = stage_job_id,
+                    _stop_reasons: list[str] = stop_reasons,
+                ) -> None:
+                    if _reason and _reason not in _stop_reasons:
+                        _stop_reasons.append(_reason)
                     if spec.load_mode == LoadMode.LOCAL_AGENT and node is not None:
                         self._transport.stop_local_bench(node, job_id=_job_id)
                     else:
@@ -1952,12 +1996,7 @@ class AutonomousRunUseCase:
                     self._artifacts.append_request_traces(run_dir, traces)
 
                 if tripped_reasons:
-                    last_err = ErrorEnvelope(
-                        layer=ErrorLayer.TARGET_LLM,
-                        code="LIVE_SAFETY_GATE_TRIPPED",
-                        message=f"Stage aborted mid-flight: {tripped_reasons[0]}",
-                        retryable=False,
-                    )
+                    last_err = _stage_abort_envelope(tripped_reasons[0])
                     break
 
                 stage_criteria = (spec.extra_params or {}).get("acceptance_criteria")
@@ -2012,10 +2051,39 @@ class AutonomousRunUseCase:
                 )
                 return done_rec
             except NodeTransportError as exc:
-                last_err = exc.envelope
+                stop_err = self._stage_stop_error(
+                    tripped_reasons=tripped_reasons,
+                    stop_reasons=stop_reasons,
+                    aborted=bool(experiment_id and self._is_aborted(experiment_id)),
+                    detail=str(exc),
+                )
+                if stop_err is not None:
+                    logger.warning(
+                        "Stage %s aborted by platform stop (%s); underlying error: %s",
+                        spec.stage_name,
+                        stop_err.message,
+                        str(exc)[:500],
+                    )
+                    last_err = stop_err
+                else:
+                    last_err = exc.envelope
             except Exception as exc:
+                stop_err = self._stage_stop_error(
+                    tripped_reasons=tripped_reasons,
+                    stop_reasons=stop_reasons,
+                    aborted=bool(experiment_id and self._is_aborted(experiment_id)),
+                    detail=str(exc),
+                )
                 shard_metrics = getattr(exc, "shard_metrics", None)
-                if isinstance(shard_metrics, dict) and (
+                if stop_err is not None:
+                    logger.warning(
+                        "Stage %s aborted by platform stop (%s); underlying error: %s",
+                        spec.stage_name,
+                        stop_err.message,
+                        str(exc)[:500],
+                    )
+                    last_err = stop_err
+                elif isinstance(shard_metrics, dict) and (
                     shard_metrics.get("aborted") or shard_metrics.get("tainted")
                 ):
                     # Strict DP routing rejection reached its abort threshold: the
