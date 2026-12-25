@@ -53,7 +53,8 @@ const DEFAULT_EXECUTION_POLICY = {
   transient_retry_max: 2,
   circuit_breaker_threshold: 15,
   warmup_requests: 2,
-  hbm_abort_pct: 95,
+  hbm_abort_pct: null,
+  retracted_delta_abort_max: null,
   worker_processes: 1
 };
 
@@ -66,6 +67,16 @@ function parseBoundedInt(el, defVal, minVal, maxVal) {
   return Math.max(minVal, Math.min(maxVal, Math.round(num)));
 }
 
+function parseOptionalBoundedNumber(el, minVal, maxVal, roundInt) {
+  if (!el) return null;
+  const raw = String(el.value ?? "").trim();
+  if (raw === "") return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  const clamped = Math.max(minVal, Math.min(maxVal, roundInt ? Math.round(num) : num));
+  return roundInt ? clamped : Math.round(clamped * 10) / 10;
+}
+
 function applyExecutionPolicyInputs(pol) {
   const src = Object.assign({}, DEFAULT_EXECUTION_POLICY, pol && typeof pol === "object" ? pol : {});
   if (ui.failurePolicyGroup) {
@@ -76,7 +87,14 @@ function applyExecutionPolicyInputs(pol) {
   if (ui.polReqRetries) ui.polReqRetries.value = src.transient_retry_max ?? DEFAULT_EXECUTION_POLICY.transient_retry_max;
   if (ui.polCbThresh) ui.polCbThresh.value = src.circuit_breaker_threshold ?? DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold;
   if (ui.polWarmup) ui.polWarmup.value = src.warmup_requests ?? DEFAULT_EXECUTION_POLICY.warmup_requests;
-  if (ui.polHbmAbort) ui.polHbmAbort.value = src.hbm_abort_pct ?? DEFAULT_EXECUTION_POLICY.hbm_abort_pct;
+  if (ui.polHbmAbort) {
+    const hbm = src.hbm_abort_pct;
+    ui.polHbmAbort.value = hbm !== null && hbm !== undefined && Number(hbm) > 0 ? hbm : "";
+  }
+  if (ui.polRetractedAbort) {
+    const ret = src.retracted_delta_abort_max !== undefined ? src.retracted_delta_abort_max : src.retracted_abort_delta;
+    ui.polRetractedAbort.value = ret !== null && ret !== undefined && String(ret).trim() !== "" ? ret : "";
+  }
   if (ui.polWorkers) {
     const w = String(src.worker_processes ?? DEFAULT_EXECUTION_POLICY.worker_processes);
     ui.polWorkers.value = Array.from(ui.polWorkers.options).some((o) => o.value === w) ? w : String(DEFAULT_EXECUTION_POLICY.worker_processes);
@@ -91,9 +109,12 @@ function readExecutionPolicy() {
     transient_retry_max: parseBoundedInt(ui.polReqRetries, DEFAULT_EXECUTION_POLICY.transient_retry_max, 0, 5),
     circuit_breaker_threshold: parseBoundedInt(ui.polCbThresh, DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold, 3, 100),
     warmup_requests: parseBoundedInt(ui.polWarmup, DEFAULT_EXECUTION_POLICY.warmup_requests, 0, 16),
-    hbm_abort_pct: parseBoundedInt(ui.polHbmAbort, DEFAULT_EXECUTION_POLICY.hbm_abort_pct, 70, 99),
     worker_processes: parseBoundedInt(ui.polWorkers, DEFAULT_EXECUTION_POLICY.worker_processes, 1, 8)
   };
+  const hbmAbort = parseOptionalBoundedNumber(ui.polHbmAbort, 70, 99.9, false);
+  if (hbmAbort !== null) pol.hbm_abort_pct = hbmAbort;
+  const retractedAbort = parseOptionalBoundedNumber(ui.polRetractedAbort, 0, 100000, true);
+  if (retractedAbort !== null) pol.retracted_delta_abort_max = retractedAbort;
   const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
   if (soakOv && soakOv.extra_params && soakOv.extra_params.duration_sec) {
     pol.soak_duration_sec = Number(soakOv.extra_params.duration_sec);
@@ -265,7 +286,8 @@ function syncPolicyUi() {
   if (pol.transient_retry_max !== DEFAULT_EXECUTION_POLICY.transient_retry_max) polDiffs.push("瞬态重试 " + pol.transient_retry_max + " 次");
   if (pol.circuit_breaker_threshold !== DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold) polDiffs.push("熔断阈值 " + pol.circuit_breaker_threshold);
   if (pol.warmup_requests !== DEFAULT_EXECUTION_POLICY.warmup_requests) polDiffs.push("预热 " + pol.warmup_requests);
-  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.hbm_abort_pct !== undefined && pol.hbm_abort_pct !== null) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.retracted_delta_abort_max !== undefined && pol.retracted_delta_abort_max !== null) polDiffs.push("驱逐熔断 >" + pol.retracted_delta_abort_max);
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {

@@ -80,6 +80,23 @@ class StaticReservationPolicyTest(unittest.TestCase):
         self.assertAlmostEqual(stable.growth_pct, 0.1)
         self.assertAlmostEqual(stable.live_pct or 0.0, 3.3333, places=2)
         self.assertLess(stable.pressure_pct or 0.0, 85.0)
+        # Small fluctuation on high static reservation must not trip raw recheck.
+        high_jitter = attribute_memory_pct(97.8, baseline_pct=97.0)
+        self.assertAlmostEqual(high_jitter.growth_pct, 0.8)
+        self.assertLess(high_jitter.pressure_pct or 0.0, 30.0)
+        self.assertEqual(
+            evaluate_safety_gates(_result(hbm_peak_pct=97.8, hbm_baseline_pct=97.0)).verdict.value,
+            "PASS",
+        )
+        # The jitter tolerance must stay bounded by remaining headroom: near-OOM growth still fails.
+        self.assertGreater(attribute_memory_pct(98.2, baseline_pct=97.0).pressure_pct or 0.0, 92.0)
+        high_growth = attribute_memory_pct(99.0, baseline_pct=95.0)
+        self.assertAlmostEqual(high_growth.growth_pct, 4.0)
+        self.assertAlmostEqual(high_growth.pressure_pct or 0.0, 99.0)
+        self.assertEqual(
+            evaluate_safety_gates(_result(hbm_peak_pct=99.0, hbm_baseline_pct=95.0)).verdict.value,
+            "FAIL",
+        )
         static_only = attribute_memory_pct(96.0, static_reserved_pct=95.0)
         self.assertAlmostEqual(static_only.live_pct or 0.0, 20.0)
         self.assertAlmostEqual(static_only.pressure_pct or 0.0, 20.0)
@@ -170,6 +187,8 @@ class StaticReservationPolicyTest(unittest.TestCase):
         )
         self.assertFalse(check_service_hbm_abort(records, static_reserved_by_node={"node-a": 95.0})[0])
         self.assertTrue(check_service_hbm_abort(records, baseline_by_node={"node-a": 60.0})[0])
+        self.assertFalse(check_service_hbm_abort(records, threshold_pct=None, baseline_by_node={"node-a": 60.0})[0])
+        self.assertFalse(check_service_hbm_abort(records, threshold_pct=0, baseline_by_node={"node-a": 60.0})[0])
 
     def test_telemetry_alerts_suppress_static_occupancy_and_require_kv_backlog(self) -> None:
         reserved = TelemetrySample(
@@ -384,6 +403,7 @@ class StaticReservationOrchestratorTest(unittest.TestCase):
             run = uc.confirm_and_run("exp-95", expected_version=1, idempotency_key="idem-95")
             self.assertEqual(run.status, ExperimentStatus.COMPLETED)
             self.assertFalse([e for e in events if e.get("type") == "safety_gate_tripped"])
+            self.assertFalse([e for e in events if e.get("type") == "hbm_high_water"])
             stage = (run.summary or {}).get("stages", [])[0]
             metrics = stage.get("metrics") or {}
             self.assertEqual(stage.get("gate_verdict"), "PASS")
@@ -391,6 +411,75 @@ class StaticReservationOrchestratorTest(unittest.TestCase):
             self.assertEqual(metrics.get("hbm_live_pct"), 0.0)
             self.assertEqual(metrics.get("ram_baseline_pct"), 88.0)
             self.assertEqual((run.summary or {}).get("overall_verdict"), "PASS")
+
+    def test_single_node_high_hbm_warns_only_by_default(self) -> None:
+        class _GrowingTransport(_HighBaselineTransport):
+            def collect_metrics(self, node: Any, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+                self.calls += 1
+                hbm = 70.0 if self.calls == 1 else 96.8
+                return TelemetrySample(
+                    ts_ns=1_700_000_000_000_000_000 + self.calls * 1_000_000_000,
+                    node_id=node.node_id,
+                    vendor=node.vendor,
+                    hbm_peak_pct=hbm,
+                    host_ram_pct=50.0,
+                    engine_retracted_total=0,
+                    engine_cache_hit_rate=0.8,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = SqliteExperimentRepo(root / "control.db")
+            artifacts = LocalArtifactStore(root / "artifacts")
+            repo.upsert_node(
+                Node(
+                    node_id="node-a",
+                    hostname="node-a",
+                    host_ip="203.0.113.95",
+                    arch=Arch.X86_64,
+                    vendor=Vendor.HYGON,
+                )
+            )
+            exp = Experiment(experiment_id="exp-warn", name="Warn Only", status=ExperimentStatus.DRAFT)
+            plan = ExperimentPlan(
+                plan_id="plan-warn",
+                experiment_id="exp-warn",
+                plan_version=1,
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-a",
+                        profile="ab",
+                        concurrency=1,
+                        num_requests=2,
+                    ),
+                ),
+                estimated_duration_sec=1,
+                checksum_sha256="hash-warn",
+                created_at="2026-12-19T00:00:00Z",
+            )
+            repo.create_experiment(exp, plan)
+            events: list[dict[str, Any]] = []
+            uc = AutonomousRunUseCase(
+                repo=repo,
+                artifacts=artifacts,
+                transport=_GrowingTransport(),
+                loadgen_router=_ShortStableLoadGen(),  # type: ignore[arg-type]
+                max_retries=0,
+                telemetry_interval_sec=0.05,
+                event_callback=events.append,
+            )
+            run = uc.confirm_and_run("exp-warn", expected_version=1, idempotency_key="idem-warn")
+            self.assertFalse([e for e in events if e.get("type") == "safety_gate_tripped"])
+            hbm_warns = [e for e in events if e.get("type") == "hbm_high_water"]
+            self.assertEqual(len(hbm_warns), 1)
+            self.assertEqual(hbm_warns[0].get("hbm_peak_pct"), 96.8)
+            self.assertEqual(hbm_warns[0].get("pressure_pct"), 96.8)
+            # Post-run gate still evaluates dynamic pressure (70 -> 97.11 exceeds 92%).
+            self.assertEqual(run.status, ExperimentStatus.FAILED)
+            stage = (run.summary or {}).get("stages", [])[0]
+            self.assertEqual(stage.get("gate_verdict"), "FAIL")
 
     def test_normalized_bench_result_from_dict_preserves_memory_attribution_fields(self) -> None:
         hydrated = NormalizedBenchResult.from_dict(
