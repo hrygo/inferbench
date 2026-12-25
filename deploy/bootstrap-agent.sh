@@ -485,7 +485,8 @@ req = urllib.request.Request(
     method="GET",
 )
 try:
-    with urllib.request.urlopen(req, timeout=8.0) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=8.0) as resp:
         sys.exit(0 if resp.status == 200 else 52)
 except urllib.error.HTTPError as exc:
     sys.exit(41 if exc.code in {401, 403} else 52)
@@ -515,7 +516,8 @@ req = urllib.request.Request(
     method="POST",
 )
 try:
-    with urllib.request.urlopen(req, timeout=8.0) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=8.0) as resp:
         sys.exit(0 if resp.status == 200 else 1)
 except urllib.error.HTTPError as exc:
     if exc.code in {401, 403}:
@@ -556,7 +558,8 @@ req = urllib.request.Request(
     method="POST",
 )
 try:
-    with urllib.request.urlopen(req, timeout=10.0) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(req, timeout=10.0) as resp:
         data = json.loads(resp.read().decode("utf-8"))
         tok = str(data.get("agent_token") or "").strip()
         if not tok:
@@ -1130,7 +1133,8 @@ req = urllib.request.Request(
     headers={"X-Cluster-Token": token, "X-Protocol-Version": "1.0"},
     method="GET",
 )
-with urllib.request.urlopen(req, timeout=2.0) as resp:
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(req, timeout=2.0) as resp:
     data = json.loads(resp.read().decode("utf-8"))
     healthy = (
         resp.status == 200

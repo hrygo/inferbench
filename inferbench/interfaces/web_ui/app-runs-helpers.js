@@ -78,6 +78,7 @@ function renderDetailSlot(el, html) {
   return true;
 }
 
+// Also invoked by app-node-observe.js inside event/async render callbacks after all scripts load.
 function renderErrorCallout(prefix, errVal) {
   const env = parseErrorEnvelope(errVal);
   if (!env) return "";
@@ -92,14 +93,14 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
-function renderStageCard(stage, summary, maxVals, opts) {
+function renderStageCard(stage, planStage, maxVals, opts) {
   const options = opts || {};
   const st = String(stage.status || "UNKNOWN");
   const stUp = st.toUpperCase();
   const seqNo = stage.seq_no === null || stage.seq_no === undefined ? "—" : pad2(stage.seq_no);
   const metrics = stage.metrics && typeof stage.metrics === "object" ? stage.metrics : {};
-  const engine = stage.engine || metrics.engine || summary.engine || "—";
-  const profile = stage.profile || metrics.profile || summary.profile || "—";
+  const engine = stage.engine || metrics.engine || (planStage && planStage.engine) || "—";
+  const profile = stage.profile || metrics.profile || (planStage && planStage.profile) || "—";
   const gateVerdict = String(stage.gate_verdict || "").toUpperCase();
   const gateClass = stage.gate_verdict ? gateTone(stage.gate_verdict) : "";
   const stageKey = options.key || detailStageKey(stage);

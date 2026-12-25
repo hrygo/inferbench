@@ -223,6 +223,17 @@ function renderLedger() {
   if (rem > 0) ui.btnShowMore.textContent = "再显示 " + Math.min(PAGE_SIZE, rem) + " 条";
 }
 
+function findPlanStage(stage, planStages) {
+  const list = Array.isArray(planStages) ? planStages : [];
+  const seq = stage && stage.seq_no;
+  if (seq !== null && seq !== undefined && seq !== "") {
+    const bySeq = list.find((p) => p && p.seq_no !== null && p.seq_no !== undefined && String(p.seq_no) === String(seq));
+    if (bySeq) return bySeq;
+  }
+  const name = stage && stage.stage_name !== undefined ? String(stage.stage_name || "") : "";
+  if (!name) return null;
+  return list.find((p) => p && String(p.stage_name || "") === name) || null;
+}
 
 function renderDetail(data) {
   lastDetailData = data;
@@ -407,7 +418,7 @@ function renderDetail(data) {
     }
     stageCards = stages.map((st, idx) => {
       const key = detailStageKey(st, idx);
-      return { key, html: renderStageCard(st, summary, maxVals, { collapsible, key }) };
+      return { key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) };
     });
   } else {
     const fallbackBlocks = summaryErrorHtml ? [summaryErrorHtml] : [];

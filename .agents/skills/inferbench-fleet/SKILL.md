@@ -7,7 +7,7 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 
 负责控制面与常驻 `inferbench-agent` 之间的包管理、SSH 部署、注册、心跳、能力上报、协议协商与互斥租约生命周期。全部动作既可在 Web UI 执行，也可**完全通过 Control Plane HTTP API 执行**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式）。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL`。查看节点、租约、S0 预检与模型探活使用**自己的个人 Token** `INFERBENCH_TOKEN`；节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报、自举命令和删除节点属于管理操作，必须使用**管理员 Token** `INFERBENCH_CLUSTER_TOKEN`（个人 Token 调用这些接口返回 `403`）。请求头带 `X-Cluster-Token: $TOKEN`（或 `Authorization: Bearer $TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL`。查看节点、租约、S0 预检与模型探活使用**自己的个人 Token** `INFERBENCH_TOKEN`；节点注册/心跳、安装包上传、SSH 预检与部署、拓扑上报、自举命令、批量 OTA 和删除节点属于管理操作，必须使用**管理员个人 Token（`INFERBENCH_TOKEN` 且 `/v1/me` 返回 `is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 调用返回 `403`）。请求头带 `X-Cluster-Token: $TOKEN`（或 `Authorization: Bearer $TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。
 
 ## 1. 核心接口与 CLI 完整映射
 
@@ -23,6 +23,8 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 | SSH 连通性预检 | `POST /v1/nodes/ssh-test` | `inferbench api ssh-test --ssh-host <h> --ssh-user <u>` |
 | 发起 SSH 一键部署 | `POST /v1/nodes/deploy-agent` | `inferbench api deploy-agent --node-id <id> --host-ip <ip> --ssh-user <u> --wait` |
 | 查询部署任务状态 | `GET /v1/nodes/deploy-agent/{deploy_id}` | `inferbench api deploy-status --deploy-id <did>` |
+| 取消进行中的部署任务 | `POST /v1/nodes/deploy-agent/{deploy_id}/cancel` | `inferbench api deploy-cancel --deploy-id <did>` |
+| 创建/查询/吊销节点注册码 | `POST\|GET /v1/nodes/enrollment-codes` · `DELETE /v1/nodes/enrollment-codes/{code_id}` | `inferbench api create-enrollment-code` / `enrollment-codes` / `revoke-enrollment-code --code-id <cid>` |
 | 删除节点（租约保护） | `DELETE /v1/nodes/{node_id}` | `inferbench api delete-node --node-id <id>` |
 | 查看版本漂移与升级计划 | `GET /v1/nodes/upgrade-plan` | `inferbench api upgrade-plan [--target-version <ver>] [--allow-downgrade]` |
 | 发起批量 OTA 批次 | `POST /v1/nodes/upgrade-rollouts` | `inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2 [--busy-policy skip\|drain_wait] [--wait]` |

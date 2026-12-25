@@ -5,6 +5,7 @@ Zero I/O and zero external framework dependencies; compatible with Pydantic v2 /
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
@@ -448,9 +449,11 @@ class AtomStageTemplate:
     estimated_duration_sec: int = 60
     extra_params: dict[str, Any] = field(default_factory=dict)
     stage_label: str = ""
+    min_requests: int = 1
+    allow_concurrency_scaling: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "stage_suffix": self.stage_suffix,
             "profile": self.profile,
             "stage_label": self.stage_label,
@@ -461,6 +464,11 @@ class AtomStageTemplate:
             "estimated_duration_sec": self.estimated_duration_sec,
             "extra_params": dict(self.extra_params),
         }
+        if self.min_requests > 1:
+            out["min_requests"] = self.min_requests
+        if not self.allow_concurrency_scaling:
+            out["allow_concurrency_scaling"] = False
+        return out
 
 
 @dataclass(frozen=True)
@@ -757,6 +765,49 @@ class RequestTraceRecord:
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RequestTraceRecord:
+        """Hydrate a RequestTraceRecord from a wire dict while ignoring unknown keys."""
+        values = _known_dataclass_values(cls, data)
+        for str_key in (
+            "req_id",
+            "template_id",
+            "prompt_sha256",
+            "finish_reason",
+            "error_code",
+            "worker_url",
+            "user_id",
+            "token_count_source",
+            "tpot_basis",
+            "itl_basis",
+        ):
+            if str_key in values:
+                values[str_key] = str(values[str_key] or "")
+        values.setdefault("req_id", "")
+        values.setdefault("template_id", "")
+        values.setdefault("prompt_sha256", "")
+        for int_key, default_val in (
+            ("ts_start_ns", 0),
+            ("ts_end_ns", 0),
+            ("prompt_tokens", 0),
+            ("completion_tokens", 0),
+            ("http_status", 200),
+            ("turn_idx", 0),
+        ):
+            if int_key in values and values[int_key] is not None:
+                values[int_key] = int(values[int_key])
+            elif int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
+                values[int_key] = default_val
+        if "reasoning_tokens" in values and values["reasoning_tokens"] is not None:
+            values["reasoning_tokens"] = int(values["reasoning_tokens"])
+        for float_key in ("ttft_ms", "tpot_ms", "itl_ms", "e2e_ms"):
+            if float_key in values and values[float_key] is not None:
+                values[float_key] = float(values[float_key])
+        for bool_key in ("content_empty", "tag_leak_flag"):
+            if bool_key in values:
+                values[bool_key] = _coerce_bool(values[bool_key])
+        return cls(**values)
+
 
 @dataclass(frozen=True)
 class NormalizedBenchResult:
@@ -799,6 +850,62 @@ class NormalizedBenchResult:
         d["engine"] = self.engine.value
         d["load_mode"] = self.load_mode.value
         return d
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> NormalizedBenchResult:
+        """Hydrate a NormalizedBenchResult without dropping percentiles, quality counts, or extra."""
+        values = _known_dataclass_values(cls, data, defaults)
+        values["engine"] = LoadGenEngine(str(values.get("engine", LoadGenEngine.HTTPX.value)))
+        values["load_mode"] = LoadMode(str(values.get("load_mode", LoadMode.REMOTE.value)))
+        values["profile"] = str(values.get("profile", ""))
+        values["model"] = str(values.get("model", ""))
+        for int_key, default_val in (
+            ("concurrency", 1),
+            ("total_requests", 0),
+            ("ok_count", 0),
+            ("error_count", 0),
+        ):
+            raw_val = values.get(int_key)
+            values[int_key] = int(raw_val) if raw_val is not None else default_val
+        raw_wall = values.get("wall_sec")
+        values["wall_sec"] = float(raw_wall) if raw_wall is not None else 0.0
+        for opt_float in (
+            "ttft_p50_ms",
+            "ttft_p95_ms",
+            "ttft_p99_ms",
+            "ttft_max_ms",
+            "ttft_cold_p95_ms",
+            "ttft_warm_p95_ms",
+            "tpot_p50_ms",
+            "tpot_p95_ms",
+            "tpot_p99_ms",
+            "itl_p95_ms",
+            "e2e_p95_ms",
+            "agg_output_tps",
+            "single_stream_tps",
+            "cache_hit_rate",
+            "hbm_peak_pct",
+            "ram_peak_pct",
+        ):
+            if opt_float in values and values[opt_float] is not None:
+                values[opt_float] = float(values[opt_float])
+        for opt_int in (
+            "retracted_delta",
+            "ttft_gt_120s_count",
+            "finish_length_count",
+            "empty_content_count",
+            "tag_leak_count",
+        ):
+            if opt_int in values and values[opt_int] is not None:
+                values[opt_int] = int(values[opt_int])
+        raw_extra = values.get("extra")
+        values["extra"] = copy.deepcopy(dict(raw_extra)) if isinstance(raw_extra, Mapping) else {}
+        return cls(**values)
 
 
 @dataclass(frozen=True)

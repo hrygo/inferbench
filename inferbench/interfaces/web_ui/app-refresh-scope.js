@@ -22,8 +22,10 @@ function resolveSseRefreshScope(typeValue) {
   if (type === "observability_alert") return "alert";
   if (type === "export_created" || type === "export_reconciled") return "export";
   if (type === "safety_gate_tripped" || type === "job_reconciled" || type.startsWith("stage_") || type.startsWith("experiment_") || type === "run_started" || type === "run_finished") return "experiment";
-  if (type === "preflight_collected" || type.startsWith("node_") || type.startsWith("lease_")) return "node";
+  if (type === "preflight_collected" || type === "agent_package_uploaded" || type.startsWith("enrollment_code_") || type.startsWith("node_") || type.startsWith("lease_")) return "node";
   if (type.startsWith("service_") || type === "services_synced") return "service";
+  // Activity-only/audit events (e.g. user_*, telemetry_persistence_warning, upgrade/study)
+  // rely on their own panel callbacks or explicit refresh rather than global refreshAll().
   return "activity";
 }
 

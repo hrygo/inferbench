@@ -38,6 +38,7 @@ def test_intel_baseline_locks_unified_500_question_bank() -> None:
     assert baseline["result"]["passed"] == 456
     assert baseline["result"]["total"] == 500
     assert baseline["result"]["pass_rate"] == 0.912
+    assert baseline["result"]["intel_score"] == 91.2
     assert baseline["result"]["verdict"] == "WARN"
     assert baseline["result"]["http_ok_count"] == 500
     assert baseline["result"]["truncated_count"] == 0

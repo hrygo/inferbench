@@ -177,6 +177,22 @@ def cmd_api(args: argparse.Namespace) -> int:
             return 0 if str(res.get("status") or "").lower() != "failed" else 1
         elif action == "deploy-status":
             _print_json(client.get_node_agent_deploy(args.deploy_id))
+        elif action == "deploy-cancel":
+            _print_json(client.cancel_node_agent_deploy(args.deploy_id))
+        elif action == "create-enrollment-code":
+            _print_json(
+                client.create_enrollment_code(
+                    {
+                        "ttl_hours": int(args.ttl_hours),
+                        "max_uses": int(args.max_uses),
+                        "note": str(args.note or ""),
+                    }
+                )
+            )
+        elif action == "enrollment-codes":
+            _print_json(client.list_enrollment_codes(include_inactive=not bool(args.active_only)))
+        elif action == "revoke-enrollment-code":
+            _print_json(client.revoke_enrollment_code(args.code_id))
         elif action == "delete-node":
             _print_json(client.delete_node(args.node_id))
         elif action == "experiments":
@@ -476,6 +492,24 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_ds = api_sub.add_parser("deploy-status", help="GET /v1/nodes/deploy-agent/{deploy_id}")
     p_api_ds.add_argument("--deploy-id", required=True)
     p_api_ds.set_defaults(func=cmd_api)
+
+    p_api_dc = api_sub.add_parser("deploy-cancel", help="POST /v1/nodes/deploy-agent/{deploy_id}/cancel")
+    p_api_dc.add_argument("--deploy-id", required=True)
+    p_api_dc.set_defaults(func=cmd_api)
+
+    p_api_ec_new = api_sub.add_parser("create-enrollment-code", help="POST /v1/nodes/enrollment-codes (admin only)")
+    p_api_ec_new.add_argument("--ttl-hours", type=int, default=24)
+    p_api_ec_new.add_argument("--max-uses", type=int, default=1)
+    p_api_ec_new.add_argument("--note", default="")
+    p_api_ec_new.set_defaults(func=cmd_api)
+
+    p_api_ec_ls = api_sub.add_parser("enrollment-codes", help="GET /v1/nodes/enrollment-codes (admin only)")
+    p_api_ec_ls.add_argument("--active-only", action="store_true")
+    p_api_ec_ls.set_defaults(func=cmd_api)
+
+    p_api_ec_rm = api_sub.add_parser("revoke-enrollment-code", help="DELETE /v1/nodes/enrollment-codes/{code_id} (admin only)")
+    p_api_ec_rm.add_argument("--code-id", required=True)
+    p_api_ec_rm.set_defaults(func=cmd_api)
 
     p_api_del = api_sub.add_parser("delete-node", help="DELETE /v1/nodes/{node_id}")
     p_api_del.add_argument("--node-id", required=True)

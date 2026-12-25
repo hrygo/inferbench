@@ -11,6 +11,8 @@ function morphDomNode(current, next) {
   }
   if (current.nodeType !== 1) return current;
   if (current.nodeName !== next.nodeName) return next.cloneNode(true);
+  // Intentionally preserve user-controlled <details> open/closed state across silent
+  // refreshes instead of letting server-rendered `open` attributes collapse or expand cards.
   const keepOpen = current.nodeName === "DETAILS";
   const nextAttrs = next.attributes || [];
   for (let i = 0; i < nextAttrs.length; i += 1) {
