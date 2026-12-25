@@ -1989,6 +1989,26 @@ class AutonomousRunUseCase:
                 extra_out["models_probe"] = models_res
                 if not models_probe_available(models_res):
                     probe_ok = False
+                elif spec.extra_params.get("require_model_loaded") and spec.model:
+                    loaded: list[str] = []
+                    if isinstance(models_res, dict):
+                        eps = models_res.get("endpoints")
+                        if isinstance(eps, list):
+                            for ep in eps:
+                                if isinstance(ep, dict) and ep.get("ok") is not False:
+                                    for m_name in ep.get("models") or ():
+                                        if m_name and str(m_name) not in loaded:
+                                            loaded.append(str(m_name))
+                        for m_name in models_res.get("models") or ():
+                            if m_name and str(m_name) not in loaded:
+                                loaded.append(str(m_name))
+                    target_loaded = spec.model in loaded
+                    extra_out["require_model_loaded"] = True
+                    extra_out["target_model"] = spec.model
+                    extra_out["loaded_models"] = loaded
+                    extra_out["target_model_loaded"] = target_loaded
+                    if not target_loaded:
+                        probe_ok = False
             except Exception as exc:
                 extra_out["models_probe_error"] = str(exc)
                 probe_ok = False
@@ -2257,4 +2277,13 @@ class AutonomousRunUseCase:
         ram_values = [float(value) for value in ram_values if value is not None]
         if ram_values:
             updates["ram_peak_pct"] = max(ram_values)
+        extra_updates: dict[str, Any] = {}
+        spec_len = getattr(sample_after, "engine_spec_accept_length", None)
+        spec_rate = getattr(sample_after, "engine_spec_accept_rate", None)
+        if spec_len is not None:
+            extra_updates["spec_accept_length"] = float(spec_len)
+        if spec_rate is not None:
+            extra_updates["spec_accept_rate"] = float(spec_rate)
+        if extra_updates:
+            updates["extra"] = {**normalized.extra, **extra_updates}
         return replace(normalized, **updates) if updates else normalized

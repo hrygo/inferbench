@@ -15,6 +15,7 @@ description: 管理 InferBench 算力节点纳管、Agent 安装包上传、SSH 
 |---|---|---|
 | 查询节点目录 | `GET /v1/nodes` | `inferbench api nodes` |
 | 手动注册节点（兜底） | `POST /v1/nodes/register` | `inferbench api register-node --node-json <file>` |
+| 调整节点显示字段（不触发重装） | `PATCH /v1/nodes/{node_id}` | `inferbench api update-node --node-id <id> [--display-name <name>] [--description <desc>]` |
 | 活体模型探活 | `GET /v1/nodes/{node_id}/models` | `inferbench api models --node-id <id> [--ports 8000,8001]` |
 | 触发 S0 只读摸底 | `POST /v1/nodes/{node_id}/preflight` | `inferbench api preflight --node-id <id>` |
 | 生成单行自举命令 | `POST /v1/nodes/bootstrap-command` | `inferbench api bootstrap --kit-tar <tar> --node-id <id> --host-ip <ip>` |

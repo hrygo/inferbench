@@ -801,9 +801,37 @@ class ControlPlaneService:
             capabilities=caps,
             protocol_version=str(payload.get("protocol_version") or PROTOCOL_VERSION),
             agent_version=str(payload.get("agent_version") or __version__),
+            display_name=str(payload.get("display_name") or "").strip(),
+            description=str(payload.get("description") or "").strip(),
         )
         self._publish_event({"type": "node_registered", "node_id": node.node_id})
         return node.to_dict()
+
+    def update_node(
+        self,
+        node_id: str,
+        payload: dict[str, Any],
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        allowed_fields = {"display_name", "description"}
+        extra_fields = sorted(set(payload.keys()) - allowed_fields)
+        if extra_fields:
+            raise ValueError(
+                "Only display fields (display_name, description) can be updated without reinstalling; "
+                f"unsupported fields: {', '.join(extra_fields)}"
+            )
+        has_display_name = "display_name" in payload and payload["display_name"] is not None
+        has_description = "description" in payload and payload["description"] is not None
+        if not has_display_name and not has_description:
+            raise ValueError("At least one display field (display_name, description) is required")
+        updated = self.fleet.update_node_display(
+            node_id,
+            display_name=str(payload["display_name"]) if has_display_name else None,
+            description=str(payload["description"]) if has_description else None,
+        )
+        self._publish_event({"type": "node_updated", "node_id": updated.node_id, "actor": actor.value})
+        return updated.to_dict()
 
     def heartbeat_node(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         peer_ns = payload.get("peer_wall_clock_ns")

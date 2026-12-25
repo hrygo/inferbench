@@ -195,6 +195,17 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.revoke_enrollment_code(args.code_id))
         elif action == "delete-node":
             _print_json(client.delete_node(args.node_id))
+        elif action == "update-node":
+            payload: dict[str, object] = {}
+            if args.clear_display_name:
+                payload["display_name"] = ""
+            elif args.display_name is not None:
+                payload["display_name"] = args.display_name
+            if args.clear_description:
+                payload["description"] = ""
+            elif args.description is not None:
+                payload["description"] = args.description
+            _print_json(client.update_node(args.node_id, payload))
         elif action == "experiments":
             _print_json(client.list_experiments(include_study_arms=bool(getattr(args, "include_study_arms", False))))
         elif action == "atoms":
@@ -532,6 +543,14 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_del = api_sub.add_parser("delete-node", help="DELETE /v1/nodes/{node_id}")
     p_api_del.add_argument("--node-id", required=True)
     p_api_del.set_defaults(func=cmd_api)
+
+    p_api_upd = api_sub.add_parser("update-node", help="PATCH /v1/nodes/{node_id} (display fields only)")
+    p_api_upd.add_argument("--node-id", required=True)
+    p_api_upd.add_argument("--display-name", default=None)
+    p_api_upd.add_argument("--clear-display-name", action="store_true")
+    p_api_upd.add_argument("--description", default=None)
+    p_api_upd.add_argument("--clear-description", action="store_true")
+    p_api_upd.set_defaults(func=cmd_api)
 
     p_api_plan = api_sub.add_parser("plan", help="POST /v1/experiments/plan")
     p_api_plan.add_argument("--spec-json", required=True)

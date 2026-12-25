@@ -484,7 +484,7 @@ function renderExecutionBlueprint() {
   ui.bpStatMode.textContent = state.loadMode === "local_agent" ? "本地" : "远端";
   const activeSvc = typeof getActiveComposeService === "function" ? getActiveComposeService() : null;
   const hasTarget = Boolean(state.selectedNode || state.selectedServiceId);
-  const targetLabel = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId ? ("服务: " + state.selectedServiceId) : (node ? node.node_id : "未选节点"));
+  const targetLabel = activeSvc ? ("服务: " + (activeSvc.display_name || activeSvc.service_id)) : (state.selectedServiceId ? ("服务: " + state.selectedServiceId) : (node ? (node.display_name || node.node_id) : "未选节点"));
   ui.blueprintSummary.textContent = targetLabel + " · " + (ui.qpModel.value.trim() || "未填模型");
   syncBlueprintRecipeHint(ui.qpRecipe ? ui.qpRecipe.value : "");
   ui.blueprintWarnings.hidden = hasTarget;

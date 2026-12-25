@@ -2475,6 +2475,52 @@
     </div>
   </dialog>
 
+  <!-- Dialog 4b: Edit Node Display Metadata Modal (No Reinstall) -->
+  <dialog id="node-edit-dialog" class="action-dialog modal--sm" closedby="any" aria-labelledby="node-edit-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-server"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="node-edit-title">编辑节点显示信息</h2>
+            <p class="modal-head-sub">仅调整展示字段，不会触发重新安装或中断运行。</p>
+          </div>
+        </div>
+        <button class="dialog-close-btn" id="btn-node-edit-x" type="button" data-dialog-close aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <form id="node-edit-form" class="modal-form-shell" novalidate>
+        <div class="modal-body modal-body--compact">
+          <div class="form-field">
+            <label for="node-edit-id-readonly">节点 ID（只读）</label>
+            <input id="node-edit-id-readonly" type="text" readonly />
+            <span class="field-hint">用于 Agent 认证、租约与历史关联，修改显示名不影响节点 ID。</span>
+          </div>
+          <div class="form-field">
+            <label for="node-edit-display-name">节点名（显示名）</label>
+            <input id="node-edit-display-name" name="display_name" type="text" maxlength="128" placeholder="留空则显示节点 ID" autocomplete="off" />
+          </div>
+          <div class="form-field">
+            <label for="node-edit-description">备注 <span class="field-optional">可选</span></label>
+            <textarea id="node-edit-description" name="description" rows="2" maxlength="500" placeholder="例如：A 机房 3 号机柜 · DeepSeek 推理节点"></textarea>
+          </div>
+          <p id="node-edit-error" class="form-error" role="alert" hidden></p>
+        </div>
+        <footer class="modal-footer">
+          <div class="modal-footer-actions">
+            <button class="btn btn--ghost btn--small" id="btn-node-edit-cancel" type="button">取消</button>
+            <button class="btn btn--primary btn--small" id="btn-node-edit-submit" type="submit">
+              <span class="btn-label">保存</span>
+            </button>
+          </div>
+        </footer>
+      </form>
+    </div>
+  </dialog>
+
   <!-- Dialog 5: Node Real-Time Observability Drawer -->
   <dialog id="node-observe-dialog" class="detail-dialog node-observe-dialog" closedby="any" aria-labelledby="node-obs-title">
     <div class="detail-shell">
@@ -3100,6 +3146,7 @@
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>
   <script src="./app-nodes.js?v=20261225r1"></script>
+  <script src="./app-node-edit.js?v=20261225r1"></script>
   <script src="./app-services.js?v=20261224r32"></script>
   <script src="./app-topology-helpers.js?v=20261224r1"></script>
   <script src="./app-topology.js?v=20261224r3"></script>

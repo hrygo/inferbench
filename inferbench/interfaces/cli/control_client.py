@@ -350,6 +350,9 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request_json("POST", "/v1/nodes/register", body=payload)
 
+    def update_node(self, node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("PATCH", f"/v1/nodes/{urllib.parse.quote(node_id)}", body=payload)
+
     def probe_node_models(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
         suffix = f"?ports={','.join(str(p) for p in ports)}" if ports else ""
         return self.request_json("GET", f"/v1/nodes/{urllib.parse.quote(node_id)}/models{suffix}")

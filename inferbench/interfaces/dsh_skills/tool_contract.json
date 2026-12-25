@@ -27,6 +27,7 @@
   },
   "admin_only_tools": [
     "register_node",
+    "update_node",
     "upload_agent_package",
     "test_node_ssh",
     "deploy_node_agent",
@@ -1215,6 +1216,14 @@
       "cli_subcommand": "delete-node",
       "skill": "inferbench-fleet",
       "description": "Delete a node record when it has no active lease (409 otherwise)."
+    },
+    {
+      "name": "update_node",
+      "method": "PATCH",
+      "path": "/v1/nodes/{node_id}",
+      "cli_subcommand": "update-node",
+      "skill": "inferbench-fleet",
+      "description": "Update mutable node display fields (display_name, description) without reinstalling the Node Agent. Requires an admin token."
     }
   ]
 }

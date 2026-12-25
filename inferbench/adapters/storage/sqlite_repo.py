@@ -122,6 +122,8 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "nodes", "draining_rollout_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "nodes", "display_name", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "nodes", "description", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -138,8 +140,9 @@ class SqliteExperimentRepo:
                 """
                 INSERT INTO nodes (
                     node_id, hostname, host_ip, agent_port, arch, vendor, card_count,
-                    capabilities_json, protocol_version, agent_version, clock_skew_ms, last_seen_at, status
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    capabilities_json, protocol_version, agent_version, clock_skew_ms, last_seen_at, status,
+                    display_name, description
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(node_id) DO UPDATE SET
                     hostname = excluded.hostname,
                     host_ip = excluded.host_ip,
@@ -168,9 +171,41 @@ class SqliteExperimentRepo:
                     node.clock_skew_ms,
                     node.last_seen_at,
                     node.status.value,
+                    node.display_name,
+                    node.description,
                 ),
             )
         return node
+
+    def update_node_display(
+        self,
+        node_id: str,
+        *,
+        display_name: str | None = None,
+        description: str | None = None,
+    ) -> Node:
+        """Update only user-editable node display fields without touching runtime state."""
+        assignments: list[str] = []
+        params: list[Any] = []
+        if display_name is not None:
+            assignments.append("display_name = ?")
+            params.append(display_name)
+        if description is not None:
+            assignments.append("description = ?")
+            params.append(description)
+        with self._write_lock, self._connect() as conn:
+            if assignments:
+                params.append(node_id)
+                cur = conn.execute(
+                    f"UPDATE nodes SET {', '.join(assignments)} WHERE node_id = ?",
+                    tuple(params),
+                )
+                if cur.rowcount == 0:
+                    raise KeyError(f"Node not found: {node_id}")
+            row = conn.execute("SELECT * FROM nodes WHERE node_id = ?", (node_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Node not found: {node_id}")
+        return self._row_to_node(row)
 
     def get_node(self, node_id: str) -> Node | None:
         with self._connect() as conn:
@@ -241,6 +276,8 @@ class SqliteExperimentRepo:
             last_seen_at=row["last_seen_at"],
             status=NodeStatus(row["status"]),
             draining_rollout_id=str(row["draining_rollout_id"] or ""),
+            display_name=str(row["display_name"] or ""),
+            description=str(row["description"] or ""),
         )
 
     # --- Agent OTA upgrade rollouts ---

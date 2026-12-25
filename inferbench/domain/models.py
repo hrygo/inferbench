@@ -250,11 +250,15 @@ class Node:
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE
     draining_rollout_id: str = ""
+    display_name: str = ""
+    description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
             "hostname": self.hostname,
+            "display_name": self.display_name,
+            "description": self.description,
             "host_ip": self.host_ip,
             "agent_port": self.agent_port,
             "arch": self.arch.value,
@@ -711,6 +715,8 @@ class TelemetrySample:
     engine_queue_time_avg_ms: float | None = None
     engine_prefill_time_avg_ms: float | None = None
     engine_decode_time_avg_ms: float | None = None
+    engine_spec_accept_length: float | None = None
+    engine_spec_accept_rate: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()

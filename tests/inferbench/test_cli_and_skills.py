@@ -122,6 +122,7 @@ class TestCliAndSkills(unittest.TestCase):
                 "list_enrollment_codes",
                 "revoke_enrollment_code",
                 "delete_node",
+                "update_node",
             },
         )
         self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")

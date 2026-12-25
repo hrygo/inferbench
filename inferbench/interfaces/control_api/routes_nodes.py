@@ -344,6 +344,27 @@ def build_nodes_router(
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
 
+    @router.patch("/v1/nodes/{node_id}", dependencies=admin_deps)
+    def update_node(
+        node_id: str,
+        body: dict[str, Any],
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        from inferbench.domain.models import ActorKind
+
+        actor = ActorKind.HUMAN
+        if x_actor:
+            try:
+                actor = ActorKind(x_actor.lower())
+            except ValueError:
+                actor = ActorKind.HUMAN
+        try:
+            return service.update_node(node_id, body, actor=actor)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
     @router.delete("/v1/nodes/{node_id}", dependencies=admin_deps)
     def delete_node(
         node_id: str,
