@@ -12,6 +12,18 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WEB_UI = _REPO_ROOT / "inferbench" / "interfaces" / "web_ui"
 
 
+def _run_node_harness(harness: str, *scripts: Path) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryDirectory() as td:
+        script = Path(td) / "web_ui_harness.js"
+        script.write_text(harness, encoding="utf-8")
+        return subprocess.run(
+            ["node", str(script), *[str(path) for path in scripts]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
 class TestWebUiResilience(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_live_run_charts_keep_annotations_and_pad_controls(self) -> None:
@@ -795,7 +807,7 @@ vm.runInContext(js + "\n;globalThis.__runs = { renderStageCard };", context);
 const maxVals = { ttft: 100, tps: 200 };
 const passHtml = context.__runs.renderStageCard(
   { seq_no: 1, stage_name: "01_smoke", status: "COMPLETED", gate_verdict: "PASS", metrics: { ttft_p95_ms: 50, tpot_p95_ms: 10, agg_output_tps: 120 } },
-  {},
+  { engine: "httpx", profile: "smoke" },
   maxVals,
   { collapsible: true },
 );
@@ -804,7 +816,7 @@ if (!passHtml.startsWith('<details class="stage-card stage-disclosure"') || pass
 }
 const failHtml = context.__runs.renderStageCard(
   { seq_no: 2, stage_name: "02_load", status: "FAILED", gate_verdict: "FAIL", error: "OOM", metrics: {} },
-  {},
+  { engine: "httpx", profile: "smoke" },
   maxVals,
   { collapsible: true },
 );
@@ -1099,6 +1111,305 @@ process.stdout.write("OK");
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_scoped_sse_refresh_fetches_only_the_affected_domain(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const calls = [];
+const patched = [];
+const detailCalls = [];
+let topologyCalls = 0;
+let serviceLoads = 0;
+let renderLedgerCalls = 0;
+let renderFleetCalls = 0;
+const context = {
+  console, Promise, Set, Map, Array, Object, String, Number, Date, JSON, encodeURIComponent,
+  setTimeout, clearTimeout,
+  state: {
+    connected: true,
+    view: "runs",
+    experiments: [{ experiment_id: "exp-1", status: "RUNNING", name: "exp one" }],
+    activeDetailExpId: "",
+    nodes: [],
+    lastUpdated: null,
+  },
+  ui: { detailPanel: { open: false }, pageSubtitle: { textContent: "" } },
+  $: () => null,
+  fetchJson: async (url) => {
+    calls.push(String(url));
+    if (url === "/v1/experiments/exp-1") {
+      return {
+        experiment: { experiment_id: "exp-1", status: "RUNNING", name: "exp two" },
+        plan: { stages: [] },
+        runs: [],
+      };
+    }
+    if (url === "/v1/nodes") return [{ node_id: "node-1", status: "online", card_count: 1 }];
+    throw new Error("unexpected fetch " + url);
+  },
+  patchLedgerExperimentRow: (id) => patched.push(String(id)),
+  loadExperimentDetail: async (id, opts) => { detailCalls.push({ id, opts }); },
+  renderLedger: () => { renderLedgerCalls += 1; },
+  renderNodeSelect: () => {},
+  renderFleet: () => { renderFleetCalls += 1; },
+  renderMetrics: () => {},
+  renderOverview: () => {},
+  loadGlobalTopology: async () => { topologyCalls += 1; },
+  loadServices: async () => { serviceLoads += 1; },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__scope = { scheduleScopedRefresh, flushScopedRefreshes, resolveSseRefreshScope };", context);
+(async () => {
+  const api = context.__scope;
+  const scopes = {
+    stage_progress: "live", node_telemetry: "live", telemetry_sample: "live",
+    topology_changed: "topology", node_registered: "node", preflight_collected: "node",
+    agent_package_uploaded: "node", enrollment_code_created: "node", lease_renew_ok: "node",
+    stage_completed: "experiment", experiment_confirmed: "experiment",
+    run_started: "experiment", run_finished: "experiment",
+    service_created: "service", services_synced: "service",
+    export_created: "export", export_reconciled: "export", mystery_event: "activity",
+  };
+  for (const [type, expected] of Object.entries(scopes)) {
+    if (api.resolveSseRefreshScope(type) !== expected) throw new Error("wrong scope for " + type);
+  }
+  api.scheduleScopedRefresh({ type: "stage_running", experiment_id: "exp-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/experiments/exp-1"])) {
+    throw new Error("experiment event hit unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (context.state.experiments[0].name !== "exp two" || !patched.includes("exp-1") || renderLedgerCalls !== 0) {
+    throw new Error("experiment event did not patch the matching ledger row in place");
+  }
+  if (detailCalls.length !== 0) throw new Error("closed drawer should not be reloaded");
+  context.ui.detailPanel.open = true;
+  context.state.activeDetailExpId = "exp-1";
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "stage_completed", experiment_id: "exp-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/experiments/exp-1"])) {
+    throw new Error("open drawer hit unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (detailCalls.length !== 1 || detailCalls[0].opts.silent !== true || detailCalls[0].opts.data.experiment.name !== "exp two") {
+    throw new Error("open drawer was not silently refreshed from the fetched group payload");
+  }
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "node_registered", node_id: "node-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/nodes"])) {
+    throw new Error("node event fetched unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (renderFleetCalls !== 1 || context.state.nodes[0].node_id !== "node-1") {
+    throw new Error("node event did not refresh the node view in place");
+  }
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "topology_changed" });
+  await api.flushScopedRefreshes();
+  if (topologyCalls !== 1 || calls.length !== 0) throw new Error("topology event scope is wrong");
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "service_created", service_id: "service-1" });
+  await api.flushScopedRefreshes();
+  if (serviceLoads !== 1 || calls.length !== 0) throw new Error("service event scope is wrong");
+  topologyCalls = 0;
+  calls.length = 0;
+  for (const type of ["telemetry_sample", "stage_progress", "node_telemetry"]) api.scheduleScopedRefresh({ type });
+  await api.flushScopedRefreshes();
+  if (calls.length !== 0 || topologyCalls !== 0) throw new Error("live events triggered network fetches");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-refresh-scope.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_in_place_morph_preserves_details_and_node_identity(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+function textNode(v) {
+  return { nodeType: 3, nodeName: "#text", nodeValue: String(v), childNodes: [], cloneNode() { return textNode(v); } };
+}
+function el(name, attrs, children) {
+  const obj = {
+    nodeType: 1,
+    nodeName: name.toUpperCase(),
+    attributes: (attrs || []).map(([n, v]) => ({ name: n, value: String(v) })),
+    childNodes: [],
+    parentNode: null,
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+    getAttribute(n) { const a = this.attributes.find((x) => x.name === n); return a ? a.value : null; },
+    hasAttribute(n) { return this.attributes.some((x) => x.name === n); },
+    setAttribute(n, v) { const a = this.attributes.find((x) => x.name === n); if (a) a.value = String(v); else this.attributes.push({ name: n, value: String(v) }); },
+    removeAttribute(n) { this.attributes = this.attributes.filter((x) => x.name !== n); },
+    appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; },
+    removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; },
+    replaceChild(n, o) { const i = this.childNodes.indexOf(o); if (i >= 0) { this.childNodes[i] = n; n.parentNode = this; o.parentNode = null; } return o; },
+    cloneNode(deep) {
+      const copy = el(name, this.attributes.map((a) => [a.name, a.value]), []);
+      if (deep) this.childNodes.forEach((c) => copy.appendChild(c.cloneNode(true)));
+      return copy;
+    },
+  };
+  (children || []).forEach((c) => obj.appendChild(c));
+  return obj;
+}
+const context = { console, Array, Map, String };
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__dom = { morphDomNode };", context);
+const oldDetails = el("details", [["class", "stage-card stage-disclosure"], ["data-stage-key", "1|smoke"], ["open", ""]], [
+  textNode("A"),
+  el("summary", [["class", "stage-disclosure-summary"]], [el("strong", [], [textNode("old")])]),
+]);
+const oldText = oldDetails.childNodes[0];
+const oldSummary = oldDetails.childNodes[1];
+const oldStrong = oldSummary.childNodes[0];
+const nextDetails = el("details", [["class", "stage-card stage-disclosure"], ["data-stage-key", "2|load"], ["data-gate", "failed"]], [
+  textNode("A"),
+  el("summary", [["class", "stage-disclosure-summary"]], [el("strong", [], [textNode("new")])]),
+  el("div", [["class", "stage-disclosure-body"]], [textNode("body")]),
+]);
+if (context.__dom.morphDomNode(oldDetails, nextDetails) !== oldDetails) throw new Error("same-root morph replaced the root");
+if (!oldDetails.hasAttribute("open")) throw new Error("details open state was lost");
+if (oldDetails.childNodes[0] !== oldText || oldDetails.childNodes[1] !== oldSummary || oldSummary.childNodes[0] !== oldStrong) {
+  throw new Error("unchanged subtree nodes were replaced");
+}
+if (oldStrong.childNodes[0].nodeValue !== "new") throw new Error("changed text content was not updated");
+if (oldDetails.getAttribute("data-stage-key") !== "2|load" || oldDetails.getAttribute("data-gate") !== "failed") {
+  throw new Error("root attributes were not updated");
+}
+if (oldDetails.childNodes.length !== 3 || oldDetails.childNodes[2].nodeName !== "DIV") throw new Error("new child was not appended");
+if (context.__dom.morphDomNode(oldDetails, el("article", [], [])).nodeName !== "ARTICLE") {
+  throw new Error("tag-name change did not create a replacement root");
+}
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-refresh-dom.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_telemetry_sequence_guard_and_stable_sparkline_ids(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const pending = [];
+const slot = { innerHTML: "", querySelectorAll: () => [] };
+const container = { querySelector: (sel) => (sel === "[data-telemetry-slot]" ? slot : null) };
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Map, JSON, encodeURIComponent, setTimeout, clearTimeout,
+  state: { activeDetailExpId: "exp-1" },
+  ui: {},
+  esc: (value) => String(value),
+  iconSvg: () => "",
+  formatNumber: (value, digits) => Number(value).toFixed(digits === undefined ? 1 : digits),
+  renderObsEventsList: (items) => "<i>" + items.map((x) => x.title).join(",") + "</i>",
+  fetchJson: (url) => new Promise((resolve) => { pending.push({ url: String(url), resolve }); }),
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__t = { fetchAndRenderRunTelemetry, setPad: (v) => { runObsPadSec = v; }, renderTelemetryCharts, cache: () => LIVE_TELEMETRY_CACHE.get('run-1') };", context);
+(async () => {
+  const t = context.__t;
+  const pOld = t.fetchAndRenderRunTelemetry("run-1", "exp-1", container, { stages: [] });
+  if (pending.length !== 1 || !pending[0].url.includes("pad_sec=0")) throw new Error("initial telemetry request missing");
+  t.setPad(300);
+  const pNew = t.fetchAndRenderRunTelemetry("run-1", "exp-1", container, { stages: [] });
+  if (pending.length !== 2 || !pending[1].url.includes("pad_sec=300")) throw new Error("new pad request missing");
+  pending[1].resolve({ samples: [{ ts_ns: 2, hbm_peak_pct: 90 }, { ts_ns: 3, hbm_peak_pct: 92 }], progress_series: [], annotations: [] });
+  await pNew;
+  if (!slot.innerHTML.includes("92.0%")) throw new Error("new telemetry response was not rendered");
+  pending[0].resolve({ samples: [{ ts_ns: 1, hbm_peak_pct: 12 }, { ts_ns: 2, hbm_peak_pct: 13 }], progress_series: [], annotations: [] });
+  await pOld;
+  if (!slot.innerHTML.includes("92.0%") || slot.innerHTML.includes("13.0%")) throw new Error("stale telemetry overwrote newer content");
+  if (!t.cache() || t.cache()[1].hbm_peak_pct !== 92) throw new Error("stale telemetry overwrote newer cache");
+
+  const seriesA = [
+    { elapsed_sec: 0, hbm_peak_pct: 10, card_util_avg_pct: 20, card_temp_max_c: 40, host_ram_pct: 30, engine_kv_cache_usage_pct: 5, engine_cache_hit_rate: 0.5, engine_queue_depth: 1 },
+    { elapsed_sec: 2, hbm_peak_pct: 20, card_util_avg_pct: 30, card_temp_max_c: 50, host_ram_pct: 40, engine_kv_cache_usage_pct: 8, engine_cache_hit_rate: 0.6, engine_queue_depth: 2 },
+  ];
+  const seriesB = seriesA.map((s) => Object.assign({}, s, { hbm_peak_pct: s.hbm_peak_pct + 5 }));
+  const htmlA = t.renderTelemetryCharts(seriesA, { progressSeries: [{ in_flight: 1 }, { in_flight: 2 }] });
+  const htmlB = t.renderTelemetryCharts(seriesB, { progressSeries: [{ in_flight: 1 }, { in_flight: 2 }] });
+  const idsA = Array.from(htmlA.matchAll(/id="(sg_[^"]+)"/g)).map((m) => m[1]);
+  const idsB = Array.from(htmlB.matchAll(/id="(sg_[^"]+)"/g)).map((m) => m[1]);
+  if (idsA.length < 7 || JSON.stringify(idsA) !== JSON.stringify(idsB)) throw new Error("gradient ids are not stable");
+  const expectedKeys = ["detail-hbm", "detail-util", "detail-temp", "detail-ram", "detail-kv", "detail-hit-queue", "detail-tps", "detail-ttft", "detail-tpot", "detail-inflight"];
+  for (const key of expectedKeys) {
+    if (!htmlA.includes('data-spark-key="' + key + '"')) throw new Error("missing stable sparkline key " + key);
+  }
+  if (htmlA === htmlB) throw new Error("chart markup did not reflect new values");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-observe.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_live_progress_coalesces_and_patches_only_affected_ledger_rows(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const scheduled = [];
+const patched = [];
+let renderLedgerCalls = 0;
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Map, Set, JSON, encodeURIComponent, setTimeout, clearTimeout,
+  requestAnimationFrame: (cb) => { scheduled.push(cb); return scheduled.length; },
+  state: { view: "runs", activeDetailExpId: "exp-1", experiments: [] },
+  ui: { detailPanel: { open: false }, detailObserve: null },
+  document: { hidden: false },
+  lastDetailData: null,
+  patchLedgerLiveNote: (id) => { patched.push(String(id)); },
+  renderLedger: () => { renderLedgerCalls += 1; },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__live = { ingestLiveProgressEvent, scheduleLiveFlush };", context);
+const live = context.__live;
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 1, stage_name: "stage A", current_tps: 10 });
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 1, stage_name: "stage B", current_tps: 20 });
+live.ingestLiveProgressEvent({ experiment_id: "exp-2", run_id: "run-2", seq_no: 2, stage_name: "other" });
+if (scheduled.length !== 1) throw new Error("progress bursts were not coalesced to one animation frame");
+if (patched.length !== 0 || renderLedgerCalls !== 0) throw new Error("DOM was updated before the coalesced frame");
+scheduled.shift()();
+if (patched.sort().join(",") !== "exp-1,exp-2") throw new Error("expected only affected rows to be patched");
+if (renderLedgerCalls !== 0) throw new Error("full ledger rerender was called during live progress");
+context.document.hidden = true;
+patched.length = 0;
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 2, stage_name: "stage C" });
+scheduled.shift()();
+if (patched.length !== 0) throw new Error("hidden page patched DOM");
+context.document.hidden = false;
+live.scheduleLiveFlush();
+if (!scheduled.length) throw new Error("visibility recovery did not schedule a flush");
+scheduled.shift()();
+if (patched.join(",") !== "exp-1") throw new Error("visibility recovery did not apply the deferred patch");
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-observe.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    def test_scoped_refresh_modules_are_wired_and_replace_full_refresh_paths(self) -> None:
+        index = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+        runs_js = (_WEB_UI / "app-runs.js").read_text(encoding="utf-8")
+        observe_js = (_WEB_UI / "app-observe.js").read_text(encoding="utf-8")
+        app_js = (_WEB_UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn('src="./app-refresh-dom.js', index)
+        self.assertIn('src="./app-refresh-scope.js', index)
+        self.assertIn("scheduleScopedRefresh(parsed)", app_js)
+        self.assertIn("sseReconnectPending", app_js)
+        self.assertIn("patchDetailStages(ui.detailStages", runs_js)
+        self.assertIn("patchLedgerLiveNote", runs_js)
+        self.assertIn("morphDomHtml(slot, html)", observe_js)
+        self.assertIn("telemetrySeq", observe_js)
+        self.assertNotIn("missionEl.innerHTML = renderLiveMissionControl", observe_js)
 
 
 if __name__ == "__main__":

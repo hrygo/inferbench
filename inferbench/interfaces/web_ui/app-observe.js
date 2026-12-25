@@ -8,7 +8,11 @@ const LIVE_TELEMETRY_CACHE = new Map();
 const LIVE_PROGRESS_CACHE = new Map();
 const LIVE_TELEMETRY_CONTEXT_CACHE = new Map();
 let runObsPadSec = 0;
-let sparklineGradientSeq = 0;
+let telemetrySeq = 0;
+let liveFlushPending = false;
+const LIVE_DIRTY_LEDGER = new Set();
+const LIVE_DIRTY_PROGRESS = new Set();
+const LIVE_DIRTY_TELEMETRY = new Map();
 
 function renderLiveRunTelemetry(containerEl, runId, expId, extraContext) {
   if (!containerEl || !runId) return;
@@ -21,7 +25,9 @@ function renderLiveRunTelemetry(containerEl, runId, expId, extraContext) {
     extraContext || {}
   );
   context.padSec = runObsPadSec;
-  slot.innerHTML = renderTelemetryCharts(LIVE_TELEMETRY_CACHE.get(key) || [], context);
+  const html = renderTelemetryCharts(LIVE_TELEMETRY_CACHE.get(key) || [], context);
+  if (typeof morphDomHtml === "function") morphDomHtml(slot, html);
+  else slot.innerHTML = html;
   wireRunTelemetryControls(containerEl, runId, expId, context);
 }
 
@@ -45,6 +51,65 @@ function formatCompactElapsed(sec) {
   return h > 0 ? (h + ":" + pad(m) + ":" + pad(rem)) : (pad(m) + ":" + pad(rem));
 }
 
+function scheduleLiveFlush() {
+  if (liveFlushPending) return;
+  liveFlushPending = true;
+  const run = () => { liveFlushPending = false; flushLiveDomUpdates(); };
+  if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(run);
+  else if (typeof requestAnimationFrame === "function") requestAnimationFrame(run);
+  else setTimeout(run, 16);
+}
+
+function currentDetailRunId() {
+  const data = typeof lastDetailData !== "undefined" ? lastDetailData : null;
+  const runs = data && Array.isArray(data.runs) ? data.runs : [];
+  const last = runs.length ? runs[runs.length - 1] : null;
+  return last && last.run_id ? String(last.run_id) : "";
+}
+
+function flushLiveDomUpdates() {
+  if (typeof document !== "undefined" && document.hidden) return false;
+  const ledgerIds = Array.from(LIVE_DIRTY_LEDGER);
+  LIVE_DIRTY_LEDGER.clear();
+  if (state.view === "runs" && typeof patchLedgerLiveNote === "function") ledgerIds.forEach((id) => patchLedgerLiveNote(id));
+  const progressIds = Array.from(LIVE_DIRTY_PROGRESS);
+  LIVE_DIRTY_PROGRESS.clear();
+  const telemetryEntries = Array.from(LIVE_DIRTY_TELEMETRY.entries());
+  LIVE_DIRTY_TELEMETRY.clear();
+  const active = String(state.activeDetailExpId || "");
+  if (!active || !ui.detailPanel || !ui.detailPanel.open || !ui.detailObserve) return true;
+  const data = typeof lastDetailData !== "undefined" ? lastDetailData : null;
+  const stages = data && Array.isArray(data.stages) ? data.stages : [];
+  const planStages = data && data.plan && Array.isArray(data.plan.stages) ? data.plan.stages : [];
+  if (progressIds.includes(active)) {
+    const missionEl = ui.detailObserve.querySelector("[data-live-mission-slot]");
+    const latest = LIVE_RUN_CACHE.get(active) || null;
+    if (missionEl && latest && typeof patchLiveMissionControl === "function") {
+      const liveStages = data && data.live && Array.isArray(data.live.stages) ? data.live.stages : stages;
+      const liveObj = Object.assign({}, latest, {
+        active_stage_name: latest.stage_name || latest.active_stage_name || "",
+        elapsed_sec: latest.elapsed_sec,
+        progress: latest,
+        stages: liveStages
+      });
+      patchLiveMissionControl(missionEl, liveObj, stages, planStages);
+    }
+  }
+  const currentRun = currentDetailRunId();
+  const dirtyRuns = new Set();
+  telemetryEntries.forEach((runs, expId) => {
+    if (String(expId) === active) runs.forEach((runId) => dirtyRuns.add(String(runId)));
+  });
+  if (progressIds.includes(active) && currentRun) dirtyRuns.add(currentRun);
+  if (currentRun && dirtyRuns.has(currentRun)) {
+    renderLiveRunTelemetry(ui.detailObserve, currentRun, active, {
+      progressSeries: LIVE_PROGRESS_CACHE.get(currentRun) || [],
+      stages
+    });
+  }
+  return true;
+}
+
 function ingestLiveProgressEvent(ev) {
   if (!ev || !ev.experiment_id) return;
   const key = String(ev.experiment_id);
@@ -57,32 +122,14 @@ function ingestLiveProgressEvent(ev) {
     if (pArr.length > 240) pArr.splice(0, pArr.length - 240);
     LIVE_PROGRESS_CACHE.set(rk, pArr);
   }
-  if (typeof renderLedger === "function" && state.view === "runs") {
-    renderLedger();
+  LIVE_DIRTY_LEDGER.add(key);
+  LIVE_DIRTY_PROGRESS.add(key);
+  if (ev.run_id) {
+    let runs = LIVE_DIRTY_TELEMETRY.get(key);
+    if (!runs) { runs = new Set(); LIVE_DIRTY_TELEMETRY.set(key, runs); }
+    runs.add(String(ev.run_id));
   }
-  if (ui.detailPanel && ui.detailPanel.open && state.activeDetailExpId === key && ui.detailObserve) {
-    const missionEl = ui.detailObserve.querySelector("[data-live-mission-slot]");
-    if (missionEl) {
-      missionEl.innerHTML = renderLiveMissionControl(
-        {
-          active_seq_no: ev.seq_no,
-          active_stage_name: ev.stage_name,
-          elapsed_sec: ev.elapsed_sec,
-          progress: ev,
-          stages: lastDetailData && lastDetailData.live ? lastDetailData.live.stages : (lastDetailData ? lastDetailData.stages : [])
-        },
-        lastDetailData ? lastDetailData.stages : [],
-        lastDetailData && lastDetailData.plan ? lastDetailData.plan.stages : []
-      );
-    }
-    const runId = String(ev.run_id || "");
-    if (runId) {
-      renderLiveRunTelemetry(ui.detailObserve, runId, key, {
-        progressSeries: LIVE_PROGRESS_CACHE.get(runId) || [],
-        stages: lastDetailData ? lastDetailData.stages : []
-      });
-    }
-  }
+  scheduleLiveFlush();
 }
 
 function ingestTelemetrySampleEvent(ev) {
@@ -108,12 +155,12 @@ function ingestTelemetrySampleEvent(ev) {
   });
   if (arr.length > 240) LIVE_TELEMETRY_CACHE.set(key, arr.filter((_, i) => i % 2 === 0));
   else LIVE_TELEMETRY_CACHE.set(key, arr);
-
-  if (ui.detailPanel && ui.detailPanel.open && ev.experiment_id && state.activeDetailExpId === String(ev.experiment_id) && ui.detailObserve) {
-    renderLiveRunTelemetry(ui.detailObserve, key, ev.experiment_id, {
-      progressSeries: LIVE_PROGRESS_CACHE.get(key) || [],
-      stages: lastDetailData ? lastDetailData.stages : []
-    });
+  if (ev.experiment_id) {
+    const expKey = String(ev.experiment_id);
+    let runs = LIVE_DIRTY_TELEMETRY.get(expKey);
+    if (!runs) { runs = new Set(); LIVE_DIRTY_TELEMETRY.set(expKey, runs); }
+    runs.add(key);
+    scheduleLiveFlush();
   }
 }
 
@@ -145,11 +192,12 @@ function renderStageGateChecks(checks) {
 
 function renderSparklineCard(title, valueText, points, opts) {
   const o = opts || {};
+  const sparkKey = String(o.key || title || "spark");
   const valid = (points || []).map((v) => (v === null || v === undefined || !Number.isFinite(Number(v)) ? null : Number(v)));
   const nums = valid.filter((v) => v !== null);
   const tone = o.tone || "accent";
   if (nums.length < 2) {
-    return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
+    return '<div class="sparkline-card" data-tone="' + esc(tone) + '" data-spark-key="' + esc(sparkKey) + '">' +
       '<div class="sparkline-head"><span class="sparkline-title" title="' + esc(title) + '">' + esc(title) + '</span><strong class="sparkline-value" title="' + esc(valueText) + '">' + esc(valueText) + '</strong></div>' +
       '<div class="sparkline-empty">' + (nums.length === 1 ? "仅 1 个采样点" : "等待采样数据") + '</div>' +
     '</div>';
@@ -179,8 +227,8 @@ function renderSparklineCard(title, valueText, points, opts) {
     threshSvg = '<line class="sparkline-threshold" x1="0" y1="' + ty + '" x2="' + w + '" y2="' + ty + '" />';
   }
   const fmt = o.unit ? ((x) => formatNumber(x, o.decimals !== undefined ? o.decimals : 1) + o.unit) : ((x) => formatNumber(x, 1));
-  const gid = "sg_" + (++sparklineGradientSeq);
-  return '<div class="sparkline-card" data-tone="' + esc(tone) + '">' +
+  const gid = "sg_" + sparkKey.replace(/[^a-zA-Z0-9_-]/g, "_");
+  return '<div class="sparkline-card" data-tone="' + esc(tone) + '" data-spark-key="' + esc(sparkKey) + '">' +
     '<div class="sparkline-head"><span class="sparkline-title" title="' + esc(title) + '">' + esc(title) + '</span><strong class="sparkline-value" title="' + esc(valueText) + '">' + esc(valueText) + '</strong></div>' +
     '<svg class="sparkline-svg" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
       '<defs><linearGradient id="' + esc(gid) + '" x1="0" y1="0" x2="0" y2="1">' +
@@ -265,6 +313,16 @@ function renderLiveMissionControl(live, stages, planStages) {
   '</section>';
 }
 
+function patchLiveMissionControl(missionEl, live, stages, planStages) {
+  if (!missionEl) return false;
+  const html = renderLiveMissionControl(live, stages, planStages);
+  if (typeof morphDomHtml === "function") return morphDomHtml(missionEl, html);
+  if (missionEl.__ibMissionHtml === html) return false;
+  missionEl.innerHTML = html;
+  missionEl.__ibMissionHtml = html;
+  return true;
+}
+
 function renderTelemetryCharts(series, fallback) {
   const rows = Array.isArray(series) ? series : [];
   const fb = fallback && typeof fallback === "object" ? fallback : {};
@@ -337,16 +395,16 @@ function renderTelemetryCharts(series, fallback) {
 
   return padToggle +
     '<div class="sparkline-grid sparkline-grid--obs">' +
-      renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbm !== null && hbm >= 90 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1 }) +
-      renderSparklineCard("加速卡利用率", util !== null ? formatNumber(util, 1) + "%" : "—", utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1 }) +
-      renderSparklineCard("峰值温度", temp !== null ? formatNumber(temp, 1) + "°C" : "—", tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
-      renderSparklineCard("主机 RAM / CPU", (ram !== null ? formatNumber(ram, 0) + "%" : "—") + " / " + (cpu !== null ? formatNumber(cpu, 0) + "%" : "—"), ramPts, { tone: "accent", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1 }) +
-      renderSparklineCard("KV Cache 占用", kvUse !== null ? formatNumber(kvUse, 1) + "%" : "—", kvUsagePts, { tone: kvUse !== null && kvUse >= 92 ? "danger" : "warn", min: 0, max: 100, threshold: 80, unit: "%", decimals: 1 }) +
-      renderSparklineCard("前缀命中 / 排队", (hit !== null ? formatNumber(hit, 1) + "%" : "—") + " / " + (queue !== null ? formatNumber(queue, 0) : "—"), countFinite(hitPts) >= 2 ? hitPts : queuePts, { tone: "success", min: 0, unit: countFinite(hitPts) >= 2 ? "%" : "", decimals: 1 }) +
-      renderSparklineCard("滑窗 TPS", tps !== null ? formatNumber(tps, 1) : "—", tpsPts, { tone: "success", min: 0, decimals: 1 }) +
-      renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0 }) +
-      renderSparklineCard("TPOT P95", tpot !== null ? formatNumber(tpot, 1) + " ms" : "—", tpotPts, { tone: "cyan", min: 0, threshold: 45, unit: " ms", decimals: 1 }) +
-      renderSparklineCard("在途并发", inflight !== null ? formatNumber(inflight, 0) : "—", inflightPts, { tone: "accent", min: 0, decimals: 0 }) +
+      renderSparklineCard("HBM 水位", hbm !== null ? formatNumber(hbm, 1) + "%" : "—", hbmPts, { tone: hbm !== null && hbm >= 90 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1, key: "detail-hbm" }) +
+      renderSparklineCard("加速卡利用率", util !== null ? formatNumber(util, 1) + "%" : "—", utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1, key: "detail-util" }) +
+      renderSparklineCard("峰值温度", temp !== null ? formatNumber(temp, 1) + "°C" : "—", tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1, key: "detail-temp" }) +
+      renderSparklineCard("主机 RAM / CPU", (ram !== null ? formatNumber(ram, 0) + "%" : "—") + " / " + (cpu !== null ? formatNumber(cpu, 0) + "%" : "—"), ramPts, { tone: "accent", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1, key: "detail-ram" }) +
+      renderSparklineCard("KV Cache 占用", kvUse !== null ? formatNumber(kvUse, 1) + "%" : "—", kvUsagePts, { tone: kvUse !== null && kvUse >= 92 ? "danger" : "warn", min: 0, max: 100, threshold: 80, unit: "%", decimals: 1, key: "detail-kv" }) +
+      renderSparklineCard("前缀命中 / 排队", (hit !== null ? formatNumber(hit, 1) + "%" : "—") + " / " + (queue !== null ? formatNumber(queue, 0) : "—"), countFinite(hitPts) >= 2 ? hitPts : queuePts, { tone: "success", min: 0, unit: countFinite(hitPts) >= 2 ? "%" : "", decimals: 1, key: "detail-hit-queue" }) +
+      renderSparklineCard("滑窗 TPS", tps !== null ? formatNumber(tps, 1) : "—", tpsPts, { tone: "success", min: 0, decimals: 1, key: "detail-tps" }) +
+      renderSparklineCard("TTFT P95", ttft !== null ? formatNumber(ttft, 0) + " ms" : "—", ttftPts, { tone: "warn", min: 0, unit: " ms", decimals: 0, key: "detail-ttft" }) +
+      renderSparklineCard("TPOT P95", tpot !== null ? formatNumber(tpot, 1) + " ms" : "—", tpotPts, { tone: "cyan", min: 0, threshold: 45, unit: " ms", decimals: 1, key: "detail-tpot" }) +
+      renderSparklineCard("在途并发", inflight !== null ? formatNumber(inflight, 0) : "—", inflightPts, { tone: "accent", min: 0, decimals: 0, key: "detail-inflight" }) +
     '</div>' +
     alertsHtml;
 }
@@ -395,16 +453,18 @@ function renderSoakDriftSection(soakWindows, soakDrift) {
 async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
   if (!runId || !containerEl) return;
   const key = String(runId);
-  LIVE_TELEMETRY_CONTEXT_CACHE.set(
-    key,
-    Object.assign({}, LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || {}, fallback || {})
-  );
+  const reqSeq = ++telemetrySeq;
+  const padSec = Number(runObsPadSec) || 0;
   try {
     const res = await fetchJson(
       "/v1/runs/" + encodeURIComponent(runId) +
-      "/telemetry?limit=240&include_progress=true&pad_sec=" + encodeURIComponent(String(runObsPadSec))
+      "/telemetry?limit=240&include_progress=true&pad_sec=" + encodeURIComponent(String(padSec))
     );
-    if (state.activeDetailExpId !== expId) return;
+    if (reqSeq !== telemetrySeq) return;
+    if (String(state.activeDetailExpId || "") !== String(expId)) return;
+    if ((Number(runObsPadSec) || 0) !== padSec) return;
+    const currentRun = currentDetailRunId();
+    if (currentRun && currentRun !== key) return;
     const samples = Array.isArray(res && res.samples) ? res.samples : [];
     const progressSeries = Array.isArray(res && res.progress_series) ? res.progress_series : [];
     const annotations = Array.isArray(res && res.annotations) ? res.annotations : [];
@@ -412,7 +472,8 @@ async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
     LIVE_PROGRESS_CACHE.set(key, progressSeries.slice());
     const context = Object.assign(
       {},
-      LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || fallback || {},
+      LIVE_TELEMETRY_CONTEXT_CACHE.get(key) || {},
+      fallback || {},
       { progressSeries, annotations }
     );
     LIVE_TELEMETRY_CONTEXT_CACHE.set(key, context);
@@ -420,4 +481,11 @@ async function fetchAndRenderRunTelemetry(runId, expId, containerEl, fallback) {
   } catch (_err) {
     /* keep placeholder silently when run has no telemetry yet */
   }
+}
+
+function wireLiveRefreshVisibility() {
+  if (typeof document === "undefined" || !document.addEventListener) return;
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) scheduleLiveFlush();
+  });
 }

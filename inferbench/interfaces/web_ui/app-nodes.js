@@ -601,7 +601,7 @@ async function runPreflight(btn) {
     const detail = res && res.filename ? (" · 归档 " + res.filename + (res.size_bytes ? " (" + formatBytes(res.size_bytes) + ")" : "") + (shaShort ? " · SHA256 " + shaShort : "")) : "";
     setFeedback(ui.nodeActionStatus, "S0 预检完成：" + nodeId + detail, "ok");
     showToast("S0 预检完成：" + nodeId, "ok");
-    scheduleRefresh(150);
+    scheduleScopedRefresh({ type: "preflight_collected", node_id: nodeId });
   } catch (err) {
     setFeedback(ui.nodeActionStatus, "S0 预检失败：" + nodeId + " · " + friendlyError(err), "error");
     showToast("S0 预检失败：" + friendlyError(err), "error");

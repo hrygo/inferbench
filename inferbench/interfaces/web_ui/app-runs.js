@@ -2,6 +2,7 @@
 // Experiment ledger (sortable/filterable), actionable detail drawer, confirm/abort and scoped export.
 
 let lastDetailData = null;
+let detailObserveMountKey = "";
 
 function initRunsUi() {
   ui.expSearch = $("exp-search");
@@ -75,6 +76,108 @@ function syncSortHeaders() {
   });
 }
 
+function experimentMatchesLedgerFilter(exp) {
+  const status = String(exp.status || "").toUpperCase();
+  if (state.filter === "draft" && status !== "DRAFT") return false;
+  if (state.filter === "running" && status !== "CONFIRMED" && status !== "RUNNING") return false;
+  if (state.filter === "completed" && status !== "COMPLETED") return false;
+  if (state.filter === "failed" && status !== "FAILED") return false;
+  if (state.filter === "aborted" && status !== "ABORTED") return false;
+  const needle = String(state.query || "").toLowerCase();
+  if (needle) {
+    const hay = (String(exp.name || "") + " " + String(exp.experiment_id || "")).toLowerCase();
+    if (!hay.includes(needle)) return false;
+  }
+  return true;
+}
+
+function liveExperimentNoteText(liveEv) {
+  if (!liveEv || !liveEv.stage_name) return "";
+  return String(liveEv.stage_name) + (liveEv.current_tps ? (" · " + formatNumber(liveEv.current_tps, 1) + " tok/s") : "");
+}
+
+function renderExperimentRowHtml(exp) {
+  const expId = String(exp.experiment_id || "");
+  const name = String(exp.name || "未命名实验");
+  const status = String(exp.status || "UNKNOWN");
+  const up = status.toUpperCase();
+  const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
+  const actions = [];
+  if (up === "DRAFT" && controllable) {
+    actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
+    actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
+  } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
+    actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
+  } else if (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING") {
+    actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
+  }
+  actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
+  const liveEv = (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
+  const liveNoteText = liveExperimentNoteText(liveEv);
+  const liveNote = liveNoteText ? ('<span class="exp-live-note">' + esc(liveNoteText) + '</span>') : "";
+  return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '">' +
+    '<td><div class="exp-main"><span class="exp-name">' + esc(name) + '</span>' +
+      '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.owner_name ? '<span>' + esc(exp.owner_name) + '</span>' : (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "")) + (Array.isArray(exp.target_nodes) && exp.target_nodes.length ? '<span>目标 ' + esc(exp.target_nodes.join(",")) + '</span>' : "") + liveNote + '</span></div></td>' +
+    '<td>' + expBadge(status) + '</td>' +
+    '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
+    '<td><div class="exp-actions">' + actions.join("") + '</div></td>' +
+  '</tr>';
+}
+
+function findLedgerRow(expId) {
+  if (!ui.expsTbody || typeof ui.expsTbody.querySelectorAll !== "function") return null;
+  const rows = ui.expsTbody.querySelectorAll("tr[data-experiment-id]");
+  for (let i = 0; i < rows.length; i += 1) {
+    if (String(rows[i].getAttribute("data-experiment-id") || "") === String(expId)) return rows[i];
+  }
+  return null;
+}
+
+// Coalesced live progress: patch only the matching row progress summary, never
+// rebuild <tbody>. Unchanged rows and their controls stay untouched.
+function patchLedgerLiveNote(expId) {
+  const key = String(expId || "");
+  const row = findLedgerRow(key);
+  if (!row) return false;
+  const exp = state.experiments.find((e) => String(e.experiment_id) === key) || {};
+  const up = String(exp.status || row.getAttribute("data-status") || "").toUpperCase();
+  const liveEv = (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(key) : null;
+  const text = liveExperimentNoteText(liveEv);
+  const note = row.querySelector(".exp-live-note");
+  if (!text) {
+    if (note && typeof note.remove === "function") note.remove();
+    else if (note && note.parentNode) note.parentNode.removeChild(note);
+    return true;
+  }
+  if (note) {
+    if (note.textContent !== text) note.textContent = text;
+    return true;
+  }
+  const host = row.querySelector(".exp-id");
+  if (!host || typeof document === "undefined" || !document.createElement) return false;
+  const span = document.createElement("span");
+  span.className = "exp-live-note";
+  span.textContent = text;
+  host.appendChild(span);
+  return true;
+}
+
+function patchLedgerExperimentRow(expId) {
+  const key = String(expId || "");
+  const exp = state.experiments.find((e) => String(e.experiment_id) === key);
+  if (!exp) return false;
+  const row = findLedgerRow(key);
+  if (!row) { renderLedger(); return false; }
+  if (String(row.getAttribute("data-status") || "") !== String(exp.status || "UNKNOWN") || !experimentMatchesLedgerFilter(exp)) {
+    renderLedger();
+    return false;
+  }
+  const html = renderExperimentRowHtml(exp);
+  if (typeof morphDomElementFromHtml === "function") morphDomElementFromHtml(row, html);
+  else row.outerHTML = html;
+  return true;
+}
+
 function renderLedger() {
   if (!ui.expFilters || !ui.expsTbody) return;
   const counts = countExperiments();
@@ -87,48 +190,9 @@ function renderLedger() {
   });
   syncSortHeaders();
 
-  const needle = state.query.toLowerCase();
-  const filtered = sortExperiments(state.experiments).filter((exp) => {
-    const status = String(exp.status || "").toUpperCase();
-    if (state.filter === "draft" && status !== "DRAFT") return false;
-    if (state.filter === "running" && status !== "CONFIRMED" && status !== "RUNNING") return false;
-    if (state.filter === "completed" && status !== "COMPLETED") return false;
-    if (state.filter === "failed" && status !== "FAILED") return false;
-    if (state.filter === "aborted" && status !== "ABORTED") return false;
-    if (needle) {
-      const hay = (String(exp.name || "") + " " + String(exp.experiment_id || "")).toLowerCase();
-      if (!hay.includes(needle)) return false;
-    }
-    return true;
-  });
-
+  const filtered = sortExperiments(state.experiments).filter(experimentMatchesLedgerFilter);
   const visible = filtered.slice(0, state.visibleLimit);
-  ui.expsTbody.innerHTML = visible.map((exp) => {
-    const expId = String(exp.experiment_id || "");
-    const name = String(exp.name || "未命名实验");
-    const status = String(exp.status || "UNKNOWN");
-    const up = status.toUpperCase();
-    const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
-    const actions = [];
-    if (up === "DRAFT" && controllable) {
-      actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
-      actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
-    } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
-      actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
-    } else if (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING") {
-      actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
-    }
-    actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
-    const liveEv = (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
-    const liveNote = liveEv && liveEv.stage_name ? ('<span class="exp-live-note">' + esc(liveEv.stage_name) + (liveEv.current_tps ? (' · ' + esc(formatNumber(liveEv.current_tps, 1)) + ' tok/s') : "") + '</span>') : "";
-    return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '">' +
-      '<td><div class="exp-main"><span class="exp-name">' + esc(name) + '</span>' +
-        '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.owner_name ? '<span>' + esc(exp.owner_name) + '</span>' : (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "")) + (Array.isArray(exp.target_nodes) && exp.target_nodes.length ? '<span>目标 ' + esc(exp.target_nodes.join(",")) + '</span>' : "") + liveNote + '</span></div></td>' +
-      '<td>' + expBadge(status) + '</td>' +
-      '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
-      '<td><div class="exp-actions">' + actions.join("") + '</div></td>' +
-    '</tr>';
-  }).join("");
+  ui.expsTbody.innerHTML = visible.map(renderExperimentRowHtml).join("");
 
   const total = state.experiments.length;
   const empty = filtered.length === 0;
@@ -159,20 +223,6 @@ function renderLedger() {
   if (rem > 0) ui.btnShowMore.textContent = "再显示 " + Math.min(PAGE_SIZE, rem) + " 条";
 }
 
-function renderErrorCallout(prefix, errVal) {
-  const env = parseErrorEnvelope(errVal);
-  if (!env) return "";
-  const tags = [];
-  if (env.layer) tags.push('<span class="error-tag">' + esc(env.layer) + '</span>');
-  if (env.code) tags.push('<span class="error-tag">' + esc(env.code) + '</span>');
-  if (env.retryable) tags.push('<span class="error-tag">可重试</span>');
-  return '<div class="stage-error error-envelope-card" role="alert">' +
-    '<div class="error-envelope-head"><strong>' + esc(prefix) + '</strong>' + tags.join("") + '</div>' +
-    '<div>' + esc(env.message) + '</div>' +
-    (env.hint ? '<div class="error-hint">建议：' + esc(env.hint) + '</div>' : "") +
-  '</div>';
-}
-
 function findPlanStage(stage, planStages) {
   const list = Array.isArray(planStages) ? planStages : [];
   const seq = stage && stage.seq_no;
@@ -183,78 +233,6 @@ function findPlanStage(stage, planStages) {
   const name = stage && stage.stage_name !== undefined ? String(stage.stage_name || "") : "";
   if (!name) return null;
   return list.find((p) => p && String(p.stage_name || "") === name) || null;
-}
-
-function renderStageCard(stage, planStage, maxVals, opts) {
-  const options = opts || {};
-  const st = String(stage.status || "UNKNOWN");
-  const stUp = st.toUpperCase();
-  const seqNo = stage.seq_no === null || stage.seq_no === undefined ? "—" : pad2(stage.seq_no);
-  const metrics = stage.metrics && typeof stage.metrics === "object" ? stage.metrics : {};
-  const engine = stage.engine || metrics.engine || (planStage && planStage.engine) || "—";
-  const profile = stage.profile || metrics.profile || (planStage && planStage.profile) || "—";
-  const gateVerdict = String(stage.gate_verdict || "").toUpperCase();
-  const gateClass = stage.gate_verdict ? gateTone(stage.gate_verdict) : "";
-
-  const metricHtml = STAGE_METRICS.map(([key, label]) => {
-    const val = metrics[key];
-    let bar = "";
-    const n = Number(val);
-    if (Number.isFinite(n) && n >= 0) {
-      if (key === "cache_hit_rate") {
-        bar = '<div class="metric-bar metric-bar--ok"><i style="width:' + Math.min(100, Math.round(n * 100)) + '%"></i></div>';
-      } else if (key === "ttft_p95_ms" && maxVals.ttft > 0) {
-        bar = '<div class="metric-bar metric-bar--warn"><i style="width:' + Math.min(100, Math.round((n / maxVals.ttft) * 100)) + '%"></i></div>';
-      } else if (key === "agg_output_tps" && maxVals.tps > 0) {
-        bar = '<div class="metric-bar"><i style="width:' + Math.min(100, Math.round((n / maxVals.tps) * 100)) + '%"></i></div>';
-      }
-    }
-    return '<div class="stage-metric"><dt>' + esc(label) + '</dt><dd>' + esc(formatStageMetric(key, val)) + '</dd>' + bar + '</div>';
-  }).join("");
-
-  const teleBits = [];
-  if (metrics.hbm_peak_pct !== undefined && metrics.hbm_peak_pct !== null) teleBits.push("HBM 峰值 " + formatNumber(metrics.hbm_peak_pct, 1) + "%");
-  if (metrics.ram_peak_pct !== undefined && metrics.ram_peak_pct !== null) teleBits.push("RAM 峰值 " + formatNumber(metrics.ram_peak_pct, 1) + "%");
-  if (metrics.wall_sec !== undefined && metrics.wall_sec !== null) teleBits.push("耗时 " + formatDuration(metrics.wall_sec));
-
-  const gateHtml = stage.gate_verdict
-    ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
-  const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
-  const bodyHtml =
-    '<p class="stage-sub">' + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
-    gateChecksHtml +
-    renderErrorCallout("阶段错误", stage.error) +
-    '<dl class="stage-metric-grid">' + metricHtml + '</dl>';
-
-  if (!options.collapsible) {
-    return '<article class="stage-card" data-gate="' + esc(gateClass) + '">' +
-      '<div class="stage-head">' +
-        '<div>' +
-          '<div class="stage-title-row"><span class="stage-seq">' + esc(seqNo) + '</span><h3 class="stage-title">' + esc(stage.stage_name || "未命名阶段") + '</h3></div>' +
-        '</div>' +
-        '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
-      '</div>' +
-      bodyHtml +
-    '</article>';
-  }
-
-  const autoOpen = Boolean(stage.error) || stUp === "FAILED" || stUp === "RUNNING" || gateVerdict === "FAIL" || gateVerdict === "WARN";
-  const quickBits = [];
-  if (metrics.ttft_p95_ms !== undefined && metrics.ttft_p95_ms !== null) quickBits.push("TTFT " + formatNumber(metrics.ttft_p95_ms, 0) + "ms");
-  if (metrics.tpot_p95_ms !== undefined && metrics.tpot_p95_ms !== null) quickBits.push("TPOT " + formatNumber(metrics.tpot_p95_ms, 1) + "ms");
-  if (metrics.agg_output_tps !== undefined && metrics.agg_output_tps !== null) quickBits.push("TPS " + formatNumber(metrics.agg_output_tps, 1));
-
-  return '<details class="stage-card stage-disclosure" data-gate="' + esc(gateClass) + '"' + (autoOpen ? " open" : "") + '>' +
-    '<summary class="stage-disclosure-summary">' +
-      '<div class="stage-disclosure-main">' +
-        '<span class="stage-seq">' + esc(seqNo) + '</span>' +
-        '<strong class="stage-title" title="' + esc(stage.stage_name || "未命名阶段") + '">' + esc(stage.stage_name || "未命名阶段") + '</strong>' +
-      '</div>' +
-      (quickBits.length ? '<span class="stage-quick-metrics">' + esc(quickBits.join(" · ")) + '</span>' : "") +
-      '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
-    '</summary>' +
-    '<div class="stage-disclosure-body">' + bodyHtml + '</div>' +
-  '</details>';
 }
 
 function renderDetail(data) {
@@ -276,9 +254,10 @@ function renderDetail(data) {
   state.activeDetailExpId = expId;
   state.activeDetailStatus = statusUp;
   ui.detailLive.hidden = !(statusUp === "RUNNING" || statusUp === "CONFIRMED");
-  ui.detailStatusWrap.innerHTML = expBadge(exp.status);
-  ui.detailVerdictWrap.innerHTML = verdict ? ('<span class="badge badge--' + gateTone(verdict) + '">总门禁 ' + esc(verdict) + '</span>') : "";
-  ui.detailTitle.textContent = exp.name || expId || "实验运行详情";
+  renderDetailSlot(ui.detailStatusWrap, expBadge(exp.status));
+  renderDetailSlot(ui.detailVerdictWrap, verdict ? ('<span class="badge badge--' + gateTone(verdict) + '">总门禁 ' + esc(verdict) + '</span>') : "");
+  const detailTitleText = exp.name || expId || "实验运行详情";
+  if (ui.detailTitle.textContent !== detailTitleText) ui.detailTitle.textContent = detailTitleText;
 
   const firstPlanStage = planStages[0] || {};
   const serviceId = String(firstPlanStage.service_id || "");
@@ -300,7 +279,7 @@ function renderDetail(data) {
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
-  ui.detailMeta.innerHTML = metaBits.join("");
+  renderDetailSlot(ui.detailMeta, metaBits.join(""));
 
   // Contextual Action Bar inside Drawer
   const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
@@ -319,7 +298,7 @@ function renderDetail(data) {
     const ownerLabel = exp.owner_name || actorLabel(exp.created_by) || "创建人";
     btns.push('<span class="detail-readonly-note">仅创建人（' + esc(ownerLabel) + '）或管理员可启停</span>');
   }
-  ui.detailActions.innerHTML = btns.join("");
+  renderDetailSlot(ui.detailActions, btns.join(""));
 
   // Run Summary KPI Strip (or compact Plan Overview for DRAFT)
   if (latestRun && summary.total_requests !== undefined) {
@@ -371,22 +350,22 @@ function renderDetail(data) {
         empty: summary.wall_sec === null || summary.wall_sec === undefined
       }
     ];
-    ui.detailKpis.innerHTML = kpiItems.map((it) =>
+    renderDetailSlot(ui.detailKpis, kpiItems.map((it) =>
       '<div class="detail-kpi' + (it.empty ? " is-empty" : "") + '">' +
         '<span class="detail-kpi-label">' + esc(it.label) + '</span>' +
         '<strong><span class="kpi-num">' + esc(it.num) + '</span>' + (it.unit ? ('<small class="kpi-unit">' + esc(it.unit) + '</small>') : "") + '</strong>' +
         '<small class="kpi-sub">' + esc(it.sub) + '</small>' +
       '</div>'
-    ).join("");
+    ).join(""));
   } else if (!latestRun && planStages.length) {
     ui.detailKpis.hidden = false;
-    ui.detailKpis.innerHTML = [
+    renderDetailSlot(ui.detailKpis, [
       ["计划阶段", planStages.length + " 个", "编排阶段数", planStages.length + " 个"],
       ["预计耗时", formatDuration(plan.estimated_duration_sec), "估算运行时长", formatDuration(plan.estimated_duration_sec)],
       ["目标节点", targetNodesInfo.text, "执行节点", targetNodesInfo.fullText]
     ].map(([k, v, sub, tip]) =>
       '<div class="detail-kpi"><span class="detail-kpi-label">' + esc(k) + '</span><strong title="' + esc(tip) + '"><span class="kpi-num">' + esc(v) + '</span></strong><small class="kpi-sub">' + esc(sub) + '</small></div>'
-    ).join("");
+    ).join(""));
   } else {
     ui.detailKpis.hidden = true;
   }
@@ -409,31 +388,14 @@ function renderDetail(data) {
       : "已启用本次自定义验收阈值";
     lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' style="color:var(--warn);"' : "") + '>' + esc(critText) + '</strong></div>';
   }
-  ui.detailInsights.innerHTML = latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "";
+  renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
 
-  if (ui.detailObserve && typeof renderLiveMissionControl === "function") {
-    const insights = summary.atomic_insights && typeof summary.atomic_insights === "object" ? summary.atomic_insights : {};
-    const obsParts = [];
-    if (statusUp === "RUNNING" || statusUp === "CONFIRMED") {
-      obsParts.push('<div data-live-mission-slot="1">' + renderLiveMissionControl(liveSnap, stages, planStages) + '</div>');
-    }
-    const chartFallback = { soakWindows: insights.soak_windows, stages };
-    if (latestRun && latestRun.run_id) {
-      obsParts.push('<div data-telemetry-slot="1">' + renderTelemetryCharts([], chartFallback) + '</div>');
-    }
-    if (typeof renderSoakDriftSection === "function") {
-      const driftHtml = renderSoakDriftSection(insights.soak_windows, insights.soak_drift);
-      if (driftHtml) obsParts.push(driftHtml);
-    }
-    ui.detailObserve.hidden = obsParts.length === 0;
-    ui.detailObserve.innerHTML = obsParts.join("");
-    if (latestRun && latestRun.run_id && typeof fetchAndRenderRunTelemetry === "function") {
-      void fetchAndRenderRunTelemetry(latestRun.run_id, expId, ui.detailObserve, chartFallback);
-    }
-  }
+  if (typeof renderDetailObserve === "function") renderDetailObserve(expId, statusUp, latestRun, summary, stages, planStages, liveSnap);
 
-  const blocks = [];
-  if (summary.error) blocks.push(renderErrorCallout("运行失败", summary.error));
+  const summaryErrorHtml = summary.error ? renderErrorCallout("运行失败", summary.error) : "";
+  let stageCards = [];
+  let stageToolbarSummary = "";
+  let fallbackStagesHtml = "";
   if (stages.length) {
     const maxVals = {
       ttft: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.ttft_p95_ms) || 0)),
@@ -452,35 +414,49 @@ function renderDetail(data) {
         failCnt ? ("异常 " + failCnt) : "",
         runCnt ? ("运行中 " + runCnt) : ""
       ].filter(Boolean);
-      blocks.push(
-        '<div class="stage-toolbar">' +
-          '<span class="stage-toolbar-summary">' + esc(bits.join(" · ")) + '</span>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-stages-toggle-all="1">全部展开</button>' +
-        '</div>'
-      );
+      stageToolbarSummary = bits.join(" · ");
     }
-    stages.forEach((st) => blocks.push(renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible })));
-  } else if (!latestRun && planStages.length) {
-    const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
-    const planOpts = { editable: false, includeNode: true, seenAtoms: new Set() };
-    const maxGroups = 8;
-    const headGroups = planGroups.slice(0, maxGroups);
-    const restGroups = planGroups.slice(maxGroups);
-    const headPlan = renderBlueprintGroupItems(headGroups, planOpts);
-    const restStages = restGroups.reduce((sum, g) => sum + g.entries.length, 0);
-    const restPlanHtml = restGroups.length
-      ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(restGroups.length) + ' 个案例（' + esc(restStages) + ' 个阶段，共 ' + esc(planStages.length) + ' 个阶段）</summary><ol class="blueprint-list blueprint-list--nested">' + renderBlueprintGroupItems(restGroups, planOpts) + '</ol></details>'
-      : "";
-    const planTitle = planGroups.length < planStages.length
-      ? '待执行计划（' + planGroups.length + ' 个案例 · ' + planStages.length + ' 个阶段）'
-      : '待执行计划（' + planStages.length + ' 个阶段）';
-    blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">' + esc(planTitle) + '</h3><ol class="blueprint-list">' + headPlan + '</ol>' + restPlanHtml + '</div>');
-  } else if (!latestRun) {
-    blocks.push('<p class="empty-note">该实验尚未运行。</p>');
-  } else if (!summary.error) {
-    blocks.push('<p class="empty-note">本次运行暂未返回阶段结果。</p>');
+    stageCards = stages.map((st, idx) => {
+      const key = detailStageKey(st, idx);
+      return { key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) };
+    });
+  } else {
+    const fallbackBlocks = summaryErrorHtml ? [summaryErrorHtml] : [];
+    if (!latestRun && planStages.length) {
+      const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
+      const planOpts = { editable: false, includeNode: true, seenAtoms: new Set() };
+      const maxGroups = 8;
+      const headGroups = planGroups.slice(0, maxGroups);
+      const restGroups = planGroups.slice(maxGroups);
+      const headPlan = renderBlueprintGroupItems(headGroups, planOpts);
+      const restStages = restGroups.reduce((sum, g) => sum + g.entries.length, 0);
+      const restPlanHtml = restGroups.length
+        ? '<details class="ui-disclosure-more"><summary>展开其余 ' + esc(restGroups.length) + ' 个案例（' + esc(restStages) + ' 个阶段，共 ' + esc(planStages.length) + ' 个阶段）</summary><ol class="blueprint-list blueprint-list--nested">' + renderBlueprintGroupItems(restGroups, planOpts) + '</ol></details>'
+        : "";
+      const planTitle = planGroups.length < planStages.length
+        ? '待执行计划（' + planGroups.length + ' 个案例 · ' + planStages.length + ' 个阶段）'
+        : '待执行计划（' + planStages.length + ' 个阶段）';
+      fallbackBlocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">' + esc(planTitle) + '</h3><ol class="blueprint-list">' + headPlan + '</ol>' + restPlanHtml + '</div>');
+    } else if (!latestRun) {
+      fallbackBlocks.push('<p class="empty-note">该实验尚未运行。</p>');
+    } else if (!summary.error) {
+      fallbackBlocks.push('<p class="empty-note">本次运行暂未返回阶段结果。</p>');
+    }
+    fallbackStagesHtml = fallbackBlocks.join("");
   }
-  ui.detailStages.innerHTML = blocks.join("");
+  if (typeof patchDetailStages === "function") {
+    patchDetailStages(ui.detailStages, stageCards.length
+      ? { expId, cards: stageCards, toolbarSummary: stageToolbarSummary, summaryErrorHtml }
+      : { expId, cards: [], fallbackHtml: fallbackStagesHtml });
+  } else {
+    const toolbarHtml = stageToolbarSummary
+      ? '<div class="stage-toolbar"><span class="stage-toolbar-summary">' + esc(stageToolbarSummary) + '</span><button class="btn btn--ghost btn--small" type="button" data-stages-toggle-all="1">全部展开</button></div>'
+      : "";
+    const legacyHtml = stageCards.length
+      ? summaryErrorHtml + toolbarHtml + stageCards.map((card) => card.html).join("")
+      : fallbackStagesHtml;
+    if (ui.detailStages.__ibHtml !== legacyHtml) { ui.detailStages.innerHTML = legacyHtml; ui.detailStages.__ibHtml = legacyHtml; }
+  }
 }
 
 async function loadExperimentDetail(expId, options) {
@@ -497,11 +473,18 @@ async function loadExperimentDetail(expId, options) {
     ui.detailActions.innerHTML = "";
     ui.detailKpis.hidden = true;
     if (ui.detailObserve) { ui.detailObserve.hidden = true; ui.detailObserve.innerHTML = ""; }
+    detailObserveMountKey = "";
     ui.detailInsights.innerHTML = "";
     ui.detailStages.innerHTML = '<p class="empty-note">正在读取计划与运行结果…</p>';
+    // Direct skeleton writes bypass morphDomHtml; invalidate caches so reopened
+    // drawers always replace the placeholder with the fetched detail.
+    if (ui.detailMeta) ui.detailMeta.__ibMorphHtml = "";
+    if (ui.detailActions) ui.detailActions.__ibMorphHtml = "";
+    if (ui.detailInsights) ui.detailInsights.__ibMorphHtml = "";
+    if (ui.detailStages) { ui.detailStages.__ibStagesHtml = ""; ui.detailStages.__ibMorphHtml = ""; ui.detailStages.setAttribute("data-detail-exp", ""); }
   }
   try {
-    const data = await fetchJson("/v1/experiments/" + encodeURIComponent(expId));
+    const data = options && options.data ? options.data : await fetchJson("/v1/experiments/" + encodeURIComponent(expId));
     if (seq !== detailSeq || !ui.detailPanel.open) return;
     renderDetail(data);
     state.flow.detailViewed = true;
@@ -509,6 +492,9 @@ async function loadExperimentDetail(expId, options) {
     if (seq !== detailSeq || silent) return;
     ui.detailTitle.textContent = "实验详情加载失败";
     ui.detailStages.innerHTML = renderErrorCallout("加载失败", friendlyError(err));
+    ui.detailStages.__ibStagesHtml = "";
+    ui.detailStages.__ibMorphHtml = "";
+    ui.detailStages.setAttribute("data-detail-exp", "");
     showToast("实验详情加载失败：" + friendlyError(err), "error");
   } finally {
     if (seq === detailSeq) ui.detailPanel.removeAttribute("aria-busy");
@@ -739,7 +725,7 @@ function wireRunsEvents() {
     if (row) void loadExperimentDetail(row.getAttribute("data-row-detail"));
   });
   ui.btnCloseDetail.addEventListener("click", () => { void closeDialogSmooth(ui.detailPanel); });
-  ui.detailPanel.addEventListener("close", () => { detailSeq += 1; state.activeDetailExpId = ""; state.activeDetailStatus = ""; ui.detailPanel.removeAttribute("aria-busy"); });
+  ui.detailPanel.addEventListener("close", () => { detailSeq += 1; state.activeDetailExpId = ""; state.activeDetailStatus = ""; detailObserveMountKey = ""; ui.detailPanel.removeAttribute("aria-busy"); });
   ui.detailMeta.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-copy-id]") : null;
     if (btn) copyTextWithToast(btn.getAttribute("data-copy-id"), "实验 ID");
