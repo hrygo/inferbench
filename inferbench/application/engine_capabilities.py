@@ -435,6 +435,27 @@ def evaluate_profile_engine_capability(
     )
 
 
+def compatible_engines_for_atom(atom: AtomSpec) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for ``atom`` in preference order."""
+    ordered: list[str] = []
+    for eng in (*atom.preferred_engines, *ENGINE_CAPABILITY_MATRIX.keys()):
+        norm = LoadGenEngine(str(eng).strip().lower()).value
+        if norm in ordered:
+            continue
+        if _evaluate_atom_engine_semantics(atom, norm).semantic_scope == "full":
+            ordered.append(norm)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
+def compatible_engines_for_profile(profile: str, *, atom_id: str | None = None) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for a standalone stage profile."""
+    ordered: list[str] = []
+    for eng in ENGINE_CAPABILITY_MATRIX:
+        if _evaluate_profile_engine_semantics(profile, eng, atom_id=atom_id).semantic_scope == "full":
+            ordered.append(eng)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
 def resolve_atom_engine_decision(
     atom: AtomSpec,
     *,
@@ -467,6 +488,13 @@ def resolve_atom_engine_decision(
         cap = evaluate_atom_engine_capability(
             atom, req, routing_policy=routing_policy, routing_sensitivity=sens
         )
+        if cap.semantic_scope != "full":
+            supported = compatible_engines_for_atom(atom)
+            raise ValueError(
+                f"Atom {atom.atom_id!r} is incompatible with explicit engine {cap.engine!r}: "
+                f"{cap.reason} Supported engines: {', '.join(supported)}. "
+                "Use engine='auto' or engine='httpx'."
+            )
         routing_warnings = (
             (
                 f"Engine {cap.engine!r} lacks routing capability required by atom {atom.atom_id!r}: "
@@ -482,11 +510,7 @@ def resolve_atom_engine_decision(
             reason=(
                 f"Explicitly requested {cap.engine!r} (routing_degraded): {cap.reason}"
                 if cap.routing_degraded
-                else (
-                    f"Explicitly requested {cap.engine!r}: {cap.reason}"
-                    if cap.semantic_scope == "full"
-                    else f"Explicitly requested {cap.engine!r} (degraded to generic): {cap.reason}"
-                )
+                else f"Explicitly requested {cap.engine!r}: {cap.reason}"
             ),
             limitations=cap.limitations,
             routing_degraded=cap.routing_degraded,

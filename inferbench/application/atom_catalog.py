@@ -169,6 +169,7 @@ _ALLOWED_STAGE_OVERRIDE_KEYS: frozenset[str] = frozenset(
         "num_requests",
         "prompt_tokens",
         "max_tokens",
+        "engine",
         "model",
         "estimated_duration_sec",
         "extra_params",
@@ -363,6 +364,20 @@ def compose_experiment_spec(
     seq = 1
     for atom in atoms:
         atom_ov = dict(ov_map.get(atom.atom_id) or {})
+        raw_atom_engine = atom_ov.pop("engine", None)
+        requested_atom_engine = engine
+        if raw_atom_engine is not None and str(raw_atom_engine).strip():
+            requested_atom_engine = str(raw_atom_engine).strip().lower()
+            if requested_atom_engine != "auto":
+                LoadGenEngine(requested_atom_engine)
+                if (
+                    atom.atom_id == "env_probe_and_liveness"
+                    and requested_atom_engine != LoadGenEngine.HTTPX.value
+                ):
+                    raise ValueError(
+                        f"Atom {atom.atom_id!r} only supports engine='httpx'; "
+                        f"cannot override to {requested_atom_engine!r}."
+                    )
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
         effective_templates = _expand_atom_stage_templates(atom, atom_ov)
         valid_suffixes = {t.stage_suffix for t in effective_templates}
@@ -394,11 +409,11 @@ def compose_experiment_spec(
                     break
         decision = resolve_atom_engine_decision(
             atom,
-            requested_engine=engine,
+            requested_engine=requested_atom_engine,
             available_engines=available_engines,
             engine_prerequisite_errors=prerequisite_errors,
         )
-        if str(engine).strip().lower() != "auto" and decision.engine in prerequisite_errors:
+        if requested_atom_engine != "auto" and decision.engine in prerequisite_errors:
             raise ValueError(
                 f"Engine {decision.engine!r} cannot run atom {atom.atom_id!r}: "
                 f"{prerequisite_errors[decision.engine]}"
