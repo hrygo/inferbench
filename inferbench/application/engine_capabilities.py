@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Collection, Mapping
 
 from inferbench.domain.atom_registry import derive_atom_required_traffic_patterns
@@ -96,6 +97,33 @@ class EngineResolutionDecision:
 TOKENIZER_REQUIRED_ENGINES: frozenset[str] = frozenset(
     {LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value}
 )
+_LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_TOKENIZER_MARKER_FILES: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+
+
+def is_local_model_path(model: str) -> bool:
+    """Return whether a model reference is a filesystem path instead of a repo id."""
+
+    return str(model or "").strip().startswith(_LOCAL_MODEL_PATH_PREFIXES)
+
+
+def local_model_has_tokenizer(model: str) -> bool:
+    """Return whether a path-style model resolves to a local directory with tokenizer files."""
+
+    raw = str(model or "").strip()
+    if not raw or not is_local_model_path(raw):
+        return False
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return False
+    return any((path / name).is_file() for name in _TOKENIZER_MARKER_FILES)
 
 
 def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *, model: str = "") -> str | None:
@@ -109,9 +137,18 @@ def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *
     allow_download = download_flag is True or (
         isinstance(download_flag, (int, float)) and not isinstance(download_flag, bool) and bool(download_flag)
     ) or str(download_flag or "").strip().lower() in {"1", "true", "yes", "on"}
-    model_is_path = str(model or "").strip().startswith(("/", "~/", "./"))
-    if configured or allow_download or model_is_path:
+    model_text = str(model or "").strip()
+    if configured or allow_download:
         return None
+    if is_local_model_path(model_text):
+        if local_model_has_tokenizer(model_text):
+            return None
+        return (
+            f"missing tokenizer configuration for {engine_name}: local model path {model_text!r} is not a "
+            "visible directory with tokenizer files on this host; set extra_params.tokenizer_path to the "
+            "node-local tokenizer directory (or named tokenizer alias), set "
+            "extra_params.allow_tokenizer_download=true for an explicitly approved download, or use engine='httpx'"
+        )
     return (
         f"missing tokenizer configuration for {engine_name}: set extra_params.tokenizer_path "
         "to the node-local tokenizer directory (or named tokenizer alias), set "
