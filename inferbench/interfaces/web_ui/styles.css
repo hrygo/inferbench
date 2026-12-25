@@ -2540,6 +2540,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   font-family: var(--font-mono); font-size: var(--text-2xs); font-weight: var(--weight-bold); color: var(--ink-secondary);
 }
 .stage-title { margin-bottom: var(--space-0); font-size: var(--text-base); font-weight: var(--weight-bold); }
+.stage-title-label { font-size: var(--text-xs); font-weight: var(--weight-medium); color: var(--ink-tertiary); }
 .stage-sub { font-size: var(--text-2xs); color: var(--ink-tertiary); font-family: var(--font-mono); margin-top: 2px; }
 .stage-badges { display: flex; gap: var(--space-1); flex-wrap: wrap; }
 

@@ -1,6 +1,27 @@
 "use strict";
 // Insight classification and rendering helpers for the experiment detail view.
 
+// Resolve a run-detail stage title/label via the shared blueprint helpers (when loaded),
+// falling back to the raw stage_name so legacy/custom stages never render blank.
+function runStageDisplayForCard(stage, planStage) {
+  if (typeof runStageTitleParts === "function") return runStageTitleParts(stage, planStage);
+  const raw = String((stage && stage.stage_name) || "未命名阶段");
+  return { view: null, title: raw, stageLabel: "", rawName: raw, renamed: false, tooltip: raw };
+}
+
+function runStageTitleHtml(display) {
+  return esc(display.title) + (display.stageLabel ? '<span class="stage-title-label"> · ' + esc(display.stageLabel) + '</span>' : "");
+}
+
+function runStageGoodputCell(g, planStages) {
+  const raw = g && g.stage_name ? String(g.stage_name) : "";
+  if (!raw) return "—";
+  const planList = Array.isArray(planStages) ? planStages : [];
+  const planStage = typeof findPlanStage === "function" ? findPlanStage({ stage_name: raw }, planList) : null;
+  const display = runStageDisplayForCard({ stage_name: raw }, planStage);
+  return '<span title="' + esc(display.tooltip || raw) + '">' + runStageTitleHtml(display) + '</span>';
+}
+
 function classifyInsight(key, rawValue) {
   const n = Number(rawValue);
   if (!Number.isFinite(n)) return { tone: "", tag: "" };
@@ -26,7 +47,7 @@ function renderInsightChip(label, valueText, desc, status) {
     '</div>';
 }
 
-function renderInsightsSection(insights, latestRun, summaryErr) {
+function renderInsightsSection(insights, latestRun, summaryErr, planStages) {
   if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无专项洞察指标。</p>';
   const chips = [];
   const seen = new Set();
@@ -40,7 +61,7 @@ function renderInsightsSection(insights, latestRun, summaryErr) {
     seen.add("goodput_stages");
     goodputHtml = '<div class="goodput-table-wrap"><table class="goodput-table"><thead><tr><th>阶段</th><th>Goodput RPS</th><th>达标率</th><th>并发</th></tr></thead><tbody>' +
       insights.goodput_stages.map((g) =>
-        '<tr><td>' + esc(g.stage_name || "—") + '</td><td>' + esc(formatNumber(g.goodput_rps, 2)) + '</td>' +
+        '<tr><td>' + runStageGoodputCell(g, planStages) + '</td><td>' + esc(formatNumber(g.goodput_rps, 2)) + '</td>' +
         '<td>' + esc(g.slo_pass_rate !== undefined ? (Number(g.slo_pass_rate) * 100).toFixed(1) + "%" : "—") + '</td>' +
         '<td>' + esc(g.concurrency !== undefined ? g.concurrency : "—") + '</td></tr>'
       ).join("") + '</tbody></table></div>';
@@ -104,6 +125,10 @@ function renderStageCard(stage, planStage, maxVals, opts) {
   const gateVerdict = String(stage.gate_verdict || "").toUpperCase();
   const gateClass = stage.gate_verdict ? gateTone(stage.gate_verdict) : "";
   const stageKey = options.key || detailStageKey(stage);
+  const display = runStageDisplayForCard(stage, planStage);
+  const titleHtml = runStageTitleHtml(display);
+  const titleTooltip = display.tooltip || String(stage.stage_name || "未命名阶段");
+  const rawSubPrefix = display.renamed && display.rawName ? esc(display.rawName) + ' · ' : "";
 
   const metricHtml = STAGE_METRICS.map(([key, label]) => {
     const val = metrics[key];
@@ -130,7 +155,7 @@ function renderStageCard(stage, planStage, maxVals, opts) {
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
   const bodyHtml =
-    '<p class="stage-sub">' + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
+    '<p class="stage-sub">' + rawSubPrefix + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
     gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
     '<dl class="stage-metric-grid">' + metricHtml + '</dl>';
@@ -139,7 +164,7 @@ function renderStageCard(stage, planStage, maxVals, opts) {
     return '<article class="stage-card" data-gate="' + esc(gateClass) + '" data-stage-key="' + esc(stageKey) + '">' +
       '<div class="stage-head">' +
         '<div>' +
-          '<div class="stage-title-row"><span class="stage-seq">' + esc(seqNo) + '</span><h3 class="stage-title">' + esc(stage.stage_name || "未命名阶段") + '</h3></div>' +
+          '<div class="stage-title-row"><span class="stage-seq">' + esc(seqNo) + '</span><h3 class="stage-title" title="' + esc(titleTooltip) + '">' + titleHtml + '</h3></div>' +
         '</div>' +
         '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
       '</div>' +
@@ -157,7 +182,7 @@ function renderStageCard(stage, planStage, maxVals, opts) {
     '<summary class="stage-disclosure-summary">' +
       '<div class="stage-disclosure-main">' +
         '<span class="stage-seq">' + esc(seqNo) + '</span>' +
-        '<strong class="stage-title" title="' + esc(stage.stage_name || "未命名阶段") + '">' + esc(stage.stage_name || "未命名阶段") + '</strong>' +
+        '<strong class="stage-title" title="' + esc(titleTooltip) + '">' + titleHtml + '</strong>' +
       '</div>' +
       (quickBits.length ? '<span class="stage-quick-metrics">' + esc(quickBits.join(" · ")) + '</span>' : "") +
       '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +

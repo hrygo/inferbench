@@ -457,7 +457,7 @@ class TestShellScriptsAndWebUiContract:
         html = (REPO_ROOT / "inferbench" / "interfaces" / "web_ui" / "index.html").read_text(encoding="utf-8")
         assert "app-core.js?v=20261224r35" in html
         assert "app-compose-helpers.js?v=20261225r2" in html
-        assert "app-compose.js?v=20261225r2" in html
+        assert "app-compose.js?v=20261225r3" in html
         assert "app-node-cards.js?v=20261224r37" in html
         assert "app-nodes.js?v=20261225r1" in html
         assert "btn-cancel-deploy" in html
