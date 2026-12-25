@@ -30,14 +30,18 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵、长程编码与树形分支、投机解码、P/D 干扰、重尾回放、工具调用、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`、`poisson_burst_arrival`、`structured_json_constrained`、`soak` 与 24h 漂移监控 `soak_endurance`。
+- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、`soak` 与 24h 漂移监控 `soak_endurance`。
 - **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
 # 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）
 inferbench api atoms --category kv_cache
 inferbench atoms show prefix_cold_warm_pair
-inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto --preview-only
+inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto \
+  --intensity standard --concurrency-scale 1.0 --sample-scale 0.5 \
+  --overrides-json '{"context_length_ladder":{"context_lengths":[8192,32768]},"context_length_ladder.ctx_32k":{"concurrency":2,"num_requests":4}}' \
+  --execution-policy-json '{"stage_cooldown_sec":10,"flush_cache_between_stages":true,"ignore_eos":true,"chat_template_kwargs":{"enable_thinking":false}}' \
+  --strict-policy --preview-only
 
 # 任意 Agent 远程 HTTP 等价写法：
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms?category=kv_cache"

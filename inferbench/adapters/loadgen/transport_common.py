@@ -1,0 +1,435 @@
+"""Shared request planning, body flags, warmup, and execution context helpers for loadgen transports."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import secrets
+import zlib
+from collections import deque
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from inferbench.adapters.loadgen.resilience import (
+    CircuitBreaker,
+    PoissonPacer,
+    SoakCheckpointStore,
+)
+from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, attach_routing_metadata
+from inferbench.adapters.loadgen.soak_runtime import SoakSessionState
+from inferbench.domain.models import StageSpec
+
+ProgressCallback = Callable[[dict[str, Any]], None]
+
+
+@dataclass(frozen=True)
+class PlannedRequest:
+    req_id: str
+    template_id: str
+    worker_url: str
+    payload: dict[str, Any]
+    prompt_tokens_est: int
+    user_id: str = ""
+    turn_idx: int = 0
+    is_cold: bool = True
+    extra: dict[str, Any] = field(default_factory=dict)
+    causal_group_key: str = ""
+
+
+ProfileBuilder = Callable[[StageSpec], list[PlannedRequest]]
+
+
+def has_causal_groups(planned: list[PlannedRequest]) -> bool:
+    seen: dict[str, int] = {}
+    for req in planned:
+        key = str(getattr(req, "causal_group_key", "") or "").strip()
+        if not key:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            return True
+    return False
+
+
+def build_causal_queues(
+    planned: list[PlannedRequest],
+) -> tuple[list[str], dict[str, deque[tuple[int, PlannedRequest]]]]:
+    order: list[str] = []
+    queues: dict[str, deque[tuple[int, PlannedRequest]]] = {}
+    for seq, req in enumerate(planned):
+        raw_key = req.causal_group_key.strip()
+        gkey = f"grp:{raw_key}" if raw_key else f"solo:{seq}"
+        if gkey not in queues:
+            queues[gkey] = deque()
+            order.append(gkey)
+        queues[gkey].append((seq, req))
+    return order, queues
+
+
+def check_open_file_limit(min_fd: int = 65535) -> dict[str, int | bool]:
+    """Check POSIX RLIMIT_NOFILE against the recommended floor for high-concurrency SSE loadgen."""
+    try:
+        import resource
+
+        soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+        return {"soft": int(soft), "hard": int(hard), "min_required": min_fd, "ok": soft >= min_fd}
+    except (ImportError, ValueError, OSError):
+        return {"soft": -1, "hard": -1, "min_required": min_fd, "ok": False}
+
+
+def crc32_session_route(user_id: str, urls: tuple[str, ...]) -> str:
+    if not urls:
+        return ""
+    return urls[(zlib.crc32(user_id.encode("utf-8")) & 0xFFFFFFFF) % len(urls)]
+
+
+def round_robin_route(seq_idx: int, urls: tuple[str, ...]) -> str:
+    if not urls:
+        return ""
+    return urls[seq_idx % len(urls)]
+
+
+def normalize_chat_url(base_url: str) -> str:
+    u = base_url.rstrip("/")
+    if u.endswith("/v1/chat/completions") or u.endswith("/v1/completions"):
+        return u
+    return f"{u}/chat/completions" if u.endswith("/v1") else f"{u}/v1/chat/completions"
+
+
+def prompt_sha256(payload: dict[str, Any]) -> str:
+    raw = json.dumps(
+        payload.get("messages") or payload.get("prompt") or "",
+        sort_keys=True,
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def partition_requests(planned: list[PlannedRequest], shards: int) -> list[list[PlannedRequest]]:
+    count = max(1, min(shards, len(planned))) if planned else 1
+    if count == 1:
+        return [list(planned)]
+    size, rem = divmod(len(planned), count)
+    chunks: list[list[PlannedRequest]] = []
+    offset = 0
+    for i in range(count):
+        step = size + (1 if i < rem else 0)
+        chunks.append(planned[offset : offset + step])
+        offset += step
+    return [c for c in chunks if c]
+
+
+_STREAM_OPTIONS_REJECT_HINTS: tuple[str, ...] = (
+    "stream_options",
+    "include_usage",
+    "extra_forbidden",
+    "extra inputs",
+    "unrecognized",
+    "unknown field",
+    "unexpected keyword",
+    "additional properties",
+)
+
+
+def is_stream_options_rejection(http_status: int, error_body: str) -> bool:
+    if http_status not in (400, 422):
+        return False
+    low = (error_body or "").strip().lower()
+    if not low:
+        return True
+    return any(hint in low for hint in _STREAM_OPTIONS_REJECT_HINTS)
+
+
+def request_body_with_flags(
+    payload: dict[str, Any],
+    extra_params: dict[str, Any] | None = None,
+    *,
+    disable_stream_options: bool = False,
+) -> tuple[dict[str, Any], bool]:
+    """Return (payload_copy, injected_stream_options) with streaming usage and chat-template kwargs."""
+    extra = extra_params or {}
+    body: dict[str, Any] | None = None
+    injected_stream_options = False
+    if not disable_stream_options and payload.get("stream") and "stream_options" not in payload:
+        flag = extra.get("include_usage")
+        if not (flag is False or (flag is not None and str(flag).strip().lower() in ("0", "false", "no", "off"))):
+            body = dict(payload)
+            body["stream_options"] = {"include_usage": True}
+            injected_stream_options = True
+    if "ignore_eos" not in payload:
+        ignore_eos_val = extra.get("ignore_eos")
+        if ignore_eos_val is True or (
+            ignore_eos_val is not None and str(ignore_eos_val).strip().lower() in ("1", "true", "yes", "on")
+        ):
+            if body is None:
+                body = dict(payload)
+            body["ignore_eos"] = True
+    if "temperature" in extra and extra.get("temperature") is not None:
+        if body is None:
+            body = dict(payload)
+        body["temperature"] = float(extra["temperature"])
+    if "seed" not in payload and extra.get("seed") is not None:
+        if body is None:
+            body = dict(payload)
+        body["seed"] = int(extra["seed"])
+    extra_kwargs = extra.get("chat_template_kwargs")
+    if isinstance(extra_kwargs, dict) and extra_kwargs:
+        if body is None:
+            body = dict(payload)
+        existing = body.get("chat_template_kwargs")
+        merged: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
+        merged.update(extra_kwargs)
+        body["chat_template_kwargs"] = merged
+    if "disable_thinking" in extra and extra.get("disable_thinking") is True:
+        current = payload if body is None else body
+        existing_ctk = current.get("chat_template_kwargs")
+        if not isinstance(existing_ctk, dict) or "enable_thinking" not in existing_ctk:
+            if body is None:
+                body = dict(payload)
+            merged_ctk = dict(existing_ctk) if isinstance(existing_ctk, dict) else {}
+            merged_ctk["enable_thinking"] = False
+            body["chat_template_kwargs"] = merged_ctk
+    return (payload if body is None else body), injected_stream_options
+
+
+def request_body(
+    payload: dict[str, Any],
+    extra_params: dict[str, Any] | None = None,
+    *,
+    disable_stream_options: bool = False,
+) -> dict[str, Any]:
+    """Return a payload copy with streaming usage and optional chat-template kwargs applied."""
+    body, _ = request_body_with_flags(payload, extra_params, disable_stream_options=disable_stream_options)
+    return body
+
+
+def clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
+    if cycle == 0:
+        return req
+    return PlannedRequest(
+        req_id=f"{req.req_id}_c{cycle}",
+        template_id=req.template_id,
+        worker_url=req.worker_url,
+        payload=req.payload,
+        prompt_tokens_est=req.prompt_tokens_est,
+        user_id=f"{req.user_id}_c{cycle}",
+        turn_idx=req.turn_idx,
+        is_cold=False,
+        extra=req.extra,
+        causal_group_key=f"{req.causal_group_key}_c{cycle}" if req.causal_group_key else "",
+    )
+
+
+def build_warmup_requests(
+    planned: list[PlannedRequest],
+    count: int,
+    *,
+    use_cache_salt: bool = False,
+) -> list[PlannedRequest]:
+    """Build synthetic warmup probes with unique high-entropy content and no measured prompt/prefix."""
+    from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus
+
+    out: list[PlannedRequest] = []
+    for ordinal in range(max(0, min(int(count), len(planned)))):
+        req = planned[ordinal]
+        payload = copy.deepcopy(req.payload)
+        salt_hex = secrets.token_hex(8)
+        target_tokens = max(16, min(65_536, int(req.prompt_tokens_est or 0)))
+        marker = f"[inferbench warmup probe {ordinal} salt={salt_hex}]\n"
+        corpus = build_deterministic_corpus(
+            target_tokens + 24,
+            seed=1000 + ordinal,
+            salt=f"warmup-{ordinal}-{salt_hex}",
+            domain="prose",
+        )
+        # Drop the corpus snapshot header so synthetic warmups share no framing with measured prompts.
+        corpus_body = corpus.split("\n", 1)[1] if "\n" in corpus else corpus
+        content = marker + corpus_body[: max(0, target_tokens * 4 - len(marker))]
+        if isinstance(payload.get("messages"), list):
+            payload["messages"] = [{"role": "user", "content": content}]
+        elif isinstance(payload.get("prompt"), str):
+            payload["prompt"] = content
+        else:
+            payload["messages"] = [{"role": "user", "content": content}]
+        payload.pop("system", None)
+        if use_cache_salt:
+            payload["cache_salt"] = f"warmup-{ordinal}-{salt_hex}"
+        out.append(
+            PlannedRequest(
+                req_id=f"{req.req_id}__warmup_{ordinal}",
+                template_id=req.template_id,
+                worker_url=req.worker_url,
+                payload=payload,
+                prompt_tokens_est=req.prompt_tokens_est,
+                user_id=req.user_id,
+                turn_idx=req.turn_idx,
+                is_cold=False,
+                extra=dict(req.extra),
+            )
+        )
+    return out
+
+
+def has_dual_streams(planned: list[PlannedRequest]) -> bool:
+    """Return True when planned requests contain both ``bg_decode`` and ``burst_prefill`` roles."""
+    roles = {
+        str(req.extra.get("stream_role") or "").strip()
+        for req in planned
+        if isinstance(req.extra, dict)
+    }
+    return "bg_decode" in roles and "burst_prefill" in roles
+
+
+def split_dual_streams(
+    planned: list[PlannedRequest],
+) -> tuple[list[tuple[int, PlannedRequest]], list[tuple[int, PlannedRequest]]]:
+    """Split planned requests into indexed ``(bg_decode, burst_prefill)`` lists."""
+    bg: list[tuple[int, PlannedRequest]] = []
+    burst: list[tuple[int, PlannedRequest]] = []
+    for seq, req in enumerate(planned):
+        role = str(req.extra.get("stream_role") or "").strip() if isinstance(req.extra, dict) else ""
+        if role == "burst_prefill":
+            burst.append((seq, req))
+        else:
+            bg.append((seq, req))
+    return bg, burst
+
+
+def split_root_barrier_requests(
+    planned: list[PlannedRequest],
+) -> tuple[list[tuple[int, PlannedRequest]], list[tuple[int, PlannedRequest]]]:
+    """Split requests flagged with ``root_warmup_barrier`` to run before concurrent branches."""
+    barrier = [
+        (seq, req)
+        for seq, req in enumerate(planned)
+        if isinstance(req.extra, dict) and req.extra.get("root_warmup_barrier")
+    ]
+    if not barrier:
+        return [], list(enumerate(planned))
+    barrier_seqs = {seq for seq, _req in barrier}
+    rest = [(seq, req) for seq, req in enumerate(planned) if seq not in barrier_seqs]
+    return barrier, rest
+
+
+def build_pacer(spec: StageSpec) -> PoissonPacer | None:
+    rr = float(spec.extra_params.get("request_rate", 0.0) or 0.0)
+    if rr <= 0:
+        return None
+    return PoissonPacer(
+        rr,
+        seed=int(spec.extra_params.get("seed", 42)),
+        burst_multiplier=float(spec.extra_params.get("burst_multiplier", 1.0) or 1.0),
+        burst_every=int(spec.extra_params.get("burst_every", 0) or 0),
+        burstiness=float(spec.extra_params.get("burstiness", 1.0) or 1.0),
+        burst_window_requests=int(spec.extra_params.get("burst_window_requests", 1) or 1),
+    )
+
+
+@dataclass
+class TransportExecutionContext:
+    timeout_sec: float
+    read_timeout: float
+    duration_sec: float
+    window_sec: float
+    warmup_n: int
+    warmup_reqs: list[PlannedRequest]
+    max_retry: int
+    api_key: str
+    headers: dict[str, str]
+    cb: CircuitBreaker | None
+    pacer: PoissonPacer | None
+    soak_state: SoakSessionState
+
+
+def init_execution_context(
+    planned: list[PlannedRequest],
+    *,
+    spec: StageSpec,
+    checkpoint_store: SoakCheckpointStore | None,
+    default_timeout_sec: float,
+) -> TransportExecutionContext:
+    """Parse shared execution parameters, pacer, circuit breaker, warmup probes, and soak state."""
+    extra = spec.extra_params
+    timeout_sec = float(extra.get("request_timeout_sec", default_timeout_sec))
+    read_timeout = float(extra.get("read_timeout_sec", min(timeout_sec, 120.0)))
+    duration_sec = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
+    window_sec = max(5.0, float(extra.get("window_sec", 60.0) or 60.0))
+    warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
+    warmup_reqs = (
+        build_warmup_requests(
+            planned,
+            min(warmup_n, len(planned)),
+            use_cache_salt=bool(extra.get("warmup_use_cache_salt", False)),
+        )
+        if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
+        else []
+    )
+    max_retry = max(0, int(extra.get("transient_retry_max", 0) or 0))
+    cb = (
+        CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15))
+        if extra.get("circuit_breaker_threshold")
+        else None
+    )
+    api_key = str(extra.get("api_key") or "").strip()
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    soak_state = SoakSessionState(spec=spec, duration_sec=duration_sec, checkpoint_store=checkpoint_store)
+    return TransportExecutionContext(
+        timeout_sec=timeout_sec,
+        read_timeout=read_timeout,
+        duration_sec=duration_sec,
+        window_sec=window_sec,
+        warmup_n=warmup_n,
+        warmup_reqs=warmup_reqs,
+        max_retry=max_retry,
+        api_key=api_key,
+        headers=headers,
+        cb=cb,
+        pacer=build_pacer(spec),
+        soak_state=soak_state,
+    )
+
+
+def finalize_execution_meta(
+    *,
+    transport: str,
+    ctx: TransportExecutionContext,
+    prepared: PreparedRouting,
+    warmup_sec: float,
+    measurement_wall_sec: float | None,
+    stream_options_fallback_count: int,
+    total_comp_tokens: int,
+    reasoning_tokens: int,
+    acc: Any,
+    include_zero_warmup: bool = False,
+    lag_summary: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Assemble standardized transport result metadata shared by httpx2 and urllib paths."""
+    meta: dict[str, Any] = {
+        "transport": transport,
+        "circuit_breaker_tripped": bool(ctx.cb and ctx.cb.tripped),
+        "warmup_sec": round(warmup_sec, 4),
+    }
+    if include_zero_warmup or ctx.warmup_reqs:
+        meta["warmup_requests"] = len(ctx.warmup_reqs)
+    if measurement_wall_sec is not None:
+        meta["_measurement_wall_sec"] = measurement_wall_sec
+    meta = attach_routing_metadata(meta, prepared)
+    if lag_summary is not None:
+        meta["event_loop_lag"] = lag_summary
+    if stream_options_fallback_count > 0:
+        meta["stream_options_rejected"] = True
+        meta["stream_options_fallback_count"] = int(stream_options_fallback_count)
+    if total_comp_tokens > 0 and reasoning_tokens > 0:
+        meta["reasoning_tokens_ratio"] = round(reasoning_tokens / total_comp_tokens, 4)
+    if ctx.duration_sec > 0 and acc is not None and acc.soak is not None:
+        windows, drift = acc.soak.finalize()
+        meta["soak_windows"] = windows
+        meta["soak_drift"] = drift
+        meta["_stream_stats"] = acc
+        cp_meta_out = ctx.soak_state.build_meta()
+        if cp_meta_out is not None:
+            meta["soak_checkpoint"] = cp_meta_out
+    return meta

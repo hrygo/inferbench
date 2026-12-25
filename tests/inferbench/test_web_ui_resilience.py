@@ -773,7 +773,7 @@ const context = {
   ui: {},
 };
 vm.createContext(context);
-vm.runInContext(js + "\n;globalThis.__act = { groupActivityEvents };", context);
+vm.runInContext(js + "\n;globalThis.__act = { groupActivityEvents, classifyEvent };", context);
 const burst = [
   { type: "stage_completed", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:03Z" },
   { type: "stage_running", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:02Z" },
@@ -783,6 +783,14 @@ const burst = [
 const grouped = context.__act.groupActivityEvents(burst);
 if (grouped.length !== 2 || !grouped[0].isStageBurst || grouped[0].items.length !== 3 || grouped[1].items.length !== 1) {
   throw new Error("expected consecutive experiment stage events to merge into 1 group: " + JSON.stringify(grouped));
+}
+const hbmMeta = context.__act.classifyEvent({ type: "hbm_high_water" });
+const retractedMeta = context.__act.classifyEvent({ type: "retracted_warn" });
+if (hbmMeta.label !== "HBM 高水位" || hbmMeta.cat !== "experiment") {
+  throw new Error("hbm_high_water label missing: " + JSON.stringify(hbmMeta));
+}
+if (retractedMeta.label !== "驱逐告警" || retractedMeta.cat !== "experiment") {
+  throw new Error("retracted_warn label missing: " + JSON.stringify(retractedMeta));
 }
 process.stdout.write("OK");
 """

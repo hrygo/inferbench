@@ -417,9 +417,10 @@ class ExperimentPlan:
     checksum_sha256: str
     created_at: str
     notes: str = ""
+    execution_policy: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_id": self.plan_id,
             "experiment_id": self.experiment_id,
             "plan_version": self.plan_version,
@@ -429,6 +430,9 @@ class ExperimentPlan:
             "created_at": self.created_at,
             "notes": self.notes,
         }
+        if self.execution_policy:
+            out["execution_policy"] = dict(self.execution_policy)
+        return out
 
 
 @dataclass(frozen=True)
@@ -486,6 +490,10 @@ class AtomSpec:
     tuning_knobs: tuple[str, ...] = ()
     stage_templates: tuple[AtomStageTemplate, ...] = ()
     routing_sensitivity: str = "stateless_load"
+    required_traffic_patterns: tuple[str, ...] = ()
+    response_validator: str = ""
+    insight_extractor: str = ""
+    capture_responses: bool = False
 
     @property
     def routing_fallback_mode(self) -> str:
@@ -507,6 +515,10 @@ class AtomSpec:
             "stage_templates": [t.to_dict() for t in self.stage_templates],
             "routing_sensitivity": self.routing_sensitivity,
             "routing_fallback_mode": self.routing_fallback_mode,
+            "required_traffic_patterns": list(self.required_traffic_patterns),
+            "response_validator": self.response_validator,
+            "insight_extractor": self.insight_extractor,
+            "capture_responses": self.capture_responses,
         }
 
 
@@ -699,6 +711,8 @@ class TelemetrySample:
     engine_queue_time_avg_ms: float | None = None
     engine_prefill_time_avg_ms: float | None = None
     engine_decode_time_avg_ms: float | None = None
+    engine_spec_accept_length: float | None = None
+    engine_spec_accept_rate: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()
