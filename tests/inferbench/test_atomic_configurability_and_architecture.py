@@ -101,14 +101,23 @@ class TestIssue2DrySolid(unittest.TestCase):
         stages = [
             {
                 "stage_name": "01_prefix_cold",
-                "metrics": {"ttft_p95_ms": 400.0, "single_stream_tps": 60.0, "extra": {}},
+                "metrics": {
+                    "ttft_p95_ms": 400.0,
+                    "ttft_cold_p95_ms": 400.0,
+                    "single_stream_tps": 60.0,
+                    "extra": {"cold_warm_evidence": {"cold_count": 2, "warm_count": 0, "unknown_count": 0}},
+                },
             },
             {
                 "stage_name": "02_prefix_warm",
                 "metrics": {
                     "ttft_p95_ms": 100.0,
+                    "ttft_warm_p95_ms": 100.0,
                     "single_stream_tps": 80.0,
-                    "extra": {"goodput": {"goodput_rps": 3.5}},
+                    "extra": {
+                        "cold_warm_evidence": {"cold_count": 0, "warm_count": 2, "unknown_count": 0},
+                        "goodput": {"goodput_rps": 3.5},
+                    },
                 },
             },
         ]

@@ -107,6 +107,19 @@ class _AtomicMockSSE:
                         ]
                     }
                     events.append(f"data: {json.dumps(event)}\n\n")
+                cached_tokens = 96 if ("shared-root" in text and "# Task" in text) else 0
+                usage_event = {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 128,
+                        "completion_tokens": len(chunks),
+                        "prompt_tokens_details": {"cached_tokens": cached_tokens},
+                    },
+                }
+                reasoning_deltas = sum(1 for chunk in chunks if chunk.get("reasoning_content"))
+                if reasoning_deltas:
+                    usage_event["usage"]["completion_tokens_details"] = {"reasoning_tokens": reasoning_deltas}
+                events.append(f"data: {json.dumps(usage_event)}\n\n")
                 events.append("data: [DONE]\n\n")
                 # Write one deterministic response so CI scheduler jitter between chunks
                 # cannot inflate token-to-token timing past the TPOT safety gate.

@@ -282,6 +282,50 @@ def _usage_generation_duration_sec(usage: dict[str, Any] | None) -> float | None
     return None
 
 
+def _usage_prompt_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    for key in ("prompt_tokens", "input_tokens"):
+        val = _as_int(usage.get(key))
+        if val is not None and val >= 0:
+            return val
+    return None
+
+
+def _usage_cache_hit_tokens(usage: dict[str, Any] | None) -> int | None:
+    if not isinstance(usage, dict):
+        return None
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            val = _as_int(details.get("cached_tokens"))
+            if val is not None and val >= 0:
+                return val
+    for key in ("prompt_cache_hit_tokens", "cached_tokens", "cache_hit_tokens", "cache_read_input_tokens"):
+        val = _as_int(usage.get(key))
+        if val is not None and val >= 0:
+            return val
+    return None
+
+
+def _trace_cache_is_cold(trace: RequestTraceRecord) -> bool | None:
+    """Classify one trace from response cache-hit evidence, never from planned order."""
+
+    cached = trace.cache_hit_tokens
+    if cached is None or cached < 0:
+        return None
+    return cached == 0
+
+
+def _measured_trace_span_sec(traces: list[RequestTraceRecord]) -> float | None:
+    """Return first measured start to last measured end from trace timestamps."""
+
+    if not traces:
+        return None
+    first_ns = min(int(trace.ts_start_ns) for trace in traces)
+    last_ns = max(int(trace.ts_end_ns) for trace in traces)
+    span_sec = (last_ns - first_ns) / 1_000_000_000.0
+    return span_sec if span_sec > 0 else None
 
 
 
@@ -375,39 +419,32 @@ def _build_warmup_requests(
     *,
     use_cache_salt: bool = False,
 ) -> list[PlannedRequest]:
-    """Build disposable warmup probes with a unique prepended prefix salt to prevent KV priming."""
+    """Build synthetic warmup probes with unique high-entropy content and no measured prompt/prefix."""
+    from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus
 
     out: list[PlannedRequest] = []
-    for ordinal, req in enumerate(planned[: max(0, count)]):
+    for ordinal in range(max(0, min(int(count), len(planned)))):
+        req = planned[ordinal]
         payload = copy.deepcopy(req.payload)
         salt_hex = secrets.token_hex(8)
-        prefix_salt = f"[inferbench warmup probe {ordinal} salt={salt_hex}]\n"
-        messages = payload.get("messages")
-        mutated = False
-        if isinstance(messages, list):
-            if messages and isinstance(messages[0], dict):
-                first_msg = messages[0]
-                content = first_msg.get("content")
-                if isinstance(content, str):
-                    first_msg["content"] = prefix_salt + content
-                    mutated = True
-                elif isinstance(content, list):
-                    for part in content:
-                        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
-                            part["text"] = prefix_salt + part["text"]
-                            mutated = True
-                            break
-                    if not mutated:
-                        content.insert(0, {"type": "text", "text": prefix_salt.strip()})
-                        mutated = True
-            if not mutated:
-                messages.insert(0, {"role": "system", "content": prefix_salt.strip()})
-                mutated = True
+        target_tokens = max(16, min(65_536, int(req.prompt_tokens_est or 0)))
+        marker = f"[inferbench warmup probe {ordinal} salt={salt_hex}]\n"
+        corpus = build_deterministic_corpus(
+            target_tokens + 24,
+            seed=1000 + ordinal,
+            salt=f"warmup-{ordinal}-{salt_hex}",
+            domain="prose",
+        )
+        # Drop the corpus snapshot header so synthetic warmups share no framing with measured prompts.
+        corpus_body = corpus.split("\n", 1)[1] if "\n" in corpus else corpus
+        content = marker + corpus_body[: max(0, target_tokens * 4 - len(marker))]
+        if isinstance(payload.get("messages"), list):
+            payload["messages"] = [{"role": "user", "content": content}]
         elif isinstance(payload.get("prompt"), str):
-            payload["prompt"] = prefix_salt + payload["prompt"]
-            mutated = True
-        if not mutated:
-            continue
+            payload["prompt"] = content
+        else:
+            payload["messages"] = [{"role": "user", "content": content}]
+        payload.pop("system", None)
         if use_cache_salt:
             payload["cache_salt"] = f"warmup-{ordinal}-{salt_hex}"
         out.append(
@@ -463,6 +500,8 @@ class _LiveAccumulator:
         self.e2es = BoundedReservoir(capacity=10_000)
         self.cold_ttfts = BoundedReservoir(capacity=5_000)
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
+        self.first_trace_start_ns: int | None = None
+        self.last_trace_end_ns: int | None = None
         self.soak = (
             RollingSoakTracker(
                 window_sec=window_sec,
@@ -476,11 +515,17 @@ class _LiveAccumulator:
         self._win_events: deque[tuple[float, bool, int, float | None, float | None, float | None]] = deque()
         self.last_emit = 0.0
 
-    def record(self, tr: RequestTraceRecord, is_cold: bool) -> None:
+    def record(self, tr: RequestTraceRecord) -> None:
         snap: dict[str, Any] | None = None
         now_rec = time.monotonic()
         with self.lock:
             self.count += 1
+            start_ns = int(tr.ts_start_ns)
+            end_ns = int(tr.ts_end_ns)
+            if self.first_trace_start_ns is None or start_ns < self.first_trace_start_ns:
+                self.first_trace_start_ns = start_ns
+            if self.last_trace_end_ns is None or end_ns > self.last_trace_end_ns:
+                self.last_trace_end_ns = end_ns
             ok = not tr.error_code and 200 <= tr.http_status < 300
             if ok:
                 self.ok_count += 1
@@ -497,9 +542,10 @@ class _LiveAccumulator:
                 self.tpots.add(tr.tpot_ms)
                 self.itls.add(tr.itl_ms)
                 self.e2es.add(tr.e2e_ms)
-                if is_cold:
+                cache_is_cold = _trace_cache_is_cold(tr)
+                if cache_is_cold is True:
                     self.cold_ttfts.add(tr.ttft_ms)
-                else:
+                elif cache_is_cold is False:
                     self.warm_ttfts.add(tr.ttft_ms)
                 if tr.ttft_ms is not None and tr.ttft_ms > TTFT_HARD_TIMEOUT_MS:
                     self.ttft_gt_120s += 1
@@ -562,6 +608,15 @@ class _LiveAccumulator:
                 self.progress_cb(snap)
             except Exception:
                 pass
+
+    def measured_span_sec(self) -> float | None:
+        with self.lock:
+            first_ns = self.first_trace_start_ns
+            last_ns = self.last_trace_end_ns
+        if first_ns is None or last_ns is None:
+            return None
+        span_sec = (last_ns - first_ns) / 1_000_000_000.0
+        return span_sec if span_sec > 0 else None
 
 
 class HttpxAsyncLoadGen:
@@ -1070,7 +1125,7 @@ class HttpxAsyncLoadGen:
                     with token_lock:
                         reasoning_toks += r_tok
                         total_comp_toks += tr.completion_tokens
-                    acc.record(tr, req.is_cold)
+                    acc.record(tr)
                     soak_state.mark_seq_done(seq)
                     if trace_writer is not None:
                         trace_writer.append(tr)
@@ -1579,7 +1634,7 @@ class HttpxAsyncLoadGen:
                         finally:
                             with acc.lock:
                                 acc.in_flight = max(0, acc.in_flight - 1)
-                        acc.record(tr, req.is_cold)
+                        acc.record(tr)
                         soak_state.mark_seq_done(seq)
                         if trace_writer is None:
                             with seq_lock:
@@ -1631,7 +1686,7 @@ class HttpxAsyncLoadGen:
                                 with acc.lock:
                                     acc.in_flight = max(0, acc.in_flight - 1)
                         if acc is not None:
-                            acc.record(tr, req.is_cold)
+                            acc.record(tr)
                         with state_lock:
                             traces.append(tr)
                             remaining[0] -= 1
@@ -1669,7 +1724,7 @@ class HttpxAsyncLoadGen:
                                 with acc.lock:
                                     acc.in_flight = max(0, acc.in_flight - 1)
                         if acc is not None:
-                            acc.record(tr, req.is_cold)
+                            acc.record(tr)
                         with seq_lock:
                             traces.append(tr)
                         if not _record_cb(tr):
@@ -1831,6 +1886,13 @@ class HttpxAsyncLoadGen:
                 itl_basis = "chunk_approx"
         full_text = "".join(content_chunks)
         tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
+        cache_hit_tokens = _usage_cache_hit_tokens(usage)
+        usage_prompt_tokens = _usage_prompt_tokens(usage)
+        cache_hit_rate = (
+            round(min(1.0, cache_hit_tokens / usage_prompt_tokens), 4)
+            if cache_hit_tokens is not None and usage_prompt_tokens
+            else None
+        )
         return RequestTraceRecord(
             req_id=req.req_id, ts_start_ns=ts_start, ts_end_ns=ts_end,
             template_id=req.template_id, prompt_sha256=prompt_sha,
@@ -1841,6 +1903,7 @@ class HttpxAsyncLoadGen:
             content_empty=(not err_code and not full_text.strip()), tag_leak_flag=tag_leak,
             token_count_source=token_count_source, tpot_basis=tpot_basis,
             itl_basis=itl_basis, reasoning_tokens=reasoning_tokens,
+            cache_hit_tokens=cache_hit_tokens, cache_hit_rate=cache_hit_rate,
         )
 
     @staticmethod
@@ -1858,12 +1921,22 @@ class HttpxAsyncLoadGen:
         stream_stats: _LiveAccumulator | None = None,
     ) -> NormalizedBenchResult:
         extra_out = dict(meta)
+        # ``planned`` is retained for call compatibility; cache labels never come from it.
+        trace_window_sec = stream_stats.measured_span_sec() if stream_stats is not None else None
+        if trace_window_sec is None:
+            trace_window_sec = _measured_trace_span_sec(traces)
+        effective_wall_sec = max(0.001, trace_window_sec if trace_window_sec is not None else float(wall_sec))
         if stream_stats is not None:
             total_req, ok_cnt, err_cnt = stream_stats.count, stream_stats.ok_count, stream_stats.error_count
             ttfts, tpots, itls, e2es = stream_stats.ttfts.values, stream_stats.tpots.values, stream_stats.itls.values, stream_stats.e2es.values
             total_out_tokens = stream_stats.total_out_tokens
             ttft_cold_p95 = stream_stats.cold_ttfts.pct(95.0)
             ttft_warm_p95 = stream_stats.warm_ttfts.pct(95.0)
+            cold_evidence_count = stream_stats.cold_ttfts.count
+            warm_evidence_count = stream_stats.warm_ttfts.count
+            unknown_evidence_count = max(
+                0, stream_stats.ttfts.count - cold_evidence_count - warm_evidence_count
+            )
             ttft_gt_120s, finish_len, empty_cnt, tag_leak = stream_stats.ttft_gt_120s, stream_stats.finish_length, stream_stats.empty_content, stream_stats.tag_leak
             usage_cnt = stream_stats.usage_token_count
             chunk_fb_cnt = stream_stats.chunk_fallback_count
@@ -1881,18 +1954,34 @@ class HttpxAsyncLoadGen:
             chunk_fb_cnt = sum(1 for t in ok_traces if t.token_count_source == "chunk_fallback")
             tpot_bases = {t.tpot_basis for t in ok_traces if t.tpot_basis}
             itl_bases = {t.itl_basis for t in ok_traces if t.itl_basis}
-            ttft_cold_p95 = ttft_warm_p95 = None
-            if planned:
-                cold_map = {r.req_id: r.is_cold for r in planned}
-                c_vals = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and cold_map.get(t.req_id, True)]
-                w_vals = [t.ttft_ms for t in ok_traces if t.ttft_ms is not None and not cold_map.get(t.req_id, True)]
-                ttft_cold_p95 = round(percentile(c_vals, 95.0), 2) if c_vals else None
-                ttft_warm_p95 = round(percentile(w_vals, 95.0), 2) if w_vals else None
+            c_vals = []
+            w_vals = []
+            unknown_evidence_count = 0
+            for trace in ok_traces:
+                if trace.ttft_ms is None:
+                    continue
+                cache_is_cold = _trace_cache_is_cold(trace)
+                if cache_is_cold is True:
+                    c_vals.append(trace.ttft_ms)
+                elif cache_is_cold is False:
+                    w_vals.append(trace.ttft_ms)
+                else:
+                    unknown_evidence_count += 1
+            cold_evidence_count = len(c_vals)
+            warm_evidence_count = len(w_vals)
+            ttft_cold_p95 = round(percentile(c_vals, 95.0), 2) if c_vals else None
+            ttft_warm_p95 = round(percentile(w_vals, 95.0), 2) if w_vals else None
             ttft_gt_120s = sum(1 for x in ttfts if x > TTFT_HARD_TIMEOUT_MS)
             finish_len = sum(1 for t in ok_traces if t.finish_reason == "length")
             empty_cnt = sum(1 for t in ok_traces if t.content_empty)
             tag_leak = sum(1 for t in ok_traces if t.tag_leak_flag)
 
+        extra_out["cold_warm_evidence"] = {
+            "basis": "response_usage_cache_hit_tokens",
+            "cold_count": cold_evidence_count,
+            "warm_count": warm_evidence_count,
+            "unknown_count": unknown_evidence_count,
+        }
         if usage_cnt > 0 or chunk_fb_cnt > 0:
             extra_out["token_count_source"] = (
                 "usage" if chunk_fb_cnt == 0 else ("chunk_fallback" if usage_cnt == 0 else "mixed")
@@ -1911,7 +2000,7 @@ class HttpxAsyncLoadGen:
                 "itl": _summarize_basis(itl_bases),
             }
 
-        if ttft_cold_p95 and ttft_warm_p95 and ttft_warm_p95 > 0:
+        if ttft_cold_p95 is not None and ttft_warm_p95 is not None and ttft_warm_p95 > 0:
             extra_out["cold_vs_warm_speedup"] = round(ttft_cold_p95 / ttft_warm_p95, 3)
 
         pos_tpots = [x for x in tpots if x > 0]
@@ -1925,7 +2014,7 @@ class HttpxAsyncLoadGen:
             extra_out["goodput"] = {
                 "total_requests": total_req, "slo_compliant_count": compliant,
                 "slo_attainment_rate": round(compliant / total_req, 4) if total_req else 0.0,
-                "goodput_rps": round(compliant / max(0.001, wall_sec), 3),
+                "goodput_rps": round(compliant / max(0.001, effective_wall_sec), 3),
                 "slo_ttft_ms": slo_ttft, "slo_tpot_ms": slo_tpot,
             }
 
@@ -1955,11 +2044,10 @@ class HttpxAsyncLoadGen:
             val_key, val_res = validated
             extra_out[val_key] = val_res
 
-        eff_wall = max(0.001, round(wall_sec, 3))
         return NormalizedBenchResult(
             engine=LoadGenEngine.HTTPX, profile=spec.profile, load_mode=spec.load_mode, model=spec.model,
             concurrency=spec.concurrency, total_requests=total_req, ok_count=ok_cnt, error_count=err_cnt,
-            wall_sec=eff_wall,
+            wall_sec=round(effective_wall_sec, 3),
             ttft_p50_ms=round(percentile(ttfts, 50.0), 2) if ttfts else None,
             ttft_p95_ms=round(percentile(ttfts, 95.0), 2) if ttfts else None,
             ttft_p99_ms=round(percentile(ttfts, 99.0), 2) if ttfts else None,
@@ -1970,7 +2058,7 @@ class HttpxAsyncLoadGen:
             tpot_p99_ms=round(percentile(tpots, 99.0), 2) if tpots else None,
             itl_p95_ms=round(percentile(itls, 95.0), 2) if itls else None,
             e2e_p95_ms=round(percentile(e2es, 95.0), 2) if e2es else None,
-            agg_output_tps=round(total_out_tokens / eff_wall, 2) if total_out_tokens else 0.0,
+            agg_output_tps=round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0,
             single_stream_tps=single_stream_tps,
             ttft_gt_120s_count=ttft_gt_120s, finish_length_count=finish_len,
             empty_content_count=empty_cnt, tag_leak_count=tag_leak, extra=extra_out,

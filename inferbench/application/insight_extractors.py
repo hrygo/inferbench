@@ -39,10 +39,13 @@ def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> d
     cold_ttft: float | None = None
     warm_ttft: float | None = None
     for sname, m, ex in _iter_stage_metrics(stage_summaries):
-        if "prefix_cold" in sname and m.get("ttft_p95_ms") is not None:
-            cold_ttft = float(m["ttft_p95_ms"])
-        elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
-            warm_ttft = float(m["ttft_p95_ms"])
+        evidence = ex.get("cold_warm_evidence") if isinstance(ex.get("cold_warm_evidence"), Mapping) else {}
+        if "prefix_cold" in sname:
+            if int(evidence.get("cold_count") or 0) > 0 and m.get("ttft_cold_p95_ms") is not None:
+                cold_ttft = float(m["ttft_cold_p95_ms"])
+        elif "prefix_warm" in sname:
+            if int(evidence.get("warm_count") or 0) > 0 and m.get("ttft_warm_p95_ms") is not None:
+                warm_ttft = float(m["ttft_warm_p95_ms"])
         if ex.get("cold_vs_warm_speedup") is not None:
             out["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
     if cold_ttft is not None and warm_ttft is not None and warm_ttft > 0:
