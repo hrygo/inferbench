@@ -190,7 +190,25 @@ inferbench-service control restart
 - **配置继承**：参数优先级为 CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值。未显式传入的端口、Token、`state-dir`、`agent-packages-dir`、`advertised-control-url`（完整保留原 `http`/`https` scheme）、`node-id`、`host-ip`、`vendor`、`agent-port`、`work-dir`、`is-control-host`、`node-roles`、`install-root`、`env-dir`、`service-manager` 均继承既有实例；管理员自定义的其他 `INFERBENCH_*` 键原样保留。未显式指定 `--mode` 时按既有 `control.env` / `agent.env` 自动推导（两者皆存在 → `all`，仅 `control.env` → `control`，仅 `agent.env` → `agent`）；存量纯 `agent` 升级可省略 `--control-url` 与 token（自动从 `agent.env` 回填）。`bootstrap-agent.sh` 持久化 `INFERBENCH_INSTALL_ROOT` / `INFERBENCH_ENV_DIR` / `INFERBENCH_SERVICE_MANAGER`，自定义 `--env-dir` 由 unit 模板 `EnvironmentFile=-__ENV_FILE__` 支持。
 
 ```bash
-# 控制面 / All-in-One / 纯 Agent 统一入口（自动识别原 mode、端口、state-dir、协议与 token）
+# 方式 1：远程 HTTP / CLI 原地升级（管理员个人 Token 或 INFERBENCH_CLUSTER_TOKEN，无需 SSH 登录宿主机）
+# 本地 CLI 等价子命令：installer-packages / upload-installer-package / upgrade-readiness / platform-upgrade / platform-upgrade-status
+inferbench api installer-packages
+# inferbench api upload-installer-package --file ./inferbench-installer-x86_64-<version>-<date>.tar.gz
+inferbench api upgrade-readiness
+# 确认无在途阻塞并获人工确认后发起原地升级并轮询状态：
+inferbench api platform-upgrade --package-filename inferbench-installer-x86_64-<version>-<date>.tar.gz
+inferbench api platform-upgrade-status
+
+# 纯远程 HTTP（零 CLI 等价）：
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d '{"package_filename":"inferbench-installer-x86_64-<version>-<date>.tar.gz"}' \
+  "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade/status"
+
+# 方式 2：宿主机本地安装器入口（自动识别原 mode、端口、state-dir、协议与 token）
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
 
 # 独立 Agent 手动存量升级（通常由控制面批量 OTA 完成）

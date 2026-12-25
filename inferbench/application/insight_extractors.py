@@ -1,0 +1,128 @@
+"""Pluggable atomic insight extractors for AutonomousRunUseCase run summaries (OCP)."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any
+
+InsightExtractorFn = Callable[[Sequence[Mapping[str, Any]]], dict[str, Any]]
+
+
+def _iter_stage_metrics(
+    stage_summaries: Sequence[Mapping[str, Any]],
+) -> list[tuple[str, Mapping[str, Any], Mapping[str, Any]]]:
+    rows: list[tuple[str, Mapping[str, Any], Mapping[str, Any]]] = []
+    for stage in stage_summaries:
+        if not isinstance(stage, Mapping):
+            continue
+        sname = str(stage.get("stage_name") or "")
+        metrics = stage.get("metrics")
+        if not isinstance(metrics, Mapping):
+            continue
+        extra = metrics.get("extra")
+        extra_map = extra if isinstance(extra, Mapping) else {}
+        rows.append((sname, metrics, extra_map))
+    return rows
+
+
+def extract_single_stream_tps(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    vals = [
+        float(m["single_stream_tps"])
+        for _sname, m, _ex in _iter_stage_metrics(stage_summaries)
+        if m.get("single_stream_tps") is not None
+    ]
+    return {"single_stream_tps_max": round(max(vals), 2)} if vals else {}
+
+
+def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    cold_ttft: float | None = None
+    warm_ttft: float | None = None
+    for sname, m, ex in _iter_stage_metrics(stage_summaries):
+        if "prefix_cold" in sname and m.get("ttft_p95_ms") is not None:
+            cold_ttft = float(m["ttft_p95_ms"])
+        elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
+            warm_ttft = float(m["ttft_p95_ms"])
+        if ex.get("cold_vs_warm_speedup") is not None:
+            out["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
+    if cold_ttft is not None and warm_ttft is not None and warm_ttft > 0:
+        out["cold_vs_warm_speedup"] = round(cold_ttft / warm_ttft, 3)
+    return out
+
+
+def extract_goodput_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    goodput_stages: list[dict[str, Any]] = []
+    for sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        gp = ex.get("goodput")
+        if isinstance(gp, Mapping):
+            goodput_stages.append({"stage_name": sname, **dict(gp)})
+    if not goodput_stages:
+        return {}
+    return {
+        "goodput_stages": goodput_stages,
+        "best_goodput_rps": max(float(g.get("goodput_rps", 0.0)) for g in goodput_stages),
+    }
+
+
+def extract_pd_interference_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        tb = ex.get("template_breakdown")
+        if not isinstance(tb, Mapping):
+            continue
+        bg = tb.get("bg_decode")
+        if isinstance(bg, Mapping) and bg.get("itl_p95_ms") is not None:
+            out["bg_decode_itl_p95_ms"] = bg["itl_p95_ms"]
+        burst = tb.get("burst_prefill")
+        if isinstance(burst, Mapping) and burst.get("ttft_p95_ms") is not None:
+            out["burst_prefill_ttft_p95_ms"] = burst["ttft_p95_ms"]
+    return out
+
+
+def extract_validation_and_reasoning_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        tc = ex.get("tool_call_validation")
+        if isinstance(tc, Mapping):
+            out["tool_call_valid_rate"] = tc.get("tool_call_valid_rate")
+        sc = ex.get("schema_validation")
+        if isinstance(sc, Mapping):
+            out["schema_valid_rate"] = sc.get("schema_valid_rate")
+        if ex.get("reasoning_tokens_ratio") is not None:
+            out["reasoning_tokens_ratio"] = float(ex["reasoning_tokens_ratio"])
+    return out
+
+
+def extract_soak_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        if isinstance(ex.get("soak_drift"), Mapping):
+            out["soak_drift"] = dict(ex["soak_drift"])
+        if isinstance(ex.get("soak_windows"), list) and ex["soak_windows"]:
+            out["soak_windows"] = list(ex["soak_windows"])
+    return out
+
+
+INSIGHT_EXTRACTOR_REGISTRY: dict[str, InsightExtractorFn] = {
+    "single_stream_tps": extract_single_stream_tps,
+    "cold_warm_speedup": extract_cold_warm_speedup,
+    "goodput": extract_goodput_insights,
+    "pd_interference": extract_pd_interference_insights,
+    "validation_and_reasoning": extract_validation_and_reasoning_insights,
+    "soak": extract_soak_insights,
+}
+
+
+def register_insight_extractor(name: str, extractor: InsightExtractorFn) -> None:
+    """Register a custom atomic insight extractor without modifying orchestrator.py."""
+    INSIGHT_EXTRACTOR_REGISTRY[str(name).strip()] = extractor
+
+
+def extract_atomic_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Run all registered insight extractors and merge their outputs."""
+    merged: dict[str, Any] = {}
+    for extractor in INSIGHT_EXTRACTOR_REGISTRY.values():
+        chunk = extractor(stage_summaries)
+        if chunk:
+            merged.update(chunk)
+    return merged

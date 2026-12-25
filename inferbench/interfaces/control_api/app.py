@@ -176,7 +176,7 @@ def create_control_fastapi_app(
     def health() -> dict[str, Any]:
         return service.health()
 
-    @app.get("/v1/system/upgrade-readiness", dependencies=cluster_token_dependency)
+    @app.get("/v1/system/upgrade-readiness", dependencies=admin_deps)
     def upgrade_readiness() -> dict[str, Any]:
         return service.upgrade_readiness()
 

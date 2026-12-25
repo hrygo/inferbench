@@ -644,6 +644,7 @@ class WarehouseAnalyzer:
                     "http_ok_count": scored["http_ok_count"],
                     "passed_count": scored["passed_count"],
                     "pass_rate": scored["pass_rate"],
+                    "intel_score": scored["intel_score"],
                     "coded_count": scored["coded_count"],
                     "coded_pass_rate": scored["coded_pass_rate"],
                     "truncated_count": scored["truncated_count"],

@@ -166,7 +166,8 @@ request = urllib.request.Request(
     method="GET",
 )
 try:
-    with urllib.request.urlopen(request, timeout=5.0) as response:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=5.0) as response:
         data = json.loads(response.read().decode("utf-8"))
 except Exception as exc:
     print(f"WARN: 无法查询升级计划（安装已完成）: {exc}", file=sys.stderr)
@@ -1679,6 +1680,7 @@ rollback_control() {
   echo "WARN: Control plane installation did not complete; restoring previous state..." >&2
   if [[ "$BACKUP_COMPLETE" -eq 1 ]]; then
     if restore_control_snapshot 0; then
+      echo "OK: control-plane rollback completed" >&2
       return 0
     fi
     echo "ERROR: control rollback failed; backup retained at ${BACKUP_DIR}" >&2
@@ -1985,7 +1987,8 @@ if [[ "$EFFECTIVE_MANAGER" != "none" ]]; then
         --pid "$CURRENT_PID" --require-owner >/dev/null 2>&1 \
       && "$RUNTIME_PYTHON" - "$HEALTH_ENDPOINT" "$EXPECTED_VERSION" <<'PY' >/dev/null 2>&1
 import json, sys, urllib.request
-with urllib.request.urlopen(sys.argv[1], timeout=2.0) as resp:
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+with opener.open(sys.argv[1], timeout=2.0) as resp:
     data = json.loads(resp.read().decode("utf-8"))
     healthy = (
         resp.status == 200

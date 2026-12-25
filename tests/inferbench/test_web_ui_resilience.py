@@ -830,6 +830,158 @@ process.stdout.write("OK");
             self.assertIn(cls, css)
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_failed_stage_card_uses_plan_stage_instead_of_first_stage_summary(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+function el() { return { innerHTML: "", textContent: "", hidden: false }; }
+const ui = {
+  detailLive: el(), detailStatusWrap: el(), detailVerdictWrap: el(), detailTitle: el(),
+  detailMeta: el(), detailActions: el(), detailKpis: el(), detailInsights: el(),
+  detailObserve: null, detailStages: el(),
+};
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  gateTone: (v) => (v === "PASS" ? "completed" : (v === "WARN" ? "draft" : "failed")),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (_k, v) => String(v ?? "—"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatDuration: (v) => (v === null || v === undefined ? "—" : String(v) + "s"),
+  formatFullTime: () => "2026-01-01 00:00:00",
+  formatBoundedList: (items) => {
+    const text = (items || []).join(", ") || "—";
+    return { text: text, fullText: text };
+  },
+  actorLabel: (v) => String(v || "—"),
+  canControlExperiment: () => false,
+  iconSvg: () => "",
+  parseErrorEnvelope: (err) => err ? {
+    layer: err.layer || "control_plane",
+    code: err.code || "",
+    message: err.message || String(err),
+    hint: err.hint || "",
+    retryable: false,
+  } : null,
+  $: () => null,
+  state: { activeDetailExpId: "", activeDetailStatus: "" },
+  ui: ui,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__runs = { renderDetail, renderStageCard };",
+  context,
+);
+const planStages = [
+  { seq_no: 1, stage_name: "01_env_probe", node_id: "node-a", engine: "httpx", profile: "env_probe" },
+  { seq_no: 2, stage_name: "02_baseline_smoke", node_id: "node-a", engine: "sglang_bench", profile: "long_context" },
+  { seq_no: 3, stage_name: "03_vllm_tune", node_id: "node-a", engine: "vllm_bench", profile: "decode_tune" },
+];
+const failure = { layer: "control_plane", code: "STAGE_EXECUTION_ERROR", message: "stage aborted" };
+const matchedData = {
+  experiment: {
+    experiment_id: "exp-94", name: "multi-stage failure", status: "FAILED",
+    created_at: "2026-01-01T00:00:00Z", resource_version: 3, owner_name: "tester", created_by: "human",
+  },
+  plan: { plan_version: 2, estimated_duration_sec: 120, stages: planStages },
+  runs: [{
+    run_id: "run-1",
+    summary: {
+      overall_verdict: "FAIL",
+      engine: "httpx",
+      profile: "env_probe",
+      stages: [
+        { seq_no: 1, stage_name: "01_env_probe", node_id: "node-a", status: "COMPLETED", gate_verdict: "PASS",
+          metrics: { engine: "httpx", profile: "env_probe", ttft_p95_ms: 10 } },
+        { seq_no: 2, stage_name: "02_baseline_smoke", node_id: "node-a", status: "FAILED", gate_verdict: "FAIL",
+          metrics: {}, error: failure },
+        { seq_no: 99, stage_name: "03_vllm_tune", node_id: "node-a", status: "FAILED", gate_verdict: "FAIL",
+          metrics: {}, error: failure },
+      ],
+    },
+  }],
+  stages: [],
+};
+context.__runs.renderDetail(matchedData);
+const matchedHtml = ui.detailStages.innerHTML;
+if (!matchedHtml.includes("sglang_bench / long_context")) {
+  throw new Error("seq_no-matched failed stage lost its plan engine/profile: " + matchedHtml);
+}
+if (!matchedHtml.includes("vllm_bench / decode_tune")) {
+  throw new Error("stage_name-matched failed stage lost its plan engine/profile: " + matchedHtml);
+}
+if (matchedHtml.split("httpx / env_probe").length - 1 !== 1) {
+  throw new Error("first-stage summary engine/profile leaked to later stage cards: " + matchedHtml);
+}
+
+const unmatchedData = {
+  experiment: matchedData.experiment,
+  plan: { plan_version: 2, estimated_duration_sec: 120, stages: planStages },
+  runs: [{
+    run_id: "run-2",
+    summary: {
+      overall_verdict: "FAIL", engine: "httpx", profile: "env_probe",
+      stages: [
+        { seq_no: 42, stage_name: "04_orphan_stage", node_id: "node-a", status: "FAILED",
+          gate_verdict: "FAIL", metrics: {}, error: failure },
+      ],
+    },
+  }],
+  stages: [],
+};
+context.__runs.renderDetail(unmatchedData);
+const unmatchedHtml = ui.detailStages.innerHTML;
+if (!unmatchedHtml.includes("node-a · — / —")) {
+  throw new Error("unmatched stage should fall back to em dashes: " + unmatchedHtml);
+}
+if (unmatchedHtml.includes("httpx / env_probe")) {
+  throw new Error("unmatched stage borrowed the first-stage summary engine/profile: " + unmatchedHtml);
+}
+
+const planStage = { seq_no: 2, stage_name: "02_baseline_smoke", engine: "plan_engine", profile: "plan_profile" };
+const maxVals = { ttft: 0, tps: 0 };
+const planOnly = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "FAILED", gate_verdict: "FAIL", metrics: {} },
+  planStage, maxVals, {},
+);
+if (!planOnly.includes("plan_engine / plan_profile")) {
+  throw new Error("empty metrics should fall back to planStage engine/profile: " + planOnly);
+}
+const metricsWin = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "COMPLETED", gate_verdict: "PASS",
+    metrics: { engine: "metrics_engine", profile: "metrics_profile" } },
+  planStage, maxVals, {},
+);
+if (!metricsWin.includes("metrics_engine / metrics_profile") || metricsWin.includes("plan_engine")) {
+  throw new Error("metrics engine/profile must take precedence over planStage: " + metricsWin);
+}
+const stageWin = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "COMPLETED", gate_verdict: "PASS",
+    engine: "stage_engine", profile: "stage_profile",
+    metrics: { engine: "metrics_engine", profile: "metrics_profile" } },
+  planStage, maxVals, {},
+);
+if (!stageWin.includes("stage_engine / stage_profile") || stageWin.includes("metrics_engine")) {
+  throw new Error("stage engine/profile must take precedence over metrics and planStage: " + stageWin);
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "failed_stage_plan_profile_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-runs-helpers.js"), str(_WEB_UI / "app-runs.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_compose_override_panel_exposes_kv_pool_and_coding_prefix_knobs(self) -> None:
         harness = r"""
 const fs = require("fs");

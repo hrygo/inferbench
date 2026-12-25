@@ -392,6 +392,35 @@ class StaticReservationOrchestratorTest(unittest.TestCase):
             self.assertEqual(metrics.get("ram_baseline_pct"), 88.0)
             self.assertEqual((run.summary or {}).get("overall_verdict"), "PASS")
 
+    def test_normalized_bench_result_from_dict_preserves_memory_attribution_fields(self) -> None:
+        hydrated = NormalizedBenchResult.from_dict(
+            {
+                "engine": "httpx",
+                "profile": "smoke",
+                "load_mode": "local_agent",
+                "model": "test-model",
+                "concurrency": 2,
+                "total_requests": 4,
+                "ok_count": 4,
+                "error_count": 0,
+                "wall_sec": 1.5,
+                "hbm_peak_pct": 97.4,
+                "hbm_baseline_pct": 97.0,
+                "hbm_static_reserved_pct": 95.0,
+                "hbm_live_pct": 13.33,
+                "ram_peak_pct": 88.2,
+                "ram_baseline_pct": 88.0,
+                "ram_static_reserved_pct": 85.0,
+                "ram_live_pct": 1.67,
+            }
+        )
+        self.assertEqual(hydrated.hbm_baseline_pct, 97.0)
+        self.assertEqual(hydrated.hbm_static_reserved_pct, 95.0)
+        self.assertEqual(hydrated.hbm_live_pct, 13.33)
+        self.assertEqual(hydrated.ram_baseline_pct, 88.0)
+        self.assertEqual(hydrated.ram_static_reserved_pct, 85.0)
+        self.assertEqual(hydrated.ram_live_pct, 1.67)
+
 
 if __name__ == "__main__":
     unittest.main()

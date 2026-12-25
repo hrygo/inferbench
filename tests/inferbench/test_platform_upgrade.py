@@ -1511,3 +1511,156 @@ def test_r3_cli_wait_allow_idle_and_stream_upload_json_or_early_reject(
         assert exc.status_code == 413
         assert "too large" in str(exc)
 
+
+def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    import os
+    import shutil
+    import subprocess
+    import sys
+
+    # 1. Zero bare urllib.request.urlopen() in installer/bootstrap shell scripts (must bypass HTTP(S)_PROXY)
+    for rel in (
+        "deploy/install-control.sh",
+        "deploy/install-inferbench.sh",
+        "deploy/bootstrap-agent.sh",
+    ):
+        text = (REPO_ROOT / rel).read_text(encoding="utf-8")
+        assert "urllib.request.urlopen(" not in text, f"Bare urllib.request.urlopen found in {rel}"
+        assert "ProxyHandler({})" in text, f"Expected ProxyHandler({{}}) in {rel}"
+
+    # 2. Control-plane-only rollback emits OK marker and worker classifies it as rolled_back
+    ctrl_sh = (REPO_ROOT / "deploy/install-control.sh").read_text(encoding="utf-8")
+    assert "OK: control-plane rollback completed" in ctrl_sh
+
+    arch = _host_arch()
+    monkeypatch.setenv("INFERBENCH_CONTROL_PORT", "18804")
+    svc = _make_service(tmp_path)
+    fake_ctrl_rb = (
+        "#!/usr/bin/env bash\n"
+        "echo 'ERR: upgraded control plane failed health check; rolling back' >&2\n"
+        "echo 'OK: control-plane rollback completed' >&2\n"
+        "exit 1\n"
+    ).encode("utf-8")
+    pkg_path = tmp_path / f"inferbench-installer-{arch}-1.7.0.tar.gz"
+    pkg_path.write_bytes(
+        _build_installer_tarball(
+            version="1.7.0",
+            arch=arch,
+            extra_entries={"inferbench-installer/deploy/install-inferbench.sh": fake_ctrl_rb},
+        )
+    )
+    cfg = svc.platform_upgrade._build_worker_config({"upgrade_id": "plat_ctrl_rb_1"}, pkg_path)
+    cfg["use_sudo"] = False
+    Path(str(cfg["token_file"])).write_text("cluster-secret-token", encoding="utf-8")
+    worker_path = tmp_path / "worker_ctrl_rb.py"
+    worker_path.write_text(svc.platform_upgrade._render_worker_script(cfg), encoding="utf-8")
+    site_dir = tmp_path / "site_ctrl_rb"
+    site_dir.mkdir()
+    (site_dir / "sitecustomize.py").write_text(
+        "import io, urllib.error, urllib.request\n"
+        "class _O:\n"
+        "    def open(self, req, timeout=10.0):\n"
+        "        raise urllib.error.HTTPError(req.full_url, 404, 'Not Found', {}, io.BytesIO(b''))\n"
+        "urllib.request.build_opener = lambda *a, **kw: _O()\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(
+        [sys.executable, str(worker_path)],
+        env={**os.environ, "PYTHONPATH": str(site_dir)},
+        check=False,
+        timeout=15,
+    )
+    assert proc.returncode == 1
+    fb_ctrl_rb = json.loads(Path(str(cfg["fallback_file"])).read_text(encoding="utf-8"))
+    assert fb_ctrl_rb["status"] == "rolled_back"
+    assert fb_ctrl_rb["error_code"] == "INSTALLER_ROLLED_BACK"
+
+    # 3. Web UI zero-friction contracts: localized OTA note, abort/timeout handlers, arch-mismatch disable, refreshAll
+    pu_js = (REPO_ROOT / "inferbench/interfaces/web_ui/app-platform-upgrade.js").read_text(encoding="utf-8")
+    assert "function _puFormatAgentOtaNote(note)" in pu_js
+    assert "xhr.onabort =" in pu_js
+    assert "xhr.ontimeout =" in pu_js
+    assert "archMismatch" in pu_js
+    assert 'if (wasActive && typeof refreshAll === "function") void refreshAll();' in pu_js
+
+    node_bin = shutil.which("node")
+    if node_bin:
+        start = pu_js.index("function _puFormatAgentOtaNote(note)")
+        end = pu_js.index("\n}\n", start) + 3
+        fn_src = pu_js[start:end]
+        script = (
+            fn_src
+            + "if (!_puFormatAgentOtaNote('triggered').includes('批量 OTA')) process.exit(21);"
+            + "if (!_puFormatAgentOtaNote('no_outdated_agents').includes('最新版本')) process.exit(22);"
+            + "if (!_puFormatAgentOtaNote('agent_ota_error:LOCKED').includes('LOCKED')) process.exit(23);"
+            + "if (_puFormatAgentOtaNote('') !== '') process.exit(24);"
+        )
+        res_node = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=False)
+        assert res_node.returncode == 0, res_node.stderr
+
+    # 4. Round-2 zero-friction guards: async offload on upload validation, CLI 300s default wait,
+    # INFERBENCH_ENV_DIR inheritance in install-inferbench.sh, and UI double-submit/401/90s guards
+    plat_py = (REPO_ROOT / "inferbench/application/platform_upgrade.py").read_text(encoding="utf-8")
+    assert "await asyncio.to_thread(os.fsync" in plat_py
+    assert "await asyncio.to_thread(" in plat_py and "_inspect_installer_tarball" in plat_py
+
+    inst_sh = (REPO_ROOT / "deploy/install-inferbench.sh").read_text(encoding="utf-8")
+    assert 'if [[ -z "$ENV_DIR" && -n "${INFERBENCH_ENV_DIR:-}" ]]; then' in inst_sh
+
+    import argparse
+
+    from inferbench.interfaces.cli.cmd_api_upgrade import register_upgrade_api_subparsers
+
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="api_action")
+    register_upgrade_api_subparsers(sub, lambda a: a)
+    ns_up = parser.parse_args(["platform-upgrade", "--package-filename", "pkg.tar.gz"])
+    ns_st = parser.parse_args(["platform-upgrade-status"])
+    assert ns_up.max_wait == 300.0
+    assert ns_st.max_wait == 300.0
+
+    assert "platformUpgradeState.starting" in pu_js
+    assert "err.status === 401 || err.status === 403" in pu_js
+    assert "disconnectedCount >= 36" in pu_js
+    assert 'const upBtn = $("btn-pu-upload");' in pu_js
+    assert "上传中..." in pu_js
+
+    # 5. Pre-stream Content-Length (413) & free-disk (507) fail-fast guards
+    import asyncio
+    from types import SimpleNamespace
+
+    async def _never_read_chunks():
+        raise AssertionError("Stream should not be consumed when pre-stream check fails")
+        yield b""  # pragma: no cover
+
+    svc_limit = _make_service(tmp_path / "limit_case")
+    svc_limit.platform_upgrade._max_package_bytes = 1024
+    try:
+        asyncio.run(
+            svc_limit.save_installer_package_stream(
+                f"inferbench-installer-{arch}-1.8.0.tar.gz",
+                _never_read_chunks(),
+                content_length=2048,
+            )
+        )
+        raise AssertionError("Expected PACKAGE_TOO_LARGE")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "PACKAGE_TOO_LARGE"
+        assert getattr(exc, "status_code", 0) == 413
+
+    svc_disk = _make_service(tmp_path / "disk_case")
+    svc_disk.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=512)  # type: ignore[method-assign]
+    try:
+        asyncio.run(
+            svc_disk.save_installer_package_stream(
+                f"inferbench-installer-{arch}-1.8.0.tar.gz",
+                _never_read_chunks(),
+                content_length=1024,
+            )
+        )
+        raise AssertionError("Expected INSUFFICIENT_DISK_SPACE")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "INSUFFICIENT_DISK_SPACE"
+        assert getattr(exc, "status_code", 0) == 507

@@ -617,8 +617,8 @@ def test_legacy_records_are_scored_in_semantic_dimensions_and_unified_suite() ->
     assert scored["total_count"] == 2
     assert scored["passed_count"] == 2
     assert scored["dimensions"] == {
-        "chinese_subject_knowledge": {"total": 1, "passed": 1},
-        "code_generation": {"total": 1, "passed": 1},
+        "chinese_subject_knowledge": {"total": 1, "passed": 1, "pass_rate": 1.0},
+        "code_generation": {"total": 1, "passed": 1, "pass_rate": 1.0},
     }
     assert scored["suite_breakdown"] == {
         INTEL_UNIFIED_SOURCE_SUITE: {"total": 2, "passed": 2, "pass_rate": 1.0}
@@ -679,8 +679,8 @@ def test_truncated_or_empty_records_never_count_as_passed() -> None:
     assert scored["truncated_count"] == 1
     assert scored["empty_content_count"] == 1
     assert scored["verdict"] == "FAIL"
-    assert scored["dimensions"]["math_word_problems"] == {"total": 1, "passed": 0}
-    assert scored["dimensions"]["tool_planning"] == {"total": 1, "passed": 0}
+    assert scored["dimensions"]["math_word_problems"] == {"total": 1, "passed": 0, "pass_rate": 0.0}
+    assert scored["dimensions"]["tool_planning"] == {"total": 1, "passed": 0, "pass_rate": 0.0}
 
 
 def test_sanitizer_preserves_semantic_source_fields_and_infers_legacy_dimension() -> None:

@@ -607,7 +607,12 @@ def evaluate_safety_gates(
     *,
     criteria: AcceptanceCriteria | Mapping[str, Any] | None = None,
 ) -> GateEvaluation:
-    """Evaluate single-run fail-closed safety guardrails using standard or custom criteria."""
+    """Evaluate single-run fail-closed safety guardrails using standard or custom criteria.
+
+    Note: ``env_probe`` performs no generation load, so it intentionally dispatches to
+    :func:`evaluate_env_probe_gate` (liveness checks only) even when workload ``policy``
+    or ``criteria`` are supplied.
+    """
     if result.profile == "env_probe":
         return evaluate_env_probe_gate(result)
     if policy is not None:

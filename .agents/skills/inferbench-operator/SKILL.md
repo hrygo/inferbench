@@ -15,7 +15,9 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 | 用户意图 / 场景 | 路由技能 | 闭环出口 |
 |---|---|---|
-| Day-0 选包与安装：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、升级/回滚、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health` + 两架构种子 `agent-packages` 均非空；非完整形态按技能内验收表执行 |
+| 新用户/非管理员首次零 CLI 接入：`inferbench-agent-skills.zip` 解压、`client.env`（`0600`）环境变量配置与 `GET /v1/me` 角色核验 | `$inferbench-onboarding` | `GET /v1/me` 返回身份与角色并按角色进入对应业务技能 |
+| 管理员用户与个人 Token 生命周期管理：创建/轮换/禁用/启用/删除用户，并将地址、个人 Token 与 `/v1/agent/bundle` 一并交付 | `$inferbench-admin` | 用户状态生效，交付清单可直接在对方环境走通 `$inferbench-onboarding` |
+| Day-0 选包与安装、控制面原地升级与回滚：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、`/v1/system/platform-upgrade`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health` + 两架构种子 `agent-packages` 均非空；非完整形态按技能内验收表执行 |
 | 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `deploy-status.package_name` 匹配目标架构且 `agent_verified=true`；`inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |

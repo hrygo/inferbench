@@ -48,7 +48,11 @@ def _finite_float(value: Any) -> float | None:
 
 
 def normalize_static_reserved_pct(value: Any) -> float | None:
-    """Normalize an engine reservation fraction/percent into 0..100 percentage points."""
+    """Normalize an engine reservation fraction/percent into 0..100 percentage points.
+
+    Convention: ``0 < value <= 1.0`` is treated as a decimal fraction (e.g. ``0.9`` -> ``90.0``),
+    while ``1.0 < value <= 100.0`` is treated as percentage points.
+    """
     num = _finite_float(value)
     if num is None or num <= 0.0 or num > 100.0:
         return None

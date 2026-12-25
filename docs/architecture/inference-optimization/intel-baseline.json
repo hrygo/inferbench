@@ -38,6 +38,7 @@
     "passed": 456,
     "total": 500,
     "pass_rate": 0.912,
+    "intel_score": 91.2,
     "verdict": "WARN",
     "http_ok_count": 500,
     "truncated_count": 0,
