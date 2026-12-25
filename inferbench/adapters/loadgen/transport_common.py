@@ -271,6 +271,47 @@ def build_warmup_requests(
     return out
 
 
+def has_dual_streams(planned: list[PlannedRequest]) -> bool:
+    """Return True when planned requests contain both ``bg_decode`` and ``burst_prefill`` roles."""
+    roles = {
+        str(req.extra.get("stream_role") or "").strip()
+        for req in planned
+        if isinstance(req.extra, dict)
+    }
+    return "bg_decode" in roles and "burst_prefill" in roles
+
+
+def split_dual_streams(
+    planned: list[PlannedRequest],
+) -> tuple[list[tuple[int, PlannedRequest]], list[tuple[int, PlannedRequest]]]:
+    """Split planned requests into indexed ``(bg_decode, burst_prefill)`` lists."""
+    bg: list[tuple[int, PlannedRequest]] = []
+    burst: list[tuple[int, PlannedRequest]] = []
+    for seq, req in enumerate(planned):
+        role = str(req.extra.get("stream_role") or "").strip() if isinstance(req.extra, dict) else ""
+        if role == "burst_prefill":
+            burst.append((seq, req))
+        else:
+            bg.append((seq, req))
+    return bg, burst
+
+
+def split_root_barrier_requests(
+    planned: list[PlannedRequest],
+) -> tuple[list[tuple[int, PlannedRequest]], list[tuple[int, PlannedRequest]]]:
+    """Split requests flagged with ``root_warmup_barrier`` to run before concurrent branches."""
+    barrier = [
+        (seq, req)
+        for seq, req in enumerate(planned)
+        if isinstance(req.extra, dict) and req.extra.get("root_warmup_barrier")
+    ]
+    if not barrier:
+        return [], list(enumerate(planned))
+    barrier_seqs = {seq for seq, _req in barrier}
+    rest = [(seq, req) for seq, req in enumerate(planned) if seq not in barrier_seqs]
+    return barrier, rest
+
+
 def build_pacer(spec: StageSpec) -> PoissonPacer | None:
     rr = float(spec.extra_params.get("request_rate", 0.0) or 0.0)
     if rr <= 0:
@@ -280,6 +321,8 @@ def build_pacer(spec: StageSpec) -> PoissonPacer | None:
         seed=int(spec.extra_params.get("seed", 42)),
         burst_multiplier=float(spec.extra_params.get("burst_multiplier", 1.0) or 1.0),
         burst_every=int(spec.extra_params.get("burst_every", 0) or 0),
+        burstiness=float(spec.extra_params.get("burstiness", 1.0) or 1.0),
+        burst_window_requests=int(spec.extra_params.get("burst_window_requests", 1) or 1),
     )
 
 
