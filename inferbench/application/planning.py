@@ -6,7 +6,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import Callable, Mapping, Protocol, Sequence
 
-from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
+from inferbench.application.engine_capabilities import (
+    compatible_engines_for_profile,
+    evaluate_profile_engine_capability,
+)
 from inferbench.domain.inference_service import (
     AUTHORITATIVE_DEVICE_SOURCES,
     InferenceService,
@@ -365,14 +368,19 @@ class PlanExperimentUseCase:
                     f"Stage {st_resolved.stage_name!r} uses load_mode='local_agent' with device_scoped isolation; "
                     "the local agent currently supports one exclusive node job at a time"
                 )
+            if cap.semantic_scope != "full":
+                supported = compatible_engines_for_profile(
+                    st_resolved.profile,
+                    atom_id=str(enriched_extra.get("atom_id") or "") or None,
+                )
+                raise ValueError(
+                    f"Stage {st_resolved.stage_name!r} (profile={st_resolved.profile!r}) is incompatible "
+                    f"with engine {st_resolved.engine.value!r}: {cap.reason} "
+                    f"Supported engines: {', '.join(supported)}. Use engine='auto' or engine='httpx'."
+                )
             enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
             enriched_extra["telemetry_level"] = cap.telemetry_level
-            if enriched_extra["semantic_scope"] == "generic":
-                warnings.append(
-                    f"Stage {st_resolved.stage_name!r} uses {st_resolved.engine.value!r} in generic semantic_scope "
-                    f"({enriched_extra['engine_selection_reason']}); it will not pass atomic semantic gates."
-                )
             normalized_stages.append(replace(st_resolved, extra_params=enriched_extra))
 
         exp_id = generate_id("exp")

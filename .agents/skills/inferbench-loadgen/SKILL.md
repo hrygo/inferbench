@@ -19,14 +19,15 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
 | `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、19 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
-| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
-| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
-| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
+| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto` 严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
-- 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
+- `--engine auto`（默认）严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- 多原子组合场景推荐仅使用 `engine="auto"`（按原子最佳）或 `engine="httpx"`（统一内置 `httpx`）；如需对支持多引擎的单个原子切换引擎，可通过 `overrides[atom_id].engine` 指定兼容引擎。
+- 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
 
 ## 2. 实验资产规模（复用优先）
 

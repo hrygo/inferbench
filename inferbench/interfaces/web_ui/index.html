@@ -1253,36 +1253,22 @@
 
                 <div class="strategy-group">
                   <span class="field-label">发压引擎</span>
-                  <div class="segmented segmented--wrap" role="radiogroup" aria-label="发压引擎" id="engine-group">
+                  <div class="segmented" role="radiogroup" aria-label="发压引擎" id="engine-group">
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="auto" checked />
-                      <span>自动优先</span>
+                      <span>按原子最佳（自动）</span>
                     </label>
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="httpx" />
-                      <span>httpx</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="evalscope" />
-                      <span>evalscope</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="sglang_bench" />
-                      <span>sglang_bench</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="vllm_bench" />
-                      <span>vllm_bench</span>
+                      <span>统一内置 httpx</span>
                     </label>
                   </div>
+                  <p class="field-hint" id="engine-mode-hint">各原子按语义能力自动选用最佳就绪引擎；支持多引擎的原子可在右侧蓝图「调参」中单独切换。</p>
                   <div class="sr-sync">
                     <label for="qp-engine">发压引擎</label>
                     <select id="qp-engine" name="engine">
-                      <option value="auto">自动</option>
-                      <option value="httpx">httpx</option>
-                      <option value="evalscope">evalscope</option>
-                      <option value="sglang_bench">sglang_bench</option>
-                      <option value="vllm_bench">vllm_bench</option>
+                      <option value="auto">按原子最佳（自动）</option>
+                      <option value="httpx">统一内置 httpx</option>
                     </select>
                   </div>
                 </div>

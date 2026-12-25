@@ -183,6 +183,131 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_compose_engine_policy_two_tier_and_per_atom_override(self) -> None:
+        html = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+        self.assertIn('name="engine_choice" value="auto"', html)
+        self.assertIn('name="engine_choice" value="httpx"', html)
+        self.assertNotIn('name="engine_choice" value="evalscope"', html)
+        self.assertNotIn('name="engine_choice" value="sglang_bench"', html)
+        self.assertNotIn('name="engine_choice" value="vllm_bench"', html)
+
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const panel = { hidden: true, innerHTML: "" };
+const elMap = new Map();
+const makeBtn = () => ({ addEventListener: () => {} });
+const context = {
+  console,
+  Map,
+  Set,
+  Array,
+  Object,
+  String,
+  Number,
+  Boolean,
+  $: (id) => {
+    if (!elMap.has(id)) elMap.set(id, makeBtn());
+    return elMap.get(id);
+  },
+  iconSvg: () => "",
+  esc: (v) => String(v === null || v === undefined ? "" : v),
+  cleanCatalogTitle: (v) => String(v || ""),
+  ui: { atomOverridePanel: panel, qpRecipe: { value: "" } },
+  state: {
+    loadMode: "remote",
+    engine: "auto",
+    selectedNode: "n1",
+    nodes: [{ node_id: "n1", status: "online", capabilities: { external_runners: ["evalscope"] } }],
+    atomOverrides: {},
+  },
+  catalogCache: {
+    control_available_engines: ["httpx", "evalscope", "sglang_bench"],
+    atoms: [
+      {
+        atom_id: "context_length_ladder",
+        title: "上下文长度阶梯",
+        preferred_engines: ["sglang_bench", "vllm_bench", "evalscope", "httpx"],
+        fallback_engine: "httpx",
+        stage_templates: [{ stage_suffix: "ctx_4k", profile: "long_context", concurrency: 4, num_requests: 8, prompt_tokens: 4096, max_tokens: 192 }],
+      },
+      {
+        atom_id: "prefix_ratio_matrix",
+        title: "前缀共享率矩阵",
+        preferred_engines: ["httpx"],
+        fallback_engine: "httpx",
+        stage_templates: [{ stage_suffix: "prefix_r0", profile: "prefix_ratio_matrix", concurrency: 8, num_requests: 16, prompt_tokens: 8192, max_tokens: 128 }],
+      },
+    ],
+    atom_engine_matrix: {
+      context_length_ladder: {
+        httpx: { semantic_scope: "full" },
+        evalscope: { semantic_scope: "full" },
+        sglang_bench: { semantic_scope: "full" },
+        vllm_bench: { semantic_scope: "full" },
+      },
+      prefix_ratio_matrix: {
+        httpx: { semantic_scope: "full" },
+        evalscope: { semantic_scope: "generic" },
+        sglang_bench: { semantic_scope: "generic" },
+        vllm_bench: { semantic_scope: "generic" },
+      },
+    },
+  },
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__compose = { getCompatibleEnginesForAtom, resolveClientEngine, renderAtomOverridePanel, setEditing: (id) => { editingOverrideAtomId = id; } };",
+  context,
+);
+const ctxAtom = context.catalogCache.atoms[0];
+const prefixAtom = context.catalogCache.atoms[1];
+
+if (context.__compose.getCompatibleEnginesForAtom(prefixAtom).join(",") !== "httpx") {
+  throw new Error("prefix_ratio_matrix must only expose httpx");
+}
+if (context.__compose.resolveClientEngine(ctxAtom) !== "sglang_bench") {
+  throw new Error("expected sglang_bench in remote auto mode");
+}
+context.state.loadMode = "local_agent";
+if (context.__compose.resolveClientEngine(ctxAtom) !== "evalscope") {
+  throw new Error("expected evalscope in local_agent mode when node only has evalscope");
+}
+context.state.engine = "httpx";
+if (context.__compose.resolveClientEngine(ctxAtom) !== "httpx") {
+  throw new Error("expected httpx when global mode is httpx");
+}
+context.state.atomOverrides.context_length_ladder = { engine: "evalscope" };
+if (context.__compose.resolveClientEngine(ctxAtom) !== "evalscope") {
+  throw new Error("expected per-atom override to take precedence over global httpx");
+}
+context.state.loadMode = "remote";
+context.__compose.setEditing("context_length_ladder");
+context.__compose.renderAtomOverridePanel();
+if (!panel.innerHTML.includes('id="ov-engine"') || !panel.innerHTML.includes('value="vllm_bench" disabled')) {
+  throw new Error("expected multi-engine selector with unavailable vllm_bench disabled: " + panel.innerHTML);
+}
+context.__compose.setEditing("prefix_ratio_matrix");
+context.__compose.renderAtomOverridePanel();
+if (panel.innerHTML.includes('id="ov-engine"') || !panel.innerHTML.includes("httpx（固定语义专用）")) {
+  throw new Error("expected readonly httpx note for httpx-only atom: " + panel.innerHTML);
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "compose_engine_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-compose.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

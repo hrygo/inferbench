@@ -16,6 +16,7 @@ from inferbench.application.atom_catalog import (
     get_atom,
     resolve_atom_engine_decision,
 )
+from inferbench.application.engine_capabilities import compatible_engines_for_atom
 from inferbench.domain.models import (
     ActorKind,
     ExperimentStatus,
@@ -153,6 +154,12 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                 else:
                     self.assertEqual(cap["telemetry_level"], "aggregate")
         self.assertEqual(total_pairs, 76)
+        for atom_id, atom in ATOM_CATALOG.items():
+            self.assertEqual(
+                atom.preferred_engines,
+                compatible_engines_for_atom(atom),
+                f"{atom_id}.preferred_engines must match full-semantic compatible engines",
+            )
 
     def test_auto_routing_never_misroutes_semantic_specialized_atoms(self) -> None:
         all_available = set(ALL_ENGINES)
@@ -197,7 +204,7 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
         self.assertEqual(d_gp.engine, "vllm_bench")
         self.assertEqual(d_gp.semantic_scope, "full")
 
-    def test_compose_and_plan_emit_engine_reason_and_semantic_scope(self) -> None:
+    def test_compose_and_plan_emit_engine_reason_and_enforce_strict_compatibility(self) -> None:
         spec_auto = compose_experiment_spec(
             node_id="node-1",
             atom_ids=["prefix_ratio_matrix", "heavy_tail_trace_replay"],
@@ -211,19 +218,44 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
             self.assertEqual(st["extra_params"]["semantic_scope"], "full")
             self.assertTrue(st["extra_params"]["engine_selection_reason"])
 
-        spec_explicit = compose_experiment_spec(
-            node_id="node-1",
-            atom_ids=["prefix_ratio_matrix"],
-            engine="sglang_bench",
-            available_engines=ALL_ENGINES,
-        )
-        self.assertEqual(spec_explicit["metadata"]["semantic_scope"], "generic")
-        self.assertEqual(spec_explicit["metadata"]["engine_decisions"]["prefix_ratio_matrix"]["semantic_scope"], "generic")
-        for st in spec_explicit["stages"]:
-            self.assertEqual(st["engine"], "sglang_bench")
-            self.assertEqual(st["extra_params"]["semantic_scope"], "generic")
+        # Explicit incompatible external engine is rejected at compose time (both generic-degraded and unsupported profiles)
+        with self.assertRaisesRegex(ValueError, "incompatible with explicit engine 'sglang_bench'"):
+            compose_experiment_spec(
+                node_id="node-1",
+                atom_ids=["prefix_ratio_matrix"],
+                engine="sglang_bench",
+                available_engines=ALL_ENGINES,
+            )
+        with self.assertRaisesRegex(ValueError, "incompatible with explicit engine 'evalscope'"):
+            compose_experiment_spec(
+                node_id="node-1",
+                atom_ids=["tool_call_structured_gate"],
+                engine="evalscope",
+                available_engines=ALL_ENGINES,
+            )
 
-    def test_generic_run_cannot_pass_atomic_semantic_gate(self) -> None:
+        # Per-atom overrides.engine allows switching among full-semantic compatible engines and rejects incompatible ones
+        spec_override = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=["context_length_ladder", "tool_call_structured_gate"],
+            engine="auto",
+            available_engines=ALL_ENGINES,
+            overrides={"context_length_ladder": {"engine": "evalscope"}},
+        )
+        self.assertEqual(spec_override["metadata"]["resolved_engines"]["context_length_ladder"], "evalscope")
+        self.assertEqual(spec_override["metadata"]["resolved_engines"]["tool_call_structured_gate"], "httpx")
+
+        with self.assertRaisesRegex(ValueError, "incompatible with explicit engine 'sglang_bench'"):
+            compose_experiment_spec(
+                node_id="node-1",
+                atom_ids=["prefix_ratio_matrix"],
+                engine="auto",
+                available_engines=ALL_ENGINES,
+                overrides={"prefix_ratio_matrix": {"engine": "sglang_bench"}},
+            )
+
+    def test_generic_gate_guard_and_plan_strict_rejection(self) -> None:
+        # Existing safety gate guard still prevents historical/external generic results from passing atomic gates
         generic_result = NormalizedBenchResult(
             engine=LoadGenEngine.SGLANG_BENCH,
             profile="prefix_ratio_matrix",
@@ -250,26 +282,71 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                 loadgen_router=router,  # type: ignore[arg-type]
             )
             svc.register_node({"node_id": "node-g", "host_ip": "203.0.113.10"})
+
+            # compose_experiment rejects incompatible external engine before creating a draft
+            with self.assertRaisesRegex(ValueError, "incompatible with explicit engine 'sglang_bench'"):
+                svc.compose_experiment(
+                    {
+                        "node_id": "node-g",
+                        "atom_ids": ["prefix_ratio_matrix"],
+                        "engine": "sglang_bench",
+                        "create_draft": True,
+                    }
+                )
+
+            # Direct plan_experiment also rejects unsupported profile / generic-only external engine stages
+            with self.assertRaisesRegex(ValueError, "is incompatible with engine 'evalscope'"):
+                svc.plan_experiment(
+                    {
+                        "name": "bad-plan-unsupported-profile",
+                        "stages": [
+                            {
+                                "stage_name": "01_tool_call",
+                                "node_id": "node-g",
+                                "profile": "tool_call_gate",
+                                "engine": "evalscope",
+                                "model": "m",
+                            }
+                        ],
+                    }
+                )
+            with self.assertRaisesRegex(ValueError, "is incompatible with engine 'sglang_bench'"):
+                svc.plan_experiment(
+                    {
+                        "name": "bad-plan-generic-atom",
+                        "stages": [
+                            {
+                                "stage_name": "01_prefix_matrix",
+                                "node_id": "node-g",
+                                "profile": "prefix_ratio_matrix",
+                                "engine": "sglang_bench",
+                                "model": "m",
+                            }
+                        ],
+                    }
+                )
+
+            # Compatible per-atom override succeeds and completes cleanly
             composed = svc.compose_experiment(
                 {
                     "node_id": "node-g",
-                    "atom_ids": ["prefix_ratio_matrix"],
-                    "engine": "sglang_bench",
+                    "atom_ids": ["context_length_ladder", "tool_call_structured_gate"],
+                    "engine": "auto",
+                    "overrides": {"context_length_ladder": {"engine": "evalscope"}},
                     "create_draft": True,
                 }
             )
-            self.assertTrue(any("generic semantic_scope" in w for w in composed["warnings"]))
+            stages = composed["plan"]["stages"]
+            self.assertEqual([s["engine"] for s in stages[:4]], ["evalscope"] * 4)
+            self.assertEqual(stages[4]["engine"], "httpx")
             run = svc.orchestrator.confirm_and_run(
                 composed["experiment"]["experiment_id"],
                 expected_version=1,
-                idempotency_key="idem-generic-001",
+                idempotency_key="idem-override-001",
                 actor=ActorKind.HUMAN,
             )
             self.assertEqual(run.status, ExperimentStatus.COMPLETED)
-            self.assertNotEqual(run.summary["overall_verdict"], "PASS")
-            self.assertEqual(run.summary["overall_verdict"], "WARN")
-            self.assertEqual(run.summary["semantic_scope"], "generic")
-            self.assertFalse(run.summary["atomic_semantic_passed"])
+            self.assertEqual(run.summary["semantic_scope"], "full")
 
 
 if __name__ == "__main__":

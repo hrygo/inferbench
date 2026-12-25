@@ -245,15 +245,29 @@ def compose_experiment_spec(
     engine_decisions: dict[str, dict[str, Any]] = {}
     seq = 1
     for atom in atoms:
+        atom_ov = dict(ov_map.get(atom.atom_id) or {})
+        raw_atom_engine = atom_ov.pop("engine", None)
+        requested_atom_engine = engine
+        if raw_atom_engine is not None and str(raw_atom_engine).strip():
+            requested_atom_engine = str(raw_atom_engine).strip().lower()
+            if requested_atom_engine != "auto":
+                LoadGenEngine(requested_atom_engine)
+                if (
+                    atom.atom_id == "env_probe_and_liveness"
+                    and requested_atom_engine != LoadGenEngine.HTTPX.value
+                ):
+                    raise ValueError(
+                        f"Atom {atom.atom_id!r} only supports engine='httpx'; "
+                        f"cannot override to {requested_atom_engine!r}."
+                    )
         decision = resolve_atom_engine_decision(
             atom,
-            requested_engine=engine,
+            requested_engine=requested_atom_engine,
             available_engines=available_engines,
         )
         resolved_eng = decision.engine
         resolved_engines[atom.atom_id] = resolved_eng
         engine_decisions[atom.atom_id] = decision.to_dict()
-        atom_ov = dict(ov_map.get(atom.atom_id) or {})
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
 
         for tmpl in atom.stage_templates:

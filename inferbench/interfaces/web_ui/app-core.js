@@ -38,7 +38,7 @@ const state = {
   flow: freshFlow()
 };
 
-let catalogCache = { categories: {}, recipes: [], atoms: [], control_available_engines: [] };
+let catalogCache = { categories: {}, recipes: [], atoms: [], control_available_engines: [], atom_engine_matrix: {} };
 let eventSource = null;
 let eventStatus = "idle";
 let refreshPromise = null;
