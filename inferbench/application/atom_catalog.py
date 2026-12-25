@@ -156,6 +156,7 @@ _KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "worker_processes",
         "soak_duration_sec",
         "hbm_abort_pct",
+        "retracted_delta_abort_max",
         "request_rate",
         "slo_ttft_ms",
         "slo_tpot_ms",
@@ -181,6 +182,10 @@ def _normalize_execution_policy(
     warnings_out: list[str] | None = None,
 ) -> dict[str, Any]:
     src = dict(raw or {})
+    if "retracted_abort_delta" in src:
+        alias_val = src.pop("retracted_abort_delta")
+        if src.get("retracted_delta_abort_max") is None or str(src.get("retracted_delta_abort_max")).strip() == "":
+            src["retracted_delta_abort_max"] = alias_val
     unknown_keys = sorted(k for k in src if k not in _KNOWN_EXECUTION_POLICY_KEYS)
     if unknown_keys:
         msg = (
@@ -208,7 +213,6 @@ def _normalize_execution_policy(
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, int(src[key])))
     float_bounds = (
-        ("hbm_abort_pct", 70.0, 99.0),
         ("stage_cooldown_sec", 0.0, 300.0),
         ("request_timeout_sec", 1.0, 3600.0),
         ("read_timeout_sec", 1.0, 3600.0),
@@ -217,6 +221,11 @@ def _normalize_execution_policy(
     for key, lo, hi in float_bounds:
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, float(src[key])))
+    raw_hbm_abort = src.get("hbm_abort_pct")
+    if raw_hbm_abort is not None and str(raw_hbm_abort).strip() != "":
+        hbm_abort_val = float(raw_hbm_abort)
+        if hbm_abort_val > 0:
+            policy["hbm_abort_pct"] = max(70.0, min(99.9, hbm_abort_val))
     if src.get("retracted_delta_abort_max") is not None and str(src.get("retracted_delta_abort_max")).strip() != "":
         policy["retracted_delta_abort_max"] = max(0, min(100_000, int(src["retracted_delta_abort_max"])))
     if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
@@ -435,6 +444,7 @@ def compose_experiment_spec(
                 "circuit_breaker_threshold",
                 "worker_processes",
                 "hbm_abort_pct",
+                "retracted_delta_abort_max",
                 "request_timeout_sec",
                 "read_timeout_sec",
                 "ignore_eos",

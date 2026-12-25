@@ -14,6 +14,8 @@ const EVENT_TYPE_META = {
   stage_completed: { label: "阶段完成", cat: "experiment" },
   stage_failed: { label: "阶段失败", cat: "experiment" },
   safety_gate_tripped: { label: "红线熔断", cat: "experiment" },
+  hbm_high_water: { label: "HBM 高水位", cat: "experiment" },
+  retracted_warn: { label: "驱逐告警", cat: "experiment" },
   observability_alert: { label: "观测告警", cat: "node" },
   lease_renew_warning: { label: "租约告警", cat: "node" },
   lease_renewed: { label: "租约恢复", cat: "node" },
