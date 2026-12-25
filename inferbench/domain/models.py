@@ -486,6 +486,10 @@ class AtomSpec:
     tuning_knobs: tuple[str, ...] = ()
     stage_templates: tuple[AtomStageTemplate, ...] = ()
     routing_sensitivity: str = "stateless_load"
+    required_traffic_patterns: tuple[str, ...] = ()
+    response_validator: str = ""
+    insight_extractor: str = ""
+    capture_responses: bool = False
 
     @property
     def routing_fallback_mode(self) -> str:
@@ -507,6 +511,10 @@ class AtomSpec:
             "stage_templates": [t.to_dict() for t in self.stage_templates],
             "routing_sensitivity": self.routing_sensitivity,
             "routing_fallback_mode": self.routing_fallback_mode,
+            "required_traffic_patterns": list(self.required_traffic_patterns),
+            "response_validator": self.response_validator,
+            "insight_extractor": self.insight_extractor,
+            "capture_responses": self.capture_responses,
         }
 
 
