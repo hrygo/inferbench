@@ -26,6 +26,7 @@ from inferbench.application.engine_capabilities import (
 )
 from inferbench.application.engine_capabilities import resolve_atom_engine_decision, tokenizer_prerequisite_error
 from inferbench.domain.atom_registry import ATOM_DECLARATIONS
+from inferbench.domain.execution_policy import KNOWN_EXECUTION_POLICY_KEYS, ExecutionPolicy
 from inferbench.domain.models import AtomSpec, LoadGenEngine, LoadMode, ScenarioRecipe
 from inferbench.domain.policies import resolve_acceptance_criteria
 
@@ -160,29 +161,20 @@ _INTENSITY_SCALES: dict[str, float] = {
 _CONCURRENCY_STAGE_SUFFIX = re.compile(r"_c\d+$")
 
 
-_KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
+_KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = KNOWN_EXECUTION_POLICY_KEYS
+
+_ALLOWED_STAGE_OVERRIDE_KEYS: frozenset[str] = frozenset(
     {
-        "failure_policy",
-        "max_stage_retries",
-        "warmup_requests",
-        "transient_retry_max",
-        "circuit_breaker_threshold",
-        "worker_processes",
-        "soak_duration_sec",
-        "hbm_abort_pct",
-        "request_rate",
-        "slo_ttft_ms",
-        "slo_tpot_ms",
-        "ignore_acceptance_criteria",
-        "stage_cooldown_sec",
-        "request_timeout_sec",
-        "read_timeout_sec",
-        "ignore_eos",
-        "temperature",
-        "seed",
-        "disable_thinking",
-        "warmup_use_cache_salt",
-        "flush_cache_between_stages",
+        "concurrency",
+        "num_requests",
+        "prompt_tokens",
+        "max_tokens",
+        "model",
+        "estimated_duration_sec",
+        "extra_params",
+        "context_lengths",
+        "concurrency_steps",
+        "prefix_ratios",
     }
 )
 
@@ -194,70 +186,35 @@ def _normalize_execution_policy(
     strict: bool = False,
     warnings_out: list[str] | None = None,
 ) -> dict[str, Any]:
-    src = dict(raw or {})
-    unknown_keys = sorted(k for k in src if k not in _KNOWN_EXECUTION_POLICY_KEYS)
-    if unknown_keys:
-        msg = (
-            f"Unknown execution_policy keys: {', '.join(unknown_keys)}; "
-            f"supported={sorted(_KNOWN_EXECUTION_POLICY_KEYS)}"
+    return ExecutionPolicy.from_mapping(
+        raw,
+        recipe_id=recipe_id,
+        strict=strict,
+        warnings_out=warnings_out,
+    ).to_dict()
+
+
+def _record_override_issue(msg: str, *, strict: bool, warnings_out: list[str]) -> None:
+    if strict:
+        raise ValueError(msg)
+    warnings_out.append(msg)
+
+
+def _validate_override_fields(
+    ov_key: str,
+    ov_dict: Mapping[str, Any],
+    *,
+    strict: bool,
+    warnings_out: list[str],
+) -> None:
+    unknown = sorted(k for k in ov_dict if k not in _ALLOWED_STAGE_OVERRIDE_KEYS)
+    if unknown:
+        _record_override_issue(
+            f"Unknown override fields for {ov_key!r}: {', '.join(unknown)}; "
+            f"supported={sorted(_ALLOWED_STAGE_OVERRIDE_KEYS)}",
+            strict=strict,
+            warnings_out=warnings_out,
         )
-        if strict:
-            raise ValueError(msg)
-        if warnings_out is not None:
-            warnings_out.append(msg)
-    default_failure = "continue_on_failure" if recipe_id == "soak_24h_unattended" else "fail_fast"
-    failure_policy = str(src.get("failure_policy") or default_failure).strip().lower()
-    if failure_policy not in ("fail_fast", "continue_on_failure"):
-        failure_policy = default_failure
-    policy: dict[str, Any] = {"failure_policy": failure_policy}
-    int_bounds = (
-        ("max_stage_retries", 0, 5),
-        ("warmup_requests", 0, 16),
-        ("transient_retry_max", 0, 5),
-        ("circuit_breaker_threshold", 3, 100),
-        ("worker_processes", 1, 8),
-        ("soak_duration_sec", 60, 86400),
-    )
-    for key, lo, hi in int_bounds:
-        if src.get(key) is not None and str(src.get(key)).strip() != "":
-            policy[key] = max(lo, min(hi, int(src[key])))
-    float_bounds = (
-        ("hbm_abort_pct", 70.0, 99.0),
-        ("stage_cooldown_sec", 0.0, 300.0),
-        ("request_timeout_sec", 1.0, 3600.0),
-        ("read_timeout_sec", 1.0, 3600.0),
-        ("temperature", 0.0, 2.0),
-    )
-    for key, lo, hi in float_bounds:
-        if src.get(key) is not None and str(src.get(key)).strip() != "":
-            policy[key] = max(lo, min(hi, float(src[key])))
-    if src.get("retracted_delta_abort_max") is not None and str(src.get("retracted_delta_abort_max")).strip() != "":
-        policy["retracted_delta_abort_max"] = max(0, min(100_000, int(src["retracted_delta_abort_max"])))
-    if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
-        rr = float(src["request_rate"])
-        if rr > 0:
-            policy["request_rate"] = round(rr, 3)
-    if src.get("slo_ttft_ms") is not None and str(src.get("slo_ttft_ms")).strip() != "":
-        policy["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
-    if src.get("slo_tpot_ms") is not None and str(src.get("slo_tpot_ms")).strip() != "":
-        policy["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
-    if src.get("seed") is not None and str(src.get("seed")).strip() != "":
-        policy["seed"] = int(src["seed"])
-    for bool_key in (
-        "ignore_acceptance_criteria",
-        "ignore_eos",
-        "disable_thinking",
-        "warmup_use_cache_salt",
-        "flush_cache_between_stages",
-    ):
-        if bool_key in src and src[bool_key] is not None:
-            policy[bool_key] = bool(src[bool_key])
-    if recipe_id == "soak_24h_unattended":
-        policy.setdefault("soak_duration_sec", 86400)
-        policy.setdefault("transient_retry_max", 2)
-        policy.setdefault("circuit_breaker_threshold", 15)
-        policy.setdefault("warmup_requests", 2)
-    return policy
 
 
 def _expand_atom_stage_templates(atom: AtomSpec, atom_ov: dict[str, Any]) -> list[Any]:
@@ -387,6 +344,18 @@ def compose_experiment_spec(
     atoms = [get_atom(aid) for aid in selected_ids]
     urls = [str(u).strip() for u in target_urls if str(u).strip()]
     ov_map = overrides or {}
+    selected_id_set = set(selected_ids)
+    for ov_key, ov_val in ov_map.items():
+        if not isinstance(ov_val, Mapping):
+            continue
+        _validate_override_fields(ov_key, ov_val, strict=strict_policy, warnings_out=compose_warnings)
+        target_aid = ov_key.split(".", 1)[0]
+        if target_aid not in selected_id_set:
+            _record_override_issue(
+                f"Override target {ov_key!r} does not match any selected atom: {selected_ids}",
+                strict=strict_policy,
+                warnings_out=compose_warnings,
+            )
 
     stages: list[dict[str, Any]] = []
     resolved_engines: dict[str, str] = {}
@@ -396,6 +365,17 @@ def compose_experiment_spec(
         atom_ov = dict(ov_map.get(atom.atom_id) or {})
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
         effective_templates = _expand_atom_stage_templates(atom, atom_ov)
+        valid_suffixes = {t.stage_suffix for t in effective_templates}
+        for ov_key in ov_map:
+            if ov_key.startswith(f"{atom.atom_id}."):
+                suffix = ov_key.split(".", 1)[1]
+                if suffix not in valid_suffixes:
+                    _record_override_issue(
+                        f"Unknown stage_suffix {suffix!r} for atom {atom.atom_id!r}; "
+                        f"supported={sorted(valid_suffixes)}",
+                        strict=strict_policy,
+                        warnings_out=compose_warnings,
+                    )
         prerequisite_errors: dict[str, str] = {}
         for candidate_engine in (LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value):
             for tmpl in effective_templates:
@@ -453,13 +433,16 @@ def compose_experiment_spec(
                 "circuit_breaker_threshold",
                 "worker_processes",
                 "hbm_abort_pct",
+                "retracted_delta_abort_max",
                 "request_timeout_sec",
                 "read_timeout_sec",
                 "ignore_eos",
                 "temperature",
                 "seed",
                 "disable_thinking",
+                "chat_template_kwargs",
                 "warmup_use_cache_salt",
+                "allow_fallback_httpx",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])

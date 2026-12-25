@@ -130,6 +130,7 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "application" / "insight_extractors.py",
             INFERBENCH_ROOT / "application" / "presets.py",
             INFERBENCH_ROOT / "domain" / "atom_registry.py",
+            INFERBENCH_ROOT / "domain" / "execution_policy.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "httpx_engine.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "httpx_transport.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "urllib_transport.py",

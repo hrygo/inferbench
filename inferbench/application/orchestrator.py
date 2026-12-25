@@ -903,7 +903,11 @@ class AutonomousRunUseCase:
         aborted = False
         run_error: Exception | None = None
 
-        run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
+        run_policy = dict(
+            plan.execution_policy
+            or (primary_stage.extra_params or {}).get("execution_policy")
+            or {}
+        )
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
         ignore_acceptance_criteria = bool(run_policy.get("ignore_acceptance_criteria", False))
         stage_cooldown_sec = max(0.0, min(300.0, float(run_policy.get("stage_cooldown_sec", 0.0) or 0.0)))

@@ -30,6 +30,8 @@ def cmd_atoms(args: argparse.Namespace) -> int:
 def cmd_compose(args: argparse.Namespace) -> int:
     from inferbench.application.atom_catalog import compose_experiment_spec
 
+    overrides = json.loads(args.overrides_json) if args.overrides_json else None
+    execution_policy = json.loads(args.execution_policy_json) if args.execution_policy_json else None
     spec = compose_experiment_spec(
         node_id=args.node_id,
         service_id=args.service_id,
@@ -41,6 +43,12 @@ def cmd_compose(args: argparse.Namespace) -> int:
         target_port=int(args.target_port),
         target_urls=tuple(args.target_url or ()),
         name=args.name or None,
+        overrides=overrides,
+        intensity=args.intensity,
+        concurrency_scale=args.concurrency_scale,
+        sample_scale=args.sample_scale,
+        execution_policy=execution_policy,
+        strict_policy=bool(args.strict_policy),
         topology_auto=bool(args.topology_auto),
     )
     if args.output:
@@ -86,5 +94,11 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p_comp.add_argument("--target-port", type=int, default=8000)
     p_comp.add_argument("--target-url", action="append", default=[])
     p_comp.add_argument("--name", default="")
+    p_comp.add_argument("--intensity", choices=["quick", "standard", "heavy"], default="standard")
+    p_comp.add_argument("--concurrency-scale", type=float, default=None)
+    p_comp.add_argument("--sample-scale", type=float, default=None)
+    p_comp.add_argument("--overrides-json", default="", help="JSON mapping of atom_id or atom_id.stage_suffix overrides")
+    p_comp.add_argument("--execution-policy-json", default="", help="JSON ExecutionPolicy object")
+    p_comp.add_argument("--strict-policy", action="store_true", help="Fail fast on unknown execution_policy or override keys")
     p_comp.add_argument("--output", default="")
     p_comp.set_defaults(func=cmd_compose)

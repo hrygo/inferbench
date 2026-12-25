@@ -111,7 +111,7 @@ inferbench-operator（Agent-First 主控编排）
 | `collect_preflight` | `POST /v1/nodes/{node_id}/preflight` | `preflight` | `inferbench-fleet` |
 | `get_bootstrap_command` | `POST /v1/nodes/bootstrap-command` | `bootstrap` | `inferbench-fleet` |
 | `list_atoms` | `GET /v1/catalog/atoms` | `atoms` | `inferbench-loadgen` |
-| `compose_experiment` | `POST /v1/experiments/compose` | `compose` | `inferbench-loadgen` |
+| `compose_experiment` | `POST /v1/experiments/compose` | `compose`（支持 `intensity`/`concurrency_scale`/`sample_scale`/`overrides`/`execution_policy`/`strict_policy`） | `inferbench-loadgen` |
 | `list_experiments` | `GET /v1/experiments` | `experiments` | `inferbench-operator` |
 | `plan_experiment` | `POST /v1/experiments/plan` | `plan` | `inferbench-operator` |
 | `get_experiment` | `GET /v1/experiments/{experiment_id}` | `get-experiment` | `inferbench-operator` |

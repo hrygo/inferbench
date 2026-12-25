@@ -417,9 +417,10 @@ class ExperimentPlan:
     checksum_sha256: str
     created_at: str
     notes: str = ""
+    execution_policy: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_id": self.plan_id,
             "experiment_id": self.experiment_id,
             "plan_version": self.plan_version,
@@ -429,6 +430,9 @@ class ExperimentPlan:
             "created_at": self.created_at,
             "notes": self.notes,
         }
+        if self.execution_policy:
+            out["execution_policy"] = dict(self.execution_policy)
+        return out
 
 
 @dataclass(frozen=True)

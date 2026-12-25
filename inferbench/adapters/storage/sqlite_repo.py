@@ -623,6 +623,7 @@ class SqliteExperimentRepo:
                 plan_id=plan.plan_id, experiment_id=plan.experiment_id, plan_version=version,
                 stages=plan.stages, estimated_duration_sec=plan.estimated_duration_sec,
                 checksum_sha256=plan.checksum_sha256, created_at=plan.created_at, notes=plan.notes,
+                execution_policy=dict(plan.execution_policy or {}),
             )
             conn.execute(
                 "INSERT INTO experiment_plans (plan_id,experiment_id,plan_version,plan_json,estimated_duration_sec,checksum_sha256,created_at) VALUES (?,?,?,?,?,?,?)",
@@ -670,6 +671,7 @@ class SqliteExperimentRepo:
             checksum_sha256=row["checksum_sha256"],
             created_at=row["created_at"],
             notes=str(data.get("notes", "")),
+            execution_policy=dict(data.get("execution_policy") or {}),
         )
 
     def transition_experiment(
