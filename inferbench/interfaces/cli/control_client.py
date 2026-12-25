@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -217,6 +219,73 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
         except urllib.error.URLError as exc:
             raise ControlApiError(0, str(exc.reason)) from exc
 
+    def upload_file_stream(
+        self,
+        path: str,
+        file_path: Path,
+        *,
+        content_type: str = "application/octet-stream",
+        extra_headers: dict[str, str] | None = None,
+        timeout_sec: float = 600.0,
+        chunk_size: int = 1024 * 1024,
+    ) -> Any:
+        """Stream a file to the Control Plane without buffering the entire payload in RAM."""
+        parsed = urllib.parse.urlsplit(f"{self.base_url}{path}")
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ControlApiError(0, f"Unsupported control URL: {self.base_url}")
+        size = file_path.stat().st_size
+        headers = self._headers(extra_headers)
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(size)
+        req_target = parsed.path or "/"
+        if parsed.query:
+            req_target = f"{req_target}?{parsed.query}"
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(parsed.hostname, parsed.port, timeout=timeout_sec)
+        try:
+            conn.putrequest("POST", req_target)
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders()
+            send_exc: OSError | None = None
+            with file_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    try:
+                        conn.send(chunk)
+                    except (BrokenPipeError, ConnectionResetError) as exc:
+                        send_exc = exc
+                        break
+            try:
+                resp = conn.getresponse()
+            except (http.client.HTTPException, OSError) as exc:
+                if send_exc is not None:
+                    raise ControlApiError(0, str(send_exc)) from send_exc
+                raise ControlApiError(0, str(exc)) from exc
+            raw = resp.read().decode("utf-8", errors="replace")
+            if resp.status < 200 or resp.status >= 300:
+                raise ControlApiError(resp.status, raw.strip() or resp.reason)
+            if send_exc is not None:
+                raise ControlApiError(0, str(send_exc)) from send_exc
+            if not raw.strip():
+                return {}
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ControlApiError(resp.status, f"Invalid JSON response: {raw.strip()[:200]}") from exc
+        except ControlApiError:
+            raise
+        except (http.client.HTTPException, OSError) as exc:
+            raise ControlApiError(0, str(exc)) from exc
+        finally:
+            conn.close()
+
     def health(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/health")
 
@@ -298,11 +367,56 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def upload_agent_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
         target_name = (filename or file_path.name).strip()
         qs = urllib.parse.quote(target_name)
-        return self.upload_bytes(
+        return self.upload_file_stream(
             f"/v1/nodes/agent-packages/upload?filename={qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
         )
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/installer-packages")
+
+    def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
+        target_name = (filename or file_path.name).strip()
+        qs = urllib.parse.quote(target_name)
+        return self.upload_file_stream(
+            f"/v1/system/installer-packages/upload?filename={qs}",
+            file_path,
+            extra_headers={"X-Filename": target_name},
+            timeout_sec=600.0,
+        )
+
+    def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/system/platform-upgrade", body=payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/platform-upgrade/status")
+
+    def wait_platform_upgrade(
+        self,
+        *,
+        max_wait: float = 90.0,
+        poll_interval_sec: float = 2.0,
+        allow_idle: bool = True,
+    ) -> dict[str, Any]:
+        """Poll Control Plane platform upgrade status, tolerating restart reconnects."""
+
+        clamped = min(900.0, max(0.5, float(max_wait)))
+        deadline = time.monotonic() + clamped
+        terminal = {"succeeded", "failed", "rolled_back"} | ({"idle"} if allow_idle else set())
+        last_state: dict[str, Any] = {"status": "restarting", "active": True}
+        while True:
+            try:
+                last_state = self.get_platform_upgrade_status()
+                if str(last_state.get("status") or "").lower() in terminal:
+                    return last_state
+            except ControlApiError as exc:
+                if exc.status_code not in (0, 502, 503, 504):
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {**last_state, "timed_out": True}
+            time.sleep(min(max(0.1, float(poll_interval_sec)), remaining))
 
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request_json("POST", "/v1/nodes/ssh-test", body=payload)
@@ -328,24 +442,6 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
 
     def get_upgrade_readiness(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/system/upgrade-readiness")
-
-    def list_installer_packages(self) -> dict[str, Any]:
-        return self.request_json("GET", "/v1/system/installer-packages")
-
-    def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
-        target_name = (filename or file_path.name).strip()
-        qs = urllib.parse.quote(target_name)
-        return self.upload_bytes(
-            f"/v1/system/installer-packages/upload?filename={qs}",
-            file_path.read_bytes(),
-            extra_headers={"X-Filename": target_name},
-        )
-
-    def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self.request_json("POST", "/v1/system/platform-upgrade", body=payload)
-
-    def get_platform_upgrade_status(self) -> dict[str, Any]:
-        return self.request_json("GET", "/v1/system/platform-upgrade/status")
 
     def wait_node_agent_deploy(
         self,

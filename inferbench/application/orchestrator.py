@@ -20,6 +20,7 @@ from inferbench.application.service_leases import (
 )
 from inferbench.application.service_telemetry import (
     check_service_hbm_abort,
+    collect_node_metrics_with_fallback,
     collect_service_telemetry,
 )
 from inferbench.domain.models import (
@@ -1104,7 +1105,12 @@ class AutonomousRunUseCase:
                                 )
                         continue
 
-                    sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                    sample, _ = collect_node_metrics_with_fallback(
+                        node,
+                        transport=self._transport,
+                        explicit_urls=metrics_urls,
+                        service_id=service_id,
+                    )
                     _record_peak(sample)
                     self._artifacts.append_telemetry(run_dir, [sample])
                     self._persist_telemetry_sample(
@@ -1298,7 +1304,12 @@ class AutonomousRunUseCase:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
                     try:
-                        sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                        sample_before, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
                     except Exception as exc:
                         self._report_storage_failure(
                             component="telemetry_pre_stage",
@@ -1494,7 +1505,12 @@ class AutonomousRunUseCase:
                         sample_after = agg_after.records[0].sample
                 elif node is not None:
                     try:
-                        sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
+                        sample_after, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
                     except Exception as exc:
                         self._report_storage_failure(
                             component="telemetry_post_stage",
@@ -1522,7 +1538,7 @@ class AutonomousRunUseCase:
                     svc_updates: dict[str, Any] = {}
                     if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
                         delta = max(0, int(agg_after.engine_retracted_total) - int(agg_before.engine_retracted_total))
-                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta), delta)
+                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), delta)
                     if agg_after.hbm_peak_pct is not None:
                         cur_hbm = normalized.hbm_peak_pct
                         svc_updates["hbm_peak_pct"] = max(float(cur_hbm), float(agg_after.hbm_peak_pct)) if cur_hbm is not None else float(agg_after.hbm_peak_pct)

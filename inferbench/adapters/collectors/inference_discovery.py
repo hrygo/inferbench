@@ -25,6 +25,7 @@ from inferbench.adapters.collectors.container_discovery import discover_unmatche
 from inferbench.adapters.collectors.container_net import netns_http_get as default_netns_http_get
 from inferbench.adapters.collectors.container_net import (
     read_proc_cmdline,
+    read_proc_descendant_pids,
     read_proc_listen_ports,
 )
 from inferbench.adapters.collectors.device_attribution import (
@@ -71,6 +72,7 @@ _ENGINE_DEFAULT_PORTS: Mapping[str, int] = {
     "ollama": 11434,
 }
 _ENGINE_HEALTH_PATHS: Mapping[str, tuple[str, ...]] = {
+    "sglang_router": ("/health", "/readiness", "/liveness"),
     "triton": ("/v2/health/ready", "/health"),
     "trtllm": ("/v2/health/ready", "/health"),
     "ollama": ("/api/tags", "/health"),
@@ -112,7 +114,19 @@ def _default_http_get(url: str, timeout_sec: float) -> tuple[int, str]:
 
 def _detect_engine_and_role(cmdline_text: str, process_name: str) -> tuple[str, str]:
     low = f"{process_name} {cmdline_text}".lower()
-    if any(k in low for k in ("sglang_router", "sglang-router", "mini_lb", "pd_router")):
+    if any(
+        k in low
+        for k in (
+            "sglang_router",
+            "sglang-router",
+            "sgl-router",
+            "sgl_router",
+            "sglang.router",
+            "launch_router",
+            "mini_lb",
+            "pd_router",
+        )
+    ):
         return "sglang_router", "router"
     if any(k in low for k in ("mindie-motor-coordinator", "ms_coordinator", "ms_controller")):
         return "mindie", "coordinator"
@@ -653,7 +667,52 @@ def _container_inference_pairs(
             device_attribution_source=attr_src,
             serving_port_hint=primary,
         )
-        pairs.append((inst, container))
+        # Co-located engine/router processes in the same Pod netns (e.g. a shell
+        # entrypoint that starts sglang worker and sglang_router together) share
+        # the container PID namespace; lift each listening inference child into
+        # its own instance so both serving ports are probed and role-tagged.
+        instances: list[InferenceServiceInstance] = [inst]
+        index_by_port = {primary: 0}
+        for child_pid in read_proc_descendant_pids(fs_root, int(container.pid)):
+            child_cmd = read_proc_cmdline(fs_root, child_pid)
+            if not child_cmd:
+                continue
+            child_engine, _child_role = _detect_engine_and_role(" ".join(child_cmd), "")
+            if child_engine == "unknown":
+                continue
+            child_flags, _child_multi = _parse_flag_values(child_cmd)
+            child_port = _parse_int(child_flags.get("--port") or child_flags.get("--http-port"))
+            if not child_port or not 1 <= child_port <= 65535:
+                continue
+            if not container.host_network and child_port not in listen_ports:
+                continue
+            child_env = read_proc_safe_env(child_pid, fs_root=fs_root)
+            child_devs, child_attr = attribute_instance_devices(
+                pid=child_pid, container=container, env_vars=child_env,
+                smi_pid_map=smi_pid_map, fs_root=fs_root,
+            )
+            child_inst = analyze_inference_process(
+                node_id=node_id,
+                host_ip=host_ip,
+                port=child_port,
+                pid=child_pid,
+                process_name=Path(child_cmd[0]).name or container.name or container.container_id,
+                raw_cmdline=child_cmd,
+                container=container,
+                env_vars=child_env,
+                extra_ports=tuple(p for p in listen_ports if p != child_port),
+                model_hints=model_hints,
+                cluster_hint_override=cluster_hint,
+                physical_device_indices=child_devs,
+                device_attribution_source=child_attr,
+                serving_port_hint=child_port,
+            )
+            if child_port in index_by_port:
+                instances[index_by_port[child_port]] = child_inst
+            else:
+                index_by_port[child_port] = len(instances)
+                instances.append(child_inst)
+        pairs.extend((item, container) for item in instances)
     return pairs
 
 

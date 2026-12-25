@@ -41,6 +41,7 @@ HANDOFF_FILE=""
 FINALIZE_HANDOFF=""
 ROLLBACK_HANDOFF=""
 FORCE_RESTART_RUNNING="0"
+PLATFORM_UPGRADE_ID=""
 ROLLBACK_ARMED="0"
 BACKUP_COMPLETE="0"
 CURRENT_SWITCHED="0"
@@ -99,6 +100,7 @@ Options:
   --version <ID>                Release directory identifier
   --allow-non-root              Permit custom non-root install paths
   --force-restart-running       Override fail-closed upgrade readiness gate
+  --platform-upgrade-id <ID>    Platform upgrade job ID for self-upgrade gate bypass
   --defer-finalize              Delay Agent-bank seeding until --finalize-handoff
   --handoff-file <PATH>         Persist transaction metadata for All-in-One coordination
   --finalize-handoff <PATH>     Seed Agent packages and prune after Agent verification
@@ -990,6 +992,7 @@ while [[ $# -gt 0 ]]; do
     --version) require_arg "$1" "${2:-}"; VERSION="$2"; shift 2 ;;
     --allow-non-root) ALLOW_NON_ROOT="1"; shift 1 ;;
     --force-restart-running) FORCE_RESTART_RUNNING="1"; shift 1 ;;
+    --platform-upgrade-id) require_arg "$1" "${2:-}"; PLATFORM_UPGRADE_ID="$2"; shift 2 ;;
     --defer-finalize) DEFER_FINALIZE="1"; shift 1 ;;
     --handoff-file) require_arg "$1" "${2:-}"; HANDOFF_FILE="$2"; shift 2 ;;
     --finalize-handoff) require_arg "$1" "${2:-}"; FINALIZE_HANDOFF="$2"; shift 2 ;;
@@ -1133,6 +1136,10 @@ case "$SERVICE_MANAGER" in
 esac
 if ! [[ "$KEEP_RELEASES" =~ ^[0-9]+$ ]] || (( KEEP_RELEASES < 1 )); then
   echo "ERROR: --keep-releases must be a positive integer, got: ${KEEP_RELEASES}" >&2
+  exit 2
+fi
+if [[ -n "$PLATFORM_UPGRADE_ID" ]] && ! [[ "$PLATFORM_UPGRADE_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]]; then
+  echo "ERROR: --platform-upgrade-id must match [A-Za-z0-9_-]{1,64}, got: ${PLATFORM_UPGRADE_ID}" >&2
   exit 2
 fi
 
@@ -1481,16 +1488,19 @@ control_upgrade_gate() {
     return 0
   fi
   local gate_out="" gate_rc=0
+  export CONTROL_GATE_UPGRADE_ID="${PLATFORM_UPGRADE_ID:-}"
   gate_out="$(CONTROL_GATE_TOKEN="$gate_token" "$RUNTIME_PYTHON" - "http://127.0.0.1:${gate_port}/v1/system/upgrade-readiness" <<'PY'
 import json, os, sys, urllib.error, urllib.request
 token = os.environ.get("CONTROL_GATE_TOKEN", "")
+self_upgrade_id = os.environ.get("CONTROL_GATE_UPGRADE_ID", "").strip()
 request = urllib.request.Request(
     sys.argv[1],
     headers={"Accept": "application/json", "X-Cluster-Token": token},
     method="GET",
 )
 try:
-    with urllib.request.urlopen(request, timeout=5.0) as resp:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(request, timeout=5.0) as resp:
         if resp.status != 200:
             print(f"HTTP {resp.status}")
             raise SystemExit(2)
@@ -1505,6 +1515,15 @@ for key in ("running_experiments", "active_rollouts", "active_deployments", "act
     items = data.get(key) or []
     if items:
         parts.append(f"{key}={len(items)}")
+if (
+    not parts
+    and self_upgrade_id
+    and data.get("platform_upgrade_active") is True
+    and str(data.get("active_platform_upgrade_id") or "").strip() == self_upgrade_id
+):
+    raise SystemExit(0)
+if data.get("platform_upgrade_active") is True:
+    parts.append("platform_upgrade_active=1")
 print("in-flight work: " + (", ".join(parts) or "reported not ready"))
 raise SystemExit(1)
 PY
