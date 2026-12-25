@@ -44,6 +44,7 @@ guardrail_policy:                       # 只紧不松（不可放宽系统底�
     s2b_hot_cache_hit_rate: {green_min: 0.90, yellow_min: 0.85}
     s3_short_ttft_p95_regression_pct: {green_max: 20.0, yellow_max: 20.0}
   noise_floor_pct: 3.0
+  expected_retractions: null              # null=按 profile 推导；true/false=显式声明/恢复严格门禁
 comparability_policy:
   require_same_suite_checksum: true
   require_same_hardware_class_fingerprint: true

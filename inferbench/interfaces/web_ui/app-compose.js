@@ -491,7 +491,7 @@ function validateComposeInputs(p) {
     [ui.polReqRetries, "瞬态请求重试", 0, 5],
     [ui.polCbThresh, "连续失败熔断阈值", 3, 100],
     [ui.polWarmup, "预热请求数", 0, 16],
-    [ui.polHbmAbort, "HBM 红线熔断 (%)", 70, 99]
+    [ui.polHbmAbort, "HBM 动态红线熔断 (%)", 70, 99]
   ];
   for (const [el, label, minV, maxV] of policyChecks) {
     if (!el) continue;
@@ -504,10 +504,10 @@ function validateComposeInputs(p) {
     }
   }
   const criteriaChecks = [
-    [ui.critHbmLimit, "HBM 上限 (%)", 10, 100, false],
+    [ui.critHbmLimit, "HBM 动态占用上限 (%)", 10, 100, false],
     [ui.critTpotLimit, "TPOT P95 上限 (ms)", 1, 10000, false],
     [ui.critErrorMax, "允许最大错误数", 0, 100000, false],
-    [ui.critRamLimit, "RAM 上限 (%)", 10, 100, true],
+    [ui.critRamLimit, "RAM 动态占用上限 (%)", 10, 100, true],
     [ui.critTtftLimit, "TTFT P95 上限 (ms)", 1, 600000, true],
     [ui.critMinTps, "最低输出吞吐 (tok/s)", 0.1, 1000000, true],
     [ui.critRetractedMax, "允许最大回退数", 0, 100000, true],

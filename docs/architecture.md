@@ -99,7 +99,7 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 - Node Agent 的 `TelemetrySample` 覆盖单卡明细 `cards`（`CardTelemetry`）、卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标，主机 CPU 字段统一为 `cpu_util_pct`。
 - `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、按 `listening_ports` 与拓扑发现的引擎 `/metrics` 端点自动发现本地指标；端点归属容器 netns 时先在该 netns 内抓取，失败再回退宿主 HTTP），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
 - Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
-- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
+- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。HBM/RAM 告警基于相对预留地板/前一样本的新增压力，静态预占本身不触发；KV 占用告警仅在与排队/回压同时出现时触发；`card_util_imbalance_pct >= 25` 仅在阶段上下文证明成员角色对称（同一角色，非 PD/disaggregated 混部）、硬件同构且无局部分卡作用域裁剪，并且样本处于有效负载窗口（卡均利用率达到活跃阈值，或存在运行/排队请求）时告警；空闲、异构、非对称角色或缺少上下文的心跳样本不触发卡间不均衡告警；`hw_health_ok=false` 与采集器异常继续直接告警。
 - 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供脱敏分析包导出与 Warehouse 入库）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
 
 ## 节点与推理拓扑
@@ -118,11 +118,19 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 | 门禁 | 阈值 |
 |---|---|
 | `error_count` | `== 0` |
-| `retracted_delta` | `== 0` |
+| `retracted_delta` | 普通 profile `== 0`；预期驱逐实验仅记录，不判 FAIL（可显式覆盖） |
 | `ttft_gt_120s_count` | `== 0`（`TTFT_HARD_TIMEOUT_MS = 120000`） |
-| `hbm_peak_pct` | `<= 92%`（实时红线 `HBM_LIVE_ABORT_PCT = 95%` 触发中止） |
-| `ram_peak_pct` | `<= 85%` |
+| `hbm_peak_pct` | 动态压力 `<= 92%`（扣除基线/静态预留后占剩余显存余量；实时动态红线 `HBM_LIVE_ABORT_PCT = 95%` 触发中止） |
+| `ram_peak_pct` | 动态压力 `<= 85%`（扣除基线/静态预留后占剩余内存余量） |
 | `tpot_p95_ms` | `<= 45 ms` |
+
+`inferbench/domain/memory_policy.py` 先用阶段前实测基线 `hbm_baseline_pct` / `ram_baseline_pct` 与声明静态预留（SGLang `--mem-fraction-static`、vLLM `--gpu-memory-utilization` 推导的 `hbm_static_reserved_pct`）取最大作为占用地板，再以超出地板的新增占用除以剩余余量计算动态压力；`NormalizedBenchResult` 同时保留原始峰值与 `hbm_live_pct` / `ram_live_pct` 供 UI 说明。无预留上下文时退化为原始绝对值语义；有上下文且增长显著时保留近满容量绝对上限复核。静态预留本身不再触发 HBM/RAM 门禁 FAIL、P0 守卫、S1 候选失败、实时熔断或遥测告警。
+
+`retracted_delta` 采用三态意图策略：普通 profile 默认严格 `== 0`，实时监控在增量大于允许上限时触发 `RETRACTED_DELTA` 熔断；`kv_cache_eviction_thrash` 等预期驱逐 profile 默认只记录观测值，不因回退判 FAIL 或立即熔断。显式 `acceptance_criteria.expected_retractions=false`（可配 `retracted_delta_max`）恢复严格阈值；单独显式提供 `retracted_delta_max` 也会启用严格有界阈值（显式 `expected_retractions=null/true` 仍按意图推导/观察）；显式 `true` 可把其他自定义驱逐实验声明为预期；Study 的 `GuardrailPolicy` 提供同名顶层三态字段（默认 `null` 按 profile 推导）；`execution_policy.retracted_delta_abort_max` 可单独指定实时熔断允许的增量上限。
+
+`ignore_acceptance_criteria` 只影响验收门禁判定，不关闭后台实时安全熔断；实际生效的 HBM/回退熔断阈值由阶段执行策略决定。
+
+`env_probe` profile 使用独立轻量门禁 `evaluate_env_probe_gate`：只核验探活连通性（无探活错误且至少一个成功探活）、Agent 健康状态、模型探测结果（至少一个端点/模型可用）与采集器健康，不套用 HBM/RAM、TTFT/TPOT、吞吐或 `retracted_delta` 等性能/硬件验收阈值，也不因环境常驻占用或后台噪声导致预处理阶段失败。
 
 S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_count` / `retracted_delta` / `ttft_gt_120s_count` / `hbm_peak_pct` 后，还要求：
 

@@ -217,6 +217,8 @@ def _normalize_execution_policy(
     for key, lo, hi in float_bounds:
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, float(src[key])))
+    if src.get("retracted_delta_abort_max") is not None and str(src.get("retracted_delta_abort_max")).strip() != "":
+        policy["retracted_delta_abort_max"] = max(0, min(100_000, int(src["retracted_delta_abort_max"])))
     if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
         rr = float(src["request_rate"])
         if rr > 0:

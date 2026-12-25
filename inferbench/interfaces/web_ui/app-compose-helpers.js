@@ -183,8 +183,8 @@ const CRITERIA_PRESETS = {
 };
 const CRITERIA_SECONDARY_KEYS = new Set(["ram_peak_pct_limit", "ttft_p95_ms_limit", "min_agg_output_tps", "retracted_delta_max", "ttft_gt_120s_max"]);
 const CRITERIA_SHORT_LABELS = {
-  hbm_peak_pct_limit: "HBM≤",
-  ram_peak_pct_limit: "RAM≤",
+  hbm_peak_pct_limit: "HBM动态≤",
+  ram_peak_pct_limit: "RAM动态≤",
   tpot_p95_ms_limit: "TPOT≤",
   ttft_p95_ms_limit: "TTFT≤",
   min_agg_output_tps: "TPS≥",
@@ -265,7 +265,7 @@ function syncPolicyUi() {
   if (pol.transient_retry_max !== DEFAULT_EXECUTION_POLICY.transient_retry_max) polDiffs.push("瞬态重试 " + pol.transient_retry_max + " 次");
   if (pol.circuit_breaker_threshold !== DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold) polDiffs.push("熔断阈值 " + pol.circuit_breaker_threshold);
   if (pol.warmup_requests !== DEFAULT_EXECUTION_POLICY.warmup_requests) polDiffs.push("预热 " + pol.warmup_requests);
-  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {

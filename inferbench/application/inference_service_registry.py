@@ -18,6 +18,7 @@ from inferbench.domain.inference_service import (
     TargetKind,
     canonical_service_id,
 )
+from inferbench.domain.memory_policy import extract_static_reservation_pct
 from inferbench.domain.routing_policy import DP_ROUTING_OWNERS
 from inferbench.domain.targeting import normalize_endpoint_origin
 from inferbench.ports.services import InferenceServiceRepoPort, ServiceConflictError
@@ -247,11 +248,15 @@ class InferenceServiceRegistry:
             models: list[str] = list(dict.fromkeys(str(m) for m in (cluster.get("models") or ()) if str(m).strip()))
             has_router = bool(cluster.get("router_ids"))
             dp_size = 1
+            member_static_reserved: dict[str, float] = {}
 
             for iid in sorted(member_ids):
                 inst = instances_by_id.get(iid) or {}
                 node_id = str(inst.get("node_id") or "").strip()
                 role = str(inst.get("role") or "unified").strip().lower()
+                reserved_pct = extract_static_reservation_pct(inst)
+                if node_id and reserved_pct is not None:
+                    member_static_reserved[node_id] = max(member_static_reserved.get(node_id, 0.0), reserved_pct)
                 if role in ("router", "coordinator"):
                     has_router = True
                 par = inst.get("parallelism") or {}
@@ -333,6 +338,9 @@ class InferenceServiceRegistry:
                 "models": models,
                 "members": [m.to_dict() for m in members],
             }
+            if member_static_reserved:
+                discovered_snapshot["hbm_static_reserved_pct"] = max(member_static_reserved.values())
+                discovered_snapshot["member_hbm_static_reserved_pct"] = dict(member_static_reserved)
             overrides = dict(existing.user_overrides) if existing else {}
             display_name = str(overrides.get("display_name") or default_name).strip() or default_name
             eff_kind_raw = str(overrides.get("target_kind") or default_kind.value).strip()

@@ -665,10 +665,16 @@ class TelemetrySample:
     hbm_used_gib: float | None = None
     hbm_total_gib: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
     card_util_avg_pct: float | None = None
     card_util_min_pct: float | None = None
     card_util_max_pct: float | None = None
     card_util_imbalance_pct: float | None = None
+    # Alert context: imbalance is actionable only for a symmetric-role service/node
+    # during an active-load window. None means the caller did not supply that proof.
+    card_role_symmetric: bool | None = None
+    card_load_active: bool | None = None
     card_temp_max_c: float | None = None
     card_power_total_w: float | None = None
     card_clock_avg_mhz: float | None = None
@@ -676,6 +682,8 @@ class TelemetrySample:
     host_ram_used_gib: float | None = None
     host_ram_total_gib: float | None = None
     host_ram_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
     cpu_util_pct: float | None = None
     net_err_total: int | None = None
     net_drop_total: int | None = None
@@ -840,7 +848,13 @@ class NormalizedBenchResult:
     single_stream_tps: float | None = None
     cache_hit_rate: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
+    hbm_live_pct: float | None = None
     ram_peak_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
+    ram_live_pct: float | None = None
     retracted_delta: int | None = 0
     ttft_gt_120s_count: int | None = 0
     finish_length_count: int | None = 0
@@ -893,7 +907,13 @@ class NormalizedBenchResult:
             "single_stream_tps",
             "cache_hit_rate",
             "hbm_peak_pct",
+            "hbm_baseline_pct",
+            "hbm_static_reserved_pct",
+            "hbm_live_pct",
             "ram_peak_pct",
+            "ram_baseline_pct",
+            "ram_static_reserved_pct",
+            "ram_live_pct",
         ):
             if opt_float in values and values[opt_float] is not None:
                 values[opt_float] = float(values[opt_float])
