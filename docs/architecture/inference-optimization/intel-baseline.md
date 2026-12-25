@@ -26,6 +26,7 @@
 | 指标 | 结果 |
 |---|---:|
 | 通过率 | 91.2%（456/500） |
+| 智力分数（`intel_score`，0–100） | 91.2（`round(pass_rate × 100, 2)`） |
 | HTTP 正常 | 500/500 |
 | 截断 | 0 |
 | 空回答 | 0 |
@@ -119,6 +120,6 @@
 
 1. 后续内网模型对比以本题库版本（`builtin-500-v1`）和 `content_sha256` 为锚点；题库内容或判分器变化时新建基线，不覆盖本记录。
 2. 直接比较时复用相同协议：`temperature=0.0`、`seed=42`、`thinking_budget=256`、`max_tokens=2048`、`concurrency=1`、`IntelSandboxScorer v2.4`。
-3. 主指标为 `pass_rate`，同时对照 8 个能力维度、4 个难度档、判分器和类别 breakdown；逐题通过情况见 [intel-baseline-cases.csv](./intel-baseline-cases.csv)。
+3. 主指标为 `pass_rate` 与百分制 `intel_score = round(pass_rate × 100, 2)`（本基线为 91.2），同时对照 8 个能力维度（含分维度 `pass_rate`）、4 个难度档、判分器和类别 breakdown；逐题通过情况见 [intel-baseline-cases.csv](./intel-baseline-cases.csv)。
 4. 题目原文、标准答案与隐藏测试见 [intel-question-bank-500.csv](./intel-question-bank-500.csv)；本基线不保存模型原始回答正文。
 5. 本次仅记录 Qwen4 完整基线；Muse 未完成，不纳入基线。

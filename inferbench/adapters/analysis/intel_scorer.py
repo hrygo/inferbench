@@ -2,6 +2,11 @@
 
 The sandbox executes model-produced Python only when explicitly enabled. All callers
 receive structured counts; HTTP completion is never conflated with task quality.
+
+``intel_score`` is a 0-100 percentage score defined as
+``round(pass_rate * 100, 2)`` where ``pass_rate = passed / total``; it is ``None``
+when no records are scored. Each ``dimensions`` bucket reports the same
+``total`` / ``passed`` / ``pass_rate`` shape.
 """
 
 from __future__ import annotations
@@ -328,7 +333,16 @@ class IntelSandboxScorer:
                 parity_mismatches += 1
 
         rate = round(passed / total, 4) if total else None
+        intel_score = round(rate * 100.0, 2) if rate is not None else None
         coded_rate = round(coded_passed / coded_count, 4) if coded_count else None
+        dimension_breakdown = {
+            name: {
+                "total": bucket["total"],
+                "passed": bucket["passed"],
+                "pass_rate": round(bucket["passed"] / bucket["total"], 4) if bucket["total"] else None,
+            }
+            for name, bucket in by_dim.items()
+        }
         difficulty_breakdown = {
             name: {
                 "total": bucket["total"],
@@ -370,6 +384,7 @@ class IntelSandboxScorer:
             "total": total,
             "passed": passed,
             "pass_rate": rate,
+            "intel_score": intel_score,
             "total_count": total,
             "http_ok_count": http_ok_count,
             "passed_count": passed,
@@ -378,7 +393,7 @@ class IntelSandboxScorer:
             "truncated_count": truncated_count,
             "empty_content_count": empty_content_count,
             "think_tag_leak_count": think_tag_leak_count,
-            "dimensions": by_dim,
+            "dimensions": dimension_breakdown,
             "dimension_labels": {
                 dim: INTEL_DIMENSION_LABELS.get(dim, dim) for dim in sorted(by_dim)
             },
