@@ -97,6 +97,75 @@ def normalize_chat_url(base_url: str) -> str:
     return f"{u}/chat/completions" if u.endswith("/v1") else f"{u}/v1/chat/completions"
 
 
+def resolve_endpoint_url(base_url: str, endpoint_path: str = "") -> str:
+    """Resolve an explicit API endpoint path (e.g. ``/v1/embeddings``, ``/v1/rerank``) safely."""
+    ep = str(endpoint_path or "").strip()
+    if not ep:
+        return normalize_chat_url(base_url)
+    u = base_url.rstrip("/")
+    for suffix in ("/v1/chat/completions", "/v1/completions", "/v1/embeddings", "/v1/rerank", "/v1"):
+        if u.endswith(suffix):
+            u = u[: -len(suffix)]
+            break
+    if not ep.startswith("/"):
+        ep = "/" + ep
+    return f"{u}{ep}"
+
+
+def parse_non_stream_json_response(
+    endpoint_path: str,
+    raw_text: str,
+) -> tuple[bool, int, int, str]:
+    """Parse non-streaming ``/v1/embeddings`` or ``/v1/rerank`` JSON payload.
+
+    Returns ``(valid, prompt_tokens, output_tokens, err_code)``.
+    """
+    try:
+        obj = json.loads(raw_text)
+    except (ValueError, TypeError):
+        return False, 0, 0, "INVALID_JSON"
+    if not isinstance(obj, dict):
+        return False, 0, 0, "INVALID_JSON"
+    usage = obj.get("usage") if isinstance(obj.get("usage"), dict) else {}
+    p_tok = int(usage.get("prompt_tokens") or usage.get("total_tokens") or 0)
+    if endpoint_path == "/v1/embeddings":
+        data = obj.get("data")
+        if not isinstance(data, list):
+            return False, p_tok, 0, "INVALID_EMBEDDING_PAYLOAD"
+        return True, p_tok, max(1, len(data)), ""
+    if endpoint_path == "/v1/rerank":
+        rows = obj.get("results") if isinstance(obj.get("results"), list) else obj.get("data")
+        if not isinstance(rows, list):
+            return False, p_tok, 0, "INVALID_RERANK_PAYLOAD"
+        return True, p_tok, max(1, len(rows)), ""
+    return True, p_tok, max(0, int(usage.get("completion_tokens") or 0)), ""
+
+
+def append_logprob_steps(target: list[dict[str, Any]], raw_logprobs: Any) -> None:
+    """Extract normalized token ``top_logprobs`` items from one SSE chunk."""
+    if not isinstance(raw_logprobs, dict):
+        return
+    content = raw_logprobs.get("content")
+    if not isinstance(content, list):
+        return
+    for item in content:
+        if not isinstance(item, dict):
+            continue
+        top = item.get("top_logprobs")
+        norm_top: list[dict[str, Any]] = []
+        if isinstance(top, list):
+            for cand in top[:5]:
+                if isinstance(cand, dict) and cand.get("token") is not None and cand.get("logprob") is not None:
+                    norm_top.append({"token": str(cand["token"]), "logprob": float(cand["logprob"])})
+        target.append(
+            {
+                "token": str(item.get("token") or ""),
+                "logprob": float(item["logprob"]) if isinstance(item.get("logprob"), (int, float)) else None,
+                "top_logprobs": norm_top,
+            }
+        )
+
+
 def prompt_sha256(payload: dict[str, Any]) -> str:
     raw = json.dumps(
         payload.get("messages") or payload.get("prompt") or "",
@@ -149,6 +218,8 @@ def request_body_with_flags(
 ) -> tuple[dict[str, Any], bool]:
     """Return (payload_copy, injected_stream_options) with streaming usage and chat-template kwargs."""
     extra = extra_params or {}
+    if "messages" not in payload and "prompt" not in payload and payload.get("stream") is not True:
+        return payload, False
     body: dict[str, Any] | None = None
     injected_stream_options = False
     if not disable_stream_options and payload.get("stream") and "stream_options" not in payload:

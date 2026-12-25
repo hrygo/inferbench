@@ -1,4 +1,4 @@
-"""Standard profiles: smoke, embedding_rerank, soak, and tp_quality_probe."""
+"""Standard chat profiles: smoke and long_context."""
 
 from __future__ import annotations
 

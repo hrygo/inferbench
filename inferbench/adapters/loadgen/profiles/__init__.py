@@ -1,4 +1,4 @@
-"""Registry of all built-in custom benchmark profiles."""
+"""Registry of all built-in MECE benchmark profiles and controlled deprecated aliases."""
 
 from inferbench.adapters.loadgen.httpx_engine import ProfileBuilder
 from inferbench.adapters.loadgen.profiles.ab import build_ab_requests
@@ -22,23 +22,32 @@ from inferbench.adapters.loadgen.profiles.extended_profiles import (
     build_structured_json_constrained_requests,
 )
 from inferbench.adapters.loadgen.profiles.intel import build_intel_requests
+from inferbench.adapters.loadgen.profiles.mece_profiles import (
+    build_disaggregated_pd_transfer_requests,
+    build_embedding_rerank_requests,
+    build_multi_lora_adapter_switch_requests,
+    build_slo_knee_point_finder_requests,
+)
 from inferbench.adapters.loadgen.profiles.parity import build_parity_requests
 from inferbench.adapters.loadgen.profiles.standard import build_standard_requests
-from inferbench.adapters.loadgen.profiles.zipf_multiturn import build_zipf_multiturn_requests
 
-BUILTIN_PROFILES: dict[str, ProfileBuilder] = {
+# Controlled backward-compatibility aliases (NOT counted in BUILTIN_PROFILES / MECE catalog).
+DEPRECATED_PROFILE_ALIASES: dict[str, str] = {
+    "soak": "soak_endurance",
+    "tp_quality_probe": "tool_call_gate",
+    "prefix_cache_zipf": "kv_cache_eviction_thrash",
+}
+
+CANONICAL_PROFILES: dict[str, ProfileBuilder] = {
     "ab": build_ab_requests,
     "coding_long_horizon": build_coding_long_horizon_requests,
     "conversation_replay": build_conversation_replay_requests,
-    "prefix_cache_zipf": build_zipf_multiturn_requests,
     "parity": build_parity_requests,
     "intel": build_intel_requests,
     "smoke": build_standard_requests,
-    "embedding_rerank": build_standard_requests,
-    "soak": build_standard_requests,
-    "tp_quality_probe": build_standard_requests,
+    "embedding_rerank": build_embedding_rerank_requests,
     "long_context": build_standard_requests,
-    # Design v1.2 atomic profiles (thin gap profiles + httpx zero-dep fallbacks)
+    # Design v1.2 atomic profiles
     "prefix_cold_warm": build_prefix_cold_warm_requests,
     "prefix_ratio_matrix": build_prefix_ratio_matrix_requests,
     "coding_branching_tree": build_coding_branching_tree_requests,
@@ -53,6 +62,30 @@ BUILTIN_PROFILES: dict[str, ProfileBuilder] = {
     "poisson_burst_arrival": build_poisson_burst_arrival_requests,
     "structured_json_constrained": build_structured_json_constrained_requests,
     "soak_endurance": build_soak_endurance_requests,
+    # Design v1.4 MECE orthogonal profiles (Issue #120)
+    "disaggregated_pd_transfer": build_disaggregated_pd_transfer_requests,
+    "slo_knee_point_finder": build_slo_knee_point_finder_requests,
+    "multi_lora_adapter_switch": build_multi_lora_adapter_switch_requests,
 }
 
-__all__ = ["BUILTIN_PROFILES"]
+BUILTIN_PROFILES: dict[str, ProfileBuilder] = dict(CANONICAL_PROFILES)
+
+
+def resolve_profile_name(profile: str) -> tuple[str, str | None]:
+    """Resolve a profile name, returning ``(canonical_profile, deprecation_warning)``."""
+    raw = str(profile or "").strip()
+    target = DEPRECATED_PROFILE_ALIASES.get(raw)
+    if target:
+        return (
+            target,
+            f"profile '{raw}' is deprecated; migrate to canonical profile '{target}'",
+        )
+    return raw, None
+
+
+__all__ = [
+    "BUILTIN_PROFILES",
+    "CANONICAL_PROFILES",
+    "DEPRECATED_PROFILE_ALIASES",
+    "resolve_profile_name",
+]

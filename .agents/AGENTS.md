@@ -105,7 +105,7 @@ flowchart LR
 |---|---|---|---|
 | 首次接入、`client.env`（`0600`）环境变量初始化、`/v1/me` 身份核验与 Skills 配置 | `inferbench-onboarding` | 非管理员 / 新用户 | `/v1/me` 返回身份并按角色进入后续技能 |
 | 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（完整实验闭环） | 实验完成或续接命令明确，产出可下载 `handback_v2` |
-| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
+| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/25 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
 | 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（完整实验闭环） | `study-validate` 通过的 DRAFT 或完整记分卡/采纳结论 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹与告警事件（采样器启停仅管理员） | `inferbench-observability` | 通用（写操作仅管理员） | 实时 HBM/KV/吞吐与告警核对结论 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图（强制刷新仅管理员） | `inferbench-topology` | 通用（写操作仅管理员） | `topology-global` / `topology-changes` 实时事实证据 |

@@ -80,11 +80,13 @@ class PlanExperimentUseCase:
         service_repo: InferenceServiceRepoPort | None = None,
         control_engine_checker: Callable[[LoadGenEngine], tuple[bool, str]] | None = None,
         known_profiles: frozenset[str] | None = None,
+        deprecated_profile_aliases: Mapping[str, str] | None = None,
     ) -> None:
         self._repo = repo
         self._service_repo = service_repo
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
+        self._deprecated_profile_aliases = dict(deprecated_profile_aliases or {})
 
     @staticmethod
     def _reject_draining(node: Node) -> None:
@@ -343,6 +345,12 @@ class PlanExperimentUseCase:
             self._service_repo.purge_expired_lease_scopes(now_iso)
 
         for st in stages:
+            alias_target = self._deprecated_profile_aliases.get(st.profile)
+            if alias_target:
+                warnings.append(
+                    f"stage '{st.stage_name}' uses deprecated profile '{st.profile}'; "
+                    f"migrate to canonical profile '{alias_target}'"
+                )
             if st.service_id:
                 st_resolved, local_node = self._resolve_service_stage(st, now_iso=now_iso, warnings=warnings)
                 self._validate_engine(st_resolved, local_node=local_node)

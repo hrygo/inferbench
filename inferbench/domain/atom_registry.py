@@ -157,6 +157,49 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         required_traffic_patterns=("soak_duration_rolling_windows", "circuit_breaker_retry"),
         insight_extractor="soak",
     ),
+    AtomDeclaration(
+        atom_id="conversation_trace_replay",
+        primary_profile="conversation_replay",
+        routing_sensitivity="session_affinity_required",
+        required_traffic_patterns=("conversation_trace_replay", "per_request_traces"),
+    ),
+    AtomDeclaration(
+        atom_id="numeric_logprob_parity",
+        primary_profile="parity",
+        routing_sensitivity="functional_only",
+        required_traffic_patterns=("numeric_logprob_parity", "response_capture"),
+        response_validator="parity",
+        insight_extractor="parity",
+        capture_responses=True,
+    ),
+    AtomDeclaration(
+        atom_id="embedding_rerank_throughput",
+        primary_profile="embedding_rerank",
+        routing_sensitivity="stateless_load",
+        required_traffic_patterns=("embedding_rerank_protocol",),
+        insight_extractor="embedding_rerank",
+    ),
+    AtomDeclaration(
+        atom_id="disaggregated_pd_transfer",
+        primary_profile="disaggregated_pd_transfer",
+        routing_sensitivity="stateless_load",
+        required_traffic_patterns=("disaggregated_pd_transfer", "template_split_traces"),
+        insight_extractor="pd_disaggregation",
+    ),
+    AtomDeclaration(
+        atom_id="slo_knee_point_finder",
+        primary_profile="slo_knee_point_finder",
+        routing_sensitivity="stateless_load",
+        required_traffic_patterns=("slo_knee_adaptive_search", "goodput_slo"),
+        insight_extractor="slo_knee",
+    ),
+    AtomDeclaration(
+        atom_id="multi_lora_adapter_switch",
+        primary_profile="multi_lora_adapter_switch",
+        routing_sensitivity="stateless_load",
+        required_traffic_patterns=("multi_lora_adapter_switch", "template_split_traces"),
+        insight_extractor="multi_lora",
+    ),
 )
 
 ATOM_DECLARATIONS: Mapping[str, AtomDeclaration] = MappingProxyType(

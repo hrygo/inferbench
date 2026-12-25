@@ -1,10 +1,11 @@
-"""Reuse-first Atomic Experiment Catalog & Composable Scenario Builder (Design v1.2).
+"""Reuse-first Atomic Experiment Catalog & Composable Scenario Builder (Design v1.4 MECE).
 
-Provides 13 high-value atomic experiments across 7 tuning dimensions and 5 pre-built
+Provides 25 MECE atomic experiments across 10 tuning dimensions and 8 pre-built
 scenario recipes tailored for LLM inference optimization (with focus on long-horizon
-coding agents). Supports `engine="auto"` resolution that prefers mature external
-engines (`evalscope`, `sglang_bench`, `vllm_bench`) when available and gracefully
-falls back to the zero-dependency built-in `httpx` runner.
+coding agents, disaggregated P/D, SLO knee search, and multi-LoRA switching). Supports
+`engine="auto"` resolution that prefers mature external engines (`evalscope`,
+`sglang_bench`, `vllm_bench`) when available and gracefully falls back to the
+zero-dependency built-in `httpx` runner.
 """
 
 from __future__ import annotations

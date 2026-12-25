@@ -1,18 +1,20 @@
 # Profile、原子实验、场景配方与预设速查
 
-## 1. 24 个内置 Profile（+ 零压测 `env_probe`）
+## 1. 24 个内置 Profile（+ 零压测 `env_probe`，100% MECE）
+
+> 历史别名（仅受控兼容并输出弃用告警，不计入 `BUILTIN_PROFILES`）：`soak` → `soak_endurance`、`tp_quality_probe` → `tool_call_gate`、`prefix_cache_zipf` → `kv_cache_eviction_thrash`。
 
 | 分类 | Profile | 典型用途 |
 |---|---|---|
 | 探活/冒烟 | `env_probe`（非 `BUILTIN_PROFILES`）、`smoke` | 零压测探活 `/v1/models` 与基线遥测；低并发首字与非空正文冒烟 |
-| 拓扑/A-B | `ab` | 多 Worker `session-affinity` / `round-robin` 对照，支撑 S1 `2×TP4 vs 1×TP8` 六门禁 |
-| KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`prefix_cache_zipf`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa` | 冷热对拍、0%/50%/85% 矩阵、Zipf 访问、工作集驱逐抖动、RAG 70% 共享文档问答 |
-| 长程编码 | `coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit` | 多轮编码与 `tool_pause_ms`、树形分支复用、投机解码 diff 阶梯 |
-| 长上下文/干扰 | `long_context`、`prefill_decode_interference` | 4K→64K 上下文阶梯、背景 decode 与突发 prefill 双流干扰 |
+| 拓扑/A-B/拐点 | `ab`、`slo_knee_point_finder` | 多 Worker `session-affinity` / `round-robin` 对照；自适应二分搜索最大 SLO Goodput 拐点 |
+| KV/前缀 | `prefix_cold_warm`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa` | 冷热对拍、0%/50%/85% 矩阵、工作集驱逐抖动（含 Zipf）、RAG 70% 共享文档问答 |
+| 长程编码/加速 | `coding_long_horizon`、`coding_branching_tree`、`spec_decode_code_edit`、`multi_lora_adapter_switch` | 多轮编码与 `tool_pause_ms`、树形分支复用、投机解码 diff 阶梯、多 LoRA 适配器动态切换 |
+| 长上下文/PD | `long_context`、`prefill_decode_interference`、`disaggregated_pd_transfer` | 4K→64K 上下文阶梯、背景 decode 与突发 prefill 双流干扰、分离式 P/D KV 传输双子阶段 |
 | 流量回放 | `heavy_tail_replay`、`conversation_replay`、`poisson_burst_arrival` | 重尾回放、确定性多轮与 OTel GenAI trace 回放、开环泊松 3× 突发 |
 | 深度推理 | `reasoning_cot_asymmetric` | 短输入长 CoT 思考链非对称负载（`reasoning_tokens_ratio` / ITL） |
-| 质量/结构化 | `tool_call_gate`、`structured_json_constrained`、`tp_quality_probe`、`parity`、`intel` | 工具调用 Schema、嵌套 JSON 约束、TP 探针、DSpark Parity、统一 500 题智能评测（默认 30 题按 8 维分层抽样，支持全量） |
-| 向量/稳定性 | `embedding_rerank`、`soak`、`soak_endurance` | 向量/重排吞吐、长稳压测、5 分钟~24h 滚动窗口漂移与熔断浸泡 |
+| 质量/结构化 | `tool_call_gate`、`structured_json_constrained`、`parity`、`intel` | 原生工具调用 Schema、嵌套 JSON 约束、成对 `top-5 logprobs` Parity、统一 500 题智能评测（默认 30 题按 8 维分层抽样，支持全量） |
+| 向量/稳定性 | `embedding_rerank`、`soak_endurance` | 真实 `/v1/embeddings` 与 `/v1/rerank` 协议吞吐、5 分钟~24h 滚动窗口漂移与熔断浸泡 |
 
 `intel` 内置统一 500 题智能题库（`builtin_intelligence_500`，版本 `builtin-500-v1`），题目统一编号 `intel_001`–`intel_500`，按 8 个能力维度和 40 个类别归类，不区分来源批次：
 
@@ -21,20 +23,21 @@
 
 `extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `intel_score`（`round(pass_rate × 100, 2)` 百分制）、`pass_rate`、`passed_count`/`http_ok_count`、`coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`，以及分维度 `dimensions`（`total`/`passed`/`pass_rate`）、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`；`intel_5d_eval` 的 `primary_metrics` 与上述字段名保持一致。完整 500 题表见 [intel-question-bank-500.md](../../../../docs/architecture/inference-optimization/intel-question-bank-500.md)。
 
-## 2. 10 大类与 19 个原子实验
+## 2. 11 大类与 25 个原子实验
 
 - `preflight_health`：`env_probe_and_liveness`、`baseline_smoke`
 - `kv_cache`：`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`
 - `long_horizon_coding`：`coding_multiturn_session`、`coding_branching_tree`
-- `decode_accel`：`spec_decode_code_edit`
+- `decode_accel`：`spec_decode_code_edit`、`multi_lora_adapter_switch`
 - `long_context`：`prefill_decode_interference`、`context_length_ladder`
-- `slo_capacity`：`goodput_concurrency_sweep`
-- `quality_gate`：`tool_call_structured_gate`、`intel_5d_eval`、`structured_json_constrained`
-- `trace_replay`：`heavy_tail_trace_replay`、`poisson_burst_arrival`
+- `pd_disaggregation`：`disaggregated_pd_transfer`
+- `slo_capacity`：`goodput_concurrency_sweep`、`embedding_rerank_throughput`、`slo_knee_point_finder`
+- `quality_gate`：`tool_call_structured_gate`、`intel_5d_eval`、`structured_json_constrained`、`numeric_logprob_parity`
+- `trace_replay`：`heavy_tail_trace_replay`、`poisson_burst_arrival`、`conversation_trace_replay`
 - `reasoning_agent`：`reasoning_cot_asymmetric`
 - `stability_soak`：`soak_endurance_stability`
 
-## 3. 7 套场景配方（`--recipe`）
+## 3. 8 套场景配方（`--recipe`）
 
 | `recipe_id` | 适用场景 |
 |---|---|
@@ -45,6 +48,7 @@
 | `production_goodput_sizing` | 生产 SLO Goodput 容量摸高 |
 | `reasoning_model_eval` | 深度推理长 CoT 模型专项评测 |
 | `soak_24h_unattended` | 24h 无人值守稳态与漂移验收 |
+| `pd_disaggregated_tuning` | 分离式 P/D 传输与 xPyD 配比调优验收 |
 
 ## 4. 5 个 `init-spec` 预设（`--preset`）
 

@@ -10,6 +10,11 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from inferbench.adapters.loadgen.parity_metrics import (
+    compute_embedding_rerank_summary,
+    compute_lora_adapter_metrics,
+    compute_parity_metrics,
+)
 from inferbench.adapters.loadgen.resilience import BoundedReservoir, RollingSoakTracker
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
@@ -649,6 +654,15 @@ def aggregate_bench_result(
             extra_out["low_tail_sample_warning"] = (
                 f"Low heavy-tail sample count ({tail_ok} < 5); tail P99 confidence is limited."
             )
+
+    if spec.profile == "parity":
+        extra_out["parity_metrics"] = compute_parity_metrics(traces, captured_responses)
+
+    if spec.profile == "multi_lora_adapter_switch":
+        extra_out.update(compute_lora_adapter_metrics(traces, planned))
+
+    if spec.profile == "embedding_rerank":
+        extra_out["embedding_rerank_summary"] = compute_embedding_rerank_summary(traces, effective_wall_sec)
 
     validator_id = str(spec.extra_params.get("response_validator") or "").strip()
     validated = run_registered_validator(spec.profile, captured_responses, validator_id=validator_id)

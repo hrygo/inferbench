@@ -45,19 +45,48 @@ class _AtomicMockSSE:
                 return
 
             def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length") or 0)
+                payload = json.loads(self.rfile.read(length).decode("utf-8"))
+                with outer._lock:
+                    outer.call_count += 1
+                if self.path.endswith("/v1/embeddings"):
+                    inputs = payload.get("input") or []
+                    body = json.dumps(
+                        {
+                            "object": "list",
+                            "data": [{"object": "embedding", "index": i, "embedding": [0.1, 0.2]} for i in range(len(inputs))],
+                            "usage": {"prompt_tokens": 64, "total_tokens": 64},
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    return
+                if self.path.endswith("/v1/rerank"):
+                    docs = payload.get("documents") or []
+                    body = json.dumps(
+                        {
+                            "results": [{"index": i, "relevance_score": 0.9 - i * 0.05} for i in range(len(docs))],
+                            "usage": {"total_tokens": 64},
+                        }
+                    ).encode("utf-8")
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(body)
+                    self.wfile.flush()
+                    return
                 if not self.path.endswith("/chat/completions"):
                     self.send_response(404)
                     self.end_headers()
                     return
-                length = int(self.headers.get("Content-Length") or 0)
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
                 text = " ".join(
                     str(message.get("content") or "")
                     for message in (payload.get("messages") or [])
                     if isinstance(message, dict)
                 )
-                with outer._lock:
-                    outer.call_count += 1
 
                 # Make the cold/warm ablation deterministic enough for insight extraction.
                 if "cold-unique" in text:
@@ -128,6 +157,19 @@ class _AtomicMockSSE:
                             }
                         ]
                     }
+                    if payload.get("logprobs") and chunk.get("content"):
+                        event["choices"][0]["logprobs"] = {
+                            "content": [
+                                {
+                                    "token": chunk["content"],
+                                    "logprob": -0.05,
+                                    "top_logprobs": [
+                                        {"token": chunk["content"], "logprob": -0.05},
+                                        {"token": "alt", "logprob": -3.1},
+                                    ],
+                                }
+                            ]
+                        }
                     events.append(f"data: {json.dumps(event)}\n\n")
                 cached_tokens = 96 if ("shared-root" in text and "# Task" in text) else 0
                 usage_event = {
@@ -239,12 +281,15 @@ class AllAtomicExperimentsTest(unittest.TestCase):
             "ab",
             "coding_branching_tree",
             "coding_long_horizon",
+            "disaggregated_pd_transfer",
             "kv_cache_eviction_thrash",
             "long_context",
+            "multi_lora_adapter_switch",
             "prefix_cold_warm",
             "prefix_ratio_matrix",
             "rag_shared_knowledge_qa",
             "reasoning_cot_asymmetric",
+            "slo_knee_point_finder",
             "smoke",
             "spec_decode_code_edit",
             "structured_json_constrained",
@@ -270,8 +315,8 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                         self.assertGreaterEqual(ratio, 0.90, f"{atom_id}:{template.profile}:{ratio}")
                         self.assertLessEqual(ratio, 1.10, f"{atom_id}:{template.profile}:{ratio}")
 
-        self.assertEqual(len(ATOM_CATALOG), 19)
-        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 29)
+        self.assertEqual(len(ATOM_CATALOG), 25)
+        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 36)
 
         # Cold -> Warm pair must preserve a high shared-prefix ratio without treating cold as warm.
         cold_reqs, warm_reqs = planned_by_atom["prefix_cold_warm_pair"]

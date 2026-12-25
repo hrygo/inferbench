@@ -10,6 +10,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.loadgen.parity_metrics import validate_parity_responses
 from inferbench.domain.atom_registry import derive_capture_profiles
 from inferbench.domain.intelligence import normalize_intel_dimension
 from inferbench.domain.models import RequestTraceRecord, StageSpec
@@ -172,6 +173,8 @@ RESPONSE_VALIDATOR_REGISTRY: dict[str, tuple[str, ResponseValidatorFn]] = {
     "tool_call": ("tool_call_validation", validate_tool_call_responses),
     "structured_json_constrained": ("schema_validation", validate_json_schema_responses),
     "json_schema": ("schema_validation", validate_json_schema_responses),
+    "parity": ("parity_capture_validation", validate_parity_responses),
+    "numeric_logprob_parity": ("parity_capture_validation", validate_parity_responses),
 }
 
 
