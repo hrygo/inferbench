@@ -15,76 +15,12 @@ from __future__ import annotations
 import random
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, round_robin_route
+from inferbench.adapters.loadgen.profiles._common import apply_thinking_control as _apply_thinking_control
+from inferbench.adapters.loadgen.profiles._common import build_chat_payload as _chat_payload
+from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
+from inferbench.adapters.loadgen.profiles._common import default_urls as _default_urls
+from inferbench.adapters.loadgen.profiles._common import pad_prompt_tokens as _pad_prompt_tokens
 from inferbench.domain.models import StageSpec
-
-
-def _default_urls(spec: StageSpec) -> tuple[str, ...]:
-    if spec.target_urls:
-        return spec.target_urls
-    loopback = "127.0.0.1"
-    port = int(spec.extra_params.get("target_port", 30000))
-    return (f"http://{loopback}:{port}",)
-
-
-def _build_repo_context(target_tokens: int, *, seed: int = 42, salt: str = "") -> str:
-    """Deterministic synthetic repository context (~4 chars/token) for DRY prompt construction."""
-
-    target_chars = max(64, int(target_tokens) * 4)
-    header = f"# Repo Snapshot seed={seed} {salt}\n"
-    snippet = (
-        "class SchedulerQueue:\n"
-        "    def __init__(self, max_batch: int = 64):\n"
-        "        self.max_batch = max_batch\n"
-        "        self.pending = []\n"
-        "    def admit(self, req_id: str, tokens: int) -> bool:\n"
-        "        if len(self.pending) >= self.max_batch:\n"
-        "            return False\n"
-        "        self.pending.append((req_id, tokens))\n"
-        "        return True\n\n"
-    )
-    body = (snippet * (target_chars // len(snippet) + 2))[: max(0, target_chars - len(header))]
-    return header + body
-
-
-def _pad_prompt_tokens(base_text: str, target_tokens: int, *, seed: int = 42, salt: str = "context") -> str:
-    """Pad a deterministic prompt so its ~4-char/token size matches the stage budget."""
-
-    target_chars = max(0, int(target_tokens)) * 4
-    # Reserve room for JSON/message framing used by the OpenAI-compatible payload.
-    need_chars = target_chars - len(base_text) - 24
-    if need_chars <= 0:
-        return base_text
-    filler = _build_repo_context(max(1, (need_chars + 3) // 4), seed=seed, salt=salt)
-    return f"{base_text}\n\n{filler[:need_chars]}"
-
-
-def _chat_payload(
-    *,
-    model: str,
-    content: str,
-    max_tokens: int,
-    system: str = "",
-) -> dict[str, object]:
-    messages: list[dict[str, str]] = []
-    if system:
-        messages.append({"role": "system", "content": system})
-    messages.append({"role": "user", "content": content})
-    return {
-        "model": model,
-        "stream": True,
-        "max_tokens": max_tokens,
-        "temperature": 0.0,
-        "messages": messages,
-    }
-
-
-def _apply_thinking_control(payload: dict[str, object], spec: StageSpec) -> dict[str, object]:
-    """Disable chain-of-thought for strict structured-output gates unless overridden."""
-    flag = spec.extra_params.get("disable_thinking", True)
-    if flag is False or str(flag).strip().lower() in ("0", "false", "no", "off"):
-        return payload
-    payload.setdefault("chat_template_kwargs", {"enable_thinking": False})
-    return payload
 
 
 def build_prefix_cold_warm_requests(spec: StageSpec) -> list[PlannedRequest]:
@@ -185,6 +121,7 @@ def build_coding_branching_tree_requests(spec: StageSpec) -> list[PlannedRequest
                 turn_idx=depth_idx,
                 is_cold=(i == 0),
                 extra={"branch_id": branch_id, "depth_idx": depth_idx},
+                causal_group_key=f"tree_branch_{branch_id}",
             )
         )
     return requests

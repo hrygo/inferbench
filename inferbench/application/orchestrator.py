@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from inferbench.application.insight_extractors import extract_atomic_insights
 from inferbench.application.live_observer import LiveRunTracker
 from inferbench.application.service_leases import (
     acquire_agent_leases_ordered,
@@ -798,6 +799,7 @@ class AutonomousRunUseCase:
         run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
         ignore_acceptance_criteria = bool(run_policy.get("ignore_acceptance_criteria", False))
+        stage_cooldown_sec = max(0.0, min(300.0, float(run_policy.get("stage_cooldown_sec", 0.0) or 0.0)))
 
         lease_guard = _LeaseRenewalGuard(ttl_sec=lease_ttl_sec)
         lease_thread = self._start_run_lease_renewer(
@@ -811,7 +813,22 @@ class AutonomousRunUseCase:
         )
         lease_error = ""
         try:
-            for st_spec in plan.stages:
+            for stage_idx, st_spec in enumerate(plan.stages):
+                if stage_idx > 0 and stage_cooldown_sec > 0:
+                    self._emit(
+                        {
+                            "type": "stage_cooldown",
+                            "experiment_id": experiment_id,
+                            "run_id": run_id,
+                            "next_stage_name": st_spec.stage_name,
+                            "cooldown_sec": stage_cooldown_sec,
+                        }
+                    )
+                    cooldown_end = time.monotonic() + stage_cooldown_sec
+                    while time.monotonic() < cooldown_end:
+                        if self._is_aborted(experiment_id) or lease_guard.lost_event.is_set():
+                            break
+                        time.sleep(min(0.1, max(0.0, cooldown_end - time.monotonic())))
                 if self._is_aborted(experiment_id):
                     aborted = True
                     overall_ok = False
@@ -1756,51 +1773,26 @@ class AutonomousRunUseCase:
                 on_progress(prog)
             if st.get("status") == "completed":
                 r = st["result"]
-                norm = NormalizedBenchResult(
-                    engine=spec.engine,
-                    profile=spec.profile,
-                    load_mode=LoadMode.LOCAL_AGENT,
-                    model=str(r.get("model", spec.model)),
-                    concurrency=int(r.get("concurrency", spec.concurrency)),
-                    total_requests=int(r.get("total_requests", spec.num_requests)),
-                    ok_count=int(r.get("ok_count", 0)),
-                    error_count=int(r.get("error_count", 0)),
-                    wall_sec=float(r.get("wall_sec", 0.0)),
-                    ttft_p50_ms=r.get("ttft_p50_ms"),
-                    ttft_p95_ms=r.get("ttft_p95_ms"),
-                    tpot_p95_ms=r.get("tpot_p95_ms"),
-                    agg_output_tps=r.get("agg_output_tps"),
-                    hbm_peak_pct=r.get("hbm_peak_pct"),
-                    ram_peak_pct=r.get("ram_peak_pct"),
-                    cache_hit_rate=r.get("cache_hit_rate"),
-                    retracted_delta=int(r.get("retracted_delta", 0)),
-                    ttft_gt_120s_count=int(r.get("ttft_gt_120s_count", 0)),
+                r_payload = dict(r) if isinstance(r, Mapping) else {}
+                r_payload["engine"] = spec.engine.value
+                r_payload["profile"] = spec.profile
+                r_payload["load_mode"] = LoadMode.LOCAL_AGENT.value
+                norm = NormalizedBenchResult.from_dict(
+                    r_payload,
+                    defaults={
+                        "model": spec.model,
+                        "concurrency": spec.concurrency,
+                        "total_requests": spec.num_requests,
+                        "ok_count": 0,
+                        "error_count": 0,
+                        "wall_sec": 0.0,
+                    },
                 )
                 raw_traces = st.get("traces") or ()
                 parsed_traces = tuple(
-                    RequestTraceRecord(
-                        req_id=str(t.get("req_id", "")),
-                        ts_start_ns=int(t.get("ts_start_ns", 0)),
-                        ts_end_ns=int(t.get("ts_end_ns", 0)),
-                        template_id=str(t.get("template_id", "")),
-                        prompt_sha256=str(t.get("prompt_sha256", "")),
-                        prompt_tokens=int(t.get("prompt_tokens", 0)),
-                        completion_tokens=int(t.get("completion_tokens", 0)),
-                        ttft_ms=t.get("ttft_ms"),
-                        tpot_ms=t.get("tpot_ms"),
-                        itl_ms=t.get("itl_ms"),
-                        e2e_ms=t.get("e2e_ms"),
-                        finish_reason=str(t.get("finish_reason", "")),
-                        http_status=int(t.get("http_status", 200)),
-                        error_code=str(t.get("error_code", "")),
-                        worker_url=str(t.get("worker_url", "")),
-                        user_id=str(t.get("user_id", "")),
-                        turn_idx=int(t.get("turn_idx", 0)),
-                        content_empty=bool(t.get("content_empty", False)),
-                        tag_leak_flag=bool(t.get("tag_leak_flag", False)),
-                    )
+                    RequestTraceRecord.from_dict(t)
                     for t in raw_traces
-                    if isinstance(t, dict)
+                    if isinstance(t, Mapping)
                 )
                 return norm, parsed_traces
             if st.get("status") in ("failed", "aborted"):
@@ -1922,49 +1914,7 @@ class AutonomousRunUseCase:
                     "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft_120s else None,
                 }
             )
-            atomic_insights: dict[str, Any] = {}
-            single_tps_vals = [float(m["single_stream_tps"]) for m in stage_metrics if m.get("single_stream_tps") is not None]
-            if single_tps_vals:
-                atomic_insights["single_stream_tps_max"] = round(max(single_tps_vals), 2)
-
-            cold_stage_ttft: float | None = None
-            warm_stage_ttft: float | None = None
-            goodput_stages: list[dict[str, Any]] = []
-            for s in stage_summaries:
-                if not isinstance(s, dict):
-                    continue
-                sname = str(s.get("stage_name") or "")
-                m = s.get("metrics") if isinstance(s.get("metrics"), dict) else {}
-                ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
-                if "prefix_cold" in sname and m.get("ttft_p95_ms") is not None:
-                    cold_stage_ttft = float(m["ttft_p95_ms"])
-                elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
-                    warm_stage_ttft = float(m["ttft_p95_ms"])
-                if ex.get("cold_vs_warm_speedup") is not None:
-                    atomic_insights["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
-                if isinstance(ex.get("goodput"), dict):
-                    goodput_stages.append({"stage_name": sname, **ex["goodput"]})
-                if isinstance(ex.get("template_breakdown"), dict):
-                    tb = ex["template_breakdown"]
-                    if "bg_decode" in tb and tb["bg_decode"].get("itl_p95_ms") is not None:
-                        atomic_insights["bg_decode_itl_p95_ms"] = tb["bg_decode"]["itl_p95_ms"]
-                    if "burst_prefill" in tb and tb["burst_prefill"].get("ttft_p95_ms") is not None:
-                        atomic_insights["burst_prefill_ttft_p95_ms"] = tb["burst_prefill"]["ttft_p95_ms"]
-                if isinstance(ex.get("tool_call_validation"), dict):
-                    atomic_insights["tool_call_valid_rate"] = ex["tool_call_validation"].get("tool_call_valid_rate")
-                if isinstance(ex.get("schema_validation"), dict):
-                    atomic_insights["schema_valid_rate"] = ex["schema_validation"].get("schema_valid_rate")
-                if ex.get("reasoning_tokens_ratio") is not None:
-                    atomic_insights["reasoning_tokens_ratio"] = float(ex["reasoning_tokens_ratio"])
-                if isinstance(ex.get("soak_drift"), dict):
-                    atomic_insights["soak_drift"] = ex["soak_drift"]
-                if isinstance(ex.get("soak_windows"), list) and ex["soak_windows"]:
-                    atomic_insights["soak_windows"] = ex["soak_windows"]
-            if cold_stage_ttft is not None and warm_stage_ttft is not None and warm_stage_ttft > 0:
-                atomic_insights["cold_vs_warm_speedup"] = round(cold_stage_ttft / warm_stage_ttft, 3)
-            if goodput_stages:
-                atomic_insights["goodput_stages"] = goodput_stages
-                atomic_insights["best_goodput_rps"] = max(float(g.get("goodput_rps", 0.0)) for g in goodput_stages)
+            atomic_insights = extract_atomic_insights(stage_summaries)
             if atomic_insights:
                 summary["atomic_insights"] = atomic_insights
         return summary
