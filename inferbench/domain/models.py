@@ -796,7 +796,7 @@ class RequestTraceRecord:
         ):
             if int_key in values and values[int_key] is not None:
                 values[int_key] = int(values[int_key])
-            elif int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
+            elif int_key in values or int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
                 values[int_key] = default_val
         if "reasoning_tokens" in values and values["reasoning_tokens"] is not None:
             values["reasoning_tokens"] = int(values["reasoning_tokens"])

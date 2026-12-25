@@ -1790,6 +1790,11 @@ class AutonomousRunUseCase:
             if st.get("status") == "completed":
                 r = st["result"]
                 r_payload = dict(r) if isinstance(r, Mapping) else {}
+                if not r_payload.get("model"):
+                    r_payload.pop("model", None)
+                for fallback_key in ("concurrency", "total_requests", "ok_count", "error_count", "wall_sec"):
+                    if r_payload.get(fallback_key) is None:
+                        r_payload.pop(fallback_key, None)
                 r_payload["engine"] = spec.engine.value
                 r_payload["profile"] = spec.profile
                 r_payload["load_mode"] = LoadMode.LOCAL_AGENT.value

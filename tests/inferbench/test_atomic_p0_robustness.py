@@ -207,6 +207,51 @@ class TestP0LocalBenchFidelity(unittest.TestCase):
         self.assertEqual(traces[0].token_count_source, "usage")
         self.assertEqual(traces[0].reasoning_tokens, 4)
 
+    def test_request_trace_from_dict_coerces_explicit_null_ints(self) -> None:
+        trace = RequestTraceRecord.from_dict({"req_id": "r1", "http_status": None, "turn_idx": None})
+        self.assertEqual(trace.http_status, 200)
+        self.assertEqual(trace.turn_idx, 0)
+
+    def test_poll_local_bench_falls_back_on_explicit_null_required_fields(self) -> None:
+        uc = AutonomousRunUseCase(
+            repo=None,  # type: ignore[arg-type]
+            artifacts=None,  # type: ignore[arg-type]
+            transport=_StubTransport(
+                {
+                    "status": "completed",
+                    "result": {
+                        "model": "",
+                        "concurrency": None,
+                        "total_requests": None,
+                        "ok_count": None,
+                        "error_count": None,
+                        "wall_sec": None,
+                    },
+                    "traces": [],
+                }
+            ),  # type: ignore[arg-type]
+            loadgen_router=None,  # type: ignore[arg-type]
+        )
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="01_null_fallback",
+            node_id="N-1",
+            profile="smoke",
+            load_mode=LoadMode.LOCAL_AGENT,
+            engine=LoadGenEngine.HTTPX,
+            model="fallback-model",
+            concurrency=6,
+            num_requests=12,
+        )
+        norm, traces = uc._poll_local_bench(object(), job_id="job_null", spec=spec)
+        self.assertEqual(norm.model, "fallback-model")
+        self.assertEqual(norm.concurrency, 6)
+        self.assertEqual(norm.total_requests, 12)
+        self.assertEqual(norm.ok_count, 0)
+        self.assertEqual(norm.error_count, 0)
+        self.assertEqual(norm.wall_sec, 0.0)
+        self.assertEqual(traces, ())
+
 
 class TestP0WarmupPrefixIsolation(unittest.TestCase):
     def test_warmup_prepends_unique_prefix_salt(self) -> None:
