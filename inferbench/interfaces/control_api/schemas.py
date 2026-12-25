@@ -60,13 +60,36 @@ if BaseModel is not None:
 
     class BootstrapCommandRequest(BaseModel):
         control_url: str = ""
-        kit_tar: str = "inferbench-offline-kit-x86_64.tar.gz"
+        kit_tar: str = "inferbench-installer-x86_64.tar.gz"
         token_file: str | None = None
         cluster_token: str | None = None
+        enroll_code: str | None = None
+        download_from_control: bool = False
         node_id: str | None = None
         host_ip: str | None = None
         vendor: str | None = None
         port: int | None = None
+
+    class EnrollmentCodeCreateRequest(BaseModel):
+        ttl_hours: int = Field(default=24, ge=1, le=72)
+        max_uses: int = Field(default=1, ge=1, le=100)
+        note: str = ""
+
+    class EnrollmentCodeVerifyRequest(BaseModel):
+        enrollment_code: str = ""
+
+    class NodeEnrollRequest(BaseModel):
+        enrollment_code: str = ""
+        node_id: str
+        host_ip: str
+        hostname: str | None = None
+        agent_port: int = 8810
+        arch: str = "x86_64"
+        vendor: str = "hygon"
+        card_count: int = 8
+        capabilities: dict[str, Any] | None = None
+        protocol_version: str = "1.0"
+        agent_version: str = __version__
 
     class NodeDeployAgentRequest(BaseModel):
         node_id: str
@@ -133,6 +156,7 @@ if BaseModel is not None:
         overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
         intensity: str = "standard"
         execution_policy: dict[str, Any] = Field(default_factory=dict)
+        acceptance_criteria: dict[str, Any] = Field(default_factory=dict)
         create_draft: bool = True
 
     class WaitJobRequest(BaseModel):
@@ -151,6 +175,9 @@ else:
     NodeSamplerStartRequest = dict  # type: ignore[misc,assignment]
     NodeTopologyReportRequest = dict  # type: ignore[misc,assignment]
     BootstrapCommandRequest = dict  # type: ignore[misc,assignment]
+    EnrollmentCodeCreateRequest = dict  # type: ignore[misc,assignment]
+    EnrollmentCodeVerifyRequest = dict  # type: ignore[misc,assignment]
+    NodeEnrollRequest = dict  # type: ignore[misc,assignment]
     NodeDeployAgentRequest = dict  # type: ignore[misc,assignment]
     NodeSshTestRequest = dict  # type: ignore[misc,assignment]
     StagePlanItem = dict  # type: ignore[misc,assignment]

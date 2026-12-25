@@ -2,14 +2,35 @@
 
 from __future__ import annotations
 
+import logging
+import threading
+import time
 from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
 
+from inferbench.domain.memory_policy import attribute_memory_pct
 from inferbench.domain.models import Node, TelemetrySample
 from inferbench.domain.policies import HBM_LIVE_ABORT_PCT
-from inferbench.ports.transport import NodeTelemetryTransportPort
+from inferbench.ports.transport import NodeTelemetryTransportPort, NodeTransportError
+
+logger = logging.getLogger(__name__)
+
+_REJECTED_METRICS_URL_COOLDOWN_SEC = 60.0
+_rejected_urls_lock = threading.Lock()
+_rejected_urls_until: dict[tuple[str, str, tuple[str, ...]], float] = {}
+
+
+def _is_metrics_url_rejected(exc: Exception) -> bool:
+    """Return True only when a node agent explicitly rejected metrics_urls with HTTP 400."""
+    return isinstance(exc, NodeTransportError) and exc.envelope.code == "AGENT_HTTP_400"
+
+
+def _clear_rejected_metrics_url_cache() -> None:
+    """Clear the explicit metrics_url rejection cooldown cache (intended for tests)."""
+    with _rejected_urls_lock:
+        _rejected_urls_until.clear()
 
 
 @dataclass(frozen=True)
@@ -24,9 +45,10 @@ class MemberTelemetryRecord:
     scoped_card_util_avg_pct: float | None = None
     audit_cards: tuple[dict[str, Any], ...] = ()
     error: str = ""
+    metrics_fallback: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "node_id": self.node_id,
             "role": self.role,
             "scoped_device_indices": list(self.scoped_device_indices),
@@ -40,6 +62,9 @@ class MemberTelemetryRecord:
             "audit_cards": list(self.audit_cards),
             "error": self.error,
         }
+        if self.metrics_fallback:
+            out["metrics_fallback"] = self.metrics_fallback
+        return out
 
 
 @dataclass(frozen=True)
@@ -116,11 +141,13 @@ def aggregate_member_samples(
     member_devices: Mapping[str, tuple[int, ...]] | None = None,
     member_roles: Mapping[str, str] | None = None,
     errors_by_node: Mapping[str, str] | None = None,
+    fallback_by_node: Mapping[str, str] | None = None,
 ) -> ServiceTelemetryAggregate:
     """Aggregate per-node TelemetrySamples into dual-caliber service telemetry."""
     dev_map = member_devices or {}
     role_map = member_roles or {}
     err_map = errors_by_node or {}
+    fb_map = fallback_by_node or {}
 
     records: list[MemberTelemetryRecord] = []
     peak_hbm: float | None = None
@@ -144,6 +171,7 @@ def aggregate_member_samples(
             scoped_card_util_avg_pct=s_util,
             audit_cards=audit_cards,
             error=str(err_map.get(node_id) or ""),
+            metrics_fallback=str(fb_map.get(node_id) or ""),
         )
         records.append(rec)
         by_role.setdefault(role, []).append(rec)
@@ -180,6 +208,50 @@ def aggregate_member_samples(
     )
 
 
+def collect_node_metrics_with_fallback(
+    node: Node,
+    *,
+    transport: NodeTelemetryTransportPort,
+    explicit_urls: tuple[str, ...] = (),
+    service_id: str = "",
+) -> tuple[TelemetrySample, str]:
+    """Collect metrics from one node, retrying with local auto-discovery on AGENT_HTTP_400."""
+    urls = tuple(explicit_urls)
+    if not urls:
+        return transport.collect_metrics(node, metrics_urls=()), ""
+    cache_key = (service_id or node.node_id, node.node_id, tuple(sorted(set(urls))))
+    now_mono = time.monotonic()
+    with _rejected_urls_lock:
+        skip_explicit = _rejected_urls_until.get(cache_key, 0.0) > now_mono
+    if skip_explicit:
+        return transport.collect_metrics(node, metrics_urls=()), "auto_discovery"
+    try:
+        sample = transport.collect_metrics(node, metrics_urls=urls)
+        with _rejected_urls_lock:
+            _rejected_urls_until.pop(cache_key, None)
+        return sample, ""
+    except Exception as exc:
+        if _is_metrics_url_rejected(exc):
+            with _rejected_urls_lock:
+                expired = [k for k, until in _rejected_urls_until.items() if until <= now_mono]
+                for k in expired:
+                    _rejected_urls_until.pop(k, None)
+                _rejected_urls_until[cache_key] = now_mono + _REJECTED_METRICS_URL_COOLDOWN_SEC
+            logger.warning(
+                "Node %s rejected explicit metrics_urls=%s (%s); retrying with local auto-discovery (cooldown %.0fs)",
+                node.node_id,
+                urls,
+                exc,
+                _REJECTED_METRICS_URL_COOLDOWN_SEC,
+            )
+            try:
+                sample = transport.collect_metrics(node, metrics_urls=())
+                return sample, "auto_discovery"
+            except Exception as fallback_exc:
+                raise RuntimeError(f"{exc}; fallback auto-discovery failed: {fallback_exc}") from fallback_exc
+        raise
+
+
 def collect_service_telemetry(
     nodes: Sequence[Node],
     *,
@@ -194,12 +266,17 @@ def collect_service_telemetry(
         return ServiceTelemetryAggregate(service_id=service_id)
     urls_map = member_metrics_urls or {}
 
-    def _collect_one(node: Node) -> tuple[str, TelemetrySample | None, str]:
+    def _collect_one(node: Node) -> tuple[str, TelemetrySample | None, str, str]:
         try:
-            sample = transport.collect_metrics(node, metrics_urls=tuple(urls_map.get(node.node_id, ())))
-            return node.node_id, sample, ""
+            sample, fallback_mode = collect_node_metrics_with_fallback(
+                node,
+                transport=transport,
+                explicit_urls=tuple(urls_map.get(node.node_id, ())),
+                service_id=service_id,
+            )
+            return node.node_id, sample, "", fallback_mode
         except Exception as exc:
-            return node.node_id, None, str(exc)
+            return node.node_id, None, str(exc), ""
 
     if len(nodes) == 1:
         results = [_collect_one(nodes[0])]
@@ -209,11 +286,14 @@ def collect_service_telemetry(
 
     samples_by_node: dict[str, TelemetrySample] = {}
     errors_by_node: dict[str, str] = {}
-    for nid, sample, err in results:
+    fallback_by_node: dict[str, str] = {}
+    for nid, sample, err, fallback_mode in results:
         if sample is not None:
             samples_by_node[nid] = sample
         if err:
             errors_by_node[nid] = err
+        if fallback_mode:
+            fallback_by_node[nid] = fallback_mode
 
     return aggregate_member_samples(
         service_id=service_id,
@@ -221,16 +301,66 @@ def collect_service_telemetry(
         member_devices=member_devices,
         member_roles=member_roles,
         errors_by_node=errors_by_node,
+        fallback_by_node=fallback_by_node,
     )
 
 
 def check_service_hbm_abort(
     aggregate: ServiceTelemetryAggregate,
     *,
-    threshold_pct: float = HBM_LIVE_ABORT_PCT,
+    threshold_pct: float | None = HBM_LIVE_ABORT_PCT,
+    baseline_by_node: Mapping[str, float | None] | None = None,
+    static_reserved_by_node: Mapping[str, float | None] | None = None,
+    baseline_pct: float | None = None,
+    static_reserved_pct: float | None = None,
 ) -> tuple[bool, str]:
-    """Return ``(should_abort, reason)`` if any member's service-scoped HBM exceeds threshold."""
-    if aggregate.hbm_peak_pct is not None and float(aggregate.hbm_peak_pct) >= float(threshold_pct):
-        node_tag = f"@{aggregate.hbm_peak_node_id}" if aggregate.hbm_peak_node_id else ""
-        return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"
+    """Return ``(should_abort, reason)`` if any member's live attributable HBM exceeds threshold.
+
+    Passing ``threshold_pct=None`` or ``<= 0`` disables live abort checks.
+    Pre-stage baseline and declared static reservations form the floor; static occupancy
+    itself is never treated as live benchmark usage. Without reservation context the
+    measured peak is compared directly (legacy behavior).
+    """
+    if threshold_pct is None or float(threshold_pct) <= 0:
+        return False, ""
+    base_map = baseline_by_node or {}
+    static_map = static_reserved_by_node or {}
+
+    def _breached(peak: float | None, baseline: float | None, static_reserved: float | None) -> bool:
+        if peak is None:
+            return False
+        attr = attribute_memory_pct(peak, baseline_pct=baseline, static_reserved_pct=static_reserved)
+        return attr.pressure_pct is not None and attr.pressure_pct >= float(threshold_pct)
+
+    any_member_peak = False
+    for rec in aggregate.records:
+        peak = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+        if peak is None:
+            continue
+        any_member_peak = True
+        node_id = rec.node_id or rec.sample.node_id
+        baseline = base_map.get(node_id)
+        if baseline is None:
+            baseline = baseline_pct if baseline_pct is not None else rec.sample.hbm_baseline_pct
+        static_reserved = static_map.get(node_id)
+        if static_reserved is None:
+            static_reserved = (
+                static_reserved_pct
+                if static_reserved_pct is not None
+                else rec.sample.hbm_static_reserved_pct
+            )
+        if _breached(peak, baseline, static_reserved):
+            node_tag = "@" + node_id if node_id else ""
+            return True, f"HBM_REDLINE:{float(peak):.1f}%{node_tag}"
+    if not any_member_peak:
+        node_id = aggregate.hbm_peak_node_id
+        baseline = base_map.get(node_id) if node_id is not None else None
+        if baseline is None:
+            baseline = baseline_pct
+        static_reserved = static_map.get(node_id) if node_id is not None else None
+        if static_reserved is None:
+            static_reserved = static_reserved_pct
+        if _breached(aggregate.hbm_peak_pct, baseline, static_reserved):
+            node_tag = f"@{node_id}" if node_id else ""
+            return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"
     return False, ""

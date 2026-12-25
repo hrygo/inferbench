@@ -44,7 +44,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 prompt_tokens=0,
                 max_tokens=0,
                 estimated_duration_sec=15,
-                extra_params={"probe_models": True, "collect_preflight": False},
+                extra_params={"probe_models": True, "collect_preflight": False, "require_model_loaded": True},
             ),
         ),
     ),
@@ -83,23 +83,29 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="prefix_cold",
+                stage_label="冷缓存阶段",
                 profile="prefix_cold_warm",
-                concurrency=2,
-                num_requests=4,
+                concurrency=4,
+                num_requests=16,
                 prompt_tokens=16384,
                 max_tokens=128,
                 estimated_duration_sec=90,
-                extra_params={"phase": "cold", "shared_prefix_ratio": 0.85, "seed": 42},
+                extra_params={"phase": "cold", "shared_prefix_ratio": 0.85, "seed": 42, "warmup_requests": 0},
+                min_requests=8,
+                allow_concurrency_scaling=False,
             ),
             AtomStageTemplate(
                 stage_suffix="prefix_warm",
+                stage_label="热缓存阶段",
                 profile="prefix_cold_warm",
                 concurrency=4,
-                num_requests=8,
+                num_requests=16,
                 prompt_tokens=16384,
                 max_tokens=128,
                 estimated_duration_sec=90,
                 extra_params={"phase": "warm", "shared_prefix_ratio": 0.85, "seed": 42, "warmup_requests": 2},
+                min_requests=8,
+                allow_concurrency_scaling=False,
             ),
         ),
     ),
@@ -116,6 +122,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="prefix_r0",
+                stage_label="共享 0%",
                 profile="prefix_ratio_matrix",
                 concurrency=8,
                 num_requests=16,
@@ -126,6 +133,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="prefix_r50",
+                stage_label="共享 50%",
                 profile="prefix_ratio_matrix",
                 concurrency=8,
                 num_requests=16,
@@ -136,6 +144,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="prefix_r85",
+                stage_label="共享 85%",
                 profile="prefix_ratio_matrix",
                 concurrency=8,
                 num_requests=16,
@@ -155,7 +164,15 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         fallback_engine="httpx",
         reuse_components=("CodingLongHorizonProfile", "HttpxAsyncLoadGen"),
         primary_metrics=("ttft_p95_ms", "tpot_p95_ms", "cache_hit_rate", "retracted_delta"),
-        tuning_knobs=("turns_per_user", "tool_pause_ms", "--mem-fraction-static", "--max-running-requests"),
+        tuning_knobs=(
+            "session_prefix_mode",
+            "shared_prefix_ratio",
+            "shared_system_tokens",
+            "turns_per_user",
+            "tool_pause_ms",
+            "--mem-fraction-static",
+            "--max-running-requests",
+        ),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="coding_multiturn",
@@ -166,6 +183,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=384,
                 estimated_duration_sec=180,
                 extra_params={"turns_per_user": 4, "tool_pause_ms": 250},
+                min_requests=8,
             ),
         ),
     ),
@@ -189,6 +207,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=256,
                 estimated_duration_sec=120,
                 extra_params={"branch_factor": 4, "branch_depth": 2},
+                min_requests=8,
             ),
         ),
     ),
@@ -205,6 +224,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="spec_c1",
+                stage_label="低并发档",
                 profile="spec_decode_code_edit",
                 concurrency=1,
                 num_requests=4,
@@ -214,6 +234,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="spec_c8",
+                stage_label="中并发档",
                 profile="spec_decode_code_edit",
                 concurrency=8,
                 num_requests=16,
@@ -223,6 +244,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="spec_c16",
+                stage_label="高并发档",
                 profile="spec_decode_code_edit",
                 concurrency=16,
                 num_requests=32,
@@ -252,6 +274,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=256,
                 estimated_duration_sec=150,
                 extra_params={"bg_prompt_tokens": 1024, "burst_prompt_tokens": 24576, "burst_ratio": 0.25},
+                min_requests=8,
             ),
         ),
     ),
@@ -268,6 +291,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="ctx_4k",
+                stage_label="4K 上下文",
                 profile="long_context",
                 concurrency=4,
                 num_requests=8,
@@ -277,6 +301,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="ctx_16k",
+                stage_label="16K 上下文",
                 profile="long_context",
                 concurrency=4,
                 num_requests=8,
@@ -286,21 +311,27 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="ctx_32k",
+                stage_label="32K 上下文",
                 profile="long_context",
                 concurrency=2,
                 num_requests=4,
                 prompt_tokens=32768,
                 max_tokens=192,
                 estimated_duration_sec=150,
+                min_requests=2,
+                allow_concurrency_scaling=False,
             ),
             AtomStageTemplate(
                 stage_suffix="ctx_64k",
+                stage_label="64K 上下文",
                 profile="long_context",
                 concurrency=1,
                 num_requests=2,
                 prompt_tokens=65536,
                 max_tokens=192,
                 estimated_duration_sec=180,
+                min_requests=2,
+                allow_concurrency_scaling=False,
             ),
         ),
     ),
@@ -308,7 +339,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         atom_id="goodput_concurrency_sweep",
         category="slo_capacity",
         title="Goodput SLO 并发扫描 (Goodput Concurrency Sweep)",
-        purpose="在目标 TTFT/TPOT SLO 约束下扫描并发梯度（或调用 EvalScope --sla-auto-tune / vLLM --goodput），定位最大合规吞吐。",
+        purpose="在目标 TTFT/TPOT SLO 约束下扫描并发梯度（或调用 vLLM --goodput），定位最大合规吞吐。",
         preferred_engines=("vllm_bench", "httpx"),
         fallback_engine="httpx",
         reuse_components=("VLLMBenchAdapter", "PerfComparator"),
@@ -317,6 +348,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="goodput_c4",
+                stage_label="低并发档",
                 profile="ab",
                 concurrency=4,
                 num_requests=12,
@@ -327,6 +359,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="goodput_c12",
+                stage_label="中并发档",
                 profile="ab",
                 concurrency=12,
                 num_requests=24,
@@ -337,6 +370,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
             ),
             AtomStageTemplate(
                 stage_suffix="goodput_c24",
+                stage_label="高并发档",
                 profile="ab",
                 concurrency=24,
                 num_requests=48,
@@ -366,6 +400,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 prompt_tokens=2048,
                 max_tokens=384,
                 estimated_duration_sec=90,
+                min_requests=4,
             ),
         ),
     ),
@@ -381,7 +416,17 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("IntelProfile", "IntelScorer"),
-        primary_metrics=("intel_pass_rate", "ok_count", "empty_content_count", "tag_leak_count"),
+        primary_metrics=(
+            "intel_score",
+            "pass_rate",
+            "passed_count",
+            "http_ok_count",
+            "coded_pass_rate",
+            "truncated_count",
+            "empty_content_count",
+            "think_tag_leak_count",
+            "dimensions",
+        ),
         tuning_knobs=("--quantization", "--kv-cache-dtype", "--speculative-algorithm"),
         stage_templates=(
             AtomStageTemplate(
@@ -415,6 +460,7 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
                 max_tokens=256,
                 estimated_duration_sec=180,
                 extra_params={"request_rate": 2.0, "tail_prompt_tokens": 40960, "seed": 42},
+                min_requests=10,
             ),
         ),
     ),

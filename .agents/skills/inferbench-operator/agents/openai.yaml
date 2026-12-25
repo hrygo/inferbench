@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 主控编排"
-  short_description: "Agent-First 统一入口：规划、人工确认、无人值守闭环、跨技能路由与异步导出"
+  short_description: "Agent-First 统一入口：规划、人工确认、闭环、跨技能路由、导出快照事后诊断与异步导出"

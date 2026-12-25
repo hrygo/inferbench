@@ -29,9 +29,9 @@ class TestWave10OperationalReadiness(unittest.TestCase):
 
         ctrl_tmpl = (repo_root / "deploy" / "systemd" / "inferbench-control.service.tmpl").read_text(encoding="utf-8")
         agent_tmpl = (repo_root / "deploy" / "systemd" / "inferbench-agent.service.tmpl").read_text(encoding="utf-8")
-        self.assertIn("EnvironmentFile=-/etc/inferbench/control.env", ctrl_tmpl)
+        self.assertIn("EnvironmentFile=-__ENV_FILE__", ctrl_tmpl)
         self.assertNotIn("__CLUSTER_TOKEN__", ctrl_tmpl)
-        self.assertIn("EnvironmentFile=-/etc/inferbench/agent.env", agent_tmpl)
+        self.assertIn("EnvironmentFile=-__ENV_FILE__", agent_tmpl)
         self.assertNotIn("__CLUSTER_TOKEN__", agent_tmpl)
 
     def test_out_of_the_box_env_autoload_doctor_bootstrap_and_quickstart(self) -> None:

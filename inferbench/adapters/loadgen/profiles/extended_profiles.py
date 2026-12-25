@@ -59,13 +59,27 @@ def build_reasoning_cot_asymmetric_requests(spec: StageSpec) -> list[PlannedRequ
     return requests
 
 
+def _zipf_index(rng: random.Random, count: int, alpha: float = 1.2) -> int:
+    weights = [1.0 / ((k + 1) ** alpha) for k in range(count)]
+    total = sum(weights)
+    pick = rng.random() * total
+    acc = 0.0
+    for idx, w in enumerate(weights):
+        acc += w
+        if pick <= acc:
+            return idx
+    return count - 1
+
+
 def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Rotate across K distinct shared-prefix pools to trigger KV eviction & thrashing."""
+    """Rotate across K distinct shared-prefix pools (round_robin or zipf) to trigger KV eviction."""
 
     urls = _default_urls(spec)
-    pool_count = max(2, min(8, int(spec.extra_params.get("pool_count", 3))))
+    pool_count = max(2, min(64, int(spec.extra_params.get("pool_count", 3))))
     ratio = min(0.95, max(0.3, float(spec.extra_params.get("shared_prefix_ratio", 0.80))))
+    dist = str(spec.extra_params.get("pool_distribution", "round_robin")).strip().lower()
     seed = int(spec.extra_params.get("seed", 53))
+    rng = random.Random(seed)
     prefix_tokens = max(64, int(spec.prompt_tokens * ratio))
     suffix_tokens = max(16, spec.prompt_tokens - prefix_tokens)
     pools = [
@@ -76,7 +90,7 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
     requests: list[PlannedRequest] = []
     seen_pools: set[int] = set()
     for i in range(max(1, spec.num_requests)):
-        pool_idx = i % pool_count
+        pool_idx = _zipf_index(rng, pool_count) if dist == "zipf" else (i % pool_count)
         is_cold = pool_idx not in seen_pools
         seen_pools.add(pool_idx)
         tail = _build_repo_context(suffix_tokens, seed=seed + i + 100, salt=f"evict-tail-{i}")
@@ -85,25 +99,27 @@ def build_kv_cache_eviction_thrash_requests(spec: StageSpec) -> list[PlannedRequ
             PlannedRequest(
                 req_id=f"kve_p{pool_idx}_{i:03d}",
                 template_id=f"kv_pool_{pool_idx}",
-                worker_url=round_robin_route(i, urls),
+                worker_url=round_robin_route(pool_idx, urls),
                 payload=_chat_payload(model=spec.model, content=content, max_tokens=spec.max_tokens),
                 prompt_tokens_est=spec.prompt_tokens,
-                user_id=f"kve_u{i % max(1, spec.concurrency)}",
+                user_id=f"kve_pool_{pool_idx:02d}",
                 turn_idx=i // pool_count,
                 is_cold=is_cold,
-                extra={"pool_idx": pool_idx, "pool_count": pool_count, "shared_prefix_ratio": ratio},
+                extra={"pool_idx": pool_idx, "pool_count": pool_count, "shared_prefix_ratio": ratio, "pool_distribution": dist},
             )
         )
     return requests
 
 
 def build_rag_shared_knowledge_qa_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """70% shared knowledge doc block + 30% unique retrieval QA suffix."""
+    """70% shared knowledge doc block + 30% unique retrieval QA suffix with doc-bound session IDs."""
 
     urls = _default_urls(spec)
     ratio = min(0.9, max(0.3, float(spec.extra_params.get("shared_prefix_ratio", 0.70))))
     doc_blocks = max(1, min(6, int(spec.extra_params.get("doc_blocks", 2))))
+    dist = str(spec.extra_params.get("doc_distribution", "round_robin")).strip().lower()
     seed = int(spec.extra_params.get("seed", 89))
+    rng = random.Random(seed)
     doc_tokens = max(64, int(spec.prompt_tokens * ratio))
     q_tokens = max(32, spec.prompt_tokens - doc_tokens)
     docs = [
@@ -114,7 +130,7 @@ def build_rag_shared_knowledge_qa_requests(spec: StageSpec) -> list[PlannedReque
     requests: list[PlannedRequest] = []
     seen_docs: set[int] = set()
     for i in range(max(1, spec.num_requests)):
-        doc_idx = i % doc_blocks
+        doc_idx = _zipf_index(rng, doc_blocks) if dist == "zipf" else (i % doc_blocks)
         is_cold = doc_idx not in seen_docs
         seen_docs.add(doc_idx)
         question_ctx = _build_repo_context(q_tokens, seed=seed + 500 + i, salt=f"rag-q-{i}")
@@ -135,29 +151,30 @@ def build_rag_shared_knowledge_qa_requests(spec: StageSpec) -> list[PlannedReque
                     max_tokens=spec.max_tokens,
                 ),
                 prompt_tokens_est=spec.prompt_tokens,
-                user_id=f"rag_u{i % max(1, spec.concurrency)}",
+                user_id=f"rag_doc_{doc_idx:02d}",
                 turn_idx=i // doc_blocks,
                 is_cold=is_cold,
-                extra={"doc_idx": doc_idx, "shared_prefix_ratio": ratio},
+                extra={"doc_idx": doc_idx, "shared_prefix_ratio": ratio, "doc_distribution": dist},
             )
         )
     return requests
 
 
 def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Open-loop Poisson arrival workload tagged with periodic burst spikes."""
+    """Open-loop Poisson/Gamma arrival workload decoupled from prompt-length jitter."""
 
     urls = _default_urls(spec)
     seed = int(spec.extra_params.get("seed", 42))
     rng = random.Random(seed)
     burst_every = max(2, int(spec.extra_params.get("burst_every", 10)))
     burst_multiplier = max(1.0, float(spec.extra_params.get("burst_multiplier", 3.0)))
+    length_jitter = max(0.0, min(0.8, float(spec.extra_params.get("length_jitter", 0.0) or 0.0)))
     base_tokens = max(128, int(spec.prompt_tokens))
 
     requests: list[PlannedRequest] = []
     for i in range(max(1, spec.num_requests)):
         is_burst = ((i + 1) % burst_every) == 0
-        scale = 1.5 if is_burst else rng.uniform(0.65, 1.15)
+        scale = rng.uniform(1.0 - length_jitter, 1.0 + length_jitter) if length_jitter > 0 else 1.0
         ptok = max(128, int(base_tokens * scale))
         content = _build_repo_context(ptok, seed=seed + i, salt=f"poisson-{'burst' if is_burst else 'steady'}-{i}")
         tmpl = "poisson_burst" if is_burst else "poisson_steady"
@@ -171,17 +188,43 @@ def build_poisson_burst_arrival_requests(spec: StageSpec) -> list[PlannedRequest
                 user_id=f"pois_u{i % max(1, spec.concurrency)}",
                 turn_idx=0,
                 is_cold=True,
-                extra={"is_burst": is_burst, "burst_multiplier": burst_multiplier},
+                extra={"is_burst": is_burst, "burst_multiplier": burst_multiplier, "length_jitter": length_jitter},
             )
         )
     return requests
 
 
+_TRIAGE_REPORT_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "summary": {"type": "string"},
+        "severity": {"type": "string", "enum": ["low", "medium", "high"]},
+        "findings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "string"},
+                    "component": {"type": "string"},
+                    "risk": {"type": "string"},
+                },
+                "required": ["id", "component", "risk"],
+            },
+        },
+        "actions": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["summary", "severity", "findings", "actions"],
+}
+
+
 def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedRequest]:
-    """Nested JSON Schema constrained decoding regression check."""
+    """Nested JSON Schema constrained decoding regression check (strict json_schema default)."""
 
     urls = _default_urls(spec)
     use_rf = bool(spec.extra_params.get("use_response_format", True))
+    use_json_schema = bool(spec.extra_params.get("use_json_schema", True))
     system = (
         "Return ONLY a valid JSON object matching this exact schema: "
         '{"summary": "<string>", "severity": "low"|"medium"|"high", '
@@ -207,7 +250,17 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
         payload = _chat_payload(model=spec.model, system=system, content=padded_prompt, max_tokens=spec.max_tokens)
         payload = _apply_thinking_control(payload, spec)
         if use_rf:
-            payload["response_format"] = {"type": "json_object"}
+            if use_json_schema:
+                payload["response_format"] = {
+                    "type": "json_schema",
+                    "json_schema": {
+                        "name": "triage_report",
+                        "strict": True,
+                        "schema": _TRIAGE_REPORT_SCHEMA,
+                    },
+                }
+            else:
+                payload["response_format"] = {"type": "json_object"}
         requests.append(
             PlannedRequest(
                 req_id=f"jsons_{i:03d}",
@@ -218,7 +271,7 @@ def build_structured_json_constrained_requests(spec: StageSpec) -> list[PlannedR
                 user_id=f"jsons_u{i}",
                 turn_idx=0,
                 is_cold=True,
-                extra={"expect_json_schema": True},
+                extra={"expect_json_schema": True, "use_json_schema": use_json_schema},
             )
         )
     return requests

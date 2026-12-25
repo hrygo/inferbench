@@ -6,10 +6,12 @@ import hashlib
 import logging
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from inferbench.application.insight_extractors import extract_atomic_insights
 from inferbench.application.live_observer import LiveRunTracker
 from inferbench.application.service_leases import (
     acquire_agent_leases_ordered,
@@ -18,8 +20,10 @@ from inferbench.application.service_leases import (
 )
 from inferbench.application.service_telemetry import (
     check_service_hbm_abort,
+    collect_node_metrics_with_fallback,
     collect_service_telemetry,
 )
+from inferbench.domain.memory_policy import attribute_memory_pct, normalize_static_reserved_pct
 from inferbench.domain.models import (
     ActorKind,
     AuditEvent,
@@ -39,6 +43,7 @@ from inferbench.domain.models import (
     TelemetrySample,
 )
 from inferbench.domain.observability import (
+    CARD_IMBALANCE_ACTIVE_AVG_PCT,
     ObservabilityEvent,
     ObservabilitySeverity,
     RunProgressSample,
@@ -48,6 +53,7 @@ from inferbench.domain.policies import (
     DEFAULT_MAX_STAGE_RETRIES,
     HBM_LIVE_ABORT_PCT,
     evaluate_safety_gates,
+    models_probe_available,
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
@@ -58,6 +64,107 @@ from inferbench.ports.transport import NodeTransportError, NodeTransportPort
 
 EventCallback = Callable[[dict[str, Any]], None]
 logger = logging.getLogger(__name__)
+
+
+def _card_load_is_active(sample: TelemetrySample) -> bool:
+    """Whether the sampled node shows an active workload window for card imbalance."""
+    avg = sample.card_util_avg_pct
+    if avg is not None and float(avg) >= CARD_IMBALANCE_ACTIVE_AVG_PCT:
+        return True
+    for field_name in ("engine_running_requests", "engine_queue_depth"):
+        value = getattr(sample, field_name, None)
+        if value is not None and int(value) > 0:
+            return True
+    return False
+
+
+def _card_role_symmetric_for_stage(
+    eff_nodes: list[Any],
+    member_roles: Mapping[str, str] | None,
+    member_devices: Mapping[str, tuple[int, ...]] | None,
+    *,
+    service_roles: Any = None,
+    service_architecture: str = "",
+) -> bool:
+    """Symmetric-role proof for card-spread alerts on this stage's nodes.
+
+    Mixed PD/disaggregated roles, heterogeneous vendors/card counts, or a partial
+    device scope cannot be compared as one homogeneous symmetric role pool.
+    """
+    if "pd" in str(service_architecture or "").strip().lower():
+        return False
+    roles: set[str] = set()
+    for raw_role in service_roles or ():
+        role = str(raw_role or "unified").strip().lower()
+        if role:
+            roles.add(role)
+    vendors: set[str] = set()
+    card_counts: set[int] = set()
+    roles_map = member_roles or {}
+    devices_map = member_devices or {}
+    for obj in eff_nodes:
+        nid = str(getattr(obj, "node_id", "") or "")
+        role = str(roles_map.get(nid) or "unified").strip().lower()
+        roles.add(role)
+        raw_vendor = getattr(obj, "vendor", None)
+        if raw_vendor is not None:
+            vendors.add(str(getattr(raw_vendor, "value", raw_vendor)).strip().lower())
+        count = int(getattr(obj, "card_count", 0) or 0)
+        if count > 0:
+            card_counts.add(count)
+        scoped = devices_map.get(nid)
+        if scoped and count and len(tuple(scoped)) != count:
+            return False
+    return len(roles) <= 1 and len(vendors) <= 1 and len(card_counts) <= 1
+
+
+def _with_memory_context(
+    sample: TelemetrySample,
+    *,
+    hbm_baseline_pct: float | None = None,
+    ram_baseline_pct: float | None = None,
+    hbm_static_reserved_pct: float | None = None,
+    ram_static_reserved_pct: float | None = None,
+    card_role_symmetric: bool | None = None,
+) -> TelemetrySample:
+    updates: dict[str, Any] = {}
+    if sample.hbm_baseline_pct is None and hbm_baseline_pct is not None:
+        updates["hbm_baseline_pct"] = float(hbm_baseline_pct)
+    if sample.ram_baseline_pct is None and ram_baseline_pct is not None:
+        updates["ram_baseline_pct"] = float(ram_baseline_pct)
+    if sample.hbm_static_reserved_pct is None and hbm_static_reserved_pct is not None:
+        updates["hbm_static_reserved_pct"] = float(hbm_static_reserved_pct)
+    if sample.ram_static_reserved_pct is None and ram_static_reserved_pct is not None:
+        updates["ram_static_reserved_pct"] = float(ram_static_reserved_pct)
+    if sample.card_role_symmetric is None and card_role_symmetric is not None:
+        updates["card_role_symmetric"] = bool(card_role_symmetric)
+        updates["card_load_active"] = _card_load_is_active(sample)
+    return replace(sample, **updates) if updates else sample
+
+
+def _attach_memory_result_context(
+    normalized: NormalizedBenchResult,
+    *,
+    hbm_baseline_pct: float | None,
+    ram_baseline_pct: float | None,
+    hbm_static_reserved_pct: float | None,
+    ram_static_reserved_pct: float | None,
+) -> NormalizedBenchResult:
+    hbm_base = hbm_baseline_pct if hbm_baseline_pct is not None else normalized.hbm_baseline_pct
+    ram_base = ram_baseline_pct if ram_baseline_pct is not None else normalized.ram_baseline_pct
+    hbm_static = hbm_static_reserved_pct if hbm_static_reserved_pct is not None else normalized.hbm_static_reserved_pct
+    ram_static = ram_static_reserved_pct if ram_static_reserved_pct is not None else normalized.ram_static_reserved_pct
+    hbm_attr = attribute_memory_pct(normalized.hbm_peak_pct, baseline_pct=hbm_base, static_reserved_pct=hbm_static)
+    ram_attr = attribute_memory_pct(normalized.ram_peak_pct, baseline_pct=ram_base, static_reserved_pct=ram_static)
+    return replace(
+        normalized,
+        hbm_baseline_pct=hbm_base,
+        hbm_static_reserved_pct=hbm_static,
+        hbm_live_pct=round(hbm_attr.live_pct, 2) if hbm_attr.live_pct is not None else None,
+        ram_baseline_pct=ram_base,
+        ram_static_reserved_pct=ram_static,
+        ram_live_pct=round(ram_attr.live_pct, 2) if ram_attr.live_pct is not None else None,
+    )
 
 
 @dataclass(frozen=True)
@@ -541,6 +648,7 @@ class AutonomousRunUseCase:
         lease_ttl_sec: int = 600,
         lease_holder: str = "",
         reservation: RunReservation | None = None,
+        allow_terminal_existing: bool = False,
     ) -> Run:
         existing_run = self._repo.get_run_by_idempotency_key(idempotency_key)
         if existing_run is not None:
@@ -566,7 +674,11 @@ class AutonomousRunUseCase:
             raise ValueError(
                 f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp_snapshot.resource_version}"
             )
-        if exp_snapshot.status != ExperimentStatus.DRAFT:
+        reopen_terminal = bool(
+            allow_terminal_existing
+            and exp_snapshot.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+        )
+        if exp_snapshot.status != ExperimentStatus.DRAFT and not reopen_terminal:
             if reservation is not None:
                 self._release_reservation(reservation)
             raise ValueError(
@@ -583,6 +695,15 @@ class AutonomousRunUseCase:
                 if reservation is not None:
                     self._release_reservation(reservation)
                 raise RuntimeError(f"Node missing during run: {node_id}")
+            if node.draining_rollout_id:
+                from inferbench.ports.errors import NodeDrainingError
+
+                if reservation is not None:
+                    self._release_reservation(reservation)
+                raise NodeDrainingError(
+                    f"Node {node_id} is draining for upgrade rollout "
+                    f"{node.draining_rollout_id}; retry after the rollout finishes"
+                )
             target_nodes.append(node)
             nodes_by_id[node.node_id] = node
 
@@ -703,17 +824,24 @@ class AutonomousRunUseCase:
         primary_stage = plan.stages[0]
         exp: Experiment | None = None
         try:
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=expected_version,
-                new_status=ExperimentStatus.CONFIRMED,
-                confirmed_at=now_iso,
-            )
-            exp = self._repo.transition_experiment(
-                experiment_id,
-                expected_version=exp.resource_version,
-                new_status=ExperimentStatus.RUNNING,
-            )
+            if reopen_terminal:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
+            else:
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=expected_version,
+                    new_status=ExperimentStatus.CONFIRMED,
+                    confirmed_at=now_iso,
+                )
+                exp = self._repo.transition_experiment(
+                    experiment_id,
+                    expected_version=exp.resource_version,
+                    new_status=ExperimentStatus.RUNNING,
+                )
             run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
             self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
             run = Run(
@@ -773,8 +901,14 @@ class AutonomousRunUseCase:
         aborted = False
         run_error: Exception | None = None
 
-        run_policy = dict((primary_stage.extra_params or {}).get("execution_policy") or {})
+        run_policy = dict(
+            plan.execution_policy
+            or (primary_stage.extra_params or {}).get("execution_policy")
+            or {}
+        )
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
+        ignore_acceptance_criteria = bool(run_policy.get("ignore_acceptance_criteria", False))
+        stage_cooldown_sec = max(0.0, min(300.0, float(run_policy.get("stage_cooldown_sec", 0.0) or 0.0)))
 
         lease_guard = _LeaseRenewalGuard(ttl_sec=lease_ttl_sec)
         lease_thread = self._start_run_lease_renewer(
@@ -788,7 +922,22 @@ class AutonomousRunUseCase:
         )
         lease_error = ""
         try:
-            for st_spec in plan.stages:
+            for stage_idx, st_spec in enumerate(plan.stages):
+                if stage_idx > 0 and stage_cooldown_sec > 0:
+                    self._emit(
+                        {
+                            "type": "stage_cooldown",
+                            "experiment_id": experiment_id,
+                            "run_id": run_id,
+                            "next_stage_name": st_spec.stage_name,
+                            "cooldown_sec": stage_cooldown_sec,
+                        }
+                    )
+                    cooldown_end = time.monotonic() + stage_cooldown_sec
+                    while time.monotonic() < cooldown_end:
+                        if self._is_aborted(experiment_id) or lease_guard.lost_event.is_set():
+                            break
+                        time.sleep(min(0.1, max(0.0, cooldown_end - time.monotonic())))
                 if self._is_aborted(experiment_id):
                     aborted = True
                     overall_ok = False
@@ -849,10 +998,15 @@ class AutonomousRunUseCase:
                     lease_error = lease_guard.error or "Lease renewal failed during run"
                     overall_ok = False
                     break
-                if stage_rec.status != StageStatus.COMPLETED or stage_rec.gate_verdict == GateVerdict.FAIL:
+                if stage_rec.status != StageStatus.COMPLETED:
                     overall_ok = False
                     if failure_policy != "continue_on_failure":
                         break
+                elif stage_rec.gate_verdict == GateVerdict.FAIL:
+                    if not ignore_acceptance_criteria:
+                        overall_ok = False
+                        if failure_policy != "continue_on_failure":
+                            break
         except Exception as exc:
             run_error = exc
             overall_ok = False
@@ -877,6 +1031,7 @@ class AutonomousRunUseCase:
             overall_ok=overall_ok,
             stage_summaries=stage_summaries,
             primary_stage=primary_stage,
+            ignore_acceptance_criteria=ignore_acceptance_criteria,
         )
         if run_error is not None:
             summary["error"] = {"type": type(run_error).__name__, "message": str(run_error)}
@@ -928,9 +1083,19 @@ class AutonomousRunUseCase:
         member_metrics_urls: dict[str, tuple[str, ...]] | None = None,
         member_roles: dict[str, str] | None = None,
         baseline_retracted: int | None = None,
-        hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
+        retracted_delta_abort_max: int | None = None,
+        card_role_symmetric: bool | None = None,
+        hbm_abort_pct: float | None = None,
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
+        peak_state: dict[str, float] | None = None,
+        hbm_baseline_pct: float | None = None,
+        ram_baseline_pct: float | None = None,
+        hbm_baseline_by_node: Mapping[str, float | None] | None = None,
+        ram_baseline_by_node: Mapping[str, float | None] | None = None,
+        hbm_static_reserved_pct: float | None = None,
+        ram_static_reserved_pct: float | None = None,
+        hbm_static_reserved_by_node: Mapping[str, float | None] | None = None,
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
@@ -938,6 +1103,14 @@ class AutonomousRunUseCase:
         eff_nodes = list(stage_nodes) if stage_nodes is not None else ([node] if node is not None else [])
         use_fanout = len(eff_nodes) > 1 or bool(member_devices)
         primary_node_id = node.node_id if node is not None else (eff_nodes[0].node_id if eff_nodes else "")
+
+        def _record_peak(sample: Any, scoped_hbm: Any = None) -> None:
+            if peak_state is None:
+                return
+            hbm_value = scoped_hbm if scoped_hbm is not None else sample.hbm_peak_pct
+            for key, value in (("hbm_peak_pct", hbm_value), ("ram_peak_pct", sample.host_ram_pct)):
+                if value is not None:
+                    peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
 
         def _trip(reason: str) -> None:
             if not tripped_reasons:
@@ -969,8 +1142,40 @@ class AutonomousRunUseCase:
                         pass
             stop_ev.set()
 
+        def _warn_once(
+            event_type: str,
+            title: str,
+            *,
+            node_id: str,
+            detail: dict[str, Any],
+        ) -> None:
+            self._record_lifecycle_event(
+                severity=ObservabilitySeverity.WARN,
+                event_type=event_type,
+                title=title,
+                node_id=node_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                seq_no=seq_no,
+                detail=detail,
+            )
+            self._emit(
+                {
+                    "type": event_type,
+                    "experiment_id": experiment_id,
+                    "run_id": run_id,
+                    "stage_id": stage_id,
+                    "seq_no": seq_no,
+                    "node_id": node_id,
+                    **detail,
+                }
+            )
+
         def _monitor_loop() -> None:
             last_tel_emit = 0.0
+            hbm_warned = False
+            retracted_warned = False
             while not stop_ev.wait(timeout=eff_interval):
                 if experiment_id and self._is_aborted(experiment_id):
                     _trip("ABORTED_BY_ACTOR")
@@ -997,30 +1202,114 @@ class AutonomousRunUseCase:
                                     node_id=failed_nid,
                                     exc=RuntimeError(err),
                                 )
-                            _trip("TELEMETRY_COLLECTION_FAILED:" + ",".join(sorted(agg.errors)))
-                            break
+                            # Degrade gracefully: persist records from healthy members and keep stage running.
+                        hbm_base_map = hbm_baseline_by_node or {}
+                        ram_base_map = ram_baseline_by_node or {}
+                        hbm_static_map = hbm_static_reserved_by_node or {}
                         for rec in agg.records:
-                            self._artifacts.append_telemetry(run_dir, [rec.sample])
+                            _record_peak(rec.sample, rec.scoped_hbm_peak_pct)
+                            enriched = _with_memory_context(
+                                rec.sample,
+                                hbm_baseline_pct=hbm_base_map.get(rec.node_id, hbm_baseline_pct),
+                                ram_baseline_pct=ram_base_map.get(rec.node_id, ram_baseline_pct),
+                                hbm_static_reserved_pct=hbm_static_map.get(rec.node_id, hbm_static_reserved_pct),
+                                ram_static_reserved_pct=ram_static_reserved_pct,
+                                card_role_symmetric=card_role_symmetric,
+                            )
+                            self._artifacts.append_telemetry(run_dir, [enriched])
                             self._persist_telemetry_sample(
                                 run_id=run_id,
                                 experiment_id=experiment_id,
                                 stage_id=stage_id,
                                 seq_no=seq_no,
                                 node_id=rec.node_id,
-                                sample=rec.sample,
+                                sample=enriched,
                             )
-                        should_abort, abort_reason = check_service_hbm_abort(agg, threshold_pct=hbm_abort_pct)
-                        if should_abort:
-                            _trip(abort_reason)
-                            break
+                        if hbm_abort_pct is not None and hbm_abort_pct > 0:
+                            should_abort, abort_reason = check_service_hbm_abort(
+                                agg,
+                                threshold_pct=hbm_abort_pct,
+                                baseline_by_node=hbm_baseline_by_node,
+                                static_reserved_by_node=hbm_static_reserved_by_node,
+                                baseline_pct=hbm_baseline_pct,
+                                static_reserved_pct=hbm_static_reserved_pct,
+                            )
+                            if should_abort:
+                                _trip(abort_reason)
+                                break
+                        elif not hbm_warned:
+                            warn_node_id = ""
+                            warn_peak: float | None = None
+                            warn_pressure: float | None = None
+                            for rec in agg.records:
+                                peak = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                                if peak is None:
+                                    continue
+                                nid = rec.node_id or rec.sample.node_id
+                                baseline = hbm_base_map.get(nid)
+                                if baseline is None:
+                                    baseline = hbm_baseline_pct if hbm_baseline_pct is not None else rec.sample.hbm_baseline_pct
+                                static_reserved = hbm_static_map.get(nid)
+                                if static_reserved is None:
+                                    static_reserved = (
+                                        hbm_static_reserved_pct
+                                        if hbm_static_reserved_pct is not None
+                                        else rec.sample.hbm_static_reserved_pct
+                                    )
+                                attr = attribute_memory_pct(
+                                    peak,
+                                    baseline_pct=baseline,
+                                    static_reserved_pct=static_reserved,
+                                )
+                                if attr.pressure_pct is None or float(attr.pressure_pct) < HBM_LIVE_ABORT_PCT:
+                                    continue
+                                warn_node_id = nid
+                                warn_peak = float(peak)
+                                warn_pressure = float(attr.pressure_pct)
+                                break
+                            if warn_peak is None and agg.hbm_peak_pct is not None:
+                                fallback_node_id = agg.hbm_peak_node_id or primary_node_id
+                                fallback_baseline = hbm_base_map.get(fallback_node_id)
+                                if fallback_baseline is None:
+                                    fallback_baseline = hbm_baseline_pct
+                                fallback_static = hbm_static_map.get(fallback_node_id)
+                                if fallback_static is None:
+                                    fallback_static = hbm_static_reserved_pct
+                                attr = attribute_memory_pct(
+                                    agg.hbm_peak_pct,
+                                    baseline_pct=fallback_baseline,
+                                    static_reserved_pct=fallback_static,
+                                )
+                                if attr.pressure_pct is not None and float(attr.pressure_pct) >= HBM_LIVE_ABORT_PCT:
+                                    warn_node_id = fallback_node_id
+                                    warn_peak = float(agg.hbm_peak_pct)
+                                    warn_pressure = float(attr.pressure_pct)
+                            if warn_peak is not None and warn_pressure is not None:
+                                hbm_warned = True
+                                _warn_once(
+                                    "hbm_high_water",
+                                    f"HBM 动态压力告警（仅告警不阻断）: {warn_pressure:.1f}% (实测 {warn_peak:.1f}%)",
+                                    node_id=warn_node_id or primary_node_id,
+                                    detail={
+                                        "hbm_peak_pct": round(warn_peak, 2),
+                                        "pressure_pct": warn_pressure,
+                                        "threshold_pct": HBM_LIVE_ABORT_PCT,
+                                    },
+                                )
                         cur_retracted = agg.engine_retracted_total
-                        if (
-                            baseline_retracted is not None
-                            and cur_retracted is not None
-                            and int(cur_retracted) > int(baseline_retracted)
-                        ):
-                            _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                            break
+                        if baseline_retracted is not None and cur_retracted is not None:
+                            delta = int(cur_retracted) - int(baseline_retracted)
+                            if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
+                                _trip(f"RETRACTED_DELTA:{delta}")
+                                break
+                            if delta > 0 and not retracted_warned:
+                                retracted_warned = True
+                                _warn_once(
+                                    "retracted_warn",
+                                    f"KV 驱逐回退告警（仅告警不阻断）: +{delta}",
+                                    node_id=primary_node_id,
+                                    detail={"retracted_delta": delta},
+                                )
                         now_emit = time.monotonic()
                         if now_emit - last_tel_emit >= 2.0:
                             last_tel_emit = now_emit
@@ -1049,15 +1338,29 @@ class AutonomousRunUseCase:
                                 )
                         continue
 
-                    sample = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                    self._artifacts.append_telemetry(run_dir, [sample])
+                    sample, _ = collect_node_metrics_with_fallback(
+                        node,
+                        transport=self._transport,
+                        explicit_urls=metrics_urls,
+                        service_id=service_id,
+                    )
+                    _record_peak(sample)
+                    enriched = _with_memory_context(
+                        sample,
+                        hbm_baseline_pct=hbm_baseline_pct,
+                        ram_baseline_pct=ram_baseline_pct,
+                        hbm_static_reserved_pct=hbm_static_reserved_pct,
+                        ram_static_reserved_pct=ram_static_reserved_pct,
+                        card_role_symmetric=card_role_symmetric,
+                    )
+                    self._artifacts.append_telemetry(run_dir, [enriched])
                     self._persist_telemetry_sample(
                         run_id=run_id,
                         experiment_id=experiment_id,
                         stage_id=stage_id,
                         seq_no=seq_no,
                         node_id=node.node_id,
-                        sample=sample,
+                        sample=enriched,
                     )
                     now_emit = time.monotonic()
                     if now_emit - last_tel_emit >= 2.0:
@@ -1086,17 +1389,47 @@ class AutonomousRunUseCase:
                             }
                         )
                     hbm_pct = sample.hbm_peak_pct
-                    if hbm_pct is not None and float(hbm_pct) >= hbm_abort_pct:
-                        _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
-                        break
-                    cur_retracted = sample.engine_retracted_total
-                    if (
-                        baseline_retracted is not None
-                        and cur_retracted is not None
-                        and int(cur_retracted) > int(baseline_retracted)
+                    hbm_attr = attribute_memory_pct(
+                        hbm_pct,
+                        baseline_pct=enriched.hbm_baseline_pct,
+                        static_reserved_pct=enriched.hbm_static_reserved_pct,
+                    )
+                    if hbm_abort_pct is not None and hbm_abort_pct > 0:
+                        if hbm_attr.pressure_pct is not None and hbm_attr.pressure_pct >= hbm_abort_pct:
+                            _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
+                            break
+                    elif (
+                        not hbm_warned
+                        and hbm_pct is not None
+                        and hbm_attr.pressure_pct is not None
+                        and float(hbm_attr.pressure_pct) >= HBM_LIVE_ABORT_PCT
                     ):
-                        _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                        break
+                        hbm_warned = True
+                        warn_pressure = float(hbm_attr.pressure_pct)
+                        _warn_once(
+                            "hbm_high_water",
+                            f"HBM 动态压力告警（仅告警不阻断）: {warn_pressure:.1f}% (实测 {float(hbm_pct):.1f}%)",
+                            node_id=node.node_id,
+                            detail={
+                                "hbm_peak_pct": round(float(hbm_pct), 2),
+                                "pressure_pct": warn_pressure,
+                                "threshold_pct": HBM_LIVE_ABORT_PCT,
+                            },
+                        )
+                    cur_retracted = sample.engine_retracted_total
+                    if baseline_retracted is not None and cur_retracted is not None:
+                        delta = int(cur_retracted) - int(baseline_retracted)
+                        if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
+                            _trip(f"RETRACTED_DELTA:{delta}")
+                            break
+                        if delta > 0 and not retracted_warned:
+                            retracted_warned = True
+                            _warn_once(
+                                "retracted_warn",
+                                f"KV 驱逐回退告警（仅告警不阻断）: +{delta}",
+                                node_id=node.node_id,
+                                detail={"retracted_delta": delta},
+                            )
                 except Exception as exc:
                     self._report_storage_failure(
                         component="run_monitor",
@@ -1144,9 +1477,66 @@ class AutonomousRunUseCase:
 
         stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
         max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
-        hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
+        raw_hbm_abort = (
+            spec.extra_params.get("hbm_abort_pct")
+            if "hbm_abort_pct" in spec.extra_params
+            else stage_policy.get("hbm_abort_pct")
+        )
+        hbm_abort: float | None = None
+        if raw_hbm_abort is not None and str(raw_hbm_abort).strip() != "":
+            try:
+                hbm_abort_val = float(raw_hbm_abort)
+            except (TypeError, ValueError):
+                hbm_abort_val = 0.0
+            if hbm_abort_val > 0:
+                hbm_abort = max(70.0, min(99.9, hbm_abort_val))
+        retracted_delta_abort_max: int | None = None
+        raw_retracted_abort: Any = None
+        for src_map in (spec.extra_params or {}, stage_policy):
+            if src_map.get("retracted_delta_abort_max") is not None and str(src_map.get("retracted_delta_abort_max")).strip() != "":
+                raw_retracted_abort = src_map.get("retracted_delta_abort_max")
+                break
+            if src_map.get("retracted_abort_delta") is not None and str(src_map.get("retracted_abort_delta")).strip() != "":
+                raw_retracted_abort = src_map.get("retracted_abort_delta")
+                break
+        if raw_retracted_abort is not None:
+            try:
+                retracted_delta_abort_max = max(0, min(100_000, int(raw_retracted_abort)))
+            except (TypeError, ValueError):
+                retracted_delta_abort_max = None
         dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
+        hbm_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("hbm_static_reserved_pct"))
+        ram_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("ram_static_reserved_pct"))
+        hbm_static_by_node: dict[str, float] = {}
+        svc: Any = None
+        if spec.service_id and self._service_repo is not None:
+            try:
+                svc = self._service_repo.get_service(spec.service_id)
+            except Exception:
+                svc = None
+            snapshot = dict(getattr(svc, "discovered_snapshot", {}) or {}) if svc is not None else {}
+            snap_static = normalize_static_reserved_pct(snapshot.get("hbm_static_reserved_pct"))
+            if snap_static is not None:
+                hbm_static_reserved_pct = max(hbm_static_reserved_pct or 0.0, snap_static)
+            for raw_static_map in (
+                spec.extra_params.get("member_hbm_static_reserved_pct"),
+                snapshot.get("member_hbm_static_reserved_pct"),
+            ):
+                if isinstance(raw_static_map, Mapping):
+                    for raw_nid, raw_pct in raw_static_map.items():
+                        pct = normalize_static_reserved_pct(raw_pct)
+                        if pct is not None:
+                            nid = str(raw_nid)
+                            hbm_static_by_node[nid] = max(hbm_static_by_node.get(nid, 0.0), pct)
+        service_roles = [getattr(member, "role", "") for member in getattr(svc, "members", ()) or ()] if svc is not None else None
+        card_role_symmetric = _card_role_symmetric_for_stage(
+            eff_nodes,
+            member_roles,
+            member_devices,
+            service_roles=service_roles,
+            service_architecture=str(getattr(svc, "architecture", "") or "") if svc is not None else "",
+        )
 
         last_err: ErrorEnvelope | None = None
         last_failure_metrics: dict[str, Any] = {}
@@ -1199,6 +1589,11 @@ class AutonomousRunUseCase:
                 else f"{run_id}_{spec.seq_no}"
             )
             last_failure_metrics = {}
+            peak_state: dict[str, float] = {}
+            hbm_baseline_by_node: dict[str, float | None] = {}
+            ram_baseline_by_node: dict[str, float | None] = {}
+            hbm_baseline_pct: float | None = None
+            ram_baseline_pct: float | None = None
             try:
                 sample_before: Any = None
                 agg_before: Any = None
@@ -1213,35 +1608,90 @@ class AutonomousRunUseCase:
                         member_roles=member_roles,
                     )
                     if agg_before.errors:
-                        raise RuntimeError(
-                            "Telemetry collection failed for member(s): "
-                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_before.errors.items()))
-                        )
+                        for failed_nid, err in sorted(agg_before.errors.items()):
+                            self._report_storage_failure(
+                                component="telemetry_pre_stage",
+                                run_id=run_id,
+                                experiment_id=experiment_id,
+                                stage_id=stage_id,
+                                node_id=failed_nid,
+                                exc=RuntimeError(err),
+                            )
                     for rec in agg_before.records:
-                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                        for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        rec_hbm_base = float(scoped_hbm) if scoped_hbm is not None else None
+                        rec_ram_base = float(rec.sample.host_ram_pct) if rec.sample.host_ram_pct is not None else None
+                        hbm_baseline_by_node[rec.node_id] = rec_hbm_base
+                        ram_baseline_by_node[rec.node_id] = rec_ram_base
+                        enriched = _with_memory_context(
+                            rec.sample,
+                            hbm_baseline_pct=rec_hbm_base,
+                            ram_baseline_pct=rec_ram_base,
+                            hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=rec.node_id,
-                            sample=rec.sample,
+                            sample=enriched,
                         )
+                    hbm_base_vals = [v for v in hbm_baseline_by_node.values() if v is not None]
+                    ram_base_vals = [v for v in ram_baseline_by_node.values() if v is not None]
+                    hbm_baseline_pct = max(hbm_base_vals) if hbm_base_vals else None
+                    ram_baseline_pct = max(ram_base_vals) if ram_base_vals else None
                     baseline_retracted = agg_before.engine_retracted_total
                     if agg_before.records:
                         sample_before = agg_before.records[0].sample
                 elif node is not None:
-                    sample_before = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                    self._artifacts.append_telemetry(run_dir, [sample_before])
-                    self._persist_telemetry_sample(
-                        run_id=run_id,
-                        experiment_id=experiment_id,
-                        stage_id=stage_id,
-                        seq_no=spec.seq_no,
-                        node_id=node_id,
-                        sample=sample_before,
-                    )
-                    baseline_retracted = sample_before.engine_retracted_total
+                    try:
+                        sample_before, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
+                    except Exception as exc:
+                        self._report_storage_failure(
+                            component="telemetry_pre_stage",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            node_id=node_id,
+                            exc=exc,
+                        )
+                        sample_before = None
+                    if sample_before is not None:
+                        for key, value in (("hbm_peak_pct", sample_before.hbm_peak_pct), ("ram_peak_pct", sample_before.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        hbm_baseline_pct = float(sample_before.hbm_peak_pct) if sample_before.hbm_peak_pct is not None else None
+                        ram_baseline_pct = float(sample_before.host_ram_pct) if sample_before.host_ram_pct is not None else None
+                        enriched = _with_memory_context(
+                            sample_before,
+                            hbm_baseline_pct=hbm_baseline_pct,
+                            ram_baseline_pct=ram_baseline_pct,
+                            hbm_static_reserved_pct=hbm_static_reserved_pct,
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=node_id,
+                            sample=enriched,
+                        )
+                        baseline_retracted = sample_before.engine_retracted_total
 
                 def _stop_active_stage(_reason: str, _job_id: str = stage_job_id) -> None:
                     if spec.load_mode == LoadMode.LOCAL_AGENT and node is not None:
@@ -1315,9 +1765,19 @@ class AutonomousRunUseCase:
                     member_metrics_urls=member_metrics_urls,
                     member_roles=member_roles,
                     baseline_retracted=baseline_retracted,
+                    retracted_delta_abort_max=retracted_delta_abort_max,
+                    card_role_symmetric=card_role_symmetric,
                     hbm_abort_pct=hbm_abort,
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
+                    peak_state=peak_state,
+                    hbm_baseline_pct=hbm_baseline_pct,
+                    ram_baseline_pct=ram_baseline_pct,
+                    hbm_baseline_by_node=hbm_baseline_by_node,
+                    ram_baseline_by_node=ram_baseline_by_node,
+                    hbm_static_reserved_pct=hbm_static_reserved_pct,
+                    ram_static_reserved_pct=ram_static_reserved_pct,
+                    hbm_static_reserved_by_node=hbm_static_by_node,
                 )
 
                 if lease_guard is not None:
@@ -1368,6 +1828,11 @@ class AutonomousRunUseCase:
                     normalized = res.normalized
                     traces = res.traces
 
+                if stop_mon is not None:
+                    stop_mon.set()
+                if mon_thread is not None:
+                    mon_thread.join(timeout=2.0)
+
                 sample_after: Any = None
                 agg_after: Any = None
                 if use_fanout and eff_nodes:
@@ -1380,45 +1845,103 @@ class AutonomousRunUseCase:
                         member_roles=member_roles,
                     )
                     if agg_after.errors:
-                        raise RuntimeError(
-                            "Telemetry collection failed for member(s): "
-                            + ", ".join(f"{nid}={err}" for nid, err in sorted(agg_after.errors.items()))
-                        )
+                        for failed_nid, err in sorted(agg_after.errors.items()):
+                            self._report_storage_failure(
+                                component="telemetry_post_stage",
+                                run_id=run_id,
+                                experiment_id=experiment_id,
+                                stage_id=stage_id,
+                                node_id=failed_nid,
+                                exc=RuntimeError(err),
+                            )
                     for rec in agg_after.records:
-                        self._artifacts.append_telemetry(run_dir, [rec.sample])
+                        scoped_hbm = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                        for key, value in (("hbm_peak_pct", scoped_hbm), ("ram_peak_pct", rec.sample.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        enriched = _with_memory_context(
+                            rec.sample,
+                            hbm_baseline_pct=hbm_baseline_by_node.get(rec.node_id, hbm_baseline_pct),
+                            ram_baseline_pct=ram_baseline_by_node.get(rec.node_id, ram_baseline_pct),
+                            hbm_static_reserved_pct=hbm_static_by_node.get(rec.node_id, hbm_static_reserved_pct),
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
                         self._persist_telemetry_sample(
                             run_id=run_id,
                             experiment_id=experiment_id,
                             stage_id=stage_id,
                             seq_no=spec.seq_no,
                             node_id=rec.node_id,
-                            sample=rec.sample,
+                            sample=enriched,
                         )
                     if agg_after.records:
                         sample_after = agg_after.records[0].sample
                 elif node is not None:
-                    sample_after = self._transport.collect_metrics(node, metrics_urls=metrics_urls)
-                    self._artifacts.append_telemetry(run_dir, [sample_after])
-                    self._persist_telemetry_sample(
-                        run_id=run_id,
-                        experiment_id=experiment_id,
-                        stage_id=stage_id,
-                        seq_no=spec.seq_no,
-                        node_id=node_id,
-                        sample=sample_after,
-                    )
+                    try:
+                        sample_after, _ = collect_node_metrics_with_fallback(
+                            node,
+                            transport=self._transport,
+                            explicit_urls=metrics_urls,
+                            service_id=spec.service_id,
+                        )
+                    except Exception as exc:
+                        self._report_storage_failure(
+                            component="telemetry_post_stage",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            node_id=node_id,
+                            exc=exc,
+                        )
+                        sample_after = None
+                    if sample_after is not None:
+                        for key, value in (("hbm_peak_pct", sample_after.hbm_peak_pct), ("ram_peak_pct", sample_after.host_ram_pct)):
+                            if value is not None:
+                                peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+                        enriched = _with_memory_context(
+                            sample_after,
+                            hbm_baseline_pct=hbm_baseline_pct,
+                            ram_baseline_pct=ram_baseline_pct,
+                            hbm_static_reserved_pct=hbm_static_reserved_pct,
+                            ram_static_reserved_pct=ram_static_reserved_pct,
+                            card_role_symmetric=card_role_symmetric,
+                        )
+                        self._artifacts.append_telemetry(run_dir, [enriched])
+                        self._persist_telemetry_sample(
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id=stage_id,
+                            seq_no=spec.seq_no,
+                            node_id=node_id,
+                            sample=enriched,
+                        )
                 if agg_after is not None:
                     svc_updates: dict[str, Any] = {}
                     if agg_before is not None and agg_before.engine_retracted_total is not None and agg_after.engine_retracted_total is not None:
                         delta = max(0, int(agg_after.engine_retracted_total) - int(agg_before.engine_retracted_total))
-                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta), delta)
+                        svc_updates["retracted_delta"] = max(int(normalized.retracted_delta or 0), delta)
                     if agg_after.hbm_peak_pct is not None:
                         cur_hbm = normalized.hbm_peak_pct
                         svc_updates["hbm_peak_pct"] = max(float(cur_hbm), float(agg_after.hbm_peak_pct)) if cur_hbm is not None else float(agg_after.hbm_peak_pct)
+                    if peak_state.get("hbm_peak_pct") is not None:
+                        cur_hbm = svc_updates.get("hbm_peak_pct", normalized.hbm_peak_pct)
+                        svc_updates["hbm_peak_pct"] = max(float(cur_hbm), peak_state["hbm_peak_pct"]) if cur_hbm is not None else peak_state["hbm_peak_pct"]
+                    if peak_state.get("ram_peak_pct") is not None:
+                        cur_ram = normalized.ram_peak_pct
+                        svc_updates["ram_peak_pct"] = max(float(cur_ram), peak_state["ram_peak_pct"]) if cur_ram is not None else peak_state["ram_peak_pct"]
                     svc_updates["extra"] = {**normalized.extra, "service_telemetry": agg_after.to_dict()}
                     normalized = replace(normalized, **svc_updates)
                 elif sample_before is not None and sample_after is not None:
-                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after)
+                    normalized = self._merge_engine_metrics(normalized, sample_before, sample_after, peak_state)
+                normalized = _attach_memory_result_context(
+                    normalized,
+                    hbm_baseline_pct=hbm_baseline_pct,
+                    ram_baseline_pct=ram_baseline_pct,
+                    hbm_static_reserved_pct=hbm_static_reserved_pct,
+                    ram_static_reserved_pct=ram_static_reserved_pct,
+                )
                 stage_extra_meta = {}
                 for meta_key in ("semantic_scope", "engine_selection_reason", "telemetry_level"):
                     if meta_key in spec.extra_params and meta_key not in normalized.extra:
@@ -1437,9 +1960,15 @@ class AutonomousRunUseCase:
                     )
                     break
 
-                gate_eval = evaluate_safety_gates(normalized)
+                stage_criteria = (spec.extra_params or {}).get("acceptance_criteria")
+                gate_eval = evaluate_safety_gates(normalized, criteria=stage_criteria)
                 metrics_dict = normalized.to_dict()
                 metrics_dict["gate_checks"] = [c.to_dict() for c in gate_eval.checks]
+                if gate_eval.criteria:
+                    metrics_dict["acceptance_criteria"] = dict(gate_eval.criteria)
+                    metrics_dict["acceptance_criteria_mode"] = "custom"
+                else:
+                    metrics_dict["acceptance_criteria_mode"] = "standard"
                 done_rec = RunStage(
                     stage_id=stage_id,
                     run_id=run_id,
@@ -1577,8 +2106,11 @@ class AutonomousRunUseCase:
         try:
             health_res = self._transport.health(node)
             extra_out["agent_health"] = health_res
-            if isinstance(health_res, dict) and health_res.get("status") not in (None, "ok", "healthy", True):
-                probe_ok = False
+            if isinstance(health_res, dict):
+                raw_status = health_res.get("status")
+                status_ok = raw_status is None or raw_status is True or str(raw_status).strip().lower() in ("ok", "healthy")
+                if health_res.get("ok") is False or not status_ok:
+                    probe_ok = False
         except Exception as exc:
             extra_out["agent_health_error"] = str(exc)
             probe_ok = False
@@ -1594,8 +2126,31 @@ class AutonomousRunUseCase:
             try:
                 models_res = self._transport.probe_models(node, ports=ports)
                 extra_out["models_probe"] = models_res
+                if not models_probe_available(models_res):
+                    probe_ok = False
+                elif spec.extra_params.get("require_model_loaded") and spec.model:
+                    loaded: list[str] = []
+                    if isinstance(models_res, dict):
+                        eps = models_res.get("endpoints")
+                        if isinstance(eps, list):
+                            for ep in eps:
+                                if isinstance(ep, dict) and ep.get("ok") is not False:
+                                    for m_name in ep.get("models") or ():
+                                        if m_name and str(m_name) not in loaded:
+                                            loaded.append(str(m_name))
+                        for m_name in models_res.get("models") or ():
+                            if m_name and str(m_name) not in loaded:
+                                loaded.append(str(m_name))
+                    target_loaded = spec.model in loaded
+                    extra_out["require_model_loaded"] = True
+                    extra_out["target_model"] = spec.model
+                    extra_out["loaded_models"] = loaded
+                    extra_out["target_model_loaded"] = target_loaded
+                    if not target_loaded:
+                        probe_ok = False
             except Exception as exc:
                 extra_out["models_probe_error"] = str(exc)
+                probe_ok = False
 
         if spec.extra_params.get("collect_preflight", False):
             try:
@@ -1604,9 +2159,17 @@ class AutonomousRunUseCase:
             except Exception as exc:
                 extra_out["preflight_error"] = str(exc)
 
+        collector_status = str(getattr(sample_before, "collector_status", "") or "").strip().lower()
+        extra_out["collector_status"] = collector_status or "unavailable"
+        raw_collector_error = str(getattr(sample_before, "collector_error", "") or "").strip()
+        if raw_collector_error:
+            extra_out["collector_error"] = raw_collector_error
+        if collector_status not in ("ok", "healthy"):
+            probe_ok = False
+
         wall_sec = round(max(0.001, time.monotonic() - t0), 3)
-        hbm_pct = sample_before.hbm_peak_pct
-        ram_pct = sample_before.host_ram_pct
+        hbm_pct = sample_before.hbm_peak_pct if sample_before is not None else None
+        ram_pct = sample_before.host_ram_pct if sample_before is not None else None
         norm = NormalizedBenchResult(
             engine=spec.engine,
             profile=spec.profile,
@@ -1650,51 +2213,31 @@ class AutonomousRunUseCase:
                 on_progress(prog)
             if st.get("status") == "completed":
                 r = st["result"]
-                norm = NormalizedBenchResult(
-                    engine=spec.engine,
-                    profile=spec.profile,
-                    load_mode=LoadMode.LOCAL_AGENT,
-                    model=str(r.get("model", spec.model)),
-                    concurrency=int(r.get("concurrency", spec.concurrency)),
-                    total_requests=int(r.get("total_requests", spec.num_requests)),
-                    ok_count=int(r.get("ok_count", 0)),
-                    error_count=int(r.get("error_count", 0)),
-                    wall_sec=float(r.get("wall_sec", 0.0)),
-                    ttft_p50_ms=r.get("ttft_p50_ms"),
-                    ttft_p95_ms=r.get("ttft_p95_ms"),
-                    tpot_p95_ms=r.get("tpot_p95_ms"),
-                    agg_output_tps=r.get("agg_output_tps"),
-                    hbm_peak_pct=r.get("hbm_peak_pct"),
-                    ram_peak_pct=r.get("ram_peak_pct"),
-                    cache_hit_rate=r.get("cache_hit_rate"),
-                    retracted_delta=int(r.get("retracted_delta", 0)),
-                    ttft_gt_120s_count=int(r.get("ttft_gt_120s_count", 0)),
+                r_payload = dict(r) if isinstance(r, Mapping) else {}
+                if not r_payload.get("model"):
+                    r_payload.pop("model", None)
+                for fallback_key in ("concurrency", "total_requests", "ok_count", "error_count", "wall_sec"):
+                    if r_payload.get(fallback_key) is None:
+                        r_payload.pop(fallback_key, None)
+                r_payload["engine"] = spec.engine.value
+                r_payload["profile"] = spec.profile
+                r_payload["load_mode"] = LoadMode.LOCAL_AGENT.value
+                norm = NormalizedBenchResult.from_dict(
+                    r_payload,
+                    defaults={
+                        "model": spec.model,
+                        "concurrency": spec.concurrency,
+                        "total_requests": spec.num_requests,
+                        "ok_count": 0,
+                        "error_count": 0,
+                        "wall_sec": 0.0,
+                    },
                 )
                 raw_traces = st.get("traces") or ()
                 parsed_traces = tuple(
-                    RequestTraceRecord(
-                        req_id=str(t.get("req_id", "")),
-                        ts_start_ns=int(t.get("ts_start_ns", 0)),
-                        ts_end_ns=int(t.get("ts_end_ns", 0)),
-                        template_id=str(t.get("template_id", "")),
-                        prompt_sha256=str(t.get("prompt_sha256", "")),
-                        prompt_tokens=int(t.get("prompt_tokens", 0)),
-                        completion_tokens=int(t.get("completion_tokens", 0)),
-                        ttft_ms=t.get("ttft_ms"),
-                        tpot_ms=t.get("tpot_ms"),
-                        itl_ms=t.get("itl_ms"),
-                        e2e_ms=t.get("e2e_ms"),
-                        finish_reason=str(t.get("finish_reason", "")),
-                        http_status=int(t.get("http_status", 200)),
-                        error_code=str(t.get("error_code", "")),
-                        worker_url=str(t.get("worker_url", "")),
-                        user_id=str(t.get("user_id", "")),
-                        turn_idx=int(t.get("turn_idx", 0)),
-                        content_empty=bool(t.get("content_empty", False)),
-                        tag_leak_flag=bool(t.get("tag_leak_flag", False)),
-                    )
+                    RequestTraceRecord.from_dict(t)
                     for t in raw_traces
-                    if isinstance(t, dict)
+                    if isinstance(t, Mapping)
                 )
                 return norm, parsed_traces
             if st.get("status") in ("failed", "aborted"):
@@ -1709,7 +2252,12 @@ class AutonomousRunUseCase:
         overall_ok: bool,
         stage_summaries: list[dict[str, Any]],
         primary_stage: StageSpec,
+        ignore_acceptance_criteria: bool = False,
     ) -> dict[str, Any]:
+        has_ignored_gate_fail = ignore_acceptance_criteria and any(
+            isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.FAIL.value
+            for s in stage_summaries
+        )
         has_generic_scope = any(
             (isinstance(s, dict) and s.get("gate_verdict") == GateVerdict.WARN.value)
             or (
@@ -1724,10 +2272,16 @@ class AutonomousRunUseCase:
             overall_verdict = "ABORTED"
         elif not overall_ok:
             overall_verdict = "FAIL"
-        elif has_generic_scope:
+        elif has_generic_scope or has_ignored_gate_fail:
             overall_verdict = "WARN"
         else:
             overall_verdict = "PASS"
+        has_custom_criteria = any(
+            isinstance(s, dict)
+            and isinstance(s.get("metrics"), dict)
+            and s["metrics"].get("acceptance_criteria_mode") == "custom"
+            for s in stage_summaries
+        )
         summary: dict[str, Any] = {
             "overall_verdict": overall_verdict,
             "semantic_scope": "generic" if has_generic_scope else "full",
@@ -1739,6 +2293,15 @@ class AutonomousRunUseCase:
             "model": primary_stage.model,
             "stages": stage_summaries,
         }
+        if ignore_acceptance_criteria:
+            summary["ignore_acceptance_criteria"] = True
+        if has_custom_criteria:
+            summary["acceptance_criteria_mode"] = "custom"
+            for s in stage_summaries:
+                m = s.get("metrics") if isinstance(s, dict) else None
+                if isinstance(m, dict) and isinstance(m.get("acceptance_criteria"), dict):
+                    summary["acceptance_criteria"] = dict(m["acceptance_criteria"])
+                    break
         stage_metrics = [
             s.get("metrics")
             for s in stage_summaries
@@ -1777,6 +2340,16 @@ class AutonomousRunUseCase:
             tps_vals = [float(m["agg_output_tps"]) for m in stage_metrics if m.get("agg_output_tps") is not None]
             hbm_vals = [float(m["hbm_peak_pct"]) for m in stage_metrics if m.get("hbm_peak_pct") is not None]
             ram_vals = [float(m["ram_peak_pct"]) for m in stage_metrics if m.get("ram_peak_pct") is not None]
+            hbm_peak_stage = max(
+                (m for m in stage_metrics if m.get("hbm_peak_pct") is not None),
+                key=lambda m: float(m["hbm_peak_pct"]),
+                default={},
+            )
+            ram_peak_stage = max(
+                (m for m in stage_metrics if m.get("ram_peak_pct") is not None),
+                key=lambda m: float(m["ram_peak_pct"]),
+                default={},
+            )
             all_retracted = all(m.get("retracted_delta") is not None for m in stage_metrics)
             all_ttft_120s = all(m.get("ttft_gt_120s_count") is not None for m in stage_metrics)
             summary.update(
@@ -1791,54 +2364,18 @@ class AutonomousRunUseCase:
                     "tpot_p95_ms": max(tpot_p95s) if tpot_p95s else None,
                     "agg_output_tps": round(sum(tps_vals) / len(tps_vals), 3) if tps_vals else None,
                     "hbm_peak_pct": max(hbm_vals) if hbm_vals else None,
+                    "hbm_baseline_pct": hbm_peak_stage.get("hbm_baseline_pct"),
+                    "hbm_static_reserved_pct": hbm_peak_stage.get("hbm_static_reserved_pct"),
+                    "hbm_live_pct": hbm_peak_stage.get("hbm_live_pct"),
                     "ram_peak_pct": max(ram_vals) if ram_vals else None,
+                    "ram_baseline_pct": ram_peak_stage.get("ram_baseline_pct"),
+                    "ram_static_reserved_pct": ram_peak_stage.get("ram_static_reserved_pct"),
+                    "ram_live_pct": ram_peak_stage.get("ram_live_pct"),
                     "retracted_delta": sum(int(m["retracted_delta"]) for m in stage_metrics) if all_retracted else None,
                     "ttft_gt_120s_count": sum(int(m["ttft_gt_120s_count"]) for m in stage_metrics) if all_ttft_120s else None,
                 }
             )
-            atomic_insights: dict[str, Any] = {}
-            single_tps_vals = [float(m["single_stream_tps"]) for m in stage_metrics if m.get("single_stream_tps") is not None]
-            if single_tps_vals:
-                atomic_insights["single_stream_tps_max"] = round(max(single_tps_vals), 2)
-
-            cold_stage_ttft: float | None = None
-            warm_stage_ttft: float | None = None
-            goodput_stages: list[dict[str, Any]] = []
-            for s in stage_summaries:
-                if not isinstance(s, dict):
-                    continue
-                sname = str(s.get("stage_name") or "")
-                m = s.get("metrics") if isinstance(s.get("metrics"), dict) else {}
-                ex = m.get("extra") if isinstance(m.get("extra"), dict) else {}
-                if "prefix_cold" in sname and m.get("ttft_p95_ms") is not None:
-                    cold_stage_ttft = float(m["ttft_p95_ms"])
-                elif "prefix_warm" in sname and m.get("ttft_p95_ms") is not None:
-                    warm_stage_ttft = float(m["ttft_p95_ms"])
-                if ex.get("cold_vs_warm_speedup") is not None:
-                    atomic_insights["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
-                if isinstance(ex.get("goodput"), dict):
-                    goodput_stages.append({"stage_name": sname, **ex["goodput"]})
-                if isinstance(ex.get("template_breakdown"), dict):
-                    tb = ex["template_breakdown"]
-                    if "bg_decode" in tb and tb["bg_decode"].get("itl_p95_ms") is not None:
-                        atomic_insights["bg_decode_itl_p95_ms"] = tb["bg_decode"]["itl_p95_ms"]
-                    if "burst_prefill" in tb and tb["burst_prefill"].get("ttft_p95_ms") is not None:
-                        atomic_insights["burst_prefill_ttft_p95_ms"] = tb["burst_prefill"]["ttft_p95_ms"]
-                if isinstance(ex.get("tool_call_validation"), dict):
-                    atomic_insights["tool_call_valid_rate"] = ex["tool_call_validation"].get("tool_call_valid_rate")
-                if isinstance(ex.get("schema_validation"), dict):
-                    atomic_insights["schema_valid_rate"] = ex["schema_validation"].get("schema_valid_rate")
-                if ex.get("reasoning_tokens_ratio") is not None:
-                    atomic_insights["reasoning_tokens_ratio"] = float(ex["reasoning_tokens_ratio"])
-                if isinstance(ex.get("soak_drift"), dict):
-                    atomic_insights["soak_drift"] = ex["soak_drift"]
-                if isinstance(ex.get("soak_windows"), list) and ex["soak_windows"]:
-                    atomic_insights["soak_windows"] = ex["soak_windows"]
-            if cold_stage_ttft is not None and warm_stage_ttft is not None and warm_stage_ttft > 0:
-                atomic_insights["cold_vs_warm_speedup"] = round(cold_stage_ttft / warm_stage_ttft, 3)
-            if goodput_stages:
-                atomic_insights["goodput_stages"] = goodput_stages
-                atomic_insights["best_goodput_rps"] = max(float(g.get("goodput_rps", 0.0)) for g in goodput_stages)
+            atomic_insights = extract_atomic_insights(stage_summaries)
             if atomic_insights:
                 summary["atomic_insights"] = atomic_insights
         return summary
@@ -1851,8 +2388,8 @@ class AutonomousRunUseCase:
         if not isinstance(raw, (list, tuple)):
             raise ValueError("extra_params.metrics_urls must be a list of URLs")
         urls = tuple(str(item).strip() for item in raw if str(item).strip())
-        if len(urls) > 8:
-            raise ValueError("extra_params.metrics_urls supports at most 8 URLs")
+        if len(urls) > 64:
+            raise ValueError("extra_params.metrics_urls supports at most 64 URLs")
         return urls
 
     @staticmethod
@@ -1860,6 +2397,7 @@ class AutonomousRunUseCase:
         normalized: NormalizedBenchResult,
         sample_before: Any,
         sample_after: Any,
+        peak_state: Mapping[str, float] | None = None,
     ) -> NormalizedBenchResult:
         updates: dict[str, Any] = {}
         before_retracted = getattr(sample_before, "engine_retracted_total", None)
@@ -1870,4 +2408,21 @@ class AutonomousRunUseCase:
         cache_hit = getattr(sample_after, "engine_cache_hit_rate", None)
         if cache_hit is not None:
             updates["cache_hit_rate"] = float(cache_hit)
+        hbm_values = [normalized.hbm_peak_pct, getattr(sample_before, "hbm_peak_pct", None), getattr(sample_after, "hbm_peak_pct", None), (peak_state or {}).get("hbm_peak_pct")]
+        hbm_values = [float(value) for value in hbm_values if value is not None]
+        if hbm_values:
+            updates["hbm_peak_pct"] = max(hbm_values)
+        ram_values = [normalized.ram_peak_pct, getattr(sample_before, "host_ram_pct", None), getattr(sample_after, "host_ram_pct", None), (peak_state or {}).get("ram_peak_pct")]
+        ram_values = [float(value) for value in ram_values if value is not None]
+        if ram_values:
+            updates["ram_peak_pct"] = max(ram_values)
+        extra_updates: dict[str, Any] = {}
+        spec_len = getattr(sample_after, "engine_spec_accept_length", None)
+        spec_rate = getattr(sample_after, "engine_spec_accept_rate", None)
+        if spec_len is not None:
+            extra_updates["spec_accept_length"] = float(spec_len)
+        if spec_rate is not None:
+            extra_updates["spec_accept_rate"] = float(spec_rate)
+        if extra_updates:
+            updates["extra"] = {**normalized.extra, **extra_updates}
         return replace(normalized, **updates) if updates else normalized

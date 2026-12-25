@@ -8,6 +8,16 @@ import os
 import sys
 from pathlib import Path
 
+from inferbench.interfaces.cli.cmd_api_study import (
+    STUDY_API_ACTIONS,
+    dispatch_study_api,
+    register_study_api_subparsers,
+)
+from inferbench.interfaces.cli.cmd_api_upgrade import (
+    UPGRADE_API_ACTIONS,
+    dispatch_upgrade_api,
+    register_upgrade_api_subparsers,
+)
 from inferbench.interfaces.cli.runtime_paths import default_component_dir
 
 
@@ -72,6 +82,17 @@ def cmd_api(args: argparse.Namespace) -> int:
             cluster_token=_resolve_access_token(args),
             actor=args.actor,
         )
+        if action != "health":
+            warn_version = getattr(client, "warn_if_version_mismatch", None)
+            if callable(warn_version):
+                warn_version()
+        if action in UPGRADE_API_ACTIONS:
+            payload, rc = dispatch_upgrade_api(client, args)
+            _print_json(payload)
+            return rc
+        if action in STUDY_API_ACTIONS:
+            _print_json(dispatch_study_api(client, args))
+            return 0
         if action == "health":
             _print_json(client.health())
         elif action == "me":
@@ -156,10 +177,26 @@ def cmd_api(args: argparse.Namespace) -> int:
             return 0 if str(res.get("status") or "").lower() != "failed" else 1
         elif action == "deploy-status":
             _print_json(client.get_node_agent_deploy(args.deploy_id))
+        elif action == "deploy-cancel":
+            _print_json(client.cancel_node_agent_deploy(args.deploy_id))
+        elif action == "create-enrollment-code":
+            _print_json(
+                client.create_enrollment_code(
+                    {
+                        "ttl_hours": int(args.ttl_hours),
+                        "max_uses": int(args.max_uses),
+                        "note": str(args.note or ""),
+                    }
+                )
+            )
+        elif action == "enrollment-codes":
+            _print_json(client.list_enrollment_codes(include_inactive=not bool(args.active_only)))
+        elif action == "revoke-enrollment-code":
+            _print_json(client.revoke_enrollment_code(args.code_id))
         elif action == "delete-node":
             _print_json(client.delete_node(args.node_id))
         elif action == "experiments":
-            _print_json(client.list_experiments())
+            _print_json(client.list_experiments(include_study_arms=bool(getattr(args, "include_study_arms", False))))
         elif action == "atoms":
             _print_json(client.list_atoms(category=args.category or None))
         elif action == "compose":
@@ -180,6 +217,18 @@ def cmd_api(args: argparse.Namespace) -> int:
             payload["topology_auto"] = bool(args.topology_auto)
             if args.isolation_policy:
                 payload["isolation_policy"] = args.isolation_policy
+            if args.intensity != "standard":
+                payload["intensity"] = args.intensity
+            if args.concurrency_scale is not None:
+                payload["concurrency_scale"] = float(args.concurrency_scale)
+            if args.sample_scale is not None:
+                payload["sample_scale"] = float(args.sample_scale)
+            if args.overrides_json:
+                payload["overrides"] = json.loads(args.overrides_json)
+            if args.execution_policy_json:
+                payload["execution_policy"] = json.loads(args.execution_policy_json)
+            if args.strict_policy:
+                payload["strict_policy"] = True
             _print_json(client.compose_experiment(payload))
         elif action == "plan":
             spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
@@ -368,7 +417,9 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_rmu.set_defaults(func=cmd_api)
 
     api_sub.add_parser("nodes", help="GET /v1/nodes").set_defaults(func=cmd_api)
-    api_sub.add_parser("experiments", help="GET /v1/experiments").set_defaults(func=cmd_api)
+    experiments_parser = api_sub.add_parser("experiments", help="GET /v1/experiments")
+    experiments_parser.add_argument("--include-study-arms", action="store_true")
+    experiments_parser.set_defaults(func=cmd_api)
 
     p_api_atoms = api_sub.add_parser("atoms", help="GET /v1/catalog/atoms")
     p_api_atoms.add_argument("--category", default="")
@@ -394,6 +445,12 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_comp.add_argument("--target-port", type=int, default=8000)
     p_api_comp.add_argument("--target-url", action="append", default=[])
     p_api_comp.add_argument("--name", default="")
+    p_api_comp.add_argument("--intensity", choices=["quick", "standard", "heavy"], default="standard")
+    p_api_comp.add_argument("--concurrency-scale", type=float, default=None)
+    p_api_comp.add_argument("--sample-scale", type=float, default=None)
+    p_api_comp.add_argument("--overrides-json", default="", help="JSON mapping of atom_id or atom_id.stage_suffix overrides")
+    p_api_comp.add_argument("--execution-policy-json", default="", help="JSON ExecutionPolicy object")
+    p_api_comp.add_argument("--strict-policy", action="store_true", help="Fail fast on unknown execution_policy or override keys")
     p_api_comp.add_argument("--preview-only", action="store_true", help="Compose spec preview without creating DRAFT")
     p_api_comp.set_defaults(func=cmd_api)
 
@@ -458,6 +515,24 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_ds = api_sub.add_parser("deploy-status", help="GET /v1/nodes/deploy-agent/{deploy_id}")
     p_api_ds.add_argument("--deploy-id", required=True)
     p_api_ds.set_defaults(func=cmd_api)
+
+    p_api_dc = api_sub.add_parser("deploy-cancel", help="POST /v1/nodes/deploy-agent/{deploy_id}/cancel")
+    p_api_dc.add_argument("--deploy-id", required=True)
+    p_api_dc.set_defaults(func=cmd_api)
+
+    p_api_ec_new = api_sub.add_parser("create-enrollment-code", help="POST /v1/nodes/enrollment-codes (admin only)")
+    p_api_ec_new.add_argument("--ttl-hours", type=int, default=24)
+    p_api_ec_new.add_argument("--max-uses", type=int, default=1)
+    p_api_ec_new.add_argument("--note", default="")
+    p_api_ec_new.set_defaults(func=cmd_api)
+
+    p_api_ec_ls = api_sub.add_parser("enrollment-codes", help="GET /v1/nodes/enrollment-codes (admin only)")
+    p_api_ec_ls.add_argument("--active-only", action="store_true")
+    p_api_ec_ls.set_defaults(func=cmd_api)
+
+    p_api_ec_rm = api_sub.add_parser("revoke-enrollment-code", help="DELETE /v1/nodes/enrollment-codes/{code_id} (admin only)")
+    p_api_ec_rm.add_argument("--code-id", required=True)
+    p_api_ec_rm.set_defaults(func=cmd_api)
 
     p_api_del = api_sub.add_parser("delete-node", help="DELETE /v1/nodes/{node_id}")
     p_api_del.add_argument("--node-id", required=True)
@@ -616,3 +691,5 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
+    register_upgrade_api_subparsers(api_sub, cmd_api)
+    register_study_api_subparsers(api_sub, cmd_api)

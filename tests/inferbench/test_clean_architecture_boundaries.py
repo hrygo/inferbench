@@ -125,8 +125,19 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
 
     def test_atomic_and_ledger_modules_respect_loc_budget(self) -> None:
         """New/refactored modules must stay under the 800-LOC ceiling."""
-        checked = (
+        checked = [
             INFERBENCH_ROOT / "application" / "atom_catalog.py",
+            INFERBENCH_ROOT / "application" / "insight_extractors.py",
+            INFERBENCH_ROOT / "application" / "presets.py",
+            INFERBENCH_ROOT / "domain" / "atom_registry.py",
+            INFERBENCH_ROOT / "domain" / "execution_policy.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "httpx_engine.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "httpx_transport.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "urllib_transport.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "transport_common.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "sse_metrics.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "soak_runtime.py",
+            INFERBENCH_ROOT / "adapters" / "loadgen" / "validators.py",
             INFERBENCH_ROOT / "adapters" / "loadgen" / "profiles" / "atomic_profiles.py",
             INFERBENCH_ROOT / "adapters" / "ledger" / "publication_bridge.py",
             INFERBENCH_ROOT / "adapters" / "analysis" / "warehouse_bundle.py",
@@ -141,6 +152,49 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "interfaces" / "web_ui" / "app.js",
             INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-core.js",
             INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-workspace.js",
+            INFERBENCH_ROOT / "domain" / "study.py",
+            INFERBENCH_ROOT / "domain" / "wave_rules.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_sqlite_repo.py",
+            INFERBENCH_ROOT / "adapters" / "analysis" / "comparability_guard.py",
+            INFERBENCH_ROOT / "adapters" / "analysis" / "pareto_frontier.py",
+            INFERBENCH_ROOT / "adapters" / "analysis" / "multi_arm_comparator.py",
+            INFERBENCH_ROOT / "adapters" / "engines" / "sglang_rules.py",
+            INFERBENCH_ROOT / "adapters" / "collectors" / "arm_preflight.py",
+            INFERBENCH_ROOT / "application" / "study_service.py",
+            INFERBENCH_ROOT / "application" / "study_validator.py",
+            INFERBENCH_ROOT / "application" / "study_orchestrator.py",
+            INFERBENCH_ROOT / "application" / "study_gate_watcher.py",
+            INFERBENCH_ROOT / "application" / "study_execution.py",
+            INFERBENCH_ROOT / "application" / "study_publication.py",
+            INFERBENCH_ROOT / "application" / "wave_promoter.py",
+            INFERBENCH_ROOT / "interfaces" / "control_api" / "routes_studies.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_study.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "study_yaml.py",
+            INFERBENCH_ROOT / "interfaces" / "web_ui" / "app-studies.js",
+            INFERBENCH_ROOT / "adapters" / "ledger" / "study_adoption.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_lifecycle_repo.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_revision_store.py",
+            INFERBENCH_ROOT / "adapters" / "storage" / "study_state_guards.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api_study.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "study_http_client.py",
+            INFERBENCH_ROOT / "ports" / "study_repo.py",
+            INFERBENCH_ROOT / "ports" / "study_comparator.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade_runtime.py",
+            INFERBENCH_ROOT / "application" / "agent_upgrade_support.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_runner.py",
+            INFERBENCH_ROOT / "interfaces" / "agent_api" / "self_upgrade_support.py",
+            INFERBENCH_ROOT / "interfaces" / "cli" / "cmd_api_upgrade.py",
+            INFERBENCH_ROOT / "domain" / "upgrade.py",
+            INFERBENCH_ROOT / "domain" / "versioning.py",
+        ]
+        # Every web UI app module shares the same LOC ceiling, including any
+        # newly added app-*.js helper modules.
+        checked.extend(
+            path
+            for path in sorted((INFERBENCH_ROOT / "interfaces" / "web_ui").glob("app*.js"))
+            if path not in checked
         )
         violations: list[str] = []
         for path in checked:

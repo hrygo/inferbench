@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import re
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 from types import ModuleType
 
@@ -16,15 +19,11 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEASE_ASSETS = (
     "inferbench-1.0.1-py3-none-any.whl",
     "inferbench-1.0.1.tar.gz",
-    "inferbench-offline-kit-x86_64-20261222.tar.gz",
-    "inferbench-installer-x86_64-20261222.tar.gz",
-    "inferbench-control-x86_64-20261222.tar.gz",
-    "inferbench-agent-x86_64-20261222.tar.gz",
-    "inferbench-offline-kit-aarch64-20261222.tar.gz",
-    "inferbench-installer-aarch64-20261222.tar.gz",
-    "inferbench-control-aarch64-20261222.tar.gz",
-    "inferbench-agent-aarch64-20261222.tar.gz",
-    "inferbench-analysis-macos-arm64-20261222.tar.gz",
+    "inferbench-installer-x86_64-1.0.1-20261222.tar.gz",
+    "inferbench-agent-x86_64-1.0.1-20261222.tar.gz",
+    "inferbench-installer-aarch64-1.0.1-20261222.tar.gz",
+    "inferbench-agent-aarch64-1.0.1-20261222.tar.gz",
+    "inferbench-analysis-macos-arm64-1.0.1-20261222.tar.gz",
     "SHA256SUMS",
 )
 
@@ -183,15 +182,28 @@ def test_ci_lints_workflows_shell_scripts_and_web_ui() -> None:
 
 def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    changes_job = _job(workflow, "changes")
+    assert "packaging_e2e" in changes_job
+    assert "schedule:" in workflow
+
+    installers_job = _job(workflow, "linux-installers")
+    assert "needs: [changes, linux-agents]" in installers_job
+    assert "--artifact-profile installer" in installers_job
+    assert "--embedded-agent-archive" in installers_job
+    assert "--runtime-dir" in installers_job
+    assert "--pydeps-dir" in installers_job
+    assert "--tool-runtime-dir" in installers_job
+    assert "--toolchain-dir" in installers_job
+    assert "uv==0.14.0" not in installers_job
+    assert "--emit-run" not in installers_job
+    assert "--emit-role-archives" not in installers_job
+    assert "verify_cross_arch_agent_delivery.sh" in installers_job
+    assert "--external-tools portable" in installers_job
+
     job = _job(workflow, "offline-install-smoke")
     assert "name: Offline installer smoke (x86_64 Docker)" in job
-    assert 'python-version: "3.12"' in job
-    assert "uv==0.14.0" in job
-    assert "build-kit" in job
-    assert "--arch x86_64" in job
-    assert "--emit-run" not in job
-    assert "--emit-role-archives" in job
-    assert "--external-tools portable" in job
+    assert "needs: [changes, linux-agents, linux-installers]" in job
+    assert "build-kit" not in job
     assert "inferbench-installer-x86_64-*.tar.gz" in job
     assert "inferbench-agent-x86_64-*.tar.gz" in job
     assert "INFERBENCH_INSTALLER_ARCHIVE" in job
@@ -243,9 +255,18 @@ def test_release_inventory_documents_every_published_asset() -> None:
         assert len(matches) == 1, asset
         assert matches[0].count("|") >= 4, matches[0]
 
-    kit_row = next(row for row in rows if "offline-kit" in row)
-    assert "10 个 Agent Skills" in kit_row
-    assert "AGENTS.md" in kit_row
+    installer_rows = [row for row in rows if "inferbench-installer-" in row]
+    assert len(installer_rows) == 2
+    for installer_row in installer_rows:
+        assert "跨架构" in installer_row and "完整 Agent" in installer_row
+        assert "P1" in installer_row
+    agent_rows = [row for row in rows if "inferbench-agent-" in row]
+    assert len(agent_rows) == 2
+    for agent_row in agent_rows:
+        assert "独立" in agent_row and "完整" in agent_row
+        assert "11 个 Agent Skills" in agent_row and "AGENTS.md" in agent_row
+    assert "offline-kit" not in inventory
+    assert "inferbench-control-" not in inventory
     assert "8 个 Skills" not in inventory
 
     macos_row = next(row for row in rows if "macos-arm64" in row)
@@ -258,6 +279,18 @@ def test_release_inventory_documents_every_published_asset() -> None:
         helper.describe_asset("inferbench-unknown.whl", "1.0.1")
     with pytest.raises(ValueError, match="No release-note description registered"):
         helper.describe_asset("inferbench-installer-x86_64-20261222.run", "1.0.1")
+    with pytest.raises(ValueError, match="No release-note description registered"):
+        helper.describe_asset("inferbench-installer-x86_64-20261222.tar.gz", "1.0.1")
+    with pytest.raises(ValueError, match="No release-note description registered"):
+        helper.describe_asset(
+            "inferbench-installer-x86_64-1.4.1-20261222.tar.gz", "1.0.1"
+        )
+    for legacy in (
+        "inferbench-offline-kit-x86_64-20261222.tar.gz",
+        "inferbench-control-aarch64-20261222.tar.gz",
+    ):
+        with pytest.raises(ValueError, match="No release-note description registered"):
+            helper.describe_asset(legacy, "1.0.1")
 
 
 def test_release_inventory_merge_is_marked_and_idempotent() -> None:
@@ -319,28 +352,344 @@ def test_release_workflow_documents_inventory_after_asset_upload() -> None:
 
 def test_ci_runs_offline_kit_arm64_e2e_job() -> None:
     workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
-    job = _job(workflow, "offline-kit-arm64-e2e")
+    job = _job(workflow, "linux-installer-arm64-e2e")
     assert "runs-on: ubuntu-24.04-arm" in job
-    assert "--arch aarch64" in job
-    assert "--external-tools portable" in job
+    assert "needs: [changes, linux-agents, linux-installers]" in job
+    assert "build-kit" not in job
+    assert "ci-installer-aarch64" in job
+    assert "--installer-tar" in job and "--agent-tar" in job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in job
     assert "deploy/verify-offline-kit-arm64.sh" in job
     assert "offline-kit-arm64-e2e-report" in job
 
 
 def test_release_workflow_runs_arm64_offline_e2e_before_publish() -> None:
     workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
-    kits_job = _job(workflow, "offline-kits")
-    assert "runner: ubuntu-24.04-arm" in kits_job
-    assert "deploy/verify-offline-kit-arm64.sh" in kits_job
-    assert kits_job.index("deploy/verify-offline-kit-arm64.sh") < kits_job.index("uses: actions/upload-artifact@")
+    agents_job = _job(workflow, "linux-agents")
+    installers_job = _job(workflow, "installers")
+    assert "runner: ubuntu-24.04-arm" in agents_job
+    assert "runner: ubuntu-24.04-arm" in installers_job
+    assert "--artifact-profile agent" in agents_job
+    assert "name: release-agent-${{ matrix.arch }}" in agents_job
+    assert "needs: [validate, linux-agents]" in installers_job
+    assert "pattern: release-agent-*" in installers_job
+    assert "--artifact-profile installer" in installers_job
+    assert "--embedded-agent-archive" in installers_job
+    assert "deploy/verify-offline-kit-arm64.sh" in installers_job
+    assert '--agent-tar "${X86_AGENTS[0]}"' in installers_job
+    assert installers_job.index("deploy/verify-offline-kit-arm64.sh") < installers_job.index("uses: actions/upload-artifact@")
 
 
 def test_release_workflow_emits_role_archives_without_run_installers() -> None:
     workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
-    kits_job = _job(workflow, "offline-kits")
+    agents_job = _job(workflow, "linux-agents")
+    installers_job = _job(workflow, "installers")
+    publish_job = _job(workflow, "publish")
 
     assert "--emit-run" not in workflow
     assert "--verify-only" not in workflow
-    assert "--emit-role-archives" in kits_job
-    assert 'test "${#ASSETS[@]}" -eq 4' in kits_job
+    assert "--emit-role-archives" not in workflow
+    verify_at = publish_job.index("python .github/scripts/verify_release_assets.py")
+    assert "--directory release-assets" in publish_job[verify_at:]
+    assert '--version "$RELEASE_VERSION"' in publish_job[verify_at:]
+    assert 'needs: [validate, python-distributions, linux-agents, installers, macos-analysis]' in publish_job
+    assert "verify_cross_arch_agent_delivery.sh" in agents_job
+    assert "verify_cross_arch_agent_delivery.sh" in installers_job
     assert not re.search(r"inferbench-[a-z]+-[a-z0-9]+-\d{8}\.run", workflow)
+
+
+def test_release_workflow_macos_job_is_skippable_and_non_blocking() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    macos_job = _job(workflow, "macos-analysis")
+    publish_job = _job(workflow, "publish")
+
+    assert "if: ${{ vars.BUILD_MACOS_RELEASE == 'true' }}" in macos_job
+    assert "continue-on-error: true" in macos_job
+    assert "needs.validate.result == 'success'" in publish_job
+    assert "needs.python-distributions.result == 'success'" in publish_job
+    assert "needs.linux-agents.result == 'success'" in publish_job
+    assert "needs.installers.result == 'success'" in publish_job
+    assert "needs.macos-analysis.result == 'skipped'" in publish_job
+    assert "needs.macos-analysis.result == 'failure'" in publish_job
+    assert "needs.macos-analysis.result == 'cancelled'" in publish_job
+
+    helper = _load_release_notes_helper()
+    without_macos = [asset for asset in RELEASE_ASSETS if "macos-arm64" not in asset]
+    inventory = helper.render_inventory(without_macos, "1.0.1")
+    assert "macos-arm64" not in inventory
+    assert len([line for line in inventory.splitlines() if line.startswith("| `")]) == len(without_macos)
+
+
+def test_ci_does_not_run_qemu_cross_arch_e2e_job() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    assert "\n  cross-arch-agent-e2e:\n" not in workflow
+    assert "docker/setup-qemu-action" not in workflow
+
+def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> None:
+    for relative in (".github/scripts/verify_installer_docker.sh", "deploy/verify-cross-arch-agent.sh"):
+        text = (REPO_ROOT / relative).read_text(encoding="utf-8")
+        assert 'packages[0]["arch"] == arch' in text, relative
+        assert 'assert all(package["arch"] == arch for package in packages)' not in text, relative
+
+
+def test_cross_arch_verifier_polls_deploy_status_past_single_wait_cap() -> None:
+    text = (REPO_ROOT / "deploy" / "verify-cross-arch-agent.sh").read_text(encoding="utf-8")
+    assert 'while [[ "$deploy_status" == "running"' in text
+    assert "inferbench api deploy-status --deploy-id" in text
+
+
+def test_ci_wheel_smoke_does_not_cache_pip_without_checkout() -> None:
+    workflow = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    smoke_job = _job(workflow, "inferbench")
+    assert "if: matrix.extra == 'dev'" in smoke_job
+    assert "cache-dependency-path:" not in smoke_job
+
+
+def test_release_artifacts_bypass_streaming_unzip_and_extract_by_zipfile() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    for job_id, source, destination, expected in (
+        ("installers", "agent-artifact-zips", "agent-artifacts", "2"),
+    ):
+        job = _job(workflow, job_id)
+        download_at = job.index("uses: actions/download-artifact@")
+        extract_at = job.index(
+            "python .github/scripts/extract_downloaded_artifacts.py \\"
+        )
+        assert extract_at > download_at
+        download_block = job[download_at:extract_at]
+        assert f"path: {source}" in download_block
+        assert "skip-decompress: true" in download_block
+        extract_block = job[extract_at:]
+        assert f"--source {source}" in extract_block
+        assert f"--destination {destination}" in extract_block
+        assert f"--expected {expected}" in extract_block
+
+    publish_job = _job(workflow, "publish")
+    extract_at = publish_job.index(
+        "python .github/scripts/extract_downloaded_artifacts.py \\"
+    )
+    publish_extract_block = publish_job[extract_at:]
+    assert "--source release-asset-zips" in publish_extract_block
+    assert "--destination release-assets" in publish_extract_block
+    assert "MACOS_RESULT: ${{ needs.macos-analysis.result }}" in publish_job
+    assert 'EXPECTED=5' in publish_job
+    assert 'EXPECTED=6' in publish_job
+    assert '--expected "$EXPECTED"' in publish_extract_block
+
+
+def test_downloaded_artifacts_extractor_verifies_count_and_blocks_traversal(
+    tmp_path: Path,
+) -> None:
+    helper = _load_script("extract_downloaded_artifacts")
+    source = tmp_path / "zips"
+    destination = tmp_path / "out"
+    source.mkdir()
+    with zipfile.ZipFile(source / "first.zip", "w") as archive:
+        archive.writestr("one.txt", b"one")
+        archive.writestr("nested/two.txt", b"two")
+    assert helper.extract_downloaded_artifacts(source, destination, expected=1) == 2
+    assert (destination / "one.txt").read_bytes() == b"one"
+    assert (destination / "nested" / "two.txt").read_bytes() == b"two"
+
+    with pytest.raises(RuntimeError, match="Expected 2 downloaded artifact ZIPs"):
+        helper.extract_downloaded_artifacts(source, destination, expected=2)
+
+    bad_source = tmp_path / "bad-zips"
+    bad_source.mkdir()
+    with zipfile.ZipFile(bad_source / "bad.zip", "w") as archive:
+        archive.writestr("../escape.txt", b"bad")
+    with pytest.raises(RuntimeError, match="Unsafe member path"):
+        helper.extract_downloaded_artifacts(
+            bad_source, tmp_path / "bad-out", expected=1
+        )
+
+
+def test_extractor_logs_every_nested_file_with_relative_name_and_size(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    helper = _load_script("extract_downloaded_artifacts")
+    source = tmp_path / "zips"
+    destination = tmp_path / "out"
+    source.mkdir()
+    with zipfile.ZipFile(source / "first.zip", "w") as archive:
+        archive.writestr("one.txt", b"one")
+        archive.writestr("nested/two.txt", b"two")
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "extract_downloaded_artifacts.py",
+            "--source",
+            str(source),
+            "--destination",
+            str(destination),
+            "--expected",
+            "1",
+        ],
+    )
+
+    helper.main()
+
+    stdout = capsys.readouterr().out
+    assert "Extracted 2 files from downloaded artifact ZIPs" in stdout
+    assert "Extracted files: nested/two.txt (3 bytes), one.txt (3 bytes)" in stdout
+
+
+_VERSIONED_ASSETS = (
+    "inferbench-1.5.0-py3-none-any.whl",
+    "inferbench-1.5.0.tar.gz",
+    "inferbench-installer-x86_64-1.5.0-20261223.tar.gz",
+    "inferbench-agent-x86_64-1.5.0-20261223.tar.gz",
+    "inferbench-installer-aarch64-1.5.0-20261223.tar.gz",
+    "inferbench-agent-aarch64-1.5.0-20261223.tar.gz",
+    "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz",
+)
+
+
+def test_verify_release_assets_accepts_complete_asset_set(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_assets")
+    for name in _VERSIONED_ASSETS:
+        (tmp_path / name).write_bytes(b"asset")
+
+    assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS)
+
+    (tmp_path / "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz").unlink()
+    assert helper.verify_release_assets(tmp_path, "1.5.0") == sorted(_VERSIONED_ASSETS[:-1])
+
+
+def test_verify_release_assets_rejects_unrecognized_installer_name(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_assets")
+    for name in _VERSIONED_ASSETS:
+        (tmp_path / name).write_bytes(b"asset")
+    (tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz").rename(
+        tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz.bak"
+    )
+
+    with pytest.raises(
+        ValueError, match="Expected exactly one installer archive for x86_64"
+    ) as error:
+        helper.verify_release_assets(tmp_path, "1.5.0")
+    message = str(error.value)
+    assert "all files:" in message
+    for name in _VERSIONED_ASSETS:
+        assert name in message
+
+
+def test_verify_release_assets_rejects_missing_or_stale_artifact_versions(
+    tmp_path: Path,
+) -> None:
+    helper = _load_script("verify_release_assets")
+    for name in _VERSIONED_ASSETS:
+        (tmp_path / name).write_bytes(b"asset")
+    installer = tmp_path / "inferbench-installer-x86_64-1.5.0-20261223.tar.gz"
+    stale = tmp_path / "inferbench-installer-x86_64-1.4.1-20261223.tar.gz"
+    installer.rename(stale)
+    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
+        helper.verify_release_assets(tmp_path, "1.5.0")
+    stale.rename(tmp_path / "inferbench-installer-x86_64-20261223.tar.gz")
+    with pytest.raises(ValueError, match="Expected exactly one installer archive for x86_64"):
+        helper.verify_release_assets(tmp_path, "1.5.0")
+
+
+def _write_skill_archive(path: Path, files: dict[str, bytes]) -> None:
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+
+def _write_release_skill_archives(tmp_path: Path) -> None:
+    skills_root = REPO_ROOT / ".agents" / "skills"
+    all_skill_files = {
+        path.relative_to(REPO_ROOT).as_posix(): path.read_bytes()
+        for path in skills_root.rglob("*")
+        if path.is_file()
+    }
+    linux_files = {
+        **all_skill_files,
+        "AGENTS.md": (REPO_ROOT / "AGENTS.md").read_bytes(),
+        ".agents/AGENTS.md": (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes(),
+    }
+    macos_skills = {"inferbench-analysis", "inferbench-qa"}
+    macos_files = {
+        name: data
+        for name, data in all_skill_files.items()
+        if name.split("/")[2] in macos_skills
+    }
+    for kind in ("agent", "installer"):
+        for arch in ("x86_64", "aarch64"):
+            _write_skill_archive(
+                tmp_path / f"inferbench-{kind}-{arch}-1.5.0-20261223.tar.gz",
+                linux_files,
+            )
+    _write_skill_archive(
+        tmp_path / "inferbench-analysis-macos-arm64-1.5.0-20261223.tar.gz",
+        macos_files,
+    )
+
+
+def test_verify_release_skills_accepts_exact_tag_snapshot(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_skills")
+    _write_release_skill_archives(tmp_path)
+
+    verified = helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    assert len(verified) == 5
+
+
+def test_verify_release_skills_rejects_changed_or_missing_skill_bytes(tmp_path: Path) -> None:
+    helper = _load_script("verify_release_skills")
+    _write_release_skill_archives(tmp_path)
+    agent = tmp_path / "inferbench-agent-x86_64-1.5.0-20261223.tar.gz"
+    skill_files = {
+        path.relative_to(REPO_ROOT).as_posix(): path.read_bytes()
+        for path in (REPO_ROOT / ".agents" / "skills").rglob("*")
+        if path.is_file()
+    }
+    skill_files["AGENTS.md"] = (REPO_ROOT / "AGENTS.md").read_bytes()
+    skill_files[".agents/AGENTS.md"] = (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes()
+
+    changed = dict(skill_files)
+    changed[".agents/skills/inferbench-study/SKILL.md"] += b"\nstale\n"
+    _write_skill_archive(agent, changed)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    missing = dict(skill_files)
+    missing.pop(".agents/skills/inferbench-study/SKILL.md")
+    _write_skill_archive(agent, missing)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    stale_agents_md = {**skill_files, "AGENTS.md": b"stale agents.md\n"}
+    _write_skill_archive(agent, stale_agents_md)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+    stale_runtime_agents_md = {**skill_files, ".agents/AGENTS.md": b"stale runtime agents.md\n"}
+    _write_skill_archive(agent, stale_runtime_agents_md)
+    with pytest.raises(ValueError, match="Agent Skills snapshot mismatch"):
+        helper.verify_release_skills(tmp_path, REPO_ROOT)
+
+
+def test_release_skill_verifier_macos_scope_matches_builder() -> None:
+    helper = _load_script("verify_release_skills")
+    from inferbench.adapters.packaging.macos_analysis_builder import ANALYSIS_BUNDLE_ALLOWLIST
+
+    builder_scope = {
+        entry.split("/")[2]
+        for entry in ANALYSIS_BUNDLE_ALLOWLIST
+        if entry.startswith(".agents/skills/")
+    }
+    assert set(helper.MACOS_SKILL_NAMES) == builder_scope
+
+
+def test_release_workflow_verifies_tag_skill_snapshot_before_publish() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    publish_job = _job(workflow, "publish")
+    verify_at = publish_job.index("python .github/scripts/verify_release_skills.py")
+    assert "--directory release-assets" in publish_job[verify_at:]
+    assert "--repo-root ." in publish_job[verify_at:]
+    assert verify_at < publish_job.index("python .github/scripts/publish_release_assets.py")
+    assert verify_at < publish_job.index("Generate SHA-256 checksums")

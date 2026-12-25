@@ -346,7 +346,12 @@ class AtomicExperimentsTest(unittest.TestCase):
                 num_requests=16,
                 prompt_tokens=4096,
                 max_tokens=256,
-                extra_params={"request_rate": 3.5, "min_tokens": 64, "goodput": "ttft:2000 tpot:50"},
+                extra_params={
+                    "request_rate": 3.5,
+                    "min_tokens": 64,
+                    "goodput": "ttft:2000 tpot:50",
+                    "allow_tokenizer_download": True,
+                },
             )
             ev_cmd = EvalScopeAdapter(runner=None).build_command(spec, out_dir=out_dir)  # type: ignore[arg-type]
             self.assertIn("--rate", ev_cmd)
@@ -370,11 +375,13 @@ class AtomicExperimentsTest(unittest.TestCase):
                 req_id="r1", ts_start_ns=1, ts_end_ns=2, template_id="prefix_cold",
                 prompt_sha256="a", prompt_tokens=16384, completion_tokens=64,
                 ttft_ms=1600.0, tpot_ms=30.0, itl_ms=28.0, e2e_ms=3500.0,
+                cache_hit_tokens=0,
             ),
             RequestTraceRecord(
                 req_id="r2", ts_start_ns=1, ts_end_ns=2, template_id="prefix_warm",
                 prompt_sha256="b", prompt_tokens=16384, completion_tokens=64,
                 ttft_ms=400.0, tpot_ms=28.0, itl_ms=26.0, e2e_ms=2100.0,
+                cache_hit_tokens=12288,
             ),
             RequestTraceRecord(
                 req_id="r3", ts_start_ns=1, ts_end_ns=2, template_id="bg_decode",
@@ -392,6 +399,45 @@ class AtomicExperimentsTest(unittest.TestCase):
         self.assertIn("bg_decode", by_tmpl)
         self.assertEqual(by_tmpl["bg_decode"]["itl_p95_ms"], 75.0)
         self.assertEqual(by_tmpl["prefix_warm"]["cold_vs_warm_speedup"], 4.0)
+        no_evidence = comp.aggregate_traces_by_template(
+            [
+                {"req_id": "c", "template_id": "prefix_cold", "ttft_ms": 1600.0, "http_status": 200},
+                {"req_id": "w", "template_id": "prefix_warm", "ttft_ms": 400.0, "http_status": 200},
+            ]
+        )
+        self.assertNotIn("cold_vs_warm_speedup", no_evidence["prefix_warm"])
+
+    def test_orchestrator_cold_warm_speedup_requires_cache_hit_evidence(self) -> None:
+        from inferbench.application.orchestrator import AutonomousRunUseCase
+
+        primary = StageSpec(
+            seq_no=1, stage_name="01_prefix_cold", node_id="node-1",
+            profile="prefix_cold_warm", concurrency=2, num_requests=4,
+        )
+        def stage(name: str, ttft: float, cold_count: int, warm_count: int) -> dict[str, Any]:
+            metrics: dict[str, Any] = {
+                "concurrency": 2, "total_requests": 4, "ok_count": 4, "error_count": 0,
+                "wall_sec": 1.0, "ttft_p95_ms": ttft,
+                "ttft_cold_p95_ms": ttft if "prefix_cold" in name else None,
+                "ttft_warm_p95_ms": ttft if "prefix_warm" in name else None,
+                "extra": {"cold_warm_evidence": {
+                    "basis": "response_usage_cache_hit_tokens",
+                    "cold_count": cold_count, "warm_count": warm_count, "unknown_count": 4 - cold_count - warm_count,
+                }},
+            }
+            return {"stage_name": name, "status": "COMPLETED", "gate_verdict": "PASS", "metrics": metrics}
+        without_evidence = AutonomousRunUseCase._build_run_summary(
+            aborted=False, overall_ok=True,
+            stage_summaries=[stage("01_prefix_cold", 1600.0, 0, 0), stage("02_prefix_warm", 400.0, 0, 0)],
+            primary_stage=primary,
+        )
+        self.assertNotIn("cold_vs_warm_speedup", without_evidence.get("atomic_insights") or {})
+        with_evidence = AutonomousRunUseCase._build_run_summary(
+            aborted=False, overall_ok=True,
+            stage_summaries=[stage("01_prefix_cold", 1600.0, 4, 0), stage("02_prefix_warm", 400.0, 0, 4)],
+            primary_stage=primary,
+        )
+        self.assertEqual(with_evidence["atomic_insights"]["cold_vs_warm_speedup"], 4.0)
 
     def test_cli_parser_and_tool_contract_sync(self) -> None:
         parser = build_parser()
@@ -440,19 +486,22 @@ class AtomicExperimentsTest(unittest.TestCase):
         ]
         traces = [
             RequestTraceRecord(
-                req_id="r1", ts_start_ns=1, ts_end_ns=2, template_id="bg_decode",
+                req_id="r1", ts_start_ns=1_000_000_000, ts_end_ns=6_000_000_000, template_id="bg_decode",
                 prompt_sha256="a", prompt_tokens=512, completion_tokens=50,
                 ttft_ms=800.0, tpot_ms=25.0, itl_ms=22.0, e2e_ms=2000.0,
+                cache_hit_tokens=0,
             ),
             RequestTraceRecord(
-                req_id="r2", ts_start_ns=1, ts_end_ns=2, template_id="burst_prefill",
+                req_id="r2", ts_start_ns=1_000_000_000, ts_end_ns=6_000_000_000, template_id="burst_prefill",
                 prompt_sha256="b", prompt_tokens=4096, completion_tokens=50,
                 ttft_ms=200.0, tpot_ms=20.0, itl_ms=19.0, e2e_ms=1200.0,
+                cache_hit_tokens=3072,
             ),
             RequestTraceRecord(
-                req_id="r3", ts_start_ns=1, ts_end_ns=2, template_id="bg_decode",
+                req_id="r3", ts_start_ns=1_000_000_000, ts_end_ns=6_000_000_000, template_id="bg_decode",
                 prompt_sha256="c", prompt_tokens=512, completion_tokens=50,
                 ttft_ms=1500.0, tpot_ms=50.0, itl_ms=65.0, e2e_ms=4000.0,
+                cache_hit_tokens=256,
             ),
         ]
         captured = {
@@ -469,6 +518,8 @@ class AtomicExperimentsTest(unittest.TestCase):
             captured_responses=captured,
         )
         self.assertEqual(norm.ttft_cold_p95_ms, 800.0)
+        self.assertEqual(norm.extra["cold_warm_evidence"]["cold_count"], 1)
+        self.assertEqual(norm.extra["cold_warm_evidence"]["warm_count"], 2)
         self.assertGreater(norm.single_stream_tps or 0.0, 20.0)
         self.assertEqual(norm.extra["goodput"]["slo_compliant_count"], 2)
         self.assertAlmostEqual(norm.extra["goodput"]["goodput_rps"], 0.4, places=3)

@@ -17,6 +17,7 @@ SKILLS_ROOT = REPO_ROOT / ".agents" / "skills"
 CONTRACT_PATH = REPO_ROOT / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
 OVERVIEW_PATH = REPO_ROOT / "docs" / "architecture" / "inference-optimization" / "inferbench-agent-skills.md"
 README_PATH = REPO_ROOT / "README.md"
+RUNTIME_AGENTS_MD_PATH = REPO_ROOT / ".agents" / "AGENTS.md"
 CONTROL_API_DIR = REPO_ROOT / "inferbench" / "interfaces" / "control_api"
 
 SKILL_NAMES = {
@@ -24,6 +25,7 @@ SKILL_NAMES = {
     "inferbench-init",
     "inferbench-fleet",
     "inferbench-loadgen",
+    "inferbench-study",
     "inferbench-observability",
     "inferbench-topology",
     "inferbench-analysis",
@@ -46,6 +48,15 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/agent/bundle"),
     # Design-doc compatibility alias for the /v1 rediscover tool.
     ("POST", "/api/v1/services/{service_id}/rediscover"),
+    # Node enrollment handshake & binary package download routes (used by bootstrap/OTA agents).
+    ("POST", "/v1/nodes/enrollment-codes/verify"),
+    ("POST", "/v1/nodes/enroll"),
+    ("GET", "/v1/nodes/agent-packages/{filename}/download"),
+    ("GET", "/v1/nodes/agent-packages/{package_id}/download"),
+    # Internal platform-upgrade callback and cache-busted Web UI entrypoints.
+    ("POST", "/v1/system/platform-upgrade/finalize"),
+    ("GET", "/"),
+    ("GET", "/index.html"),
 }
 
 
@@ -77,6 +88,8 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_services.py",
         "routes_agent.py",
         "routes_users.py",
+        "routes_studies.py",
+        "routes_system.py",
     ):
         txt = (CONTROL_API_DIR / fname).read_text(encoding="utf-8")
         for method, path in pattern.findall(txt):
@@ -89,6 +102,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         for name in (
             "inferbench-operator",
             "inferbench-loadgen",
+            "inferbench-study",
             "inferbench-fleet",
             "inferbench-observability",
             "inferbench-topology",
@@ -100,7 +114,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
         self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
 
-    def test_eight_skills_have_valid_structure_and_references(self) -> None:
+    def test_all_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
         self.assertEqual(actual, SKILL_NAMES)
         name_re = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
@@ -126,11 +140,50 @@ class TestAgentSkillsSync(unittest.TestCase):
             for rel_ref in rel_link_re.findall(text):
                 self.assertTrue((skill_dir / rel_ref).is_file(), f"{name} broken reference link: {rel_ref}")
 
+    def test_offline_kit_allowlists_all_current_skills(self) -> None:
+        from inferbench.adapters.packaging.offline_kit_builder import (
+            CONTROL_PLANE_REQUIRED_PATHS,
+            OFFLINE_KIT_ALLOWLIST,
+        )
+
+        actual = {path.name for path in SKILLS_ROOT.iterdir() if path.is_dir()}
+        allowed_skill_dirs = {
+            entry for entry in OFFLINE_KIT_ALLOWLIST if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            allowed_skill_dirs,
+            {f".agents/skills/{name}" for name in actual},
+            "OFFLINE_KIT_ALLOWLIST must add every current .agents/skills directory",
+        )
+        required_skill_docs = {
+            entry for entry in CONTROL_PLANE_REQUIRED_PATHS if entry.startswith(".agents/skills/")
+        }
+        self.assertEqual(
+            required_skill_docs,
+            {f".agents/skills/{name}/SKILL.md" for name in actual},
+            "CONTROL_PLANE_REQUIRED_PATHS must require every current skill's SKILL.md",
+        )
+
     def test_skills_cover_current_feature_surface(self) -> None:
         self.assertIn("inferbench doctor --strict", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-init", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-observability", _skill_text("inferbench-operator"))
         self.assertIn("inferbench-topology", _skill_text("inferbench-operator"))
+        self.assertIn("inferbench-study", _skill_text("inferbench-operator"))
+
+        study = _skill_text("inferbench-study")
+        for token in (
+            "two_arm_ab",
+            "multi_arm_matrix",
+            "ofat_orthogonal",
+            "multi_track_tournament",
+            "/v1/studies",
+            "study-create",
+            "study-validate",
+            "interactive-intake-protocol.md",
+            "study-spec-schema-and-examples.md",
+        ):
+            self.assertIn(token, study)
 
         init_skill = _skill_text("inferbench-init")
         for token in (
@@ -182,7 +235,10 @@ class TestAgentSkillsSync(unittest.TestCase):
             "run-1221-ab-k8s.sh",
             "verify-installer-k8s.sh",
             "verify-offline-kit-arm64.sh",
-            "offline-kit-arm64-e2e",
+            "linux-installer-arm64-e2e",
+            "cross-arch-agent-e2e",
+            "deploy/verify-cross-arch-agent.sh",
+            ".github/scripts/verify_cross_arch_agent_delivery.sh",
             "test_doctor_readiness_contract.py",
             "test_ssh_node_deployer.py",
             "test_topology_discovery_and_graph.py",
@@ -204,8 +260,8 @@ class TestAgentSkillsSync(unittest.TestCase):
             "installer-and-env-matrix.md",
             "wheel",
             "sdist",
-            "offline-kit",
-            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "另一架构",
+            "inferbench-analysis-macos-arm64-<version>-<date>.tar.gz",
             "--mode all",
             "--service-manager process",
             "--service-manager none",
@@ -214,6 +270,10 @@ class TestAgentSkillsSync(unittest.TestCase):
             "dsh-client.env",
             "inferbench-service",
             "doctor --strict",
+            "inferbench-installer-<arch>-<version>-<date>.tar.gz",
+            "inferbench-agent-<arch>-<version>-<date>.tar.gz",
+            "另一架构完整 Agent",
+            "agent-packages",
         ):
             self.assertIn(token, init_skill)
 
@@ -221,17 +281,17 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertTrue(matrix_path.is_file(), "missing installation scenario matrix")
         matrix = matrix_path.read_text(encoding="utf-8")
         for token in (
-            "inferbench-installer-x86_64-<date>.tar.gz",
-            "inferbench-installer-aarch64-<date>.tar.gz",
-            "inferbench-control-x86_64-<date>.tar.gz",
-            "inferbench-control-aarch64-<date>.tar.gz",
-            "inferbench-agent-x86_64-<date>.tar.gz",
-            "inferbench-agent-aarch64-<date>.tar.gz",
-            "inferbench-offline-kit-x86_64-<date>.tar.gz",
-            "inferbench-offline-kit-aarch64-<date>.tar.gz",
+            "inferbench-installer-x86_64-<version>-<date>.tar.gz",
+            "inferbench-installer-aarch64-<version>-<date>.tar.gz",
+            "inferbench-agent-x86_64-<version>-<date>.tar.gz",
+            "inferbench-agent-aarch64-<version>-<date>.tar.gz",
+            "agent_packages",
+            "agent-packages/SHA256SUMS",
+            "自动预置",
+            "完整独立",
             "inferbench-<version>-py3-none-any.whl",
             "inferbench-<version>.tar.gz",
-            "inferbench-analysis-macos-arm64-<date>.tar.gz",
+            "inferbench-analysis-macos-arm64-<version>-<date>.tar.gz",
             "SHA256SUMS",
             "systemd",
             "process",
@@ -247,6 +307,13 @@ class TestAgentSkillsSync(unittest.TestCase):
             "回滚",
         ):
             self.assertIn(token, matrix, token)
+        for retired in (
+            "inferbench-control-x86_64-<date>.tar.gz",
+            "inferbench-control-aarch64-<date>.tar.gz",
+            "inferbench-offline-kit-x86_64-<date>.tar.gz",
+            "inferbench-offline-kit-aarch64-<date>.tar.gz",
+        ):
+            self.assertNotIn(retired, matrix, f"retired release asset documented: {retired}")
 
         operator = _skill_text("inferbench-operator")
         for token in (
@@ -278,8 +345,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 46)
-        self.assertEqual(len(contract.get("node_deploy_tools", [])), 6)
+        self.assertEqual(len(contract["tools"]), 77)
+        self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
+        self.assertEqual(len(all_tools), 87)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
@@ -296,27 +364,111 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(tool["cli_subcommand"], api_cmds, f"{tool['name']} -> {tool['cli_subcommand']}")
 
     def test_overview_and_readme_counts_and_svg_assets(self) -> None:
+        contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
+        total_tools = len(contract["tools"]) + len(contract.get("node_deploy_tools", []))
         overview = OVERVIEW_PATH.read_text(encoding="utf-8")
         self.assertIn("node_deploy_tools", overview)
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个内置 profile", overview)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", overview)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", overview)
         self.assertIn("inferbench doctor --strict", overview)
-        self.assertIn("52 个 Control Plane 工具", overview)
+        self.assertIn(f"{total_tools} 个 Control Plane 工具", overview)
+        self.assertNotIn("73 个 Control Plane 工具", overview)
 
         readme = README_PATH.read_text(encoding="utf-8")
         self.assertIn(f"{len(BUILTIN_PROFILES)} 个 Profile", readme)
         self.assertIn(f"{len(ATOM_CATALOG)} 个原子实验", readme)
         self.assertIn(f"{len(SCENARIO_RECIPES)} 套场景配方", readme)
+        self.assertIn(f"{total_tools} 个工具接口", readme)
         for svg in re.findall(r"docs/assets/[A-Za-z0-9_.-]+\.svg", readme):
             self.assertTrue((REPO_ROOT / svg).is_file(), f"missing README asset: {svg}")
 
         agents_md_path = REPO_ROOT / "AGENTS.md"
         self.assertTrue(agents_md_path.is_file(), "missing root AGENTS.md")
         agents_md = agents_md_path.read_text(encoding="utf-8")
+        for required_repo_token in (
+            ".agents/AGENTS.md",
+            ".agents/skills/",
+            "tool_contract.json",
+            f"{total_tools} 个工具",
+            "Clean Architecture",
+            "变更同步矩阵",
+            "inferbench/EGM.md",
+            "deploy/EGM.md",
+            "ruff check",
+            "pytest",
+        ):
+            self.assertIn(required_repo_token, agents_md)
+        for runtime_only_leak in (
+            "工作目录放置建议",
+            "已有实验导出快照的事后并发",
+        ):
+            self.assertNotIn(runtime_only_leak, agents_md)
+
+    def test_runtime_agents_md_is_standalone_runtime_guide(self) -> None:
+        self.assertTrue(RUNTIME_AGENTS_MD_PATH.is_file(), "missing .agents/AGENTS.md")
+        runtime_text = RUNTIME_AGENTS_MD_PATH.read_text(encoding="utf-8")
         for name in sorted(SKILL_NAMES):
-            self.assertIn(name, agents_md)
-        self.assertIn("tool_contract.json", agents_md)
+            self.assertIn(name, runtime_text)
+        for required_runtime_token in (
+            "tool_contract.json",
+            "INFERBENCH_CONTROL_URL",
+            "INFERBENCH_TOKEN",
+            "client.env",
+            "/v1/me",
+            "is_admin",
+            "agent-packages",
+            "ssh-test",
+            "deploy-agent",
+            "bootstrap-command",
+            "/v1/system/platform-upgrade",
+            "/v1/system/upgrade-readiness",
+            "/v1/nodes/upgrade-plan",
+            "/v1/nodes/upgrade-rollouts",
+            "topology/global",
+            "Control Plane",
+            "Node Agent",
+            "handback_v2",
+            "If-Match",
+            "Idempotency-Key",
+            "X-Actor",
+            "95s",
+            "409 LeaseConflictError",
+            "inferbench.db",
+        ):
+            self.assertIn(required_runtime_token, runtime_text)
+        for developer_only in (
+            "Clean Architecture",
+            "变更同步矩阵",
+            "标准验收命令",
+            "commit message",
+            "GitHub Issue",
+            "测试夹具",
+            "RFC 5737",
+            "OFFLINE_KIT_ALLOWLIST",
+            "pytest",
+            "ruff",
+        ):
+            self.assertNotIn(developer_only, runtime_text)
+
+    def test_postrun_snapshot_diagnosis_routing_is_documented(self) -> None:
+        runtime_text = RUNTIME_AGENTS_MD_PATH.read_text(encoding="utf-8")
+        self.assertIn("已有实验导出快照的事后并发", runtime_text)
+        self.assertIn("inferbench-loadgen", runtime_text)
+        self.assertIn("inferbench-qa", runtime_text)
+        self.assertIn("inferbench-analysis", runtime_text)
+        operator = _skill_text("inferbench-operator")
+        self.assertIn("已有实验导出快照的事后诊断", operator)
+        self.assertIn("$inferbench-loadgen", operator)
+        self.assertIn("$inferbench-qa", operator)
+        loadgen = _skill_text("inferbench-loadgen")
+        self.assertIn("references/metric-audit.md", loadgen)
+        metric_audit = SKILLS_ROOT / "inferbench-loadgen" / "references" / "metric-audit.md"
+        self.assertTrue(metric_audit.is_file())
+        audit_text = metric_audit.read_text(encoding="utf-8")
+        for token in ("stage_name", "warmup_requests", "wall_sec", "goodput_rps", "cache_hit_rate", "ignore_criteria=true"):
+            self.assertIn(token, audit_text)
+        self.assertIn("并发/吞吐/延迟性能归因", _skill_text("inferbench-analysis"))
 
 
 if __name__ == "__main__":

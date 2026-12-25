@@ -5,6 +5,7 @@ Zero I/O and zero external framework dependencies; compatible with Pydantic v2 /
 
 from __future__ import annotations
 
+import copy
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass, field, fields
 from enum import StrEnum
@@ -22,6 +23,23 @@ def _known_dataclass_values(
 
     raw = {**(defaults or {}), **data}
     return {f.name: raw[f.name] for f in fields(cls) if f.init and f.name in raw}
+
+
+def _coerce_bool(value: Any, *, default: bool = False) -> bool:
+    """Parse wire booleans without Python's truthy non-empty string pitfall."""
+
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    return default
 
 
 class Arch(StrEnum):
@@ -88,6 +106,8 @@ class ErrorLayer(StrEnum):
     CONTROL_PLANE = "control_plane"
     NODE_AGENT = "node_agent"
     TARGET_LLM = "target_llm"
+    VALIDATION = "validation"
+    EXECUTION = "execution"
 
 
 @dataclass(frozen=True)
@@ -140,6 +160,11 @@ class NodeCapabilities:
     external_runner_versions: dict[str, str] = field(default_factory=dict)
     listening_ports: tuple[int, ...] = ()
     allowed_target_hosts: tuple[str, ...] = ()
+    service_manager: str = ""
+    install_root: str = ""
+    is_control_host: bool = False
+    co_located: bool = False
+    roles: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
@@ -149,6 +174,7 @@ class NodeCapabilities:
         d["external_runner_versions"] = dict(self.external_runner_versions)
         d["listening_ports"] = list(self.listening_ports)
         d["allowed_target_hosts"] = list(self.allowed_target_hosts)
+        d["roles"] = list(self.roles)
         return d
 
     @classmethod
@@ -191,6 +217,18 @@ class NodeCapabilities:
             values["allowed_target_hosts"] = tuple(
                 str(host).strip() for host in (values["allowed_target_hosts"] or ()) if str(host).strip()
             )
+        if "service_manager" in values:
+            values["service_manager"] = str(values.get("service_manager") or "").strip()
+        if "install_root" in values:
+            values["install_root"] = str(values.get("install_root") or "").strip()
+        for key in ("is_control_host", "co_located"):
+            if key in values:
+                values[key] = _coerce_bool(values.get(key))
+        if "roles" in values:
+            raw_roles = values.get("roles") or ()
+            if isinstance(raw_roles, str):
+                raw_roles = raw_roles.split(",")
+            values["roles"] = tuple(str(role).strip() for role in raw_roles if str(role).strip())
         return cls(**values)
 
 
@@ -211,6 +249,7 @@ class Node:
     clock_skew_ms: float = 0.0
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE
+    draining_rollout_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -227,6 +266,7 @@ class Node:
             "clock_skew_ms": self.clock_skew_ms,
             "last_seen_at": self.last_seen_at,
             "status": self.status.value,
+            "draining_rollout_id": self.draining_rollout_id,
         }
 
 
@@ -377,9 +417,10 @@ class ExperimentPlan:
     checksum_sha256: str
     created_at: str
     notes: str = ""
+    execution_policy: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_id": self.plan_id,
             "experiment_id": self.experiment_id,
             "plan_version": self.plan_version,
@@ -389,11 +430,19 @@ class ExperimentPlan:
             "created_at": self.created_at,
             "notes": self.notes,
         }
+        if self.execution_policy:
+            out["execution_policy"] = dict(self.execution_policy)
+        return out
 
 
 @dataclass(frozen=True)
 class AtomStageTemplate:
-    """Reusable stage template belonging to an Atomic Experiment definition."""
+    """Reusable stage template belonging to an Atomic Experiment definition.
+
+    ``stage_label`` is an optional human-readable qualifier (for example 冷/热缓存阶段
+    or 低/中/高并发档) used to distinguish templates of the same multi-stage atom in
+    UI/CLI displays. It never participates in execution semantics.
+    """
 
     stage_suffix: str
     profile: str
@@ -403,11 +452,15 @@ class AtomStageTemplate:
     max_tokens: int = 256
     estimated_duration_sec: int = 60
     extra_params: dict[str, Any] = field(default_factory=dict)
+    stage_label: str = ""
+    min_requests: int = 1
+    allow_concurrency_scaling: bool = True
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "stage_suffix": self.stage_suffix,
             "profile": self.profile,
+            "stage_label": self.stage_label,
             "concurrency": self.concurrency,
             "num_requests": self.num_requests,
             "prompt_tokens": self.prompt_tokens,
@@ -415,6 +468,11 @@ class AtomStageTemplate:
             "estimated_duration_sec": self.estimated_duration_sec,
             "extra_params": dict(self.extra_params),
         }
+        if self.min_requests > 1:
+            out["min_requests"] = self.min_requests
+        if not self.allow_concurrency_scaling:
+            out["allow_concurrency_scaling"] = False
+        return out
 
 
 @dataclass(frozen=True)
@@ -432,6 +490,10 @@ class AtomSpec:
     tuning_knobs: tuple[str, ...] = ()
     stage_templates: tuple[AtomStageTemplate, ...] = ()
     routing_sensitivity: str = "stateless_load"
+    required_traffic_patterns: tuple[str, ...] = ()
+    response_validator: str = ""
+    insight_extractor: str = ""
+    capture_responses: bool = False
 
     @property
     def routing_fallback_mode(self) -> str:
@@ -453,6 +515,10 @@ class AtomSpec:
             "stage_templates": [t.to_dict() for t in self.stage_templates],
             "routing_sensitivity": self.routing_sensitivity,
             "routing_fallback_mode": self.routing_fallback_mode,
+            "required_traffic_patterns": list(self.required_traffic_patterns),
+            "response_validator": self.response_validator,
+            "insight_extractor": self.insight_extractor,
+            "capture_responses": self.capture_responses,
         }
 
 
@@ -611,10 +677,16 @@ class TelemetrySample:
     hbm_used_gib: float | None = None
     hbm_total_gib: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
     card_util_avg_pct: float | None = None
     card_util_min_pct: float | None = None
     card_util_max_pct: float | None = None
     card_util_imbalance_pct: float | None = None
+    # Alert context: imbalance is actionable only for a symmetric-role service/node
+    # during an active-load window. None means the caller did not supply that proof.
+    card_role_symmetric: bool | None = None
+    card_load_active: bool | None = None
     card_temp_max_c: float | None = None
     card_power_total_w: float | None = None
     card_clock_avg_mhz: float | None = None
@@ -622,6 +694,8 @@ class TelemetrySample:
     host_ram_used_gib: float | None = None
     host_ram_total_gib: float | None = None
     host_ram_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
     cpu_util_pct: float | None = None
     net_err_total: int | None = None
     net_drop_total: int | None = None
@@ -637,6 +711,8 @@ class TelemetrySample:
     engine_queue_time_avg_ms: float | None = None
     engine_prefill_time_avg_ms: float | None = None
     engine_decode_time_avg_ms: float | None = None
+    engine_spec_accept_length: float | None = None
+    engine_spec_accept_rate: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()
@@ -707,9 +783,55 @@ class RequestTraceRecord:
     tpot_basis: str = ""
     itl_basis: str = ""
     reasoning_tokens: int | None = None
+    cache_hit_tokens: int | None = None
+    cache_hit_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> RequestTraceRecord:
+        """Hydrate a RequestTraceRecord from a wire dict while ignoring unknown keys."""
+        values = _known_dataclass_values(cls, data)
+        for str_key in (
+            "req_id",
+            "template_id",
+            "prompt_sha256",
+            "finish_reason",
+            "error_code",
+            "worker_url",
+            "user_id",
+            "token_count_source",
+            "tpot_basis",
+            "itl_basis",
+        ):
+            if str_key in values:
+                values[str_key] = str(values[str_key] or "")
+        values.setdefault("req_id", "")
+        values.setdefault("template_id", "")
+        values.setdefault("prompt_sha256", "")
+        for int_key, default_val in (
+            ("ts_start_ns", 0),
+            ("ts_end_ns", 0),
+            ("prompt_tokens", 0),
+            ("completion_tokens", 0),
+            ("http_status", 200),
+            ("turn_idx", 0),
+        ):
+            if int_key in values and values[int_key] is not None:
+                values[int_key] = int(values[int_key])
+            elif int_key in values or int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
+                values[int_key] = default_val
+        for opt_int in ("reasoning_tokens", "cache_hit_tokens"):
+            if opt_int in values and values[opt_int] is not None:
+                values[opt_int] = int(values[opt_int])
+        for float_key in ("ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "cache_hit_rate"):
+            if float_key in values and values[float_key] is not None:
+                values[float_key] = float(values[float_key])
+        for bool_key in ("content_empty", "tag_leak_flag"):
+            if bool_key in values:
+                values[bool_key] = _coerce_bool(values[bool_key])
+        return cls(**values)
 
 
 @dataclass(frozen=True)
@@ -740,7 +862,13 @@ class NormalizedBenchResult:
     single_stream_tps: float | None = None
     cache_hit_rate: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
+    hbm_live_pct: float | None = None
     ram_peak_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
+    ram_live_pct: float | None = None
     retracted_delta: int | None = 0
     ttft_gt_120s_count: int | None = 0
     finish_length_count: int | None = 0
@@ -753,6 +881,68 @@ class NormalizedBenchResult:
         d["engine"] = self.engine.value
         d["load_mode"] = self.load_mode.value
         return d
+
+    @classmethod
+    def from_dict(
+        cls,
+        data: Mapping[str, Any],
+        *,
+        defaults: Mapping[str, Any] | None = None,
+    ) -> NormalizedBenchResult:
+        """Hydrate a NormalizedBenchResult without dropping percentiles, quality counts, or extra."""
+        values = _known_dataclass_values(cls, data, defaults)
+        values["engine"] = LoadGenEngine(str(values.get("engine", LoadGenEngine.HTTPX.value)))
+        values["load_mode"] = LoadMode(str(values.get("load_mode", LoadMode.REMOTE.value)))
+        values["profile"] = str(values.get("profile", ""))
+        values["model"] = str(values.get("model", ""))
+        for int_key, default_val in (
+            ("concurrency", 1),
+            ("total_requests", 0),
+            ("ok_count", 0),
+            ("error_count", 0),
+        ):
+            raw_val = values.get(int_key)
+            values[int_key] = int(raw_val) if raw_val is not None else default_val
+        raw_wall = values.get("wall_sec")
+        values["wall_sec"] = float(raw_wall) if raw_wall is not None else 0.0
+        for opt_float in (
+            "ttft_p50_ms",
+            "ttft_p95_ms",
+            "ttft_p99_ms",
+            "ttft_max_ms",
+            "ttft_cold_p95_ms",
+            "ttft_warm_p95_ms",
+            "tpot_p50_ms",
+            "tpot_p95_ms",
+            "tpot_p99_ms",
+            "itl_p95_ms",
+            "e2e_p95_ms",
+            "agg_output_tps",
+            "single_stream_tps",
+            "cache_hit_rate",
+            "hbm_peak_pct",
+            "hbm_baseline_pct",
+            "hbm_static_reserved_pct",
+            "hbm_live_pct",
+            "ram_peak_pct",
+            "ram_baseline_pct",
+            "ram_static_reserved_pct",
+            "ram_live_pct",
+        ):
+            if opt_float in values and values[opt_float] is not None:
+                values[opt_float] = float(values[opt_float])
+        for opt_int in (
+            "retracted_delta",
+            "ttft_gt_120s_count",
+            "finish_length_count",
+            "empty_content_count",
+            "tag_leak_count",
+        ):
+            if opt_int in values and values[opt_int] is not None:
+                values[opt_int] = int(values[opt_int])
+        raw_extra = values.get("extra")
+        values["extra"] = copy.deepcopy(dict(raw_extra)) if isinstance(raw_extra, Mapping) else {}
+        return cls(**values)
 
 
 @dataclass(frozen=True)

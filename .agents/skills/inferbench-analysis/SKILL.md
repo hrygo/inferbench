@@ -1,29 +1,31 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写，也不负责实验导出快照的并发/吞吐/延迟性能归因或 ErrorEnvelope 失败分诊（分别转 inferbench-loadgen / inferbench-qa）。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
 
-> **部署与分发说明**：本技能随 Linux 角色 `.tar.gz` 归档 / `inferbench-offline-kit-*.tar.gz` 与 Apple Silicon macOS 分析包分发，既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
+> **部署与分发说明**：本技能随 canonical Linux 两架构统一 `inferbench-installer-*.tar.gz`、两个完整独立 `inferbench-agent-*.tar.gz`（均含完整离线分析与 11 Skills）及 Apple Silicon macOS 分析包分发；既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
+
+> **先做意图路由**：若任务只是对实验导出快照做并发/吞吐/延迟口径复核、瓶颈归因或运行失败分诊，先加载 `inferbench-loadgen`（指标口径）与 `inferbench-qa`（失败分诊）；本技能只负责证据入库、判分、修订与发布。`BundleIngestor` 的 schema/哈希校验不等于性能归因或失败原因。
 
 ## 0. 安装形态与初始化
 
 > **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`（或本机已装 CLI 时 `inferbench api download-export --export-id <id> --output <path>`）。
 
-> **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 Linux 安装归档；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
+> **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 Linux 安装归档；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
 
 | 形态 | 初始化 | 边界 |
 |---|---|---|
-| 完整 Linux 安装（角色 `.tar.gz` / offline kit，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；全部 10 个 Skills 与完整离线分析、证据仓模块随包分发 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |
-| Apple Silicon macOS 分析包 | 从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<date>.tar.gz`，校验 `SHA256SUMS` 后解压到用户目录（无需管理员权限） | 仅离线分析 / 证据仓与本机 K8s 仿真宿主；**无原生 macOS 控制面**，不含 Linux 安装归档 / systemd / launchd，包内仅 `inferbench-analysis` + `inferbench-qa` |
+| 完整 Linux 安装（canonical 双架构 installer 或完整独立 Agent，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；4 个 Linux canonical 包均携带全部 11 个 Skills 与完整离线分析、证据仓模块，不因架构而裁剪 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |
+| Apple Silicon macOS 分析包 | 从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，校验 `SHA256SUMS` 后解压到用户目录（无需管理员权限） | 仅离线分析 / 证据仓与本机 K8s 仿真宿主；**无原生 macOS 控制面**，不含 Linux 安装归档 / systemd / launchd，包内仅 `inferbench-analysis` + `inferbench-qa` |
 | 源码 / wheel（`[analysis]`） | `python -m pip install -e ".[analysis]"` 或安装 wheel 加 `[analysis]` extra | 不依赖外部台账代码或数据库驱动；不携带便携运行时与 Skills 目录 |
 
 ```bash
 # macOS ARM64 分析包：校验 → 解压 → 冒烟（不需要 sudo）
 shasum -a 256 -c SHA256SUMS
 mkdir -p "$HOME/inferbench-analysis"
-tar -xzf inferbench-analysis-macos-arm64-<date>.tar.gz -C "$HOME/inferbench-analysis"
+tar -xzf inferbench-analysis-macos-arm64-<version>-<date>.tar.gz -C "$HOME/inferbench-analysis"
 cd "$HOME/inferbench-analysis"
 ./bin/inferbench --version
 ./bin/inferbench analyze --archive handback_v2_<id>.tar.gz --output-dir out/report
@@ -70,7 +72,7 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
 
 - **`BundleIngestor`**：校验 `manifest.json`（`inferbench.export.v1`）与文件 SHA-256，防御路径穿越与超限成员。
 - **`S0Auditor`**：`iommu=pt`、`cgroup`、`lspci_acs`、脱敏 `env_comm` 审计；二进制 GiB 反推 KV `B/token/rank`；启动脚本 AST 审计；生成 S1 `2×TP4 vs 1×TP8` 对照方案。
-- **`IntelSandboxScorer`（v2.4）**：判分覆盖 `general_reasoning`（通用推理）、`tool_planning`（工具规划）、`context_retrieval`（上下文检索）、`deterministic_execution`（确定性执行）、`code_generation`（代码生成）、`math_word_problems`（数学应用题）、`chinese_subject_knowledge`（中文学科知识）、`multidisciplinary_subject_knowledge`（多学科知识）八个维度；旧维度自动归一到语义名称，旧来源名自动归一到统一题库 `builtin_intelligence_500`。整数按 `Decimal` 精确解析，选择题只接受末行明确选项；Python/HumanEval 在隔离超时子进程中固定随机种子执行隐藏测试。保留 `suite_version`，输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。
+- **`IntelSandboxScorer`（v2.4）**：判分覆盖 `general_reasoning`（通用推理）、`tool_planning`（工具规划）、`context_retrieval`（上下文检索）、`deterministic_execution`（确定性执行）、`code_generation`（代码生成）、`math_word_problems`（数学应用题）、`chinese_subject_knowledge`（中文学科知识）、`multidisciplinary_subject_knowledge`（多学科知识）八个维度；旧维度自动归一到语义名称，旧来源名自动归一到统一题库 `builtin_intelligence_500`。整数按 `Decimal` 精确解析，选择题只接受末行明确选项；Python/HumanEval 在隔离超时子进程中固定随机种子执行隐藏测试。保留 `suite_version`，输出总通过率 `pass_rate` 与百分制 `intel_score = round(pass_rate × 100, 2)`（0–100，无有效样本时为 `null`）、相互独立的 `passed_count` 与 `http_ok_count`、`coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`，以及含 `total`/`passed`/`pass_rate` 的 `dimensions`、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。
 - **`TPQualityTriageEngine`**：归因 TP4 质量退化至 H1–H6 根因假设（如 `H1_LOGPROB_DRIFT`、`H2_TEMPLATE_OR_REASONING_LEAK`、`H4_LONG_CONTEXT_ATTENTION_DEGRADATION`）。
 - **元数据抽取（v2.2–v2.3）**：白名单提取 host baseline、SGLang `/get_server_info`、`/v1/models`、Prometheus 与 S0 硬件/启动参数。
 - **`ReportRenderer`**：一次渲染 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。

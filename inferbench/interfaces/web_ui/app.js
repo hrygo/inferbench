@@ -4,6 +4,7 @@
 let sseGeneration = 0;
 let sseRetryTimer = 0;
 let sseLastSeq = 0;
+let sseReconnectPending = false;
 
 async function connectSSE() {
   sseGeneration += 1;
@@ -48,7 +49,7 @@ async function connectSSE() {
   }
   try {
     const resume = sseLastSeq > 0 ? "&after_seq=" + encodeURIComponent(String(sseLastSeq)) : "";
-    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + resume);
+    eventSource = new EventSource("/v1/events?ticket=" + encodeURIComponent(ticket) + "&limit=100" + resume);
   } catch (err) {
     setSseStatus("reconnecting");
     return;
@@ -57,22 +58,26 @@ async function connectSSE() {
   current.onopen = function () {
     if (eventSource !== current) return;
     setSseStatus("open");
+    if (sseReconnectPending) {
+      sseReconnectPending = false;
+      scheduleRefresh(50);
+    }
   };
   current.onmessage = function (ev) {
     if (eventSource !== current) return;
     const parsed = pushActivityEvent(ev.data);
     const seq = parsed && parsed.seq !== undefined ? Number(parsed.seq) : 0;
     if (Number.isFinite(seq) && seq > sseLastSeq) sseLastSeq = seq;
-    const evType = parsed && parsed.type ? String(parsed.type) : "";
-    if (evType === "telemetry_sample" || evType === "stage_progress" || evType === "node_telemetry") {
-      return;
-    }
-    scheduleRefresh(250);
+    if (typeof handleStudyEvent === "function") handleStudyEvent(parsed);
+    if (typeof handleUpgradeEvent === "function") handleUpgradeEvent(parsed);
+    if (typeof handlePlatformUpgradeEvent === "function") handlePlatformUpgradeEvent(parsed);
+    scheduleScopedRefresh(parsed);
   };
   current.onerror = function () {
     if (eventSource !== current) return;
     current.close();
     eventSource = null;
+    sseReconnectPending = true;
     setSseStatus("reconnecting");
     if (sseRetryTimer) window.clearTimeout(sseRetryTimer);
     sseRetryTimer = window.setTimeout(() => {
@@ -96,19 +101,40 @@ function wireKeyboardShortcuts() {
   });
 }
 
+function wireCardArrayToggles() {
+  document.addEventListener("click", (ev) => {
+    const btn = ev.target instanceof Element ? ev.target.closest("[data-array-toggle]") : null;
+    if (!btn) return;
+    ev.stopPropagation();
+    const wrap = btn.closest("[data-array-wrap]");
+    const extra = wrap ? wrap.querySelector("[data-array-extra]") : null;
+    if (!extra) return;
+    const expanded = btn.getAttribute("aria-expanded") === "true";
+    const next = !expanded;
+    extra.hidden = !next;
+    btn.setAttribute("aria-expanded", next ? "true" : "false");
+    btn.textContent = next ? "收起" : (btn.getAttribute("data-more-label") || "+");
+  });
+}
+
 function init() {
   wireThemeToggle();
   wirePasswordToggles();
+  wireCardArrayToggles();
   wireWorkspaceEvents();
   wireComposeEvents();
   wireRunsEvents();
   wireAddNodeEvents();
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
+  if (typeof wireUpgradeEvents === "function") wireUpgradeEvents();
+  if (typeof wirePlatformUpgradeEvents === "function") wirePlatformUpgradeEvents();
   if (typeof wireServicesEvents === "function") wireServicesEvents();
   if (typeof wireTopologyEvents === "function") wireTopologyEvents();
   if (typeof wireUsersEvents === "function") wireUsersEvents();
   wireActivityEvents();
+  if (typeof wireStudiesEvents === "function") wireStudiesEvents();
   wireKeyboardShortcuts();
+  if (typeof wireLiveRefreshVisibility === "function") wireLiveRefreshVisibility();
   window.addEventListener("inferbench:auth-expired", () => {
     sseGeneration += 1;
     if (sseRetryTimer) {

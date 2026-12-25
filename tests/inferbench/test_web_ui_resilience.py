@@ -12,13 +12,25 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WEB_UI = _REPO_ROOT / "inferbench" / "interfaces" / "web_ui"
 
 
+def _run_node_harness(harness: str, *scripts: Path) -> subprocess.CompletedProcess[str]:
+    with tempfile.TemporaryDirectory() as td:
+        script = Path(td) / "web_ui_harness.js"
+        script.write_text(harness, encoding="utf-8")
+        return subprocess.run(
+            ["node", str(script), *[str(path) for path in scripts]],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+
 class TestWebUiResilience(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_live_run_charts_keep_annotations_and_pad_controls(self) -> None:
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const calls = [];
 const btn = { onclick: null, getAttribute: () => "300" };
 const slot = {
@@ -129,7 +141,7 @@ vm.runInContext(
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const icon = { textContent: "" };
 const title = { textContent: "暂无匹配的实验" };
 const message = { textContent: "调整筛选条件，或立即生成一份新草稿。" };
@@ -175,7 +187,7 @@ process.stdout.write("OK");
             script = Path(td) / "empty_ledger_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-runs.js")],
+                ["node", str(script), str(_WEB_UI / "app-runs-helpers.js"), str(_WEB_UI / "app-runs.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -195,7 +207,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const panel = { hidden: true, innerHTML: "" };
 const elMap = new Map();
 const makeBtn = () => ({ addEventListener: () => {} });
@@ -300,13 +312,1237 @@ process.stdout.write("OK");
             script = Path(td) / "compose_engine_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-compose.js")],
+                ["node", str(script), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js")],
                 capture_output=True,
                 text=True,
                 check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_publication_requires_ok_and_legacy_event_type_is_normalized(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = { console, $: () => null, loadStudy: () => {}, studySetMessage: () => {} };
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__studyTest = { handleStudyEvent, studyRequirePublishOk, studyUi };", context);
+const api = context.__studyTest;
+api.handleStudyEvent({ event_type: "study.confirmed", study_id: "OTHER", resource_version: 1 });
+api.handleStudyEvent({ type: "study.wave_proposed", study_id: "OTHER", resource_version: 2 });
+if (api.studyUi.eventLog.length !== 2) throw new Error("study event was dropped");
+if (api.studyUi.eventLog[0].event_type !== "study.wave_proposed") throw new Error("legacy type was not normalized");
+api.handleStudyEvent({ type: "telemetry_sample" });
+if (api.studyUi.eventLog.length !== 2) throw new Error("non-study event was accepted");
+let rejected = false;
+try { api.studyRequirePublishOk({ ok: false, error: "portal unavailable" }); } catch (err) { rejected = /portal unavailable/.test(err.message); }
+if (!rejected) throw new Error("ok=false publication was treated as success");
+let missing = false;
+try { api.studyRequirePublishOk(null); } catch (err) { missing = true; }
+if (!missing) throw new Error("missing publication result was treated as success");
+if (api.studyRequirePublishOk({ ok: true, idempotent: true }).ok !== true) throw new Error("ok=true was rejected");
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "study_publication_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-studies.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+        source = (_WEB_UI / "app-studies.js").read_text(encoding="utf-8")
+        self.assertIn('if (action.startsWith("promote-")) studyRequirePublishOk(result);', source)
+
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_copy_fallback_uses_open_dialog_and_reports_failures(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const state = { copied: "", execResult: true, selected: null };
+function makeTextarea() {
+  return { value: "", style: {}, attrs: {}, parent: null,
+    setAttribute(k, v) { this.attrs[k] = v; },
+    addEventListener() {},
+    focus() {},
+    select() { state.selected = this; },
+    setSelectionRange() {},
+    remove() { this.removed = true; if (state.selected === this) state.selected = null; } };
+}
+const toastRegion = { children: [],
+  appendChild(node) { this.children.push(node); node.remove = () => { const i = this.children.indexOf(node); if (i >= 0) this.children.splice(i, 1); }; },
+  get firstElementChild() { return this.children[0] || null; } };
+const dialog = { children: [], appendChild(node) { this.children.push(node); node.parent = dialog; } };
+const body = { children: [], appendChild(node) { this.children.push(node); node.parent = body; } };
+const document = { body,
+  querySelector(sel) { return sel === "dialog[open]" ? dialog : null; },
+  createElement() { return makeTextarea(); },
+  execCommand(cmd) {
+    if (cmd !== "copy") return false;
+    if (!state.execResult) return false;
+    if (state.selected && state.selected.parent === dialog) state.copied = state.selected.value;
+    return true;
+  } };
+const navigator = {};
+const context = { console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error,
+  encodeURIComponent, decodeURIComponent, document, navigator, state: {}, setTimeout, clearTimeout };
+context.window = context;
+context.__toastRegion = toastRegion;
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__copyTest = { copyTextWithToast };", context);
+vm.runInContext("ui.toastRegion = __toastRegion;", context);
+context.__copyTest.copyTextWithToast("secret-token", "个人访问令牌");
+if (state.copied !== "secret-token") throw new Error("modal fallback did not copy the token");
+if (!dialog.children.some((x) => x.value === "secret-token")) throw new Error("fallback textarea was not mounted in the open dialog");
+if (body.children.length) throw new Error("fallback textarea was mounted in the inert body");
+const okToast = toastRegion.children[toastRegion.children.length - 1];
+if (!okToast || okToast.textContent.indexOf("已复制") !== 0) throw new Error("missing success toast");
+state.execResult = false;
+context.__copyTest.copyTextWithToast("another-token", "cmd");
+const errToast = toastRegion.children[toastRegion.children.length - 1];
+if (!errToast || errToast.textContent.indexOf("复制失败") !== 0) throw new Error("failed copy was reported as success");
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "copy_fallback_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-core.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_array_overflow_helpers_bound_items_and_escape_html(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console,
+  Date,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  JSON,
+  encodeURIComponent,
+  decodeURIComponent,
+  window: { location: { origin: "http://localhost:8000", protocol: "http:", hostname: "localhost" } },
+  document: { documentElement: { dataset: {} }, getElementById: () => null, querySelectorAll: () => [] },
+  localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+  navigator: {},
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__helpers = { formatBoundedList, renderArrayChips };",
+  context,
+);
+const { formatBoundedList, renderArrayChips } = context.__helpers;
+
+// 1. formatBoundedList empty, within limit, overflow
+const emptyFmt = formatBoundedList(["", "  ", null], { maxVisible: 2 });
+if (emptyFmt.text !== "—" || emptyFmt.overflowCount !== 0 || emptyFmt.total !== 0) {
+  throw new Error("unexpected empty formatBoundedList: " + JSON.stringify(emptyFmt));
+}
+const smallFmt = formatBoundedList(["node-a", "node-b"], { maxVisible: 3 });
+if (smallFmt.text !== "node-a, node-b" || smallFmt.overflowCount !== 0) {
+  throw new Error("unexpected small formatBoundedList: " + JSON.stringify(smallFmt));
+}
+const bigFmt = formatBoundedList(["m1", "m2", "m3", "m4"], { maxVisible: 2 });
+if (bigFmt.text !== "m1, m2 +2" || bigFmt.overflowCount !== 2 || bigFmt.fullText !== "m1, m2, m3, m4") {
+  throw new Error("unexpected overflow formatBoundedList: " + JSON.stringify(bigFmt));
+}
+
+// 2. renderArrayChips empty
+const emptyHtml = renderArrayChips([], { emptyHtml: '<span class="none">-</span>' });
+if (emptyHtml !== '<span class="none">-</span>') {
+  throw new Error("unexpected emptyHtml: " + emptyHtml);
+}
+
+// 3. renderArrayChips overflow with interactive +N button & HTML escaping
+const overflowHtml = renderArrayChips(
+  ["alpha", "beta", "<script>x</script>", "delta&co"],
+  { maxVisible: 2, chipClass: "cap-chip", wrapClass: "card-chip-list card-chip-list--end" },
+);
+if (!overflowHtml.includes("card-chip-list--end")) {
+  throw new Error("missing alignEnd class: " + overflowHtml);
+}
+if (!overflowHtml.includes('data-array-extra="1" hidden')) {
+  throw new Error("missing hidden extra container: " + overflowHtml);
+}
+if (!overflowHtml.includes('data-array-toggle="1"') || !overflowHtml.includes(">+2</button>")) {
+  throw new Error("missing +2 toggle button: " + overflowHtml);
+}
+if (overflowHtml.includes("<script>")) {
+  throw new Error("raw script tag was not escaped: " + overflowHtml);
+}
+if (!overflowHtml.includes("&lt;script&gt;x&lt;/script&gt;") || !overflowHtml.includes("delta&amp;co")) {
+  throw new Error("HTML entities missing in escaped output: " + overflowHtml);
+}
+
+// 4. renderArrayChips non-expandable mode
+const staticHtml = renderArrayChips(["a", "b", "c"], { maxVisible: 1, expandable: false });
+if (!staticHtml.includes("card-array-more--static") || staticHtml.includes("data-array-toggle")) {
+  throw new Error("non-expandable mode should render static pill: " + staticHtml);
+}
+
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "array_helpers_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-core.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_card_array_toggle_handler_expands_and_collapses(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+class FakeElement {}
+const listeners = {};
+const extra = { hidden: true };
+const attrs = { "data-more-label": "+3", "aria-expanded": "false" };
+const btn = Object.assign(new FakeElement(), {
+  textContent: "+3",
+  getAttribute: (k) => (k in attrs ? attrs[k] : null),
+  setAttribute: (k, v) => { attrs[k] = String(v); },
+  closest: (sel) => {
+    if (sel === "[data-array-toggle]") return btn;
+    if (sel === "[data-array-wrap]") {
+      return { querySelector: (q) => (q === "[data-array-extra]" ? extra : null) };
+    }
+    return null;
+  },
+});
+const context = {
+  console,
+  Element: FakeElement,
+  document: {
+    addEventListener: (name, fn) => { listeners[name] = fn; },
+    querySelectorAll: () => [],
+    getElementById: () => null,
+  },
+  window: { addEventListener: () => {} },
+};
+vm.createContext(context);
+vm.runInContext(
+  js.replace(/\binit\(\);\s*$/, "") + "\n;globalThis.__wire = wireCardArrayToggles;",
+  context,
+);
+context.__wire();
+if (typeof listeners.click !== "function") {
+  throw new Error("click listener was not registered");
+}
+let stopped = 0;
+const ev = { target: btn, stopPropagation: () => { stopped += 1; } };
+listeners.click(ev);
+if (stopped !== 1 || extra.hidden !== false || attrs["aria-expanded"] !== "true" || btn.textContent !== "收起") {
+  throw new Error("expand transition failed: " + JSON.stringify({ stopped, hidden: extra.hidden, attrs, text: btn.textContent }));
+}
+listeners.click(ev);
+if (stopped !== 2 || extra.hidden !== true || attrs["aria-expanded"] !== "false" || btn.textContent !== "+3") {
+  throw new Error("collapse transition failed: " + JSON.stringify({ stopped, hidden: extra.hidden, attrs, text: btn.textContent }));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "array_toggle_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    def test_card_anti_overflow_css_contracts_are_present(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        for token in (
+            ".card-chip-list",
+            ".card-chip-extra[hidden]",
+            ".card-array-more",
+            ".service-card",
+            ".node-card-head",
+            "overflow-wrap: anywhere;",
+            ".topo-standalone-grid",
+            ".topo-model-rail",
+            ".obs-event-agg",
+            ".obs-agg-summary",
+        ):
+            self.assertIn(token, css)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_node_observe_filters_noise_and_aggregates_alerts(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console,
+  Date,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  JSON,
+  esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+  formatClock: (d) => "17:" + String(d.getUTCMinutes()).padStart(2, "0") + ":" + String(d.getUTCSeconds()).padStart(2, "0"),
+  formatNumber: (v, digits) => Number(v).toFixed(digits === undefined ? 1 : digits),
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__obs = { isMeaningfulInferenceProcess, groupOnlineModels, aggregateObsEvents, renderObsEventsList };",
+  context,
+);
+const { isMeaningfulInferenceProcess, groupOnlineModels, aggregateObsEvents, renderObsEventsList } = context.__obs;
+
+// 1. Noise process filtering
+const procs = [
+  { engine: "unknown", port: 8001, name: "node", pid: 28223 },
+  { engine: "unknown", port: 30000, name: "docker-proxy", pid: 35365 },
+  { engine: "nginx_gateway", port: 80, name: "aigs-frontend", pid: 11289, key_flags: {} },
+  { engine: "nginx_gateway", port: 8080, name: "argus-kunpeng-e2e-argus-console-1", pid: 32108, key_flags: {} },
+  { engine: "vllm", port: 30000, name: "qwen3.8-27b-67c", pid: 62416, key_flags: { "--tensor-parallel-size": "2" } },
+];
+const kept = procs.filter(isMeaningfulInferenceProcess);
+if (kept.length !== 1 || kept[0].engine !== "vllm") {
+  throw new Error("expected only vllm process to remain, got: " + JSON.stringify(kept));
+}
+
+// 2. Online model grouping drops unreachable non-model ports and merges ports per model
+const groups = groupOnlineModels([
+  { port: 30000, ok: true, models: ["Qwen3.8-27B"] },
+  { port: 30001, ok: true, models: ["Qwen3.8-27B"] },
+  { port: 30002, ok: true, models: ["Qwen3.8-27B"] },
+  { port: 30003, ok: true, models: ["Qwen3.8-27B"] },
+  { port: 8001, ok: false, models: [] },
+]);
+if (groups.length !== 1 || groups[0].model !== "Qwen3.8-27B" || groups[0].ports.length !== 4) {
+  throw new Error("unexpected grouped models: " + JSON.stringify(groups));
+}
+
+// 3. Alert aggregation collapses repeated alerts into summary cards with metrics and history
+const rawEvents = [
+  { severity: "critical", title: "引擎触发请求回退/抢占 (+46)", ts_ns: 600e9 },
+  { severity: "critical", title: "引擎触发请求回退/抢占 (+2)", ts_ns: 540e9 },
+  { severity: "critical", title: "引擎触发请求回退/抢占 (+20)", ts_ns: 480e9 },
+  { severity: "warn", title: "卡间算力不均衡 (89.0%)", ts_ns: 590e9 },
+  { severity: "warn", title: "卡间算力不均衡 (28.0%)", ts_ns: 530e9 },
+  { severity: "critical", title: "HBM 显存水位红线 (98.3%)", ts_ns: 595e9 },
+];
+const agg = aggregateObsEvents(rawEvents);
+if (agg.length !== 3) {
+  throw new Error("expected 3 aggregated alert groups, got: " + JSON.stringify(agg));
+}
+const preempt = agg.find((g) => g.title.includes("回退/抢占"));
+if (!preempt || preempt.count !== 3 || preempt.sumDelta !== 68) {
+  throw new Error("unexpected preemption aggregation: " + JSON.stringify(preempt));
+}
+const html = renderObsEventsList(rawEvents);
+if (!html.includes("已汇聚 3 类 · 共 6 次") || !html.includes("×3") || !html.includes("累计 +68") || !html.includes("28.0–89.0%") || !html.includes("obs-agg-history")) {
+  throw new Error("aggregated alert HTML missing expected parts: " + html);
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "node_observe_ux_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-node-observe-alerts.js"), str(_WEB_UI / "app-node-observe.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_topology_and_services_filter_unknown_noise_and_localize(self) -> None:
+        topo_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console,
+  Date,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  JSON,
+  esc: (v) => String(v == null ? "" : v),
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__topo = { isNoiseTopoCluster, _displayRole };",
+  context,
+);
+const { isNoiseTopoCluster, _displayRole } = context.__topo;
+const instMap = new Map([
+  ["i-unk", { instance_id: "i-unk", engine: "unknown", models: [], role: "unknown" }],
+  ["i-ng", { instance_id: "i-ng", engine: "nginx_gateway", models: [], role: "unknown" }],
+  ["i-vllm", { instance_id: "i-vllm", engine: "vllm", models: ["Qwen3.8-27B"], role: "unknown" }],
+]);
+if (!isNoiseTopoCluster({ cluster_id: "unknown-cluster-15", display_name: "unknown-cluster-15", instance_ids: ["i-unk"], models: [] }, instMap)) {
+  throw new Error("unknown-cluster should be filtered");
+}
+if (!isNoiseTopoCluster({ cluster_id: "nginx_gateway-cluster-4", display_name: "nginx_gateway-cluster-4", instance_ids: ["i-ng"], models: [] }, instMap)) {
+  throw new Error("model-less nginx_gateway-cluster should be filtered");
+}
+if (isNoiseTopoCluster({ cluster_id: "vllm-1", display_name: "Qwen3.8-27B", instance_ids: ["i-vllm"], models: ["Qwen3.8-27B"] }, instMap)) {
+  throw new Error("real vllm cluster should NOT be filtered");
+}
+if (_displayRole("unknown") === "未识别" || _displayRole("unknown") !== "推理实例") {
+  throw new Error("unknown role should render as 推理实例, got: " + _displayRole("unknown"));
+}
+process.stdout.write("OK");
+"""
+        svc_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console,
+  String,
+  Array,
+  Object,
+  esc: (v) => String(v == null ? "" : v),
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__svc = { _svcStatusBadge, _isNoiseService };",
+  context,
+);
+const { _svcStatusBadge, _isNoiseService } = context.__svc;
+if (!_svcStatusBadge("active").includes("运行中") || !_svcStatusBadge("unknown").includes("待探测")) {
+  throw new Error("status badge should be localized: " + _svcStatusBadge("active") + " / " + _svcStatusBadge("unknown"));
+}
+if (!_isNoiseService({ source: "discovered", display_name: "unknown-cluster-15", models: [] })) {
+  throw new Error("discovered unknown-cluster without models should be filtered");
+}
+if (_isNoiseService({ source: "composite", display_name: "unknown-cluster-15", models: [] })) {
+  throw new Error("manual composite service should never be filtered");
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            t1 = Path(td) / "topo_ux_harness.js"
+            t1.write_text(topo_harness, encoding="utf-8")
+            r1 = subprocess.run(
+                [
+                    "node",
+                    str(t1),
+                    str(_WEB_UI / "app-topology-helpers.js"),
+                    str(_WEB_UI / "app-topology.js"),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertEqual(r1.stdout, "OK")
+
+            t2 = Path(td) / "svc_ux_harness.js"
+            t2.write_text(svc_harness, encoding="utf-8")
+            r2 = subprocess.run(["node", str(t2), str(_WEB_UI / "app-services.js")], capture_output=True, text=True, check=False)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertEqual(r2.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_balanced_card_matrix_and_symmetric_grids(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  Map,
+  Set,
+  esc: (v) => String(v == null ? "" : v),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__grid = { computeBalancedGridCols, renderCardHardwareMatrix };",
+  context,
+);
+const { computeBalancedGridCols, renderCardHardwareMatrix } = context.__grid;
+const expected = [
+  [1, 1],
+  [2, 2],
+  [3, 3],
+  [4, 4],
+  [5, 3],
+  [6, 3],
+  [7, 4],
+  [8, 4],
+  [9, 3],
+  [12, 4],
+  [16, 4],
+];
+for (const [count, cols] of expected) {
+  const actual = computeBalancedGridCols(count);
+  if (actual !== cols) {
+    throw new Error(`count=${count}: expected cols=${cols}, got ${actual}`);
+  }
+}
+const cards8 = Array.from({ length: 8 }, (_, i) => ({ card_index: i, hbm_pct: 50, util_pct: 40, temp_c: 55, power_w: 220, health_ok: true }));
+const html8 = renderCardHardwareMatrix(cards8);
+if (!html8.includes('data-cols="4"') || !html8.includes('--grid-cols:4')) {
+  throw new Error("8-card matrix should render as 4 columns: " + html8.slice(0, 160));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "balanced_grid_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-node-observe-alerts.js"), str(_WEB_UI / "app-node-observe.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("grid-template-columns: repeat(var(--grid-cols, 4), minmax(0, 1fr));", css)
+        self.assertIn(".sparkline-grid--obs { grid-template-columns: repeat(4, minmax(0, 1fr));", css)
+        self.assertIn(".quick-recipe-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));", css)
+        self.assertIn("grid-template-columns: repeat(4, minmax(0, 1fr));", css)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_progressive_disclosure_groups_node_events_activity_and_stages(self) -> None:
+        obs_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"),
+  formatClock: (d) => "19:" + String(d.getUTCMinutes()).padStart(2, "0") + ":" + String(d.getUTCSeconds()).padStart(2, "0"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__obs = { renderObsEventsList };", context);
+const raw = [
+  { severity: "critical", title: "引擎触发请求回退/抢占 (+4)", ts_ns: 900e9 },
+  { severity: "warn", title: "节点采集器异常 (error)", ts_ns: 890e9 },
+  { severity: "info", title: "实验运行结束: COMPLETED", ts_ns: 880e9 },
+];
+for (let i = 1; i <= 10; i += 1) {
+  raw.push({ severity: "info", title: `阶段启动: ${String(i).padStart(2, "0")}_stage`, ts_ns: (800 - i * 2) * 1e9 });
+  raw.push({ severity: "info", title: `阶段完成: ${String(i).padStart(2, "0")}_stage (PASS)`, ts_ns: (801 - i * 2) * 1e9 });
+}
+const html = context.__obs.renderObsEventsList(raw);
+if (!html.includes("引擎触发请求回退/抢占") || !html.includes("节点采集器异常")) {
+  throw new Error("critical/warn alerts must remain visible at top: " + html);
+}
+if (!html.includes("obs-sev-group--lifecycle") || !html.includes("obs-stage-ledger")) {
+  throw new Error("stage lifecycle events should be grouped into collapsed ledger: " + html);
+}
+if (html.includes('<details class="obs-sev-group obs-sev-group--lifecycle" open')) {
+  throw new Error("lifecycle ledger must be collapsed by default");
+}
+process.stdout.write("OK");
+"""
+        act_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  esc: (v) => String(v == null ? "" : v),
+  formatClock: () => "19:00:00",
+  formatFullTime: () => "2026-01-01 19:00:00",
+  state: { events: [], eventFilter: "all", sseState: "open", experiments: [], nodes: [] },
+  ui: {},
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__act = { groupActivityEvents, classifyEvent };", context);
+const burst = [
+  { type: "stage_completed", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:03Z" },
+  { type: "stage_running", cat: "experiment", experimentId: "exp-1", stageName: "02_s", ts: "2026-01-01T19:00:02Z" },
+  { type: "stage_completed", cat: "experiment", experimentId: "exp-1", stageName: "01_s", ts: "2026-01-01T19:00:01Z" },
+  { type: "node_registered", cat: "node", nodeId: "node-1", ts: "2026-01-01T19:00:00Z" },
+];
+const grouped = context.__act.groupActivityEvents(burst);
+if (grouped.length !== 2 || !grouped[0].isStageBurst || grouped[0].items.length !== 3 || grouped[1].items.length !== 1) {
+  throw new Error("expected consecutive experiment stage events to merge into 1 group: " + JSON.stringify(grouped));
+}
+const hbmMeta = context.__act.classifyEvent({ type: "hbm_high_water" });
+const retractedMeta = context.__act.classifyEvent({ type: "retracted_warn" });
+if (hbmMeta.label !== "HBM 高水位" || hbmMeta.cat !== "experiment") {
+  throw new Error("hbm_high_water label missing: " + JSON.stringify(hbmMeta));
+}
+if (retractedMeta.label !== "驱逐告警" || retractedMeta.cat !== "experiment") {
+  throw new Error("retracted_warn label missing: " + JSON.stringify(retractedMeta));
+}
+process.stdout.write("OK");
+"""
+        runs_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  gateTone: (v) => (v === "PASS" ? "completed" : (v === "WARN" ? "draft" : "failed")),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (_k, v) => String(v ?? "—"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatDuration: (v) => String(v) + "s",
+  parseErrorEnvelope: (e) => (e ? { message: String(e) } : null),
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__runs = { renderStageCard };", context);
+const maxVals = { ttft: 100, tps: 200 };
+const passHtml = context.__runs.renderStageCard(
+  { seq_no: 1, stage_name: "01_smoke", status: "COMPLETED", gate_verdict: "PASS", metrics: { ttft_p95_ms: 50, tpot_p95_ms: 10, agg_output_tps: 120 } },
+  { engine: "httpx", profile: "smoke" },
+  maxVals,
+  { collapsible: true },
+);
+if (!passHtml.startsWith('<details class="stage-card stage-disclosure"') || passHtml.includes(" open>")) {
+  throw new Error("PASS stage should be collapsed by default: " + passHtml.slice(0, 120));
+}
+const failHtml = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_load", status: "FAILED", gate_verdict: "FAIL", error: "OOM", metrics: {} },
+  { engine: "httpx", profile: "smoke" },
+  maxVals,
+  { collapsible: true },
+);
+if (!failHtml.includes(" open>")) {
+  throw new Error("FAILED stage should auto-open: " + failHtml.slice(0, 120));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            for name, src, targets in (
+                ("obs_tier_harness.js", obs_harness, (_WEB_UI / "app-node-observe-alerts.js", _WEB_UI / "app-node-observe.js")),
+                ("act_group_harness.js", act_harness, (_WEB_UI / "app-activity.js",)),
+                ("runs_stage_harness.js", runs_harness, (_WEB_UI / "app-runs-helpers.js", _WEB_UI / "app-runs.js")),
+            ):
+                script = Path(td) / name
+                script.write_text(src, encoding="utf-8")
+                res = subprocess.run(["node", str(script), *[str(t) for t in targets]], capture_output=True, text=True, check=False)
+                self.assertEqual(res.returncode, 0, f"{name} failed: {res.stderr}")
+                self.assertEqual(res.stdout, "OK")
+
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        for cls in (".obs-sev-group", ".obs-stage-ledger", ".ui-disclosure-more", ".stage-disclosure", ".topo-group-disclosure"):
+            self.assertIn(cls, css)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_failed_stage_card_uses_plan_stage_instead_of_first_stage_summary(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+function el() { return { innerHTML: "", textContent: "", hidden: false }; }
+const ui = {
+  detailLive: el(), detailStatusWrap: el(), detailVerdictWrap: el(), detailTitle: el(),
+  detailMeta: el(), detailActions: el(), detailKpis: el(), detailInsights: el(),
+  detailObserve: null, detailStages: el(),
+};
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  STAGE_METRICS: [["ttft_p95_ms", "TTFT P95"], ["tpot_p95_ms", "TPOT P95"], ["agg_output_tps", "TPS"]],
+  esc: (v) => String(v == null ? "" : v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  gateTone: (v) => (v === "PASS" ? "completed" : (v === "WARN" ? "draft" : "failed")),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (_k, v) => String(v ?? "—"),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatDuration: (v) => (v === null || v === undefined ? "—" : String(v) + "s"),
+  formatFullTime: () => "2026-01-01 00:00:00",
+  formatBoundedList: (items) => {
+    const text = (items || []).join(", ") || "—";
+    return { text: text, fullText: text };
+  },
+  actorLabel: (v) => String(v || "—"),
+  canControlExperiment: () => false,
+  iconSvg: () => "",
+  parseErrorEnvelope: (err) => err ? {
+    layer: err.layer || "control_plane",
+    code: err.code || "",
+    message: err.message || String(err),
+    hint: err.hint || "",
+    retryable: false,
+  } : null,
+  $: () => null,
+  state: { activeDetailExpId: "", activeDetailStatus: "" },
+  ui: ui,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__runs = { renderDetail, renderStageCard };",
+  context,
+);
+const planStages = [
+  { seq_no: 1, stage_name: "01_env_probe", node_id: "node-a", engine: "httpx", profile: "env_probe" },
+  { seq_no: 2, stage_name: "02_baseline_smoke", node_id: "node-a", engine: "sglang_bench", profile: "long_context" },
+  { seq_no: 3, stage_name: "03_vllm_tune", node_id: "node-a", engine: "vllm_bench", profile: "decode_tune" },
+];
+const failure = { layer: "control_plane", code: "STAGE_EXECUTION_ERROR", message: "stage aborted" };
+const matchedData = {
+  experiment: {
+    experiment_id: "exp-94", name: "multi-stage failure", status: "FAILED",
+    created_at: "2026-01-01T00:00:00Z", resource_version: 3, owner_name: "tester", created_by: "human",
+  },
+  plan: { plan_version: 2, estimated_duration_sec: 120, stages: planStages },
+  runs: [{
+    run_id: "run-1",
+    summary: {
+      overall_verdict: "FAIL",
+      engine: "httpx",
+      profile: "env_probe",
+      stages: [
+        { seq_no: 1, stage_name: "01_env_probe", node_id: "node-a", status: "COMPLETED", gate_verdict: "PASS",
+          metrics: { engine: "httpx", profile: "env_probe", ttft_p95_ms: 10 } },
+        { seq_no: 2, stage_name: "02_baseline_smoke", node_id: "node-a", status: "FAILED", gate_verdict: "FAIL",
+          metrics: {}, error: failure },
+        { seq_no: 99, stage_name: "03_vllm_tune", node_id: "node-a", status: "FAILED", gate_verdict: "FAIL",
+          metrics: {}, error: failure },
+      ],
+    },
+  }],
+  stages: [],
+};
+context.__runs.renderDetail(matchedData);
+const matchedHtml = ui.detailStages.innerHTML;
+if (!matchedHtml.includes("sglang_bench / long_context")) {
+  throw new Error("seq_no-matched failed stage lost its plan engine/profile: " + matchedHtml);
+}
+if (!matchedHtml.includes("vllm_bench / decode_tune")) {
+  throw new Error("stage_name-matched failed stage lost its plan engine/profile: " + matchedHtml);
+}
+if (matchedHtml.split("httpx / env_probe").length - 1 !== 1) {
+  throw new Error("first-stage summary engine/profile leaked to later stage cards: " + matchedHtml);
+}
+
+const unmatchedData = {
+  experiment: matchedData.experiment,
+  plan: { plan_version: 2, estimated_duration_sec: 120, stages: planStages },
+  runs: [{
+    run_id: "run-2",
+    summary: {
+      overall_verdict: "FAIL", engine: "httpx", profile: "env_probe",
+      stages: [
+        { seq_no: 42, stage_name: "04_orphan_stage", node_id: "node-a", status: "FAILED",
+          gate_verdict: "FAIL", metrics: {}, error: failure },
+      ],
+    },
+  }],
+  stages: [],
+};
+context.__runs.renderDetail(unmatchedData);
+const unmatchedHtml = ui.detailStages.innerHTML;
+if (!unmatchedHtml.includes("node-a · — / —")) {
+  throw new Error("unmatched stage should fall back to em dashes: " + unmatchedHtml);
+}
+if (unmatchedHtml.includes("httpx / env_probe")) {
+  throw new Error("unmatched stage borrowed the first-stage summary engine/profile: " + unmatchedHtml);
+}
+
+const planStage = { seq_no: 2, stage_name: "02_baseline_smoke", engine: "plan_engine", profile: "plan_profile" };
+const maxVals = { ttft: 0, tps: 0 };
+const planOnly = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "FAILED", gate_verdict: "FAIL", metrics: {} },
+  planStage, maxVals, {},
+);
+if (!planOnly.includes("plan_engine / plan_profile")) {
+  throw new Error("empty metrics should fall back to planStage engine/profile: " + planOnly);
+}
+const metricsWin = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "COMPLETED", gate_verdict: "PASS",
+    metrics: { engine: "metrics_engine", profile: "metrics_profile" } },
+  planStage, maxVals, {},
+);
+if (!metricsWin.includes("metrics_engine / metrics_profile") || metricsWin.includes("plan_engine")) {
+  throw new Error("metrics engine/profile must take precedence over planStage: " + metricsWin);
+}
+const stageWin = context.__runs.renderStageCard(
+  { seq_no: 2, stage_name: "02_baseline_smoke", status: "COMPLETED", gate_verdict: "PASS",
+    engine: "stage_engine", profile: "stage_profile",
+    metrics: { engine: "metrics_engine", profile: "metrics_profile" } },
+  planStage, maxVals, {},
+);
+if (!stageWin.includes("stage_engine / stage_profile") || stageWin.includes("metrics_engine")) {
+  throw new Error("stage engine/profile must take precedence over metrics and planStage: " + stageWin);
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "failed_stage_plan_profile_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-runs-helpers.js"), str(_WEB_UI / "app-runs.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_compose_override_panel_exposes_kv_pool_and_coding_prefix_knobs(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const elements = new Map();
+function makeEl(id, val = "") {
+  const listeners = {};
+  const el = {
+    id,
+    value: String(val),
+    hidden: false,
+    innerHTML: "",
+    addEventListener(evt, fn) { listeners[evt] = fn; },
+    click() { if (listeners.click) listeners.click(); },
+  };
+  elements.set(id, el);
+  return el;
+}
+const panel = makeEl("atom-override-panel");
+const context = {
+  console,
+  Number,
+  Math,
+  String,
+  Array,
+  Object,
+  JSON,
+  Set,
+  Map,
+  $: (id) => elements.get(id) || null,
+  esc: (v) => String(v),
+  iconSvg: () => "",
+  cleanCatalogTitle: (t) => String(t),
+  freshFlow: () => ({}),
+  showToast: () => {},
+  ui: { atomOverridePanel: panel },
+  state: { atomOverrides: {} },
+  catalogCache: {
+    atoms: [
+      {
+        atom_id: "kv_cache_eviction_thrash",
+        title: "KV 缓存驱逐与抖动压测",
+        stage_templates: [{ concurrency: 12, num_requests: 24, prompt_tokens: 16384, max_tokens: 128, extra_params: { pool_count: 3, shared_prefix_ratio: 0.8 } }],
+      },
+      {
+        atom_id: "coding_multiturn_session",
+        title: "长程编码多轮会话",
+        stage_templates: [{ concurrency: 6, num_requests: 24, prompt_tokens: 12288, max_tokens: 384, extra_params: { turns_per_user: 4, tool_pause_ms: 250 } }],
+      },
+    ],
+  },
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;syncPolicyUi = () => {}; renderExecutionBlueprint = () => {}; globalThis.__composeTest = { setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel };",
+  context,
+);
+
+// 1. kv_cache_eviction_thrash override flow
+elements.clear();
+for (const [id, val] of [["ov-conc", 16], ["ov-reqs", 32], ["ov-ptok", 153600], ["ov-mtok", 1024], ["ov-rate", ""], ["ov-pool-count", 16], ["ov-prefix-ratio", 0.9]]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+const btnApplyKv = makeEl("btn-ov-apply");
+context.__composeTest.setEditing("kv_cache_eviction_thrash");
+context.__composeTest.renderAtomOverridePanel();
+if (!panel.innerHTML.includes("独立前缀池数") || !panel.innerHTML.includes("前缀复用比例")) {
+  throw new Error("missing Chinese KV eviction tuning labels: " + panel.innerHTML);
+}
+btnApplyKv.click();
+const kvOv = context.state.atomOverrides.kv_cache_eviction_thrash;
+if (!kvOv || kvOv.extra_params.pool_count !== 16 || kvOv.extra_params.shared_prefix_ratio !== 0.9) {
+  throw new Error("unexpected KV eviction override: " + JSON.stringify(kvOv));
+}
+
+// 2. coding_multiturn_session override flow
+elements.clear();
+for (const [id, val] of [["ov-conc", 8], ["ov-reqs", 24], ["ov-ptok", 153600], ["ov-mtok", 1024], ["ov-rate", ""], ["ov-prefix-mode", "per_session"], ["ov-prefix-ratio", 0.9], ["ov-sys-tokens", 4096], ["ov-turns", 3]]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+const btnApplyCoding = makeEl("btn-ov-apply");
+context.__composeTest.setEditing("coding_multiturn_session");
+context.__composeTest.renderAtomOverridePanel();
+for (const label of ["前缀隔离模式", "前缀复用比例", "公共系统前缀 Tokens", "单会话轮数"]) {
+  if (!panel.innerHTML.includes(label)) {
+    throw new Error("missing Chinese coding tuning label " + label);
+  }
+}
+btnApplyCoding.click();
+const codingOv = context.state.atomOverrides.coding_multiturn_session;
+if (
+  !codingOv ||
+  codingOv.extra_params.session_prefix_mode !== "per_session" ||
+  codingOv.extra_params.shared_prefix_ratio !== 0.9 ||
+  codingOv.extra_params.shared_system_tokens !== 4096 ||
+  codingOv.extra_params.turns_per_user !== 3
+) {
+  throw new Error("unexpected coding override: " + JSON.stringify(codingOv));
+}
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "compose_override_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-compose-helpers.js"), str(_WEB_UI / "app-compose.js")],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_scoped_sse_refresh_fetches_only_the_affected_domain(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const calls = [];
+const patched = [];
+const detailCalls = [];
+let topologyCalls = 0;
+let serviceLoads = 0;
+let renderLedgerCalls = 0;
+let renderFleetCalls = 0;
+const context = {
+  console, Promise, Set, Map, Array, Object, String, Number, Date, JSON, encodeURIComponent,
+  setTimeout, clearTimeout,
+  state: {
+    connected: true,
+    view: "runs",
+    experiments: [{ experiment_id: "exp-1", status: "RUNNING", name: "exp one" }],
+    activeDetailExpId: "",
+    nodes: [],
+    lastUpdated: null,
+  },
+  ui: { detailPanel: { open: false }, pageSubtitle: { textContent: "" } },
+  $: () => null,
+  fetchJson: async (url) => {
+    calls.push(String(url));
+    if (url === "/v1/experiments/exp-1") {
+      return {
+        experiment: { experiment_id: "exp-1", status: "RUNNING", name: "exp two" },
+        plan: { stages: [] },
+        runs: [],
+      };
+    }
+    if (url === "/v1/nodes") return [{ node_id: "node-1", status: "online", card_count: 1 }];
+    throw new Error("unexpected fetch " + url);
+  },
+  patchLedgerExperimentRow: (id) => patched.push(String(id)),
+  loadExperimentDetail: async (id, opts) => { detailCalls.push({ id, opts }); },
+  renderLedger: () => { renderLedgerCalls += 1; },
+  renderNodeSelect: () => {},
+  renderFleet: () => { renderFleetCalls += 1; },
+  renderMetrics: () => {},
+  renderOverview: () => {},
+  loadGlobalTopology: async () => { topologyCalls += 1; },
+  loadServices: async () => { serviceLoads += 1; },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__scope = { scheduleScopedRefresh, flushScopedRefreshes, resolveSseRefreshScope };", context);
+(async () => {
+  const api = context.__scope;
+  const scopes = {
+    stage_progress: "live", node_telemetry: "live", telemetry_sample: "live",
+    topology_changed: "topology", node_registered: "node", preflight_collected: "node",
+    agent_package_uploaded: "node", enrollment_code_created: "node", lease_renew_ok: "node",
+    stage_completed: "experiment", experiment_confirmed: "experiment",
+    run_started: "experiment", run_finished: "experiment",
+    service_created: "service", services_synced: "service",
+    export_created: "export", export_reconciled: "export", mystery_event: "activity",
+  };
+  for (const [type, expected] of Object.entries(scopes)) {
+    if (api.resolveSseRefreshScope(type) !== expected) throw new Error("wrong scope for " + type);
+  }
+  api.scheduleScopedRefresh({ type: "stage_running", experiment_id: "exp-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/experiments/exp-1"])) {
+    throw new Error("experiment event hit unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (context.state.experiments[0].name !== "exp two" || !patched.includes("exp-1") || renderLedgerCalls !== 0) {
+    throw new Error("experiment event did not patch the matching ledger row in place");
+  }
+  if (detailCalls.length !== 0) throw new Error("closed drawer should not be reloaded");
+  context.ui.detailPanel.open = true;
+  context.state.activeDetailExpId = "exp-1";
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "stage_completed", experiment_id: "exp-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/experiments/exp-1"])) {
+    throw new Error("open drawer hit unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (detailCalls.length !== 1 || detailCalls[0].opts.silent !== true || detailCalls[0].opts.data.experiment.name !== "exp two") {
+    throw new Error("open drawer was not silently refreshed from the fetched group payload");
+  }
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "node_registered", node_id: "node-1" });
+  await api.flushScopedRefreshes();
+  if (JSON.stringify(calls) !== JSON.stringify(["/v1/nodes"])) {
+    throw new Error("node event fetched unrelated endpoints: " + JSON.stringify(calls));
+  }
+  if (renderFleetCalls !== 1 || context.state.nodes[0].node_id !== "node-1") {
+    throw new Error("node event did not refresh the node view in place");
+  }
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "topology_changed" });
+  await api.flushScopedRefreshes();
+  if (topologyCalls !== 1 || calls.length !== 0) throw new Error("topology event scope is wrong");
+  calls.length = 0;
+  api.scheduleScopedRefresh({ type: "service_created", service_id: "service-1" });
+  await api.flushScopedRefreshes();
+  if (serviceLoads !== 1 || calls.length !== 0) throw new Error("service event scope is wrong");
+  topologyCalls = 0;
+  calls.length = 0;
+  for (const type of ["telemetry_sample", "stage_progress", "node_telemetry"]) api.scheduleScopedRefresh({ type });
+  await api.flushScopedRefreshes();
+  if (calls.length !== 0 || topologyCalls !== 0) throw new Error("live events triggered network fetches");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-refresh-scope.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_in_place_morph_preserves_details_and_node_identity(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+function textNode(v) {
+  return { nodeType: 3, nodeName: "#text", nodeValue: String(v), childNodes: [], cloneNode() { return textNode(v); } };
+}
+function el(name, attrs, children) {
+  const obj = {
+    nodeType: 1,
+    nodeName: name.toUpperCase(),
+    attributes: (attrs || []).map(([n, v]) => ({ name: n, value: String(v) })),
+    childNodes: [],
+    parentNode: null,
+    get lastChild() { return this.childNodes[this.childNodes.length - 1] || null; },
+    getAttribute(n) { const a = this.attributes.find((x) => x.name === n); return a ? a.value : null; },
+    hasAttribute(n) { return this.attributes.some((x) => x.name === n); },
+    setAttribute(n, v) { const a = this.attributes.find((x) => x.name === n); if (a) a.value = String(v); else this.attributes.push({ name: n, value: String(v) }); },
+    removeAttribute(n) { this.attributes = this.attributes.filter((x) => x.name !== n); },
+    appendChild(c) { c.parentNode = this; this.childNodes.push(c); return c; },
+    removeChild(c) { const i = this.childNodes.indexOf(c); if (i >= 0) this.childNodes.splice(i, 1); c.parentNode = null; return c; },
+    replaceChild(n, o) { const i = this.childNodes.indexOf(o); if (i >= 0) { this.childNodes[i] = n; n.parentNode = this; o.parentNode = null; } return o; },
+    cloneNode(deep) {
+      const copy = el(name, this.attributes.map((a) => [a.name, a.value]), []);
+      if (deep) this.childNodes.forEach((c) => copy.appendChild(c.cloneNode(true)));
+      return copy;
+    },
+  };
+  (children || []).forEach((c) => obj.appendChild(c));
+  return obj;
+}
+const context = { console, Array, Map, String };
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__dom = { morphDomNode };", context);
+const oldDetails = el("details", [["class", "stage-card stage-disclosure"], ["data-stage-key", "1|smoke"], ["open", ""]], [
+  textNode("A"),
+  el("summary", [["class", "stage-disclosure-summary"]], [el("strong", [], [textNode("old")])]),
+]);
+const oldText = oldDetails.childNodes[0];
+const oldSummary = oldDetails.childNodes[1];
+const oldStrong = oldSummary.childNodes[0];
+const nextDetails = el("details", [["class", "stage-card stage-disclosure"], ["data-stage-key", "2|load"], ["data-gate", "failed"]], [
+  textNode("A"),
+  el("summary", [["class", "stage-disclosure-summary"]], [el("strong", [], [textNode("new")])]),
+  el("div", [["class", "stage-disclosure-body"]], [textNode("body")]),
+]);
+if (context.__dom.morphDomNode(oldDetails, nextDetails) !== oldDetails) throw new Error("same-root morph replaced the root");
+if (!oldDetails.hasAttribute("open")) throw new Error("details open state was lost");
+if (oldDetails.childNodes[0] !== oldText || oldDetails.childNodes[1] !== oldSummary || oldSummary.childNodes[0] !== oldStrong) {
+  throw new Error("unchanged subtree nodes were replaced");
+}
+if (oldStrong.childNodes[0].nodeValue !== "new") throw new Error("changed text content was not updated");
+if (oldDetails.getAttribute("data-stage-key") !== "2|load" || oldDetails.getAttribute("data-gate") !== "failed") {
+  throw new Error("root attributes were not updated");
+}
+if (oldDetails.childNodes.length !== 3 || oldDetails.childNodes[2].nodeName !== "DIV") throw new Error("new child was not appended");
+if (context.__dom.morphDomNode(oldDetails, el("article", [], [])).nodeName !== "ARTICLE") {
+  throw new Error("tag-name change did not create a replacement root");
+}
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-refresh-dom.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_telemetry_sequence_guard_and_stable_sparkline_ids(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const pending = [];
+const slot = { innerHTML: "", querySelectorAll: () => [] };
+const container = { querySelector: (sel) => (sel === "[data-telemetry-slot]" ? slot : null) };
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Map, JSON, encodeURIComponent, setTimeout, clearTimeout,
+  state: { activeDetailExpId: "exp-1" },
+  ui: {},
+  esc: (value) => String(value),
+  iconSvg: () => "",
+  formatNumber: (value, digits) => Number(value).toFixed(digits === undefined ? 1 : digits),
+  renderObsEventsList: (items) => "<i>" + items.map((x) => x.title).join(",") + "</i>",
+  fetchJson: (url) => new Promise((resolve) => { pending.push({ url: String(url), resolve }); }),
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__t = { fetchAndRenderRunTelemetry, setPad: (v) => { runObsPadSec = v; }, renderTelemetryCharts, cache: () => LIVE_TELEMETRY_CACHE.get('run-1') };", context);
+(async () => {
+  const t = context.__t;
+  const pOld = t.fetchAndRenderRunTelemetry("run-1", "exp-1", container, { stages: [] });
+  if (pending.length !== 1 || !pending[0].url.includes("pad_sec=0")) throw new Error("initial telemetry request missing");
+  t.setPad(300);
+  const pNew = t.fetchAndRenderRunTelemetry("run-1", "exp-1", container, { stages: [] });
+  if (pending.length !== 2 || !pending[1].url.includes("pad_sec=300")) throw new Error("new pad request missing");
+  pending[1].resolve({ samples: [{ ts_ns: 2, hbm_peak_pct: 90 }, { ts_ns: 3, hbm_peak_pct: 92 }], progress_series: [], annotations: [] });
+  await pNew;
+  if (!slot.innerHTML.includes("92.0%")) throw new Error("new telemetry response was not rendered");
+  pending[0].resolve({ samples: [{ ts_ns: 1, hbm_peak_pct: 12 }, { ts_ns: 2, hbm_peak_pct: 13 }], progress_series: [], annotations: [] });
+  await pOld;
+  if (!slot.innerHTML.includes("92.0%") || slot.innerHTML.includes("13.0%")) throw new Error("stale telemetry overwrote newer content");
+  if (!t.cache() || t.cache()[1].hbm_peak_pct !== 92) throw new Error("stale telemetry overwrote newer cache");
+
+  const seriesA = [
+    { elapsed_sec: 0, hbm_peak_pct: 10, card_util_avg_pct: 20, card_temp_max_c: 40, host_ram_pct: 30, engine_kv_cache_usage_pct: 5, engine_cache_hit_rate: 0.5, engine_queue_depth: 1 },
+    { elapsed_sec: 2, hbm_peak_pct: 20, card_util_avg_pct: 30, card_temp_max_c: 50, host_ram_pct: 40, engine_kv_cache_usage_pct: 8, engine_cache_hit_rate: 0.6, engine_queue_depth: 2 },
+  ];
+  const seriesB = seriesA.map((s) => Object.assign({}, s, { hbm_peak_pct: s.hbm_peak_pct + 5 }));
+  const htmlA = t.renderTelemetryCharts(seriesA, { progressSeries: [{ in_flight: 1 }, { in_flight: 2 }] });
+  const htmlB = t.renderTelemetryCharts(seriesB, { progressSeries: [{ in_flight: 1 }, { in_flight: 2 }] });
+  const idsA = Array.from(htmlA.matchAll(/id="(sg_[^"]+)"/g)).map((m) => m[1]);
+  const idsB = Array.from(htmlB.matchAll(/id="(sg_[^"]+)"/g)).map((m) => m[1]);
+  if (idsA.length < 7 || JSON.stringify(idsA) !== JSON.stringify(idsB)) throw new Error("gradient ids are not stable");
+  const expectedKeys = ["detail-hbm", "detail-util", "detail-temp", "detail-ram", "detail-kv", "detail-hit-queue", "detail-tps", "detail-ttft", "detail-tpot", "detail-inflight"];
+  for (const key of expectedKeys) {
+    if (!htmlA.includes('data-spark-key="' + key + '"')) throw new Error("missing stable sparkline key " + key);
+  }
+  if (htmlA === htmlB) throw new Error("chart markup did not reflect new values");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-observe.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_live_progress_coalesces_and_patches_only_affected_ledger_rows(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const scheduled = [];
+const patched = [];
+let renderLedgerCalls = 0;
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Map, Set, JSON, encodeURIComponent, setTimeout, clearTimeout,
+  requestAnimationFrame: (cb) => { scheduled.push(cb); return scheduled.length; },
+  state: { view: "runs", activeDetailExpId: "exp-1", experiments: [] },
+  ui: { detailPanel: { open: false }, detailObserve: null },
+  document: { hidden: false },
+  lastDetailData: null,
+  patchLedgerLiveNote: (id) => { patched.push(String(id)); },
+  renderLedger: () => { renderLedgerCalls += 1; },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__live = { ingestLiveProgressEvent, scheduleLiveFlush };", context);
+const live = context.__live;
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 1, stage_name: "stage A", current_tps: 10 });
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 1, stage_name: "stage B", current_tps: 20 });
+live.ingestLiveProgressEvent({ experiment_id: "exp-2", run_id: "run-2", seq_no: 2, stage_name: "other" });
+if (scheduled.length !== 1) throw new Error("progress bursts were not coalesced to one animation frame");
+if (patched.length !== 0 || renderLedgerCalls !== 0) throw new Error("DOM was updated before the coalesced frame");
+scheduled.shift()();
+if (patched.sort().join(",") !== "exp-1,exp-2") throw new Error("expected only affected rows to be patched");
+if (renderLedgerCalls !== 0) throw new Error("full ledger rerender was called during live progress");
+context.document.hidden = true;
+patched.length = 0;
+live.ingestLiveProgressEvent({ experiment_id: "exp-1", run_id: "run-1", seq_no: 2, stage_name: "stage C" });
+scheduled.shift()();
+if (patched.length !== 0) throw new Error("hidden page patched DOM");
+context.document.hidden = false;
+live.scheduleLiveFlush();
+if (!scheduled.length) throw new Error("visibility recovery did not schedule a flush");
+scheduled.shift()();
+if (patched.join(",") !== "exp-1") throw new Error("visibility recovery did not apply the deferred patch");
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-observe.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    def test_scoped_refresh_modules_are_wired_and_replace_full_refresh_paths(self) -> None:
+        index = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+        runs_js = (_WEB_UI / "app-runs.js").read_text(encoding="utf-8")
+        observe_js = (_WEB_UI / "app-observe.js").read_text(encoding="utf-8")
+        app_js = (_WEB_UI / "app.js").read_text(encoding="utf-8")
+        self.assertIn('src="./app-refresh-dom.js', index)
+        self.assertIn('src="./app-refresh-scope.js', index)
+        self.assertIn("scheduleScopedRefresh(parsed)", app_js)
+        self.assertIn("sseReconnectPending", app_js)
+        self.assertIn("patchDetailStages(ui.detailStages", runs_js)
+        self.assertIn("patchLedgerLiveNote", runs_js)
+        self.assertIn("morphDomHtml(slot, html)", observe_js)
+        self.assertIn("telemetrySeq", observe_js)
+        self.assertNotIn("missionEl.innerHTML = renderLiveMissionControl", observe_js)
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ class TestAgentRemoteApi(unittest.TestCase):
                     "inferbench-qa",
                     "inferbench-admin",
                     "inferbench-onboarding",
+                    "inferbench-study",
                 },
             )
             self.assertEqual(manifest["endpoints"]["manifest"], "/v1/agent/manifest")
@@ -109,13 +110,19 @@ class TestAgentRemoteApi(unittest.TestCase):
             self.assertIn("application/zip", bundle.headers["content-type"])
             with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
                 names = set(archive.namelist())
+                bundled_agents_md = archive.read("AGENTS.md").decode("utf-8")
             self.assertIn("AGENTS.md", names)
+            runtime_agents_md = (
+                Path(__file__).resolve().parents[2] / ".agents" / "AGENTS.md"
+            ).read_text(encoding="utf-8")
+            self.assertEqual(bundled_agents_md, runtime_agents_md)
             self.assertIn("inferbench-operator/SKILL.md", names)
             self.assertIn("inferbench-operator/references/remote-agent-api.md", names)
             self.assertIn("inferbench-analysis/SKILL.md", names)
             self.assertIn("inferbench-admin/SKILL.md", names)
             self.assertIn("inferbench-onboarding/SKILL.md", names)
-            self.assertEqual(sum(1 for name in names if name.endswith("/SKILL.md")), 10)
+            self.assertIn("inferbench-study/SKILL.md", names)
+            self.assertEqual(sum(1 for name in names if name.endswith("/SKILL.md")), 11)
 
     def test_custom_skills_dir_is_used_when_explicit(self) -> None:
         with tempfile.TemporaryDirectory() as td:

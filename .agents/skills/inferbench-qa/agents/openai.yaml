@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 质量门禁"
-  short_description: "构建校验、回归门禁、Agent-First 契约审计、ErrorEnvelope 分诊与 K8s 仿真"
+  short_description: "构建校验、回归门禁、契约审计、ErrorEnvelope/外部引擎失败分诊、导出快照失败核对与 K8s 仿真"

@@ -7,7 +7,7 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 
 对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），无需打开浏览器。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用管理员 Token `INFERBENCH_CLUSTER_TOKEN`（个人 Token 返回 `403`）。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 
 ## 1. 核心接口与 CLI 映射
 
@@ -59,7 +59,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Typ
 
 ## 4. 强制红线
 
-- **实时安全熔断**：`HBM >= 95%`（`HBM_LIVE_ABORT_PCT`）会触发控制面自动中止实验；严禁在无人工核查的情况下盲目重跑。
+- **实时安全熔断与告警**：默认状态下，实时监控归因后的动态 HBM 压力触达 `>= 95%`（`HBM_LIVE_ABORT_PCT`）或 `retracted_delta > 0` 仅各记录一次 `WARN` 事件（`hbm_high_water` / `retracted_warn`）不阻断实验，稳定静态占用不触发高水位告警；仅当阶段 `execution_policy` 显式配置 `hbm_abort_pct`（`70–99.9`）或 `retracted_delta_abort_max`（`>= 0`）时才自动中止。事后验收仍按动态显存归因（`<= 92%`）与三态 `expected_retractions` 判定；严禁在无人工核查的情况下盲目重跑。
 - **共享采样器写保护**：`sampler/start` 与 `sampler/stop` 仅接受管理员 Token；普通使用者只读查询即可。
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。

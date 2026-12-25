@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from inferbench.application.fleet import reconcile_stale_node_statuses
+from inferbench.domain.memory_policy import attribute_memory_pct
 from inferbench.domain.models import Node, NodeStatus, TelemetrySample
 from inferbench.domain.observability import (
     ObservabilityEvent,
@@ -53,6 +54,16 @@ def _summarize_sample_health(sample: TelemetrySample, alerts: list[Observability
         level = "warn"
     else:
         level = "ok"
+    hbm_attr = attribute_memory_pct(
+        sample.hbm_peak_pct,
+        baseline_pct=sample.hbm_baseline_pct,
+        static_reserved_pct=sample.hbm_static_reserved_pct,
+    )
+    ram_attr = attribute_memory_pct(
+        sample.host_ram_pct,
+        baseline_pct=sample.ram_baseline_pct,
+        static_reserved_pct=sample.ram_static_reserved_pct,
+    )
     return {
         "level": level,
         "alert_count": len(alerts),
@@ -60,9 +71,15 @@ def _summarize_sample_health(sample: TelemetrySample, alerts: list[Observability
         "warn_count": sum(1 for s in severities if s == ObservabilitySeverity.WARN),
         "collector_status": sample.collector_status,
         "hbm_peak_pct": sample.hbm_peak_pct,
+        "hbm_baseline_pct": sample.hbm_baseline_pct,
+        "hbm_static_reserved_pct": sample.hbm_static_reserved_pct,
+        "hbm_live_pct": round(hbm_attr.live_pct, 2) if hbm_attr.live_pct is not None else None,
         "card_util_avg_pct": sample.card_util_avg_pct,
         "card_temp_max_c": sample.card_temp_max_c,
         "host_ram_pct": sample.host_ram_pct,
+        "ram_baseline_pct": sample.ram_baseline_pct,
+        "ram_static_reserved_pct": sample.ram_static_reserved_pct,
+        "ram_live_pct": round(ram_attr.live_pct, 2) if ram_attr.live_pct is not None else None,
         "cpu_util_pct": sample.cpu_util_pct,
         "engine_kv_cache_usage_pct": sample.engine_kv_cache_usage_pct,
         "engine_running_requests": sample.engine_running_requests,
@@ -429,6 +446,9 @@ class FleetObservabilityService:
             "source_mode": "experiment" if active_run_id else str(snap.get("source_mode") or "idle"),
             "active_run_id": active_run_id or str(snap.get("active_run_id") or ""),
             "hbm_peak_pct": sample.get("hbm_peak_pct"),
+            "hbm_baseline_pct": sample.get("hbm_baseline_pct"),
+            "hbm_static_reserved_pct": sample.get("hbm_static_reserved_pct"),
+            "hbm_live_pct": health.get("hbm_live_pct"),
             "hbm_used_gib": sample.get("hbm_used_gib"),
             "hbm_total_gib": sample.get("hbm_total_gib"),
             "card_util_avg_pct": sample.get("card_util_avg_pct"),
@@ -436,6 +456,9 @@ class FleetObservabilityService:
             "card_temp_max_c": sample.get("card_temp_max_c"),
             "card_power_total_w": sample.get("card_power_total_w"),
             "host_ram_pct": sample.get("host_ram_pct"),
+            "ram_baseline_pct": sample.get("ram_baseline_pct"),
+            "ram_static_reserved_pct": sample.get("ram_static_reserved_pct"),
+            "ram_live_pct": health.get("ram_live_pct"),
             "cpu_util_pct": sample.get("cpu_util_pct"),
             "engine_kv_cache_usage_pct": sample.get("engine_kv_cache_usage_pct"),
             "engine_cache_hit_rate": sample.get("engine_cache_hit_rate"),
@@ -626,11 +649,17 @@ class FleetObservabilityService:
                 "run_id": active_run_id,
                 "ts_ns": sample_dict.get("ts_ns"),
                 "hbm_peak_pct": sample_dict.get("hbm_peak_pct"),
+                "hbm_baseline_pct": sample_dict.get("hbm_baseline_pct"),
+                "hbm_static_reserved_pct": sample_dict.get("hbm_static_reserved_pct"),
+                "hbm_live_pct": health_summary.get("hbm_live_pct"),
                 "card_util_avg_pct": sample_dict.get("card_util_avg_pct"),
                 "card_util_imbalance_pct": sample_dict.get("card_util_imbalance_pct"),
                 "card_temp_max_c": sample_dict.get("card_temp_max_c"),
                 "card_power_total_w": sample_dict.get("card_power_total_w"),
                 "host_ram_pct": sample_dict.get("host_ram_pct"),
+                "ram_baseline_pct": sample_dict.get("ram_baseline_pct"),
+                "ram_static_reserved_pct": sample_dict.get("ram_static_reserved_pct"),
+                "ram_live_pct": health_summary.get("ram_live_pct"),
                 "cpu_util_pct": sample_dict.get("cpu_util_pct"),
                 "engine_kv_cache_usage_pct": sample_dict.get("engine_kv_cache_usage_pct"),
                 "engine_cache_hit_rate": sample_dict.get("engine_cache_hit_rate"),

@@ -78,7 +78,9 @@ class TestDomainAndStateMachine(unittest.TestCase):
         self.assertTrue(can_transition_experiment(ExperimentStatus.CONFIRMED, ExperimentStatus.RUNNING))
         self.assertTrue(can_transition_experiment(ExperimentStatus.RUNNING, ExperimentStatus.COMPLETED))
         self.assertFalse(can_transition_experiment(ExperimentStatus.DRAFT, ExperimentStatus.RUNNING))
-        self.assertFalse(can_transition_experiment(ExperimentStatus.COMPLETED, ExperimentStatus.RUNNING))
+        self.assertTrue(can_transition_experiment(ExperimentStatus.COMPLETED, ExperimentStatus.RUNNING))
+        self.assertTrue(can_transition_experiment(ExperimentStatus.FAILED, ExperimentStatus.RUNNING))
+        self.assertFalse(can_transition_experiment(ExperimentStatus.ABORTED, ExperimentStatus.RUNNING))
 
         with self.assertRaises(ValueError):
             assert_experiment_transition(ExperimentStatus.DRAFT, ExperimentStatus.RUNNING)

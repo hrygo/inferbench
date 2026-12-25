@@ -19,7 +19,7 @@
 - `general_reasoning`（通用推理）6 题、`tool_planning`（工具规划）8 题、`context_retrieval`（上下文检索）8 题、`deterministic_execution`（确定性执行）8 题、`code_generation`（代码生成）170 题、`math_word_problems`（数学应用题）100 题、`chinese_subject_knowledge`（中文学科知识）100 题、`multidisciplinary_subject_knowledge`（多学科知识）100 题。
 - 默认按 `num_requests` 从统一题库做确定性、按维度分层的抽样，题目不重复；`num_requests=500` 运行全量题库。较小规模会覆盖全部 8 个维度，并兼顾难度层次。
 
-`extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。完整 500 题表见 [intel-question-bank-500.md](../../../../docs/architecture/inference-optimization/intel-question-bank-500.md)。
+`extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `intel_score`（`round(pass_rate × 100, 2)` 百分制）、`pass_rate`、`passed_count`/`http_ok_count`、`coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`，以及分维度 `dimensions`（`total`/`passed`/`pass_rate`）、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`；`intel_5d_eval` 的 `primary_metrics` 与上述字段名保持一致。完整 500 题表见 [intel-question-bank-500.md](../../../../docs/architecture/inference-optimization/intel-question-bank-500.md)。
 
 ## 2. 10 大类与 19 个原子实验
 
@@ -55,9 +55,14 @@
 - 默认合成：`sessions`（8）、`turns_per_session`（4）、`seed`（42）、`system_prompt`。
 - trace 回放：`trace_path`（本地 JSONL / OTel GenAI trace）或 `trace_records`，以及 `repeat`（是否循环）。
 
-## 6. SSE 计量、思考控制与预热 `extra_params`
+## 6. 多会话独立长前缀 `extra_params`（DP / Cache-Aware Router 压测）
+
+- `kv_cache_eviction_thrash`：支持 `pool_count`（`2–64`，默认 `3`）与 `shared_prefix_ratio`（`0.30–0.95`，默认 `0.80`），每个前缀池使用独立内容盐值与池级 `user_id`（`kve_pool_XX`），可在 Web UI 单原子「调参」中直接配置 `独立前缀池数` 与 `前缀复用比例`。
+- `coding_long_horizon`：新增 `session_prefix_mode`（`shared_root` 默认 | `per_session` 每会话独立长前缀）、`shared_prefix_ratio`（`0.10–0.95`，默认 `0.65`）与 `shared_system_tokens`（`0–32768`，默认 `0`，仅 `per_session` 模式下置于最前端），支持模拟“少量公共 System Prompt + 每会话各自独立长上下文 + 90% 跨轮复用”的多 Rank 真实负载，并在 Web UI「长程编码多轮会话」调参面板直接暴露。
+
+## 7. SSE 计量、思考控制与预热 `extra_params`
 
 - `include_usage`：流式 OpenAI-compatible 请求默认注入 `stream_options.include_usage=true`，优先用服务端 `usage.completion_tokens`、`usage.completion_tokens_details.reasoning_tokens`、`usage.generation_duration` 计算 TPOT、TPS 与思考占比；设为 `false` 可关闭注入以兼容特殊网关。
 - `chat_template_kwargs`：按阶段透传并合并到请求体，例如 `{"enable_thinking": false}` 可关闭思考模型的长 CoT；`tool_call_gate` 与 `structured_json_constrained` 默认关闭思考，可用 `disable_thinking: false` 恢复。
-- `warmup_requests`：先发送不计入指标的预热请求；`prefix_cold_warm_pair` 的 warm 阶段默认预热 2 次，确保共享前缀在换后缀请求上命中。
+- `warmup_requests`：先发送不计入指标的合成预热请求（独立于正式测量 prompt 和前缀）；`prefix_cold_warm_pair` 的 warm 阶段默认预热 2 次以预热引擎，测量期共享前缀是否命中以响应 `usage` 的 cache-hit 证据为准。
 - 正文与 `reasoning_content` 分开计量：`content_empty`、tag leak、工具调用与 JSON Schema 校验只看最终正文，`reasoning_tokens_ratio` 单独统计思考 token。

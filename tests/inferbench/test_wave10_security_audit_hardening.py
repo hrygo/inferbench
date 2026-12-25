@@ -48,9 +48,12 @@ class TestWave10SecurityAuditHardening(unittest.TestCase):
                 }
             )
             self.assertNotIn("tok; rm -rf /", bs["command"])
-            self.assertIn("--token-file /root/inferbench.token", bs["command"])
+            self.assertIn("--token-stdin", bs["command"])
+            self.assertNotIn("--token-file", bs["command"])
+            self.assertIsNone(bs["token_file"])
             self.assertTrue(bs["token_transfer_required"])
-            self.assertEqual(bs["token_file"], "/root/inferbench.token")
+            self.assertIn("control.env", bs["token_setup_hint"])
+            self.assertIn("无需手工创建 Token 文件", bs["token_setup_hint"])
             self.assertIn("'kit $(id).tar.gz'", bs["command"])
             self.assertIn("'node-4;whoami'", bs["command"])
 

@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Iterator, Mapping
 
 from inferbench.domain.models import (
     ActorKind,
@@ -32,18 +32,44 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.domain.protocol import assert_experiment_transition
+from inferbench.domain.upgrade import UpgradeNodeTask, UpgradeRollout
+from inferbench.ports.errors import (
+    LeaseConflictError,
+    NodeUpgradeBusyError,
+    OptimisticLockError,
+)
+
+
+def _lease_ts(value: Any) -> datetime:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("lease timestamp must be an ISO-8601 string")
+    raw = value.strip()
+    if raw.endswith("Z"):
+        raw = raw[:-1] + "+00:00"
+    try:
+        parsed = datetime.fromisoformat(raw)
+    except ValueError as exc:
+        raise ValueError("lease timestamp is not valid ISO-8601") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("lease timestamp must include a timezone")
+    return parsed.astimezone(timezone.utc)
+
+
+def _lease_iso(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def _validated_lease_window(lease: Lease) -> None:
+    acquired = _lease_ts(lease.acquired_at)
+    expires = _lease_ts(lease.expires_at)
+    if expires <= acquired:
+        raise ValueError("lease expires_at must be after acquired_at")
 
 _MIGRATION_001 = Path(__file__).resolve().parent / "migrations" / "001_init.sql"
 _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference_services.sql"
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
-
-
-class OptimisticLockError(RuntimeError):
-    """Raised when resource_version / If-Match does not match current experiment state."""
-
-
-class LeaseConflictError(RuntimeError):
-    """Raised when a target node already holds an active lease for a different run."""
+_MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
+_MIGRATION_007 = Path(__file__).resolve().parent / "migrations" / "007_upgrade_rollouts.sql"
 
 
 class SqliteExperimentRepo:
@@ -54,6 +80,11 @@ class SqliteExperimentRepo:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
         self._init_schema()
+
+    @property
+    def write_lock(self) -> threading.RLock:
+        """Expose the shared re-entrant write lock for transactionally composed repos."""
+        return self._write_lock
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -71,10 +102,16 @@ class SqliteExperimentRepo:
     def _init_schema(self) -> None:
         ddl = _MIGRATION_001.read_text(encoding="utf-8")
         ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
+        ddl_006 = _MIGRATION_006.read_text(encoding="utf-8") if _MIGRATION_006.exists() else ""
+        ddl_007 = _MIGRATION_007.read_text(encoding="utf-8") if _MIGRATION_007.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             if ddl_004:
                 conn.executescript(ddl_004)
+            if ddl_006:
+                conn.executescript(ddl_006)
+            if ddl_007:
+                conn.executescript(ddl_007)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
                 conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
@@ -83,6 +120,8 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "nodes", "draining_rollout_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -150,6 +189,30 @@ class SqliteExperimentRepo:
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
 
+    def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
+        """Atomically reserve a node for draining by one rollout."""
+
+        if not str(rollout_id or "").strip():
+            raise ValueError("rollout_id is required")
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE nodes SET draining_rollout_id = ? "
+                "WHERE node_id = ? AND draining_rollout_id = ''",
+                (str(rollout_id), str(node_id)),
+            )
+            return cur.rowcount > 0
+
+    def release_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
+        """Release only the matching draining reservation (conditional CAS)."""
+
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE nodes SET draining_rollout_id = '' "
+                "WHERE node_id = ? AND draining_rollout_id = ?",
+                (str(node_id), str(rollout_id)),
+            )
+            return cur.rowcount > 0
+
     @staticmethod
     def _row_to_node(row: sqlite3.Row) -> Node:
         caps_raw = json.loads(row["capabilities_json"] or "{}")
@@ -177,7 +240,305 @@ class SqliteExperimentRepo:
             clock_skew_ms=float(row["clock_skew_ms"]),
             last_seen_at=row["last_seen_at"],
             status=NodeStatus(row["status"]),
+            draining_rollout_id=str(row["draining_rollout_id"] or ""),
         )
+
+    # --- Agent OTA upgrade rollouts ---
+
+    @staticmethod
+    def _row_to_upgrade_rollout(row: sqlite3.Row) -> UpgradeRollout:
+        try:
+            summary = json.loads(row["summary_json"] or "{}")
+        except (TypeError, ValueError):
+            summary = {}
+        return UpgradeRollout(
+            rollout_id=str(row["rollout_id"]),
+            target_version=str(row["target_version"]),
+            status=str(row["status"]),
+            canary_first=bool(row["canary_first"]),
+            max_concurrency=int(row["max_concurrency"]),
+            busy_policy=str(row["busy_policy"]),
+            drain_timeout_sec=int(row["drain_timeout_sec"]),
+            failure_threshold=int(row["failure_threshold"]),
+            allow_downgrade=bool(row["allow_downgrade"]),
+            actor_name=str(row["actor_name"] or ""),
+            created_at=str(row["created_at"] or ""),
+            updated_at=str(row["updated_at"] or ""),
+            finished_at=str(row["finished_at"]) if row["finished_at"] else None,
+            summary=dict(summary) if isinstance(summary, dict) else {},
+            idempotency_key=str(row["idempotency_key"] or ""),
+            request_hash=str(row["request_hash"] or ""),
+        )
+
+    @staticmethod
+    def _row_to_upgrade_node_task(row: sqlite3.Row) -> UpgradeNodeTask:
+        return UpgradeNodeTask(
+            task_id=str(row["task_id"]),
+            rollout_id=str(row["rollout_id"]),
+            node_id=str(row["node_id"]),
+            upgrade_id=str(row["upgrade_id"] or ""),
+            attempt_count=int(row["attempt_count"]),
+            arch=str(row["arch"] or ""),
+            from_version=str(row["from_version"] or ""),
+            to_version=str(row["to_version"] or ""),
+            package_name=str(row["package_name"] or ""),
+            package_sha256=str(row["package_sha256"] or ""),
+            status=str(row["status"]),
+            phase_message=str(row["phase_message"] or ""),
+            rolled_back=bool(row["rolled_back"]),
+            output_tail=str(row["output_tail"] or ""),
+            started_at=str(row["started_at"]) if row["started_at"] else None,
+            updated_at=str(row["updated_at"] or ""),
+            finished_at=str(row["finished_at"]) if row["finished_at"] else None,
+        )
+
+    def create_upgrade_rollout(
+        self,
+        rollout: UpgradeRollout,
+        tasks: Any,
+    ) -> UpgradeRollout:
+        tasks = list(tasks)
+        with self._write_lock, self._connect() as conn:
+            # Serialize the cross-batch occupancy check and insert in one SQLite
+            # write transaction, closing the application check/insert race.
+            conn.execute("BEGIN IMMEDIATE")
+            terminal = ("succeeded", "rolled_back", "skipped", "failed", "cancelled")
+            placeholders = ",".join("?" for _ in terminal)
+            for task in tasks:
+                if str(task.status) in terminal:
+                    continue
+                active = conn.execute(
+                    f"""
+                    SELECT r.rollout_id
+                    FROM upgrade_rollouts r
+                    JOIN upgrade_node_tasks t ON t.rollout_id = r.rollout_id
+                    WHERE t.node_id = ?
+                      AND r.status IN ('running', 'paused', 'cancelling')
+                      AND t.status NOT IN ({placeholders})
+                    ORDER BY r.created_at ASC, r.rollout_id ASC
+                    LIMIT 1
+                    """,
+                    (task.node_id, *terminal),
+                ).fetchone()
+                if active is not None:
+                    raise NodeUpgradeBusyError(task.node_id, str(active["rollout_id"]))
+            conn.execute(
+                """
+                INSERT INTO upgrade_rollouts (
+                    rollout_id, idempotency_key, request_hash, target_version, status,
+                    canary_first, max_concurrency, busy_policy, drain_timeout_sec,
+                    failure_threshold, allow_downgrade, actor_name, created_at,
+                    updated_at, finished_at, summary_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    rollout.rollout_id,
+                    rollout.idempotency_key or None,
+                    rollout.request_hash,
+                    rollout.target_version,
+                    rollout.status,
+                    int(rollout.canary_first),
+                    int(rollout.max_concurrency),
+                    rollout.busy_policy,
+                    int(rollout.drain_timeout_sec),
+                    int(rollout.failure_threshold),
+                    int(rollout.allow_downgrade),
+                    rollout.actor_name,
+                    rollout.created_at,
+                    rollout.updated_at,
+                    rollout.finished_at,
+                    json.dumps(rollout.summary, ensure_ascii=False),
+                ),
+            )
+            for task in tasks:
+                conn.execute(
+                    """
+                    INSERT INTO upgrade_node_tasks (
+                        task_id, rollout_id, node_id, upgrade_id, attempt_count,
+                        arch, from_version, to_version, package_name, package_sha256,
+                        status, phase_message, rolled_back, output_tail, started_at,
+                        updated_at, finished_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task.task_id,
+                        task.rollout_id,
+                        task.node_id,
+                        task.upgrade_id,
+                        int(task.attempt_count),
+                        task.arch,
+                        task.from_version,
+                        task.to_version,
+                        task.package_name,
+                        task.package_sha256,
+                        task.status,
+                        task.phase_message,
+                        int(task.rolled_back),
+                        task.output_tail,
+                        task.started_at,
+                        task.updated_at,
+                        task.finished_at,
+                    ),
+                )
+        return rollout
+
+    def get_upgrade_rollout(self, rollout_id: str) -> UpgradeRollout | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_rollouts WHERE rollout_id = ?",
+                (str(rollout_id),),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
+
+    def get_upgrade_rollout_by_idempotency_key(self, key: str) -> UpgradeRollout | None:
+        clean = str(key or "").strip()
+        if not clean:
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_rollouts WHERE idempotency_key = ?",
+                (clean,),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
+
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> list[UpgradeRollout]:
+        safe_limit = max(1, min(500, int(limit)))
+        safe_offset = max(0, int(offset))
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upgrade_rollouts ORDER BY created_at DESC, rollout_id DESC LIMIT ? OFFSET ?",
+                (safe_limit, safe_offset),
+            ).fetchall()
+        return [self._row_to_upgrade_rollout(row) for row in rows]
+
+    def list_upgrade_rollouts_by_status(self, statuses: Any) -> list[UpgradeRollout]:
+        wanted = sorted({str(item) for item in statuses if str(item)})
+        if not wanted:
+            return []
+        placeholders = ",".join("?" for _ in wanted)
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"SELECT * FROM upgrade_rollouts WHERE status IN ({placeholders}) "
+                "ORDER BY created_at ASC, rollout_id ASC",
+                tuple(wanted),
+            ).fetchall()
+        return [self._row_to_upgrade_rollout(row) for row in rows]
+
+    def update_upgrade_rollout(
+        self,
+        rollout_id: str,
+        *,
+        status: str | None = None,
+        updated_at: str,
+        finished_at: str | None = None,
+        summary: Mapping[str, Any] | None = None,
+    ) -> UpgradeRollout:
+        fields: list[str] = ["updated_at = ?"]
+        values: list[Any] = [str(updated_at)]
+        if status is not None:
+            fields.append("status = ?")
+            values.append(str(status))
+        if finished_at is not None:
+            fields.append("finished_at = ?")
+            values.append(str(finished_at))
+        if summary is not None:
+            fields.append("summary_json = ?")
+            values.append(json.dumps(dict(summary), ensure_ascii=False))
+        values.append(str(rollout_id))
+        with self._write_lock, self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE upgrade_rollouts SET {', '.join(fields)} WHERE rollout_id = ?",
+                tuple(values),
+            )
+            if cur.rowcount <= 0:
+                raise KeyError(f"Upgrade rollout not found: {rollout_id}")
+        updated = self.get_upgrade_rollout(rollout_id)
+        if updated is None:  # pragma: no cover - guarded by the UPDATE rowcount
+            raise KeyError(f"Upgrade rollout not found: {rollout_id}")
+        return updated
+
+    def list_upgrade_node_tasks(self, rollout_id: str) -> list[UpgradeNodeTask]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM upgrade_node_tasks WHERE rollout_id = ? ORDER BY rowid ASC",
+                (str(rollout_id),),
+            ).fetchall()
+        return [self._row_to_upgrade_node_task(row) for row in rows]
+
+    def get_upgrade_node_task(self, rollout_id: str, node_id: str) -> UpgradeNodeTask | None:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM upgrade_node_tasks WHERE rollout_id = ? AND node_id = ?",
+                (str(rollout_id), str(node_id)),
+            ).fetchone()
+        return self._row_to_upgrade_node_task(row) if row else None
+
+    def upsert_upgrade_node_task(self, task: UpgradeNodeTask) -> UpgradeNodeTask:
+        with self._write_lock, self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO upgrade_node_tasks (
+                    task_id, rollout_id, node_id, upgrade_id, attempt_count,
+                    arch, from_version, to_version, package_name, package_sha256,
+                    status, phase_message, rolled_back, output_tail, started_at,
+                    updated_at, finished_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(rollout_id, node_id) DO UPDATE SET
+                    upgrade_id = excluded.upgrade_id,
+                    attempt_count = excluded.attempt_count,
+                    arch = excluded.arch,
+                    from_version = excluded.from_version,
+                    to_version = excluded.to_version,
+                    package_name = excluded.package_name,
+                    package_sha256 = excluded.package_sha256,
+                    status = excluded.status,
+                    phase_message = excluded.phase_message,
+                    rolled_back = excluded.rolled_back,
+                    output_tail = excluded.output_tail,
+                    started_at = excluded.started_at,
+                    updated_at = excluded.updated_at,
+                    finished_at = excluded.finished_at
+                """,
+                (
+                    task.task_id,
+                    task.rollout_id,
+                    task.node_id,
+                    task.upgrade_id,
+                    int(task.attempt_count),
+                    task.arch,
+                    task.from_version,
+                    task.to_version,
+                    task.package_name,
+                    task.package_sha256,
+                    task.status,
+                    task.phase_message,
+                    int(task.rolled_back),
+                    task.output_tail,
+                    task.started_at,
+                    task.updated_at,
+                    task.finished_at,
+                ),
+            )
+        return task
+
+    def find_active_upgrade_rollout_for_node(self, node_id: str) -> UpgradeRollout | None:
+        terminal = ("succeeded", "rolled_back", "skipped", "failed", "cancelled")
+        placeholders = ",".join("?" for _ in terminal)
+        with self._connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT r.*
+                FROM upgrade_rollouts r
+                JOIN upgrade_node_tasks t ON t.rollout_id = r.rollout_id
+                WHERE t.node_id = ?
+                  AND r.status IN ('running', 'paused', 'cancelling')
+                  AND t.status NOT IN ({placeholders})
+                ORDER BY r.created_at ASC, r.rollout_id ASC
+                LIMIT 1
+                """,
+                (str(node_id), *terminal),
+            ).fetchone()
+        return self._row_to_upgrade_rollout(row) if row else None
 
     # --- Experiments & Plans ---
 
@@ -245,6 +606,37 @@ class SqliteExperimentRepo:
             ).fetchone()
         return self._row_to_experiment(row) if row else None
 
+    def append_plan(self, plan: ExperimentPlan, *, expected_experiment_version: int) -> ExperimentPlan:
+        """Append immutable plan revision for a follow-up Run owned by the same Experiment."""
+        with self._write_lock, self._connect() as conn:
+            exp_row = conn.execute("SELECT resource_version FROM experiments WHERE experiment_id=?", (plan.experiment_id,)).fetchone()
+            if exp_row is None:
+                raise KeyError(f"Experiment not found: {plan.experiment_id}")
+            if int(exp_row["resource_version"]) != int(expected_experiment_version):
+                raise OptimisticLockError(
+                    f"Version mismatch for {plan.experiment_id}: expected={expected_experiment_version}, actual={exp_row['resource_version']}"
+                )
+            version = int(conn.execute(
+                "SELECT COALESCE(MAX(plan_version),0)+1 AS v FROM experiment_plans WHERE experiment_id=?", (plan.experiment_id,)
+            ).fetchone()["v"])
+            stored = ExperimentPlan(
+                plan_id=plan.plan_id, experiment_id=plan.experiment_id, plan_version=version,
+                stages=plan.stages, estimated_duration_sec=plan.estimated_duration_sec,
+                checksum_sha256=plan.checksum_sha256, created_at=plan.created_at, notes=plan.notes,
+                execution_policy=dict(plan.execution_policy or {}),
+            )
+            conn.execute(
+                "INSERT INTO experiment_plans (plan_id,experiment_id,plan_version,plan_json,estimated_duration_sec,checksum_sha256,created_at) VALUES (?,?,?,?,?,?,?)",
+                (stored.plan_id, stored.experiment_id, stored.plan_version, json.dumps(stored.to_dict(), ensure_ascii=False), stored.estimated_duration_sec, stored.checksum_sha256, stored.created_at),
+            )
+            for node_id in sorted({nid for stage in stored.stages for nid in stage.effective_node_ids() if nid}):
+                conn.execute(
+                    "INSERT INTO plan_targets (experiment_id,plan_id,node_id,owner_name,created_at) VALUES (?,?,?,?,?) "
+                    "ON CONFLICT(experiment_id,node_id) DO UPDATE SET plan_id=excluded.plan_id, owner_name=excluded.owner_name, created_at=excluded.created_at",
+                    (stored.experiment_id, stored.plan_id, node_id, "", stored.created_at),
+                )
+        return stored
+
     def list_experiments(self, *, status: ExperimentStatus | None = None) -> list[Experiment]:
         with self._connect() as conn:
             if status is not None:
@@ -279,6 +671,7 @@ class SqliteExperimentRepo:
             checksum_sha256=row["checksum_sha256"],
             created_at=row["created_at"],
             notes=str(data.get("notes", "")),
+            execution_policy=dict(data.get("execution_policy") or {}),
         )
 
     def transition_experiment(
@@ -542,11 +935,14 @@ class SqliteExperimentRepo:
             return cur.rowcount
 
     def acquire_lease(self, lease: Lease) -> Lease:
+        _validated_lease_window(lease)
+        now = datetime.now(timezone.utc)
+        now_iso = _lease_iso(now)
         with self._write_lock, self._connect() as conn:
             scope_conflict = conn.execute(
-                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? AND run_id != ? "
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) AND run_id != ? "
                 "ORDER BY expires_at DESC LIMIT 1",
-                (lease.node_id, lease.acquired_at, lease.run_id),
+                (lease.node_id, now_iso, lease.run_id),
             ).fetchone()
             if scope_conflict is not None:
                 owner = str(scope_conflict["owner_name"] or scope_conflict["holder"] or "unknown")
@@ -561,7 +957,7 @@ class SqliteExperimentRepo:
             ).fetchone()
             if existing:
                 # Allow idempotent re-acquire / renewal by same run_id or expired lease takeover
-                if existing["run_id"] != lease.run_id and existing["expires_at"] > lease.acquired_at:
+                if existing["run_id"] != lease.run_id and _lease_ts(existing["expires_at"]) > now:
                     raise LeaseConflictError(
                         self._lease_conflict_message(existing)
                     )
@@ -588,7 +984,7 @@ class SqliteExperimentRepo:
                     lease.holder,
                     lease.owner_name,
                     lease.experiment_id,
-                    lease.acquired_at,
+                    now_iso,
                     lease.expires_at,
                 ),
             )
@@ -612,14 +1008,15 @@ class SqliteExperimentRepo:
         )
 
     def get_lease(self, node_id: str) -> Lease | None:
-        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        now = datetime.now(timezone.utc)
+        now_iso = _lease_iso(now)
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM leases WHERE node_id = ?", (node_id,)).fetchone()
             legacy = Lease.from_dict(dict(row)) if row else None
-            if legacy is not None and legacy.expires_at > now_iso:
+            if legacy is not None and _lease_ts(legacy.expires_at) > now:
                 return legacy
             active_scope = conn.execute(
-                "SELECT * FROM lease_scopes WHERE node_id = ? AND expires_at > ? "
+                "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) "
                 "ORDER BY expires_at DESC, acquired_at ASC LIMIT 1",
                 (node_id, now_iso),
             ).fetchone()
@@ -641,12 +1038,50 @@ class SqliteExperimentRepo:
             cur = conn.execute(
                 "DELETE FROM leases WHERE node_id = ? AND run_id = ?", (node_id, run_id)
             )
-            return cur.rowcount > 0
+            scoped = conn.execute(
+                "DELETE FROM lease_scopes WHERE node_id = ? AND run_id = ?", (node_id, run_id)
+            )
+            return cur.rowcount > 0 or scoped.rowcount > 0
 
     def purge_expired_leases(self, now_iso: str) -> int:
+        cutoff = _lease_iso(_lease_ts(now_iso))
         with self._write_lock, self._connect() as conn:
-            cur = conn.execute("DELETE FROM leases WHERE expires_at <= ?", (now_iso,))
+            cur = conn.execute("DELETE FROM leases WHERE julianday(expires_at) <= julianday(?)", (cutoff,))
+            conn.execute("DELETE FROM lease_scopes WHERE julianday(expires_at) <= julianday(?)", (cutoff,))
             return cur.rowcount
+
+    def acquire_leases_atomic(self, leases: list[Lease]) -> list[Lease]:
+        """Acquire all leases or roll back: sorted node order prevents AB/BA deadlocks."""
+        ordered = sorted(leases, key=lambda item: item.node_id)
+        node_ids = [item.node_id for item in ordered]
+        if len(node_ids) != len(set(node_ids)):
+            raise ValueError("acquire_leases_atomic received duplicate node_ids")
+        for lease in ordered:
+            _validated_lease_window(lease)
+        now_iso = _lease_iso(datetime.now(timezone.utc))
+        with self._write_lock, self._connect() as conn:
+            for lease in ordered:
+                conflict = conn.execute(
+                    "SELECT * FROM lease_scopes WHERE node_id = ? AND julianday(expires_at) > julianday(?) AND run_id != ? "
+                    "ORDER BY expires_at DESC LIMIT 1",
+                    (lease.node_id, now_iso, lease.run_id),
+                ).fetchone()
+                if conflict is not None:
+                    raise LeaseConflictError(self._lease_conflict_message(conflict))
+                existing = conn.execute("SELECT * FROM leases WHERE node_id = ?", (lease.node_id,)).fetchone()
+                if existing and existing["run_id"] != lease.run_id and _lease_ts(existing["expires_at"]) > _lease_ts(now_iso):
+                    raise LeaseConflictError(self._lease_conflict_message(existing))
+            for lease in ordered:
+                conn.execute(
+                    "INSERT INTO leases (node_id, run_id, idempotency_key, holder, owner_name, experiment_id, acquired_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(node_id) DO UPDATE SET "
+                    "run_id = excluded.run_id, idempotency_key = excluded.idempotency_key, holder = excluded.holder, "
+                    "owner_name = excluded.owner_name, experiment_id = excluded.experiment_id, "
+                    "acquired_at = excluded.acquired_at, expires_at = excluded.expires_at",
+                    (lease.node_id, lease.run_id, lease.idempotency_key, lease.holder, lease.owner_name,
+                     lease.experiment_id, now_iso, lease.expires_at),
+                )
+        return ordered
 
     # --- Audit Events ---
 
@@ -720,20 +1155,28 @@ class SqliteExperimentRepo:
         return [json.loads(row["payload_json"]) for row in rows]
 
     def upsert_job(self, job_id: str, record: dict[str, Any], *, updated_at: str) -> None:
-        payload_json = json.dumps(record, ensure_ascii=False)
         with self._write_lock, self._connect() as conn:
+            existing = conn.execute("SELECT study_id FROM control_jobs WHERE job_id=?", (job_id,)).fetchone()
+            prior_study = str(existing["study_id"] or "") if existing is not None else ""
+            incoming_study = str(record.get("study_id", "") or "")
+            effective_study = incoming_study or prior_study
+            if effective_study and effective_study != incoming_study:
+                record = {**record, "study_id": effective_study}
+            payload_json = json.dumps(record, ensure_ascii=False)
             conn.execute(
                 """
-                INSERT INTO control_jobs (job_id, experiment_id, idempotency_key, status, payload_json, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?)
+                INSERT INTO control_jobs (job_id, experiment_id, study_id, idempotency_key, status, payload_json, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(job_id) DO UPDATE SET
                     status = excluded.status,
+                    study_id = CASE WHEN excluded.study_id != '' THEN excluded.study_id ELSE control_jobs.study_id END,
                     payload_json = excluded.payload_json,
                     updated_at = excluded.updated_at
                 """,
                 (
                     job_id,
                     str(record.get("experiment_id", "")),
+                    effective_study,
                     str(record.get("idempotency_key", "")),
                     str(record.get("status", "running")),
                     payload_json,

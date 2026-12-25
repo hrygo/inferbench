@@ -2,13 +2,18 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
+import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import Any
+
+from inferbench.interfaces.cli.study_http_client import StudyHttpClientMixin
 
 
 class ControlApiError(RuntimeError):
@@ -85,7 +90,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     return merged
 
 
-class ControlPlaneHttpClient:
+class ControlPlaneHttpClient(StudyHttpClientMixin):
     """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(
@@ -155,7 +160,8 @@ class ControlPlaneHttpClient:
             method=method.upper(),
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec or self.timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec or self.timeout_sec) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -173,7 +179,8 @@ class ControlPlaneHttpClient:
     def download_bytes(self, path: str, *, timeout_sec: float = 60.0) -> bytes:
         req = urllib.request.Request(f"{self.base_url}{path}", headers=self._headers(), method="GET")
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
                 return resp.read()
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode("utf-8", errors="replace").strip()
@@ -202,7 +209,8 @@ class ControlPlaneHttpClient:
             method="POST",
         )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            with opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
                 raw = resp.read().decode("utf-8")
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -211,8 +219,105 @@ class ControlPlaneHttpClient:
         except urllib.error.URLError as exc:
             raise ControlApiError(0, str(exc.reason)) from exc
 
+    def upload_file_stream(
+        self,
+        path: str,
+        file_path: Path,
+        *,
+        content_type: str = "application/octet-stream",
+        extra_headers: dict[str, str] | None = None,
+        timeout_sec: float = 600.0,
+        chunk_size: int = 1024 * 1024,
+    ) -> Any:
+        """Stream a file to the Control Plane without buffering the entire payload in RAM."""
+        parsed = urllib.parse.urlsplit(f"{self.base_url}{path}")
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            raise ControlApiError(0, f"Unsupported control URL: {self.base_url}")
+        size = file_path.stat().st_size
+        headers = self._headers(extra_headers)
+        headers["Content-Type"] = content_type
+        headers["Content-Length"] = str(size)
+        req_target = parsed.path or "/"
+        if parsed.query:
+            req_target = f"{req_target}?{parsed.query}"
+        conn_cls = (
+            http.client.HTTPSConnection
+            if parsed.scheme == "https"
+            else http.client.HTTPConnection
+        )
+        conn = conn_cls(parsed.hostname, parsed.port, timeout=timeout_sec)
+        try:
+            conn.putrequest("POST", req_target)
+            for key, value in headers.items():
+                conn.putheader(key, value)
+            conn.endheaders()
+            send_exc: OSError | None = None
+            with file_path.open("rb") as fh:
+                while True:
+                    chunk = fh.read(chunk_size)
+                    if not chunk:
+                        break
+                    try:
+                        conn.send(chunk)
+                    except (BrokenPipeError, ConnectionResetError) as exc:
+                        send_exc = exc
+                        break
+            try:
+                resp = conn.getresponse()
+            except (http.client.HTTPException, OSError) as exc:
+                if send_exc is not None:
+                    raise ControlApiError(0, str(send_exc)) from send_exc
+                raise ControlApiError(0, str(exc)) from exc
+            raw = resp.read().decode("utf-8", errors="replace")
+            if resp.status < 200 or resp.status >= 300:
+                raise ControlApiError(resp.status, raw.strip() or resp.reason)
+            if send_exc is not None:
+                raise ControlApiError(0, str(send_exc)) from send_exc
+            if not raw.strip():
+                return {}
+            try:
+                return json.loads(raw)
+            except json.JSONDecodeError as exc:
+                raise ControlApiError(resp.status, f"Invalid JSON response: {raw.strip()[:200]}") from exc
+        except ControlApiError:
+            raise
+        except (http.client.HTTPException, OSError) as exc:
+            raise ControlApiError(0, str(exc)) from exc
+        finally:
+            conn.close()
+
     def health(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/health")
+
+    def warn_if_version_mismatch(
+        self,
+        *,
+        local_version: str | None = None,
+        stream: Any | None = None,
+    ) -> str:
+        """Emit one non-blocking stderr hint when the control plane version differs."""
+
+        from inferbench import __version__ as cli_version
+
+        local = str(local_version or cli_version)
+        try:
+            health = self.health()
+        except Exception:
+            return ""
+        remote = str(
+            health.get("version")
+            or health.get("inferbench_version")
+            or health.get("control_version")
+            or ""
+        ).strip()
+        if not remote or remote == local:
+            return ""
+        message = (
+            f"提示: 控制面版本 {remote} 与本地 inferbench CLI {local} 不一致，"
+            "请升级本地 CLI/安装包后重试。"
+        )
+        print(message, file=stream or sys.stderr)
+        return message
 
     def get_me(self) -> dict[str, Any]:
         return self.request_json("GET", "/v1/me")
@@ -262,11 +367,56 @@ class ControlPlaneHttpClient:
     def upload_agent_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
         target_name = (filename or file_path.name).strip()
         qs = urllib.parse.quote(target_name)
-        return self.upload_bytes(
+        return self.upload_file_stream(
             f"/v1/nodes/agent-packages/upload?filename={qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
         )
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/installer-packages")
+
+    def upload_installer_package(self, file_path: Path, *, filename: str | None = None) -> dict[str, Any]:
+        target_name = (filename or file_path.name).strip()
+        qs = urllib.parse.quote(target_name)
+        return self.upload_file_stream(
+            f"/v1/system/installer-packages/upload?filename={qs}",
+            file_path,
+            extra_headers={"X-Filename": target_name},
+            timeout_sec=600.0,
+        )
+
+    def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/system/platform-upgrade", body=payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/platform-upgrade/status")
+
+    def wait_platform_upgrade(
+        self,
+        *,
+        max_wait: float = 90.0,
+        poll_interval_sec: float = 2.0,
+        allow_idle: bool = True,
+    ) -> dict[str, Any]:
+        """Poll Control Plane platform upgrade status, tolerating restart reconnects."""
+
+        clamped = min(900.0, max(0.5, float(max_wait)))
+        deadline = time.monotonic() + clamped
+        terminal = {"succeeded", "failed", "rolled_back"} | ({"idle"} if allow_idle else set())
+        last_state: dict[str, Any] = {"status": "restarting", "active": True}
+        while True:
+            try:
+                last_state = self.get_platform_upgrade_status()
+                if str(last_state.get("status") or "").lower() in terminal:
+                    return last_state
+            except ControlApiError as exc:
+                if exc.status_code not in (0, 502, 503, 504):
+                    raise
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return {**last_state, "timed_out": True}
+            time.sleep(min(max(0.1, float(poll_interval_sec)), remaining))
 
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.request_json("POST", "/v1/nodes/ssh-test", body=payload)
@@ -276,6 +426,22 @@ class ControlPlaneHttpClient:
 
     def get_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/nodes/deploy-agent/{urllib.parse.quote(deploy_id)}")
+
+    def cancel_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        return self.request_json("POST", f"/v1/nodes/deploy-agent/{urllib.parse.quote(deploy_id)}/cancel")
+
+    def create_enrollment_code(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.request_json("POST", "/v1/nodes/enrollment-codes", body=payload)
+
+    def list_enrollment_codes(self, *, include_inactive: bool = True) -> dict[str, Any]:
+        suffix = "?include_inactive=true" if include_inactive else "?include_inactive=false"
+        return self.request_json("GET", f"/v1/nodes/enrollment-codes{suffix}")
+
+    def revoke_enrollment_code(self, code_id: str) -> dict[str, Any]:
+        return self.request_json("DELETE", f"/v1/nodes/enrollment-codes/{urllib.parse.quote(code_id)}")
+
+    def get_upgrade_readiness(self) -> dict[str, Any]:
+        return self.request_json("GET", "/v1/system/upgrade-readiness")
 
     def wait_node_agent_deploy(
         self,
@@ -295,6 +461,74 @@ class ControlPlaneHttpClient:
                 break
             time.sleep(min(max(0.05, float(poll_interval_sec)), remaining))
             state = self.get_node_agent_deploy(deploy_id)
+        return state
+
+    def upgrade_plan(
+        self,
+        *,
+        target_version: str | None = None,
+        allow_downgrade: bool = False,
+    ) -> dict[str, Any]:
+        params: list[str] = []
+        if target_version:
+            params.append(f"target_version={urllib.parse.quote(target_version)}")
+        if allow_downgrade:
+            params.append("allow_downgrade=true")
+        suffix = f"?{'&'.join(params)}" if params else ""
+        return self.request_json("GET", f"/v1/nodes/upgrade-plan{suffix}")
+
+    def create_upgrade_rollout(
+        self,
+        payload: dict[str, Any],
+        *,
+        idempotency_key: str,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            "/v1/nodes/upgrade-rollouts",
+            body=payload,
+            extra_headers={"Idempotency-Key": str(idempotency_key)},
+        )
+
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            f"/v1/nodes/upgrade-rollouts?limit={max(1, int(limit))}&offset={max(0, int(offset))}",
+        )
+
+    def get_upgrade_rollout(self, rollout_id: str) -> dict[str, Any]:
+        return self.request_json(
+            "GET",
+            f"/v1/nodes/upgrade-rollouts/{urllib.parse.quote(rollout_id)}",
+        )
+
+    def upgrade_rollout_action(self, rollout_id: str, action: str) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/v1/nodes/upgrade-rollouts/{urllib.parse.quote(rollout_id)}/{urllib.parse.quote(action)}",
+        )
+
+    def wait_upgrade_rollout(
+        self,
+        rollout_id: str,
+        *,
+        max_wait: float = 90.0,
+        poll_interval_sec: float = 1.0,
+    ) -> dict[str, Any]:
+        """Poll a rollout for at most 95 seconds per CLI wait turn."""
+
+        import time
+
+        clamped = min(95.0, max(0.1, float(max_wait)))
+        deadline = time.monotonic() + clamped
+        terminal = {"completed", "partial_failed", "cancelled", "failed"}
+        state = self.get_upgrade_rollout(rollout_id)
+        while str(state.get("status") or "").lower() not in terminal:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(max(0.05, float(poll_interval_sec)), remaining))
+            state = self.get_upgrade_rollout(rollout_id)
         return state
 
     def delete_node(self, node_id: str) -> dict[str, Any]:
@@ -382,8 +616,9 @@ class ControlPlaneHttpClient:
             "POST", f"/v1/services/{urllib.parse.quote(service_id)}/rediscover"
         )
 
-    def list_experiments(self) -> list[dict[str, Any]]:
-        return self.request_json("GET", "/v1/experiments")
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
+        suffix = "?include_study_arms=true" if include_study_arms else ""
+        return self.request_json("GET", f"/v1/experiments{suffix}")
 
     def list_atoms(self, *, category: str | None = None) -> dict[str, Any]:
         suffix = f"?category={urllib.parse.quote(category)}" if category else ""

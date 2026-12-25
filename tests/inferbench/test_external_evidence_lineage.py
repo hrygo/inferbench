@@ -110,6 +110,7 @@ class ExternalEvidenceLineageTest(unittest.TestCase):
             target_urls=("http://127.0.0.1:8000",),
             concurrency=2,
             num_requests=3,
+            extra_params={"allow_tokenizer_download": True},
         )
         with tempfile.TemporaryDirectory() as td:
             res = adapter.run(spec, work_dir=Path(td), job_id="j-vllm")
@@ -194,6 +195,7 @@ class ExternalEvidenceLineageTest(unittest.TestCase):
             target_urls=("http://127.0.0.1:8000",),
             concurrency=2,
             num_requests=4,
+            extra_params={"allow_tokenizer_download": True},
         )
         with tempfile.TemporaryDirectory() as td:
             res = adapter.run(spec, work_dir=Path(td), job_id="j-sg")
@@ -290,6 +292,7 @@ class ExternalEvidenceLineageTest(unittest.TestCase):
             target_urls=("http://127.0.0.1:8000",),
             concurrency=2,
             num_requests=3,
+            extra_params={"allow_tokenizer_download": True},
         )
         with tempfile.TemporaryDirectory() as td:
             res = adapter.run(spec, work_dir=Path(td), job_id="j-vllm-nan")

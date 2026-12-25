@@ -254,6 +254,55 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                 overrides={"prefix_ratio_matrix": {"engine": "sglang_bench"}},
             )
 
+    def test_compose_auto_skips_tokenizer_required_engines_without_config(self) -> None:
+        auto = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=["context_length_ladder"],
+            engine="auto",
+            available_engines=ALL_ENGINES,
+        )
+        self.assertEqual(auto["metadata"]["resolved_engines"]["context_length_ladder"], "evalscope")
+        self.assertTrue(all(st["engine"] == "evalscope" for st in auto["stages"]))
+        reason = auto["metadata"]["engine_decisions"]["context_length_ladder"]["reason"]
+        self.assertIn("tokenizer", reason)
+
+        with self.assertRaisesRegex(ValueError, "tokenizer"):
+            compose_experiment_spec(
+                node_id="node-1",
+                atom_ids=["context_length_ladder"],
+                engine="sglang_bench",
+                available_engines=ALL_ENGINES,
+            )
+
+        configured = compose_experiment_spec(
+            node_id="node-1",
+            atom_ids=["context_length_ladder"],
+            engine="auto",
+            available_engines=ALL_ENGINES,
+            overrides={"context_length_ladder": {"extra_params": {"tokenizer_path": "/opt/tokenizer"}}},
+        )
+        self.assertEqual(configured["metadata"]["resolved_engines"]["context_length_ladder"], "sglang_bench")
+
+    def test_planning_rejects_external_engine_without_tokenizer_prerequisite(self) -> None:
+        from inferbench.application.planning import PlanExperimentUseCase
+
+        planner = object.__new__(PlanExperimentUseCase)
+        planner._known_profiles = None
+        planner._control_engine_checker = None
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="ctx_4k",
+            node_id="node-1",
+            profile="long_context",
+            engine=LoadGenEngine.SGLANG_BENCH,
+            concurrency=1,
+            num_requests=1,
+        )
+        with self.assertRaisesRegex(ValueError, "unmet prerequisite"):
+            planner._validate_engine(spec, local_node=None)
+        spec.extra_params["allow_tokenizer_download"] = True
+        planner._validate_engine(spec, local_node=None)
+
     def test_generic_gate_guard_and_plan_strict_rejection(self) -> None:
         # Existing safety gate guard still prevents historical/external generic results from passing atomic gates
         generic_result = NormalizedBenchResult(
@@ -321,6 +370,7 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                                 "profile": "prefix_ratio_matrix",
                                 "engine": "sglang_bench",
                                 "model": "m",
+                                "extra_params": {"allow_tokenizer_download": True},
                             }
                         ],
                     }

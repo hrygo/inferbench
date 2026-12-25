@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from inferbench.application.engine_capabilities import (
     compatible_engines_for_profile,
@@ -34,6 +34,7 @@ from inferbench.domain.routing_policy import (
     resolve_routing_policy,
 )
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
+from inferbench.ports.errors import NodeDrainingError
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import (
     AuditRepoPort,
@@ -85,6 +86,14 @@ class PlanExperimentUseCase:
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
 
+    @staticmethod
+    def _reject_draining(node: Node) -> None:
+        if node.draining_rollout_id:
+            raise NodeDrainingError(
+                f"Node {node.node_id} is draining for upgrade rollout "
+                f"{node.draining_rollout_id}; wait for the rollout to finish or retry"
+            )
+
     def _validate_engine(self, st: StageSpec, *, local_node: Node | None) -> None:
         if (
             st.engine == LoadGenEngine.HTTPX
@@ -122,6 +131,14 @@ class PlanExperimentUseCase:
                     f"External runner {st.engine.value!r} is unavailable on the Control Plane: "
                     f"{detail or 'toolchain probe failed'}"
                 )
+        from inferbench.application.engine_capabilities import tokenizer_prerequisite_error
+
+        tokenizer_error = tokenizer_prerequisite_error(st.engine.value, st.extra_params, model=st.model)
+        if tokenizer_error:
+            raise ValueError(
+                f"Stage {st.stage_name!r} uses {st.engine.value!r} but has an unmet prerequisite: "
+                f"{tokenizer_error}"
+            )
 
     def _warn_active_leases(self, node_id: str, now_iso: str, warnings: list[str]) -> None:
         active_lease = self._repo.get_lease(node_id)
@@ -163,6 +180,7 @@ class PlanExperimentUseCase:
             node = self._repo.get_node(nid)
             if node is None:
                 raise ValueError(f"Member node not registered for service {svc.service_id}: {nid}")
+            self._reject_draining(node)
             if node.status == NodeStatus.OFFLINE:
                 raise ValueError(f"Member node is offline for service {svc.service_id}: {nid}")
             if node.status == NodeStatus.DEGRADED:
@@ -256,6 +274,10 @@ class PlanExperimentUseCase:
         for rw in routing_decision.warnings:
             warnings.append(f"Stage {st.stage_name!r}: {rw}")
         enriched_extra = dict(raw_extra)
+        for snapshot_key in ("hbm_static_reserved_pct", "member_hbm_static_reserved_pct"):
+            snapshot_val = snapshot.get(snapshot_key)
+            if snapshot_val is not None and enriched_extra.get(snapshot_key) is None:
+                enriched_extra[snapshot_key] = dict(snapshot_val) if isinstance(snapshot_val, Mapping) else snapshot_val
         for legacy_key in ("dp_rank_mode", "dp_rank_wire_mode", "is_gateway", "dp_size"):
             enriched_extra.pop(legacy_key, None)
         resolved_policy = routing_decision.policy
@@ -301,9 +323,16 @@ class PlanExperimentUseCase:
         actor: ActorKind = ActorKind.HUMAN,
         owner_name: str = "",
         notes: str = "",
+        experiment_id: str | None = None,
+        execution_policy: Mapping[str, Any] | None = None,
     ) -> PlanValidationResult:
         if not stages:
             raise ValueError("Experiment plan must include at least one stage")
+        existing_experiment = self._repo.get_experiment(experiment_id) if experiment_id else None
+        if experiment_id and existing_experiment is None:
+            raise ValueError(f"Experiment not found: {experiment_id}")
+        if existing_experiment is not None and existing_experiment.status not in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED):
+            raise ValueError("follow-up verification plan requires a terminal Experiment")
 
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         warnings: list[str] = []
@@ -322,6 +351,7 @@ class PlanExperimentUseCase:
                 node = self._repo.get_node(st.node_id)
                 if node is None:
                     raise ValueError(f"Target node not registered: {st.node_id}")
+                self._reject_draining(node)
                 if node.status == NodeStatus.OFFLINE:
                     raise ValueError(f"Target node is offline: {st.node_id}")
                 validate_stage_target_urls(
@@ -364,10 +394,11 @@ class PlanExperimentUseCase:
                 st_resolved.load_mode == LoadMode.LOCAL_AGENT
                 and str(st_resolved.isolation_policy or "").strip().lower() == IsolationPolicy.DEVICE_SCOPED.value
             ):
-                raise ValueError(
-                    f"Stage {st_resolved.stage_name!r} uses load_mode='local_agent' with device_scoped isolation; "
-                    "the local agent currently supports one exclusive node job at a time"
+                warnings.append(
+                    f"Stage {st_resolved.stage_name!r} downgraded isolation_policy from device_scoped to "
+                    "exclusive_nodes for load_mode='local_agent'"
                 )
+                st_resolved = replace(st_resolved, isolation_policy=IsolationPolicy.EXCLUSIVE_NODES.value)
             if cap.semantic_scope != "full":
                 supported = compatible_engines_for_profile(
                     st_resolved.profile,
@@ -383,7 +414,7 @@ class PlanExperimentUseCase:
             enriched_extra["telemetry_level"] = cap.telemetry_level
             normalized_stages.append(replace(st_resolved, extra_params=enriched_extra))
 
-        exp_id = generate_id("exp")
+        exp_id = existing_experiment.experiment_id if existing_experiment is not None else generate_id("exp")
         plan_id = generate_id("plan")
         est_dur = sum(max(1, s.estimated_duration_sec) for s in normalized_stages)
         stage_tuple = tuple(normalized_stages)
@@ -399,6 +430,13 @@ class PlanExperimentUseCase:
             resource_version=1,
             created_at=now_iso,
         )
+        if existing_experiment is not None:
+            exp = existing_experiment
+        resolved_plan_policy: dict[str, Any] = {}
+        if isinstance(execution_policy, Mapping) and execution_policy:
+            resolved_plan_policy = dict(execution_policy)
+        elif stage_tuple and isinstance((stage_tuple[0].extra_params or {}).get("execution_policy"), Mapping):
+            resolved_plan_policy = dict(stage_tuple[0].extra_params["execution_policy"])
         plan = ExperimentPlan(
             plan_id=plan_id,
             experiment_id=exp_id,
@@ -408,8 +446,12 @@ class PlanExperimentUseCase:
             checksum_sha256=checksum,
             created_at=now_iso,
             notes=notes,
+            execution_policy=resolved_plan_policy,
         )
-        self._repo.create_experiment(exp, plan)
+        if existing_experiment is None:
+            self._repo.create_experiment(exp, plan)
+        else:
+            plan = self._repo.append_plan(plan, expected_experiment_version=existing_experiment.resource_version)
         target_nodes = sorted({nid for stage in stage_tuple for nid in stage.effective_node_ids()})
         self._repo.append_audit_event(
             AuditEvent(
@@ -426,6 +468,7 @@ class PlanExperimentUseCase:
                     "service_ids": sorted({s.service_id for s in stage_tuple if s.service_id}),
                     "owner_name": exp.owner_name,
                     "warnings": warnings,
+                    "appended_to_experiment": existing_experiment is not None,
                 },
             )
         )

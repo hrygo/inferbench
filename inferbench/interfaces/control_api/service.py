@@ -8,35 +8,55 @@ import os
 import re
 import threading
 import time
+import urllib.parse
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from pathlib import Path
 from typing import Any, Mapping
 
 from inferbench import PROTOCOL_VERSION, __version__
+from inferbench.adapters.analysis.comparability_guard import compute_hardware_class_fingerprint, extract_node_identity
+from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+from inferbench.adapters.collectors.arm_preflight import ArmPreflight
+from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
 from inferbench.adapters.export.handback_v2_exporter import ExportScope
+from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
+from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.storage.study_revision_store import SqliteStudyRevisionStore
+from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+from inferbench.adapters.storage.warehouse_revision import seal_study_revision
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
     SshDeployRequest,
     resolve_agent_package,
 )
+from inferbench.application.agent_upgrade import AgentUpgradeService
 from inferbench.application.fleet import FleetService
 from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
 from inferbench.application.planning import PlanExperimentUseCase
+from inferbench.application.platform_upgrade import PlatformUpgradeService
 from inferbench.application.service_leases import (
     acquire_agent_leases_ordered,
     build_plan_lease_scopes,
     release_agent_leases_reverse,
 )
+from inferbench.application.study_execution import ExperimentStudyRunner
+from inferbench.application.study_gate_watcher import StudyGateWatcher
+from inferbench.application.study_orchestrator import StudyOrchestrator
+from inferbench.application.study_publication import StudyPublicationService
+from inferbench.application.study_service import StudyService
+from inferbench.application.study_validator import StudyValidator
 from inferbench.application.topology_service import TopologyService
+from inferbench.application.wave_promoter import WavePromoter
 from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, IsolationPolicy, TargetKind
 from inferbench.domain.models import (
     ActorKind,
@@ -56,6 +76,7 @@ from inferbench.interfaces.composition import (
     build_telemetry_store,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
+from inferbench.interfaces.control_api.enrollment import EnrollmentCodeStore, NodeTokenStore
 from inferbench.interfaces.control_api.events import EventHub
 from inferbench.interfaces.control_api.reconciler import (
     find_persisted_job_by_idempotency,
@@ -97,6 +118,19 @@ class ControlPlaneService:
         max_cached_exports: int = 200,
         auto_start_fleet_observer: bool = False,
         telemetry_sync_interval_sec: float = 15.0,
+        study_runner: Any | None = None,
+        study_lease_acquirer: Any | None = None,
+        study_is_node_busy: Any | None = None,
+        study_gate_token_ttl_sec: int = 900,
+        study_gate_stable_match_count: int = 2,
+        study_gate_resolver: Any | None = None,
+        study_gate_probe: Any | None = None,
+        study_gate_interval_sec: float = 10.0,
+        study_gate_timeout_sec: float = 14400.0,
+        study_gate_backoff_max_sec: float = 300.0,
+        auto_start_study_gate_watcher: bool = False,
+        upgrade_poll_interval_sec: float = 1.0,
+        auto_start_upgrade_workers: bool = True,
     ) -> None:
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
@@ -115,12 +149,20 @@ class ControlPlaneService:
             admin_name=admin_name,
         )
         self.sse_tickets = SseTicketStore()
+        self.enrollment_store = EnrollmentCodeStore(self.state_dir / "enrollment_codes.json")
+        self.node_token_store = NodeTokenStore(self.state_dir / "node_tokens.json")
         self.auto_start_fleet_observer = bool(auto_start_fleet_observer)
 
         self.repo = SqliteExperimentRepo(self.db_path)
         self.telemetry_store = build_telemetry_store(self.telemetry_db_path)
         self.artifacts = LocalArtifactStore(self.artifacts_dir)
-        self.transport = transport or HttpNodeClient(cluster_token=cluster_token)
+        self.transport = transport or HttpNodeClient(
+            cluster_token=cluster_token,
+            token_resolver=self.node_token_store.get_token,
+        )
+        set_resolver = getattr(self.transport, "set_token_resolver", None)
+        if transport is not None and callable(set_resolver):
+            set_resolver(self.node_token_store.get_token)
         self.router = loadgen_router or build_default_loadgen_router(SubprocessCommandRunner())
         self.ssh_deployer = ssh_deployer or SshAgentDeployer(self._default_agent_package_dirs())
         self._agent_verify_timeout_sec = max(0.0, float(agent_verify_timeout_sec))
@@ -149,6 +191,7 @@ class ControlPlaneService:
         self._jobs: dict[str, dict[str, Any]] = {}
         self._exports: dict[str, dict[str, Any]] = {}
         self._deploys: dict[str, dict[str, Any]] = {}
+        self._deploy_cancels: dict[str, threading.Event] = {}
 
         self.fleet_observer = build_fleet_observability_service(
             node_repo=self.repo,
@@ -170,11 +213,336 @@ class ControlPlaneService:
             service_repo=self.service_repo,
             event_callback=self._publish_event,
         )
+        self.study_repo = StudySqliteRepo(self.repo)
+        self.study_comparator = MultiArmComparator()
+        self.study_validator = StudyValidator({"sglang": SGLangValidationRule()})
+        self.study_runner = study_runner if study_runner is not None else ExperimentStudyRunner(
+            self.study_repo, plan=self.plan_experiment, confirm=self.confirm_experiment_async, get_job=self.get_job,
+            list_jobs=lambda: self.repo.list_jobs(),
+            arm_metadata=self._study_arm_environment_metadata,
+            verdict_evaluator=self._evaluate_study_arm_verdict,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.study_orchestrator = StudyOrchestrator(
+            self.study_repo, preflight=ArmPreflight(routing_probe=HttpRoutingProbe()),
+            comparator=self.study_comparator,
+            runner=self.study_runner,
+            lease_releaser=self._release_study_leases,
+            lease_acquirer=study_lease_acquirer,
+            is_node_busy=study_is_node_busy or (lambda node_id: self.repo.get_lease(node_id) is not None),
+            gate_token_ttl_sec=study_gate_token_ttl_sec,
+            stable_match_count=study_gate_stable_match_count,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.wave_promoter = WavePromoter(self.study_repo, comparator=self.study_comparator,
+                                          lease_releaser=self._release_study_leases,
+                                          event_callback=lambda event, data: self._publish_event({"event_type": event, **data}))
+        self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
+                                          validator=self.study_validator, orchestrator=self.study_orchestrator,
+                                          promoter=self.wave_promoter, run_repo=self.repo)
+        self.study_publication = StudyPublicationService(
+            self.study_repo, self.study_comparator, sealer=seal_study_revision,
+            revision_store=SqliteStudyRevisionStore(self.db_path),
+            publisher=partial(publish_study_adoption, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
+            rollback_publisher=partial(publish_study_rollback, receipt_db_path=self.state_dir / "study_publication_receipts.sqlite3"),
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.study_gate_watcher = StudyGateWatcher(
+            self.study_repo, self.study_orchestrator,
+            resolve_target=study_gate_resolver or self._resolve_study_gate_target,
+            probe_fingerprint=study_gate_probe or self._probe_study_gate_fingerprint,
+            interval_sec=study_gate_interval_sec, timeout_sec=study_gate_timeout_sec,
+            stable_match_count=study_gate_stable_match_count, max_backoff_sec=study_gate_backoff_max_sec,
+            event_callback=lambda event, data: self._publish_event({"event_type": event, **data}),
+        )
+        self.auto_start_study_gate_watcher = bool(auto_start_study_gate_watcher)
+        if self.auto_start_study_gate_watcher:
+            self.study_gate_watcher.start()
+        self.platform_upgrade = PlatformUpgradeService(
+            state_dir=self.state_dir,
+            cluster_token=cluster_token,
+            upgrade_readiness_fn=self.upgrade_readiness,
+            trigger_agent_ota_fn=lambda payload, actor_name, idemp_key: self.create_upgrade_rollout(
+                payload,
+                actor_name=actor_name,
+                idempotency_key=idemp_key,
+                allow_during_platform_upgrade=True,
+            ),
+            get_rollout_fn=self.get_upgrade_rollout,
+            event_callback=self._publish_event,
+        )
+        self.upgrade_service = AgentUpgradeService(
+            self.repo,
+            self.transport,
+            package_catalog_fn=lambda: self.ssh_deployer.list_packages(),
+            node_busy_fn=self._node_is_busy_for_upgrade,
+            platform_upgrade_active_fn=self.platform_upgrade.is_active,
+            event_callback=self._publish_event,
+            auto_start_workers=auto_start_upgrade_workers,
+            poll_interval_sec=upgrade_poll_interval_sec,
+        )
+
+    def list_installer_packages(self) -> dict[str, Any]:
+        return self.platform_upgrade.list_installer_packages()
+
+    async def save_installer_package_stream(
+        self,
+        filename: str,
+        chunk_iter: Any,
+        *,
+        actor_name: str = "human",
+        content_length: int | None = None,
+    ) -> dict[str, Any]:
+        return await self.platform_upgrade.save_installer_package_stream(
+            filename,
+            chunk_iter,
+            actor_name=actor_name,
+            content_length=content_length,
+        )
+
+    def start_platform_upgrade(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor_name: str = "human",
+    ) -> dict[str, Any]:
+        return self.platform_upgrade.start_platform_upgrade(payload, actor_name=actor_name)
+
+    def finalize_platform_upgrade(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return self.platform_upgrade.finalize_platform_upgrade(payload)
+
+    def get_platform_upgrade_status(self) -> dict[str, Any]:
+        return self.platform_upgrade.get_platform_upgrade_status()
+
+    def reconcile_platform_upgrade_on_startup(self) -> dict[str, Any] | None:
+        return self.platform_upgrade.reconcile_on_startup()
+
+    def _node_is_busy_for_upgrade(self, node_id: str) -> bool:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        self.repo.purge_expired_leases(now_iso)
+        self.service_repo.purge_expired_lease_scopes(now_iso)
+        if self.repo.get_lease(node_id) is not None:
+            return True
+        return bool(self.service_repo.list_lease_scopes_for_node(node_id, now_iso=now_iso))
+
+    def upgrade_plan(
+        self,
+        *,
+        target_version: str | None = None,
+        allow_downgrade: bool = False,
+    ) -> dict[str, Any]:
+        return self.upgrade_service.plan(
+            target_version=target_version,
+            allow_downgrade=allow_downgrade,
+        )
+
+    def create_upgrade_rollout(
+        self,
+        payload: Mapping[str, Any],
+        *,
+        actor_name: str = "",
+        idempotency_key: str = "",
+        allow_during_platform_upgrade: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        return self.upgrade_service.create_rollout(
+            payload,
+            actor_name=actor_name,
+            idempotency_key=idempotency_key,
+            allow_during_platform_upgrade=allow_during_platform_upgrade,
+        )
+
+    def list_upgrade_rollouts(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        return self.upgrade_service.list_rollouts(limit=limit, offset=offset)
+
+    def get_upgrade_rollout(self, rollout_id: str) -> dict[str, Any]:
+        return self.upgrade_service.get_rollout(rollout_id)
+
+    def upgrade_rollout_action(
+        self,
+        rollout_id: str,
+        action: str,
+        *,
+        actor_name: str = "",
+    ) -> dict[str, Any]:
+        return self.upgrade_service.action(rollout_id, action, actor_name=actor_name)
+
+    def reconcile_orphaned_upgrade_rollouts(self) -> list[str]:
+        return self.upgrade_service.reconcile_orphaned_upgrade_rollouts()
+
+    def _resolve_study_gate_target(self, bundle: Any, arm: Any) -> tuple[str, str] | None:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return None
+        service = self.service_registry.get_service(service_id)
+        nodes = list(service.get("member_node_ids") or [])
+        urls = list(service.get("effective_entry_urls") or service.get("entry_urls") or [])
+        if not nodes or not urls:
+            return None
+        return str(nodes[0]), str(urls[0])
+
+    def _study_arm_environment_metadata(self, arm: Any) -> dict[str, Any]:
+        service_id = str(getattr(arm, "service_id", "") or "")
+        if not service_id:
+            return {}
+        service = self.service_registry.get_service(service_id)
+        node_ids = list(service.get("member_node_ids") or [])
+        if not node_ids:
+            return {}
+        fingerprints: list[str | None] = []
+        for node_id in node_ids:
+            node = self.repo.get_node(node_id)
+            if node is None:
+                fingerprints.append(None)
+                continue
+            fields: dict[str, Any] = {"vendor": node.vendor.value}
+            caps = node.capabilities
+            count = int((caps.card_count if caps is not None else 0) or node.card_count or 0)
+            if count > 0:
+                fields["card_count"] = count
+            if caps is not None and caps.card_model:
+                fields["card_model"] = caps.card_model
+            if caps is not None and caps.hbm_per_card_gib > 0 and count > 0:
+                fields["hbm_gib"] = round(float(caps.hbm_per_card_gib) * count, 6)
+            fingerprints.append(compute_hardware_class_fingerprint(fields) if len(fields) >= 3 else None)
+        metadata: dict[str, Any] = {}
+        if fingerprints and fingerprints[0] and len(set(fingerprints)) == 1:
+            metadata["hardware_class_fingerprint"] = fingerprints[0]
+        if len(node_ids) == 1:
+            metadata["node_identity"] = extract_node_identity({"node_id": str(node_ids[0])})
+        return metadata
+
+    def _evaluate_study_arm_verdict(self, study: Any, arm: Any, summary: Mapping[str, Any]) -> str:
+        bundle = self.study_repo.get_study(study.study_id)
+        card = self.study_comparator.evaluate_study(
+            bundle, baseline_arm_id=arm.arm_id, run_summaries={arm.arm_id: [dict(summary)]}
+        )
+        row = next((item for item in card.rows if item.get("arm_id") == arm.arm_id), None)
+        if row is None:
+            raise ValueError("comparator produced no row for completed Study arm")
+        return str(row["verdict"])
+
+    def _probe_study_gate_fingerprint(self, endpoint: str, arm: Any) -> dict[str, Any] | None:
+        from inferbench.adapters.engines.sglang_rules import SGLangRuntimeDriver
+
+        raw = SGLangRuntimeDriver(timeout_sec=5.0).probe_fingerprint(endpoint)
+        if not raw.get("_reachable"):
+            return None
+        return raw
+
+    def _release_study_leases(self, study_id: str, runs: Any) -> None:
+        failures: list[str] = []
+        for run in runs:
+            run_id = getattr(run, "run_id", "")
+            if not run_id:
+                continue
+            try:
+                self.service_repo.release_lease_scopes(run_id)
+            except Exception as exc:
+                failures.append(f"scope release {run_id}: {exc}")
+            for node in self.repo.list_nodes():
+                lease = self.repo.get_lease(node.node_id)
+                if lease is not None and lease.run_id == run_id:
+                    try:
+                        self.repo.release_lease(node.node_id, run_id=run_id)
+                    except Exception as exc:
+                        failures.append(f"lease release {node.node_id}/{run_id}: {exc}")
+        if failures:
+            raise RuntimeError("failed to release study leases: " + "; ".join(failures))
 
     def authenticate_token(self, token: str | None) -> Principal | None:
         """Resolve a Control Plane access token without exposing the token value."""
 
         return self.authenticator.authenticate(token)
+
+    def authenticate_node_token(self, token: str | None) -> str | None:
+        """Resolve a per-node ``ibnode_`` token to its bound ``node_id``."""
+
+        return self.node_token_store.authenticate_node_token(token)
+
+    def verify_cluster_token(self, token: str | None) -> bool:
+        """Constant-time check for the raw Control<->Agent cluster token."""
+
+        candidate = str(token or "")
+        expected = str(self.cluster_token or "")
+        if not candidate or not expected:
+            return False
+        return hmac.compare_digest(candidate.encode("utf-8"), expected.encode("utf-8"))
+
+    def create_enrollment_code(
+        self,
+        payload: dict[str, Any] | None = None,
+        *,
+        actor: Principal | None = None,
+    ) -> dict[str, Any]:
+        body = dict(payload or {})
+        ttl_hours = int(body.get("ttl_hours", 24))
+        max_uses = int(body.get("max_uses", 1))
+        note = str(body.get("note") or "")
+        created_by = actor.name if actor is not None else "admin"
+        meta, plaintext = self.enrollment_store.create_code(
+            ttl_hours=ttl_hours,
+            max_uses=max_uses,
+            note=note,
+            created_by=created_by,
+        )
+        self._publish_event(
+            {
+                "type": "enrollment_code_created",
+                "code_id": meta["code_id"],
+                "max_uses": meta["max_uses"],
+                "expires_at": meta["expires_at"],
+                "actor": created_by,
+            }
+        )
+        return {"code": plaintext, **meta}
+
+    def list_enrollment_codes(self, *, include_inactive: bool = True) -> list[dict[str, Any]]:
+        return self.enrollment_store.list_codes(include_inactive=include_inactive)
+
+    def revoke_enrollment_code(
+        self,
+        code_id: str,
+        *,
+        actor: Principal | None = None,
+    ) -> dict[str, Any]:
+        meta = self.enrollment_store.revoke_code(code_id)
+        self._publish_event(
+            {
+                "type": "enrollment_code_revoked",
+                "code_id": meta["code_id"],
+                "actor": actor.name if actor is not None else "admin",
+            }
+        )
+        return meta
+
+    def verify_enrollment_code(self, code: str | None) -> dict[str, Any] | None:
+        return self.enrollment_store.verify_code(code)
+
+    def enroll_node(self, code: str | None, payload: dict[str, Any]) -> dict[str, Any]:
+        node_id = str(payload.get("node_id") or "").strip()
+        host_ip = str(payload.get("host_ip") or "").strip()
+        if not node_id:
+            raise ValueError("node_id is required")
+        if not host_ip:
+            raise ValueError("host_ip is required")
+        code_meta = self.enrollment_store.consume_code(code, node_id=node_id)
+        reg_payload = dict(payload)
+        reg_payload["allow_recreate"] = True
+        node_dict = self.register_node(reg_payload)
+        agent_token = self.node_token_store.issue_token(node_id, enrolled_via=code_meta["code_id"])
+        self._publish_event(
+            {
+                "type": "node_enrolled",
+                "node_id": node_id,
+                "code_id": code_meta["code_id"],
+            }
+        )
+        return {
+            "node_id": node_id,
+            "agent_token": agent_token,
+            "node": node_dict,
+            "enrollment": code_meta,
+        }
 
     def list_users(self) -> list[dict[str, Any]]:
         return self.authenticator.user_store.list_users()
@@ -287,10 +655,30 @@ class ControlPlaneService:
 
     def shutdown(self) -> None:
         """Stop background observability loops cleanly on control-plane exit."""
+        self.upgrade_service.shutdown()
+        self.study_gate_watcher.stop()
+        close_runner = getattr(self.study_runner, "close", None)
+        if close_runner is not None:
+            close_runner()
         self.fleet_observer.stop()
 
     def _publish_event(self, payload: dict[str, Any]) -> None:
-        self._event_hub.publish(payload)
+        def sanitize(value: Any) -> Any:
+            if isinstance(value, dict):
+                return {k: sanitize(v) for k, v in value.items() if k != "gate_token"}
+            if isinstance(value, list):
+                return [sanitize(v) for v in value]
+            if isinstance(value, tuple):
+                return tuple(sanitize(v) for v in value)
+            if isinstance(value, str):
+                return re.sub(
+                    r"(?i)(--token(?:=|\s+))\S+|\bv1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b",
+                    lambda m: (m.group(1) + "<gate_token>") if m.group(1) else "<gate_token>",
+                    value,
+                )
+            return value
+
+        self._event_hub.publish(sanitize(dict(payload)))
 
     def _check_control_engine(self, engine: LoadGenEngine) -> tuple[bool, str]:
         availability = self.router.availability(engine)
@@ -301,7 +689,7 @@ class ControlPlaneService:
     def recent_events(self, limit: int = 50) -> list[dict[str, Any]]:
         return self._event_hub.recent(limit=limit)
 
-    def events_since(self, after_seq: int = 0, limit: int = 200) -> list[dict[str, Any]]:
+    def events_since(self, after_seq: int = 0, limit: int = 100) -> list[dict[str, Any]]:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
@@ -316,6 +704,46 @@ class ControlPlaneService:
         if advertised_url:
             info["control_url"] = advertised_url
         return info
+
+    def upgrade_readiness(self) -> dict[str, Any]:
+        """Read-only safety gate used by the control-plane installer."""
+
+        running_experiments = [
+            experiment.experiment_id
+            for experiment in self.repo.list_experiments()
+            if experiment.status in {ExperimentStatus.CONFIRMED, ExperimentStatus.RUNNING}
+        ]
+        active_rollouts = [
+            rollout.rollout_id
+            for rollout in self.repo.list_upgrade_rollouts_by_status(
+                ("running", "paused", "cancelling")
+            )
+        ]
+        with self._lock:
+            active_deployments = [
+                deploy_id
+                for deploy_id, rec in self._deploys.items()
+                if str(rec.get("status") or "").lower() == "running"
+            ]
+        active_exports: list[str] = []
+        for rec in [*self.repo.list_exports(status="running"), *self._exports.values()]:
+            export_id = str(rec.get("export_id") or "")
+            if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
+                active_exports.append(export_id)
+        active_platform_upgrade_id = self.platform_upgrade.active_upgrade_id()
+        platform_upgrade_active = bool(active_platform_upgrade_id)
+        ready = not any(
+            (running_experiments, active_rollouts, active_deployments, active_exports)
+        ) and not platform_upgrade_active
+        return {
+            "ready": ready,
+            "platform_upgrade_active": platform_upgrade_active,
+            "active_platform_upgrade_id": active_platform_upgrade_id,
+            "running_experiments": running_experiments,
+            "active_rollouts": active_rollouts,
+            "active_deployments": active_deployments,
+            "active_exports": active_exports,
+        }
 
     def register_node(self, payload: dict[str, Any]) -> dict[str, Any]:
         from inferbench.domain.protocol import is_protocol_compatible
@@ -464,7 +892,13 @@ class ControlPlaneService:
 
     def sync_services_from_topology(self) -> dict[str, Any]:
         res = self.service_registry.sync_from_global_topology()
-        if res.get("created") or res.get("updated") or res.get("marked_stale") or res.get("archived"):
+        if (
+            res.get("created")
+            or res.get("updated")
+            or res.get("marked_stale")
+            or res.get("archived")
+            or res.get("purged")
+        ):
             self._publish_event({"type": "services_synced", **res})
         return res
 
@@ -629,7 +1063,16 @@ class ControlPlaneService:
                         )
             except Exception as exc:
                 warnings.append(f"entry URL routing probe failed: {type(exc).__name__}")
-        res = self.service_registry.get_service(service_id)
+        try:
+            res = self.service_registry.get_service(service_id)
+        except KeyError:
+            res = {
+                **svc.to_dict(),
+                "status": "purged",
+                "effective_entry_urls": list(svc.effective_entry_urls()),
+                "active_leases": [],
+            }
+            warnings.append("service had no discovered model and was purged during topology sync")
         res["rediscovery"] = {
             "performed": bool(probed),
             "probed_nodes": int(probed),
@@ -707,6 +1150,15 @@ class ControlPlaneService:
             "search_dirs": [str(d) for d in self.ssh_deployer.search_dirs],
         }
 
+    def get_agent_package_by_id(self, package_id: str) -> dict[str, Any] | None:
+        clean = str(package_id or "").strip().lower()
+        if len(clean) != 16 or any(ch not in "0123456789abcdef" for ch in clean):
+            return None
+        for pkg in self.ssh_deployer.list_packages():
+            if str(pkg.get("package_id") or "").lower() == clean:
+                return dict(pkg)
+        return None
+
     def save_agent_package(
         self,
         filename: str,
@@ -763,6 +1215,23 @@ class ControlPlaneService:
             }
         )
         return rec
+
+    def resolve_agent_package_download(self, filename: str) -> tuple[Path, str]:
+        import hashlib
+
+        clean = Path(str(filename or "").replace("\\", "/")).name.strip()
+        if not clean or clean in (".", ".."):
+            raise ValueError("filename is required")
+        for pkg in self.ssh_deployer.list_packages():
+            if pkg.get("filename") == clean:
+                path = Path(str(pkg["path"])).resolve()
+                if path.is_file():
+                    h = hashlib.sha256()
+                    with path.open("rb") as fh:
+                        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                            h.update(chunk)
+                    return path, h.hexdigest()
+        raise FileNotFoundError(f"Agent package not found: {clean}")
 
     def test_node_ssh(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.ssh_deployer.probe_host(
@@ -902,6 +1371,9 @@ class ControlPlaneService:
             package_path=str(resolved_pkg),
             remote_dir=remote_dir,
         )
+        cancel_event = threading.Event()
+        with self._lock:
+            self._deploy_cancels[deploy_id] = cancel_event
         self._publish_event(
             {"type": "node_deploy_started", "deploy_id": deploy_id, "node_id": node_id, "mode": mode, "actor": actor.value}
         )
@@ -912,10 +1384,17 @@ class ControlPlaneService:
 
         def _worker() -> None:
             try:
-                result = self.ssh_deployer.deploy(deploy_req, on_phase=_on_phase)
+                result = self.ssh_deployer.deploy(
+                    deploy_req,
+                    on_phase=_on_phase,
+                    cancel_event=cancel_event,
+                )
                 agent_verified = False
                 final_message = result.message
                 if result.status == "installed":
+                    # SSH deploy writes the shared cluster_token into agent.env; revoke any
+                    # prior per-node token so outbound health/lease calls authenticate cleanly.
+                    self.node_token_store.revoke_node(node_id)
                     self.register_node(node_payload)
                     with self._lock:
                         rec["phase"] = "verifying_agent"
@@ -932,8 +1411,8 @@ class ControlPlaneService:
                     rec.update(result.to_dict())
                     rec["agent_verified"] = agent_verified
                     rec["message"] = final_message
-                    rec["phase"] = "done" if result.status != "failed" else rec["phase"]
-                ev_type = "node_deploy_completed" if result.status != "failed" else "node_deploy_failed"
+                    rec["phase"] = "done" if result.status not in ("failed", "cancelled") else rec["phase"]
+                ev_type = "node_deploy_completed" if result.status not in ("failed", "cancelled") else "node_deploy_failed"
                 self._publish_event(
                     {
                         "type": ev_type,
@@ -955,6 +1434,9 @@ class ControlPlaneService:
                 self._publish_event(
                     {"type": "node_deploy_failed", "deploy_id": deploy_id, "node_id": node_id, "status": "failed"}
                 )
+            finally:
+                with self._lock:
+                    self._deploy_cancels.pop(deploy_id, None)
 
         threading.Thread(target=_worker, daemon=True, name=f"ctrl-deploy-{deploy_id}").start()
         return dict(rec)
@@ -964,6 +1446,20 @@ class ControlPlaneService:
             rec = self._deploys.get(deploy_id)
             if rec is None:
                 raise KeyError(f"Deploy job not found: {deploy_id}")
+            return dict(rec)
+
+    def cancel_node_agent_deploy(self, deploy_id: str) -> dict[str, Any]:
+        with self._lock:
+            rec = self._deploys.get(deploy_id)
+            if rec is None:
+                raise KeyError(f"Deploy job not found: {deploy_id}")
+            ev = self._deploy_cancels.get(deploy_id)
+            if ev is not None:
+                ev.set()
+            if rec.get("status") == "running":
+                rec["status"] = "cancelled"
+                rec["message"] = "部署任务已取消。"
+                rec["error"] = "cancelled"
             return dict(rec)
 
     def list_nodes(self) -> list[dict[str, Any]]:
@@ -1036,6 +1532,7 @@ class ControlPlaneService:
                 "abort or wait before removing."
             )
         self.fleet.delete_node(node_id)
+        self.node_token_store.revoke_node(node_id)
         self.telemetry_store.delete_node_snapshot(node_id)
         tombstones = self._load_tombstones()
         tombstones.add(node_id)
@@ -1086,14 +1583,108 @@ class ControlPlaneService:
             "sha256": sha,
         }
 
+    @staticmethod
+    def _normalize_probe_origin(url: str) -> str:
+        raw = str(url or "").strip().rstrip("/")
+        if raw.endswith("/v1"):
+            raw = raw[:-3].rstrip("/")
+        return raw.lower()
+
     def probe_node_models(self, node_id: str, *, ports: tuple[int, ...] = ()) -> dict[str, Any]:
         node = self.repo.get_node(node_id)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
         res = dict(self.transport.probe_models(node, ports=ports))
-        raw_mods = res.get("endpoints")
-        if isinstance(raw_mods, list):
-            self.telemetry_store.upsert_node_snapshot(node_id, models=raw_mods)
+        raw_endpoints = res.get("endpoints")
+        if not isinstance(raw_endpoints, list):
+            return res
+        if ports:
+            self.telemetry_store.upsert_node_snapshot(node_id, models=raw_endpoints)
+            return res
+
+        active_services = [
+            svc
+            for svc in self.service_registry.list_services(node_id=node_id, status="active")
+            if isinstance(svc, Mapping) and (svc.get("models") or ())
+        ]
+        svc_by_origin: dict[str, Mapping[str, Any]] = {}
+        svc_by_port: dict[int, Mapping[str, Any]] = {}
+        for svc in active_services:
+            for entry_url in svc.get("effective_entry_urls") or ():
+                norm = self._normalize_probe_origin(str(entry_url))
+                if norm:
+                    svc_by_origin.setdefault(norm, svc)
+                parsed_entry = urllib.parse.urlsplit(str(entry_url))
+                if parsed_entry.port:
+                    svc_by_port.setdefault(int(parsed_entry.port), svc)
+
+        filtered: list[dict[str, Any]] = []
+        seen_origins: set[str] = set()
+        for ep in raw_endpoints:
+            if not isinstance(ep, Mapping):
+                continue
+            ep_models = [str(m).strip() for m in (ep.get("models") or ()) if str(m).strip()]
+            if not ep.get("ok") or not ep_models:
+                continue
+            item = dict(ep)
+            item["models"] = ep_models
+            base = str(item.get("base_url") or "").strip()
+            norm = self._normalize_probe_origin(base)
+            matched_svc = svc_by_origin.get(norm) if norm else None
+            if matched_svc is None and item.get("port"):
+                try:
+                    matched_svc = svc_by_port.get(int(item["port"]))
+                except (TypeError, ValueError):
+                    matched_svc = None
+            if matched_svc is not None:
+                item.setdefault("service_id", str(matched_svc.get("service_id") or ""))
+                item.setdefault("service_name", str(matched_svc.get("display_name") or ""))
+                parsed_base = urllib.parse.urlsplit(base)
+                if (parsed_base.hostname or "").lower() in ("127.0.0.1", "localhost", "::1", ""):
+                    for candidate in matched_svc.get("effective_entry_urls") or ():
+                        cand_url = str(candidate).strip().rstrip("/")
+                        cand_host = (urllib.parse.urlsplit(cand_url).hostname or "").lower()
+                        if cand_url and cand_host not in ("127.0.0.1", "localhost", "::1", ""):
+                            item["base_url"] = cand_url
+                            norm = self._normalize_probe_origin(cand_url)
+                            break
+            if norm and norm in seen_origins:
+                continue
+            if norm:
+                seen_origins.add(norm)
+            filtered.append(item)
+
+        for svc in active_services:
+            svc_models = [str(m).strip() for m in (svc.get("models") or ()) if str(m).strip()]
+            if not svc_models:
+                continue
+            for entry_url in svc.get("effective_entry_urls") or ():
+                cand_url = str(entry_url).strip().rstrip("/")
+                norm = self._normalize_probe_origin(cand_url)
+                if not cand_url or norm in seen_origins:
+                    continue
+                seen_origins.add(norm)
+                parsed_cand = urllib.parse.urlsplit(cand_url)
+                supp: dict[str, Any] = {
+                    "ok": True,
+                    "models": svc_models,
+                    "base_url": cand_url,
+                    "source": "service_registry",
+                    "service_id": str(svc.get("service_id") or ""),
+                    "service_name": str(svc.get("display_name") or ""),
+                }
+                if parsed_cand.port:
+                    supp["port"] = int(parsed_cand.port)
+                filtered.append(supp)
+
+        discovered_models: list[str] = []
+        for ep in filtered:
+            for m in ep.get("models") or ():
+                if m not in discovered_models:
+                    discovered_models.append(m)
+        res["endpoints"] = filtered
+        res["models"] = discovered_models
+        self.telemetry_store.upsert_node_snapshot(node_id, models=filtered)
         return res
 
     def get_observability_overview(self) -> dict[str, Any]:
@@ -1191,6 +1782,7 @@ class ControlPlaneService:
         *,
         actor: ActorKind = ActorKind.HUMAN,
         owner_name: str = "",
+        experiment_id: str = "",
     ) -> dict[str, Any]:
         self.fleet.reconcile_stale_nodes()
         raw_stages = payload.get("stages") or []
@@ -1238,6 +1830,10 @@ class ControlPlaneService:
                     isolation_policy=isolation_policy,
                 )
             )
+        top_policy = payload.get("execution_policy")
+        if not isinstance(top_policy, dict):
+            meta = payload.get("metadata")
+            top_policy = meta.get("execution_policy") if isinstance(meta, dict) and isinstance(meta.get("execution_policy"), dict) else None
         res = self.planner.execute(
             name=str(payload["name"]),
             stages=stages,
@@ -1245,6 +1841,8 @@ class ControlPlaneService:
             actor=actor,
             owner_name=owner_name,
             notes=str(payload.get("notes", "")),
+            experiment_id=experiment_id or None,
+            execution_policy=top_policy,
         )
         target_nodes = sorted({nid for stage in res.plan.stages for nid in stage.effective_node_ids()})
         self._publish_event(
@@ -1284,6 +1882,7 @@ class ControlPlaneService:
             list_atoms,
             list_recipes,
         )
+        from inferbench.domain.policies import AcceptanceCriteria
 
         control_engines = sorted(self._detect_available_engines(node_id="", load_mode=LoadMode.REMOTE))
         engine_details: dict[str, dict[str, Any]] = {
@@ -1309,6 +1908,7 @@ class ControlPlaneService:
                 eng: spec.to_dict() for eng, spec in ENGINE_CAPABILITY_MATRIX.items()
             },
             "atom_engine_matrix": build_atom_engine_matrix(ATOM_CATALOG),
+            "standard_acceptance_criteria": AcceptanceCriteria.standard().to_dict(),
         }
 
     def compose_experiment(
@@ -1358,7 +1958,19 @@ class ControlPlaneService:
             available_engines=available_engines,
             overrides=payload.get("overrides") or None,
             intensity=str(payload.get("intensity") or "standard"),
+            concurrency_scale=(
+                float(payload["concurrency_scale"])
+                if payload.get("concurrency_scale") is not None and str(payload.get("concurrency_scale")).strip() != ""
+                else None
+            ),
+            sample_scale=(
+                float(payload["sample_scale"])
+                if payload.get("sample_scale") is not None and str(payload.get("sample_scale")).strip() != ""
+                else None
+            ),
             execution_policy=payload.get("execution_policy") or None,
+            strict_policy=bool(payload.get("strict_policy", False)),
+            acceptance_criteria=payload.get("acceptance_criteria") or None,
             topology_auto=bool(payload.get("topology_auto", True)),
             routing_overrides=payload.get("routing_overrides") or None,
         )
@@ -1367,9 +1979,12 @@ class ControlPlaneService:
         planned = self.plan_experiment(spec, actor=actor, owner_name=owner_name)
         return {"composed_spec": spec, **planned}
 
-    def list_experiments(self) -> list[dict[str, Any]]:
+    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
+        linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
         for exp in self.repo.list_experiments():
+            if exp.experiment_id in linked and not include_study_arms:
+                continue
             item = exp.to_dict()
             plan = self.repo.get_latest_plan(exp.experiment_id)
             item["target_nodes"] = (
@@ -1576,6 +2191,7 @@ class ControlPlaneService:
         actor: ActorKind = ActorKind.HUMAN,
         lease_ttl_sec: int = 600,
         principal: Principal | None = None,
+        allow_terminal_existing: bool = False,
     ) -> dict[str, Any]:
         executor_name = str(principal.name if principal is not None else "").strip()
         with self._lock:
@@ -1606,11 +2222,17 @@ class ControlPlaneService:
                         self._prune_cache_locked(self._jobs, self._max_cached_jobs)
                     return dict(persisted)
 
+            terminal_retry = bool(
+                allow_terminal_existing
+                and exp.status in (ExperimentStatus.COMPLETED, ExperimentStatus.FAILED)
+            )
+            if terminal_retry:
+                expected_version = exp.resource_version
             if exp.resource_version != expected_version:
                 raise OptimisticLockError(
                     f"Version mismatch for {experiment_id}: expected {expected_version}, actual {exp.resource_version}"
                 )
-            if exp.status != ExperimentStatus.DRAFT:
+            if exp.status != ExperimentStatus.DRAFT and not terminal_retry:
                 raise OptimisticLockError(
                     f"Experiment {experiment_id} is not DRAFT (current={exp.status.value})"
                 )
@@ -1634,6 +2256,13 @@ class ControlPlaneService:
                 node = self.repo.get_node(node_id)
                 if node is None:
                     raise ValueError(f"Node missing during confirm: {node_id}")
+                if node.draining_rollout_id:
+                    from inferbench.ports.errors import NodeDrainingError
+
+                    raise NodeDrainingError(
+                        f"Node {node_id} is draining for upgrade rollout "
+                        f"{node.draining_rollout_id}; retry after the rollout finishes"
+                    )
                 target_nodes.append(node)
 
             effective_stages = []
@@ -1760,6 +2389,7 @@ class ControlPlaneService:
                     lease_ttl_sec=lease_ttl_sec,
                     lease_holder=lease_holder,
                     reservation=reservation,
+                    allow_terminal_existing=allow_terminal_existing,
                 )
                 if run.status == ExperimentStatus.COMPLETED:
                     job_status = "completed"
@@ -1882,6 +2512,10 @@ class ControlPlaneService:
             self._release_agent_leases(agent_release_targets)
         return reconciled
 
+    def recover_study_arm_executions(self) -> int:
+        recover = getattr(self.study_runner, "recover", None)
+        return int(recover()) if recover is not None else 0
+
     def reconcile_orphaned_exports(self) -> list[str]:
         """Fail closed on asynchronous exports interrupted by a Control Plane restart."""
         reconciled: list[str] = []
@@ -1970,31 +2604,59 @@ class ControlPlaneService:
 
     def build_bootstrap_command(self, payload: dict[str, Any]) -> dict[str, Any]:
         control_url = str(payload.get("control_url") or "")
-        kit_tar = str(payload.get("kit_tar") or "inferbench-offline-kit-x86_64.tar.gz")
-        token_file = str(payload.get("token_file") or "/root/inferbench.token")
+        kit_tar = str(payload.get("kit_tar") or "inferbench-installer-x86_64.tar.gz")
+        token_file = str(payload.get("token_file") or "")
+        enroll_code = str(payload.get("enroll_code") or "").strip()
+        download_from_control = bool(payload.get("download_from_control", False))
         node_id = str(payload["node_id"]) if payload.get("node_id") else None
         host_ip = str(payload["host_ip"]) if payload.get("host_ip") else None
         vendor = str(payload["vendor"]) if payload.get("vendor") else None
         port = int(payload["port"]) if payload.get("port") else None
+        package_sha256: str | None = None
+        if download_from_control and kit_tar and kit_tar != "auto":
+            try:
+                _pkg_path, package_sha256 = self.resolve_agent_package_download(kit_tar)
+            except (FileNotFoundError, ValueError):
+                package_sha256 = None
         cmd = self.fleet.build_bootstrap_command(
             control_url=control_url,
             kit_tar=kit_tar,
-            token_file=token_file,
+            token_file=token_file or None,
+            enroll_code=enroll_code or None,
+            download_from_control=download_from_control,
+            package_sha256=package_sha256,
             node_id=node_id,
             host_ip=host_ip,
             vendor=vendor,
             port=port,
         )
+        if enroll_code:
+            token_setup_hint = (
+                "命令已内嵌 24 小时节点注册码（仅限节点注册，不可调用管理接口）：直接复制到目标机执行即可，"
+                "无需翻找或粘贴管理员主密钥。安装时会自动换发该节点专属 Token 并写入 600 权限的 agent.env。"
+            )
+        elif token_file:
+            token_setup_hint = (
+                f"{token_file} 是目标机上的 Token 文件路径：写入控制面 control.env（默认 "
+                "/etc/inferbench/control.env）里的 INFERBENCH_CLUSTER_TOKEN 并 chmod 600 后执行命令，"
+                "安装完成后请删除。"
+            )
+        else:
+            token_setup_hint = (
+                "执行命令后按提示粘贴管理员 Token（不回显）；无需手工创建 Token 文件。"
+                "Token 即控制面 control.env 里的 INFERBENCH_CLUSTER_TOKEN（集群管理员 Token，非个人访问令牌），仅经标准输入传给安装脚本，"
+                "不进入命令行或 shell 历史；安装完成后自动写入 600 权限的 agent.env。"
+            )
         return {
             "command": cmd,
             "control_url": control_url,
             "kit_tar": kit_tar,
-            "token_file": token_file,
-            "token_transfer_required": True,
-            "token_setup_hint": (
-                f"先在目标机创建权限 600 的 {token_file}，再执行命令；"
-                "Token 来源为控制面 control.env，严禁写入命令行、历史或日志。"
-            ),
+            "token_file": token_file or None,
+            "enroll_code_embedded": bool(enroll_code),
+            "download_from_control": download_from_control,
+            "package_sha256": package_sha256,
+            "token_transfer_required": not bool(enroll_code),
+            "token_setup_hint": token_setup_hint,
             "node_id": node_id,
             "host_ip": host_ip,
             "vendor": vendor,

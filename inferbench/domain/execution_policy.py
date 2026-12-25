@@ -1,0 +1,209 @@
+"""Pure-domain strongly typed ExecutionPolicy with fail-fast validation."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any
+
+KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
+    {
+        "failure_policy",
+        "max_stage_retries",
+        "warmup_requests",
+        "transient_retry_max",
+        "circuit_breaker_threshold",
+        "worker_processes",
+        "soak_duration_sec",
+        "hbm_abort_pct",
+        "retracted_delta_abort_max",
+        "request_rate",
+        "slo_ttft_ms",
+        "slo_tpot_ms",
+        "ignore_acceptance_criteria",
+        "stage_cooldown_sec",
+        "request_timeout_sec",
+        "read_timeout_sec",
+        "ignore_eos",
+        "temperature",
+        "seed",
+        "disable_thinking",
+        "chat_template_kwargs",
+        "warmup_use_cache_salt",
+        "flush_cache_between_stages",
+        "allow_fallback_httpx",
+    }
+)
+
+_FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
+
+_INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
+    ("max_stage_retries", 0, 5),
+    ("warmup_requests", 0, 16),
+    ("transient_retry_max", 0, 5),
+    ("circuit_breaker_threshold", 3, 100),
+    ("worker_processes", 1, 8),
+    ("soak_duration_sec", 60, 86400),
+    ("retracted_delta_abort_max", 0, 100_000),
+)
+
+_FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
+    ("stage_cooldown_sec", 0.0, 300.0),
+    ("request_timeout_sec", 1.0, 3600.0),
+    ("read_timeout_sec", 1.0, 3600.0),
+    ("temperature", 0.0, 2.0),
+)
+
+_BOOL_KEYS: tuple[str, ...] = (
+    "ignore_acceptance_criteria",
+    "ignore_eos",
+    "disable_thinking",
+    "warmup_use_cache_salt",
+    "flush_cache_between_stages",
+    "allow_fallback_httpx",
+)
+
+
+def _is_present(value: Any) -> bool:
+    return value is not None and str(value).strip() != ""
+
+
+@dataclass(frozen=True)
+class ExecutionPolicy:
+    """Validated Run- and Stage-level execution policy for atomic experiments."""
+
+    failure_policy: str = "fail_fast"
+    max_stage_retries: int | None = None
+    warmup_requests: int | None = None
+    transient_retry_max: int | None = None
+    circuit_breaker_threshold: int | None = None
+    worker_processes: int | None = None
+    soak_duration_sec: int | None = None
+    hbm_abort_pct: float | None = None
+    retracted_delta_abort_max: int | None = None
+    request_rate: float | None = None
+    slo_ttft_ms: float | None = None
+    slo_tpot_ms: float | None = None
+    ignore_acceptance_criteria: bool | None = None
+    stage_cooldown_sec: float | None = None
+    request_timeout_sec: float | None = None
+    read_timeout_sec: float | None = None
+    ignore_eos: bool | None = None
+    temperature: float | None = None
+    seed: int | None = None
+    disable_thinking: bool | None = None
+    chat_template_kwargs: dict[str, Any] | None = None
+    warmup_use_cache_salt: bool | None = None
+    flush_cache_between_stages: bool | None = None
+    allow_fallback_httpx: bool | None = None
+
+    @classmethod
+    def from_mapping(
+        cls,
+        raw: Mapping[str, Any] | None,
+        *,
+        recipe_id: str | None = None,
+        strict: bool = True,
+        warnings_out: list[str] | None = None,
+    ) -> ExecutionPolicy:
+        """Validate and construct an ``ExecutionPolicy`` from a raw dictionary."""
+        src = dict(raw or {})
+        if "retracted_abort_delta" in src:
+            alias_val = src.pop("retracted_abort_delta")
+            if not _is_present(src.get("retracted_delta_abort_max")):
+                src["retracted_delta_abort_max"] = alias_val
+
+        unknown_keys = sorted(k for k in src if k not in KNOWN_EXECUTION_POLICY_KEYS)
+        if unknown_keys:
+            msg = (
+                f"Unknown execution_policy keys: {', '.join(unknown_keys)}; "
+                f"supported={sorted(KNOWN_EXECUTION_POLICY_KEYS)}"
+            )
+            if strict:
+                raise ValueError(msg)
+            if warnings_out is not None:
+                warnings_out.append(msg)
+
+        default_failure = "continue_on_failure" if recipe_id == "soak_24h_unattended" else "fail_fast"
+        raw_fp = src.get("failure_policy")
+        failure_policy = str(raw_fp if _is_present(raw_fp) else default_failure).strip().lower()
+        if failure_policy not in _FAILURE_POLICIES:
+            msg = (
+                f"Invalid execution_policy.failure_policy {raw_fp!r}; "
+                f"supported={list(_FAILURE_POLICIES)}"
+            )
+            if strict:
+                raise ValueError(msg)
+            if warnings_out is not None:
+                warnings_out.append(msg)
+            failure_policy = default_failure
+
+        kwargs: dict[str, Any] = {"failure_policy": failure_policy}
+        for key, lo, hi in _INT_BOUNDS:
+            if _is_present(src.get(key)):
+                kwargs[key] = max(lo, min(hi, int(src[key])))
+
+        for key, lo, hi in _FLOAT_BOUNDS:
+            if _is_present(src.get(key)):
+                kwargs[key] = max(lo, min(hi, float(src[key])))
+
+        raw_hbm_abort = src.get("hbm_abort_pct")
+        if _is_present(raw_hbm_abort):
+            hbm_abort_val = float(raw_hbm_abort)
+            if hbm_abort_val > 0:
+                kwargs["hbm_abort_pct"] = max(70.0, min(99.9, hbm_abort_val))
+
+        if _is_present(src.get("request_rate")):
+            rr = float(src["request_rate"])
+            if rr > 0:
+                kwargs["request_rate"] = round(rr, 3)
+
+        if _is_present(src.get("slo_ttft_ms")):
+            kwargs["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
+
+        if _is_present(src.get("slo_tpot_ms")):
+            kwargs["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
+
+        if _is_present(src.get("seed")):
+            kwargs["seed"] = int(src["seed"])
+
+        if "chat_template_kwargs" in src and src["chat_template_kwargs"] is not None:
+            ctk = src["chat_template_kwargs"]
+            if isinstance(ctk, Mapping):
+                kwargs["chat_template_kwargs"] = dict(ctk)
+            elif strict:
+                raise ValueError(
+                    "execution_policy.chat_template_kwargs must be a mapping, "
+                    f"got {type(ctk).__name__}"
+                )
+            elif warnings_out is not None:
+                warnings_out.append(
+                    f"Ignored non-mapping execution_policy.chat_template_kwargs ({type(ctk).__name__})"
+                )
+
+        for bool_key in _BOOL_KEYS:
+            if bool_key in src and src[bool_key] is not None:
+                kwargs[bool_key] = bool(src[bool_key])
+
+        if recipe_id == "soak_24h_unattended":
+            kwargs.setdefault("soak_duration_sec", 86400)
+            kwargs.setdefault("transient_retry_max", 2)
+            kwargs.setdefault("circuit_breaker_threshold", 15)
+            kwargs.setdefault("warmup_requests", 2)
+
+        return cls(**kwargs)
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize only explicitly set policy knobs (always including ``failure_policy``)."""
+        out: dict[str, Any] = {"failure_policy": self.failure_policy}
+        for key in sorted(KNOWN_EXECUTION_POLICY_KEYS):
+            if key == "failure_policy":
+                continue
+            val = getattr(self, key)
+            if val is None:
+                continue
+            out[key] = dict(val) if isinstance(val, dict) else val
+        return out
+
+
+__all__ = ["ExecutionPolicy", "KNOWN_EXECUTION_POLICY_KEYS"]

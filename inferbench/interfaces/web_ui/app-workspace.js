@@ -2,13 +2,14 @@
 // Navigation router, single-primary dynamic header, live health probe and merged overview cockpit.
 
 const VIEW_META = {
-  overview: { title: "概览", subtitle: "实时态势与算力容量。" },
-  compose: { title: "新建实验", subtitle: "选定节点、场景与策略，在右侧实时预览阶段。" },
-  runs: { title: "实验记录", subtitle: "筛选、复核草稿并导出快照包。" },
-  nodes: { title: "算力节点", subtitle: "查看节点能力并执行预检或接入新算力。" },
+  overview: { title: "总览", subtitle: "实时态势与算力容量。" },
+  compose: { title: "单次压测", subtitle: "编排单次基准压测、原子阶段与发压策略。" },
+  studies: { title: "A/B/N 对照", subtitle: "多臂对照设计、门禁流转、记分卡与采纳闭环。" },
+  runs: { title: "实验记录", subtitle: "筛选复核草稿、遥测详情与快照导出。" },
+  nodes: { title: "算力节点", subtitle: "节点状态、实时观测与 SSH/离线接入。" },
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
-  topology: { title: "推理拓扑", subtitle: "跨节点推理引擎架构、PD/DP 分离关系与可用端点。" },
-  activity: { title: "实时活动", subtitle: "状态变更事件流与连接诊断。" }
+  topology: { title: "集群拓扑", subtitle: "跨节点引擎架构、PD/DP 分离与端点流向。" },
+  activity: { title: "实时动态", subtitle: "状态变更事件流与控制面诊断。" }
 };
 
 function initWorkspaceUi() {
@@ -38,6 +39,7 @@ function initWorkspaceUi() {
   ui.pageSubtitle = $("page-subtitle");
   ui.topbarViewCrumb = $("topbar-view-crumb");
   ui.btnHeaderPrimary = $("btn-header-primary");
+  ui.btnOpenCreateStudy = $("btn-open-create-study");
   ui.btnExportAll = $("btn-export-all");
   ui.btnOpenAddNode = $("btn-open-add-node");
   ui.btnSyncServices = $("btn-sync-services");
@@ -46,6 +48,7 @@ function initWorkspaceUi() {
   ui.btnEventsPause = $("btn-events-pause");
   ui.btnEventsClear = $("btn-events-clear");
   ui.sseStatusPill = $("sse-status-pill");
+  ui.navStudiesBadge = $("nav-studies-badge");
   ui.navRunsBadge = $("nav-runs-badge");
   ui.navNodesBadge = $("nav-nodes-badge");
   ui.btnSidebarToggle = $("btn-sidebar-toggle");
@@ -90,6 +93,7 @@ function resolveInitialView() {
 function syncHeaderControls(target) {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
+  if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies" || !admin;
   if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
   if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
@@ -108,6 +112,7 @@ function setView(viewName, options) {
   const meta = VIEW_META[target];
   state.view = target;
   ui.viewPanels.forEach((p) => { p.hidden = p.getAttribute("data-view-panel") !== target; });
+  const ph = document.querySelector(".page-header"); if (ph) ph.dataset.view = target;
   ui.navItems.forEach((item) => {
     const active = item.getAttribute("data-view-target") === target;
     item.classList.toggle("is-active", active);
@@ -130,6 +135,7 @@ function setView(viewName, options) {
   if (target === "services" && typeof loadServices === "function") void loadServices();
   if (target === "topology" && typeof loadGlobalTopology === "function") void loadGlobalTopology();
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
+  if (target === "studies" && typeof loadStudies === "function") void loadStudies();
   if (!opts.skipHistory) {
     const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
     window.history.replaceState(null, "", nextUrl);
@@ -332,7 +338,7 @@ function renderOverview() {
     ui.overviewHeroSub.textContent = onlineCount + " 台在线，共 " + onlineCards + " 卡提供算力。";
     ui.overviewHeroActions.innerHTML =
       '<button class="btn btn--primary" type="button" data-overview-detail="' + esc(runningExp.experiment_id) + '">' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">查看实时进度</span></button>' +
-      '<button class="btn btn--secondary" type="button" data-view-target="activity">' + iconSvg("ic-nav-activity", "ui-icon--xs") + '<span class="btn-label">实时活动</span></button>';
+      '<button class="btn btn--secondary" type="button" data-view-target="activity">' + iconSvg("ic-nav-activity", "ui-icon--xs") + '<span class="btn-label">实时动态</span></button>';
   } else if (draftExp) {
     const ownDrafts = exps.filter((e) => String(e.status || "").toUpperCase() === "DRAFT" && canCtrl(e));
     ui.overviewHero.setAttribute("data-mood", "draft");
@@ -346,7 +352,7 @@ function renderOverview() {
         : '<button class="btn btn--primary" type="button" data-overview-detail="' + esc(draftExp.experiment_id) + '">' + iconSvg("ic-nav-runs", "ui-icon--xs") + '<span class="btn-label">查看草稿计划</span></button>');
     const secondaryAct = ownDrafts.length > 0
       ? '<button class="btn btn--secondary" type="button" data-overview-detail="' + esc((ownDrafts[0] || draftExp).experiment_id) + '">查看计划</button>'
-      : '<button class="btn btn--secondary" type="button" data-view-target="compose">新建实验</button>';
+      : '<button class="btn btn--secondary" type="button" data-view-target="compose">单次压测</button>';
     ui.overviewHeroActions.innerHTML = primaryAct + secondaryAct;
   } else if (onlineCount === 0) {
     ui.overviewHero.setAttribute("data-mood", "offline");
@@ -364,8 +370,8 @@ function renderOverview() {
     ui.overviewHeroTitle.textContent = "算力已就绪";
     ui.overviewHeroSub.textContent = onlineCount + " 台在线，共 " + onlineCards + " 卡可用。";
     ui.overviewHeroActions.innerHTML =
-      '<button class="btn btn--primary" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">新建实验</span></button>' +
-      '<button class="btn btn--secondary" type="button" data-view-target="nodes">' + iconSvg("ic-server", "ui-icon--xs") + '<span class="btn-label">' + (admin ? "管理节点" : "查看节点") + '</span></button>';
+      '<button class="btn btn--primary" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">单次压测</span></button>' +
+      '<button class="btn btn--secondary" type="button" data-view-target="studies">' + iconSvg("ic-nav-studies", "ui-icon--xs") + '<span class="btn-label">A/B/N 对照</span></button>';
   }
 
   ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
@@ -396,8 +402,8 @@ function renderOverview() {
       ? '<button class="btn btn--accent btn--small" type="button" data-overview-confirm="' + esc(id) + '">启动</button>' : '<span></span>';
     return '<div class="overview-run" data-status="' + esc(stUpper) + '">' +
       '<button class="overview-run-main" type="button" data-overview-detail="' + esc(id) + '">' +
-        '<span class="overview-run-name">' + esc(exp.name || "未命名实验") + '</span>' +
-        '<span class="overview-run-id">' + esc(id) + '</span>' +
+        '<span class="overview-run-name" title="' + esc(exp.name || "未命名实验") + '">' + esc(exp.name || "未命名实验") + '</span>' +
+        '<span class="overview-run-id" title="' + esc(id) + '">' + esc(id) + '</span>' +
       '</button>' +
       expBadge(st) +
       '<span class="overview-run-time">' + esc(formatDateTime(exp.created_at)) + '</span>' +
@@ -409,7 +415,7 @@ function renderOverview() {
       overviewEmptySvg("runs") +
       '<strong>暂无实验记录</strong>' +
       '<span>从上方场景模板或编排台发起首份基准评测。</span>' +
-      '<button class="btn btn--secondary btn--small" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">新建实验</span></button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-view-target="compose">' + iconSvg("ic-plus", "ui-icon--xs") + '<span class="btn-label">单次压测</span></button>' +
     '</div>'
   );
 
@@ -424,8 +430,8 @@ function renderOverview() {
       ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + '</span>'
       : '';
     return '<button class="overview-node' + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '">' +
-      '<span class="overview-node-head"><span class="overview-node-id">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
-      '<span class="overview-node-meta">' + esc(detail) + '</span>' +
+      '<span class="overview-node-head"><span class="overview-node-id" title="' + esc(n.node_id) + '">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
+      '<span class="overview-node-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
       pips +
     '</button>';
   }).join("") : (
@@ -443,6 +449,7 @@ function renderAll() {
   renderNodeSelect();
   renderMetrics();
   renderFleet();
+  if (typeof renderUpgradeUi === "function") renderUpgradeUi();
   renderLedger();
   if (typeof renderActivityTimeline === "function" && state.view === "activity") renderActivityTimeline();
   if (ui.lastUpdated) {

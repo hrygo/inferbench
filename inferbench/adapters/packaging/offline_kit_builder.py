@@ -10,8 +10,9 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
+from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.loadgen.external.toolchain import (
     CORE_RUNTIME_PYTHON_VERSION,
     EXTERNAL_TOOL_SPECS,
@@ -20,6 +21,13 @@ from inferbench.adapters.loadgen.external.toolchain import (
     bundled_tool_problem,
     external_tool_manifest,
 )
+from inferbench.adapters.packaging.artifact_profiles import (
+    ARTIFACT_PROFILES,
+    LINUX_RELEASE_ARCHS,
+    ROLE_ARCHIVE_SPECS,
+    ArtifactProfile,
+)
+from inferbench.adapters.packaging.payload_policy import is_pruned_payload_path
 from inferbench.domain.models import LoadGenEngine
 
 CORE_DEPENDENCIES: tuple[str, ...] = (
@@ -33,11 +41,12 @@ CORE_DEPENDENCIES: tuple[str, ...] = (
 
 # Unified offline distribution allowlist: ships complete control plane,
 # node agent, topology, observability, offline analysis, evidence warehouse,
-# publication exporter, and all 10 Agent Skills in one consistent package.
+# publication exporter, and all 11 Agent Skills in one consistent package.
 OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "LICENSE",
     "README.md",
     "AGENTS.md",
+    ".agents/AGENTS.md",
     "pyproject.toml",
     "inferbench/__init__.py",
     "inferbench/domain",
@@ -56,6 +65,7 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     ".agents/skills/inferbench-qa",
     ".agents/skills/inferbench-admin",
     ".agents/skills/inferbench-onboarding",
+    ".agents/skills/inferbench-study",
     "docs/architecture/inference-optimization/inferbench-agent-skills.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.md",
     "docs/architecture/inference-optimization/intel-question-bank-500.csv",
@@ -64,12 +74,6 @@ OFFLINE_KIT_ALLOWLIST: tuple[str, ...] = (
     "docs/architecture/inference-optimization/intel-baseline-cases.csv",
 )
 OFFLINE_KIT_EXCLUDES: frozenset[str] = frozenset()
-
-ROLE_ARCHIVE_SPECS: dict[str, tuple[str, str]] = {
-    "all": ("inferbench-installer", "deploy/install-inferbench.sh"),
-    "control": ("inferbench-control", "deploy/install-control.sh"),
-    "agent": ("inferbench-agent", "deploy/bootstrap-agent.sh"),
-}
 
 CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "README.md",
@@ -88,13 +92,24 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app.js",
     "inferbench/interfaces/web_ui/app-core.js",
     "inferbench/interfaces/web_ui/app-activity.js",
+    "inferbench/interfaces/web_ui/app-blueprint.js",
+    "inferbench/interfaces/web_ui/app-compose-helpers.js",
     "inferbench/interfaces/web_ui/app-compose.js",
+    "inferbench/interfaces/web_ui/app-node-observe-alerts.js",
     "inferbench/interfaces/web_ui/app-node-observe.js",
+    "inferbench/interfaces/web_ui/app-node-cards.js",
     "inferbench/interfaces/web_ui/app-nodes.js",
     "inferbench/interfaces/web_ui/app-observe.js",
+    "inferbench/interfaces/web_ui/app-refresh-dom.js",
+    "inferbench/interfaces/web_ui/app-refresh-scope.js",
+    "inferbench/interfaces/web_ui/app-runs-helpers.js",
     "inferbench/interfaces/web_ui/app-runs.js",
+    "inferbench/interfaces/web_ui/app-studies.js",
     "inferbench/interfaces/web_ui/app-services.js",
+    "inferbench/interfaces/web_ui/app-topology-helpers.js",
     "inferbench/interfaces/web_ui/app-topology.js",
+    "inferbench/interfaces/web_ui/app-platform-upgrade.js",
+    "inferbench/interfaces/web_ui/app-upgrade.js",
     "inferbench/interfaces/web_ui/app-users.js",
     "inferbench/interfaces/web_ui/app-workspace.js",
     "inferbench/interfaces/web_ui/styles.css",
@@ -104,6 +119,9 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/adapters/storage/migrations/002_benchmark_warehouse.sql",
     "inferbench/adapters/storage/migrations/003_control_telemetry.sql",
     "inferbench/adapters/storage/migrations/004_inference_services.sql",
+    "inferbench/adapters/storage/migrations/005_inference_service_routing_fields.sql",
+    "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql",
+    "inferbench/adapters/storage/migrations/007_upgrade_rollouts.sql",
     ".agents/skills/inferbench-operator/SKILL.md",
     ".agents/skills/inferbench-init/SKILL.md",
     ".agents/skills/inferbench-fleet/SKILL.md",
@@ -114,6 +132,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     ".agents/skills/inferbench-qa/SKILL.md",
     ".agents/skills/inferbench-admin/SKILL.md",
     ".agents/skills/inferbench-onboarding/SKILL.md",
+    ".agents/skills/inferbench-study/SKILL.md",
 )
 
 
@@ -125,6 +144,8 @@ class BuiltKitArtifact:
     file_count: int
     self_contained: bool = False
     external_tools: tuple[str, ...] = ()
+    profile: str = "offline-kit"
+    embedded_agents: tuple[dict[str, Any], ...] = ()
 
 
 class OfflineKitBuilder:
@@ -318,19 +339,33 @@ class OfflineKitBuilder:
         wheelhouse_dirs: dict[str, Path] | None = None,
         external_tools: Sequence[str] | None = None,
         self_contained_required: bool = False,
+        profile: str = "offline-kit",
+        embedded_agent_archives: Mapping[str, Path] | None = None,
     ) -> list[BuiltKitArtifact]:
+        profile_spec = self._resolve_profile(profile)
+        if embedded_agent_archives and profile_spec.name != "installer":
+            raise ValueError("embedded agent archives are only accepted by the installer profile")
         output_dir.mkdir(parents=True, exist_ok=True)
-        ts = datetime.now(timezone.utc).strftime("%Y%m%d")
+        build_date = datetime.now(timezone.utc).strftime("%Y%m%d")
         results: list[BuiltKitArtifact] = []
 
         for arch in arches:
             if arch not in ("x86_64", "aarch64"):
                 raise ValueError(f"Unsupported architecture: {arch}")
-            archive = output_dir / f"inferbench-offline-kit-{arch}-{ts}.tar.gz"
+            archive = output_dir / (
+                f"{profile_spec.prefix}-{arch}-{__version__}-{build_date}.tar.gz"
+            )
             runtime_dir = (runtime_dirs or {}).get(arch)
             dependency_dir = (dependency_dirs or {}).get(arch)
             tool_runtime_dir = (tool_runtime_dirs or {}).get(arch)
             toolchain_dir = (toolchain_dirs or {}).get(arch)
+            embedded = (
+                self._prepare_embedded_agent_records(
+                    host_arch=arch, archives=embedded_agent_archives or {}
+                )
+                if profile_spec.name == "installer"
+                else []
+            )
             requested_tools = tuple(
                 external_tools
                 if external_tools is not None
@@ -354,8 +389,15 @@ class OfflineKitBuilder:
                 toolchain_dir=toolchain_dir,
                 wheelhouse_dir=(wheelhouse_dirs or {}).get(arch),
                 requested_tools=requested_tools,
+                profile_spec=profile_spec,
+                embedded_agents=embedded,
             )
-            self._verify_archive_extracts_cleanly(archive)
+            self._verify_archive_extracts_cleanly(
+                archive,
+                verify_control_plane=profile_spec.role in {"all", "control"},
+            )
+            if embedded:
+                self._verify_embedded_agent_bank(archive, embedded)
             sha = hashlib.sha256(archive.read_bytes()).hexdigest()
             core_ready = bool(runtime_dir and dependency_dir)
             results.append(
@@ -366,10 +408,150 @@ class OfflineKitBuilder:
                     file_count=count,
                     self_contained=core_ready,
                     external_tools=tuple(ready_tools),
+                    profile=profile_spec.name,
+                    embedded_agents=tuple(self._public_agent_record(record) for record in embedded),
                 )
             )
 
         return results
+
+    @staticmethod
+    def _resolve_profile(profile: str | ArtifactProfile) -> ArtifactProfile:
+        if isinstance(profile, ArtifactProfile):
+            profile_name = profile.name
+        else:
+            profile_name = profile
+        resolved = ARTIFACT_PROFILES.get(profile_name)
+        if resolved is None:
+            raise ValueError(
+                f"Unsupported artifact profile: {profile_name!r}; expected one of {sorted(ARTIFACT_PROFILES)}"
+            )
+        return resolved
+
+    @staticmethod
+    def _public_agent_record(record: dict[str, Any]) -> dict[str, Any]:
+        return {
+            key: record[key]
+            for key in ("arch", "source", "path", "sha256", "size_bytes")
+            if key in record
+        }
+
+    @staticmethod
+    def _file_sha256(path: Path) -> str:
+        digest = hashlib.sha256()
+        with path.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
+
+    def _prepare_embedded_agent_records(
+        self,
+        *,
+        host_arch: str,
+        archives: Mapping[str, Path],
+    ) -> list[dict[str, Any]]:
+        required = set(LINUX_RELEASE_ARCHS) - {host_arch}
+        provided = set(archives)
+        if provided != required:
+            missing = sorted(required - provided)
+            unexpected = sorted(provided - required)
+            raise ValueError(
+                "installer profile requires exactly the opposite-architecture agent archive(s); "
+                f"missing={missing} unexpected={unexpected}"
+            )
+        records: list[dict[str, Any]] = []
+        for target_arch in sorted(required):
+            path = Path(archives[target_arch]).expanduser().resolve()
+            manifest = self._inspect_agent_archive(path, target_arch)
+            records.append(
+                {
+                    "arch": target_arch,
+                    "source": "embedded",
+                    "path": f"agent-packages/{target_arch}/{path.name}",
+                    "sha256": self._file_sha256(path),
+                    "size_bytes": path.stat().st_size,
+                    "source_path": path,
+                    "manifest": manifest,
+                }
+            )
+        return records
+
+    def _inspect_agent_archive(self, path: Path, expected_arch: str) -> dict[str, Any]:
+        if not path.is_file():
+            raise ValueError(f"Embedded agent archive missing: {path}")
+        if not path.name.startswith(f"inferbench-agent-{expected_arch}-") or not path.name.endswith(
+            ".tar.gz"
+        ):
+            raise ValueError(
+                f"Embedded agent archive name must target {expected_arch}: {path.name}"
+            )
+        try:
+            with tarfile.open(path, "r:gz") as archive:
+                extracted = archive.extractfile("kit_manifest.json")
+                if extracted is None:
+                    raise ValueError("kit_manifest.json missing")
+                manifest = json.loads(extracted.read().decode("utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError("kit_manifest.json must be an object")
+            if (
+                manifest.get("kit") != "inferbench-agent"
+                or manifest.get("role") != "agent"
+                or manifest.get("installer_script") != "deploy/bootstrap-agent.sh"
+            ):
+                raise ValueError("manifest is not a canonical agent profile")
+            if manifest.get("arch") != expected_arch:
+                raise ValueError(
+                    f"embedded agent arch mismatch: expected {expected_arch}, got {manifest.get('arch')!r}"
+                )
+            if manifest.get("inferbench_version") != __version__:
+                raise ValueError(
+                    "embedded agent inferbench_version mismatch: "
+                    f"expected {__version__!r}, got {manifest.get('inferbench_version')!r}"
+                )
+            if manifest.get("protocol_version") != PROTOCOL_VERSION:
+                raise ValueError(
+                    "embedded agent protocol_version mismatch: "
+                    f"expected {PROTOCOL_VERSION!r}, got {manifest.get('protocol_version')!r}"
+                )
+            if (
+                manifest.get("self_contained") is not True
+                or manifest.get("has_bundled_runtime") is not True
+                or manifest.get("has_pydeps") is not True
+            ):
+                raise ValueError("embedded agent archive is not a complete self-contained build")
+            requested = manifest.get("requested_external_tools") or []
+            if requested and manifest.get("external_tools_ready") is not True:
+                raise ValueError("embedded agent toolchain payload is incomplete")
+            self._verify_archive_extracts_cleanly(path)
+        except ValueError:
+            raise
+        except (OSError, tarfile.TarError, KeyError, json.JSONDecodeError, RuntimeError) as exc:
+            raise ValueError(f"Embedded agent archive validation failed for {path}: {exc}") from exc
+        return manifest
+
+    @staticmethod
+    def _verify_embedded_agent_bank(
+        archive_path: Path, records: list[dict[str, Any]]
+    ) -> None:
+        with tarfile.open(archive_path, "r:gz") as archive:
+            sums_file = archive.extractfile("agent-packages/SHA256SUMS")
+            if sums_file is None:
+                raise ValueError("embedded agent bank is missing agent-packages/SHA256SUMS")
+            sum_lines = set(sums_file.read().decode("utf-8").splitlines())
+            for record in records:
+                extracted = archive.extractfile(record["path"])
+                if extracted is None:
+                    raise ValueError(f"embedded agent archive missing: {record['path']}")
+                digest = hashlib.sha256()
+                size = 0
+                while chunk := extracted.read(1024 * 1024):
+                    digest.update(chunk)
+                    size += len(chunk)
+                if digest.hexdigest() != record["sha256"] or size != record["size_bytes"]:
+                    raise ValueError(f"embedded agent digest mismatch: {record['path']}")
+                relative = record["path"].removeprefix("agent-packages/")
+                if f"{record['sha256']}  {relative}" not in sum_lines:
+                    raise ValueError(f"embedded agent checksum manifest mismatch: {relative}")
 
     def _build_single(
         self,
@@ -382,6 +564,8 @@ class OfflineKitBuilder:
         toolchain_dir: Path | None,
         wheelhouse_dir: Path | None,
         requested_tools: tuple[str, ...],
+        profile_spec: ArtifactProfile,
+        embedded_agents: list[dict[str, Any]],
     ) -> tuple[int, list[str]]:
         include_paths = [self._root / relative for relative in OFFLINE_KIT_ALLOWLIST]
         file_count = 0
@@ -430,8 +614,25 @@ class OfflineKitBuilder:
                         if not p.is_file():
                             continue
                         rel = f"{prefix}/{p.relative_to(extra_dir).as_posix()}"
+                        if is_pruned_payload_path(rel):
+                            continue
                         tar.add(p, arcname=rel)
                         file_count += 1
+
+            for record in embedded_agents:
+                tar.add(record["source_path"], arcname=record["path"])
+                file_count += 1
+            if embedded_agents:
+                sum_lines = "".join(
+                    f"{record['sha256']}  {record['path'].removeprefix('agent-packages/')}\n"
+                    for record in embedded_agents
+                )
+                sum_bytes = sum_lines.encode("utf-8")
+                sum_info = tarfile.TarInfo(name="agent-packages/SHA256SUMS")
+                sum_info.size = len(sum_bytes)
+                sum_info.mode = 0o644
+                tar.addfile(sum_info, io.BytesIO(sum_bytes))
+                file_count += 1
 
             ready_tools = [
                 engine
@@ -445,7 +646,12 @@ class OfflineKitBuilder:
             has_toolchains = bool(toolchain_dir and toolchain_dir.is_dir())
             toolchains_ready = has_tool_runtime and has_toolchains and len(ready_tools) == len(requested_tools)
 
-            quickstart_md = self._render_quickstart(arch=arch, kit_filename=archive_path.name)
+            if profile_spec.role is None:
+                quickstart_md = self._render_quickstart(arch=arch, kit_filename=archive_path.name)
+            else:
+                quickstart_md = self.render_role_quickstart(
+                    arch=arch, archive_filename=archive_path.name, role=profile_spec.role
+                )
             qs_bytes = quickstart_md.encode("utf-8")
             qs_info = tarfile.TarInfo(name="QUICKSTART.md")
             qs_info.size = len(qs_bytes)
@@ -454,13 +660,15 @@ class OfflineKitBuilder:
             file_count += 1
 
             meta: dict[str, Any] = {
-                "kit": "inferbench-offline-kit",
+                "kit": profile_spec.kit,
                 "arch": arch,
                 "python_target": "3.14+",
                 "python_runtime_version": CORE_RUNTIME_PYTHON_VERSION,
                 "toolchain_python_target": "3.13+",
                 "toolchain_python_version": TOOL_RUNTIME_PYTHON_VERSION,
                 "built_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "inferbench_version": __version__,
+                "protocol_version": PROTOCOL_VERSION,
                 "file_count": file_count,
                 "quickstart": "QUICKSTART.md",
                 "has_bundled_runtime": has_runtime,
@@ -475,6 +683,15 @@ class OfflineKitBuilder:
                 "toolchains": external_tool_manifest(),
                 "files": manifest_files,
             }
+            if profile_spec.role is not None:
+                meta["role"] = profile_spec.role
+                meta["archive"] = archive_path.name
+                meta["installer_script"] = profile_spec.installer_script
+            if embedded_agents:
+                meta["agent_packages"] = [
+                    {"arch": arch, "source": "self", "filename": archive_path.name},
+                    *(self._public_agent_record(record) for record in embedded_agents),
+                ]
             meta_bytes = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
             info = tarfile.TarInfo(name="kit_manifest.json")
             info.size = len(meta_bytes)
@@ -496,8 +713,9 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
-SQLite migrations (`001_init.sql` through `004_inference_services.sql`),
-`dsh_skills/tool_contract.json`, all 10 Agent Skills, `AGENTS.md`, `deploy/`,
+SQLite migrations (`001_init.sql` through `007_upgrade_rollouts.sql`),
+`dsh_skills/tool_contract.json`, all 11 Agent Skills, root `AGENTS.md` and runtime guide
+`.agents/AGENTS.md` (its subset), `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
 external loadgen toolchains (`toolchains/`).
 
@@ -522,7 +740,7 @@ Key installer options:
 - `--state-dir <DIR>`: SQLite/export state dir (default `/var/lib/inferbench`)
 - `--env-dir <DIR>`: config dir (default `/etc/inferbench`)
 - `--service-manager auto|systemd|process|none`: auto-selects systemd on Linux hosts or process supervisor in containers
-- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 10 Skills
+- `--install-user <USER>`: grant initial admin token (`~/.config/inferbench/client.env`) and symlink 11 Skills
 - `--dsh-group <GROUP>`: group allowed to read `/etc/inferbench/dsh-client.env`
 - `--token-file <PATH>`: reuse an existing cluster token instead of auto-generating one
 
@@ -569,6 +787,11 @@ Archive: `{archive_filename}` (role: `agent`, installer: `{installer_rel}`)
 
 This archive ships the self-contained InferBench Node Agent with bundled Python 3.14
 runtime, dependencies, hardware collectors, and portable external loadgen toolchains.
+It is the complete, independent, Agent-capable platform build for `{arch}` (all 11 Agent
+Skills, root `AGENTS.md` and runtime guide `.agents/AGENTS.md` (its subset), offline analysis
+and evidence warehouse included) — not a minimal
+core-only node. In a canonical Release, these are the exact original bytes embedded by
+the opposite-architecture unified installer and listed in its `agent_packages` manifest.
 
 ## 1. Extract and join an existing Control Plane
 
@@ -610,8 +833,18 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`004` + 10 Agent Skills + `AGENTS.md` + bundled Python 3.14
+Web UI + migrations `001`–`007` + 11 Agent Skills + root `AGENTS.md` + runtime guide
+`.agents/AGENTS.md` (its subset) + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
+
+The canonical Release installer also embeds the opposite architecture's complete,
+standalone Agent under `agent-packages/<arch>/` with `agent-packages/SHA256SUMS`; its
+manifest lists both `self` and `embedded` in `agent_packages`. During Control installation
+the installer verifies those checksums and automatically seeds the complete x86_64 AND
+aarch64 Agent archives into `INFERBENCH_AGENT_PACKAGES_DIR` (default `<install-root>/kits`).
+No manual upload, directory staging, extraction or recompression is needed: after install
+verify both `inferbench api agent-packages --arch x86_64` and `--arch aarch64`, then use
+`inferbench api deploy-agent --arch <target-arch>` for heterogeneous compute nodes.
 
 ## 1. Extract and install directly from the archive
 
@@ -729,11 +962,14 @@ sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all
 inferbench doctor --strict
 ```
 
-Releases also publish standalone role archives for each architecture:
-`inferbench-installer-{arch}-<date>.tar.gz` (the `{installer_filename}` template),
-`inferbench-control-{arch}-<date>.tar.gz`, and `inferbench-agent-{arch}-<date>.tar.gz`.
-Extract a role archive and run its `QUICKSTART.md` script with `--kit-tar <archive>`;
-all roles carry the same self-contained platform payload.
+This local-development compatibility kit is not itself a Release asset. Canonical Linux
+Releases publish two architectures' unified `inferbench-installer-{arch}-<date>.tar.gz`
+(each embeds the opposite architecture's complete standalone Agent original bytes plus
+`agent-packages/SHA256SUMS` and `agent_packages` manifest entries), two complete standalone
+`inferbench-agent-{arch}-<date>.tar.gz` archives, the macOS analysis bundle, wheel/sdist
+and `SHA256SUMS`. A canonical Control install verifies and pre-seeds both x86_64 and
+aarch64 complete Agent packages for heterogeneous `deploy-agent`; it needs no upload or
+manual staging. Legacy control/offline-kit profiles and `.run` outputs remain local-only.
 
 ### All-in-one host (control plane + local agent)
 
@@ -758,7 +994,9 @@ sudo bash deploy/install-inferbench.sh --kit-tar {kit_filename} --mode all --dsh
 ### Join a compute node
 
 Copy the cluster token (read it from `/etc/inferbench/control.env` on the control host)
-and `inferbench-agent-{arch}-<date>.tar.gz` to the target node, then run:
+and `inferbench-agent-{arch}-<date>.tar.gz` (a complete independent Agent) to the
+target node, then run (canonical Control installations also pre-seed both architectures,
+so `deploy-agent --arch <target_arch>` selects the embedded opposite-architecture pack):
 
 ```bash
 tar -xzf inferbench-agent-{arch}-<date>.tar.gz \

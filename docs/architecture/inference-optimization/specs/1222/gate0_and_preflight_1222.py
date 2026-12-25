@@ -124,6 +124,21 @@ EXPECTED_ARMS: dict[str, dict[str, Any]] = {
         "speculative_dspark_block_size": 2,
         "max_running_requests": 24,
     },
+    "B_CUR": {
+        "kv_cache_dtype": "fp8_e4m3",
+        "page_size": 256,
+        "enable_mixed_chunk": False,
+        "chat_template": None,
+        "context_length": 262144,
+        "mem_fraction_static": 0.80,
+        "cuda_graph_max_bs_decode": 16,
+        **DP_BACKEND_COMMON,
+        **DP_SPEC_BACKEND,
+        "schedule_policy": "fcfs",
+        "chunked_prefill_size": 2048,
+        "speculative_algorithm": "DSPARK",
+        "max_running_requests": 100,
+    },
     "B0": {
         **COMMON_INVARIANTS,
         **DP_BACKEND_COMMON,
@@ -201,16 +216,20 @@ def resolve_expected_spec(
     arm: str,
     base_arm: str | None = None,
     schedule_policy: str | None = None,
+    load_balance_method: str | None = None,
 ) -> tuple[str, dict[str, Any]]:
     arm_key = arm.upper()
     if arm_key == "B_PROD":
         chosen_base = (base_arm or "B3").upper()
         if chosen_base not in DP_BASE_ARMS:
             raise ValueError(f"--base-arm for B_PROD must be one of {DP_BASE_ARMS}, got {chosen_base!r}")
-        spec = {**EXPECTED_ARMS[chosen_base], "load_balance_method": "prefix_match_bounded"}
-        label = f"B_PROD({chosen_base})"
+        lb_method = load_balance_method or "total_tokens"
+        spec = {**EXPECTED_ARMS[chosen_base], "load_balance_method": lb_method}
+        label = f"B_PROD({chosen_base},{lb_method})"
     elif arm_key in EXPECTED_ARMS:
         spec = dict(EXPECTED_ARMS[arm_key])
+        if load_balance_method is not None:
+            spec["load_balance_method"] = load_balance_method
         label = arm_key
     else:
         raise ValueError(f"Unknown arm {arm!r}; expected one of {sorted(EXPECTED_ARMS) + ['B_PROD']}")
@@ -229,9 +248,15 @@ def assert_arm_info(
     arm: str,
     base_arm: str | None = None,
     schedule_policy: str | None = None,
+    load_balance_method: str | None = None,
 ) -> dict[str, Any]:
     """Compare a /get_server_info dictionary against the expected arm spec."""
-    label, expected = resolve_expected_spec(arm, base_arm=base_arm, schedule_policy=schedule_policy)
+    label, expected = resolve_expected_spec(
+        arm,
+        base_arm=base_arm,
+        schedule_policy=schedule_policy,
+        load_balance_method=load_balance_method,
+    )
     mismatches: dict[str, dict[str, Any]] = {}
     warnings: list[str] = []
 
@@ -240,7 +265,8 @@ def assert_arm_info(
         if not _values_equal(exp_val, act_val):
             mismatches[key] = {"expected": exp_val, "actual": act_val}
 
-    for key, exp_val in OPTIONAL_INVARIANTS.items():
+    optional_invariants = {} if arm.upper() == "B_CUR" else OPTIONAL_INVARIANTS
+    for key, exp_val in optional_invariants.items():
         if key not in server_info:
             warnings.append(f"optional invariant {key!r} not exposed by /get_server_info; verify via launch script")
         else:
@@ -251,7 +277,7 @@ def assert_arm_info(
     return {
         "ok": len(mismatches) == 0,
         "arm": label,
-        "checked_keys": len(expected) + len(OPTIONAL_INVARIANTS),
+        "checked_keys": len(expected) + len(optional_invariants),
         "mismatches": mismatches,
         "warnings": warnings,
     }
@@ -444,6 +470,122 @@ def cmd_gate0(args: argparse.Namespace) -> int:
     return 0 if output["ok"] else 1
 
 
+def _query_router_workers(router_url: str, timeout: float) -> tuple[str | None, list[str]]:
+    for mode, path in (("rest", "/workers"), ("legacy", "/list_workers")):
+        status, body_text = _http_request("GET", f"{router_url}{path}", timeout=timeout)
+        if status != 200:
+            continue
+        try:
+            parsed = json.loads(body_text)
+        except json.JSONDecodeError:
+            return mode, []
+        workers: list[str] = []
+        items: Any = parsed
+        if isinstance(parsed, dict):
+            for key in ("workers", "urls", "data"):
+                if isinstance(parsed.get(key), list):
+                    items = parsed[key]
+                    break
+        if isinstance(items, list):
+            for item in items:
+                if isinstance(item, str):
+                    workers.append(item)
+                elif isinstance(item, dict) and isinstance(item.get("url"), str):
+                    workers.append(item["url"])
+        return mode, workers
+    return None, []
+
+
+def cmd_gate0_router(args: argparse.Namespace) -> int:
+    """Gate-0B: verify sglang-router (--policy cache_aware --dp-aware) readiness,
+    registered workers, and two-turn prefix cache affinity without DPRoutingUnavailable.
+    """
+    router_url = _normalize_base_url(args.router_url)
+    worker_url = _normalize_base_url(args.worker_url) if args.worker_url else None
+
+    ready_status, ready_body = _http_request("GET", f"{router_url}/readiness", timeout=min(args.timeout, 15.0))
+    api_mode, workers = _query_router_workers(router_url, timeout=min(args.timeout, 15.0))
+
+    flush_info = _run_flush_cache(worker_url, timeout=min(args.timeout, 30.0)) if worker_url else None
+
+    prefix = "[gate0b:sglang-router:dp-aware]\n" + (
+        "router cache-aware dp-rank affinity verification line\n" * 2400
+    )
+    calls: list[dict[str, Any]] = []
+    dp_unavailable = False
+
+    for idx in (1, 2):
+        payload: dict[str, Any] = {
+            "model": args.model,
+            "messages": [{"role": "user", "content": f"{prefix}\nquestion {idx}: reply OK"}],
+            "max_tokens": 16,
+            "temperature": 0,
+        }
+        headers = {"X-Session-Id": args.session_id}
+        status, body_text = _http_request(
+            "POST",
+            f"{router_url}/v1/chat/completions",
+            payload=payload,
+            headers=headers,
+            timeout=args.timeout,
+        )
+        if "DPRoutingUnavailable" in body_text:
+            dp_unavailable = True
+
+        prompt_tokens = None
+        cached_tokens = None
+        error_preview = None
+        if status == 200:
+            try:
+                parsed = json.loads(body_text)
+                usage = parsed.get("usage") or {}
+                prompt_tokens = usage.get("prompt_tokens")
+                cached_tokens = _extract_cached_tokens(parsed)
+            except json.JSONDecodeError:
+                error_preview = body_text[:200]
+        else:
+            error_preview = body_text[:200]
+
+        ratio = _calc_hit_ratio(prompt_tokens, cached_tokens)
+        calls.append({
+            "call": idx,
+            "http_status": status,
+            "prompt_tokens": prompt_tokens,
+            "cached_tokens": cached_tokens,
+            "cache_hit_ratio": round(ratio, 4),
+            "dp_routing_unavailable": "DPRoutingUnavailable" in body_text,
+            "error_preview": error_preview,
+        })
+
+    c1, c2 = calls
+    call2_hit_ok = c2["http_status"] == 200 and isinstance(c2["cached_tokens"], int) and c2["cache_hit_ratio"] >= 0.5
+    flush_ok = True if flush_info is None else bool(flush_info["ok"])
+    ok = (
+        ready_status == 200
+        and len(workers) > 0
+        and flush_ok
+        and c1["http_status"] == 200
+        and call2_hit_ok
+        and not dp_unavailable
+    )
+    output = {
+        "ok": ok,
+        "router_url": router_url,
+        "worker_url": worker_url,
+        "readiness_http_status": ready_status,
+        "readiness_preview": ready_body[:160],
+        "router_api_mode": api_mode,
+        "registered_workers": workers,
+        "flush_info": flush_info,
+        "calls": calls,
+        "call2_hit_ok": call2_hit_ok,
+        "dp_routing_unavailable_seen": dp_unavailable,
+        "recommendation": "PROCEED_ROUTER_MAINLINE" if ok else "FALLBACK_TO_PREFIX_MATCH_BOUNDED",
+    }
+    print(json.dumps(output, ensure_ascii=False, indent=2))
+    return 0 if ok else 1
+
+
 def cmd_assert_arm(args: argparse.Namespace) -> int:
     base_url = _normalize_base_url(args.url)
     status, body_text = _http_request("GET", f"{base_url}/get_server_info", timeout=args.timeout)
@@ -470,6 +612,7 @@ def cmd_assert_arm(args: argparse.Namespace) -> int:
         args.arm,
         base_arm=args.base_arm,
         schedule_policy=args.schedule_policy,
+        load_balance_method=args.load_balance_method,
     )
     result["url"] = base_url
     print(json.dumps(result, ensure_ascii=False, indent=2))
@@ -499,11 +642,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_g0.add_argument("--timeout", type=float, default=120.0, help="Per-request timeout in seconds.")
     p_g0.set_defaults(func=cmd_gate0)
 
+    p_g0r = sub.add_parser("gate0-router", help="Gate-0B: probe sglang-router (--dp-aware) readiness and cache affinity.")
+    p_g0r.add_argument("--router-url", required=True, help="Target sglang-router base URL, e.g. http://<ROUTER_IP>:8000")
+    p_g0r.add_argument("--worker-url", default=None, help="Optional direct worker Pod URL for pre-probe /flush_cache.")
+    p_g0r.add_argument("--model", default="deepseek-v4-flash", help="Model name for chat completions.")
+    p_g0r.add_argument("--session-id", default="gate0b-router-probe-001", help="X-Session-Id header sent on both calls.")
+    p_g0r.add_argument("--timeout", type=float, default=120.0, help="Per-request timeout in seconds.")
+    p_g0r.set_defaults(func=cmd_gate0_router)
+
     p_aa = sub.add_parser("assert-arm", help="Assert /get_server_info matches the expected arm spec.")
     p_aa.add_argument("--url", required=True, help="Target direct Pod base URL, e.g. http://<POD_IP>:8000")
     p_aa.add_argument("--arm", required=True, choices=sorted(EXPECTED_ARMS) + ["B_PROD"], help="Expected arm ID.")
     p_aa.add_argument("--base-arm", choices=list(DP_BASE_ARMS), default=None, help="Base DP arm inherited by B_PROD (default: B3).")
     p_aa.add_argument("--schedule-policy", choices=["fcfs", "lpm"], default=None, help="Optional override for schedule_policy (e.g. Wave 2 TP or DP-Best with lpm).")
+    p_aa.add_argument("--load-balance-method", default=None, help="Optional override for load_balance_method (B_PROD defaults to total_tokens; use prefix_match_bounded for fallback).")
     p_aa.add_argument("--timeout", type=float, default=15.0, help="HTTP timeout in seconds.")
     p_aa.set_defaults(func=cmd_assert_arm)
 

@@ -70,7 +70,28 @@ class _AtomicMockSSE:
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.end_headers()
-                if "tool router" in text or '"tool"' in text:
+                if payload.get("tools"):
+                    chunks = [
+                        {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "id": "call_0",
+                                    "type": "function",
+                                    "function": {"name": "read_file", "arguments": '{"path": "models.py", '},
+                                }
+                            ]
+                        },
+                        {
+                            "tool_calls": [
+                                {
+                                    "index": 0,
+                                    "function": {"arguments": '"start_line": 1, "end_line": 80}'},
+                                }
+                            ]
+                        },
+                    ]
+                elif "tool router" in text or '"tool"' in text:
                     chunks = [
                         {"content": '{"tool": '},
                         {"content": '"read_file", '},
@@ -81,7 +102,8 @@ class _AtomicMockSSE:
                         {
                             "content": (
                                 '{"summary":"ok","severity":"low",'
-                                '"findings":[],"actions":["monitor"]}'
+                                '"findings":[{"id":"f1","component":"kv_cache","risk":"low"}],'
+                                '"actions":["monitor"]}'
                             )
                         }
                     ]
@@ -107,6 +129,19 @@ class _AtomicMockSSE:
                         ]
                     }
                     events.append(f"data: {json.dumps(event)}\n\n")
+                cached_tokens = 96 if ("shared-root" in text and "# Task" in text) else 0
+                usage_event = {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 128,
+                        "completion_tokens": len(chunks),
+                        "prompt_tokens_details": {"cached_tokens": cached_tokens},
+                    },
+                }
+                reasoning_deltas = sum(1 for chunk in chunks if chunk.get("reasoning_content"))
+                if reasoning_deltas:
+                    usage_event["usage"]["completion_tokens_details"] = {"reasoning_tokens": reasoning_deltas}
+                events.append(f"data: {json.dumps(usage_event)}\n\n")
                 events.append("data: [DONE]\n\n")
                 # Write one deterministic response so CI scheduler jitter between chunks
                 # cannot inflate token-to-token timing past the TPOT safety gate.
@@ -332,9 +367,14 @@ class AllAtomicExperimentsTest(unittest.TestCase):
             {"poisson_steady": 29, "poisson_burst": 3},
         )
 
-        # Structured output must carry response_format, and soak must rotate all four buckets.
+        # Structured output must carry strict json_schema response_format, and soak must rotate all four buckets.
         structured = planned_by_atom["structured_json_constrained"][0]
-        self.assertTrue(all(req.payload.get("response_format") == {"type": "json_object"} for req in structured))
+        self.assertTrue(
+            all(
+                (req.payload.get("response_format") or {}).get("type") == "json_schema"
+                for req in structured
+            )
+        )
         soak = planned_by_atom["soak_endurance_stability"][0]
         self.assertEqual(
             Counter(req.template_id for req in soak),
@@ -452,10 +492,14 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                 insights = summary.get("atomic_insights") or {}
                 self.assertGreater(insights.get("cold_vs_warm_speedup", 0.0), 0.0)
                 self.assertIsNotNone(insights.get("bg_decode_itl_p95_ms"))
+                self.assertIsNotNone(insights.get("bg_decode_itl_p99_ms"))
                 self.assertIsNotNone(insights.get("burst_prefill_ttft_p95_ms"))
+                self.assertIsNotNone(insights.get("interference_overlap_ratio"))
                 self.assertEqual(insights.get("tool_call_valid_rate"), 1.0)
+                self.assertEqual(insights.get("native_tool_call_valid_rate"), 1.0)
                 self.assertEqual(insights.get("schema_valid_rate"), 1.0)
                 self.assertGreater(insights.get("reasoning_tokens_ratio", 0.0), 0.0)
+                self.assertIn("truncation_rate", insights)
                 self.assertGreater(insights.get("best_goodput_rps", 0.0), 0.0)
                 self.assertTrue(insights.get("soak_windows"))
                 self.assertIsInstance(insights.get("soak_drift"), dict)

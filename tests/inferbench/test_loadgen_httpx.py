@@ -18,7 +18,7 @@ from inferbench.adapters.loadgen import httpx_engine
 from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen, PlannedRequest, crc32_session_route
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
 from inferbench.adapters.loadgen.router import LoadGenRouter
-from inferbench.domain import LoadGenEngine, LoadMode, StageSpec
+from inferbench.domain import LoadGenEngine, LoadMode, RequestTraceRecord, StageSpec
 
 
 def _local_url(port: int) -> str:
@@ -80,6 +80,43 @@ class _FakeAsyncClient:
     def stream(self, method: str, url: str, *, json: dict[str, object], headers: dict[str, str]) -> _FakeAsyncSSEStream:
         self.payloads.append(json)
         return _FakeAsyncSSEStream(self.lines)
+
+
+class _TimedWarmupStream(_FakeAsyncSSEStream):
+    def __init__(self, lines: list[str], client: _TimedWarmupAsyncClient, delay_sec: float) -> None:
+        super().__init__(lines)
+        self._client = client
+        self._delay_sec = delay_sec
+
+    async def __aenter__(self) -> _TimedWarmupStream:
+        self._client.active += 1
+        self._client.max_active = max(self._client.max_active, self._client.active)
+        return self
+
+    async def __aexit__(self, *args: object) -> bool:
+        self._client.active -= 1
+        return False
+
+    async def aiter_lines(self):  # type: ignore[no-untyped-def]
+        for line in self._lines:
+            if self._delay_sec:
+                await asyncio.sleep(self._delay_sec)
+            yield line
+
+
+class _TimedWarmupAsyncClient(_FakeAsyncClient):
+    def __init__(self, lines: list[str], *, delay_sec: float) -> None:
+        super().__init__(lines)
+        self.delay_sec = delay_sec
+        self.active = 0
+        self.max_active = 0
+
+    def stream(
+        self, method: str, url: str, *, json: dict[str, object], headers: dict[str, str]
+    ) -> _TimedWarmupStream:  # type: ignore[override]
+        self.payloads.append(json)
+        is_warmup = "inferbench warmup probe" in str(json)
+        return _TimedWarmupStream(self.lines, self, self.delay_sec if is_warmup else 0.0)
 
 
 def _tool_call_lines(tool_json: str) -> list[str]:
@@ -272,12 +309,13 @@ class TestLoadGenHttpx(unittest.TestCase):
             "data: [DONE]",
         ]
         client = _FakeAsyncClient(lines)
+        measured_content = "MEASURED-UNIQUE-PROMPT-7f3a"
         planned = [
             PlannedRequest(
                 req_id=f"w_{i}",
                 template_id="prefix_warm",
                 worker_url=_local_url(30000),
-                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "x"}]},
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": measured_content}]},
                 prompt_tokens_est=64,
                 is_cold=False,
             )
@@ -296,10 +334,201 @@ class TestLoadGenHttpx(unittest.TestCase):
         with mock.patch.object(httpx_engine.httpx2, "AsyncClient", return_value=client):
             traces, meta = asyncio.run(engine._execute_httpx(planned, spec=spec, stop_ev=threading.Event()))
         self.assertEqual(len(client.payloads), 4)
+        self.assertIn("inferbench warmup probe", json.dumps(client.payloads[0], ensure_ascii=False))
+        self.assertNotIn(measured_content, json.dumps(client.payloads[0], ensure_ascii=False))
+        self.assertTrue(
+            all(measured_content in json.dumps(payload, ensure_ascii=False) for payload in client.payloads[1:])
+        )
+        self.assertEqual(planned[0].payload["messages"][0]["content"], measured_content)
+        self.assertTrue(
+            all("inferbench warmup probe" not in json.dumps(payload) for payload in client.payloads[1:])
+        )
         self.assertEqual([t.req_id for t in traces], ["w_0", "w_1", "w_2"])
         self.assertEqual(meta["warmup_requests"], 1)
+        self.assertIn("warmup_sec", meta)
         normalized = engine._aggregate(spec=spec, traces=traces, wall_sec=1.0, meta=meta, planned=planned)
         self.assertEqual(normalized.total_requests, 3)
+
+    def test_httpx_warmup_is_bounded_and_measurement_window_excludes_warmup_time(self) -> None:
+        if httpx_engine.httpx2 is None:  # pragma: no cover - dev extra always ships httpx2
+            self.skipTest("httpx2 not installed")
+        lines = [
+            _sse_frame({"choices": [{"delta": {"content": "hi"}}]}),
+            _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+            "data: [DONE]",
+        ]
+        client = _TimedWarmupAsyncClient(lines, delay_sec=0.025)
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="smoke_warm",
+            node_id="n1",
+            profile="smoke",
+            concurrency=2,
+            num_requests=3,
+            extra_params={"warmup_requests": 3, "slo_ttft_ms": 1_000_000, "slo_tpot_ms": 1_000_000},
+        )
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(
+            httpx_engine.httpx2, "AsyncClient", return_value=client
+        ):
+            res = engine.run(spec, work_dir=Path(td), job_id="job_smoke_warm")
+
+        self.assertEqual(res.normalized.total_requests, 3)
+        self.assertEqual(len(res.traces), 3)
+        self.assertTrue(all("warmup" not in t.req_id for t in res.traces))
+        self.assertEqual(len(client.payloads), 6)
+        warmups, measured = client.payloads[:3], client.payloads[3:]
+        self.assertTrue(all("inferbench warmup probe" in json.dumps(p) for p in warmups))
+        self.assertFalse(any("inferbench warmup probe" in json.dumps(p) for p in measured))
+        self.assertTrue(all("Repo Snapshot" not in json.dumps(p) for p in warmups))
+        self.assertTrue(all("Repo Snapshot" in json.dumps(p) for p in measured))
+        self.assertLessEqual(client.max_active, spec.concurrency)
+        self.assertGreater(res.extra_metadata["warmup_sec"], 0.05)
+        self.assertLess(res.normalized.wall_sec, res.extra_metadata["warmup_sec"])
+        total_out = sum(t.completion_tokens for t in res.traces)
+        trace_span_sec = max(0.001, (
+            max(t.ts_end_ns for t in res.traces) - min(t.ts_start_ns for t in res.traces)
+        ) / 1_000_000_000.0)
+        self.assertAlmostEqual(res.normalized.wall_sec, round(trace_span_sec, 3), places=3)
+        self.assertAlmostEqual(res.normalized.agg_output_tps or 0.0, round(total_out / trace_span_sec, 2), places=2)
+        goodput = res.normalized.extra["goodput"]
+        self.assertEqual(goodput["slo_compliant_count"], 3)
+        self.assertAlmostEqual(goodput["goodput_rps"], round(3 / trace_span_sec, 3), places=3)
+
+    def test_warmup_probes_are_synthetic_and_leave_measured_prompts_untouched(self) -> None:
+        measured_prefix = "MEASURED-SHARED-PREFIX-91c4"
+        planned = [
+            PlannedRequest(
+                req_id=f"m_{i}",
+                template_id="prefix_warm",
+                worker_url=_local_url(30000),
+                payload={
+                    "model": "m",
+                    "stream": True,
+                    "messages": [
+                        {"role": "system", "content": "MEASURED-SYSTEM-55aa"},
+                        {"role": "user", "content": f"{measured_prefix} suffix-{i}"},
+                    ],
+                },
+                prompt_tokens_est=64,
+                is_cold=(i == 0),
+            )
+            for i in range(3)
+        ]
+        before = json.dumps([p.payload for p in planned], sort_keys=True)
+        warmups = httpx_engine._build_warmup_requests(planned, 2, use_cache_salt=True)
+        self.assertEqual(len(warmups), 2)
+        self.assertEqual(json.dumps([p.payload for p in planned], sort_keys=True), before)
+        contents = []
+        for ordinal, warm in enumerate(warmups):
+            dumped = json.dumps(warm.payload, ensure_ascii=False)
+            self.assertNotIn("MEASURED", dumped)
+            self.assertEqual(warm.payload["model"], "m")
+            self.assertTrue(warm.payload["stream"])
+            self.assertIn("cache_salt", warm.payload)
+            self.assertEqual(len(warm.payload["messages"]), 1)
+            content = str(warm.payload["messages"][0]["content"])
+            self.assertTrue(content.startswith(f"[inferbench warmup probe {ordinal} salt="))
+            self.assertGreaterEqual(len(content), 64)
+            contents.append(content)
+        self.assertEqual(len(set(contents)), 2)
+        prompt_planned = PlannedRequest(
+            req_id="p_0", template_id="legacy", worker_url=_local_url(30000),
+            payload={"model": "m", "stream": True, "prompt": "MEASURED-PROMPT-TEXT"},
+            prompt_tokens_est=32,
+        )
+        prompt_warm = httpx_engine._build_warmup_requests([prompt_planned], 1)[0]
+        self.assertNotIn("MEASURED", str(prompt_warm.payload["prompt"]))
+        self.assertTrue(str(prompt_warm.payload["prompt"]).startswith("[inferbench warmup probe 0 salt="))
+        hydrated_trace = RequestTraceRecord.from_dict(
+            {"req_id": "t_cache", "cache_hit_tokens": 32, "cache_hit_rate": 0.5}
+        )
+        self.assertEqual(hydrated_trace.cache_hit_tokens, 32)
+        self.assertEqual(hydrated_trace.cache_hit_rate, 0.5)
+
+    def test_aggregate_uses_trace_span_and_real_cache_hit_evidence(self) -> None:
+        spec = StageSpec(
+            seq_no=1, stage_name="prefix_cold_warm", node_id="n1", profile="prefix_cold_warm",
+            concurrency=2, num_requests=3,
+            extra_params={"slo_ttft_ms": 1000.0, "slo_tpot_ms": 40.0},
+        )
+        planned = [
+            PlannedRequest(req_id=f"p{i}", template_id="prefix_warm", worker_url="", payload={}, prompt_tokens_est=64, is_cold=(i == 0))
+            for i in range(3)
+        ]
+        traces = [
+            RequestTraceRecord(
+                req_id="p0", ts_start_ns=10_000_000_000, ts_end_ns=11_000_000_000, template_id="prefix_warm",
+                prompt_sha256="a", prompt_tokens=64, completion_tokens=10, ttft_ms=100.0, tpot_ms=10.0,
+                cache_hit_tokens=48, cache_hit_rate=0.75,
+            ),
+            RequestTraceRecord(
+                req_id="p1", ts_start_ns=12_000_000_000, ts_end_ns=13_000_000_000, template_id="prefix_warm",
+                prompt_sha256="b", prompt_tokens=64, completion_tokens=10, ttft_ms=900.0, tpot_ms=10.0,
+                cache_hit_tokens=0, cache_hit_rate=0.0,
+            ),
+            RequestTraceRecord(
+                req_id="p2", ts_start_ns=11_000_000_000, ts_end_ns=12_000_000_000, template_id="prefix_warm",
+                prompt_sha256="c", prompt_tokens=64, completion_tokens=10, ttft_ms=500.0, tpot_ms=10.0,
+            ),
+        ]
+        norm = httpx_engine.HttpxAsyncLoadGen._aggregate(
+            spec=spec, traces=traces, wall_sec=60.0, meta={}, planned=planned,
+        )
+        self.assertEqual(norm.wall_sec, 3.0)
+        self.assertAlmostEqual(norm.agg_output_tps or 0.0, 10.0, places=2)
+        self.assertAlmostEqual(norm.extra["goodput"]["goodput_rps"], 1.0, places=3)
+        self.assertEqual(norm.ttft_cold_p95_ms, 900.0)
+        self.assertEqual(norm.ttft_warm_p95_ms, 100.0)
+        self.assertEqual(norm.extra["cold_vs_warm_speedup"], 9.0)
+        self.assertEqual(
+            norm.extra["cold_warm_evidence"],
+            {"basis": "response_usage_cache_hit_tokens", "cold_count": 1, "warm_count": 1, "unknown_count": 1},
+        )
+        from dataclasses import replace as dataclass_replace
+        no_evidence = [dataclass_replace(t, cache_hit_tokens=None, cache_hit_rate=None) for t in traces]
+        none_norm = httpx_engine.HttpxAsyncLoadGen._aggregate(
+            spec=spec, traces=no_evidence, wall_sec=60.0, meta={}, planned=planned,
+        )
+        self.assertIsNone(none_norm.ttft_cold_p95_ms)
+        self.assertIsNone(none_norm.ttft_warm_p95_ms)
+        self.assertNotIn("cold_vs_warm_speedup", none_norm.extra)
+        self.assertEqual(none_norm.extra["cold_warm_evidence"]["unknown_count"], 3)
+        acc = httpx_engine._LiveAccumulator(total_est=3, duration_sec=0.0, window_sec=5.0, progress_cb=None)
+        for trace in traces:
+            acc.record(trace)
+        self.assertEqual(acc.cold_ttfts.count, 1)
+        self.assertEqual(acc.warm_ttfts.count, 1)
+        self.assertAlmostEqual(acc.measured_span_sec() or 0.0, 3.0, places=6)
+
+    def test_httpx_trace_records_cache_evidence_from_usage_variants(self) -> None:
+        engine = HttpxAsyncLoadGen(BUILTIN_PROFILES)
+        req = PlannedRequest(
+            req_id="r_cache", template_id="smoke", worker_url=_local_url(30000),
+            payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+            prompt_tokens_est=32,
+        )
+        cases = [
+            ({"prompt_tokens": 100, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 80}}, 80, 0.8),
+            ({"prompt_tokens": 100, "completion_tokens": 2, "prompt_cache_hit_tokens": 0}, 0, 0.0),
+            ({"input_tokens": 100, "output_tokens": 2, "input_tokens_details": {"cached_tokens": 25}}, 25, 0.25),
+            ({"completion_tokens": 2}, None, None),
+        ]
+        for usage, expected_tokens, expected_rate in cases:
+            lines = [
+                _sse_frame({"choices": [{"delta": {"content": "hi"}}]}),
+                _sse_frame({"choices": [{"delta": {}, "finish_reason": "stop"}]}),
+                _sse_frame({"choices": [], "usage": usage}),
+                "data: [DONE]",
+            ]
+            client = _FakeAsyncClient(lines)
+            trace, _ = asyncio.run(
+                engine._send_one_httpx(
+                    client, req, {"Content-Type": "application/json"}, stop_ev=threading.Event(),
+                )
+            )
+            self.assertEqual(trace.cache_hit_tokens, expected_tokens)
+            self.assertEqual(trace.cache_hit_rate, expected_rate)
 
     def test_urllib_fallback_uses_usage_and_separates_reasoning(self) -> None:
         tool_json = '{"tool": "read_file", "arguments": {"path": "a.py"}}'

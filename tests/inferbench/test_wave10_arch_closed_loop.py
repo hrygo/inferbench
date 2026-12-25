@@ -33,6 +33,24 @@ from tests.inferbench.wave10_support import _BlockingLoadGen, _TripTransport
 
 
 class TestWave10ArchClosedLoop(unittest.TestCase):
+    def test_sse_event_default_limit_is_100_and_custom_limit_is_clamped(self) -> None:
+        from inferbench.interfaces.control_api.routes_experiments import _parse_event_limit
+
+        self.assertEqual(_parse_event_limit(None), 100)
+        self.assertEqual(_parse_event_limit(""), 100)
+        self.assertEqual(_parse_event_limit("25"), 25)
+        self.assertEqual(_parse_event_limit("0"), 1)
+        self.assertEqual(_parse_event_limit("999"), 200)
+        self.assertEqual(_parse_event_limit("\u00b2"), 100)
+        with tempfile.TemporaryDirectory() as td:
+            svc = ControlPlaneService(state_dir=Path(td))
+            for i in range(150):
+                svc._publish_event({"type": "tick", "i": i})
+            batch = svc.events_since(after_seq=0)
+            self.assertEqual(len(batch), 100)
+            # since() returns the most recent page in ascending seq order.
+            self.assertEqual((batch[0]["seq"], batch[-1]["seq"]), (51, 150))
+
     def test_sse_events_monotonic_seq_past_200_limit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             svc = ControlPlaneService(state_dir=Path(td))
@@ -61,7 +79,15 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
                 plan_id="plan_live",
                 experiment_id="exp_live",
                 plan_version=1,
-                stages=(StageSpec(seq_no=1, stage_name="s1", node_id="node-4", profile="ab"),),
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-4",
+                        profile="ab",
+                        extra_params={"execution_policy": {"hbm_abort_pct": 95.0}},
+                    ),
+                ),
                 estimated_duration_sec=60,
                 checksum_sha256="h1",
                 created_at="2026-12-19T00:00:00Z",

@@ -13,6 +13,7 @@ from inferbench.adapters.loadgen.external.base import (
     offline_model_env,
     pick_float,
     pick_int,
+    require_bench_tokenizer,
     resolve_tokenizer_path,
 )
 from inferbench.domain.models import LoadGenEngine, NormalizedBenchResult, RequestTraceRecord, StageSpec
@@ -27,6 +28,7 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
         target = normalize_base_url((spec.target_urls or ("",))[0], include_chat_path=False)
         extra = spec.extra_params
         tokenizer_path = resolve_tokenizer_path(spec)
+        require_bench_tokenizer(spec, tokenizer_path=tokenizer_path, engine_name=self.engine_name.value)
         dataset_name = str(extra.get("dataset_name") or "random-ids").strip()
         dataset_path = str(extra.get("dataset_path") or "").strip()
         if not dataset_name.startswith("random-ids") and dataset_path:
@@ -82,6 +84,19 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
         seed = extra.get("seed")
         if seed is not None:
             cmd.extend(["--seed", str(int(seed))])
+        burstiness = extra.get("burstiness")
+        if burstiness is not None and float(burstiness) > 0:
+            cmd.extend(["--burstiness", str(float(burstiness))])
+        prefix_len = extra.get("random_prefix_len")
+        if prefix_len is None and extra.get("shared_prefix_ratio"):
+            ratio = float(extra["shared_prefix_ratio"])
+            if 0.0 < ratio < 1.0 and spec.prompt_tokens > 0:
+                prefix_len = int(round(spec.prompt_tokens * ratio))
+        if prefix_len is not None and int(prefix_len) > 0:
+            cmd.extend(["--random-prefix-len", str(int(prefix_len))])
+        warmups = extra.get("warmup_requests")
+        if warmups is not None and int(warmups) > 0:
+            cmd.extend(["--num-warmups", str(int(warmups))])
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:

@@ -17,6 +17,8 @@ from unittest.mock import patch
 
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.domain.models import (
+    ErrorEnvelope,
+    ErrorLayer,
     ExperimentStatus,
     GateVerdict,
     LoadGenEngine,
@@ -28,6 +30,7 @@ from inferbench.domain.models import (
 from inferbench.interfaces.agent_api import AgentLeaseWatchdog, NodeAgentService
 from inferbench.interfaces.control_api.service import ControlPlaneService
 from inferbench.ports.loadgen import LoadGenExecutionResult
+from inferbench.ports.transport import NodeTransportError
 from tests.inferbench.test_application_usecases import _FakeLoadGen, _FakeTransport
 
 
@@ -48,6 +51,13 @@ class _MetricsTransport(_FakeTransport):
             hbm_peak_pct=82.0,
             engine_retracted_total=self.retracted_running,
             engine_cache_hit_rate=0.91,
+        )
+
+
+class _UnreachableTransport(_FakeTransport):
+    def acquire_lease(self, node: Any, *, run_id: str, idempotency_key: str, ttl_sec: int) -> Any:
+        raise NodeTransportError(
+            ErrorEnvelope(layer=ErrorLayer.NODE_AGENT, code="AGENT_UNREACHABLE", message="node is unreachable")
         )
 
 
@@ -150,6 +160,34 @@ class TestBoundedSimulation(unittest.TestCase):
             self.assertEqual(stage["metrics"]["cache_hit_rate"], 0.91)
             self.assertTrue(transport.metrics_urls_seen)
             self.assertTrue(all(urls == (metrics_url,) for urls in transport.metrics_urls_seen))
+
+    def test_confirm_route_returns_502_when_agent_lease_unreachable_and_keeps_draft(self) -> None:
+        try:
+            from fastapi.testclient import TestClient
+        except ImportError:
+            self.skipTest("fastapi test client unavailable")
+        from inferbench.interfaces.control_api.app import create_control_fastapi_app
+
+        with tempfile.TemporaryDirectory() as td:
+            svc = self._service(Path(td), _UnreachableTransport(), _FakeLoadGen())
+            svc.register_node(
+                {"node_id": "NODE-4", "host_ip": "inferbench-agent-node4", "arch": "x86_64", "vendor": "hygon"}
+            )
+            client = TestClient(create_control_fastapi_app(svc))
+            exp = client.post(
+                "/v1/experiments/plan",
+                json={"name": "unreachable", "stages": [{"stage_name": "s1", "node_id": "NODE-4", "profile": "ab"}]},
+            ).json()["experiment"]
+            response = client.post(
+                f"/v1/experiments/{exp['experiment_id']}/confirm",
+                headers={"If-Match": str(exp["resource_version"]), "Idempotency-Key": "unreachable-1"},
+            )
+            self.assertEqual(response.status_code, 502, response.text)
+            self.assertIn("unreachable", response.text)
+            detail = svc.get_experiment(exp["experiment_id"])
+            self.assertEqual(detail["experiment"]["status"], "DRAFT")
+            self.assertFalse(detail["runs"])
+            self.assertIsNone(svc.repo.get_lease("NODE-4"))
 
     def test_local_agent_run_id_and_control_lease_are_renewed(self) -> None:
         with tempfile.TemporaryDirectory() as td:

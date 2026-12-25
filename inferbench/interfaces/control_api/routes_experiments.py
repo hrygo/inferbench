@@ -13,7 +13,6 @@ except ImportError:  # pragma: no cover
     Request = Any
     StreamingResponse = Any
 
-from inferbench.adapters.storage.sqlite_repo import LeaseConflictError, OptimisticLockError
 from inferbench.domain.models import ActorKind
 from inferbench.interfaces.control_api.schemas import (
     ExperimentComposeRequest,
@@ -22,6 +21,8 @@ from inferbench.interfaces.control_api.schemas import (
     model_to_dict,
 )
 from inferbench.interfaces.control_api.service import ControlPlaneService
+from inferbench.ports.errors import LeaseConflictError, NodeDrainingError, OptimisticLockError
+from inferbench.ports.transport import NodeTransportError
 
 
 def _parse_actor(raw: str | None) -> ActorKind:
@@ -42,6 +43,15 @@ def _principal(request: Request) -> Any:
     return getattr(request.state, "principal", None)
 
 
+def _parse_event_limit(raw_limit: str | None) -> int:
+    """SSE page size: default 100, clamped to 1..200; malformed values fall back."""
+    try:
+        parsed = int(raw_limit) if raw_limit is not None and raw_limit != "" else 100
+    except (TypeError, ValueError):
+        return 100
+    return max(1, min(200, parsed))
+
+
 def build_experiments_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
     from fastapi import APIRouter, Header, HTTPException, Query
 
@@ -52,8 +62,8 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
         return service.list_atom_catalog(category=category)
 
     @router.get("/v1/experiments")
-    def list_experiments() -> list[dict[str, Any]]:
-        return service.list_experiments()
+    def list_experiments(include_study_arms: bool = Query(default=False)) -> list[dict[str, Any]]:
+        return service.list_experiments(include_study_arms=include_study_arms)
 
     @router.post("/v1/experiments/plan")
     def plan_experiment(
@@ -120,8 +130,10 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except PermissionError as exc:
             raise HTTPException(status_code=403, detail=str(exc)) from exc
-        except (OptimisticLockError, LeaseConflictError) as exc:
+        except (OptimisticLockError, LeaseConflictError, NodeDrainingError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except NodeTransportError as exc:
+            raise HTTPException(status_code=502, detail=str(exc)) from exc
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -197,6 +209,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
     async def stream_events(request: Request) -> StreamingResponse:
         raw_last = request.headers.get("last-event-id") or request.query_params.get("after_seq") or "0"
         initial_seq = int(raw_last) if raw_last.isdigit() else 0
+        event_limit = _parse_event_limit(request.query_params.get("limit"))
 
         async def _gen():
             last_seq = initial_seq
@@ -204,7 +217,7 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
             while True:
                 if await request.is_disconnected():
                     break
-                events = service.events_since(after_seq=last_seq, limit=200)
+                events = service.events_since(after_seq=last_seq, limit=event_limit)
                 if events:
                     idle_ticks = 0
                     for ev in events:
