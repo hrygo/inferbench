@@ -153,10 +153,16 @@ class RetractionIntentPolicyTest(unittest.TestCase):
         self.assertEqual(evaluate_s1_topology_ab(baseline, normal).verdict.value, "FAIL")
 
     def test_execution_policy_exposes_bounded_live_retraction_limit(self) -> None:
-        normalized = _normalize_execution_policy({"retracted_delta_abort_max": 3})
+        normalized = _normalize_execution_policy({"retracted_delta_abort_max": 3}, strict=True)
         self.assertEqual(normalized["retracted_delta_abort_max"], 3)
         self.assertEqual(_normalize_execution_policy({"retracted_delta_abort_max": -2})["retracted_delta_abort_max"], 0)
         self.assertNotIn("retracted_delta_abort_max", _normalize_execution_policy({}))
+        alias_norm = _normalize_execution_policy({"retracted_abort_delta": 4}, strict=True)
+        self.assertEqual(alias_norm["retracted_delta_abort_max"], 4)
+        self.assertNotIn("retracted_abort_delta", alias_norm)
+        self.assertNotIn("hbm_abort_pct", _normalize_execution_policy({"hbm_abort_pct": 0}, strict=True))
+        self.assertNotIn("hbm_abort_pct", _normalize_execution_policy({"hbm_abort_pct": None}, strict=True))
+        self.assertEqual(_normalize_execution_policy({"hbm_abort_pct": 99.9}, strict=True)["hbm_abort_pct"], 99.9)
 
 
 class CardImbalanceContextTest(unittest.TestCase):
@@ -492,11 +498,27 @@ class OrchestratorIntentAndProbeTest(unittest.TestCase):
         self.assertEqual(stage.get("gate_verdict"), "PASS")
         self.assertEqual(stage.get("metrics", {}).get("retracted_delta"), 3)
 
-    def test_normal_profile_still_aborts_on_retraction_delta(self) -> None:
-        transport = _StageTransport(retracted_during=1)
-        run, events = _run_stage_case(profile="ab", transport=transport, loadgen_delta=1)
-        self.assertEqual(run.status, ExperimentStatus.FAILED)
-        self.assertTrue(any(reason.startswith("RETRACTED_DELTA:") for reason in self._tripped(events)))
+    def test_normal_profile_warns_only_by_default_and_aborts_when_explicit(self) -> None:
+        warn_transport = _StageTransport(retracted_during=1)
+        warn_run, warn_events = _run_stage_case(profile="ab", transport=warn_transport, loadgen_delta=1)
+        self.assertEqual(warn_run.status, ExperimentStatus.FAILED)
+        self.assertTrue(warn_transport.monitor_reached.is_set())
+        self.assertEqual(self._tripped(warn_events), [])
+        retracted_warns = [e for e in warn_events if e.get("type") == "retracted_warn"]
+        self.assertEqual(len(retracted_warns), 1)
+        self.assertEqual(retracted_warns[0].get("retracted_delta"), 1)
+        stage = (warn_run.summary or {}).get("stages", [])[0]
+        self.assertEqual(stage.get("gate_verdict"), "FAIL")
+
+        abort_transport = _StageTransport(retracted_during=1)
+        abort_run, abort_events = _run_stage_case(
+            profile="ab",
+            transport=abort_transport,
+            loadgen_delta=1,
+            extra_params={"execution_policy": {"retracted_delta_abort_max": 0}},
+        )
+        self.assertEqual(abort_run.status, ExperimentStatus.FAILED)
+        self.assertTrue(any(reason.startswith("RETRACTED_DELTA:") for reason in self._tripped(abort_events)))
 
     def test_explicit_acceptance_tolerance_bounds_live_abort_and_gate(self) -> None:
         allowed_transport = _StageTransport(retracted_during=2)
@@ -512,15 +534,31 @@ class OrchestratorIntentAndProbeTest(unittest.TestCase):
         allowed_stage = (allowed_run.summary or {}).get("stages", [])[0]
         self.assertEqual(allowed_stage.get("gate_verdict"), "PASS")
 
-        over_transport = _StageTransport(retracted_during=3)
-        over_run, over_events = _run_stage_case(
+        over_warn_transport = _StageTransport(retracted_during=3)
+        over_warn_run, over_warn_events = _run_stage_case(
             profile="ab",
-            transport=over_transport,
+            transport=over_warn_transport,
             loadgen_delta=3,
             extra_params={"acceptance_criteria": {"retracted_delta_max": 2}},
         )
-        self.assertEqual(over_run.status, ExperimentStatus.FAILED)
-        self.assertTrue(any(reason.startswith("RETRACTED_DELTA:") for reason in self._tripped(over_events)))
+        self.assertEqual(over_warn_run.status, ExperimentStatus.FAILED)
+        self.assertEqual(self._tripped(over_warn_events), [])
+        self.assertEqual(len([e for e in over_warn_events if e.get("type") == "retracted_warn"]), 1)
+        over_warn_stage = (over_warn_run.summary or {}).get("stages", [])[0]
+        self.assertEqual(over_warn_stage.get("gate_verdict"), "FAIL")
+
+        over_abort_transport = _StageTransport(retracted_during=3)
+        over_abort_run, over_abort_events = _run_stage_case(
+            profile="ab",
+            transport=over_abort_transport,
+            loadgen_delta=3,
+            extra_params={
+                "acceptance_criteria": {"retracted_delta_max": 2},
+                "execution_policy": {"retracted_delta_abort_max": 2},
+            },
+        )
+        self.assertEqual(over_abort_run.status, ExperimentStatus.FAILED)
+        self.assertTrue(any(reason.startswith("RETRACTED_DELTA:") for reason in self._tripped(over_abort_events)))
 
     def test_explicit_execution_policy_can_reenable_live_abort_on_eviction(self) -> None:
         transport = _StageTransport(retracted_during=3)
