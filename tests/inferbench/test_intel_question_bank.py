@@ -377,7 +377,9 @@ def test_sanitizer_and_scorer_keep_difficulty_and_suite_version() -> None:
     assert record["suite_version"] == INTEL_SUITE_VERSION
 
     scored = IntelSandboxScorer().score_intel_records(sanitized["records"], source_sha256=SHA)
-    assert scored["dimensions"] == {"general_reasoning": {"total": 1, "passed": 1}}
+    assert scored["dimensions"] == {
+        "general_reasoning": {"total": 1, "passed": 1, "pass_rate": 1.0}
+    }
     assert scored["dimension_labels"] == {"general_reasoning": "通用推理"}
     assert scored["difficulty_breakdown"]["hard"] == {"total": 1, "passed": 1, "pass_rate": 1.0}
     assert scored["suite_versions"] == [INTEL_SUITE_VERSION]

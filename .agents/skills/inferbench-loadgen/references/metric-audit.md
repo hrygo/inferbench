@@ -22,6 +22,7 @@
 - 当前 httpx 实现中，`warmup_requests > 0` 会生成合成 warmup probe：只保留模型/生成参数，消息内容替换为按长度生成的独立文本，不复用正式测量 prompt 或测量前缀；其并发受 `spec.concurrency` 限制。warmup 不写 trace、不计入请求/token 汇总，也不预置测量前缀缓存；耗时单列在 `extra.warmup_sec`。
 - 测量窗口取测量段第一条 trace 的 `ts_start_ns` 到最后一笔的 `ts_end_ns`；`wall_sec`、`agg_output_tps = total_out_tokens / wall_sec` 与 `goodput_rps = compliant / wall_sec` 共享同一 trace span（不足 1ms 或没有 trace 时回退到测量段单调时钟）。`warmup_sec` 不计入分母。
 - cold/warm 不由 planned 的 `is_cold`、计划序号或 template 名推导：只使用响应 `usage` 提供的真实 cache-hit 证据（`prompt_tokens_details.cached_tokens`、`input_tokens_details.cached_tokens`、`prompt_cache_hit_tokens` 等），每条 trace 记录 `cache_hit_tokens` 与 `cache_hit_rate`。`cached_tokens == 0` 记 cold，`> 0` 记 warm；无 usage 证据的 trace 计入 unknown 且不进入 `ttft_cold_p95_ms` / `ttft_warm_p95_ms`。`extra.cold_warm_evidence` 给出 cold/warm/unknown 计数，只有 cold/warm 都有证据时才产生 `cold_vs_warm_speedup`。
+- 旧版本落盘的 `requests.jsonl.gz` 若不含 `cache_hit_tokens` 字段，回溯重算时将按“无证据”处理，不产生 `cold_vs_warm_speedup`。
 
 ## 4. 指标语义核对
 

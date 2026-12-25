@@ -7,7 +7,8 @@ import copy
 import hashlib
 import io
 import json
-import re
+import queue
+import secrets
 import tarfile
 import threading
 import time
@@ -49,6 +50,12 @@ from inferbench.adapters.loadgen.runtime_routing import (
     attach_routing_metadata,
     prepare_runtime_executor,
 )
+from inferbench.adapters.loadgen.soak_runtime import SoakSessionState
+from inferbench.adapters.loadgen.validators import (
+    run_registered_validator,
+    validate_json_schema_responses,
+    validate_tool_call_responses,
+)
 from inferbench.domain.calculators import percentile
 from inferbench.domain.intelligence import normalize_intel_dimension
 from inferbench.domain.models import (
@@ -80,6 +87,34 @@ class PlannedRequest:
     turn_idx: int = 0
     is_cold: bool = True
     extra: dict[str, Any] = field(default_factory=dict)
+    causal_group_key: str = ""
+
+
+def _has_causal_groups(planned: list[PlannedRequest]) -> bool:
+    seen: dict[str, int] = {}
+    for req in planned:
+        key = str(getattr(req, "causal_group_key", "") or "").strip()
+        if not key:
+            continue
+        seen[key] = seen.get(key, 0) + 1
+        if seen[key] > 1:
+            return True
+    return False
+
+
+def _build_causal_queues(
+    planned: list[PlannedRequest],
+) -> tuple[list[str], dict[str, deque[tuple[int, PlannedRequest]]]]:
+    order: list[str] = []
+    queues: dict[str, deque[tuple[int, PlannedRequest]]] = {}
+    for seq, req in enumerate(planned):
+        raw_key = req.causal_group_key.strip()
+        gkey = f"grp:{raw_key}" if raw_key else f"solo:{seq}"
+        if gkey not in queues:
+            queues[gkey] = deque()
+            order.append(gkey)
+        queues[gkey].append((seq, req))
+    return order, queues
 
 
 ProfileBuilder = Callable[[StageSpec], list[PlannedRequest]]
@@ -293,37 +328,6 @@ def _measured_trace_span_sec(traces: list[RequestTraceRecord]) -> float | None:
     return span_sec if span_sec > 0 else None
 
 
-_JSON_FENCE_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL | re.IGNORECASE)
-
-
-def _strip_code_fence(raw_text: str) -> str:
-    txt = raw_text.strip()
-    if txt.startswith("```"):
-        lines = txt.splitlines()
-        if len(lines) >= 2 and lines[-1].strip().startswith("```"):
-            return "\n".join(lines[1:-1]).strip()
-    for block in _JSON_FENCE_BLOCK_RE.findall(txt):
-        candidate = block.strip()
-        if candidate:
-            return candidate
-    return txt
-
-
-def _loads_json_response(raw_text: str) -> Any:
-    """Parse a JSON response tolerating Markdown fences and surrounding prose."""
-    text = _strip_code_fence(raw_text)
-    try:
-        return json.loads(text)
-    except (ValueError, TypeError):
-        pass
-    start, end = text.find("{"), text.rfind("}")
-    if 0 <= start < end:
-        try:
-            return json.loads(text[start : end + 1])
-        except (ValueError, TypeError):
-            pass
-    raise ValueError("response is not valid JSON")
-
 
 _STREAM_OPTIONS_REJECT_HINTS: tuple[str, ...] = (
     "stream_options",
@@ -405,21 +409,35 @@ def _clone_for_cycle(req: PlannedRequest, cycle: int) -> PlannedRequest:
         turn_idx=req.turn_idx,
         is_cold=False,
         extra=req.extra,
+        causal_group_key=f"{req.causal_group_key}_c{cycle}" if req.causal_group_key else "",
     )
 
 
-def _build_warmup_requests(planned: list[PlannedRequest], count: int) -> list[PlannedRequest]:
-    """Build synthetic warmup probes with no measured prompt content or prefix."""
+def _build_warmup_requests(
+    planned: list[PlannedRequest],
+    count: int,
+    *,
+    use_cache_salt: bool = False,
+) -> list[PlannedRequest]:
+    """Build synthetic warmup probes with unique high-entropy content and no measured prompt/prefix."""
+    from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus
 
     out: list[PlannedRequest] = []
     for ordinal in range(max(0, min(int(count), len(planned)))):
         req = planned[ordinal]
         payload = copy.deepcopy(req.payload)
-        target_chars = max(64, min(262_144, int(req.prompt_tokens_est or 0) * 4))
-        marker = f"[inferbench warmup probe {ordinal}]"
-        filler = f" warmup-{ordinal} synthetic independent context."
-        need = max(0, target_chars - len(marker))
-        content = marker + (filler * (need // len(filler) + 1))[:need]
+        salt_hex = secrets.token_hex(8)
+        target_tokens = max(16, min(65_536, int(req.prompt_tokens_est or 0)))
+        marker = f"[inferbench warmup probe {ordinal} salt={salt_hex}]\n"
+        corpus = build_deterministic_corpus(
+            target_tokens + 24,
+            seed=1000 + ordinal,
+            salt=f"warmup-{ordinal}-{salt_hex}",
+            domain="prose",
+        )
+        # Drop the corpus snapshot header so synthetic warmups share no framing with measured prompts.
+        corpus_body = corpus.split("\n", 1)[1] if "\n" in corpus else corpus
+        content = marker + corpus_body[: max(0, target_tokens * 4 - len(marker))]
         if isinstance(payload.get("messages"), list):
             payload["messages"] = [{"role": "user", "content": content}]
         elif isinstance(payload.get("prompt"), str):
@@ -427,6 +445,8 @@ def _build_warmup_requests(planned: list[PlannedRequest], count: int) -> list[Pl
         else:
             payload["messages"] = [{"role": "user", "content": content}]
         payload.pop("system", None)
+        if use_cache_salt:
+            payload["cache_salt"] = f"warmup-{ordinal}-{salt_hex}"
         out.append(
             PlannedRequest(
                 req_id=f"{req.req_id}__warmup_{ordinal}",
@@ -806,6 +826,7 @@ class HttpxAsyncLoadGen:
             and duration_sec <= 0
             and request_rate <= 0
             and int(spec.extra_params.get("warmup_requests", 0) or 0) <= 0
+            and not _has_causal_groups(planned)
         )
         if can_mp:
             chunks = _partition_requests(planned, workers)
@@ -1000,51 +1021,8 @@ class HttpxAsyncLoadGen:
         cb = CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15)) if extra.get("circuit_breaker_threshold") else None
         pacer = self._build_pacer(spec)
 
-        resume_mode = str(extra.get("resume_mode", "fresh") or "fresh").strip().lower()
-        checkpoint_every_requests = max(1, int(extra.get("checkpoint_every_requests", 25) or 25))
-        checkpoint_every_sec = max(0.5, float(extra.get("checkpoint_every_sec", 15.0) or 15.0))
         measure_lag = bool(extra.get("measure_event_loop_lag", False))
-        start_seq = 0
-        prior_elapsed_sec = 0.0
-        prior_last_req_id = ""
-        resumed_from_checkpoint = False
-        checkpoint_mismatch = ""
-        if duration_sec > 0 and checkpoint_store is not None:
-            if resume_mode == "resume":
-                prior_cp = checkpoint_store.load()
-                if prior_cp is not None:
-                    cp_stage = str(prior_cp.get("stage_name") or "").strip()
-                    cp_profile = str(prior_cp.get("profile") or "").strip()
-                    if (cp_stage and cp_stage != spec.stage_name) or (cp_profile and cp_profile != spec.profile):
-                        checkpoint_mismatch = (
-                            f"checkpoint stage/profile ({cp_stage}/{cp_profile}) "
-                            f"does not match ({spec.stage_name}/{spec.profile})"
-                        )
-                    else:
-                        expected_fields: dict[str, Any] = {
-                            "model": spec.model,
-                            "concurrency": int(spec.concurrency),
-                            "prompt_tokens": int(spec.prompt_tokens),
-                            "max_tokens": int(spec.max_tokens),
-                            "target_urls": sorted(str(u) for u in spec.target_urls),
-                            "duration_sec": round(duration_sec, 3),
-                            "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
-                        }
-                        mismatched = [
-                            key for key, expected in expected_fields.items()
-                            if key in prior_cp and prior_cp[key] != expected
-                        ]
-                        if mismatched:
-                            checkpoint_mismatch = (
-                                "checkpoint workload mismatch: " + ", ".join(sorted(mismatched))
-                            )
-                        else:
-                            start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
-                            prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
-                            prior_last_req_id = str(prior_cp.get("last_req_id") or "")
-                            resumed_from_checkpoint = True
-            else:
-                checkpoint_store.clear()
+        soak_state = SoakSessionState(spec=spec, duration_sec=duration_sec, checkpoint_store=checkpoint_store)
 
         headers = {"Content-Type": "application/json"}
         api_key = str(extra.get("api_key") or "").strip()
@@ -1064,71 +1042,17 @@ class HttpxAsyncLoadGen:
         reasoning_toks = 0
         total_comp_toks = 0
         token_lock = threading.Lock()
-        cp_lock = threading.Lock()
         cp_io_lock = asyncio.Lock()
-        watermark_lock = threading.Lock()
-        completed_seqs: set[int] = set()
-        next_seq_box = [start_seq]
-
-        def _mark_seq_done(seq_no: int) -> None:
-            with watermark_lock:
-                completed_seqs.add(int(seq_no))
-                while next_seq_box[0] in completed_seqs:
-                    next_seq_box[0] += 1
-
-        cp_state: dict[str, Any] = {
-            "saves": 0,
-            "last_save_t": time.monotonic(),
-            "last_save_count": 0,
-            "last_req_id": prior_last_req_id,
-        }
         stream_options_state: dict[str, Any] = {"disabled": False, "fallback_count": 0}
-        idx_box = [start_seq]
-        already_completed = resumed_from_checkpoint and duration_sec > 0 and prior_elapsed_sec >= duration_sec
-        remaining_duration = max(0.0, duration_sec - prior_elapsed_sec) if resumed_from_checkpoint else duration_sec
-        deadline = (time.monotonic() + remaining_duration) if duration_sec > 0 else 0.0
+        idx_box = [soak_state.start_seq]
+        already_completed = soak_state.already_completed
+        deadline = (time.monotonic() + soak_state.remaining_duration_sec) if duration_sec > 0 else 0.0
         local_stop = threading.Event()
         lag_summary: dict[str, Any] | None = None
 
         async def _maybe_save_checkpoint(*, force: bool = False, last_req_id: str = "") -> None:
-            if duration_sec <= 0 or checkpoint_store is None:
-                return
-            now_cp = time.monotonic()
-            payload: dict[str, Any] | None = None
-            with cp_lock:
-                if last_req_id:
-                    cp_state["last_req_id"] = last_req_id
-                if not force:
-                    due_count = acc.count > 0 and (
-                        acc.count - int(cp_state["last_save_count"])
-                    ) >= checkpoint_every_requests
-                    due_time = (now_cp - float(cp_state["last_save_t"])) >= checkpoint_every_sec
-                    if not (due_count or due_time):
-                        return
-                elapsed_total = round(prior_elapsed_sec + max(0.0, now_cp - acc.t0), 2)
-                payload = {
-                    "stage_name": spec.stage_name,
-                    "profile": spec.profile,
-                    "resume_mode": resume_mode,
-                    "next_seq": next_seq_box[0],
-                    "model": spec.model,
-                    "concurrency": int(spec.concurrency),
-                    "prompt_tokens": int(spec.prompt_tokens),
-                    "max_tokens": int(spec.max_tokens),
-                    "target_urls": sorted(str(u) for u in spec.target_urls),
-                    "duration_sec": round(duration_sec, 3),
-                    "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
-                    "elapsed_sec": elapsed_total,
-                    "completed_count": acc.count,
-                    "ok_count": acc.ok_count,
-                    "error_count": acc.error_count,
-                    "total_out_tokens": acc.total_out_tokens,
-                    "last_req_id": cp_state["last_req_id"],
-                }
-                cp_state["saves"] = int(cp_state["saves"]) + 1
-                cp_state["last_save_t"] = now_cp
-                cp_state["last_save_count"] = acc.count
-            if payload is not None:
+            payload = soak_state.prepare_checkpoint_payload(acc=acc, force=force, last_req_id=last_req_id)
+            if payload is not None and checkpoint_store is not None:
                 async with cp_io_lock:
                     await asyncio.to_thread(checkpoint_store.save, payload)
 
@@ -1138,7 +1062,11 @@ class HttpxAsyncLoadGen:
             async with httpx2.AsyncClient(timeout=timeout, limits=limits) as client:
                 if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned:
                     warmup_started = time.monotonic()
-                    w_reqs = _build_warmup_requests(planned, min(warmup_n, len(planned)))
+                    w_reqs = _build_warmup_requests(
+                        planned,
+                        min(warmup_n, len(planned)),
+                        use_cache_salt=bool(extra.get("warmup_use_cache_salt", False)),
+                    )
                     warmup_sem = asyncio.Semaphore(conc)
 
                     async def _warmup_one(w: PlannedRequest) -> None:
@@ -1162,11 +1090,58 @@ class HttpxAsyncLoadGen:
                     warmup_sec = max(0.0, time.monotonic() - warmup_started)
                 measurement_started = time.monotonic()
                 if duration_sec > 0:
-                    deadline = measurement_started + max(0.0, duration_sec - prior_elapsed_sec)
+                    deadline = measurement_started + soak_state.remaining_duration_sec
                 acc.t0 = measurement_started
+                use_causal = duration_sec <= 0 and _has_causal_groups(planned)
+
+                async def _dispatch_one(seq: int, req: PlannedRequest) -> bool:
+                    nonlocal reasoning_toks, total_comp_toks
+                    if pacer is not None:
+                        delay = pacer.reserve_delay()
+                        if delay > 0:
+                            await asyncio.sleep(delay)
+                    if stop_ev.is_set() or local_stop.is_set():
+                        return False
+                    pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
+                    if pause_ms > 0 and req.turn_idx > 0:
+                        await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
+                    with acc.lock:
+                        acc.in_flight += 1
+                    try:
+                        tr, r_tok = await self._send_one_httpx(
+                            client,
+                            req,
+                            headers,
+                            stop_ev=stop_ev,
+                            captured_responses=captured_responses,
+                            max_retry=max_retry,
+                            extra_params=extra,
+                            stream_options_state=stream_options_state,
+                            executor=executor,
+                        )
+                    finally:
+                        with acc.lock:
+                            acc.in_flight = max(0, acc.in_flight - 1)
+                    with token_lock:
+                        reasoning_toks += r_tok
+                        total_comp_toks += tr.completion_tokens
+                    acc.record(tr)
+                    soak_state.mark_seq_done(seq)
+                    if trace_writer is not None:
+                        trace_writer.append(tr)
+                    else:
+                        collected.append(tr)
+                    await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
+                    if cb is not None:
+                        if not tr.error_code and 200 <= tr.http_status < 300:
+                            cb.record_success()
+                        elif tr.error_code != "ABORTED" and cb.record_failure():
+                            local_stop.set()
+                            stop_ev.set()
+                            return False
+                    return True
 
                 async def _worker() -> None:
-                    nonlocal reasoning_toks, total_comp_toks
                     while not stop_ev.is_set() and not local_stop.is_set():
                         if duration_sec > 0:
                             if time.monotonic() >= deadline or not planned:
@@ -1180,50 +1155,8 @@ class HttpxAsyncLoadGen:
                                 break
                             idx_box[0] += 1
                             req = planned[seq]
-
-                        if pacer is not None:
-                            delay = pacer.reserve_delay()
-                            if delay > 0:
-                                await asyncio.sleep(delay)
-                        if stop_ev.is_set() or local_stop.is_set():
+                        if not await _dispatch_one(seq, req):
                             break
-                        pause_ms = int(req.extra.get("tool_pause_ms", 0) or 0)
-                        if pause_ms > 0 and req.turn_idx > 0:
-                            await asyncio.sleep(min(pause_ms, 5000) / 1000.0)
-                        with acc.lock:
-                            acc.in_flight += 1
-                        try:
-                            tr, r_tok = await self._send_one_httpx(
-                                client,
-                                req,
-                                headers,
-                                stop_ev=stop_ev,
-                                captured_responses=captured_responses,
-                                max_retry=max_retry,
-                                extra_params=extra,
-                                stream_options_state=stream_options_state,
-                                executor=executor,
-                            )
-                        finally:
-                            with acc.lock:
-                                acc.in_flight = max(0, acc.in_flight - 1)
-                        with token_lock:
-                            reasoning_toks += r_tok
-                            total_comp_toks += tr.completion_tokens
-                        acc.record(tr)
-                        _mark_seq_done(seq)
-                        if trace_writer is not None:
-                            trace_writer.append(tr)
-                        else:
-                            collected.append(tr)
-                        await _maybe_save_checkpoint(force=False, last_req_id=req.req_id)
-                        if cb is not None:
-                            if not tr.error_code and 200 <= tr.http_status < 300:
-                                cb.record_success()
-                            elif tr.error_code != "ABORTED" and cb.record_failure():
-                                local_stop.set()
-                                stop_ev.set()
-                                break
 
                 lag_monitor = (
                     EventLoopLagMonitor(interval_sec=float(extra.get("event_loop_lag_interval_sec", 0.02) or 0.02))
@@ -1233,8 +1166,44 @@ class HttpxAsyncLoadGen:
                 if lag_monitor is not None:
                     lag_monitor.start()
                 try:
-                    worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
-                    await asyncio.gather(*(_worker() for _ in range(worker_n)))
+                    if use_causal:
+                        group_order, group_queues = _build_causal_queues(planned)
+                        ready_q: asyncio.Queue[str | None] = asyncio.Queue()
+                        for gkey in group_order:
+                            ready_q.put_nowait(gkey)
+                        worker_n = max(1, min(conc, len(group_order)))
+                        remaining = [len(planned)]
+
+                        def _signal_done() -> None:
+                            for _ in range(worker_n):
+                                ready_q.put_nowait(None)
+
+                        async def _causal_worker() -> None:
+                            while not stop_ev.is_set() and not local_stop.is_set():
+                                if remaining[0] <= 0:
+                                    break
+                                try:
+                                    gkey = await asyncio.wait_for(ready_q.get(), timeout=0.2)
+                                except asyncio.TimeoutError:
+                                    continue
+                                if gkey is None:
+                                    break
+                                q = group_queues[gkey]
+                                if not q:
+                                    continue
+                                seq, req = q.popleft()
+                                ok_cont = await _dispatch_one(seq, req)
+                                remaining[0] -= 1
+                                if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
+                                    _signal_done()
+                                    break
+                                if q:
+                                    ready_q.put_nowait(gkey)
+
+                        await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))
+                    else:
+                        worker_n = max(1, min(conc, len(planned) if duration_sec <= 0 else conc))
+                        await asyncio.gather(*(_worker() for _ in range(worker_n)))
                 finally:
                     measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
                     if lag_monitor is not None:
@@ -1262,20 +1231,8 @@ class HttpxAsyncLoadGen:
             meta["soak_windows"] = windows
             meta["soak_drift"] = drift
             meta["_stream_stats"] = acc
-            if checkpoint_store is not None:
-                cp_meta_out: dict[str, Any] = {
-                    "path": str(checkpoint_store.path),
-                    "resume_mode": resume_mode,
-                    "resumed": resumed_from_checkpoint,
-                    "already_completed": already_completed,
-                    "start_seq": start_seq,
-                    "next_seq": next_seq_box[0],
-                    "prior_elapsed_sec": round(prior_elapsed_sec, 2),
-                    "evidence_scope": "post_resume_segment" if resumed_from_checkpoint else "full",
-                    "saved_count": int(cp_state["saves"]),
-                }
-                if checkpoint_mismatch:
-                    cp_meta_out["checkpoint_mismatch"] = checkpoint_mismatch
+            cp_meta_out = soak_state.build_meta()
+            if cp_meta_out is not None:
                 meta["soak_checkpoint"] = cp_meta_out
         if stop_ev.is_set() and not (cb and cb.tripped) and duration_sec <= 0:
             seen_ids = {t.req_id for t in collected}
@@ -1460,56 +1417,23 @@ class HttpxAsyncLoadGen:
         duration_sec = max(0.0, float(extra.get("duration_sec", 0.0) or 0.0))
         window_sec = max(5.0, float(extra.get("window_sec", 60.0) or 60.0))
         pacer = self._build_pacer(spec)
+        cb = (
+            CircuitBreaker(int(extra.get("circuit_breaker_threshold", 15) or 15))
+            if extra.get("circuit_breaker_threshold")
+            else None
+        )
+        local_stop = threading.Event()
         warmup_n = max(0, int(extra.get("warmup_requests", 0) or 0))
         warmup_reqs = (
-            _build_warmup_requests(planned, min(warmup_n, len(planned)))
+            _build_warmup_requests(
+                planned,
+                min(warmup_n, len(planned)),
+                use_cache_salt=bool(extra.get("warmup_use_cache_salt", False)),
+            )
             if warmup_n > 0 and spec.profile not in ("env_probe", "intel") and planned
             else []
         )
-        resume_mode = str(extra.get("resume_mode", "fresh") or "fresh").strip().lower()
-        checkpoint_every_requests = max(1, int(extra.get("checkpoint_every_requests", 25) or 25))
-        checkpoint_every_sec = max(0.5, float(extra.get("checkpoint_every_sec", 15.0) or 15.0))
-        start_seq = 0
-        prior_elapsed_sec = 0.0
-        prior_last_req_id = ""
-        resumed_from_checkpoint = False
-        checkpoint_mismatch = ""
-        if duration_sec > 0 and checkpoint_store is not None:
-            if resume_mode == "resume":
-                prior_cp = checkpoint_store.load()
-                if prior_cp is not None:
-                    cp_stage = str(prior_cp.get("stage_name") or "").strip()
-                    cp_profile = str(prior_cp.get("profile") or "").strip()
-                    if (cp_stage and cp_stage != spec.stage_name) or (cp_profile and cp_profile != spec.profile):
-                        checkpoint_mismatch = (
-                            f"checkpoint stage/profile ({cp_stage}/{cp_profile}) "
-                            f"does not match ({spec.stage_name}/{spec.profile})"
-                        )
-                    else:
-                        expected_fields: dict[str, Any] = {
-                            "model": spec.model,
-                            "concurrency": int(spec.concurrency),
-                            "prompt_tokens": int(spec.prompt_tokens),
-                            "max_tokens": int(spec.max_tokens),
-                            "target_urls": sorted(str(u) for u in spec.target_urls),
-                            "duration_sec": round(duration_sec, 3),
-                            "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
-                        }
-                        mismatched = [
-                            key for key, expected in expected_fields.items()
-                            if key in prior_cp and prior_cp[key] != expected
-                        ]
-                        if mismatched:
-                            checkpoint_mismatch = (
-                                "checkpoint workload mismatch: " + ", ".join(sorted(mismatched))
-                            )
-                        else:
-                            start_seq = max(0, int(prior_cp.get("next_seq", 0) or 0))
-                            prior_elapsed_sec = max(0.0, float(prior_cp.get("elapsed_sec", 0.0) or 0.0))
-                            prior_last_req_id = str(prior_cp.get("last_req_id") or "")
-                            resumed_from_checkpoint = True
-            else:
-                checkpoint_store.clear()
+        soak_state = SoakSessionState(spec=spec, duration_sec=duration_sec, checkpoint_store=checkpoint_store)
         totals_lock = threading.Lock()
         totals = {
             "comp": 0,
@@ -1650,7 +1574,7 @@ class HttpxAsyncLoadGen:
             assert last_tr is not None
             return last_tr
 
-        already_completed = resumed_from_checkpoint and duration_sec > 0 and prior_elapsed_sec >= duration_sec
+        already_completed = soak_state.already_completed
         acc = (
             _LiveAccumulator(
                 total_est=len(planned),
@@ -1659,66 +1583,25 @@ class HttpxAsyncLoadGen:
                 progress_cb=progress_cb,
                 prior_elapsed_sec=0.0,
             )
-            if duration_sec > 0
+            if (duration_sec > 0 or progress_cb is not None)
             else None
         )
-        cp_lock = threading.Lock()
-        watermark_lock = threading.Lock()
-        completed_seqs: set[int] = set()
-        next_seq_box = [start_seq]
+        idx_box = [soak_state.start_seq]
 
-        def _mark_seq_done(seq_no: int) -> None:
-            with watermark_lock:
-                completed_seqs.add(int(seq_no))
-                while next_seq_box[0] in completed_seqs:
-                    next_seq_box[0] += 1
-        cp_state: dict[str, Any] = {
-            "saves": 0,
-            "last_save_t": time.monotonic(),
-            "last_save_count": 0,
-            "last_req_id": prior_last_req_id,
-        }
-        idx_box = [start_seq]
+        def _record_cb(tr: RequestTraceRecord) -> bool:
+            if cb is None:
+                return True
+            if not tr.error_code and 200 <= tr.http_status < 300:
+                cb.record_success()
+                return True
+            if tr.error_code != "ABORTED" and cb.record_failure():
+                local_stop.set()
+                stop_ev.set()
+                return False
+            return True
 
         def _maybe_save_urllib_cp(*, force: bool = False, last_req_id: str = "") -> None:
-            if duration_sec <= 0 or checkpoint_store is None or acc is None:
-                return
-            now_cp = time.monotonic()
-            with cp_lock:
-                if last_req_id:
-                    cp_state["last_req_id"] = last_req_id
-                if not force:
-                    due_count = acc.count > 0 and (
-                        acc.count - int(cp_state["last_save_count"])
-                    ) >= checkpoint_every_requests
-                    due_time = (now_cp - float(cp_state["last_save_t"])) >= checkpoint_every_sec
-                    if not (due_count or due_time):
-                        return
-                elapsed_total = round(prior_elapsed_sec + max(0.0, now_cp - acc.t0), 2)
-                checkpoint_store.save(
-                    {
-                    "stage_name": spec.stage_name,
-                    "profile": spec.profile,
-                    "resume_mode": resume_mode,
-                    "next_seq": next_seq_box[0],
-                    "model": spec.model,
-                    "concurrency": int(spec.concurrency),
-                    "prompt_tokens": int(spec.prompt_tokens),
-                    "max_tokens": int(spec.max_tokens),
-                    "target_urls": sorted(str(u) for u in spec.target_urls),
-                    "duration_sec": round(duration_sec, 3),
-                    "request_rate": float(extra.get("request_rate", 0.0) or 0.0),
-                    "elapsed_sec": elapsed_total,
-                    "completed_count": acc.count,
-                    "ok_count": acc.ok_count,
-                    "error_count": acc.error_count,
-                    "total_out_tokens": acc.total_out_tokens,
-                        "last_req_id": cp_state["last_req_id"],
-                    }
-                )
-                cp_state["saves"] = int(cp_state["saves"]) + 1
-                cp_state["last_save_t"] = now_cp
-                cp_state["last_save_count"] = acc.count
+            soak_state.save_sync(acc=acc, force=force, last_req_id=last_req_id)
 
         traces: list[RequestTraceRecord] = []
         warmup_sec = 0.0
@@ -1733,37 +1616,129 @@ class HttpxAsyncLoadGen:
             if acc is not None:
                 acc.t0 = measurement_started
             if duration_sec > 0 and acc is not None:
-                remaining_duration = max(0.0, duration_sec - prior_elapsed_sec) if resumed_from_checkpoint else duration_sec
-                deadline = time.monotonic() + remaining_duration
+                deadline = time.monotonic() + soak_state.remaining_duration_sec
                 seq_lock = threading.Lock()
 
                 def _soak_worker() -> None:
-                    while not stop_ev.is_set():
+                    while not stop_ev.is_set() and not local_stop.is_set():
                         if time.monotonic() >= deadline or not planned:
                             break
                         with seq_lock:
                             seq = idx_box[0]
                             idx_box[0] += 1
                         req = _clone_for_cycle(planned[seq % len(planned)], seq // len(planned))
-                        tr = _send_one(req, record_trace=True)
+                        with acc.lock:
+                            acc.in_flight += 1
+                        try:
+                            tr = _send_one(req, record_trace=True)
+                        finally:
+                            with acc.lock:
+                                acc.in_flight = max(0, acc.in_flight - 1)
                         acc.record(tr)
-                        _mark_seq_done(seq)
+                        soak_state.mark_seq_done(seq)
                         if trace_writer is None:
                             with seq_lock:
                                 traces.append(tr)
                         _maybe_save_urllib_cp(force=False, last_req_id=req.req_id)
+                        if not _record_cb(tr):
+                            break
 
                 with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
                     futs = [pool.submit(_soak_worker) for _ in range(max(1, spec.concurrency))]
                     for fut in futs:
                         fut.result()
                 _maybe_save_urllib_cp(force=True)
+            elif _has_causal_groups(planned):
+                group_order, group_queues = _build_causal_queues(planned)
+                ready_q: queue.Queue[str | None] = queue.Queue()
+                for gkey in group_order:
+                    ready_q.put(gkey)
+                worker_n = max(1, min(spec.concurrency, len(group_order)))
+                state_lock = threading.Lock()
+                remaining = [len(planned)]
+
+                def _signal_done() -> None:
+                    for _ in range(worker_n):
+                        ready_q.put(None)
+
+                def _causal_urllib_worker() -> None:
+                    while not stop_ev.is_set() and not local_stop.is_set():
+                        with state_lock:
+                            if remaining[0] <= 0:
+                                break
+                        try:
+                            gkey = ready_q.get(timeout=0.2)
+                        except queue.Empty:
+                            continue
+                        if gkey is None:
+                            break
+                        q = group_queues[gkey]
+                        if not q:
+                            continue
+                        _seq, req = q.popleft()
+                        if acc is not None:
+                            with acc.lock:
+                                acc.in_flight += 1
+                        try:
+                            tr = _send_one(req, record_trace=True)
+                        finally:
+                            if acc is not None:
+                                with acc.lock:
+                                    acc.in_flight = max(0, acc.in_flight - 1)
+                        if acc is not None:
+                            acc.record(tr)
+                        with state_lock:
+                            traces.append(tr)
+                            remaining[0] -= 1
+                            done_all = remaining[0] <= 0
+                        ok_cont = _record_cb(tr)
+                        if not ok_cont or stop_ev.is_set() or local_stop.is_set() or done_all:
+                            _signal_done()
+                            break
+                        if q:
+                            ready_q.put(gkey)
+
+                with ThreadPoolExecutor(max_workers=worker_n) as pool:
+                    futs = [pool.submit(_causal_urllib_worker) for _ in range(worker_n)]
+                    for fut in futs:
+                        fut.result()
             else:
-                with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
-                    traces = list(pool.map(_send_one, planned))
+                seq_lock = threading.Lock()
+                local_idx = [0]
+
+                def _batch_worker() -> None:
+                    while not stop_ev.is_set() and not local_stop.is_set():
+                        with seq_lock:
+                            seq = local_idx[0]
+                            if seq >= len(planned):
+                                break
+                            local_idx[0] += 1
+                        req = planned[seq]
+                        if acc is not None:
+                            with acc.lock:
+                                acc.in_flight += 1
+                        try:
+                            tr = _send_one(req, record_trace=True)
+                        finally:
+                            if acc is not None:
+                                with acc.lock:
+                                    acc.in_flight = max(0, acc.in_flight - 1)
+                        if acc is not None:
+                            acc.record(tr)
+                        with seq_lock:
+                            traces.append(tr)
+                        if not _record_cb(tr):
+                            break
+
+                worker_n = max(1, min(spec.concurrency, len(planned) or 1))
+                with ThreadPoolExecutor(max_workers=worker_n) as pool:
+                    futs = [pool.submit(_batch_worker) for _ in range(worker_n)]
+                    for fut in futs:
+                        fut.result()
             measurement_wall_sec = max(0.0, time.monotonic() - measurement_started)
         meta: dict[str, Any] = {
             "transport": "urllib_threadpool",
+            "circuit_breaker_tripped": bool(cb and cb.tripped),
         }
         meta = attach_routing_metadata(meta, prepared)
         meta["warmup_sec"] = round(warmup_sec, 4)
@@ -1781,20 +1756,8 @@ class HttpxAsyncLoadGen:
             meta["soak_windows"] = windows
             meta["soak_drift"] = drift
             meta["_stream_stats"] = acc
-            if checkpoint_store is not None:
-                cp_meta_out: dict[str, Any] = {
-                    "path": str(checkpoint_store.path),
-                    "resume_mode": resume_mode,
-                    "resumed": resumed_from_checkpoint,
-                    "already_completed": already_completed,
-                    "start_seq": start_seq,
-                    "next_seq": next_seq_box[0],
-                    "prior_elapsed_sec": round(prior_elapsed_sec, 2),
-                    "evidence_scope": "post_resume_segment" if resumed_from_checkpoint else "full",
-                    "saved_count": int(cp_state["saves"]),
-                }
-                if checkpoint_mismatch:
-                    cp_meta_out["checkpoint_mismatch"] = checkpoint_mismatch
+            cp_meta_out = soak_state.build_meta()
+            if cp_meta_out is not None:
                 meta["soak_checkpoint"] = cp_meta_out
         return traces, meta
 
@@ -1945,41 +1908,11 @@ class HttpxAsyncLoadGen:
 
     @staticmethod
     def _validate_tool_call_responses(captured: dict[str, str]) -> dict[str, Any]:
-        total, valid_json, valid_schema = len(captured), 0, 0
-        for raw_text in captured.values():
-            try:
-                obj = _loads_json_response(raw_text)
-            except (ValueError, TypeError):
-                continue
-            valid_json += 1
-            if isinstance(obj, dict) and isinstance(obj.get("tool"), str) and bool(obj["tool"].strip()) and isinstance(obj.get("arguments"), dict):
-                valid_schema += 1
-        return {
-            "total": total, "valid_json_count": valid_json, "valid_schema_count": valid_schema,
-            "tool_call_valid_rate": round(valid_schema / total, 4) if total else 0.0,
-        }
+        return validate_tool_call_responses(captured)
 
     @staticmethod
     def _validate_json_schema_responses(captured: dict[str, str]) -> dict[str, Any]:
-        total, valid_json, valid_schema = len(captured), 0, 0
-        for raw_text in captured.values():
-            try:
-                obj = _loads_json_response(raw_text)
-            except (ValueError, TypeError):
-                continue
-            valid_json += 1
-            if (
-                isinstance(obj, dict)
-                and isinstance(obj.get("summary"), str)
-                and obj.get("severity") in ("low", "medium", "high")
-                and isinstance(obj.get("findings"), list)
-                and isinstance(obj.get("actions"), list)
-            ):
-                valid_schema += 1
-        return {
-            "total": total, "valid_json_count": valid_json, "valid_schema_count": valid_schema,
-            "schema_valid_rate": round(valid_schema / total, 4) if total else 0.0,
-        }
+        return validate_json_schema_responses(captured)
 
     @staticmethod
     def _aggregate(
@@ -2105,10 +2038,11 @@ class HttpxAsyncLoadGen:
                     }
                 extra_out["template_breakdown"] = breakdown
 
-        if spec.profile == "tool_call_gate" and captured_responses is not None:
-            extra_out["tool_call_validation"] = HttpxAsyncLoadGen._validate_tool_call_responses(captured_responses)
-        if spec.profile == "structured_json_constrained" and captured_responses is not None:
-            extra_out["schema_validation"] = HttpxAsyncLoadGen._validate_json_schema_responses(captured_responses)
+        validator_id = str(spec.extra_params.get("response_validator") or "").strip()
+        validated = run_registered_validator(spec.profile, captured_responses, validator_id=validator_id)
+        if validated is not None:
+            val_key, val_res = validated
+            extra_out[val_key] = val_res
 
         return NormalizedBenchResult(
             engine=LoadGenEngine.HTTPX, profile=spec.profile, load_mode=spec.load_mode, model=spec.model,

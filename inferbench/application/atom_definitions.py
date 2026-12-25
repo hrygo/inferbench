@@ -404,7 +404,17 @@ ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("IntelProfile", "IntelScorer"),
-        primary_metrics=("intel_pass_rate", "ok_count", "empty_content_count", "tag_leak_count"),
+        primary_metrics=(
+            "intel_score",
+            "pass_rate",
+            "passed_count",
+            "http_ok_count",
+            "coded_pass_rate",
+            "truncated_count",
+            "empty_content_count",
+            "think_tag_leak_count",
+            "dimensions",
+        ),
         tuning_knobs=("--quantization", "--kv-cache-dtype", "--speculative-algorithm"),
         stage_templates=(
             AtomStageTemplate(

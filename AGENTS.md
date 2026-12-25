@@ -1,101 +1,121 @@
-# AGENTS.md — InferBench
+# AGENTS.md — InferBench 仓库研发指南
 
-本文件面向在 InferBench 仓库及内网离线控制面环境工作的 AI Agent，记录仓库研发约定。面向 `inferbench-agent-skills.zip` 消费方的单一职责运行时子集维护在 [`.agents/AGENTS.md`](.agents/AGENTS.md)，其路由与运行时红线须与本文件同步；发布包、安装器与 Control API 分发运行时 `AGENTS.md` 时只读取该子集。
+本文件面向在 **InferBench 源码仓库**内开展开发、审查、测试、打包、发布与文档维护的 AI Agent。
 
-> **工作目录放置建议**：若您通过管理员分发的 `inferbench-agent-skills.zip` 接入 InferBench，建议将本 `AGENTS.md` 放到项目**工作目录根目录**（`./AGENTS.md`），并将其余技能目录解压至 `.agents/skills/`，以便本地 AI Agent 自动发现规则与全部技能。
+> **双 `AGENTS.md` 边界**：本文件只服务于**项目级工程研发**；面向线上控制面用户与管理员的独立运行时指南（环境初始化、`/v1/me` 角色分流、11 个 Skills 编排与运维安全红线）维护在 [`.agents/AGENTS.md`](.agents/AGENTS.md)（随 `inferbench-agent-skills.zip`、`/v1/agent/agents-md` 与发行包分发）。改动涉及运行时契约或技能时同步维护该文件，不要把运行时操作手册复制到本文件。
 
-## 1. 仓库定位与架构边界
+## 1. 系统架构与核心能力全景
 
-- **单一发行包**：根 `pyproject.toml`（动态版本来自 `inferbench.__version__`，当前 `1.4.1`；Python `>=3.12`，不强制依赖第三方库），提供 4 个 optional extra：`control`、`agent`、`analysis`、`dev`。
-- **Clean Architecture 四层**（依赖严格单向向内，由 `tests/inferbench/test_clean_architecture_boundaries.py` 静态守护）：
-  - `inferbench/domain/` — 纯领域模型、状态机、策略阈值、拓扑与计算器（零框架、零 I/O）
-  - `inferbench/ports/` — 结构性 `Protocol` 接口
-  - `inferbench/application/` — 用例编排（舰队、规划、原子目录、拓扑服务、可观测服务、离线分析）
-  - `inferbench/adapters/` — SQLite WAL、Hygon/Ascend 采集器、四引擎发压、导出、Vault/证据仓、分析、打包、v2 发布桥
-  - `inferbench/interfaces/` — `inferbench` CLI、Control API（HTTP/SSE）、Node Agent API、8 视图 Web UI、`tool_contract.json`
-- **统一全功能发行与离线导出副本**：
-  - **不区分部署区域且全平台 Agent capable**：canonical Release 只发布两架构 `inferbench-installer-<arch>-*.tar.gz`（各内嵌另一架构完整独立 Agent）与两架构 `inferbench-agent-<arch>-*.tar.gz`；这 4 个 Linux 包都完整携带控制面、节点代理、拓扑/可观测、完整离线分析、Evidence Vault、SQLite WAL Warehouse、`publication_bridge.py`、`cmd_evidence.py`、全部 11 个 Skills（含 `inferbench-study`、`inferbench-analysis`、`inferbench-admin`、`inferbench-onboarding`）、研发总说明 `AGENTS.md` 及运行时子集 `.agents/AGENTS.md`。Control 安装即自动预置 x86_64 + aarch64 两个完整 Agent，异构节点直接 `deploy-agent`；本地 legacy `offline-kit`/control 归档与 `.run` 不是发布资产。
-  - **脱敏待分析包副本导出**：支持导出脱敏分析包（`handback_v2`，`inferbench api export` / `download-export`），既可在本机分析，也可拷贝给他人或独立工作站复核入仓。
+InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU）的分布式大模型推理压测编排、多臂 A/B/N 对照实验（Study）、自动拓扑与可观测性、离线证据仓/防降智评测及内网离线交付平台。
 
-| 目录 | 职责 |
-|---|---|
-| `inferbench/` | 核心 Python 发行包（四层架构） |
-| `inferbench/interfaces/web_ui/` | 8 视图静态 Web UI（`overview` 总览 / `compose` 单次压测 / `studies` A/B/N 对照 / `runs` 实验记录 / `nodes` 算力节点 / `services` 推理服务 / `topology` 集群拓扑 / `activity` 实时动态） |
-| `inferbench/interfaces/dsh_skills/` | `tool_contract.json`（78 个工具：`tools` 72 + `node_deploy_tools` 6） |
-| `.agents/AGENTS.md` | 运行时 Agent 指南（技能路由与运行时红线，根 `AGENTS.md` 的子集；打包/分发为 `AGENTS.md`） |
-| `.agents/skills/` | 11 个 Agent Skills（`SKILL.md` + `agents/openai.yaml` + `references/`） |
-| `deploy/` | 统一安装器、systemd 模板、`inferbench-service.sh` 与 `deploy/k8s/` 本地仿真脚本 |
-| `tests/inferbench/` | 43 组离线单测与架构/契约同步门禁 |
-| `docs/` | 架构、部署、Agent Skills 总览与 `docs/assets/*.svg` |
+### 1.1 运行时三段架构
 
-## 2. 技能路由（Agent-First 并行约定）
+- **Control Plane（控制面）**：提供 HTTP/SSE Control API、零构建 8 视图 Web UI（`overview`/`compose`/`studies`/`runs`/`nodes`/`services`/`topology`/`activity`）、SQLite WAL 双库分离（业务库 `inferbench.db` + 遥测库 `telemetry.db`）、规划共享/执行独占租约看门狗、管理员/个人 Token RBAC，以及 `/v1/agent/*` 远程契约与 Skills 分发。
+- **Node Agent（节点执行面）**：运行于各算力节点，负责心跳与 5s 后台遥测采集（硬件单卡 + 容器 netns 内引擎 `/metrics`）、宿主机/容器/K8s 与 SGLang/vLLM/MindIE 拓扑发现、节点租约看门狗、近端发压（`local_agent`）及校验后脱离式自升级（`self-upgrade`）。
+- **Offline Analysis & Evidence Vault（离线分析与证据仓）**：消费脱敏分析包 `handback_v2`，经 `quarantine/` 验签与白名单脱敏后入内容寻址 `vault/` 与 SQLite WAL Warehouse，支持不可变修订与 `≤ 16 KiB` `tuning-evidence-publication/v2` 摘要发布。
 
-所有控制面与执行面动作均可脱离 UI，通过 `inferbench api <action>` 与 `tool_contract.json` 100% 完成。按任务意图加载对应技能：
+### 1.2 代码分层（Clean Architecture）
 
-| 意图 | 技能 | 职责域 |
+`inferbench/` 为单一 Python 发行包（根 `pyproject.toml`，Python `>=3.12`，核心零强制第三方依赖，`control`/`agent`/`analysis`/`dev` 四 extra），依赖**严格单向向内**（由 `test_clean_architecture_boundaries.py` AST 静态守护）：
+
+`domain/`（纯模型/状态机/策略，零框架零 I/O）← `ports/`（ISP `Protocol` 接口）← `application/`（用例编排）← `adapters/`（存储/采集/发压/分析/打包/传输）与 `interfaces/`（CLI/Control API/Agent API/Web UI/`tool_contract.json`）。
+
+### 1.3 六大核心能力
+
+1. **双模四引擎压测**：`remote` / `local_agent` × `httpx`（基于 `httpx2` 异步 SSE）/ `evalscope` / `sglang_bench` / `vllm_bench`；内置 24 Profile（+ `env_probe`，含多轮对话回放 `conversation_replay`）、19 原子实验、7 套场景配方、5 个预设。
+2. **多臂 A/B/N 对照（Study）**：支持 `two_arm_ab` / `multi_arm_matrix` / `ofat_orthogonal` / `multi_track_tournament`，涵盖声明式校验、Gate-0 Preflight、签名 `gate_token` 切臂门禁、Pareto/记分卡/Finals 及两阶段幂等采纳与回滚。
+3. **自动拓扑与全栈遥测**：Hygon/Ascend/NVIDIA 单卡传感器 + 引擎 `/metrics` + K8s/CRI/Docker/多端口 PID 聚合 + SGLang/vLLM/MindIE 并行与 PD 角色识别 + Union-Find 全局图 + `raw`/`1m`/`15m` 降采样与 15s 滑窗。
+4. **离线评测与防降智证据仓**：S0 环境审计、S1 六门禁、统一 500 题 8 维度智能评测、TP4 H1–H6 质量退化根因分诊与不可变证据发布。
+5. **内网离线交付与生命周期运维**：`x86_64`/`aarch64` 统一 `installer`（原样内嵌另一架构完整独立 Agent）与独立 `agent` 包、Apple Silicon 离线分析包、原地升级（静态备份 + 60s 自动回滚）与免 SSH 批量 Agent OTA（金丝雀/并发/CAS 排空/熔断）。
+6. **Agent-First 全入口对齐**：8 视图 Web UI、`inferbench` CLI、Control API 与 `tool_contract.json`（87 个工具）及 11 个 Agent Skills 100% 能力对齐。
+
+## 2. 核心主流程（端到端状态与数据流）
+
+1. **单次压测闭环**：节点注册/心跳/拓扑发现 → `compose`/`plan`（落 `DRAFT` 与共享 `plan_targets`，绝不发压）→ `confirm`（校验 `If-Match`/`Idempotency-Key`/`X-Actor` 并原子抢占全部目标节点独占租约）→ `RUNNING`（远端或节点近端发压 + 15s 滑窗双写 + HBM ≥ 95% 熔断监控）→ 释放租约 & 不可变归档 → 导出脱敏 `handback_v2`。
+2. **多臂 Study 闭环**：`study-create`/`study-validate`（DRAFT）→ 逐臂 Gate-0 Preflight → 签名 `gate_token` 切臂执行（复用真实 Experiment/Run）→ 可比性守卫 + Pareto/记分卡/Finals → 两阶段幂等采纳（`seal → publish`）或崩溃可恢复回滚。
+3. **离线分析与证据发布闭环**：`handback_v2` → `quarantine/` 路径校验/SHA-256 验签/白名单脱敏 → `vault/` + Warehouse 单事务提交 → 计算 S0/S1/500 题/TP4 并封板不可变修订 → 导出 `≤ 16 KiB` `tuning-evidence-publication/v2`。
+4. **交付与升级闭环**：两阶段 canonical 打包（先 `agent` 后 `installer` 原样内嵌 opposite `agent`）→ 控制面原地升级（`upgrade-readiness` 门禁 → 停服静态快照 → 切换 + 60s 看门狗/自动回滚）→ 批量 Agent OTA（`upgrade-plan` → 金丝雀 + CAS `drain_wait` → `self-upgrade` 验签与脱离式升级）。
+
+## 3. 仓库全局地图与深度真源
+
+| 路径 | 职责域 | 深度真源（按需加载） |
 |---|---|---|
-| 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 主控编排 |
-| Day-0 初始化、`.tar.gz`/源码安装、`dsh-client.env`、`inferbench-service`、`doctor --strict` | `inferbench-init` | Day-0 初始化 |
-| 节点注册/删除、包上传、SSH 预检与一键部署、自举命令、心跳/时钟漂移、S0 预检与租约 | `inferbench-fleet` | 舰队与租约 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/19 原子/7 配方/5 预设与离线边界 | `inferbench-loadgen` | 发压与配方 |
-| 已有实验导出快照的事后并发、吞吐/延迟口径复核与运行失败归因 | `inferbench-loadgen`（指标口径）+ `inferbench-qa`（ErrorEnvelope/失败分诊）；需入库/判分时叠加 `inferbench-analysis` | 实验事后诊断 |
-| 多臂 A/B/N 对照实验（Study）交互式追问与创建（实验想法或完整 Markdown 方案）、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 多臂 Study |
-| 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、采样器启停与告警事件 | `inferbench-observability` | 可观测性 |
-| 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图 | `inferbench-topology` | 拓扑发现 |
-| 回归门禁、`build-kit --artifact-profile agent` 与 `installer` 两阶段 canonical 构建、内嵌 Agent 字节一致与双方向异构交付验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `inferbench-qa` | 质量门禁 |
-| 用户与个人 Token 生命周期管理（创建、轮换、禁用/启用、删除、防误删护栏） | `inferbench-admin` | 管理员 |
-| 新用户首次接入、`inferbench setup`、`~/.config/inferbench/client.env`（`0600`）与 Skills 下载 | `inferbench-onboarding` | 接入引导 |
-| `handback_v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布 | `inferbench-analysis` | 离线分析 |
+| `inferbench/domain/`, `ports/` | 领域模型、状态机、安全阈值、Study/Upgrade/Topology/Evidence 契约与 Protocol | [inferbench/EGM.md](inferbench/EGM.md) |
+| `inferbench/application/` | 舰队、规划、执行编排、原子目录、Study 编排、拓扑/可观测、Agent OTA、离线分析用例 | [docs/architecture.md](docs/architecture.md) |
+| `inferbench/adapters/` | SQLite WAL 与迁移、多厂商/K8s 采集器、四引擎发压、导出、Vault/Warehouse、v2 发布桥、打包与 SSH 部署 | [inferbench/EGM.md](inferbench/EGM.md) |
+| `inferbench/interfaces/` | Control API（HTTP/SSE）、Node Agent API、CLI、8 视图静态 Web UI、`dsh_skills/tool_contract.json`（87 个工具） | [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) |
+| `.agents/` | 独立运行时指南 `.agents/AGENTS.md` 与 11 个 Agent Skills（`.agents/skills/`） | [.agents/AGENTS.md](.agents/AGENTS.md) |
+| `deploy/` | 统一安装器、控制面/节点安装与原地升级脚本、`inferbench-service.sh`、systemd 与 `deploy/k8s/` 本地仿真 | [deploy/EGM.md](deploy/EGM.md) · [docs/deployment.md](docs/deployment.md) |
+| `tests/inferbench/` | 98 组 100% 离线单测、Clean Architecture 边界门禁、契约/Skills 同步与打包/升级回归 | [CONTRIBUTING.md](CONTRIBUTING.md) |
+| `.github/`, `scripts/`, `docs/` | CI/Release 与跨架构校验脚本、压测上限/浸泡脚本、架构与部署文档及 SVG 资产 | [CONTRIBUTING.md](CONTRIBUTING.md) · [README.md](README.md) |
 
-## 3. 强制红线（DO NOT VIOLATE）
+## 4. 开发测试与分层模拟测试方法
 
-1. **两阶段人工确认**：`plan` 与 `compose` 绝不发起压测；调用 `confirm` 或 `run-e2e` 前必须展示阶段矩阵、预估耗时与 `warnings` 并获人工确认，请求必须携带 `If-Match`、`Idempotency-Key` 与 `X-Actor`。
-2. **服务器无固定角色**：严禁凭节点名、注释或旧文档推断模型、端口或 PD/TP 角色；一律以实时 `inferbench api nodes`、`models`、`topology-global` 为准。
-3. **凭据与隐私零泄漏（禁止敏感信息提交）**：
-   - 严禁向代码、测试夹具、文档、commit message、PR 描述、GitHub Issue 及评论中提交任何真实敏感信息，包括但不限于：真实内网/公网 IP、主机名/节点名、内网 URL/域名、真实服务 ID/集群标识、账号、密码、Token、私钥、证书或客户业务数据。
-   - 示例、文档、Issue/PR 与测试夹具仅允许使用 RFC 5737 保留地址（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用脱敏占位符（如 `<node-ip>`、`<pod-ip>`、`<service-id>`）。
-   - 提交代码、更新 Issue 或发起 PR 前必须执行敏感信息自检；若不慎写入，必须立即脱敏替换后再提交。
-   - `ssh-test` / `deploy-agent` 禁止明文 `--ssh-password` 参数；密码仅经 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取。
-   - 逐请求明细严禁落盘原始 prompt/response 正文（`FORBIDDEN_TRACE_BODY_KEYS`）。
-4. **防黑洞与租约互斥**：`wait_job` 与 `deploy-agent --wait` 单次硬上限 `95s`，单回合累计轮询 `<= 100s`；遇 `409 LeaseConflictError` 严禁绕过租约强抢。
-5. **运行态写入主权**：控制面运行期间禁止直接打开 `inferbench.db` 或 `telemetry.db` 写入；所有操作必须经 `inferbench api` 或 `inferbench-service`。
-6. **代码与文本规范**：受控模块（`cmd_api.py`、`main.py`、`atom_catalog.py`、`app*.js` 等）不得超过 `800` LOC；全部文本文件保持纯 UTF-8 LF（无 BOM、无 CRLF），防止 `OfflineKitBuilder` 校验失败。
-7. **Git 与协作卫生**：保留工作区无关未提交改动；禁止使用破坏性 git 命令（如未获授权的 `reset --hard`、`clean -fd`、强制覆盖他人分支）。
-8. **PR 合并清理**：PR 合并后必须删除对应远端分支（若平台未自动删除），并同步清理对应本地 worktree 和本地分支：先确认 PR 已合并、目标分支已同步且工作树无未提交或未合入改动，再用 `wt remove --foreground <分支>`；无法确认或清理失败时保留现场并报告原因，不得用 `-f`/`-D` 丢弃改动。
+本仓库通过 **L1–L4 四层模拟测试**覆盖从纯逻辑到跨架构/K8s 实机交付，开发时按改动风险自下而上选层验证：
 
-## 4. 变更同步矩阵
-
-| 变更内容 | 必同步文件 | 必跑回归 |
+| 层级 | 模拟方式与适用场景 | 关键入口 / 命令 |
 |---|---|---|
-| Control API 路由 / 参数 | `control_client.py`、`cmd_api.py`、`tool_contract.json`、对应 `.agents/skills/`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_cli_and_skills.py` |
-| Profile / 原子实验 / 场景配方 | `profiles.py` / `atom_catalog.py`、`tool_contract.json`、`inferbench-loadgen`、`README.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py` |
-| `OFFLINE_KIT_ALLOWLIST` / 打包与 profile 逻辑 | `offline_kit_builder.py`、`artifact_profiles.py`、`payload_policy.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_clean_architecture_boundaries.py`、`test_artifact_profiles.py`、`test_artifact_payload_policy.py`、`test_full_platform_agent_bank.py`（确认含完整分析、全部 11 技能与 `AGENTS.md`、`.agents/AGENTS.md`） |
-| 安装器 / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` | `bash -n` 与安装器相关单测 |
-| 跨层依赖或新模块 | `inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
+| **L1 离线单测与契约门禁** | 98 组测试，100% 离线（`tmp_path` + `127.0.0.1:0` 临时端口 + fake adapters + 有界仿真），覆盖状态机、API/Study/OTA 闭环、打包、架构边界与 Web UI JS harness | `.venv/bin/ruff check . && .venv/bin/pytest -q`；Web UI：`for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done` |
+| **L2 本机回环联调** | 无 GPU/NPU/容器快速联调发压、遥测、拓扑、Web UI 与 `handback_v2` 导出：本机起 `serve-control` + `serve-agent` + OpenAI SSE/`/metrics` 模拟服务 | `python3 deploy/k8s/mock_llm_server.py` + `inferbench serve-control` + `inferbench serve-agent` |
+| **L3 Docker 断网与跨架构实机仿真** | 真实容器内验证多节点安装/SSH 部署/OTA、断网便携运行时与 `evalscope`/`sglang_bench`，以及 QEMU 双向异构交付（`x86_64 ⇄ aarch64`，零 mock 远端执行） | `.github/scripts/verify_installer_docker.sh` · `.github/scripts/verify_cross_arch_agent_delivery.sh` · `deploy/verify-cross-arch-agent.sh` · `deploy/verify-offline-kit-arm64.sh` |
+| **L4 本地 K8s 8 节点集群仿真** | 在自有本地 K8s（如 Docker Desktop K8s，`inferbench-lab` 命名空间）跑多节点拓扑发现、统一安装器与 `1221` 多节点 A/B 对照仿真 | `deploy/k8s/verify-k8s.sh` · `deploy/k8s/verify-installer-k8s.sh` · `deploy/k8s/run-1221-ab-k8s.sh`（基于 `deploy/k8s/inferbench-local-k8s.yaml`） |
 
-## 5. 标准验收命令
+> **性能上限与浸泡辅助脚本**：`scripts/bench_httpx_client_ceiling.py`（测 `httpx2` 发压上限）、`scripts/run_soak_acceptance.py`（长时稳定性浸泡）。**安全提示**：`deploy/k8s/*.sh` 会改动当前 `kubectl` context，仅在确认目标集群归属后执行。
 
 ```bash
-# 全量静态检查与单测
+# 日常高频标准验收（改动后必跑）
 .venv/bin/ruff check .
 .venv/bin/pytest -q
 
-# 定向契约与架构门禁（快速校验）
+# 定向核心门禁（快速校验架构、契约、打包闭环与升级 OTA）
 .venv/bin/pytest -q \
+  tests/inferbench/test_clean_architecture_boundaries.py \
   tests/inferbench/test_agent_skills_sync.py \
   tests/inferbench/test_cli_and_skills.py \
   tests/inferbench/test_dsh_closed_loop.py \
-  tests/inferbench/test_clean_architecture_boundaries.py
+  tests/inferbench/test_inplace_upgrade_and_ota.py
 
-# Shell 与 Web UI 语法校验
+# Shell、Web UI 语法、发行包隔离与文本卫生
 bash -n deploy/install-inferbench.sh deploy/install-control.sh deploy/bootstrap-agent.sh \
   deploy/inferbench-service.sh deploy/k8s/verify-k8s.sh \
   deploy/k8s/verify-installer-k8s.sh deploy/k8s/run-1221-ab-k8s.sh
 for f in inferbench/interfaces/web_ui/app*.js; do node --check "$f"; done
+python -m build --sdist --wheel --outdir dist .
+git diff --check
 ```
 
-> 本地 K8s 脚本（`deploy/k8s/verify-*.sh`、`run-1221-ab-k8s.sh`）会操作当前 `kubectl` context，仅在确认目标集群归属后执行。
+## 5. 工程红线（DO NOT VIOLATE）
 
-## 6. 权威文档
+### 5.1 架构、依赖与发行边界
 
-[README.md](README.md) · [docs/architecture.md](docs/architecture.md) · [docs/deployment.md](docs/deployment.md) · [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) · [inferbench/EGM.md](inferbench/EGM.md) · [deploy/EGM.md](deploy/EGM.md)
+1. **分层与包边界**：严禁破坏 Clean Architecture 单向依赖或引入 `inferbench -> app` 导入；根 `pyproject.toml` 是唯一包清单，新增依赖必须放入对应 optional extra（`control`/`agent`/`analysis`/`dev`），保持核心零强制依赖。
+2. **模块体量与文本卫生**：受控模块（`cmd_api.py`、`main.py`、`atom_catalog.py`、`app*.js`、Study 与 Upgrade 模块等，见 `test_clean_architecture_boundaries.py`）不得超过 `800` LOC；全部文本文件保持纯 UTF-8 LF（无 BOM、无 CRLF），防止 `OfflineKitBuilder` 校验失败。
+3. **100% 离线单测**：`tests/inferbench/` 严禁依赖真实 GPU/NPU、固定端口或外网。
+4. **Canonical 发行边界**：Linux Release 仅发布 `x86_64`/`aarch64` 的 `inferbench-installer-*`（内嵌另一架构完整独立 Agent）与 `inferbench-agent-*`（均携带全平台能力、11 Skills 与双 `AGENTS.md`），外加 Apple Silicon `inferbench-analysis-macos-arm64-*`；legacy `offline-kit`/`.run` 仅保留本地兼容，不进入 Release。
+
+### 5.2 Git、脱敏与协作卫生
+
+5. **敏感信息零提交**：严禁向代码、测试夹具、文档、commit message、PR、Issue 或评论提交真实 IP、主机名/节点名、内网 URL、服务/集群 ID、账号、密码、Token、私钥、证书、`.env` 或业务数据；示例与夹具仅用 RFC 5737（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用占位符（如 `<node-ip>`）。
+6. **非破坏性协作**：保留工作区无关未提交改动；未获明确授权禁止执行破坏性 git 命令（`reset --hard`、`clean -fd`、强制覆盖他人分支）。
+7. **PR 合并清理**：PR 合并后删除对应远端分支（若平台未自动删除），并在确认 PR 已合并、目标分支已同步且工作树无未提交/未合入改动后，用 `wt remove --foreground <分支>` 清理本地 worktree 与分支；无法确认或清理失败时保留现场并说明原因，禁止用 `-f`/`-D` 丢弃改动。
+
+## 6. 变更同步矩阵
+
+改动前先核对受影响域的 `EGM.md` 与契约，改动后按表同步必改文件并优先跑对应定向回归，交付前补跑第 4 节全量验收与 diff 脱敏自检：
+
+| 变更域 | 必同步文件 | 定向回归 |
+|---|---|---|
+| Control API 路由 / 参数 / 鉴权 | `control_client.py`、`cmd_api*.py`、`tool_contract.json`、对应 `.agents/skills/`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_cli_and_skills.py` |
+| Profile / 原子实验 / 配方 / 发压引擎 | `profiles/` / `atom_catalog.py`、`tool_contract.json`、`inferbench-loadgen`、`README.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_engine_capability_matrix.py` |
+| 多臂 Study 领域 / 编排 / Web UI | `inferbench/EGM.md`、`inferbench-study`、`tool_contract.json`（若改接口） | `test_clean_architecture_boundaries.py`、`test_study_workflow.py` |
+| 控制面原地升级 / Agent OTA / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` / `inferbench-fleet`、`.agents/AGENTS.md`（若改运维流） | `bash -n`、`test_inplace_upgrade_and_ota.py`、`test_out_of_box_installer.py` |
+| `OFFLINE_KIT_ALLOWLIST` / 打包与 profile | `offline_kit_builder.py`、`artifact_profiles.py`、`payload_policy.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_artifact_profiles.py`、`test_artifact_payload_policy.py`、`test_full_platform_agent_bank.py` |
+| Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
+| 运行时指引或 Agent Skills | `.agents/AGENTS.md`、`.agents/skills/<name>/SKILL.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_agent_remote_api.py` |
+| 跨层依赖或新增模块 | `pyproject.toml`（若新增包/依赖）、`inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
+
+## 7. 权威文档索引
+
+- 产品概览：[README.md](README.md) · 贡献与发版：[CONTRIBUTING.md](CONTRIBUTING.md) · 安全政策：[SECURITY.md](SECURITY.md)
+- 架构与不变量：[docs/architecture.md](docs/architecture.md) · [inferbench/EGM.md](inferbench/EGM.md) · [deploy/EGM.md](deploy/EGM.md)
+- 部署与运维：[docs/deployment.md](docs/deployment.md) · 运行时 Agent 指南：[`.agents/AGENTS.md`](.agents/AGENTS.md) · Skills 总览：[inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md)

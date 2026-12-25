@@ -146,12 +146,51 @@ _INTENSITY_SCALES: dict[str, float] = {
 _CONCURRENCY_STAGE_SUFFIX = re.compile(r"_c\d+$")
 
 
+_KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
+    {
+        "failure_policy",
+        "max_stage_retries",
+        "warmup_requests",
+        "transient_retry_max",
+        "circuit_breaker_threshold",
+        "worker_processes",
+        "soak_duration_sec",
+        "hbm_abort_pct",
+        "request_rate",
+        "slo_ttft_ms",
+        "slo_tpot_ms",
+        "ignore_acceptance_criteria",
+        "stage_cooldown_sec",
+        "request_timeout_sec",
+        "read_timeout_sec",
+        "ignore_eos",
+        "temperature",
+        "seed",
+        "disable_thinking",
+        "warmup_use_cache_salt",
+        "flush_cache_between_stages",
+    }
+)
+
+
 def _normalize_execution_policy(
     raw: dict[str, Any] | None,
     *,
     recipe_id: str | None = None,
+    strict: bool = False,
+    warnings_out: list[str] | None = None,
 ) -> dict[str, Any]:
     src = dict(raw or {})
+    unknown_keys = sorted(k for k in src if k not in _KNOWN_EXECUTION_POLICY_KEYS)
+    if unknown_keys:
+        msg = (
+            f"Unknown execution_policy keys: {', '.join(unknown_keys)}; "
+            f"supported={sorted(_KNOWN_EXECUTION_POLICY_KEYS)}"
+        )
+        if strict:
+            raise ValueError(msg)
+        if warnings_out is not None:
+            warnings_out.append(msg)
     default_failure = "continue_on_failure" if recipe_id == "soak_24h_unattended" else "fail_fast"
     failure_policy = str(src.get("failure_policy") or default_failure).strip().lower()
     if failure_policy not in ("fail_fast", "continue_on_failure"):
@@ -168,8 +207,16 @@ def _normalize_execution_policy(
     for key, lo, hi in int_bounds:
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, int(src[key])))
-    if src.get("hbm_abort_pct") is not None and str(src.get("hbm_abort_pct")).strip() != "":
-        policy["hbm_abort_pct"] = max(70.0, min(99.0, float(src["hbm_abort_pct"])))
+    float_bounds = (
+        ("hbm_abort_pct", 70.0, 99.0),
+        ("stage_cooldown_sec", 0.0, 300.0),
+        ("request_timeout_sec", 1.0, 3600.0),
+        ("read_timeout_sec", 1.0, 3600.0),
+        ("temperature", 0.0, 2.0),
+    )
+    for key, lo, hi in float_bounds:
+        if src.get(key) is not None and str(src.get(key)).strip() != "":
+            policy[key] = max(lo, min(hi, float(src[key])))
     if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
         rr = float(src["request_rate"])
         if rr > 0:
@@ -178,14 +225,77 @@ def _normalize_execution_policy(
         policy["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
     if src.get("slo_tpot_ms") is not None and str(src.get("slo_tpot_ms")).strip() != "":
         policy["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
-    if bool(src.get("ignore_acceptance_criteria")):
-        policy["ignore_acceptance_criteria"] = True
+    if src.get("seed") is not None and str(src.get("seed")).strip() != "":
+        policy["seed"] = int(src["seed"])
+    for bool_key in (
+        "ignore_acceptance_criteria",
+        "ignore_eos",
+        "disable_thinking",
+        "warmup_use_cache_salt",
+        "flush_cache_between_stages",
+    ):
+        if bool_key in src and src[bool_key] is not None:
+            policy[bool_key] = bool(src[bool_key])
     if recipe_id == "soak_24h_unattended":
         policy.setdefault("soak_duration_sec", 86400)
         policy.setdefault("transient_retry_max", 2)
         policy.setdefault("circuit_breaker_threshold", 15)
         policy.setdefault("warmup_requests", 2)
     return policy
+
+
+def _expand_atom_stage_templates(atom: AtomSpec, atom_ov: dict[str, Any]) -> list[Any]:
+    """Expand dynamic ladder/sweep grids when caller supplies grid overrides."""
+    templates = list(atom.stage_templates)
+    if not templates:
+        return templates
+    base = templates[0]
+    if atom.atom_id == "context_length_ladder" and isinstance(atom_ov.get("context_lengths"), (list, tuple)):
+        raw_lens = [max(256, int(v)) for v in atom_ov.pop("context_lengths") if int(v) > 0]
+        if raw_lens:
+            expanded = []
+            for ptok in raw_lens:
+                label = f"{ptok // 1024}k" if ptok >= 1024 and ptok % 1024 == 0 else str(ptok)
+                conc = 1 if ptok >= 65536 else (2 if ptok >= 32768 else base.concurrency)
+                expanded.append(
+                    _replace(
+                        base,
+                        stage_suffix=f"ctx_{label}",
+                        stage_label=f"{label.upper()} 上下文",
+                        prompt_tokens=ptok,
+                        concurrency=conc,
+                    )
+                )
+            return expanded
+    if atom.atom_id in ("goodput_concurrency_sweep", "spec_decode_code_edit") and isinstance(
+        atom_ov.get("concurrency_steps"), (list, tuple)
+    ):
+        raw_steps = [max(1, int(v)) for v in atom_ov.pop("concurrency_steps") if int(v) > 0]
+        if raw_steps:
+            prefix = base.stage_suffix.rsplit("_c", 1)[0] if _CONCURRENCY_STAGE_SUFFIX.search(base.stage_suffix) else base.stage_suffix
+            return [
+                _replace(
+                    base,
+                    stage_suffix=f"{prefix}_c{c}",
+                    stage_label=f"并发 {c}",
+                    concurrency=c,
+                    num_requests=max(base.num_requests, c * 2),
+                )
+                for c in raw_steps
+            ]
+    if atom.atom_id == "prefix_ratio_matrix" and isinstance(atom_ov.get("prefix_ratios"), (list, tuple)):
+        raw_ratios = [min(0.95, max(0.0, float(v))) for v in atom_ov.pop("prefix_ratios")]
+        if raw_ratios:
+            return [
+                _replace(
+                    base,
+                    stage_suffix=f"prefix_ratio_{int(round(r * 100))}",
+                    stage_label=f"{int(round(r * 100))}% 前缀复用",
+                    extra_params={**base.extra_params, "shared_prefix_ratio": r},
+                )
+                for r in raw_ratios
+            ]
+    return templates
 
 
 def compose_experiment_spec(
@@ -205,7 +315,10 @@ def compose_experiment_spec(
     available_engines: Collection[str] | None = None,
     overrides: dict[str, dict[str, Any]] | None = None,
     intensity: str = "standard",
+    concurrency_scale: float | None = None,
+    sample_scale: float | None = None,
     execution_policy: dict[str, Any] | None = None,
+    strict_policy: bool = False,
     acceptance_criteria: Mapping[str, Any] | None = None,
     topology_auto: bool = True,
     routing_overrides: Mapping[str, Any] | None = None,
@@ -222,7 +335,15 @@ def compose_experiment_spec(
     if intensity_key not in _INTENSITY_SCALES:
         raise ValueError(f"Unsupported intensity {intensity!r}; supported={sorted(_INTENSITY_SCALES)}")
     scale = _INTENSITY_SCALES[intensity_key]
-    policy = _normalize_execution_policy(execution_policy, recipe_id=recipe_id)
+    eff_conc_scale = max(0.1, float(concurrency_scale)) if concurrency_scale is not None else scale
+    eff_sample_scale = max(0.1, float(sample_scale)) if sample_scale is not None else scale
+    compose_warnings: list[str] = []
+    policy = _normalize_execution_policy(
+        execution_policy,
+        recipe_id=recipe_id,
+        strict=strict_policy,
+        warnings_out=compose_warnings,
+    )
     resolved_criteria = resolve_acceptance_criteria(acceptance_criteria)
     criteria_dict = resolved_criteria.to_dict()
     criteria_diff = resolved_criteria.diff_from_standard()
@@ -231,6 +352,7 @@ def compose_experiment_spec(
     routing_input = dict(routing_overrides or {})
     routing_input["topology_auto"] = bool(topology_auto)
     resolved_routing_overrides, routing_warnings = normalize_legacy_routing_inputs(routing_input)
+    compose_warnings.extend(routing_warnings)
 
     selected_ids: list[str] = []
     recipe_obj: ScenarioRecipe | None = None
@@ -257,15 +379,19 @@ def compose_experiment_spec(
     for atom in atoms:
         atom_ov = dict(ov_map.get(atom.atom_id) or {})
         atom_extra_ov = dict(atom_ov.pop("extra_params", {}) or {})
+        effective_templates = _expand_atom_stage_templates(atom, atom_ov)
         prerequisite_errors: dict[str, str] = {}
         for candidate_engine in (LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value):
-            for tmpl in atom.stage_templates:
+            for tmpl in effective_templates:
+                stage_ov_peek = ov_map.get(f"{atom.atom_id}.{tmpl.stage_suffix}") or {}
                 extra_for_prereq = dict(tmpl.extra_params)
                 extra_for_prereq.update(atom_extra_ov)
+                if isinstance(stage_ov_peek.get("extra_params"), Mapping):
+                    extra_for_prereq.update(stage_ov_peek["extra_params"])
                 detail = tokenizer_prerequisite_error(
                     candidate_engine,
                     extra_for_prereq,
-                    model=str(atom_ov.get("model", model)),
+                    model=str(stage_ov_peek.get("model", atom_ov.get("model", model))),
                 )
                 if detail:
                     prerequisite_errors[candidate_engine] = detail
@@ -285,9 +411,14 @@ def compose_experiment_spec(
         resolved_engines[atom.atom_id] = resolved_eng
         engine_decisions[atom.atom_id] = decision.to_dict()
 
-        for tmpl in atom.stage_templates:
+        for tmpl in effective_templates:
+            stage_ov_key = f"{atom.atom_id}.{tmpl.stage_suffix}"
+            stage_ov = dict(ov_map.get(stage_ov_key) or {})
+            stage_extra_ov = dict(stage_ov.pop("extra_params", {}) or {})
+            merged_ov = {**atom_ov, **stage_ov}
             extra = dict(tmpl.extra_params)
             extra.update(atom_extra_ov)
+            extra.update(stage_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
             extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
@@ -302,20 +433,36 @@ def compose_experiment_spec(
                 "circuit_breaker_threshold",
                 "worker_processes",
                 "hbm_abort_pct",
+                "request_timeout_sec",
+                "read_timeout_sec",
+                "ignore_eos",
+                "temperature",
+                "seed",
+                "disable_thinking",
+                "warmup_use_cache_salt",
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
-            if "request_rate" in policy and "request_rate" not in atom_extra_ov and tmpl.profile != "env_probe":
+            if policy.get("flush_cache_between_stages") and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:
+                base_seed = int(extra.get("seed", 42) or 42)
+                extra["seed"] = base_seed + seq * 1009
+            if "request_rate" in policy and "request_rate" not in atom_extra_ov and "request_rate" not in stage_extra_ov and tmpl.profile != "env_probe":
                 extra["request_rate"] = policy["request_rate"]
             if "slo_ttft_ms" in policy:
                 extra["slo_ttft_ms"] = policy["slo_ttft_ms"]
             if "slo_tpot_ms" in policy:
                 extra["slo_tpot_ms"] = policy["slo_tpot_ms"]
+            if ("slo_ttft_ms" in policy or "slo_tpot_ms" in policy) and (
+                "goodput" in extra or tmpl.profile in ("goodput_sweep", "goodput")
+            ):
+                eff_ttft = int(round(float(extra.get("slo_ttft_ms", 2000.0))))
+                eff_tpot = int(round(float(extra.get("slo_tpot_ms", 50.0))))
+                extra["goodput"] = f"ttft:{eff_ttft} tpot:{eff_tpot}"
             if tmpl.profile == "soak_endurance":
-                if "duration_sec" not in atom_extra_ov and "soak_duration_sec" in policy:
+                if "duration_sec" not in atom_extra_ov and "duration_sec" not in stage_extra_ov and "soak_duration_sec" in policy:
                     extra["duration_sec"] = int(policy["soak_duration_sec"])
                 dur = int(extra.get("duration_sec", tmpl.estimated_duration_sec) or 300)
-                if "window_sec" not in atom_extra_ov:
+                if "window_sec" not in atom_extra_ov and "window_sec" not in stage_extra_ov:
                     extra["window_sec"] = 300 if dur >= 7200 else (120 if dur >= 1200 else 60)
             if not urls and target_port:
                 extra.setdefault("target_port", int(target_port))
@@ -324,13 +471,21 @@ def compose_experiment_spec(
                 extra.setdefault(_rk, _rv)
 
             is_probe = tmpl.profile == "env_probe"
-            def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
-            def_reqs = tmpl.num_requests if is_probe else max(1, int(round(tmpl.num_requests * scale)))
-            effective_concurrency = max(1, int(atom_ov.get("concurrency", def_conc)))
+            def_conc = (
+                tmpl.concurrency
+                if (is_probe or not tmpl.allow_concurrency_scaling)
+                else max(1, int(round(tmpl.concurrency * eff_conc_scale)))
+            )
+            def_reqs = (
+                tmpl.num_requests
+                if is_probe
+                else max(tmpl.min_requests, int(round(tmpl.num_requests * eff_sample_scale)))
+            )
+            effective_concurrency = max(1, int(merged_ov.get("concurrency", def_conc)))
             stage_suffix = tmpl.stage_suffix
             if _CONCURRENCY_STAGE_SUFFIX.search(stage_suffix):
                 stage_suffix = f"{stage_suffix.rsplit('_c', 1)[0]}_c{effective_concurrency}"
-            est_dur = int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
+            est_dur = int(merged_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
             if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
                 est_dur = max(est_dur, int(extra["duration_sec"]))
 
@@ -342,11 +497,11 @@ def compose_experiment_spec(
                 "profile": tmpl.profile,
                 "load_mode": load_mode,
                 "engine": LoadGenEngine.HTTPX.value if is_probe else resolved_eng,
-                "model": str(atom_ov.get("model", model)),
+                "model": str(merged_ov.get("model", model)),
                 "concurrency": effective_concurrency,
-                "num_requests": max(1, int(atom_ov.get("num_requests", def_reqs))),
-                "prompt_tokens": int(atom_ov.get("prompt_tokens", tmpl.prompt_tokens)),
-                "max_tokens": int(atom_ov.get("max_tokens", tmpl.max_tokens)),
+                "num_requests": max(1, int(merged_ov.get("num_requests", def_reqs))),
+                "prompt_tokens": int(merged_ov.get("prompt_tokens", tmpl.prompt_tokens)),
+                "max_tokens": int(merged_ov.get("max_tokens", tmpl.max_tokens)),
                 "estimated_duration_sec": max(1, est_dur),
                 "extra_params": extra,
             }
@@ -408,5 +563,5 @@ def compose_experiment_spec(
     }
     out["target"] = {"node_id": str(node_id or ""), "service_id": str(service_id or "")}
     out["routing"] = routing_payload
-    out["warnings"] = list(routing_warnings)
+    out["warnings"] = list(compose_warnings)
     return out

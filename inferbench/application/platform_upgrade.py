@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -358,6 +359,7 @@ class PlatformUpgradeService:
         chunk_iter: AsyncIterable[bytes],
         *,
         actor_name: str = "human",
+        content_length: int | None = None,
     ) -> dict[str, Any]:
         raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
         match = INSTALLER_FILENAME_RE.fullmatch(raw_name)
@@ -368,8 +370,27 @@ class PlatformUpgradeService:
                 status_code=422,
                 hint="请上传 All-in-One 离线安装包（如 inferbench-installer-x86_64-v1.6.2.tar.gz）",
             )
+        if content_length is not None and content_length > self._max_package_bytes:
+            raise PlatformUpgradeError(
+                "PACKAGE_TOO_LARGE",
+                f"Installer package exceeds {self._max_package_bytes // (1024 * 1024)} MiB limit",
+                status_code=413,
+            )
         expected_arch = match.group(1)
         self.installer_dir.mkdir(parents=True, exist_ok=True)
+        required_free = max(
+            self._min_free_disk_bytes,
+            int(content_length) if (content_length is not None and content_length > 0) else 0,
+        )
+        if required_free > 0:
+            usage = self._disk_usage_fn(self.installer_dir)
+            free_bytes = int(getattr(usage, "free", 0))
+            if free_bytes < required_free:
+                raise PlatformUpgradeError(
+                    "INSUFFICIENT_DISK_SPACE",
+                    f"Insufficient free disk space ({free_bytes} bytes available, {required_free} required)",
+                    status_code=507,
+                )
         dest = (self.installer_dir / raw_name).resolve()
         tmp = dest.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.part")
         hasher = hashlib.sha256()
@@ -389,14 +410,16 @@ class PlatformUpgradeService:
                     hasher.update(chunk)
                     fh.write(chunk)
                 fh.flush()
-                os.fsync(fh.fileno())
+                await asyncio.to_thread(os.fsync, fh.fileno())
             if total_bytes == 0:
                 raise PlatformUpgradeError(
                     "EMPTY_PACKAGE",
                     "Uploaded installer package is empty",
                     status_code=422,
                 )
-            inspected = _inspect_installer_tarball(tmp, expected_arch=expected_arch)
+            inspected = await asyncio.to_thread(
+                _inspect_installer_tarball, tmp, expected_arch=expected_arch
+            )
             os.chmod(tmp, 0o644)
             os.replace(tmp, dest)
         except Exception:
@@ -818,7 +841,10 @@ class PlatformUpgradeService:
             "    os.replace(tmp, fallback_file)\n"
             "    _chown_to_control_owner(fallback_file)\n\n"
             "def _detect_coordinated_rollback(output_tail: str) -> bool:\n"
-            "    return 'OK: coordinated rollback completed' in output_tail\n\n"
+            "    return (\n"
+            "        'OK: coordinated rollback completed' in output_tail\n"
+            "        or 'OK: control-plane rollback completed' in output_tail\n"
+            "    )\n\n"
             "def main() -> int:\n"
             "    upgrade_id = str(CFG['upgrade_id'])\n"
             "    package_path = Path(str(CFG['package_path']))\n"

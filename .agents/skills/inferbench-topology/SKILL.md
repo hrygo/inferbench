@@ -7,7 +7,7 @@ description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件�
 
 对应 Web UI 的 `topology` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），作为实验规划前核验“服务器真实部署形态”的事实依据。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。拓扑查询使用个人 Token；**刷新拓扑与拓扑上报**会修改共享拓扑图，必须使用管理员 Token `INFERBENCH_CLUSTER_TOKEN`（个人 Token 返回 `403`）。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。拓扑查询使用个人 Token；**刷新拓扑、拓扑上报与逻辑服务变更**会修改共享拓扑图，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 
 ## 1. 核心接口与 CLI 映射
 

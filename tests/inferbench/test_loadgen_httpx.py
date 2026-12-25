@@ -416,7 +416,7 @@ class TestLoadGenHttpx(unittest.TestCase):
             for i in range(3)
         ]
         before = json.dumps([p.payload for p in planned], sort_keys=True)
-        warmups = httpx_engine._build_warmup_requests(planned, 2)
+        warmups = httpx_engine._build_warmup_requests(planned, 2, use_cache_salt=True)
         self.assertEqual(len(warmups), 2)
         self.assertEqual(json.dumps([p.payload for p in planned], sort_keys=True), before)
         contents = []
@@ -425,9 +425,10 @@ class TestLoadGenHttpx(unittest.TestCase):
             self.assertNotIn("MEASURED", dumped)
             self.assertEqual(warm.payload["model"], "m")
             self.assertTrue(warm.payload["stream"])
+            self.assertIn("cache_salt", warm.payload)
             self.assertEqual(len(warm.payload["messages"]), 1)
             content = str(warm.payload["messages"][0]["content"])
-            self.assertTrue(content.startswith(f"[inferbench warmup probe {ordinal}]"))
+            self.assertTrue(content.startswith(f"[inferbench warmup probe {ordinal} salt="))
             self.assertGreaterEqual(len(content), 64)
             contents.append(content)
         self.assertEqual(len(set(contents)), 2)
@@ -438,7 +439,12 @@ class TestLoadGenHttpx(unittest.TestCase):
         )
         prompt_warm = httpx_engine._build_warmup_requests([prompt_planned], 1)[0]
         self.assertNotIn("MEASURED", str(prompt_warm.payload["prompt"]))
-        self.assertTrue(str(prompt_warm.payload["prompt"]).startswith("[inferbench warmup probe 0]"))
+        self.assertTrue(str(prompt_warm.payload["prompt"]).startswith("[inferbench warmup probe 0 salt="))
+        hydrated_trace = RequestTraceRecord.from_dict(
+            {"req_id": "t_cache", "cache_hit_tokens": 32, "cache_hit_rate": 0.5}
+        )
+        self.assertEqual(hydrated_trace.cache_hit_tokens, 32)
+        self.assertEqual(hydrated_trace.cache_hit_rate, 0.5)
 
     def test_aggregate_uses_trace_span_and_real_cache_hit_evidence(self) -> None:
         spec = StageSpec(
