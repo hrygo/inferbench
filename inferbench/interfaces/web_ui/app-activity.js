@@ -95,9 +95,6 @@ function pushActivityEvent(raw) {
     if (typeof ingestLiveProgressEvent === "function") ingestLiveProgressEvent(parsed);
     return parsed;
   }
-  if (parsed && parsed.type === "topology_changed" && typeof loadGlobalTopology === "function") {
-    void loadGlobalTopology();
-  }
   const meta = classifyEvent(parsed);
   const item = {
     id: (parsed && parsed.seq) || (Date.now() + "_" + Math.random().toString(16).slice(2, 6)),
