@@ -37,6 +37,8 @@ class EngineMetricsSnapshot:
     queue_time_avg_ms: float | None = None
     prefill_time_avg_ms: float | None = None
     decode_time_avg_ms: float | None = None
+    spec_accept_length: float | None = None
+    spec_accept_rate: float | None = None
     raw_metrics: dict[str, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -53,6 +55,8 @@ class EngineMetricsSnapshot:
             "queue_time_avg_ms": self.queue_time_avg_ms,
             "prefill_time_avg_ms": self.prefill_time_avg_ms,
             "decode_time_avg_ms": self.decode_time_avg_ms,
+            "spec_accept_length": self.spec_accept_length,
+            "spec_accept_rate": self.spec_accept_rate,
         }
 
 
@@ -180,6 +184,24 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
     queue_time_avg_ms = _pick_avg_duration_ms(agg, _QUEUE_TIME_BASES)
     prefill_time_avg_ms = _pick_avg_duration_ms(agg, _PREFILL_TIME_BASES)
     decode_time_avg_ms = _pick_avg_duration_ms(agg, _DECODE_TIME_BASES)
+    spec_accept_length = _pick_avg_float(
+        agg,
+        counts,
+        (
+            "sglang:spec_accept_length",
+            "vllm:spec_decode_mean_acceptance_length",
+        ),
+    )
+    spec_accept_rate = _normalize_ratio(
+        _pick_avg_float(
+            agg,
+            counts,
+            (
+                "sglang:spec_accept_rate",
+                "vllm:spec_decode_draft_acceptance_rate",
+            ),
+        )
+    )
 
     return EngineMetricsSnapshot(
         retracted_total=retracted,
@@ -194,6 +216,8 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
         queue_time_avg_ms=queue_time_avg_ms,
         prefill_time_avg_ms=prefill_time_avg_ms,
         decode_time_avg_ms=decode_time_avg_ms,
+        spec_accept_length=round(spec_accept_length, 4) if spec_accept_length is not None else None,
+        spec_accept_rate=round(spec_accept_rate, 4) if spec_accept_rate is not None else None,
         raw_metrics=agg,
     )
 
@@ -260,6 +284,8 @@ def aggregate_engine_metrics(
     queue_times: list[float] = []
     prefill_times: list[float] = []
     decode_times: list[float] = []
+    spec_lengths: list[float] = []
+    spec_rates: list[float] = []
     combined_raw: dict[str, float] = {}
 
     for murl in metrics_urls:
@@ -288,6 +314,10 @@ def aggregate_engine_metrics(
             prefill_times.append(em.prefill_time_avg_ms)
         if em.decode_time_avg_ms is not None:
             decode_times.append(em.decode_time_avg_ms)
+        if em.spec_accept_length is not None:
+            spec_lengths.append(em.spec_accept_length)
+        if em.spec_accept_rate is not None:
+            spec_rates.append(em.spec_accept_rate)
 
     weighted_queue_ms = _pick_avg_duration_ms(combined_raw, _QUEUE_TIME_BASES)
     weighted_prefill_ms = _pick_avg_duration_ms(combined_raw, _PREFILL_TIME_BASES)
@@ -328,6 +358,8 @@ def aggregate_engine_metrics(
             if weighted_decode_ms is not None
             else (round(sum(decode_times) / len(decode_times), 2) if decode_times else None)
         ),
+        spec_accept_length=(round(sum(spec_lengths) / len(spec_lengths), 4) if spec_lengths else None),
+        spec_accept_rate=(round(sum(spec_rates) / len(spec_rates), 4) if spec_rates else None),
     )
 
 

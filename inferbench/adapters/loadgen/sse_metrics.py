@@ -6,6 +6,8 @@ import json
 import threading
 import time
 from collections import deque
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from inferbench.adapters.loadgen.resilience import BoundedReservoir, RollingSoakTracker
@@ -25,14 +27,25 @@ from inferbench.domain.models import (
 from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
 
 
-def parse_sse_json(raw_line: str) -> tuple[str, str, str, dict[str, Any] | None, bool] | None:
-    """Return (content_delta, reasoning_delta, finish_reason, usage, is_done) or None."""
+@dataclass(frozen=True)
+class SseFrame:
+    content: str
+    reasoning: str
+    finish_reason: str
+    usage: dict[str, Any] | None
+    is_done: bool
+    tool_calls: tuple[dict[str, Any], ...] = ()
+    logprobs: Any = None
+
+
+def parse_sse_frame(raw_line: str) -> SseFrame | None:
+    """Parse one SSE ``data:`` line into content, reasoning, tool_calls, logprobs, and usage."""
     line = raw_line.strip()
     if not line.startswith("data:"):
         return None
     data_str = line[5:].strip()
     if data_str == "[DONE]":
-        return ("", "", "", None, True)
+        return SseFrame("", "", "", None, True)
     try:
         obj = json.loads(data_str)
     except json.JSONDecodeError:
@@ -44,11 +57,58 @@ def parse_sse_json(raw_line: str) -> tuple[str, str, str, dict[str, Any] | None,
     delta = choice.get("delta") if isinstance(choice.get("delta"), dict) else {}
     c_txt = str(delta.get("content") or "")
     r_txt = str(delta.get("reasoning_content") or delta.get("reasoning") or "")
+    raw_tc = delta.get("tool_calls")
+    tc_tuple = (
+        tuple(item for item in raw_tc if isinstance(item, dict))
+        if isinstance(raw_tc, list)
+        else ()
+    )
     fr = str(choice.get("finish_reason") or "")
     usage = obj.get("usage")
     if not isinstance(usage, dict) or not usage:
         usage = None
-    return (c_txt, r_txt, fr, usage, False)
+    return SseFrame(
+        content=c_txt,
+        reasoning=r_txt,
+        finish_reason=fr,
+        usage=usage,
+        is_done=False,
+        tool_calls=tc_tuple,
+        logprobs=choice.get("logprobs"),
+    )
+
+
+def accumulate_tool_call_deltas(
+    acc: dict[int, dict[str, Any]],
+    deltas: Sequence[Mapping[str, Any]],
+) -> None:
+    """Merge streaming OpenAI ``delta.tool_calls`` fragments keyed by ``index``."""
+    for item in deltas:
+        idx = int(item.get("index", 0) or 0)
+        slot = acc.setdefault(idx, {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        if item.get("id"):
+            slot["id"] = str(item["id"])
+        if item.get("type"):
+            slot["type"] = str(item["type"])
+        fn = item.get("function")
+        if isinstance(fn, Mapping):
+            if fn.get("name"):
+                slot["function"]["name"] += str(fn["name"])
+            if fn.get("arguments"):
+                slot["function"]["arguments"] += str(fn["arguments"])
+
+
+def ordered_tool_calls(acc: Mapping[int, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return accumulated tool calls ordered by stream index."""
+    return [acc[k] for k in sorted(acc)]
+
+
+def parse_sse_json(raw_line: str) -> tuple[str, str, str, dict[str, Any] | None, bool] | None:
+    """Return (content_delta, reasoning_delta, finish_reason, usage, is_done) or None."""
+    frame = parse_sse_frame(raw_line)
+    if frame is None:
+        return None
+    return (frame.content, frame.reasoning, frame.finish_reason, frame.usage, frame.is_done)
 
 
 def _as_int(value: Any) -> int | None:
@@ -332,6 +392,7 @@ def finalize_trace(
     http_status: int,
     err_code: str,
     usage: dict[str, Any] | None = None,
+    tool_calls: Sequence[Mapping[str, Any]] | None = None,
 ) -> RequestTraceRecord:
     t_end, ts_end = time.monotonic(), time.time_ns()
     e2e_ms = round((t_end - t_start) * 1000.0, 2)
@@ -374,6 +435,7 @@ def finalize_trace(
             itl_ms = round(percentile(deltas, 95.0) or 0.0, 2)
             itl_basis = "chunk_approx"
     full_text = "".join(content_chunks)
+    has_tool_calls = bool(tool_calls)
     tag_leak = ("</think>" in full_text and "<think>" not in full_text) or ("<|tool_call" in full_text)
     cache_hit_tokens = usage_cache_hit_tokens(usage)
     usage_prompt_tokens_val = usage_prompt_tokens(usage)
@@ -400,7 +462,7 @@ def finalize_trace(
         worker_url=req.worker_url,
         user_id=req.user_id,
         turn_idx=req.turn_idx,
-        content_empty=(not err_code and not full_text.strip()),
+        content_empty=(not err_code and not full_text.strip() and not has_tool_calls),
         tag_leak_flag=tag_leak,
         token_count_source=token_count_source,
         tpot_basis=tpot_basis,
@@ -550,8 +612,43 @@ def aggregate_bench_result(
                     "ttft_p95_ms": round(percentile(r_ttft, 95.0), 2) if r_ttft else None,
                     "tpot_p95_ms": round(percentile(r_tpot, 95.0), 2) if r_tpot else None,
                     "itl_p95_ms": round(percentile(r_itl, 95.0), 2) if r_itl else None,
+                    "itl_p99_ms": round(percentile(r_itl, 99.0), 2) if r_itl else None,
                 }
             extra_out["template_breakdown"] = breakdown
+            if "bg_decode" in tmpl_buckets and "burst_prefill" in tmpl_buckets:
+                burst_intervals = [
+                    (int(r.ts_start_ns), int(r.ts_end_ns))
+                    for r in tmpl_buckets["burst_prefill"]
+                    if not r.error_code and 200 <= r.http_status < 300
+                ]
+                bg_ok = [
+                    r for r in tmpl_buckets["bg_decode"] if not r.error_code and 200 <= r.http_status < 300
+                ]
+                if bg_ok and burst_intervals:
+                    overlapped = sum(
+                        1
+                        for r in bg_ok
+                        if any(int(r.ts_start_ns) <= b_end and int(r.ts_end_ns) >= b_start for b_start, b_end in burst_intervals)
+                    )
+                    extra_out["interference_overlap_ratio"] = round(overlapped / len(bg_ok), 4)
+                else:
+                    extra_out["interference_overlap_ratio"] = 0.0
+
+    if spec.profile == "reasoning_cot_asymmetric" or spec.extra_params.get("expect_reasoning"):
+        extra_out["reasoning_tokens_source"] = str(extra_out.get("reasoning_tokens_source") or ("usage" if usage_cnt > 0 else ("chunk_fallback" if chunk_fb_cnt > 0 else "none")))
+        extra_out["truncation_rate"] = round(finish_len / ok_cnt, 4) if ok_cnt else 0.0
+
+    if spec.profile == "heavy_tail_replay":
+        tail_ok = sum(
+            1
+            for t in traces
+            if t.template_id == "heavy_tail_tail_gt40k" and not t.error_code and 200 <= t.http_status < 300
+        )
+        extra_out["tail_sample_count"] = tail_ok
+        if tail_ok < 5:
+            extra_out["low_tail_sample_warning"] = (
+                f"Low heavy-tail sample count ({tail_ok} < 5); tail P99 confidence is limited."
+            )
 
     validator_id = str(spec.extra_params.get("response_validator") or "").strip()
     validated = run_registered_validator(spec.profile, captured_responses, validator_id=validator_id)

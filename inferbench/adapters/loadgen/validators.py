@@ -58,15 +58,55 @@ def loads_json_response(raw_text: str) -> Any:
     raise ValueError("response is not valid JSON")
 
 
+_ALLOWED_TOOL_SCHEMAS: dict[str, tuple[str, ...]] = {
+    "read_file": ("path", "start_line", "end_line"),
+    "run_pytest": ("target", "verbose"),
+    "search_code": ("query", "directory"),
+    "patch_file": ("path", "key", "value"),
+}
+
+
+def _validate_native_tool_calls(tool_calls: Any) -> bool:
+    if not isinstance(tool_calls, list) or not tool_calls:
+        return False
+    for call in tool_calls:
+        if not isinstance(call, dict):
+            return False
+        fn = call.get("function")
+        if not isinstance(fn, dict):
+            return False
+        name = str(fn.get("name") or "").strip()
+        if name not in _ALLOWED_TOOL_SCHEMAS:
+            return False
+        raw_args = fn.get("arguments")
+        try:
+            args = raw_args if isinstance(raw_args, dict) else json.loads(str(raw_args or "{}"))
+        except (ValueError, TypeError):
+            return False
+        if not isinstance(args, dict):
+            return False
+        required = _ALLOWED_TOOL_SCHEMAS[name]
+        if any(k not in args or args[k] is None or (isinstance(args[k], str) and not args[k].strip()) for k in required):
+            return False
+    return True
+
+
 def validate_tool_call_responses(captured: Mapping[str, str]) -> dict[str, Any]:
-    """Validate structured tool-call JSON payloads (`{"tool": str, "arguments": dict}`)."""
+    """Validate native OpenAI ``tool_calls`` or fallback JSON payloads."""
     total, valid_json, valid_schema = len(captured), 0, 0
+    native_total, native_valid = 0, 0
     for raw_text in captured.values():
         try:
             obj = loads_json_response(raw_text)
         except (ValueError, TypeError):
             continue
         valid_json += 1
+        if isinstance(obj, dict) and "__native_tool_calls__" in obj:
+            native_total += 1
+            if _validate_native_tool_calls(obj.get("__native_tool_calls__")):
+                valid_schema += 1
+                native_valid += 1
+            continue
         if (
             isinstance(obj, dict)
             and isinstance(obj.get("tool"), str)
@@ -74,16 +114,41 @@ def validate_tool_call_responses(captured: Mapping[str, str]) -> dict[str, Any]:
             and isinstance(obj.get("arguments"), dict)
         ):
             valid_schema += 1
-    return {
+    out: dict[str, Any] = {
         "total": total,
         "valid_json_count": valid_json,
         "valid_schema_count": valid_schema,
         "tool_call_valid_rate": round(valid_schema / total, 4) if total else 0.0,
     }
+    if native_total:
+        out["native_tool_call_count"] = native_total
+        out["native_tool_call_valid_rate"] = round(native_valid / native_total, 4)
+    return out
+
+
+def _is_valid_triage_report(obj: Any) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if not isinstance(obj.get("summary"), str) or not obj["summary"].strip():
+        return False
+    if obj.get("severity") not in ("low", "medium", "high"):
+        return False
+    findings = obj.get("findings")
+    actions = obj.get("actions")
+    if not isinstance(findings, list) or not isinstance(actions, list):
+        return False
+    for item in findings:
+        if not isinstance(item, dict):
+            return False
+        for key in ("id", "component", "risk"):
+            val = item.get(key)
+            if not isinstance(val, str) or not val.strip():
+                return False
+    return all(isinstance(act, str) and bool(act.strip()) for act in actions)
 
 
 def validate_json_schema_responses(captured: Mapping[str, str]) -> dict[str, Any]:
-    """Validate strict JSON Schema constrained-decoding outputs."""
+    """Validate strict nested JSON Schema constrained-decoding outputs."""
     total, valid_json, valid_schema = len(captured), 0, 0
     for raw_text in captured.values():
         try:
@@ -91,13 +156,7 @@ def validate_json_schema_responses(captured: Mapping[str, str]) -> dict[str, Any
         except (ValueError, TypeError):
             continue
         valid_json += 1
-        if (
-            isinstance(obj, dict)
-            and isinstance(obj.get("summary"), str)
-            and obj.get("severity") in ("low", "medium", "high")
-            and isinstance(obj.get("findings"), list)
-            and isinstance(obj.get("actions"), list)
-        ):
+        if _is_valid_triage_report(obj):
             valid_schema += 1
     return {
         "total": total,
