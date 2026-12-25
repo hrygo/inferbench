@@ -13,7 +13,7 @@
 
 [![CI](https://github.com/hrygo/inferbench/actions/workflows/ci.yml/badge.svg)](https://github.com/hrygo/inferbench/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4ED8.svg)](https://www.python.org/)
-[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2078%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
+[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2087%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
 [![Air-Gap: x86_64 | aarch64](https://img.shields.io/badge/Air--Gap-.tar.gz%20%7C%20x86__64%20%26%20aarch64-059669.svg)](docs/deployment.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-334155.svg)](LICENSE)
 
@@ -175,7 +175,7 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
   <img src="docs/assets/agent-skills-map.svg" alt="InferBench 1+10 Agent Skills Ecosystem" width="100%" />
 </p>
 
-详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 78 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
+详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 87 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
 
 ## 安全与合规防线
 

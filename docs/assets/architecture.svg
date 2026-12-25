@@ -92,7 +92,7 @@
     <path d="M 70 132 L 74 136 L 70 140 M 76 140 H 82" fill="none" stroke="#0369A1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
     <text x="96" y="135" font-size="13.8" font-weight="700" fill="#0F172A">AI Agent 与命令行（零本地 CLI）</text>
     <text x="96" y="153" font-size="11.5" fill="#334155">个人 Token 直连 HTTP / inferbench CLI 驱动全流程</text>
-    <text x="96" y="170" font-size="10.8" fill="#0369A1" font-weight="600">11 个 Agent Skills · 78 项标准工具契约</text>
+    <text x="96" y="170" font-size="10.8" fill="#0369A1" font-weight="600">11 个 Agent Skills · 87 项标准工具契约</text>
 
     <!-- Entry 2: Web Console -->
     <g filter="url(#card-shadow)">
