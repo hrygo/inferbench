@@ -77,7 +77,13 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                             "object": "model",
                             "created": 0,
                             "owned_by": "inferbench",
-                        }
+                        },
+                        {
+                            "id": "DeepSeek-V4-Flash",
+                            "object": "model",
+                            "created": 0,
+                            "owned_by": "inferbench",
+                        },
                     ],
                 }
             )
@@ -132,7 +138,30 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                 for message in (payload_in.get("messages") or [])
                 if isinstance(message, dict)
             )
-            if '"tool"' in raw_messages and '"arguments"' in raw_messages:
+            native_tool_call = isinstance(payload_in.get("tools"), list) and bool(payload_in.get("tools"))
+            if native_tool_call:
+                chunks = [
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_mock_0",
+                                "type": "function",
+                                "function": {"name": "read_file", "arguments": '{"path": "models.py", '},
+                            }
+                        ]
+                    },
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"arguments": '"start_line": 1, "end_line": 80}'},
+                            }
+                        ]
+                    },
+                ]
+                token_budget = len(chunks)
+            elif '"tool"' in raw_messages and '"arguments"' in raw_messages:
                 chunks = ['{"tool": ', '"read_file", ', '"arguments": ', '{"path": "models.py"}', '}']
                 token_budget = len(chunks)
             else:
@@ -141,14 +170,20 @@ class MockLLMHandler(BaseHTTPRequestHandler):
             try:
                 for idx in range(token_budget):
                     tok = chunks[idx % len(chunks)]
+                    if native_tool_call:
+                        delta = tok
+                        finish_reason = "tool_calls" if idx == token_budget - 1 else None
+                    else:
+                        delta = {"content": tok}
+                        finish_reason = "stop" if idx == token_budget - 1 else None
                     payload = {
                         "id": "chatcmpl-mock",
                         "object": "chat.completion.chunk",
                         "choices": [
                             {
                                 "index": 0,
-                                "delta": {"content": tok},
-                                "finish_reason": "stop" if idx == token_budget - 1 else None,
+                                "delta": delta,
+                                "finish_reason": finish_reason,
                             }
                         ],
                     }

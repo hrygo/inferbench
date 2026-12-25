@@ -66,6 +66,7 @@ class TestK8sMockSmi(unittest.TestCase):
         self.assertEqual(manifest.count("/opt/inferbench/mock-tools/hy-smi"), 8)
         self.assertEqual(manifest.count("/opt/inferbench/mock-tools/npu-smi"), 8)
         self.assertEqual(manifest.count("- name: local-model-mock"), 8)
+        self.assertIn('inferbench.io/model: "DeepSeek-V4-Flash"', manifest)
 
 
 if __name__ == "__main__":

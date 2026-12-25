@@ -1091,7 +1091,7 @@ spec:
         inferbench.io/inference: "true"
         inferbench.io/engine: "mock"
         inferbench.io/role: "unified"
-        inferbench.io/model: "mock-model"
+        inferbench.io/model: "DeepSeek-V4-Flash"
         inferbench.io/cluster: "mock-llm"
         inferbench.io/discovery-node-id: "NODE-0"
     spec:

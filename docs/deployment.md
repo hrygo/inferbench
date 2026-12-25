@@ -321,6 +321,7 @@ bash deploy/k8s/run-1221-ab-k8s.sh --quick
 仿真镜像内置仅用于本机 K8s 的确定性 `hy-smi` / `npu-smi` 夹具（`/opt/inferbench/mock-tools/`），并通过 `INFERBENCH_HY_SMI_BIN` / `INFERBENCH_NPU_SMI_BIN` 注入各 Agent；真实 Collector 仍按 `--vendor` 调用并解析输出。6 个 Hygon 模拟节点报告 8 张 144 GiB DCU 与 XGMI 拓扑，2 个 Ascend 模拟节点报告 8 张 64 GiB NPU 与 HCCS 拓扑；这是无 GPU 环境下的健康遥测替身，不是实际硬件数据，也不会进入生产安装包。
 
 Mock LLM 的流式 SSE `usage` 响应还可提供 `prompt_tokens_details.cached_tokens`：冷态唯一前缀返回 0，带共享前缀标记的 warm 请求返回确定性缓存命中，用于验证 loadgen 的冷/热 TTFT 证据链。
+其 `/v1/models` 同时声明 `mock-model` 与仿真目标 `DeepSeek-V4-Flash`，使 `env_probe` 能校验请求的实际模型已在服务端加载；收到原生 `tools` 请求时通过流式 `delta.tool_calls` 返回完整 `read_file` 参数，供结构化工具调用门禁验证。
 
 每个仿真 Agent Pod 还运行同镜像的 `local-model-mock` sidecar（端口 30000），使不具备全局拓扑发现归属的节点也能完成真实 `/v1/models` 探测；它不参与拓扑发现，全局唯一推理实例仍由 `NODE-0` 发现。
 
