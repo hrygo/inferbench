@@ -421,7 +421,12 @@
               "evalscope",
               "sglang_bench",
               "vllm_bench"
-            ]
+            ],
+            "description": "Default 'auto' routes each atom to its semantically verified best engine; 'httpx' forces built-in httpx across all stages. Explicit external engines are strictly rejected at compose/plan time if any selected atom lacks full semantic support."
+          },
+          "overrides": {
+            "type": "object",
+            "description": "Optional per-atom parameter overrides keyed by atom_id (concurrency, num_requests, prompt_tokens, max_tokens, engine, extra_params). Per-atom engine overrides are validated against the atom's full-semantic compatible engines."
           },
           "target_port": {
             "type": "integer"

@@ -1628,36 +1628,22 @@
 
                 <div class="strategy-group">
                   <span class="field-label">发压引擎</span>
-                  <div class="segmented segmented--wrap" role="radiogroup" aria-label="发压引擎" id="engine-group">
+                  <div class="segmented" role="radiogroup" aria-label="发压引擎" id="engine-group">
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="auto" checked />
-                      <span>自动优先</span>
+                      <span>按原子最佳（自动）</span>
                     </label>
                     <label class="seg-option">
                       <input type="radio" name="engine_choice" value="httpx" />
-                      <span>httpx</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="evalscope" />
-                      <span>evalscope</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="sglang_bench" />
-                      <span>sglang_bench</span>
-                    </label>
-                    <label class="seg-option">
-                      <input type="radio" name="engine_choice" value="vllm_bench" />
-                      <span>vllm_bench</span>
+                      <span>统一内置 httpx</span>
                     </label>
                   </div>
+                  <p class="field-hint" id="engine-mode-hint">各原子按语义能力自动选用最佳就绪引擎；支持多引擎的原子可在右侧蓝图「调参」中单独切换。</p>
                   <div class="sr-sync">
                     <label for="qp-engine">发压引擎</label>
                     <select id="qp-engine" name="engine">
-                      <option value="auto">自动</option>
-                      <option value="httpx">httpx</option>
-                      <option value="evalscope">evalscope</option>
-                      <option value="sglang_bench">sglang_bench</option>
-                      <option value="vllm_bench">vllm_bench</option>
+                      <option value="auto">按原子最佳（自动）</option>
+                      <option value="httpx">统一内置 httpx</option>
                     </select>
                   </div>
                 </div>
@@ -1715,8 +1701,12 @@
                       <input id="pol-warmup" type="number" min="0" max="16" value="2" />
                     </div>
                     <div class="form-field">
-                      <label for="pol-hbm-abort" title="按扣除静态预留/阶段前基线后的动态 HBM 压力熔断 (%)">HBM 动态红线熔断 (%)</label>
-                      <input id="pol-hbm-abort" type="number" min="70" max="99" value="95" />
+                      <label for="pol-hbm-abort" title="留空默认仅记录高水位告警不阻断；填写 70–99.9 开启按动态 HBM 压力实时熔断">HBM 动态红线熔断 (%)</label>
+                      <input id="pol-hbm-abort" type="number" min="70" max="99.9" step="0.1" value="" placeholder="留空仅告警" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-retracted-abort" title="留空默认仅记录驱逐告警不阻断；填写允许最大回退增量（0 表示零容忍）开启实时熔断">驱逐实时熔断上限</label>
+                      <input id="pol-retracted-abort" type="number" min="0" max="100000" step="1" value="" placeholder="留空仅告警" />
                     </div>
                     <div class="form-field">
                       <label for="pol-workers">发压进程数</label>

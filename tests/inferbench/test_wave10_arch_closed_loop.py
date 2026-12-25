@@ -79,7 +79,15 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
                 plan_id="plan_live",
                 experiment_id="exp_live",
                 plan_version=1,
-                stages=(StageSpec(seq_no=1, stage_name="s1", node_id="node-4", profile="ab"),),
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-4",
+                        profile="ab",
+                        extra_params={"execution_policy": {"hbm_abort_pct": 95.0}},
+                    ),
+                ),
                 estimated_duration_sec=60,
                 checksum_sha256="h1",
                 created_at="2026-12-19T00:00:00Z",

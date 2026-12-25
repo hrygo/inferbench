@@ -42,6 +42,7 @@ function initComposeUi() {
   ui.loadModeGroup = $("load-mode-group");
   ui.loadModeHint = $("load-mode-hint");
   ui.engineGroup = $("engine-group");
+  ui.engineModeHint = $("engine-mode-hint");
   ui.qpEngine = $("qp-engine");
   ui.intensityGroup = $("intensity-group");
   ui.soakDurationBar = $("soak-duration-bar");
@@ -54,6 +55,7 @@ function initComposeUi() {
   ui.polCbThresh = $("pol-cb-thresh");
   ui.polWarmup = $("pol-warmup");
   ui.polHbmAbort = $("pol-hbm-abort");
+  ui.polRetractedAbort = $("pol-retracted-abort");
   ui.polWorkers = $("pol-workers");
   ui.criteriaDisclosure = $("criteria-disclosure");
   ui.criteriaSummaryChip = $("criteria-summary-chip");
@@ -210,14 +212,15 @@ function renderAtomCards() {
   if (!filtered.length) { ui.atomCardsGrid.innerHTML = '<p class="empty-note">暂无匹配的原子实验，请调整分类或搜索词。</p>'; return; }
   const renderCard = (a) => {
     const stageCount = Array.isArray(a.stage_templates) ? a.stage_templates.length : 1;
-    const pref = Array.isArray(a.preferred_engines) && a.preferred_engines.length ? a.preferred_engines[0] : (a.fallback_engine || "httpx");
+    const compat = getCompatibleEnginesForAtom(a);
+    const engineTag = compat.length > 1 ? (compat[0] + " 等 " + compat.length + " 引擎") : compat[0];
     const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics : [];
     return '<label class="atom-card" title="' + esc(a.purpose || "") + '">' +
       '<input class="atom-checkbox" type="checkbox" name="atom_ids" value="' + esc(a.atom_id) + '"' + (selected.has(a.atom_id) ? " checked" : "") + ' />' +
       '<span class="atom-body">' +
         '<span class="atom-title">' + esc(cleanCatalogTitle(a.title || a.atom_id)) + '</span>' +
         '<span class="atom-purpose">' + esc(a.purpose || "") + '</span>' +
-        '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(pref) + '</span>' +
+        '<span class="atom-meta-row"><span class="meta-chip">' + stageCount + ' 阶段</span><span class="meta-chip meta-chip--accent">' + esc(engineTag) + '</span>' +
         metrics.map((m) => '<span class="meta-chip">' + esc(m) + '</span>').join("") + '</span>' +
       '</span></label>';
   };
@@ -237,20 +240,20 @@ function renderAtomCards() {
 
 function syncStrategyControls() {
   const mode = state.loadMode || "remote";
-  const engine = state.engine || "auto";
+  const engine = state.engine === "httpx" ? "httpx" : "auto";
+  state.engine = engine;
   ui.loadModeGroup.querySelectorAll('input[name="load_mode"]').forEach((r) => { r.checked = r.value === mode; });
   ui.loadModeHint.textContent = mode === "local_agent"
     ? "节点本机环回发压，避免网络抖动，适合极限吞吐标定。"
     : "由控制面向目标端点发起压测，适合跨机对比。";
-  const avail = new Set(catalogCache.control_available_engines || ["httpx"]);
-  ui.engineGroup.querySelectorAll('input[name="engine_choice"]').forEach((r) => {
-    r.checked = r.value === engine;
-    const span = r.nextElementSibling;
-    if (!span || r.value === "auto") return;
-    const ok = mode === "local_agent" || avail.has(r.value);
-    span.innerHTML = esc(r.value) + ' <i class="' + (ok ? "seg-avail" : "seg-unavail") + '"></i>';
-  });
+  ui.engineGroup.querySelectorAll('input[name="engine_choice"]').forEach((r) => { r.checked = r.value === engine; });
+  if (ui.engineModeHint) {
+    ui.engineModeHint.textContent = engine === "httpx"
+      ? "所有阶段统一使用内置 httpx（全逐请求明细与完整 DP 路由亲和），单原子手动覆写优先级更高。"
+      : "各原子按语义能力自动选用最佳就绪引擎；支持多引擎的原子可在右侧蓝图「调参」中单独切换。";
+  }
   if (ui.qpEngine) ui.qpEngine.value = engine;
+  if (editingOverrideAtomId) renderAtomOverridePanel();
 }
 
 function syncJourney() {
@@ -291,6 +294,7 @@ async function loadAtomCatalog() {
       recipes: data.recipes,
       atoms: data.atoms,
       control_available_engines: Array.isArray(data.control_available_engines) ? data.control_available_engines : ["httpx"],
+      atom_engine_matrix: data.atom_engine_matrix && typeof data.atom_engine_matrix === "object" ? data.atom_engine_matrix : {},
       standard_acceptance_criteria: (data.standard_acceptance_criteria && typeof data.standard_acceptance_criteria === "object") ? data.standard_acceptance_criteria : DEFAULT_STANDARD_CRITERIA
     };
     if (!Object.keys(readAcceptanceCriteriaOverrides()).length) {
@@ -491,7 +495,8 @@ function validateComposeInputs(p) {
     [ui.polReqRetries, "瞬态请求重试", 0, 5],
     [ui.polCbThresh, "连续失败熔断阈值", 3, 100],
     [ui.polWarmup, "预热请求数", 0, 16],
-    [ui.polHbmAbort, "HBM 动态红线熔断 (%)", 70, 99]
+    [ui.polHbmAbort, "HBM 动态红线熔断 (%)", 70, 99.9],
+    [ui.polRetractedAbort, "驱逐实时熔断上限", 0, 100000]
   ];
   for (const [el, label, minV, maxV] of policyChecks) {
     if (!el) continue;
@@ -585,7 +590,8 @@ function cloneExperimentToCompose(data) {
   if (ui.qpName) ui.qpName.value = exp.name ? exp.name + "-copy" : "";
   if (Array.isArray(first.target_urls) && first.target_urls.length) ui.qpTarget.value = first.target_urls.join(", ");
   if (first.load_mode === "local_agent" || first.load_mode === "remote") state.loadMode = first.load_mode;
-  if (first.engine) state.engine = first.engine;
+  state.atomOverrides = {};
+  const atomMap = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, a]));
   const epPol = first.extra_params && first.extra_params.execution_policy && typeof first.extra_params.execution_policy === "object"
     ? first.extra_params.execution_policy : {};
   applyExecutionPolicyInputs(epPol);
@@ -603,6 +609,22 @@ function cloneExperimentToCompose(data) {
   }
   syncPolicyUi();
   const atomIds = Array.from(new Set(stages.map((s) => s && s.extra_params && s.extra_params.atom_id).filter(Boolean).map(String)));
+  const nonProbe = stages.filter((s) => s && s.profile !== "env_probe");
+  const allHttpx = nonProbe.length > 0 && nonProbe.every((s) => s.engine === "httpx");
+  const anyAutoDiff = nonProbe.some((s) => {
+    const a = atomMap.get(s.extra_params && s.extra_params.atom_id);
+    return a && resolveAutoEngineForAtom(a) !== "httpx";
+  });
+  state.engine = allHttpx && anyAutoDiff ? "httpx" : "auto";
+  if (state.engine === "auto") {
+    for (const s of nonProbe) {
+      const aid = s.extra_params && s.extra_params.atom_id;
+      const a = aid ? atomMap.get(aid) : null;
+      if (a && s.engine && getCompatibleEnginesForAtom(a).includes(s.engine) && s.engine !== resolveAutoEngineForAtom(a)) {
+        state.atomOverrides[aid] = Object.assign({}, state.atomOverrides[aid], { engine: s.engine });
+      }
+    }
+  }
   if (atomIds.length) { ui.qpRecipe.value = ""; state.selectedAtoms = atomIds; setScenarioMode("atoms"); }
   renderNodeSelect(); renderRecipeCards(); renderAtomCards(); updateAtomSummary(); syncStrategyControls(); syncJourney();
   if (ui.detailPanel && ui.detailPanel.open) void closeDialogSmooth(ui.detailPanel);

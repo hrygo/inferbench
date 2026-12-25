@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Collection, Mapping
 
 from inferbench.domain.atom_registry import derive_atom_required_traffic_patterns
@@ -96,6 +97,33 @@ class EngineResolutionDecision:
 TOKENIZER_REQUIRED_ENGINES: frozenset[str] = frozenset(
     {LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value}
 )
+_LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_TOKENIZER_MARKER_FILES: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+
+
+def is_local_model_path(model: str) -> bool:
+    """Return whether a model reference is a filesystem path instead of a repo id."""
+
+    return str(model or "").strip().startswith(_LOCAL_MODEL_PATH_PREFIXES)
+
+
+def local_model_has_tokenizer(model: str) -> bool:
+    """Return whether a path-style model resolves to a local directory with tokenizer files."""
+
+    raw = str(model or "").strip()
+    if not raw or not is_local_model_path(raw):
+        return False
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return False
+    return any((path / name).is_file() for name in _TOKENIZER_MARKER_FILES)
 
 
 def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *, model: str = "") -> str | None:
@@ -109,9 +137,18 @@ def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *
     allow_download = download_flag is True or (
         isinstance(download_flag, (int, float)) and not isinstance(download_flag, bool) and bool(download_flag)
     ) or str(download_flag or "").strip().lower() in {"1", "true", "yes", "on"}
-    model_is_path = str(model or "").strip().startswith(("/", "~/", "./"))
-    if configured or allow_download or model_is_path:
+    model_text = str(model or "").strip()
+    if configured or allow_download:
         return None
+    if is_local_model_path(model_text):
+        if local_model_has_tokenizer(model_text):
+            return None
+        return (
+            f"missing tokenizer configuration for {engine_name}: local model path {model_text!r} is not a "
+            "visible directory with tokenizer files on this host; set extra_params.tokenizer_path to the "
+            "node-local tokenizer directory (or named tokenizer alias), set "
+            "extra_params.allow_tokenizer_download=true for an explicitly approved download, or use engine='httpx'"
+        )
     return (
         f"missing tokenizer configuration for {engine_name}: set extra_params.tokenizer_path "
         "to the node-local tokenizer directory (or named tokenizer alias), set "
@@ -398,6 +435,27 @@ def evaluate_profile_engine_capability(
     )
 
 
+def compatible_engines_for_atom(atom: AtomSpec) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for ``atom`` in preference order."""
+    ordered: list[str] = []
+    for eng in (*atom.preferred_engines, *ENGINE_CAPABILITY_MATRIX.keys()):
+        norm = LoadGenEngine(str(eng).strip().lower()).value
+        if norm in ordered:
+            continue
+        if _evaluate_atom_engine_semantics(atom, norm).semantic_scope == "full":
+            ordered.append(norm)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
+def compatible_engines_for_profile(profile: str, *, atom_id: str | None = None) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for a standalone stage profile."""
+    ordered: list[str] = []
+    for eng in ENGINE_CAPABILITY_MATRIX:
+        if _evaluate_profile_engine_semantics(profile, eng, atom_id=atom_id).semantic_scope == "full":
+            ordered.append(eng)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
 def resolve_atom_engine_decision(
     atom: AtomSpec,
     *,
@@ -430,6 +488,13 @@ def resolve_atom_engine_decision(
         cap = evaluate_atom_engine_capability(
             atom, req, routing_policy=routing_policy, routing_sensitivity=sens
         )
+        if cap.semantic_scope != "full":
+            supported = compatible_engines_for_atom(atom)
+            raise ValueError(
+                f"Atom {atom.atom_id!r} is incompatible with explicit engine {cap.engine!r}: "
+                f"{cap.reason} Supported engines: {', '.join(supported)}. "
+                "Use engine='auto' or engine='httpx'."
+            )
         routing_warnings = (
             (
                 f"Engine {cap.engine!r} lacks routing capability required by atom {atom.atom_id!r}: "
@@ -445,11 +510,7 @@ def resolve_atom_engine_decision(
             reason=(
                 f"Explicitly requested {cap.engine!r} (routing_degraded): {cap.reason}"
                 if cap.routing_degraded
-                else (
-                    f"Explicitly requested {cap.engine!r}: {cap.reason}"
-                    if cap.semantic_scope == "full"
-                    else f"Explicitly requested {cap.engine!r} (degraded to generic): {cap.reason}"
-                )
+                else f"Explicitly requested {cap.engine!r}: {cap.reason}"
             ),
             limitations=cap.limitations,
             routing_degraded=cap.routing_degraded,

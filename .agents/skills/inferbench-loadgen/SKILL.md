@@ -19,14 +19,15 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
 | `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、25 原子完整语义、门禁、A/B、长上下文、CoT、P/D 传输、SLO 拐点搜索、多 LoRA、24h 浸泡与真实 `/v1/embeddings` `/v1/rerank`；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
-| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
-| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
-| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
+| `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
+| `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；对不兼容原子显式指定会在 `compose`/`plan` 阶段严格拒绝 |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto` 严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
-- 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
+- `--engine auto`（默认）严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- 多原子组合场景推荐仅使用 `engine="auto"`（按原子最佳）或 `engine="httpx"`（统一内置 `httpx`）；如需对支持多引擎的单个原子切换引擎，可通过 `overrides[atom_id].engine` 指定兼容引擎。
+- 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
 
 ## 2. 实验资产规模（复用优先）
 
@@ -58,7 +59,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
    - `local_agent`：`GET /v1/nodes`（CLI：`inferbench api nodes`）核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
 2. **离线输入边界**：
    - 外部适配器默认离线合成/随机负载并设置 HF 离线环境变量。
-   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定会在 compose/plan 被拒。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
+   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定会在 compose/plan 被拒。`model` 为本地路径时也会校验执行主机可见且含 tokenizer 文件，有效则自动以该目录作为 `--tokenizer`，无效则同样跳过/拒绝。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
    - 仅经人工明确批准后才允许 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
    - 便携包限制：`sglang_bench` 便携包仅支持 `dataset_name=random-ids`；`evalscope` 便携包支持合成 prompt 与本地 tokenizer。
 3. **高并发发压机与 `worker_processes` 选择规则**：

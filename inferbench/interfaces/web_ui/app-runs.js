@@ -552,7 +552,8 @@ async function openActionDialog(kind, expId) {
   const policyBits = [];
   if (epPol.failure_policy === "continue_on_failure") policyBits.push("跳过失败继续");
   if (epPol.max_stage_retries !== undefined && Number(epPol.max_stage_retries) !== 2) policyBits.push("阶段重试 " + epPol.max_stage_retries + " 次");
-  if (epPol.hbm_abort_pct !== undefined && Number(epPol.hbm_abort_pct) !== 95) policyBits.push("HBM 动态熔断 " + epPol.hbm_abort_pct + "%");
+  if (epPol.hbm_abort_pct !== undefined && epPol.hbm_abort_pct !== null && Number(epPol.hbm_abort_pct) > 0) policyBits.push("HBM 动态熔断 " + epPol.hbm_abort_pct + "%");
+  if (epPol.retracted_delta_abort_max !== undefined && epPol.retracted_delta_abort_max !== null) policyBits.push("驱逐实时熔断 >" + epPol.retracted_delta_abort_max);
   if (epPol.worker_processes !== undefined && Number(epPol.worker_processes) > 1) policyBits.push(epPol.worker_processes + " 进程发压");
   const criteriaSummary = ignoreCrit
     ? (critKeys.length ? ("自定义 " + critKeys.length + " 项 · 已忽略（不中断后续阶段）") : "已忽略验收（不达标不中断后续阶段）")

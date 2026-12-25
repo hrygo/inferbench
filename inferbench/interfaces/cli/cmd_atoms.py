@@ -90,7 +90,12 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p_comp.add_argument("--atom", action="append", default=[], help="Atomic experiment ID (repeatable)")
     p_comp.add_argument("--model", default="DeepSeek-V4-Flash")
     p_comp.add_argument("--load-mode", choices=["remote", "local_agent"], default="remote")
-    p_comp.add_argument("--engine", choices=["auto", "httpx", "evalscope", "sglang_bench", "vllm_bench"], default="auto")
+    p_comp.add_argument(
+        "--engine",
+        choices=["auto", "httpx", "evalscope", "sglang_bench", "vllm_bench"],
+        default="auto",
+        help="Engine policy (recommended: auto or httpx; explicit external engines are strictly validated per atom)",
+    )
     p_comp.add_argument("--target-port", type=int, default=8000)
     p_comp.add_argument("--target-url", action="append", default=[])
     p_comp.add_argument("--name", default="")

@@ -65,7 +65,7 @@ def test_strict_affinity_planning_fails_fast_when_engine_lacks_routing(tmp_path)
 
     non_strict = StageSpec(
         seq_no=1, stage_name="s1", node_id="", service_id="svc_dp4",
-        profile="baseline_smoke", load_mode=LoadMode.REMOTE,
+        profile="smoke", load_mode=LoadMode.REMOTE,
         engine=LoadGenEngine.EVALSCOPE,
         extra_params={"routing_sensitivity": "stateless_load"},
     )

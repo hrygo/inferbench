@@ -693,7 +693,8 @@ repo.upsert_export(
 
 inflight_exp, inflight_job = plan_and_confirm(
     f"k8s-inflight-{suffix}",
-    [stage("NODE-4", "inflight", 1500, concurrency=1, num_requests=1)],
+    # Keep the workload comfortably in flight across the Control restart window.
+    [stage("NODE-4", "inflight", 6000, concurrency=1, num_requests=1)],
     f"k8s-inflight-{suffix}",
 )
 wait_experiment_running(inflight_exp["experiment_id"])

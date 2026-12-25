@@ -28,10 +28,52 @@ function setScenarioMode(mode) {
 }
 
 function resolveClientEngine(atom) {
-  if (atom.atom_id === "env_probe_and_liveness") return "httpx";
-  if (state.engine && state.engine !== "auto") return state.engine;
-  const avail = new Set(catalogCache.control_available_engines || ["httpx"]);
-  for (const c of (Array.isArray(atom.preferred_engines) ? atom.preferred_engines : [])) {
+  if (!atom || atom.atom_id === "env_probe_and_liveness") return "httpx";
+  const compat = getCompatibleEnginesForAtom(atom);
+  const ov = state.atomOverrides && state.atomOverrides[atom.atom_id];
+  const ovEng = ov && ov.engine ? String(ov.engine).trim().toLowerCase() : "";
+  if (ovEng && compat.includes(ovEng)) return ovEng;
+  if (state.engine === "httpx") return "httpx";
+  return resolveAutoEngineForAtom(atom);
+}
+
+function getAvailableEnginesForMode() {
+  const mode = state.loadMode || "remote";
+  const avail = new Set(["httpx"]);
+  if (mode === "local_agent") {
+    const node = state.nodes.find((n) => String(n.node_id) === String(state.selectedNode));
+    const runners = node && node.capabilities && Array.isArray(node.capabilities.external_runners) ? node.capabilities.external_runners : null;
+    if (runners) {
+      for (const e of runners) if (e) avail.add(String(e).trim().toLowerCase());
+      return avail;
+    }
+  }
+  for (const e of (catalogCache.control_available_engines || [])) if (e) avail.add(String(e).trim().toLowerCase());
+  return avail;
+}
+
+function getCompatibleEnginesForAtom(atom) {
+  if (!atom || atom.atom_id === "env_probe_and_liveness") return ["httpx"];
+  const matrix = catalogCache.atom_engine_matrix && catalogCache.atom_engine_matrix[atom.atom_id];
+  const preferred = Array.isArray(atom.preferred_engines) ? atom.preferred_engines : [];
+  if (matrix && typeof matrix === "object") {
+    const out = [];
+    for (const e of preferred.concat(Object.keys(matrix))) {
+      const k = String(e || "").trim().toLowerCase();
+      if (!k || out.includes(k)) continue;
+      if (matrix[k] && matrix[k].semantic_scope === "full") out.push(k);
+    }
+    return out.length ? out : ["httpx"];
+  }
+  const fallback = preferred.map((e) => String(e || "").trim().toLowerCase()).filter(Boolean);
+  if (!fallback.includes("httpx")) fallback.push("httpx");
+  return fallback;
+}
+
+function resolveAutoEngineForAtom(atom) {
+  if (!atom || atom.atom_id === "env_probe_and_liveness") return "httpx";
+  const avail = getAvailableEnginesForMode();
+  for (const c of getCompatibleEnginesForAtom(atom)) {
     if (c === "httpx" || avail.has(c)) return c;
   }
   return atom.fallback_engine || "httpx";
@@ -53,7 +95,8 @@ const DEFAULT_EXECUTION_POLICY = {
   transient_retry_max: 2,
   circuit_breaker_threshold: 15,
   warmup_requests: 2,
-  hbm_abort_pct: 95,
+  hbm_abort_pct: null,
+  retracted_delta_abort_max: null,
   worker_processes: 1
 };
 
@@ -66,6 +109,16 @@ function parseBoundedInt(el, defVal, minVal, maxVal) {
   return Math.max(minVal, Math.min(maxVal, Math.round(num)));
 }
 
+function parseOptionalBoundedNumber(el, minVal, maxVal, roundInt) {
+  if (!el) return null;
+  const raw = String(el.value ?? "").trim();
+  if (raw === "") return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  const clamped = Math.max(minVal, Math.min(maxVal, roundInt ? Math.round(num) : num));
+  return roundInt ? clamped : Math.round(clamped * 10) / 10;
+}
+
 function applyExecutionPolicyInputs(pol) {
   const src = Object.assign({}, DEFAULT_EXECUTION_POLICY, pol && typeof pol === "object" ? pol : {});
   if (ui.failurePolicyGroup) {
@@ -76,7 +129,14 @@ function applyExecutionPolicyInputs(pol) {
   if (ui.polReqRetries) ui.polReqRetries.value = src.transient_retry_max ?? DEFAULT_EXECUTION_POLICY.transient_retry_max;
   if (ui.polCbThresh) ui.polCbThresh.value = src.circuit_breaker_threshold ?? DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold;
   if (ui.polWarmup) ui.polWarmup.value = src.warmup_requests ?? DEFAULT_EXECUTION_POLICY.warmup_requests;
-  if (ui.polHbmAbort) ui.polHbmAbort.value = src.hbm_abort_pct ?? DEFAULT_EXECUTION_POLICY.hbm_abort_pct;
+  if (ui.polHbmAbort) {
+    const hbm = src.hbm_abort_pct;
+    ui.polHbmAbort.value = hbm !== null && hbm !== undefined && Number(hbm) > 0 ? hbm : "";
+  }
+  if (ui.polRetractedAbort) {
+    const ret = src.retracted_delta_abort_max !== undefined ? src.retracted_delta_abort_max : src.retracted_abort_delta;
+    ui.polRetractedAbort.value = ret !== null && ret !== undefined && String(ret).trim() !== "" ? ret : "";
+  }
   if (ui.polWorkers) {
     const w = String(src.worker_processes ?? DEFAULT_EXECUTION_POLICY.worker_processes);
     ui.polWorkers.value = Array.from(ui.polWorkers.options).some((o) => o.value === w) ? w : String(DEFAULT_EXECUTION_POLICY.worker_processes);
@@ -91,9 +151,12 @@ function readExecutionPolicy() {
     transient_retry_max: parseBoundedInt(ui.polReqRetries, DEFAULT_EXECUTION_POLICY.transient_retry_max, 0, 5),
     circuit_breaker_threshold: parseBoundedInt(ui.polCbThresh, DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold, 3, 100),
     warmup_requests: parseBoundedInt(ui.polWarmup, DEFAULT_EXECUTION_POLICY.warmup_requests, 0, 16),
-    hbm_abort_pct: parseBoundedInt(ui.polHbmAbort, DEFAULT_EXECUTION_POLICY.hbm_abort_pct, 70, 99),
     worker_processes: parseBoundedInt(ui.polWorkers, DEFAULT_EXECUTION_POLICY.worker_processes, 1, 8)
   };
+  const hbmAbort = parseOptionalBoundedNumber(ui.polHbmAbort, 70, 99.9, false);
+  if (hbmAbort !== null) pol.hbm_abort_pct = hbmAbort;
+  const retractedAbort = parseOptionalBoundedNumber(ui.polRetractedAbort, 0, 100000, true);
+  if (retractedAbort !== null) pol.retracted_delta_abort_max = retractedAbort;
   const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
   if (soakOv && soakOv.extra_params && soakOv.extra_params.duration_sec) {
     pol.soak_duration_sec = Number(soakOv.extra_params.duration_sec);
@@ -238,7 +301,7 @@ function syncCriteriaUi() {
 function syncJourneyStrategyNote() {
   if (!ui.journeyStrategyNote) return;
   const critLabel = ui.criteriaSummaryChip ? (ui.criteriaSummaryChip.textContent || "").trim() : "标准";
-  const engineLabel = state.engine === "auto" ? "自动" : state.engine;
+  const engineLabel = state.engine === "httpx" ? "统一 httpx" : "按原子最佳";
   const modeLabel = state.loadMode === "local_agent" ? "本地" : "远端";
   ui.journeyStrategyNote.textContent = (critLabel || "标准") + " · " + engineLabel + " · " + modeLabel;
 }
@@ -265,7 +328,8 @@ function syncPolicyUi() {
   if (pol.transient_retry_max !== DEFAULT_EXECUTION_POLICY.transient_retry_max) polDiffs.push("瞬态重试 " + pol.transient_retry_max + " 次");
   if (pol.circuit_breaker_threshold !== DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold) polDiffs.push("熔断阈值 " + pol.circuit_breaker_threshold);
   if (pol.warmup_requests !== DEFAULT_EXECUTION_POLICY.warmup_requests) polDiffs.push("预热 " + pol.warmup_requests);
-  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.hbm_abort_pct !== undefined && pol.hbm_abort_pct !== null) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.retracted_delta_abort_max !== undefined && pol.retracted_delta_abort_max !== null) polDiffs.push("驱逐熔断 >" + pol.retracted_delta_abort_max);
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
@@ -331,6 +395,18 @@ function renderAtomOverridePanel() {
           '<label><span>公共系统前缀 Tokens</span><input id="ov-sys-tokens" type="number" min="0" max="32768" step="256" value="' + esc(defSysTokens) + '" /></label>' +
           '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(defTurns) + '" /></label>'
         : '<div></div>';
+  const compat = getCompatibleEnginesForAtom(atom);
+  const avail = getAvailableEnginesForMode();
+  const baseEng = state.engine === "httpx" ? "httpx" : resolveAutoEngineForAtom(atom);
+  const curEng = ov.engine && compat.includes(ov.engine) ? ov.engine : "";
+  const engineField = compat.length > 1
+    ? '<label><span>发压引擎</span><select id="ov-engine"><option value="">跟随全局（' + esc(baseEng) + '）</option>' +
+      compat.map((e) => {
+        const ok = e === "httpx" || avail.has(e);
+        return '<option value="' + esc(e) + '"' + (curEng === e ? " selected" : "") + (ok || curEng === e ? "" : " disabled") + '>' +
+          esc(e) + (ok ? "" : "（未就绪）") + '</option>';
+      }).join("") + '</select></label>'
+    : '<label><span>发压引擎</span><input type="text" value="httpx（固定语义专用）" readonly disabled /></label>';
   ui.atomOverridePanel.hidden = false;
   ui.atomOverridePanel.innerHTML =
     '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
@@ -341,7 +417,7 @@ function renderAtomOverridePanel() {
       '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
       '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
       '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
-      extraFields +
+      extraFields + engineField +
     '</div>' +
     '<div class="override-actions"><button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
     '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
@@ -355,6 +431,8 @@ function renderAtomOverridePanel() {
       max_tokens: Math.max(0, Number($("ov-mtok").value) || 0),
       extra_params: {}
     };
+    const eEl = $("ov-engine");
+    if (eEl && eEl.value) next.engine = eEl.value;
     const rVal = $("ov-rate").value.trim();
     if (rVal && Number(rVal) > 0) next.extra_params.request_rate = Number(rVal);
     const dEl = $("ov-dur");

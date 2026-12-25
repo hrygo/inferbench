@@ -308,7 +308,7 @@ def collect_service_telemetry(
 def check_service_hbm_abort(
     aggregate: ServiceTelemetryAggregate,
     *,
-    threshold_pct: float = HBM_LIVE_ABORT_PCT,
+    threshold_pct: float | None = HBM_LIVE_ABORT_PCT,
     baseline_by_node: Mapping[str, float | None] | None = None,
     static_reserved_by_node: Mapping[str, float | None] | None = None,
     baseline_pct: float | None = None,
@@ -316,10 +316,13 @@ def check_service_hbm_abort(
 ) -> tuple[bool, str]:
     """Return ``(should_abort, reason)`` if any member's live attributable HBM exceeds threshold.
 
+    Passing ``threshold_pct=None`` or ``<= 0`` disables live abort checks.
     Pre-stage baseline and declared static reservations form the floor; static occupancy
     itself is never treated as live benchmark usage. Without reservation context the
     measured peak is compared directly (legacy behavior).
     """
+    if threshold_pct is None or float(threshold_pct) <= 0:
+        return False, ""
     base_map = baseline_by_node or {}
     static_map = static_reserved_by_node or {}
 
