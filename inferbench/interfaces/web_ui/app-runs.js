@@ -107,7 +107,13 @@ function experimentMatchesLedgerFilter(exp) {
 
 function liveExperimentNoteText(liveEv) {
   if (!liveEv || !liveEv.stage_name) return "";
-  return String(liveEv.stage_name) + (liveEv.current_tps ? (" · " + formatNumber(liveEv.current_tps, 1) + " tok/s") : "");
+  const raw = String(liveEv.stage_name);
+  let label = raw;
+  if (typeof runStageTitleParts === "function") {
+    const disp = runStageTitleParts({ stage_name: raw }, null);
+    if (disp.renamed) label = disp.title + (disp.stageLabel ? " · " + disp.stageLabel : "");
+  }
+  return label + (liveEv.current_tps ? (" · " + formatNumber(liveEv.current_tps, 1) + " tok/s") : "");
 }
 
 function renderExperimentRowHtml(exp) {
@@ -426,7 +432,7 @@ function renderDetail(data) {
       : "已启用本次自定义验收阈值";
     lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' class="is-warn"' : "") + '>' + esc(critText) + '</strong></div>';
   }
-  renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
+  renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error, planStages)) : "");
   if (ui.detailEnv) {
     const envHtml = typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "";
     ui.detailEnv.hidden = !envHtml;
