@@ -14,6 +14,7 @@ UPGRADE_API_ACTIONS = frozenset(
         "list-upgrade-rollouts",
         "get-upgrade-rollout",
         "upgrade-rollout-action",
+        "upgrade-readiness",
         "installer-packages",
         "upload-installer-package",
         "platform-upgrade",
@@ -89,6 +90,11 @@ def register_upgrade_api_subparsers(
     )
     p_action.set_defaults(func=cmd_api)
 
+    api_sub.add_parser(
+        "upgrade-readiness",
+        help="GET /v1/system/upgrade-readiness (admin preflight gate before Control Plane upgrade)",
+    ).set_defaults(func=cmd_api)
+
     p_inst_list = api_sub.add_parser(
         "installer-packages",
         help="GET /v1/system/installer-packages (uploaded All-in-One installer archives)",
@@ -105,20 +111,22 @@ def register_upgrade_api_subparsers(
 
     p_plat = api_sub.add_parser(
         "platform-upgrade",
-        help="POST /v1/system/platform-upgrade (in-place Control Plane All-in-One upgrade)",
+        help="POST /v1/system/platform-upgrade (trigger Control Plane in-place upgrade)",
     )
     p_plat.add_argument("--package-filename", required=True)
-    p_plat.add_argument("--auto-upgrade-agents", action="store_true")
+    p_plat.add_argument("--allow-downgrade", action="store_true")
+    p_plat.add_argument("--force-restart-running", action="store_true")
     p_plat.add_argument(
-        "--canary-first",
+        "--auto-upgrade-agents",
         action=argparse.BooleanOptionalAction,
-        default=True,
+        default=False,
+        help="Chain Agent OTA after Control Plane upgrade succeeds (default: disabled)",
     )
+    p_plat.add_argument("--canary-first", action=argparse.BooleanOptionalAction, default=True)
     p_plat.add_argument("--max-concurrency", type=int, default=2)
     p_plat.add_argument("--busy-policy", choices=["drain_wait", "skip"], default="drain_wait")
     p_plat.add_argument("--drain-timeout-sec", type=int, default=600)
     p_plat.add_argument("--failure-threshold", type=int, default=2)
-    p_plat.add_argument("--allow-downgrade", action="store_true")
     p_plat.add_argument("--wait", action="store_true")
     p_plat.add_argument("--max-wait", type=float, default=300.0)
     p_plat.set_defaults(func=cmd_api)
@@ -187,6 +195,8 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
             client.upgrade_rollout_action(str(args.rollout_id), str(args.action)),
             0,
         )
+    if action == "upgrade-readiness":
+        return client.get_upgrade_readiness(), 0
     if action == "installer-packages":
         return client.list_installer_packages(), 0
     if action == "upload-installer-package":
@@ -203,13 +213,14 @@ def dispatch_upgrade_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
     if action == "platform-upgrade":
         payload = {
             "package_filename": str(args.package_filename),
+            "allow_downgrade": bool(args.allow_downgrade),
+            "force_restart_running": bool(args.force_restart_running),
             "auto_upgrade_agents": bool(args.auto_upgrade_agents),
             "canary_first": bool(args.canary_first),
             "max_concurrency": int(args.max_concurrency),
             "busy_policy": str(args.busy_policy),
             "drain_timeout_sec": int(args.drain_timeout_sec),
             "failure_threshold": int(args.failure_threshold),
-            "allow_downgrade": bool(args.allow_downgrade),
         }
         result = client.start_platform_upgrade(payload)
         waited = bool(args.wait)

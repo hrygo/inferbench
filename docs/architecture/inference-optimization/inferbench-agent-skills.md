@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **78 个 Control Plane 工具**（`tools` 72 个 + `node_deploy_tools` 6 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **87 个 Control Plane 工具**（`tools` 77 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
 
@@ -41,7 +41,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | `GET /v1/agent/manifest` | 服务版本、协议、认证方式、skills 索引、工具契约与 OpenAPI 地址 |
 | `GET /v1/agent/agents-md` | 当前 Control Plane 分发的运行时 AGENTS.md 内容（源 `.agents/AGENTS.md`，根 `AGENTS.md` 的运行时子集；纯文本 JSON） |
 | `GET /v1/agent/skills/{name}` | 单个 skill 的 `SKILL.md`、`agents/openai.yaml` 与 `references/` 内容 |
-| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 78 工具契约 |
+| `GET /v1/agent/tool-contract` | `tool_contract.json` 全量 87 工具契约 |
 | `GET /v1/agent/bundle` | 运行时 `AGENTS.md` 与全部 11 个 skills 的 zip 包，可解压到任意 Agent 的 skills 目录 |
 
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
@@ -68,11 +68,11 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 | Web UI 视图（分组） | 主责 Skills | 等价 `inferbench api` 子命令 |
 |---|---|---|
-| `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events` |
+| `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events`、`upgrade-readiness`、`installer-packages`、`upload-installer-package`、`platform-upgrade`、`platform-upgrade-status` |
 | `compose`（单次压测 · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan` |
 | `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `study-create`、`studies`、`study`、`study-validate`、`study-preflight`、`study-confirm`、`study-resume`、`study-retry-arm`、`study-skip-arm`、`study-waiver`、`study-scorecard`、`study-select-winner`、`study-finals`、`study-s4`、`study-promote`、`study-rollback`、`study-abort` |
 | `runs`（实验记录 · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
-| `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`upgrade-plan`、`upgrade-agents`、`list-upgrade-rollouts`、`get-upgrade-rollout`、`upgrade-rollout-action`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
+| `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`deploy-cancel`、`create-enrollment-code`、`enrollment-codes`、`revoke-enrollment-code`、`delete-node`、`upgrade-plan`、`upgrade-agents`、`list-upgrade-rollouts`、`get-upgrade-rollout`、`upgrade-rollout-action`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
 | `services`（推理服务 · 算力资源） | `inferbench-topology` / `inferbench-operator` | `services`、`service`、`register-service`、`update-service`、`delete-service`、`sync-services` |
 | `topology`（集群拓扑 · 算力资源） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
 | `activity`（实时动态 · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
@@ -96,11 +96,11 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（78 个工具全量映射）
+## 5. 工具契约（87 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 72 个 `tools` + 6 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 77 个 `tools` + 10 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
 
-### 5.1 `tools`（72 个）
+### 5.1 `tools`（77 个，含 21 个 Study 工具与 7 个用户/身份工具）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|
@@ -148,8 +148,13 @@ inferbench-operator（Agent-First 主控编排）
 | `list_upgrade_rollouts` | `GET /v1/nodes/upgrade-rollouts` | `list-upgrade-rollouts` | `inferbench-fleet` |
 | `get_upgrade_rollout` | `GET /v1/nodes/upgrade-rollouts/{rollout_id}` | `get-upgrade-rollout` | `inferbench-fleet` |
 | `upgrade_rollout_action` | `POST /v1/nodes/upgrade-rollouts/{rollout_id}/{action}` | `upgrade-rollout-action` | `inferbench-fleet` |
+| `get_upgrade_readiness` | `GET /v1/system/upgrade-readiness` | `upgrade-readiness` | `inferbench-init` |
+| `list_installer_packages` | `GET /v1/system/installer-packages` | `installer-packages` | `inferbench-init` |
+| `upload_installer_package` | `POST /v1/system/installer-packages/upload` | `upload-installer-package` | `inferbench-init` |
+| `start_platform_upgrade` | `POST /v1/system/platform-upgrade` | `platform-upgrade` | `inferbench-init` |
+| `get_platform_upgrade_status` | `GET /v1/system/platform-upgrade/status` | `platform-upgrade-status` | `inferbench-init` |
 
-### 5.2 `node_deploy_tools`（6 个，HTTP / Web UI / CLI 三轨可用）
+### 5.2 `node_deploy_tools`（10 个，HTTP / Web UI / CLI 三轨可用）
 
 | 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
 |---|---|---|---|
@@ -158,6 +163,10 @@ inferbench-operator（Agent-First 主控编排）
 | `test_node_ssh` | `POST /v1/nodes/ssh-test` | `ssh-test` | `inferbench-fleet` |
 | `deploy_node_agent` | `POST /v1/nodes/deploy-agent` | `deploy-agent` | `inferbench-fleet` |
 | `get_node_agent_deploy` | `GET /v1/nodes/deploy-agent/{deploy_id}` | `deploy-status` | `inferbench-fleet` |
+| `cancel_node_agent_deploy` | `POST /v1/nodes/deploy-agent/{deploy_id}/cancel` | `deploy-cancel` | `inferbench-fleet` |
+| `create_enrollment_code` | `POST /v1/nodes/enrollment-codes` | `create-enrollment-code` | `inferbench-fleet` |
+| `list_enrollment_codes` | `GET /v1/nodes/enrollment-codes` | `enrollment-codes` | `inferbench-fleet` |
+| `revoke_enrollment_code` | `DELETE /v1/nodes/enrollment-codes/{code_id}` | `revoke-enrollment-code` | `inferbench-fleet` |
 | `delete_node` | `DELETE /v1/nodes/{node_id}` | `delete-node` | `inferbench-fleet` |
 
 > **SSH 凭据安全约定**：CLI 不提供明文 `--ssh-password` 参数；仅从 `INFERBENCH_SSH_PASSWORD`、`--ssh-password-file` 或 `--ssh-password-stdin` 读取。密码可省略：留空时 Control Plane 以控制机默认 SSH 密钥/agent 登录（`BatchMode=yes`），提供密码时通过临时 `SSH_ASKPASS` 使用，且优先尝试密钥认证。密码不进入 argv、SQLite、SSE 或 HTTP 响应。
