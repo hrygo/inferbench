@@ -172,11 +172,13 @@ class AtomicExperimentsTest(unittest.TestCase):
             resolve_atom_engine(smoke, requested_engine="auto", available_engines={"httpx"}),
             "httpx",
         )
-        # env_probe always stays httpx regardless of requested engine
+        # env_probe auto-routes to httpx; an explicit incompatible engine is rejected on all entry paths
         self.assertEqual(
-            resolve_atom_engine(env_probe, requested_engine="evalscope", available_engines={"evalscope"}),
+            resolve_atom_engine(env_probe, requested_engine="auto", available_engines={"evalscope", "httpx"}),
             "httpx",
         )
+        with self.assertRaisesRegex(ValueError, "only supports engine='httpx'"):
+            resolve_atom_engine(env_probe, requested_engine="evalscope", available_engines={"evalscope"})
 
     def test_compose_experiment_spec_and_control_service(self) -> None:
         with tempfile.TemporaryDirectory() as td:

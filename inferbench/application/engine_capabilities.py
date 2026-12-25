@@ -473,17 +473,22 @@ def resolve_atom_engine_decision(
         if str(detail).strip()
     }
 
+    req = str(requested_engine or "auto").strip().lower()
     if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
+        if req not in ("auto", LoadGenEngine.HTTPX.value):
+            raise ValueError(
+                f"Atom {atom.atom_id!r} only supports engine='httpx'; "
+                f"cannot use explicit engine {req!r}."
+            )
         return EngineResolutionDecision(
             atom_id=atom.atom_id,
-            requested_engine=str(requested_engine or "auto").strip().lower(),
+            requested_engine=req,
             engine=LoadGenEngine.HTTPX.value,
             semantic_scope="full",
             telemetry_level="per_request",
             reason="env_probe stages always execute via built-in NodeAgent/httpx transport.",
         )
 
-    req = str(requested_engine or "auto").strip().lower()
     if req != "auto":
         cap = evaluate_atom_engine_capability(
             atom, req, routing_policy=routing_policy, routing_sensitivity=sens
@@ -494,6 +499,11 @@ def resolve_atom_engine_decision(
                 f"Atom {atom.atom_id!r} is incompatible with explicit engine {cap.engine!r}: "
                 f"{cap.reason} Supported engines: {', '.join(supported)}. "
                 "Use engine='auto' or engine='httpx'."
+            )
+        if req in prerequisite_errors:
+            raise ValueError(
+                f"Engine {cap.engine!r} cannot run atom {atom.atom_id!r}: "
+                f"{prerequisite_errors[req]}"
             )
         routing_warnings = (
             (

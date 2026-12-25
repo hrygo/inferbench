@@ -429,7 +429,9 @@ class MeceCatalogIssue120Test(unittest.TestCase):
                 search = res.normalized.extra["slo_knee_search"]
                 self.assertGreaterEqual(search["iterations"], 3)
                 self.assertEqual(len(search["scan_trajectory"]), search["iterations"])
-                self.assertTrue(search["converged"])
+                self.assertEqual(search["status"], "budget_exhausted")
+                self.assertFalse(search["converged"])
+                self.assertEqual(res.normalized.total_requests, len(res.traces))
                 self.assertGreater(search["max_goodput_rps"], 0.0)
                 self.assertGreaterEqual(search["knee_request_rate_rps"], 2.0)
                 self.assertLessEqual(search["knee_request_rate_rps"], 12.0)

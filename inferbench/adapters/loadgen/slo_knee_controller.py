@@ -69,13 +69,13 @@ def run_slo_knee_search(
 
     trajectory: list[dict[str, Any]] = []
     all_traces: list[RequestTraceRecord] = []
-    best_result: LoadGenExecutionResult | None = None
     best_passing_rps: float | None = None
-    best_goodput_rps = 0.0
     lowest_failing_rps: float | None = None
+    probe_wall_sec = 0.0
     last_result: LoadGenExecutionResult | None = None
 
     def _run_probe(iteration: int, rps: float) -> tuple[LoadGenExecutionResult, bool, float, float, int]:
+        nonlocal probe_wall_sec
         step_extra = {
             **extra,
             "request_rate": round(rps, 4),
@@ -113,32 +113,30 @@ def run_slo_knee_search(
                 "passed_slo": passed,
             }
         )
+        probe_wall_sec += res.normalized.wall_sec
         all_traces.extend(res.traces)
         return res, passed, attainment, goodput_rps, compliant
 
     low = min_rps
     high = max_rps
+    tolerance_rps = max(0.05, min_rps * 0.05)
 
     # Iteration 0: verify lower bound.
-    res0, pass0, _att0, gp0, _c0 = _run_probe(0, low)
+    res0, pass0, _att0, _gp0, _c0 = _run_probe(0, low)
     last_result = res0
     if pass0:
         best_passing_rps = low
-        best_goodput_rps = gp0
-        best_result = res0
     else:
         lowest_failing_rps = low
 
     # Iteration 1: verify upper bound if lower passed and range is non-degenerate.
     next_iter = 1
     if pass0 and max_iterations >= 2 and high > low + 1e-6:
-        res1, pass1, _att1, gp1, _c1 = _run_probe(1, high)
+        res1, pass1, _att1, _gp1, _c1 = _run_probe(1, high)
         last_result = res1
         next_iter = 2
         if pass1:
             best_passing_rps = high
-            best_goodput_rps = max(best_goodput_rps, gp1)
-            best_result = res1
         else:
             lowest_failing_rps = high
 
@@ -147,56 +145,84 @@ def run_slo_knee_search(
         search_low = best_passing_rps
         search_high = lowest_failing_rps
         for it in range(next_iter, max_iterations):
-            if search_high - search_low <= max(0.05, min_rps * 0.05):
+            if search_high - search_low <= tolerance_rps:
                 break
             mid = 0.5 * (search_low + search_high)
-            res_m, pass_m, _att_m, gp_m, _cm = _run_probe(it, mid)
+            res_m, pass_m, _att_m, _gp_m, _cm = _run_probe(it, mid)
             last_result = res_m
             if pass_m:
                 search_low = mid
                 best_passing_rps = mid
-                best_goodput_rps = max(best_goodput_rps, gp_m)
-                best_result = res_m
             else:
                 search_high = mid
                 lowest_failing_rps = mid
 
-    chosen = best_result or last_result
-    assert chosen is not None
-    converged = bool(
-        (best_passing_rps is not None and lowest_failing_rps is not None)
-        or (pass0 and best_passing_rps == high)
-        or (not pass0)
+    bracket_width_rps = (
+        lowest_failing_rps - best_passing_rps
+        if best_passing_rps is not None and lowest_failing_rps is not None
+        else None
     )
+    if not pass0:
+        status = "lower_bound_failed"
+    elif best_passing_rps is not None and lowest_failing_rps is None and best_passing_rps >= high:
+        status = "upper_bound_saturated"
+    elif bracket_width_rps is not None and bracket_width_rps <= tolerance_rps + 1e-9:
+        status = "bracketed"
+    else:
+        status = "budget_exhausted"
+    converged = status == "bracketed"
+
+    passed_rows = [row for row in trajectory if row["passed_slo"]]
+    best_row = max(
+        passed_rows,
+        key=lambda row: (row["goodput_rps"], row["request_rate_rps"]),
+        default=None,
+    )
+    best_goodput_rps = float(best_row["goodput_rps"]) if best_row is not None else 0.0
     knee_rps = round(best_passing_rps, 4) if best_passing_rps is not None else 0.0
     search_summary = {
         "rate_bounds": [round(min_rps, 4), round(max_rps, 4)],
+        "tolerance_rps": round(tolerance_rps, 4),
+        "bracket_width_rps": round(bracket_width_rps, 4) if bracket_width_rps is not None else None,
         "slo_ttft_ms": slo_ttft_ms,
         "slo_tpot_ms": slo_tpot_ms,
         "slo_attainment_min": slo_attainment_min,
+        "status": status,
         "knee_request_rate_rps": knee_rps,
         "max_goodput_rps": round(best_goodput_rps, 3),
         "lowest_failing_rps": round(lowest_failing_rps, 4) if lowest_failing_rps is not None else None,
         "converged": converged,
         "iterations": len(trajectory),
+        "best_step_request_rate_rps": best_row["request_rate_rps"] if best_row is not None else None,
         "scan_trajectory": trajectory,
     }
-    extra_out = dict(chosen.normalized.extra)
-    extra_out["slo_knee_search"] = search_summary
-    best_step = (
-        max((row for row in trajectory if row["passed_slo"]), key=lambda r: r["request_rate_rps"], default=trajectory[0])
-    )
-    extra_out["goodput"] = {
-        "total_requests": best_step["total_requests"],
-        "slo_compliant_count": best_step["slo_compliant_count"],
-        "slo_attainment_rate": best_step["attainment_rate"],
+    goodput_summary = {
+        "total_requests": best_row["total_requests"] if best_row is not None else 0,
+        "slo_compliant_count": best_row["slo_compliant_count"] if best_row is not None else 0,
+        "slo_attainment_rate": best_row["attainment_rate"] if best_row is not None else 0.0,
         "goodput_rps": round(best_goodput_rps, 3),
         "slo_ttft_ms": slo_ttft_ms,
         "slo_tpot_ms": slo_tpot_ms,
+        "step_request_rate_rps": best_row["request_rate_rps"] if best_row is not None else None,
     }
-    updated_norm = replace(chosen.normalized, extra=extra_out)
-    updated_meta = dict(chosen.extra_metadata)
+
+    from inferbench.adapters.loadgen.sse_metrics import aggregate_bench_result
+
+    assert last_result is not None
+    agg_meta = dict(last_result.extra_metadata)
+    normalized = aggregate_bench_result(
+        spec=spec,
+        traces=all_traces,
+        wall_sec=max(0.001, probe_wall_sec),
+        meta=agg_meta,
+    )
+    extra_out = dict(normalized.extra)
+    extra_out["slo_knee_search"] = search_summary
+    extra_out["goodput"] = goodput_summary
+    updated_norm = replace(normalized, extra=extra_out)
+    updated_meta = dict(agg_meta)
     updated_meta["slo_knee_search"] = search_summary
+    updated_meta["goodput"] = goodput_summary
     return LoadGenExecutionResult(
         normalized=updated_norm,
         traces=tuple(all_traces),
