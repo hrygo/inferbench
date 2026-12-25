@@ -14,14 +14,30 @@ function blueprintCleanTitle(title) {
   return String(title || "").trim();
 }
 
+// Fallback for stages without extra_params.atom_id (e.g. persisted run summaries):
+// resolve by unique stage_suffix across the catalog; ambiguous or unknown names stay raw.
+function findBlueprintAtomByStageName(map, rawName, suffix) {
+  if (!rawName || !map || typeof map.forEach !== "function") return null;
+  let found = null;
+  let matches = 0;
+  map.forEach((candidate) => {
+    const templates = candidate && Array.isArray(candidate.stage_templates) ? candidate.stage_templates : [];
+    const hit = templates.some((t) => t && (t.stage_suffix === rawName || t.stage_suffix === suffix));
+    if (!hit) return;
+    matches += 1;
+    if (matches === 1) found = candidate;
+  });
+  return matches === 1 ? found : null;
+}
+
 function resolveBlueprintStageDisplay(stage, atomMap) {
   const st = stage && typeof stage === "object" ? stage : {};
   const extra = st.extra_params && typeof st.extra_params === "object" ? st.extra_params : {};
   const atomId = String(st.atom_id || extra.atom_id || "");
   const map = atomMap && typeof atomMap.get === "function" ? atomMap : blueprintAtomMap();
-  const atom = atomId ? map.get(atomId) : null;
   const rawName = String(st.stage_name || st.name || st.profile || "");
   const suffix = rawName.replace(/^\d+_/, "");
+  const atom = atomId ? map.get(atomId) : findBlueprintAtomByStageName(map, rawName, suffix);
   const templates = atom && Array.isArray(atom.stage_templates) ? atom.stage_templates : [];
   // Match the full raw stage_name first, then the prefix-stripped suffix, so a
   // future suffix that itself starts with digits is never shadowed by the strip.
@@ -67,6 +83,34 @@ function groupBlueprintStages(stages, atomMap) {
     groups.push({ key, atomId: view.atomId, atomTitle: view.atomTitle, entries: [entry] });
   });
   return groups;
+}
+
+// Run-detail views receive a live run stage plus (optionally) its plan stage. Merge the
+// plan metadata (extra_params.atom_id/profile/engine) with the run stage so detail cards,
+// insight tables and live-mission chips reuse the same title + stage label as the blueprint.
+function resolveRunStageDisplay(stage, planStage, atomMap) {
+  const base = planStage && typeof planStage === "object" ? planStage : {};
+  const live = stage && typeof stage === "object" ? stage : {};
+  const merged = Object.assign({}, base, live);
+  if (!live.stage_name && base.stage_name) merged.stage_name = base.stage_name;
+  return resolveBlueprintStageDisplay(merged, atomMap);
+}
+
+function runStageTitleParts(stage, planStage, atomMap) {
+  const view = resolveRunStageDisplay(stage, planStage, atomMap);
+  const rawName = view.rawName || "未命名阶段";
+  const hasTitle = Boolean(view.atomTitle) && view.atomTitle !== rawName;
+  const seqRaw = stage && stage.seq_no;
+  const seq = seqRaw !== null && seqRaw !== undefined && seqRaw !== "" && Number.isFinite(Number(seqRaw))
+    ? Number(seqRaw) : undefined;
+  return {
+    view,
+    title: hasTitle ? view.atomTitle : rawName,
+    stageLabel: hasTitle ? view.stageLabel : "",
+    rawName,
+    renamed: hasTitle,
+    tooltip: blueprintStageTooltip(view, seq),
+  };
 }
 
 function blueprintStageTooltip(view, seq) {
