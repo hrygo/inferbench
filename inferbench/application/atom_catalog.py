@@ -25,9 +25,9 @@ from inferbench.application.engine_capabilities import (
     evaluate_atom_engine_capability as evaluate_atom_engine_capability,
 )
 from inferbench.application.engine_capabilities import resolve_atom_engine_decision, tokenizer_prerequisite_error
+from inferbench.domain.atom_registry import ATOM_DECLARATIONS
 from inferbench.domain.models import AtomSpec, LoadGenEngine, LoadMode, ScenarioRecipe
 from inferbench.domain.policies import resolve_acceptance_criteria
-from inferbench.domain.routing_classification import ATOM_ROUTING_SENSITIVITY
 
 SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
     "quick_onboarding_check": ScenarioRecipe(
@@ -94,8 +94,22 @@ SCENARIO_RECIPES: dict[str, ScenarioRecipe] = {
     **EXTENDED_SCENARIO_RECIPES,
 }
 
+if set(ATOM_CATALOG) != set(ATOM_DECLARATIONS):
+    missing_decl = sorted(set(ATOM_CATALOG) - set(ATOM_DECLARATIONS))
+    extra_decl = sorted(set(ATOM_DECLARATIONS) - set(ATOM_CATALOG))
+    raise RuntimeError(
+        f"ATOM_CATALOG and ATOM_DECLARATIONS diverged: missing={missing_decl}, extra={extra_decl}"
+    )
+
 ATOM_CATALOG = {
-    _aid: _replace(_spec, routing_sensitivity=ATOM_ROUTING_SENSITIVITY[_aid])
+    _aid: _replace(
+        _spec,
+        routing_sensitivity=ATOM_DECLARATIONS[_aid].routing_sensitivity,
+        required_traffic_patterns=ATOM_DECLARATIONS[_aid].required_traffic_patterns,
+        response_validator=ATOM_DECLARATIONS[_aid].response_validator,
+        insight_extractor=ATOM_DECLARATIONS[_aid].insight_extractor,
+        capture_responses=ATOM_DECLARATIONS[_aid].capture_responses,
+    )
     for _aid, _spec in ATOM_CATALOG.items()
 }
 
@@ -432,6 +446,10 @@ def compose_experiment_spec(
             extra.update(stage_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
+            if atom.response_validator:
+                extra.setdefault("response_validator", atom.response_validator)
+            if atom.capture_responses:
+                extra.setdefault("capture_responses", True)
             extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
             extra["engine_selection_reason"] = decision.reason
             extra["telemetry_level"] = "per_request" if tmpl.profile == "env_probe" else decision.telemetry_level

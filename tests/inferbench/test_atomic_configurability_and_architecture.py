@@ -208,5 +208,55 @@ class TestIssue3OrchestrationConfigurability(unittest.TestCase):
         self.assertTrue(non_strict["stages"][0]["extra_params"]["warmup_use_cache_salt"])
 
 
+class TestIssue117AtomSsotAndPresets(unittest.TestCase):
+    def test_atom_registry_is_zero_drift_ssot(self) -> None:
+        from inferbench.adapters.loadgen.validators import RESPONSE_CAPTURE_PROFILES
+        from inferbench.application.atom_catalog import (
+            ATOM_CATALOG,
+            ENGINE_CAPABILITY_MATRIX,
+            evaluate_atom_engine_capability,
+        )
+        from inferbench.application.engine_capabilities import ATOM_REQUIRED_TRAFFIC_PATTERNS
+        from inferbench.domain.atom_registry import ATOM_DECLARATIONS, derive_capture_profiles
+        from inferbench.domain.routing_classification import (
+            ATOM_ROUTING_SENSITIVITY,
+            PROFILE_TO_ATOM_ID,
+        )
+
+        self.assertEqual(set(ATOM_CATALOG), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(ATOM_ROUTING_SENSITIVITY), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(ATOM_REQUIRED_TRAFFIC_PATTERNS), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(PROFILE_TO_ATOM_ID.values()), set(ATOM_DECLARATIONS))
+        self.assertEqual(RESPONSE_CAPTURE_PROFILES, derive_capture_profiles())
+
+        for atom_id, atom in ATOM_CATALOG.items():
+            decl = ATOM_DECLARATIONS[atom_id]
+            self.assertEqual(atom.routing_sensitivity, decl.routing_sensitivity)
+            self.assertEqual(atom.required_traffic_patterns, decl.required_traffic_patterns)
+            self.assertEqual(atom.response_validator, decl.response_validator)
+            self.assertEqual(atom.insight_extractor, decl.insight_extractor)
+            self.assertEqual(atom.capture_responses, decl.capture_responses)
+            for eng in atom.preferred_engines:
+                self.assertIn(eng, ENGINE_CAPABILITY_MATRIX)
+                cap = evaluate_atom_engine_capability(atom, eng)
+                self.assertTrue(
+                    cap.can_auto_route,
+                    f"{atom_id}.preferred_engines includes non-auto-routable engine {eng!r}: {cap.reason}",
+                )
+
+    def test_presets_converge_to_compose_experiment_spec(self) -> None:
+        from inferbench.application.presets import PRESET_NAMES, build_preset_spec
+
+        for preset in PRESET_NAMES:
+            spec = build_preset_spec(preset=preset, node_id="node-ssot")
+            self.assertEqual(spec["metadata"]["preset"], preset)
+            self.assertIn("execution_policy", spec["metadata"])
+            self.assertIn("acceptance_criteria", spec["metadata"])
+            self.assertIn("routing", spec)
+            for st in spec["stages"]:
+                self.assertIn("execution_policy", st["extra_params"])
+                self.assertIn("routing_sensitivity", st["extra_params"])
+
+
 if __name__ == "__main__":
     unittest.main()
