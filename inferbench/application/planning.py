@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
 from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
 from inferbench.domain.inference_service import (
@@ -321,6 +321,7 @@ class PlanExperimentUseCase:
         owner_name: str = "",
         notes: str = "",
         experiment_id: str | None = None,
+        execution_policy: Mapping[str, Any] | None = None,
     ) -> PlanValidationResult:
         if not stages:
             raise ValueError("Experiment plan must include at least one stage")
@@ -423,6 +424,11 @@ class PlanExperimentUseCase:
         )
         if existing_experiment is not None:
             exp = existing_experiment
+        resolved_plan_policy: dict[str, Any] = {}
+        if isinstance(execution_policy, Mapping) and execution_policy:
+            resolved_plan_policy = dict(execution_policy)
+        elif stage_tuple and isinstance((stage_tuple[0].extra_params or {}).get("execution_policy"), Mapping):
+            resolved_plan_policy = dict(stage_tuple[0].extra_params["execution_policy"])
         plan = ExperimentPlan(
             plan_id=plan_id,
             experiment_id=exp_id,
@@ -432,6 +438,7 @@ class PlanExperimentUseCase:
             checksum_sha256=checksum,
             created_at=now_iso,
             notes=notes,
+            execution_policy=resolved_plan_policy,
         )
         if existing_experiment is None:
             self._repo.create_experiment(exp, plan)

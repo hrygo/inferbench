@@ -37,7 +37,11 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 # 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）
 inferbench api atoms --category kv_cache
 inferbench atoms show prefix_cold_warm_pair
-inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto --preview-only
+inferbench api compose --recipe reasoning_model_eval --node-id <id> --model <m> --engine auto \
+  --intensity standard --concurrency-scale 1.0 --sample-scale 0.5 \
+  --overrides-json '{"context_length_ladder":{"context_lengths":[8192,32768]},"context_length_ladder.ctx_32k":{"concurrency":2,"num_requests":4}}' \
+  --execution-policy-json '{"stage_cooldown_sec":10,"flush_cache_between_stages":true,"ignore_eos":true,"chat_template_kwargs":{"enable_thinking":false}}' \
+  --strict-policy --preview-only
 
 # 任意 Agent 远程 HTTP 等价写法：
 curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms?category=kv_cache"

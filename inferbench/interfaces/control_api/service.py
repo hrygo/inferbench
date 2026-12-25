@@ -1830,6 +1830,10 @@ class ControlPlaneService:
                     isolation_policy=isolation_policy,
                 )
             )
+        top_policy = payload.get("execution_policy")
+        if not isinstance(top_policy, dict):
+            meta = payload.get("metadata")
+            top_policy = meta.get("execution_policy") if isinstance(meta, dict) and isinstance(meta.get("execution_policy"), dict) else None
         res = self.planner.execute(
             name=str(payload["name"]),
             stages=stages,
@@ -1838,6 +1842,7 @@ class ControlPlaneService:
             owner_name=owner_name,
             notes=str(payload.get("notes", "")),
             experiment_id=experiment_id or None,
+            execution_policy=top_policy,
         )
         target_nodes = sorted({nid for stage in res.plan.stages for nid in stage.effective_node_ids()})
         self._publish_event(
@@ -1953,7 +1958,18 @@ class ControlPlaneService:
             available_engines=available_engines,
             overrides=payload.get("overrides") or None,
             intensity=str(payload.get("intensity") or "standard"),
+            concurrency_scale=(
+                float(payload["concurrency_scale"])
+                if payload.get("concurrency_scale") is not None and str(payload.get("concurrency_scale")).strip() != ""
+                else None
+            ),
+            sample_scale=(
+                float(payload["sample_scale"])
+                if payload.get("sample_scale") is not None and str(payload.get("sample_scale")).strip() != ""
+                else None
+            ),
             execution_policy=payload.get("execution_policy") or None,
+            strict_policy=bool(payload.get("strict_policy", False)),
             acceptance_criteria=payload.get("acceptance_criteria") or None,
             topology_auto=bool(payload.get("topology_auto", True)),
             routing_overrides=payload.get("routing_overrides") or None,

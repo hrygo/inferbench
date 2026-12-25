@@ -434,6 +434,36 @@
           "name": {
             "type": "string"
           },
+          "intensity": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "standard",
+              "heavy"
+            ],
+            "default": "standard"
+          },
+          "concurrency_scale": {
+            "type": "number",
+            "description": "Optional independent concurrency multiplier overriding intensity."
+          },
+          "sample_scale": {
+            "type": "number",
+            "description": "Optional independent sample-count multiplier (clamped by AtomStageTemplate.min_requests)."
+          },
+          "overrides": {
+            "type": "object",
+            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, plus dynamic grids (context_lengths, concurrency_steps, prefix_ratios)."
+          },
+          "execution_policy": {
+            "type": "object",
+            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos, temperature, seed, disable_thinking, chat_template_kwargs, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
+          },
+          "strict_policy": {
+            "type": "boolean",
+            "default": false,
+            "description": "Fail fast on unknown execution_policy keys, override targets, stage_suffixes, or override fields."
+          },
           "create_draft": {
             "type": "boolean"
           }

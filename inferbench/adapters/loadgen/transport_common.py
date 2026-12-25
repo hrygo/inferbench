@@ -165,6 +165,14 @@ def request_body_with_flags(
             if body is None:
                 body = dict(payload)
             body["ignore_eos"] = True
+    if "temperature" in extra and extra.get("temperature") is not None:
+        if body is None:
+            body = dict(payload)
+        body["temperature"] = float(extra["temperature"])
+    if "seed" not in payload and extra.get("seed") is not None:
+        if body is None:
+            body = dict(payload)
+        body["seed"] = int(extra["seed"])
     extra_kwargs = extra.get("chat_template_kwargs")
     if isinstance(extra_kwargs, dict) and extra_kwargs:
         if body is None:
@@ -173,6 +181,15 @@ def request_body_with_flags(
         merged: dict[str, Any] = dict(existing) if isinstance(existing, dict) else {}
         merged.update(extra_kwargs)
         body["chat_template_kwargs"] = merged
+    if "disable_thinking" in extra and extra.get("disable_thinking") is True:
+        current = payload if body is None else body
+        existing_ctk = current.get("chat_template_kwargs")
+        if not isinstance(existing_ctk, dict) or "enable_thinking" not in existing_ctk:
+            if body is None:
+                body = dict(payload)
+            merged_ctk = dict(existing_ctk) if isinstance(existing_ctk, dict) else {}
+            merged_ctk["enable_thinking"] = False
+            body["chat_template_kwargs"] = merged_ctk
     return (payload if body is None else body), injected_stream_options
 
 

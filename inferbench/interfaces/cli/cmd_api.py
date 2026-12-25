@@ -217,6 +217,18 @@ def cmd_api(args: argparse.Namespace) -> int:
             payload["topology_auto"] = bool(args.topology_auto)
             if args.isolation_policy:
                 payload["isolation_policy"] = args.isolation_policy
+            if args.intensity != "standard":
+                payload["intensity"] = args.intensity
+            if args.concurrency_scale is not None:
+                payload["concurrency_scale"] = float(args.concurrency_scale)
+            if args.sample_scale is not None:
+                payload["sample_scale"] = float(args.sample_scale)
+            if args.overrides_json:
+                payload["overrides"] = json.loads(args.overrides_json)
+            if args.execution_policy_json:
+                payload["execution_policy"] = json.loads(args.execution_policy_json)
+            if args.strict_policy:
+                payload["strict_policy"] = True
             _print_json(client.compose_experiment(payload))
         elif action == "plan":
             spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
@@ -428,6 +440,12 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_comp.add_argument("--target-port", type=int, default=8000)
     p_api_comp.add_argument("--target-url", action="append", default=[])
     p_api_comp.add_argument("--name", default="")
+    p_api_comp.add_argument("--intensity", choices=["quick", "standard", "heavy"], default="standard")
+    p_api_comp.add_argument("--concurrency-scale", type=float, default=None)
+    p_api_comp.add_argument("--sample-scale", type=float, default=None)
+    p_api_comp.add_argument("--overrides-json", default="", help="JSON mapping of atom_id or atom_id.stage_suffix overrides")
+    p_api_comp.add_argument("--execution-policy-json", default="", help="JSON ExecutionPolicy object")
+    p_api_comp.add_argument("--strict-policy", action="store_true", help="Fail fast on unknown execution_policy or override keys")
     p_api_comp.add_argument("--preview-only", action="store_true", help="Compose spec preview without creating DRAFT")
     p_api_comp.set_defaults(func=cmd_api)
 
