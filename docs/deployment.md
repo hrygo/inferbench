@@ -318,6 +318,12 @@ bash deploy/k8s/run-1221-ab-k8s.sh --quick
 
 `deploy/k8s/` 提供 1 个 Control Plane + 8 个逻辑 Node Agent + Mock LLM 的单机 K8s 清单，用于在 Docker Desktop 上验证多容器通信、租约、重启恢复与端到端导出。
 
+仿真镜像内置仅用于本机 K8s 的确定性 `hy-smi` / `npu-smi` 夹具（`/opt/inferbench/mock-tools/`），并通过 `INFERBENCH_HY_SMI_BIN` / `INFERBENCH_NPU_SMI_BIN` 注入各 Agent；真实 Collector 仍按 `--vendor` 调用并解析输出。6 个 Hygon 模拟节点报告 8 张 144 GiB DCU 与 XGMI 拓扑，2 个 Ascend 模拟节点报告 8 张 64 GiB NPU 与 HCCS 拓扑；这是无 GPU 环境下的健康遥测替身，不是实际硬件数据，也不会进入生产安装包。
+
+Mock LLM 的流式 SSE `usage` 响应还可提供 `prompt_tokens_details.cached_tokens`：冷态唯一前缀返回 0，带共享前缀标记的 warm 请求返回确定性缓存命中，用于验证 loadgen 的冷/热 TTFT 证据链。
+
+每个仿真 Agent Pod 还运行同镜像的 `local-model-mock` sidecar（端口 30000），使不具备全局拓扑发现归属的节点也能完成真实 `/v1/models` 探测；它不参与拓扑发现，全局唯一推理实例仍由 `NODE-0` 发现。
+
 ```bash
 bash deploy/k8s/verify-k8s.sh
 kubectl delete namespace inferbench-lab

@@ -19,6 +19,9 @@ COPY --from=wheel-builder /wheels /wheels
 RUN python -m pip install --no-cache-dir --no-index --find-links=/wheels "inferbench[control,agent]" \
     && rm -rf /wheels
 COPY deploy/k8s/mock_llm_server.py /app/mock_llm_server.py
+COPY deploy/k8s/mock_hy_smi.py /opt/inferbench/mock-tools/hy-smi
+COPY deploy/k8s/mock_npu_smi.py /opt/inferbench/mock-tools/npu-smi
+RUN chmod 0555 /opt/inferbench/mock-tools/hy-smi /opt/inferbench/mock-tools/npu-smi
 COPY .agents/skills /opt/inferbench/skills
 
 ENV PYTHONUNBUFFERED=1

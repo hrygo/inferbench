@@ -385,10 +385,10 @@ class TestMockLLMServer(unittest.TestCase):
         thread.start()
         base = f"http://127.0.0.1:{server.server_address[1]}"
 
-        def chat_request(model: str, *, include_usage: bool = False) -> urllib.request.Request:
+        def chat_request(model: str, *, include_usage: bool = False, content: str = "test") -> urllib.request.Request:
             payload = {
                 "model": model,
-                "messages": [{"role": "user", "content": "test"}],
+                "messages": [{"role": "user", "content": content}],
                 "max_tokens": 2,
                 "stream": True,
                 "stream_options": {"include_usage": include_usage},
@@ -417,6 +417,34 @@ class TestMockLLMServer(unittest.TestCase):
             self.assertIn("chat.completion.chunk", stream)
             self.assertIn('"usage"', stream)
             self.assertIn("[DONE]", stream)
+
+            def usage_from_stream(body: str) -> dict[str, Any]:
+                for line in body.splitlines():
+                    if not line.startswith("data: ") or line == "data: [DONE]":
+                        continue
+                    event = json.loads(line[len("data: ") :])
+                    if isinstance(event.get("usage"), dict):
+                        return event["usage"]
+                raise AssertionError("stream did not include a usage event")
+
+            cold_content = (
+                "# Repo Snapshot seed=42 salt=cold-unique-0 domain=code\n"
+                "# Task 0\nReview SchedulerQueue and return a concise patch:"
+            )
+            with urllib.request.urlopen(
+                chat_request("DeepSeek-V4-Flash", include_usage=True, content=cold_content), timeout=5
+            ) as response:
+                cold_tokens = usage_from_stream(response.read().decode("utf-8"))["prompt_tokens_details"]["cached_tokens"]
+            self.assertEqual(cold_tokens, 0)
+            warm_content = cold_content.replace("cold-unique-0", "shared-root")
+            with urllib.request.urlopen(
+                chat_request("DeepSeek-V4-Flash", include_usage=True, content=warm_content), timeout=5
+            ) as response:
+                warm_usage = usage_from_stream(response.read().decode("utf-8"))
+            self.assertGreater(warm_usage["prompt_tokens_details"]["cached_tokens"], 0)
+            self.assertLessEqual(
+                warm_usage["prompt_tokens_details"]["cached_tokens"], warm_usage["prompt_tokens"]
+            )
 
             with urllib.request.urlopen(chat_request("mock-retract"), timeout=5) as response:
                 response.read()
