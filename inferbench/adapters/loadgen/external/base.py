@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import signal
 import threading
 import time
 from abc import ABC, abstractmethod
@@ -56,6 +57,17 @@ class ExternalRunnerUnavailableError(RuntimeError):
     """Raised when the pinned external benchmark tool cannot be started."""
 
 
+def signal_name(returncode: int | None) -> str:
+    """Return the POSIX signal name for a negative subprocess return code."""
+
+    if returncode is None or returncode >= 0:
+        return ""
+    try:
+        return signal.Signals(-returncode).name
+    except ValueError:
+        return f"SIG{-returncode}"
+
+
 class BaseExternalRunnerAdapter(ABC):
     """Abstract base implementing LoadGenPort for external CLI benchmark tools."""
 
@@ -88,6 +100,8 @@ class BaseExternalRunnerAdapter(ABC):
         self._runner = runner
         self._toolchain = toolchain or ExternalToolchain.default()
         self._default_timeout = default_timeout_sec
+        self._stop_lock = threading.Lock()
+        self._stop_requested_jobs: set[str] = set()
 
     @property
     @abstractmethod
@@ -99,8 +113,24 @@ class BaseExternalRunnerAdapter(ABC):
     def stop(self, job_id: str) -> bool:
         stop_fn = getattr(self._runner, "stop", None)
         if callable(stop_fn):
-            return bool(stop_fn(job_id))
+            stopped = bool(stop_fn(job_id))
+            if stopped and job_id:
+                with self._stop_lock:
+                    self._stop_requested_jobs.add(job_id)
+            return stopped
         return False
+
+    def _was_stop_requested(self, job_id: str) -> bool:
+        if not job_id:
+            return False
+        with self._stop_lock:
+            return job_id in self._stop_requested_jobs
+
+    def _clear_stop_requested(self, job_id: str) -> None:
+        if not job_id:
+            return
+        with self._stop_lock:
+            self._stop_requested_jobs.discard(job_id)
 
     def availability(self) -> ToolAvailability:
         return self._toolchain.availability(self.engine_name, self._runner)
@@ -196,11 +226,16 @@ class BaseExternalRunnerAdapter(ABC):
                 cwd=str(out_dir),
                 env=env,
             )
+        except BaseException:
+            self._clear_stop_requested(job_id)
+            raise
         finally:
             hb_stop.set()
             if hb_thread is not None:
                 hb_thread.join(timeout=1.0)
         wall_sec = max(0.001, time.monotonic() - t0)
+        platform_stopped = self._was_stop_requested(job_id)
+        self._clear_stop_requested(job_id)
 
         stdout_file = out_dir / "stdout.log"
         stdout_file.write_text(res.stdout or "", encoding="utf-8")
@@ -209,8 +244,13 @@ class BaseExternalRunnerAdapter(ABC):
 
         if not res.ok:
             stderr_tail = (res.stderr or "").strip()[-600:]
+            detail = res.error or stderr_tail
+            sig = signal_name(res.returncode)
+            if sig and not res.timed_out:
+                origin = "platform stop requested" if platform_stopped else "no platform stop requested"
+                detail = f"{detail} [terminated by {sig}; {origin}]"
             raise RuntimeError(
-                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {res.error or stderr_tail}"
+                f"{self.engine_name.value} failed (rc={res.returncode}, timed_out={res.timed_out}): {detail}"
             )
 
         normalized = self.parse_output(spec, stdout=res.stdout, out_dir=out_dir, wall_sec=wall_sec)
