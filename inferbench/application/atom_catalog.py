@@ -156,6 +156,7 @@ _KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "worker_processes",
         "soak_duration_sec",
         "hbm_abort_pct",
+        "retracted_abort_delta",
         "request_rate",
         "slo_ttft_ms",
         "slo_tpot_ms",
@@ -208,7 +209,6 @@ def _normalize_execution_policy(
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, int(src[key])))
     float_bounds = (
-        ("hbm_abort_pct", 70.0, 99.0),
         ("stage_cooldown_sec", 0.0, 300.0),
         ("request_timeout_sec", 1.0, 3600.0),
         ("read_timeout_sec", 1.0, 3600.0),
@@ -217,6 +217,12 @@ def _normalize_execution_policy(
     for key, lo, hi in float_bounds:
         if src.get(key) is not None and str(src.get(key)).strip() != "":
             policy[key] = max(lo, min(hi, float(src[key])))
+    if src.get("hbm_abort_pct") is not None and str(src.get("hbm_abort_pct")).strip() != "":
+        hbm_val = float(src["hbm_abort_pct"])
+        policy["hbm_abort_pct"] = 0.0 if hbm_val <= 0 else max(70.0, min(99.9, hbm_val))
+    if src.get("retracted_abort_delta") is not None and str(src.get("retracted_abort_delta")).strip() != "":
+        ret_val = int(src["retracted_abort_delta"])
+        policy["retracted_abort_delta"] = 0 if ret_val <= 0 else max(1, min(100_000, ret_val))
     if src.get("request_rate") is not None and str(src.get("request_rate")).strip() != "":
         rr = float(src["request_rate"])
         if rr > 0:
@@ -433,6 +439,7 @@ def compose_experiment_spec(
                 "circuit_breaker_threshold",
                 "worker_processes",
                 "hbm_abort_pct",
+                "retracted_abort_delta",
                 "request_timeout_sec",
                 "read_timeout_sec",
                 "ignore_eos",

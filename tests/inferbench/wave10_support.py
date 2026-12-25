@@ -20,9 +20,10 @@ from inferbench.ports.loadgen import LoadGenExecutionResult
 class _TripTransport:
     """Fake transport that triggers HBM >= 95% on the second metrics poll when trip_hbm=True."""
 
-    def __init__(self, *, trip_hbm: bool = True) -> None:
+    def __init__(self, *, trip_hbm: bool = True, trip_retracted: bool = False) -> None:
         self.calls = 0
         self.trip_hbm = trip_hbm
+        self.trip_retracted = trip_retracted
 
     def health(self, node: Node) -> dict[str, Any]:
         return {"ok": True}
@@ -33,12 +34,13 @@ class _TripTransport:
     def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
         self.calls += 1
         hbm = 96.5 if (self.trip_hbm and self.calls >= 2) else 72.0
+        retracted = 2 if (self.trip_retracted and self.calls >= 2) else 0
         return TelemetrySample(
             ts_ns=1700000000_000_000_000 + self.calls * 1_000_000_000,
             node_id=node.node_id,
             vendor=node.vendor,
             hbm_peak_pct=hbm,
-            engine_retracted_total=0,
+            engine_retracted_total=retracted,
         )
 
     def collect_preflight(self, node: Node) -> bytes:
@@ -96,9 +98,11 @@ class _TripTransport:
 class _BlockingLoadGen:
     """Fake loadgen that blocks until stop() is called by the 1Hz live safety gate."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, max_wait_sec: float = 3.0, ok_on_timeout: bool = False) -> None:
         self.stop_event = threading.Event()
         self.stopped_job_ids: list[str] = []
+        self.max_wait_sec = max_wait_sec
+        self.ok_on_timeout = ok_on_timeout
 
     @property
     def engine_name(self) -> LoadGenEngine:
@@ -113,7 +117,8 @@ class _BlockingLoadGen:
         return True
 
     def run(self, spec: StageSpec, *, work_dir: Path, job_id: str = "", progress_cb: Any = None) -> LoadGenExecutionResult:
-        self.stop_event.wait(timeout=3.0)
+        stopped = self.stop_event.wait(timeout=self.max_wait_sec)
+        ok = (not stopped) and self.ok_on_timeout
         return LoadGenExecutionResult(
             normalized=NormalizedBenchResult(
                 engine=LoadGenEngine.HTTPX,
@@ -122,8 +127,8 @@ class _BlockingLoadGen:
                 model=spec.model,
                 concurrency=spec.concurrency,
                 total_requests=1,
-                ok_count=0,
-                error_count=1,
+                ok_count=1 if ok else 0,
+                error_count=0 if ok else 1,
                 wall_sec=0.2,
             ),
             traces=(),

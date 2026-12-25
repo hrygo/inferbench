@@ -79,7 +79,15 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
                 plan_id="plan_live",
                 experiment_id="exp_live",
                 plan_version=1,
-                stages=(StageSpec(seq_no=1, stage_name="s1", node_id="node-4", profile="ab"),),
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-4",
+                        profile="ab",
+                        extra_params={"hbm_abort_pct": 95.0},
+                    ),
+                ),
                 estimated_duration_sec=60,
                 checksum_sha256="h1",
                 created_at="2026-12-19T00:00:00Z",
@@ -101,6 +109,92 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
             self.assertEqual(run.status, ExperimentStatus.FAILED)
             self.assertTrue(blocker.stopped_job_ids)
             self.assertTrue(any(e.get("type") == "safety_gate_tripped" and "HBM_REDLINE" in e.get("reason", "") for e in events))
+
+    def test_live_hbm_and_retracted_warn_only_by_default_and_retracted_opt_in_aborts(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            repo = SqliteExperimentRepo(root / "control.db")
+            artifacts = LocalArtifactStore(root / "artifacts")
+            repo.upsert_node(
+                Node(node_id="node-4", hostname="node-4", host_ip="203.0.113.234", arch=Arch.X86_64, vendor=Vendor.HYGON)
+            )
+            # 1. Default policy: HBM 96.5% + retracted delta=2 warn only and do NOT abort stage mid-flight.
+            exp_warn = Experiment(experiment_id="exp_warn", name="Warn Only", status=ExperimentStatus.DRAFT)
+            plan_warn = ExperimentPlan(
+                plan_id="plan_warn",
+                experiment_id="exp_warn",
+                plan_version=1,
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-4",
+                        profile="ab",
+                        extra_params={"acceptance_criteria": {"retracted_delta_max": 2}},
+                    ),
+                ),
+                estimated_duration_sec=60,
+                checksum_sha256="hw",
+                created_at="2026-12-19T00:00:00Z",
+            )
+            repo.create_experiment(exp_warn, plan_warn)
+            blocker_warn = _BlockingLoadGen(max_wait_sec=0.25, ok_on_timeout=True)
+            warn_events: list[dict[str, Any]] = []
+            uc_warn = AutonomousRunUseCase(
+                repo=repo,
+                artifacts=artifacts,
+                transport=_TripTransport(trip_hbm=True, trip_retracted=True),
+                loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: blocker_warn}),
+                max_retries=0,
+                telemetry_interval_sec=0.05,
+                event_callback=warn_events.append,
+            )
+            run_warn = uc_warn.confirm_and_run("exp_warn", expected_version=1, idempotency_key="idem_warn")
+            self.assertEqual(run_warn.status, ExperimentStatus.COMPLETED)
+            self.assertEqual(blocker_warn.stopped_job_ids, [])
+            warn_stages = repo.list_run_stages(run_warn.run_id)
+            self.assertIsNone(warn_stages[0].error)
+            self.assertTrue(any(e.get("type") == "hbm_high_water" for e in warn_events))
+            self.assertTrue(any(e.get("type") == "retracted_warn" for e in warn_events))
+            self.assertFalse(any(e.get("type") == "safety_gate_tripped" for e in warn_events))
+
+            # 2. Explicit retracted_abort_delta=2 trips LIVE_SAFETY_GATE_TRIPPED and stops stage.
+            exp_ret = Experiment(experiment_id="exp_ret", name="Retracted Opt-In", status=ExperimentStatus.DRAFT)
+            plan_ret = ExperimentPlan(
+                plan_id="plan_ret",
+                experiment_id="exp_ret",
+                plan_version=1,
+                stages=(
+                    StageSpec(
+                        seq_no=1,
+                        stage_name="s1",
+                        node_id="node-4",
+                        profile="ab",
+                        extra_params={"retracted_abort_delta": 2},
+                    ),
+                ),
+                estimated_duration_sec=60,
+                checksum_sha256="hr",
+                created_at="2026-12-19T00:00:00Z",
+            )
+            repo.create_experiment(exp_ret, plan_ret)
+            blocker_ret = _BlockingLoadGen()
+            ret_events: list[dict[str, Any]] = []
+            uc_ret = AutonomousRunUseCase(
+                repo=repo,
+                artifacts=artifacts,
+                transport=_TripTransport(trip_hbm=False, trip_retracted=True),
+                loadgen_router=LoadGenRouter({LoadGenEngine.HTTPX: blocker_ret}),
+                max_retries=0,
+                telemetry_interval_sec=0.05,
+                event_callback=ret_events.append,
+            )
+            run_ret = uc_ret.confirm_and_run("exp_ret", expected_version=1, idempotency_key="idem_ret")
+            self.assertEqual(run_ret.status, ExperimentStatus.FAILED)
+            self.assertTrue(blocker_ret.stopped_job_ids)
+            self.assertTrue(
+                any(e.get("type") == "safety_gate_tripped" and "RETRACTED_DELTA:2" in e.get("reason", "") for e in ret_events)
+            )
 
     def test_local_agent_traces_and_multistage_summary_flow_to_offline_analysis(self) -> None:
         with tempfile.TemporaryDirectory() as td:

@@ -53,7 +53,8 @@ const DEFAULT_EXECUTION_POLICY = {
   transient_retry_max: 2,
   circuit_breaker_threshold: 15,
   warmup_requests: 2,
-  hbm_abort_pct: 95,
+  hbm_abort_pct: 0,
+  retracted_abort_delta: 0,
   worker_processes: 1
 };
 
@@ -76,7 +77,8 @@ function applyExecutionPolicyInputs(pol) {
   if (ui.polReqRetries) ui.polReqRetries.value = src.transient_retry_max ?? DEFAULT_EXECUTION_POLICY.transient_retry_max;
   if (ui.polCbThresh) ui.polCbThresh.value = src.circuit_breaker_threshold ?? DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold;
   if (ui.polWarmup) ui.polWarmup.value = src.warmup_requests ?? DEFAULT_EXECUTION_POLICY.warmup_requests;
-  if (ui.polHbmAbort) ui.polHbmAbort.value = src.hbm_abort_pct ?? DEFAULT_EXECUTION_POLICY.hbm_abort_pct;
+  if (ui.polHbmAbort) ui.polHbmAbort.value = Number(src.hbm_abort_pct) > 0 ? src.hbm_abort_pct : "";
+  if (ui.polRetractedAbort) ui.polRetractedAbort.value = Number(src.retracted_abort_delta) > 0 ? src.retracted_abort_delta : "";
   if (ui.polWorkers) {
     const w = String(src.worker_processes ?? DEFAULT_EXECUTION_POLICY.worker_processes);
     ui.polWorkers.value = Array.from(ui.polWorkers.options).some((o) => o.value === w) ? w : String(DEFAULT_EXECUTION_POLICY.worker_processes);
@@ -91,7 +93,18 @@ function readExecutionPolicy() {
     transient_retry_max: parseBoundedInt(ui.polReqRetries, DEFAULT_EXECUTION_POLICY.transient_retry_max, 0, 5),
     circuit_breaker_threshold: parseBoundedInt(ui.polCbThresh, DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold, 3, 100),
     warmup_requests: parseBoundedInt(ui.polWarmup, DEFAULT_EXECUTION_POLICY.warmup_requests, 0, 16),
-    hbm_abort_pct: parseBoundedInt(ui.polHbmAbort, DEFAULT_EXECUTION_POLICY.hbm_abort_pct, 70, 99),
+    hbm_abort_pct: (() => {
+      if (!ui.polHbmAbort) return 0;
+      const raw = String(ui.polHbmAbort.value ?? "").trim();
+      if (raw === "" || Number(raw) <= 0) return 0;
+      return parseBoundedInt(ui.polHbmAbort, 0, 70, 99);
+    })(),
+    retracted_abort_delta: (() => {
+      if (!ui.polRetractedAbort) return 0;
+      const raw = String(ui.polRetractedAbort.value ?? "").trim();
+      if (raw === "" || Number(raw) <= 0) return 0;
+      return parseBoundedInt(ui.polRetractedAbort, 0, 1, 100000);
+    })(),
     worker_processes: parseBoundedInt(ui.polWorkers, DEFAULT_EXECUTION_POLICY.worker_processes, 1, 8)
   };
   const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
@@ -108,7 +121,7 @@ const DEFAULT_STANDARD_CRITERIA = {
   error_count_max: 0,
   retracted_delta_max: 0,
   ttft_gt_120s_max: 0,
-  hbm_peak_pct_limit: 92,
+  hbm_peak_pct_limit: 98,
   ram_peak_pct_limit: 85,
   tpot_p95_ms_limit: 45,
   ttft_p95_ms_limit: null,
@@ -164,7 +177,7 @@ function readAcceptanceCriteriaOverrides() {
 const CRITERIA_PRESETS = {
   standard: {},
   relaxed: {
-    hbm_peak_pct_limit: 96,
+    hbm_peak_pct_limit: 99,
     ram_peak_pct_limit: 90,
     tpot_p95_ms_limit: 60,
     error_count_max: 1,
@@ -265,7 +278,8 @@ function syncPolicyUi() {
   if (pol.transient_retry_max !== DEFAULT_EXECUTION_POLICY.transient_retry_max) polDiffs.push("瞬态重试 " + pol.transient_retry_max + " 次");
   if (pol.circuit_breaker_threshold !== DEFAULT_EXECUTION_POLICY.circuit_breaker_threshold) polDiffs.push("熔断阈值 " + pol.circuit_breaker_threshold);
   if (pol.warmup_requests !== DEFAULT_EXECUTION_POLICY.warmup_requests) polDiffs.push("预热 " + pol.warmup_requests);
-  if (pol.hbm_abort_pct !== DEFAULT_EXECUTION_POLICY.hbm_abort_pct) polDiffs.push("HBM 熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.hbm_abort_pct > 0) polDiffs.push("HBM 熔断 " + pol.hbm_abort_pct + "%");
+  if (pol.retracted_abort_delta > 0) polDiffs.push("驱逐熔断 ≥" + pol.retracted_abort_delta);
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {

@@ -975,13 +975,15 @@ class AutonomousRunUseCase:
         member_metrics_urls: dict[str, tuple[str, ...]] | None = None,
         member_roles: dict[str, str] | None = None,
         baseline_retracted: int | None = None,
-        hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
+        hbm_abort_pct: float | None = None,
+        retracted_abort_delta: int | None = None,
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
         peak_state: dict[str, float] | None = None,
     ) -> tuple[threading.Event, threading.Thread, list[str]]:
         stop_ev = threading.Event()
         tripped_reasons: list[str] = []
+        warned_keys: set[str] = set()
         eff_interval = max(0.05, float(sample_interval_sec if sample_interval_sec is not None else self._telemetry_interval_sec))
         eff_nodes = list(stage_nodes) if stage_nodes is not None else ([node] if node is not None else [])
         use_fanout = len(eff_nodes) > 1 or bool(member_devices)
@@ -994,6 +996,31 @@ class AutonomousRunUseCase:
             for key, value in (("hbm_peak_pct", hbm_value), ("ram_peak_pct", sample.host_ram_pct)):
                 if value is not None:
                     peak_state[key] = max(float(peak_state.get(key, 0.0)), float(value))
+
+        def _warn_once(key: str, event_type: str, title: str, detail: dict[str, Any]) -> None:
+            if key in warned_keys:
+                return
+            warned_keys.add(key)
+            self._record_lifecycle_event(
+                severity=ObservabilitySeverity.WARN,
+                event_type=event_type,
+                title=title,
+                node_id=primary_node_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                seq_no=seq_no,
+                detail=detail,
+            )
+            self._emit(
+                {
+                    "type": event_type,
+                    "experiment_id": experiment_id,
+                    "run_id": run_id,
+                    "node_id": primary_node_id,
+                    **detail,
+                }
+            )
 
         def _trip(reason: str) -> None:
             if not tripped_reasons:
@@ -1069,14 +1096,22 @@ class AutonomousRunUseCase:
                         if should_abort:
                             _trip(abort_reason)
                             break
+                        if agg.hbm_peak_pct is not None and float(agg.hbm_peak_pct) >= HBM_LIVE_ABORT_PCT:
+                            node_tag = f"@{agg.hbm_peak_node_id}" if agg.hbm_peak_node_id else ""
+                            reason = f"HBM_REDLINE:{float(agg.hbm_peak_pct):.1f}%{node_tag}"
+                            _warn_once("hbm", "hbm_high_water", f"HBM 高水位告警（不阻断）: {reason}", {"reason": reason})
                         cur_retracted = agg.engine_retracted_total
                         if (
                             baseline_retracted is not None
                             and cur_retracted is not None
                             and int(cur_retracted) > int(baseline_retracted)
                         ):
-                            _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                            break
+                            delta = int(cur_retracted) - int(baseline_retracted)
+                            reason = f"RETRACTED_DELTA:{delta}"
+                            if retracted_abort_delta is not None and retracted_abort_delta > 0 and delta >= retracted_abort_delta:
+                                _trip(reason)
+                                break
+                            _warn_once("retracted", "retracted_warn", f"请求驱逐告警（不阻断）: {reason}", {"reason": reason})
                         now_emit = time.monotonic()
                         if now_emit - last_tel_emit >= 2.0:
                             last_tel_emit = now_emit
@@ -1148,17 +1183,26 @@ class AutonomousRunUseCase:
                             }
                         )
                     hbm_pct = sample.hbm_peak_pct
-                    if hbm_pct is not None and float(hbm_pct) >= hbm_abort_pct:
-                        _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
-                        break
+                    if hbm_pct is not None:
+                        hbm_val = float(hbm_pct)
+                        if hbm_abort_pct is not None and hbm_abort_pct > 0 and hbm_val >= hbm_abort_pct:
+                            _trip(f"HBM_REDLINE:{hbm_val:.1f}%")
+                            break
+                        if hbm_val >= HBM_LIVE_ABORT_PCT:
+                            reason = f"HBM_REDLINE:{hbm_val:.1f}%"
+                            _warn_once("hbm", "hbm_high_water", f"HBM 高水位告警（不阻断）: {reason}", {"reason": reason})
                     cur_retracted = sample.engine_retracted_total
                     if (
                         baseline_retracted is not None
                         and cur_retracted is not None
                         and int(cur_retracted) > int(baseline_retracted)
                     ):
-                        _trip(f"RETRACTED_DELTA:{int(cur_retracted) - int(baseline_retracted)}")
-                        break
+                        delta = int(cur_retracted) - int(baseline_retracted)
+                        reason = f"RETRACTED_DELTA:{delta}"
+                        if retracted_abort_delta is not None and retracted_abort_delta > 0 and delta >= retracted_abort_delta:
+                            _trip(reason)
+                            break
+                        _warn_once("retracted", "retracted_warn", f"请求驱逐告警（不阻断）: {reason}", {"reason": reason})
                 except Exception as exc:
                     self._report_storage_failure(
                         component="run_monitor",
@@ -1206,7 +1250,18 @@ class AutonomousRunUseCase:
 
         stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
         max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
-        hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
+        raw_hbm_abort = spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct"))
+        hbm_abort = (
+            float(raw_hbm_abort)
+            if raw_hbm_abort is not None and str(raw_hbm_abort).strip() != "" and float(raw_hbm_abort) > 0
+            else None
+        )
+        raw_ret_abort = spec.extra_params.get("retracted_abort_delta", stage_policy.get("retracted_abort_delta"))
+        retracted_abort = (
+            int(raw_ret_abort)
+            if raw_ret_abort is not None and str(raw_ret_abort).strip() != "" and int(raw_ret_abort) > 0
+            else None
+        )
         dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
 
@@ -1408,6 +1463,7 @@ class AutonomousRunUseCase:
                     member_roles=member_roles,
                     baseline_retracted=baseline_retracted,
                     hbm_abort_pct=hbm_abort,
+                    retracted_abort_delta=retracted_abort,
                     sample_interval_sec=eff_sample_interval,
                     on_trip=_stop_active_stage,
                     peak_state=peak_state,

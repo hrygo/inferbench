@@ -105,6 +105,8 @@ def test_slice_sample_for_devices_dual_caliber_and_hbm_redline() -> None:
     should_abort2, reason2 = check_service_hbm_abort(agg_hot, threshold_pct=95.0)
     assert should_abort2 is True
     assert "HBM_REDLINE:96.0%@node-shared" in reason2
+    assert check_service_hbm_abort(agg_hot, threshold_pct=None) == (False, "")
+    assert check_service_hbm_abort(agg_hot, threshold_pct=0.0) == (False, "")
 
 
 def test_collect_service_telemetry_pd_role_breakdown() -> None:
@@ -254,10 +256,44 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     assert "prefill" in svc_tel["role_breakdown"]
     assert "decode" in svc_tel["role_breakdown"]
 
-    # 2. Hot decode member (card 3 @ 97.5%) triggers LIVE_SAFETY_GATE_TRIPPED and stops the stage!
+    # 2. Hot decode member (card 3 @ 97.5%) warns only by default (does NOT abort stage).
+    plan_warn = planner.execute(
+        name="pd-hot-warn-default",
+        stages=[StageSpec(seq_no=1, stage_name="s2_warn", node_id="", service_id="svc_pd_run", profile="ab")],
+    )
+    warn_events: list[dict[str, Any]] = []
+    router_warn = _SlowRouter(0.25)
+    orch_warn = AutonomousRunUseCase(
+        repo=exp_repo,
+        artifacts=artifacts,
+        transport=_ServiceTransport(hot_decode=True),  # type: ignore[arg-type]
+        loadgen_router=router_warn,  # type: ignore[arg-type]
+        service_repo=svc_repo,
+        telemetry_interval_sec=0.05,
+        event_callback=warn_events.append,
+    )
+    run_warn = orch_warn.confirm_and_run(
+        plan_warn.experiment.experiment_id,
+        expected_version=plan_warn.experiment.resource_version,
+        idempotency_key="ik_pd_hot_warn",
+    )
+    assert run_warn.status == ExperimentStatus.COMPLETED
+    assert router_warn.stopped is False
+    assert any(e.get("type") == "hbm_high_water" and "node-d" in str(e.get("reason", "")) for e in warn_events)
+
+    # 3. With explicit hbm_abort_pct=95.0, hot decode member triggers LIVE_SAFETY_GATE_TRIPPED and stops stage.
     plan_hot = planner.execute(
         name="pd-hot",
-        stages=[StageSpec(seq_no=1, stage_name="s2", node_id="", service_id="svc_pd_run", profile="ab")],
+        stages=[
+            StageSpec(
+                seq_no=1,
+                stage_name="s2",
+                node_id="",
+                service_id="svc_pd_run",
+                profile="ab",
+                extra_params={"hbm_abort_pct": 95.0},
+            )
+        ],
     )
     router_hot = _SlowRouter(1.5)
     orch_hot = AutonomousRunUseCase(

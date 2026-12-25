@@ -307,9 +307,11 @@ def collect_service_telemetry(
 def check_service_hbm_abort(
     aggregate: ServiceTelemetryAggregate,
     *,
-    threshold_pct: float = HBM_LIVE_ABORT_PCT,
+    threshold_pct: float | None = HBM_LIVE_ABORT_PCT,
 ) -> tuple[bool, str]:
     """Return ``(should_abort, reason)`` if any member's service-scoped HBM exceeds threshold."""
+    if threshold_pct is None or float(threshold_pct) <= 0:
+        return False, ""
     if aggregate.hbm_peak_pct is not None and float(aggregate.hbm_peak_pct) >= float(threshold_pct):
         node_tag = f"@{aggregate.hbm_peak_node_id}" if aggregate.hbm_peak_node_id else ""
         return True, f"HBM_REDLINE:{float(aggregate.hbm_peak_pct):.1f}%{node_tag}"

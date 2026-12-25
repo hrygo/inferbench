@@ -54,6 +54,7 @@ function initComposeUi() {
   ui.polCbThresh = $("pol-cb-thresh");
   ui.polWarmup = $("pol-warmup");
   ui.polHbmAbort = $("pol-hbm-abort");
+  ui.polRetractedAbort = $("pol-retracted-abort");
   ui.polWorkers = $("pol-workers");
   ui.criteriaDisclosure = $("criteria-disclosure");
   ui.criteriaSummaryChip = $("criteria-summary-chip");
@@ -490,8 +491,7 @@ function validateComposeInputs(p) {
     [ui.polStageRetries, "阶段重试次数", 0, 5],
     [ui.polReqRetries, "瞬态请求重试", 0, 5],
     [ui.polCbThresh, "连续失败熔断阈值", 3, 100],
-    [ui.polWarmup, "预热请求数", 0, 16],
-    [ui.polHbmAbort, "HBM 红线熔断 (%)", 70, 99]
+    [ui.polWarmup, "预热请求数", 0, 16]
   ];
   for (const [el, label, minV, maxV] of policyChecks) {
     if (!el) continue;
@@ -501,6 +501,26 @@ function validateComposeInputs(p) {
     if (!Number.isFinite(num) || num < minV || num > maxV) {
       if (ui.policyDisclosure) ui.policyDisclosure.open = true;
       return { msg: "「" + label + "」需在 " + minV + " ~ " + maxV + " 之间。", focus: el };
+    }
+  }
+  if (ui.polHbmAbort) {
+    const raw = String(ui.polHbmAbort.value ?? "").trim();
+    if (raw !== "") {
+      const num = Number(raw);
+      if (!Number.isFinite(num) || (num !== 0 && (num < 70 || num > 99))) {
+        if (ui.policyDisclosure) ui.policyDisclosure.open = true;
+        return { msg: "「HBM 实时熔断 (%)」留空/0 为关闭，开启时需在 70 ~ 99 之间。", focus: ui.polHbmAbort };
+      }
+    }
+  }
+  if (ui.polRetractedAbort) {
+    const raw = String(ui.polRetractedAbort.value ?? "").trim();
+    if (raw !== "") {
+      const num = Number(raw);
+      if (!Number.isFinite(num) || num < 0 || num > 100000) {
+        if (ui.policyDisclosure) ui.policyDisclosure.open = true;
+        return { msg: "「驱逐实时熔断阈值」留空/0 为关闭，开启时需在 1 ~ 100000 之间。", focus: ui.polRetractedAbort };
+      }
     }
   }
   const criteriaChecks = [

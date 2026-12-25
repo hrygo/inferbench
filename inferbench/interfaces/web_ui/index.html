@@ -1476,14 +1476,14 @@
                       <span class="criteria-preset-tag">推荐</span>
                     </span>
                     <span class="criteria-preset-desc">常规性能评估与回归对比</span>
-                    <span class="criteria-preset-meta">HBM ≤ 92% · TPOT ≤ 45ms · 0 错</span>
+                    <span class="criteria-preset-meta">HBM ≤ 98% · TPOT ≤ 45ms · 0 错</span>
                   </button>
                   <button class="criteria-preset-card" type="button" data-criteria-preset="relaxed" aria-pressed="false">
                     <span class="criteria-preset-head">
                       <span class="criteria-preset-name">宽松压测</span>
                     </span>
                     <span class="criteria-preset-desc">极限打压与容量摸高探测</span>
-                    <span class="criteria-preset-meta">HBM ≤ 98% · TPOT ≤ 80ms · 错 ≤ 5</span>
+                    <span class="criteria-preset-meta">HBM ≤ 99% · TPOT ≤ 60ms · 错 ≤ 1</span>
                   </button>
                   <button class="criteria-preset-card" type="button" data-criteria-preset="strict" aria-pressed="false">
                     <span class="criteria-preset-head">
@@ -1518,7 +1518,7 @@
                         <span class="criteria-input-name">显存峰值 (HBM)</span>
                         <span class="criteria-formula">
                           <span class="criteria-op">≤</span>
-                          <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="92" />
+                          <input id="crit-hbm-limit" type="number" min="10" max="100" step="0.5" value="98" />
                           <span class="criteria-unit">%</span>
                         </span>
                       </label>
@@ -1715,8 +1715,12 @@
                       <input id="pol-warmup" type="number" min="0" max="16" value="2" />
                     </div>
                     <div class="form-field">
-                      <label for="pol-hbm-abort">HBM 红线熔断 (%)</label>
-                      <input id="pol-hbm-abort" type="number" min="70" max="99" value="95" />
+                      <label for="pol-hbm-abort">HBM 实时熔断 (%)</label>
+                      <input id="pol-hbm-abort" type="number" min="0" max="99" value="" placeholder="关闭（仅告警）" />
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-retracted-abort">驱逐实时熔断阈值</label>
+                      <input id="pol-retracted-abort" type="number" min="0" max="100000" value="" placeholder="关闭（仅告警）" />
                     </div>
                     <div class="form-field">
                       <label for="pol-workers">发压进程数</label>
@@ -3089,13 +3093,13 @@
   <script src="./app-refresh-dom.js?v=20261225r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r1"></script>
   <script src="./app-blueprint.js?v=20261224r2"></script>
-  <script src="./app-compose-helpers.js?v=20261224r37"></script>
+  <script src="./app-compose-helpers.js?v=20261225r2"></script>
   <script src="./app-compose.js?v=20261224r37"></script>
   <script src="./app-observe.js?v=20261225r1"></script>
   <script src="./app-node-observe-alerts.js?v=20261224r1"></script>
   <script src="./app-node-observe.js?v=20261224r5"></script>
   <script src="./app-runs-helpers.js?v=20261225r1"></script>
-  <script src="./app-runs.js?v=20261225r1"></script>
+  <script src="./app-runs.js?v=20261225r2"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>
@@ -3103,7 +3107,7 @@
   <script src="./app-services.js?v=20261224r32"></script>
   <script src="./app-topology-helpers.js?v=20261224r1"></script>
   <script src="./app-topology.js?v=20261224r3"></script>
-  <script src="./app-activity.js?v=20261225r1"></script>
+  <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261223r49"></script>
   <script src="./app-studies.js?v=20261224r05"></script>

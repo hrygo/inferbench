@@ -101,7 +101,10 @@ class TestDomainAndStateMachine(unittest.TestCase):
         fail_retract = evaluate_safety_gates(_sample_result(retracted_delta=2))
         self.assertEqual(fail_retract.verdict, GateVerdict.FAIL)
 
-        fail_hbm = evaluate_safety_gates(_sample_result(hbm_peak_pct=93.1))
+        ok_high_hbm = evaluate_safety_gates(_sample_result(hbm_peak_pct=96.5))
+        self.assertEqual(ok_high_hbm.verdict, GateVerdict.PASS)
+
+        fail_hbm = evaluate_safety_gates(_sample_result(hbm_peak_pct=98.5))
         self.assertEqual(fail_hbm.verdict, GateVerdict.FAIL)
 
         fail_tpot = evaluate_safety_gates(_sample_result(tpot_p95_ms=46.0))

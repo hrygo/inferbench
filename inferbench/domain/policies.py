@@ -12,8 +12,8 @@ from typing import Any
 from inferbench.domain.models import GateVerdict, NormalizedBenchResult
 
 # Hardware & SLA hard guardrails (binary GiB basis)
-HBM_PEAK_PCT_LIMIT = 92.0
-HBM_LIVE_ABORT_PCT = 95.0
+HBM_PEAK_PCT_LIMIT = 98.0
+HBM_LIVE_ABORT_PCT = 95.0  # Live high-water warning baseline; live abort is opt-in via hbm_abort_pct
 RAM_PEAK_PCT_LIMIT = 85.0
 TPOT_P95_MS_LIMIT = 45.0
 TTFT_HARD_TIMEOUT_MS = 120_000.0
@@ -310,7 +310,7 @@ class GuardrailPolicy:
         object.__setattr__(self, "error_count_max", int(number("error_count_max", pick("error_count_max", 0), integer=True, minimum=0, maximum=0)))
         object.__setattr__(self, "retracted_delta_max", int(number("retracted_delta_max", pick("retracted_delta_max", 0), integer=True, minimum=0, maximum=0)))
         object.__setattr__(self, "ttft_gt_120s_count_max", int(number("ttft_gt_120s_count_max", pick("ttft_gt_120s_count_max", 0), integer=True, minimum=0, maximum=0)))
-        object.__setattr__(self, "hbm_peak_pct_max", float(number("hbm_peak_pct_max", pick("hbm_peak_pct_max", 92.0), minimum=0.0, maximum=HBM_PEAK_PCT_LIMIT)))
+        object.__setattr__(self, "hbm_peak_pct_max", float(number("hbm_peak_pct_max", pick("hbm_peak_pct_max", HBM_PEAK_PCT_LIMIT), minimum=0.0, maximum=HBM_PEAK_PCT_LIMIT)))
         object.__setattr__(self, "ram_peak_pct_max", float(number("ram_peak_pct_max", pick("ram_peak_pct_max", 85.0), minimum=0.0, maximum=RAM_PEAK_PCT_LIMIT)))
         if self.error_count_max > 0 or self.retracted_delta_max > 0 or self.ttft_gt_120s_count_max > 0:
             raise ValueError("P0 safety floor cannot be loosened")

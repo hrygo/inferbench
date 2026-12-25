@@ -158,7 +158,7 @@ class AcceptanceCriteriaTest(unittest.TestCase):
             "ttft_p95_ms_limit",
             "min_agg_output_tps",
         })
-        self.assertEqual(diff["hbm_peak_pct_limit"], {"standard": 92.0, "effective": 96.0})
+        self.assertEqual(diff["hbm_peak_pct_limit"], {"standard": 98.0, "effective": 96.0})
 
     def test_resolve_rejects_invalid_values(self) -> None:
         invalid_cases = [
