@@ -1907,9 +1907,7 @@ th[aria-sort="descending"] .sort-ind::after { content: "↓"; opacity: 1; color:
 .node-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .node-head-right { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .node-id { font-size: var(--text-base); font-weight: var(--weight-bold); color: var(--ink-primary); letter-spacing: var(--tracking-heading); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-id-sub { font-size: var(--text-2xs); font-family: var(--font-mono); color: var(--ink-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .node-spec { font-size: var(--text-2xs); color: var(--ink-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.node-desc { margin: 0 0 8px; font-size: var(--text-2xs); color: var(--ink-secondary); line-height: 1.45; word-break: break-word; }
 
 .node-meta-row {
   display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: nowrap;

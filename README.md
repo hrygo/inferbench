@@ -8,12 +8,12 @@
 
 <p>
   <strong>不止于跑一次压测</strong>——将多节点发压、多臂 A/B/N 对照、自动拓扑发现、全栈硬件遥测、防降智质量评测与内网断网交付收拢为统一平台。<br />
-  同一套能力同时提供 <strong>8 视图 Web 控制台</strong>、<strong>CLI</strong> 与 <strong>11 个 Agent Skills（88 个工具接口）</strong>，让工程师与 AI Agent 都能安全、可复现地完成推理调优闭环。
+  同一套能力同时提供 <strong>8 视图 Web 控制台</strong>、<strong>CLI</strong> 与 <strong>11 个 Agent Skills（87 个工具接口）</strong>，让工程师与 AI Agent 都能安全、可复现地完成推理调优闭环。
 </p>
 
 [![CI](https://github.com/hrygo/inferbench/actions/workflows/ci.yml/badge.svg)](https://github.com/hrygo/inferbench/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4ED8.svg)](https://www.python.org/)
-[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2088%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
+[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2087%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
 [![Air-Gap: x86_64 | aarch64](https://img.shields.io/badge/Air--Gap-.tar.gz%20%7C%20x86__64%20%26%20aarch64-059669.svg)](docs/deployment.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-334155.svg)](LICENSE)
 
@@ -27,7 +27,7 @@
 
 | 维度 | 传统压测脚本 | InferBench |
 |---|---|---|
-| **交互与自动化** | 手工命令、脚本与面板口径分裂 | **8 视图 Web 控制台 + CLI + 11 个 Agent Skills（88 个工具接口）** 100% 能力对齐，支持任意远程 AI Agent 零本地 CLI 接入 |
+| **交互与自动化** | 手工命令、脚本与面板口径分裂 | **8 视图 Web 控制台 + CLI + 11 个 Agent Skills（87 个工具接口）** 100% 能力对齐，支持任意远程 AI Agent 零本地 CLI 接入 |
 | **生产安全护栏** | 易误打线上服务、多人并发互踩 | **两阶段人工确认**（乐观锁 + 幂等键）+ 规划共享/执行独占租约看门狗 + **HBM ≥ 95% 实时熔断** |
 | **真实负载与对照** | 短 Prompt 闭环压测失真、手工拼表 | **双模 × 四引擎**，内置 **24 个 Profile**、**19 个原子实验**、**7 套场景配方**，原生支持**多臂 A/B/N Study** 与真实多轮对话回放 |
 | **拓扑与实时观测** | 依赖人工表格与节点命名猜测 | 自动识别 **SGLang / vLLM / MindIE** 并行策略（TP/PP/DP/EP）与 PD 角色，**15s 滑窗实时监控** + 单卡遥测矩阵 |
@@ -169,13 +169,13 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
   <img src="docs/assets/architecture.svg" alt="InferBench Full-Capability Architecture and Offline Bundle Export" width="100%" />
 </p>
 
-所有控制面能力均通过统一的 `tool_contract.json`（88 个工具）映射到 **1 个主控编排 Skill + 10 个正交专业 Skill**，与 8 视图 Web 控制台 100% 并行：
+所有控制面能力均通过统一的 `tool_contract.json`（87 个工具）映射到 **1 个主控编排 Skill + 10 个正交专业 Skill**，与 8 视图 Web 控制台 100% 并行：
 
 <p align="center">
   <img src="docs/assets/agent-skills-map.svg" alt="InferBench 1+10 Agent Skills Ecosystem" width="100%" />
 </p>
 
-详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 88 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
+详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 87 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
 
 ## 安全与合规防线
 
@@ -191,7 +191,7 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
 |---|---|
 | [部署与配置](docs/deployment.md) | 发行包选择、离线部署、多人 Token、原地升级与回滚、批量 Agent OTA、macOS 分析包与本地 K8s 仿真 |
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、租约、遥测存储、拓扑发现、安全门禁与离线证据仓 |
-| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+10 技能职责边界、88 个工具契约、远程 Agent HTTP 接入与 Web UI 并行对照 |
+| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+10 技能职责边界、87 个工具契约、远程 Agent HTTP 接入与 Web UI 并行对照 |
 | [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题智能题库、评测协议与分维度基线结果 |
 | [贡献指南](CONTRIBUTING.md) | 本地开发环境、代码规范、静态边界与测试门禁、提交流程 |
 | [安全政策](SECURITY.md) | 安全边界说明与负责任漏洞披露流程 |

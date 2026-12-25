@@ -31,8 +31,6 @@ if BaseModel is not None:
         protocol_version: str = "1.0"
         agent_version: str = __version__
         allow_recreate: bool = False
-        display_name: str = ""
-        description: str = ""
 
     class NodeHeartbeatRequest(BaseModel):
         peer_wall_clock_ns: int | None = None

@@ -250,15 +250,11 @@ class Node:
     last_seen_at: str = ""
     status: NodeStatus = NodeStatus.ONLINE
     draining_rollout_id: str = ""
-    display_name: str = ""
-    description: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "node_id": self.node_id,
             "hostname": self.hostname,
-            "display_name": self.display_name,
-            "description": self.description,
             "host_ip": self.host_ip,
             "agent_port": self.agent_port,
             "arch": self.arch.value,

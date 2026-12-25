@@ -606,11 +606,7 @@ function renderNodeObserveDrawer(obs, tel) {
   const samplerBtn = $("btn-node-obs-sampler");
   if (!bodyEl) return;
 
-  if (titleEl) {
-    const obsId = node.node_id || NODE_OBS_STATE.openNodeId;
-    const obsName = String(node.display_name || "").trim();
-    titleEl.textContent = (obsName && obsName !== obsId ? (obsName + " (" + obsId + ")") : obsId) + " · 节点实时观测";
-  }
+  if (titleEl) titleEl.textContent = (node.node_id || NODE_OBS_STATE.openNodeId) + " · 节点实时观测";
   if (metaEl) {
     const modeTag = lease ? ("实验中 · " + lease.run_id) : "非实验常驻态";
     const samplerTag = sampler.running ? ("采样中 " + (sampler.interval_sec || "—") + "s") : "采样未启动";

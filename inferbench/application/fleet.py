@@ -43,9 +43,6 @@ def reconcile_stale_node_statuses(
                             clock_skew_ms=node.clock_skew_ms,
                             last_seen_at=node.last_seen_at,
                             status=NodeStatus.OFFLINE,
-                            draining_rollout_id=node.draining_rollout_id,
-                            display_name=node.display_name,
-                            description=node.description,
                         )
                     )
             except ValueError:
@@ -71,11 +68,8 @@ class FleetService:
         capabilities: NodeCapabilities | None = None,
         protocol_version: str = "1.0",
         agent_version: str = __version__,
-        display_name: str = "",
-        description: str = "",
     ) -> Node:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
-        existing = self._repo.get_node(node_id)
         node = Node(
             node_id=node_id,
             hostname=hostname,
@@ -90,39 +84,8 @@ class FleetService:
             clock_skew_ms=0.0,
             last_seen_at=now_iso,
             status=NodeStatus.ONLINE,
-            draining_rollout_id=existing.draining_rollout_id if existing else "",
-            display_name=existing.display_name if existing else display_name,
-            description=existing.description if existing else description,
         )
         return self._repo.upsert_node(node)
-
-    def update_node_display(
-        self,
-        node_id: str,
-        *,
-        display_name: str | None = None,
-        description: str | None = None,
-    ) -> Node:
-        """Update mutable display fields for a registered node without reinstalling."""
-        clean_name: str | None = None
-        clean_desc: str | None = None
-        if display_name is not None:
-            clean_name = str(display_name).strip()
-            if len(clean_name) > 128:
-                raise ValueError("display_name must be at most 128 characters")
-            if any(ord(ch) < 32 for ch in clean_name):
-                raise ValueError("display_name must not contain control characters")
-        if description is not None:
-            clean_desc = str(description).strip()
-            if len(clean_desc) > 500:
-                raise ValueError("description must be at most 500 characters")
-        if clean_name is None and clean_desc is None:
-            raise ValueError("At least one display field (display_name, description) is required")
-        return self._repo.update_node_display(
-            node_id,
-            display_name=clean_name,
-            description=clean_desc,
-        )
 
     def record_heartbeat(
         self,
@@ -152,9 +115,6 @@ class FleetService:
             clock_skew_ms=skew_ms,
             last_seen_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
             status=status,
-            draining_rollout_id=existing.draining_rollout_id,
-            display_name=existing.display_name,
-            description=existing.description,
         )
         return self._repo.upsert_node(updated)
 

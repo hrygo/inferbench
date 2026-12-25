@@ -43,10 +43,6 @@ function collapseOtherNodeCards(keepNodeId) {
 
 function renderNodeCard(node) {
   const nid = String(node.node_id || "");
-  const displayName = String(node.display_name || "").trim();
-  const displayLabel = displayName || nid;
-  const description = String(node.description || "").trim();
-  const hasCustomName = Boolean(displayName && displayName !== nid);
   const st = String(node.status || "unknown").toLowerCase();
   const isOnline = st === "online";
   const selected = String(state.selectedNode) === nid && isOnline;
@@ -120,10 +116,9 @@ function renderNodeCard(node) {
   return '<article class="node-card' + (selected ? " is-selected" : "") + (isOnline ? "" : " is-offline") + '" role="listitem" data-node-card="' + esc(nid) + '">' +
     '<div class="node-head-block">' +
       '<div class="node-head">' +
-        '<span class="node-id" title="' + esc(hasCustomName ? (displayLabel + " (" + nid + ")") : nid) + '">' + esc(displayLabel) + '</span>' +
+        '<span class="node-id" title="' + esc(nid) + '">' + esc(nid) + '</span>' +
         '<span class="node-head-right">' + rolePill + alertPill + nodeBadge(st) + '</span>' +
       '</div>' +
-      (hasCustomName ? '<span class="node-id-sub" title="节点 ID">' + esc(nid) + '</span>' : '') +
       '<p class="node-spec" title="' + esc(spec) + '">' + esc(spec) + '</p>' +
     '</div>' +
     '<div class="node-meta-row">' +
@@ -148,13 +143,11 @@ function renderNodeCard(node) {
         '</span>' +
       '</summary>' +
       '<div class="node-more-body">' +
-        (description ? '<p class="node-desc" title="' + esc(description) + '">' + esc(description) + '</p>' : "") +
         (typeof renderNodeTelemetryStrip === "function" ? renderNodeTelemetryStrip(node, { hideAlerts: true }) : "") +
         chipsHtml +
         '<div class="node-actions-secondary">' +
           '<button class="btn btn--ghost btn--small" type="button" data-preflight="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>' + iconSvg("ic-radar", "ui-icon--xs") + '<span class="btn-label">S0 预检</span></button>' +
           (typeof isAdmin === "function" && !isAdmin() ? "" :
-            '<button class="btn btn--ghost btn--small" type="button" data-edit-node="' + esc(nid) + '">编辑信息</button>' +
             '<button class="btn btn--ghost btn--small" type="button" data-probe-topo="' + esc(nid) + '"' + (isOnline ? "" : " disabled") + '>拓扑探测</button>' +
             '<button class="btn btn--ghost btn--small" type="button" data-deploy-node="' + esc(nid) + '">' + (isOnline ? "重装 Agent" : "推送 Agent") + '</button>' +
             '<button class="btn btn--danger-ghost btn--small" type="button" data-delete-node="' + esc(nid) + '">' + iconSvg("ic-trash", "ui-icon--xs") + '<span class="btn-label">移除</span></button>') +

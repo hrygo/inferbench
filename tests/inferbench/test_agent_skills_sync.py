@@ -346,8 +346,8 @@ class TestAgentSkillsSync(unittest.TestCase):
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
         self.assertEqual(len(contract["tools"]), 77)
-        self.assertEqual(len(contract.get("node_deploy_tools", [])), 11)
-        self.assertEqual(len(all_tools), 88)
+        self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
+        self.assertEqual(len(all_tools), 87)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
