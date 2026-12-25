@@ -10,6 +10,8 @@
 | `node_agent` | 代理超时、驱动 CLI 超时、Token/协议不匹配（401）、看门狗回收 | 瞬时超时 `true`；鉴权/协议 `false` | 核对 `X-Cluster-Token`、`X-Protocol-Version` 与节点 `GET /v1/health` |
 | `target_llm` | `HTTP_5xx`、SSE 断流、`HBM >= 95%`、`retracted_delta > 0`、`error_rate > 10%` | 偶发网络 `true`；红线熔断 `false` | 红线触发自动 `ABORT` 并释放租约，交人工核查显存/并发/启动参数 |
 
+阶段运行中被平台主动停止时保留真实中止原因，而非子进程 stderr 原文：红线/retracted 熔断记为 `LIVE_SAFETY_GATE_TRIPPED`，用户中止记 `ABORTED_BY_ACTOR`，租约丢失记 `LEASE_RENEWAL_FAILED`，其他主动停止记 `STAGE_STOPPED`（均 `retryable=false`，原始报错摘要见 `hint`）。仅当未发生平台主动停止且外部进程自行非零退出时才记为 `STAGE_EXECUTION_ERROR`；负返回码会在 message 中标注信号名（如 `SIGTERM`）及是否请求过平台停止。
+
 ## 2. 六项安全门禁与 S1 拓扑 A/B 判胜
 
 | 门禁 | 阈值 |
