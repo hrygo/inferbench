@@ -204,8 +204,9 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
             self.stopped = True
 
     class _ServiceTransport:
-        def __init__(self, *, hot_decode: bool = False) -> None:
+        def __init__(self, *, hot_decode: bool = False, static_decode: bool = False) -> None:
             self.hot_decode = hot_decode
+            self.static_decode = static_decode
             self.calls_by_node: dict[str, int] = {}
 
         def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int, device_scope: tuple[int, ...] | None = None) -> dict[str, Any]:
@@ -222,7 +223,7 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
             self.calls_by_node[node.node_id] = cnt
             if node.node_id == "node-p":
                 return _make_sample("node-p", {0: 61.0, 1: 64.0, 7: 99.0})
-            hbm_d = 97.5 if (self.hot_decode and cnt >= 2) else 72.0
+            hbm_d = 97.5 if (self.static_decode or (self.hot_decode and cnt >= 2)) else 72.0
             return _make_sample("node-d", {2: 70.0, 3: hbm_d})
 
     # 1. Normal run: fan-out collects both nodes, out-of-scope card 7 @ 99% does NOT abort, summary persisted.
@@ -254,6 +255,32 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     assert "prefill" in svc_tel["role_breakdown"]
     assert "decode" in svc_tel["role_breakdown"]
 
+    # 1b. Stable high static reservation (97.5% floor and 97.5% measured) must not emit a false high-water warning.
+    plan_static = planner.execute(
+        name="pd-static",
+        stages=[StageSpec(seq_no=1, stage_name="s1_static", node_id="", service_id="svc_pd_run", profile="ab")],
+    )
+    static_events: list[dict[str, Any]] = []
+    router_static = _SlowRouter(0.15)
+    orch_static = AutonomousRunUseCase(
+        repo=exp_repo,
+        artifacts=artifacts,
+        transport=_ServiceTransport(hot_decode=True, static_decode=True),  # type: ignore[arg-type]
+        loadgen_router=router_static,  # type: ignore[arg-type]
+        service_repo=svc_repo,
+        telemetry_interval_sec=0.05,
+        event_callback=static_events.append,
+    )
+    run_static = orch_static.confirm_and_run(
+        plan_static.experiment.experiment_id,
+        expected_version=plan_static.experiment.resource_version,
+        idempotency_key="ik_pd_static",
+    )
+    assert run_static.status == ExperimentStatus.COMPLETED
+    assert router_static.stopped is False
+    assert not [e for e in static_events if e.get("type") == "hbm_high_water"]
+    assert not [e for e in static_events if e.get("type") == "safety_gate_tripped"]
+
     # 2a. Default warn-only mode: hot decode member (card 3 @ 97.5%) emits hbm_high_water WARN once without aborting.
     plan_warn = planner.execute(
         name="pd-hot-warn",
@@ -280,6 +307,7 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     hbm_warns = [e for e in warn_events if e.get("type") == "hbm_high_water"]
     assert len(hbm_warns) == 1
     assert hbm_warns[0].get("node_id") == "node-d"
+    assert hbm_warns[0].get("pressure_pct") == 97.5
     assert not [e for e in warn_events if e.get("type") == "safety_gate_tripped"]
     warn_stages = exp_repo.list_run_stages(run_warn.run_id)
     assert warn_stages[0].error is None

@@ -59,7 +59,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Typ
 
 ## 4. 强制红线
 
-- **实时安全熔断与告警**：默认状态下，实时监控触达 `HBM >= 95%`（`HBM_LIVE_ABORT_PCT`）或 `retracted_delta > 0` 仅各记录一次 `WARN` 事件（`hbm_high_water` / `retracted_warn`）不阻断实验；仅当阶段 `execution_policy` 显式配置 `hbm_abort_pct`（`70–99.9`）或 `retracted_delta_abort_max`（`>= 0`）时才自动中止。事后验收仍按动态显存归因（`<= 92%`）与三态 `expected_retractions` 判定；严禁在无人工核查的情况下盲目重跑。
+- **实时安全熔断与告警**：默认状态下，实时监控归因后的动态 HBM 压力触达 `>= 95%`（`HBM_LIVE_ABORT_PCT`）或 `retracted_delta > 0` 仅各记录一次 `WARN` 事件（`hbm_high_water` / `retracted_warn`）不阻断实验，稳定静态占用不触发高水位告警；仅当阶段 `execution_policy` 显式配置 `hbm_abort_pct`（`70–99.9`）或 `retracted_delta_abort_max`（`>= 0`）时才自动中止。事后验收仍按动态显存归因（`<= 92%`）与三态 `expected_retractions` 判定；严禁在无人工核查的情况下盲目重跑。
 - **共享采样器写保护**：`sampler/start` 与 `sampler/stop` 仅接受管理员 Token；普通使用者只读查询即可。
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。

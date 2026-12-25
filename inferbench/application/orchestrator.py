@@ -1239,32 +1239,52 @@ class AutonomousRunUseCase:
                             warn_pressure: float | None = None
                             for rec in agg.records:
                                 peak = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
-                                if peak is None or float(peak) < HBM_LIVE_ABORT_PCT:
+                                if peak is None:
                                     continue
                                 nid = rec.node_id or rec.sample.node_id
+                                baseline = hbm_base_map.get(nid)
+                                if baseline is None:
+                                    baseline = hbm_baseline_pct if hbm_baseline_pct is not None else rec.sample.hbm_baseline_pct
+                                static_reserved = hbm_static_map.get(nid)
+                                if static_reserved is None:
+                                    static_reserved = (
+                                        hbm_static_reserved_pct
+                                        if hbm_static_reserved_pct is not None
+                                        else rec.sample.hbm_static_reserved_pct
+                                    )
                                 attr = attribute_memory_pct(
                                     peak,
-                                    baseline_pct=hbm_base_map.get(nid, hbm_baseline_pct),
-                                    static_reserved_pct=hbm_static_map.get(nid, hbm_static_reserved_pct),
+                                    baseline_pct=baseline,
+                                    static_reserved_pct=static_reserved,
                                 )
+                                if attr.pressure_pct is None or float(attr.pressure_pct) < HBM_LIVE_ABORT_PCT:
+                                    continue
                                 warn_node_id = nid
                                 warn_peak = float(peak)
-                                warn_pressure = attr.pressure_pct
+                                warn_pressure = float(attr.pressure_pct)
                                 break
-                            if warn_peak is None and agg.hbm_peak_pct is not None and float(agg.hbm_peak_pct) >= HBM_LIVE_ABORT_PCT:
-                                warn_node_id = agg.hbm_peak_node_id or primary_node_id
-                                warn_peak = float(agg.hbm_peak_pct)
+                            if warn_peak is None and agg.hbm_peak_pct is not None:
+                                fallback_node_id = agg.hbm_peak_node_id or primary_node_id
+                                fallback_baseline = hbm_base_map.get(fallback_node_id)
+                                if fallback_baseline is None:
+                                    fallback_baseline = hbm_baseline_pct
+                                fallback_static = hbm_static_map.get(fallback_node_id)
+                                if fallback_static is None:
+                                    fallback_static = hbm_static_reserved_pct
                                 attr = attribute_memory_pct(
-                                    warn_peak,
-                                    baseline_pct=hbm_base_map.get(warn_node_id, hbm_baseline_pct),
-                                    static_reserved_pct=hbm_static_map.get(warn_node_id, hbm_static_reserved_pct),
+                                    agg.hbm_peak_pct,
+                                    baseline_pct=fallback_baseline,
+                                    static_reserved_pct=fallback_static,
                                 )
-                                warn_pressure = attr.pressure_pct
-                            if warn_peak is not None:
+                                if attr.pressure_pct is not None and float(attr.pressure_pct) >= HBM_LIVE_ABORT_PCT:
+                                    warn_node_id = fallback_node_id
+                                    warn_peak = float(agg.hbm_peak_pct)
+                                    warn_pressure = float(attr.pressure_pct)
+                            if warn_peak is not None and warn_pressure is not None:
                                 hbm_warned = True
                                 _warn_once(
                                     "hbm_high_water",
-                                    f"HBM 高水位告警（仅告警不阻断）: {warn_peak:.1f}%",
+                                    f"HBM 动态压力告警（仅告警不阻断）: {warn_pressure:.1f}% (实测 {warn_peak:.1f}%)",
                                     node_id=warn_node_id or primary_node_id,
                                     detail={
                                         "hbm_peak_pct": round(warn_peak, 2),
@@ -1374,15 +1394,21 @@ class AutonomousRunUseCase:
                         if hbm_attr.pressure_pct is not None and hbm_attr.pressure_pct >= hbm_abort_pct:
                             _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
                             break
-                    elif not hbm_warned and hbm_pct is not None and float(hbm_pct) >= HBM_LIVE_ABORT_PCT:
+                    elif (
+                        not hbm_warned
+                        and hbm_pct is not None
+                        and hbm_attr.pressure_pct is not None
+                        and float(hbm_attr.pressure_pct) >= HBM_LIVE_ABORT_PCT
+                    ):
                         hbm_warned = True
+                        warn_pressure = float(hbm_attr.pressure_pct)
                         _warn_once(
                             "hbm_high_water",
-                            f"HBM 高水位告警（仅告警不阻断）: {float(hbm_pct):.1f}%",
+                            f"HBM 动态压力告警（仅告警不阻断）: {warn_pressure:.1f}% (实测 {float(hbm_pct):.1f}%)",
                             node_id=node.node_id,
                             detail={
                                 "hbm_peak_pct": round(float(hbm_pct), 2),
-                                "pressure_pct": hbm_attr.pressure_pct,
+                                "pressure_pct": warn_pressure,
                                 "threshold_pct": HBM_LIVE_ABORT_PCT,
                             },
                         )

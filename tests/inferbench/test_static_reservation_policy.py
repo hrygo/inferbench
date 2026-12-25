@@ -88,6 +88,15 @@ class StaticReservationPolicyTest(unittest.TestCase):
             evaluate_safety_gates(_result(hbm_peak_pct=97.8, hbm_baseline_pct=97.0)).verdict.value,
             "PASS",
         )
+        # The jitter tolerance must stay bounded by remaining headroom: near-OOM growth still fails.
+        self.assertGreater(attribute_memory_pct(98.2, baseline_pct=97.0).pressure_pct or 0.0, 92.0)
+        high_growth = attribute_memory_pct(99.0, baseline_pct=95.0)
+        self.assertAlmostEqual(high_growth.growth_pct, 4.0)
+        self.assertAlmostEqual(high_growth.pressure_pct or 0.0, 99.0)
+        self.assertEqual(
+            evaluate_safety_gates(_result(hbm_peak_pct=99.0, hbm_baseline_pct=95.0)).verdict.value,
+            "FAIL",
+        )
         static_only = attribute_memory_pct(96.0, static_reserved_pct=95.0)
         self.assertAlmostEqual(static_only.live_pct or 0.0, 20.0)
         self.assertAlmostEqual(static_only.pressure_pct or 0.0, 20.0)
@@ -394,6 +403,7 @@ class StaticReservationOrchestratorTest(unittest.TestCase):
             run = uc.confirm_and_run("exp-95", expected_version=1, idempotency_key="idem-95")
             self.assertEqual(run.status, ExperimentStatus.COMPLETED)
             self.assertFalse([e for e in events if e.get("type") == "safety_gate_tripped"])
+            self.assertFalse([e for e in events if e.get("type") == "hbm_high_water"])
             stage = (run.summary or {}).get("stages", [])[0]
             metrics = stage.get("metrics") or {}
             self.assertEqual(stage.get("gate_verdict"), "PASS")
@@ -465,6 +475,7 @@ class StaticReservationOrchestratorTest(unittest.TestCase):
             hbm_warns = [e for e in events if e.get("type") == "hbm_high_water"]
             self.assertEqual(len(hbm_warns), 1)
             self.assertEqual(hbm_warns[0].get("hbm_peak_pct"), 96.8)
+            self.assertEqual(hbm_warns[0].get("pressure_pct"), 96.8)
             # Post-run gate still evaluates dynamic pressure (70 -> 97.11 exceeds 92%).
             self.assertEqual(run.status, ExperimentStatus.FAILED)
             stage = (run.summary or {}).get("stages", [])[0]
