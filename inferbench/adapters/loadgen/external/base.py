@@ -17,6 +17,36 @@ from inferbench.domain.policies import TTFT_HARD_TIMEOUT_MS
 from inferbench.ports.loadgen import LoadGenExecutionResult
 from inferbench.ports.runner import CommandRunnerPort
 
+_LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_TOKENIZER_MARKER_FILES: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+
+
+def is_local_model_path(model: str) -> bool:
+    """Return whether a model reference is a filesystem path instead of a repo id."""
+
+    return str(model or "").strip().startswith(_LOCAL_MODEL_PATH_PREFIXES)
+
+
+def local_model_tokenizer_dir(model: str) -> str:
+    """Resolve a path-style model directory only when it visibly carries tokenizer files."""
+
+    raw = str(model or "").strip()
+    if not raw or not is_local_model_path(raw):
+        return ""
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return ""
+    if not any((path / name).is_file() for name in _TOKENIZER_MARKER_FILES):
+        return ""
+    return str(path.resolve())
+
 
 class ExternalRunnerParseError(RuntimeError):
     """Raised when an external runner finishes but its output cannot be normalized."""
@@ -302,7 +332,7 @@ def resolve_tokenizer_path(spec: StageSpec) -> str:
     raw = spec.extra_params.get("tokenizer_path") or spec.extra_params.get("tokenizer")
     value = str(raw or "").strip()
     if not value:
-        return ""
+        return local_model_tokenizer_dir(spec.model)
     path = Path(value).expanduser()
     if path.is_dir():
         return str(path.resolve())
@@ -319,8 +349,13 @@ def require_bench_tokenizer(spec: StageSpec, *, tokenizer_path: str, engine_name
 
     if tokenizer_path or as_bool(spec.extra_params.get("allow_tokenizer_download")):
         return
-    if str(spec.model or "").strip().startswith(("/", "~/", "./")):
-        return
+    if is_local_model_path(spec.model):
+        raise ValueError(
+            f"{engine_name!r} requires a tokenizer: local model path {str(spec.model).strip()!r} is not a "
+            "visible directory with tokenizer files on this node; set extra_params.tokenizer_path to the "
+            "node-local tokenizer directory, set extra_params.allow_tokenizer_download=true for an "
+            "explicitly approved download, or use engine='httpx'"
+        )
     raise ValueError(
         f"{engine_name!r} requires a tokenizer: set extra_params.tokenizer_path to the "
         "node-local tokenizer directory, set extra_params.allow_tokenizer_download=true for an "
