@@ -9,6 +9,7 @@ const platformUpgradeState = {
   selectedFilename: "",
   status: null,
   uploading: false,
+  starting: false,
   pollTimer: null,
   pollInFlight: false,
   disconnectedCount: 0,
@@ -60,6 +61,18 @@ function _puStatusBadgeClass(st) {
   if (status === "failed") return "badge badge--danger";
   if (status === "rolled_back" || _PU_ACTIVE_STATUSES.has(status)) return "badge badge--warn";
   return "badge";
+}
+
+function _puFormatAgentOtaNote(note) {
+  const raw = String(note || "").trim();
+  if (!raw) return "";
+  if (raw === "triggered") return "控制面升级完成，已自动触发节点 Agent 批量 OTA 升级。";
+  if (raw === "no_outdated_agents") return "控制面升级完成，所有受管节点 Agent 均已是最新版本。";
+  if (raw.startsWith("agent_ota_error:")) {
+    const code = raw.slice("agent_ota_error:".length) || "UNKNOWN";
+    return `控制面升级完成，但自动触发节点 Agent OTA 失败（${code}），请手动发起节点升级。`;
+  }
+  return raw;
 }
 
 function _puIsActiveStatus(st) {
@@ -132,8 +145,22 @@ function _puSyncStartButton() {
   const btn = $("btn-pu-start");
   if (!btn) return;
   const active = _puIsActiveStatus(platformUpgradeState.status);
-  const hasPkg = Boolean(platformUpgradeState.selectedFilename);
-  btn.disabled = platformUpgradeState.uploading || active || !hasPkg;
+  const selectedPkg = (platformUpgradeState.packages || []).find(
+    (p) => p.filename === platformUpgradeState.selectedFilename
+  );
+  const hasPkg = Boolean(selectedPkg);
+  const hostArch = platformUpgradeState.hostArch || "";
+  const archMismatch = Boolean(hasPkg && hostArch && selectedPkg.arch && selectedPkg.arch !== hostArch);
+  btn.disabled = platformUpgradeState.uploading || platformUpgradeState.starting || active || !hasPkg || archMismatch;
+  btn.title = archMismatch
+    ? `所选安装包架构 (${selectedPkg.arch}) 与控制面主机架构 (${hostArch}) 不匹配`
+    : "";
+  const upBtn = $("btn-pu-upload");
+  if (upBtn) {
+    upBtn.disabled = platformUpgradeState.uploading || active;
+    const lbl = upBtn.querySelector(".btn-label");
+    if (lbl) lbl.textContent = platformUpgradeState.uploading ? "上传中..." : "上传 All-in-One 包";
+  }
 }
 
 function renderPlatformUpgradeStatus() {
@@ -163,7 +190,7 @@ function renderPlatformUpgradeStatus() {
 
   phaseEl.className = _puStatusBadgeClass(st);
   phaseEl.textContent = _puStatusLabel(st);
-  msgEl.textContent = st.agent_ota_note || st.error_message || _puStatusLabel(st);
+  msgEl.textContent = _puFormatAgentOtaNote(st.agent_ota_note) || st.error_message || _puStatusLabel(st);
 
   if (metaEl) {
     const parts = [];
@@ -220,6 +247,7 @@ async function refreshPlatformUpgradePackages() {
 async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
   if (platformUpgradeState.pollInFlight) return;
   platformUpgradeState.pollInFlight = true;
+  const wasActive = _puIsActiveStatus(platformUpgradeState.status);
   try {
     const data = await fetchJson("/v1/system/platform-upgrade/status");
     platformUpgradeState.disconnectedCount = 0;
@@ -233,14 +261,22 @@ async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
       _puStopPolling();
       if (data.status === "succeeded") {
         await refreshPlatformUpgradePackages();
+        if (wasActive && typeof refreshAll === "function") void refreshAll();
       }
     }
   } catch (err) {
-    if (_puIsActiveStatus(platformUpgradeState.status)) {
+    const isAuthErr = err && (err.status === 401 || err.status === 403);
+    if (isAuthErr) {
+      _puStopPolling();
+      showToast(`获取平台升级状态失败：${err.message}`, "error");
+    } else if (_puIsActiveStatus(platformUpgradeState.status)) {
       platformUpgradeState.disconnectedCount += 1;
       const msgEl = $("pu-status-message");
       if (msgEl) {
-        msgEl.textContent = `控制面正在重启并恢复服务，自动重连中（第 ${platformUpgradeState.disconnectedCount} 次）...`;
+        const hint = platformUpgradeState.disconnectedCount >= 36
+          ? "（已超过 90 秒，可检查控制面宿主机 inferbench-control 服务状态或升级日志）"
+          : "";
+        msgEl.textContent = `控制面正在重启并恢复服务，自动重连中（第 ${platformUpgradeState.disconnectedCount} 次）...${hint}`;
       }
       _puEnsurePolling();
     } else if (!silent) {
@@ -293,7 +329,11 @@ function handlePlatformInstallerUpload(file) {
   xhr.upload.onprogress = (ev) => {
     if (ev.lengthComputable && ev.total > 0) {
       const pct = (ev.loaded / ev.total) * 100;
-      _puSetProgress(pct, `正在上传 ${file.name}：${Math.round(pct)}% (${_puFormatBytes(ev.loaded)} / ${_puFormatBytes(ev.total)})`);
+      if (ev.loaded >= ev.total) {
+        _puSetProgress(100, `上传完成，正在校验 ${file.name} 完整性与 SHA-256...`);
+      } else {
+        _puSetProgress(pct, `正在上传 ${file.name}：${Math.round(pct)}% (${_puFormatBytes(ev.loaded)} / ${_puFormatBytes(ev.total)})`);
+      }
     }
   };
 
@@ -328,18 +368,42 @@ function handlePlatformInstallerUpload(file) {
     showToast("安装包上传中断：网络连接异常", "error");
   };
 
+  xhr.onabort = () => {
+    platformUpgradeState.uploading = false;
+    _puSetProgress(null);
+    _puSyncStartButton();
+    showToast("安装包上传已取消", "error");
+  };
+
+  xhr.ontimeout = () => {
+    platformUpgradeState.uploading = false;
+    _puSetProgress(null);
+    _puSyncStartButton();
+    showToast("安装包上传超时，请检查网络连接后重试", "error");
+  };
+
   xhr.send(file);
 }
 
 async function handleStartPlatformUpgrade() {
+  if (platformUpgradeState.starting) return;
   if (!platformUpgradeState.selectedFilename) {
     showToast("请先选择一个已上传的 All-in-One 安装包。", "error");
+    return;
+  }
+  const selectedPkg = (platformUpgradeState.packages || []).find(
+    (p) => p.filename === platformUpgradeState.selectedFilename
+  );
+  const hostArch = platformUpgradeState.hostArch || "";
+  if (selectedPkg && hostArch && selectedPkg.arch && selectedPkg.arch !== hostArch) {
+    showToast(`所选安装包架构 (${selectedPkg.arch}) 与控制面主机架构 (${hostArch}) 不匹配。`, "error");
     return;
   }
   const autoAgents = Boolean($("pu-opt-auto-agents")?.checked);
   const canaryFirst = Boolean($("pu-opt-canary")?.checked);
   const allowDowngrade = Boolean($("pu-opt-downgrade")?.checked);
-  const maxConc = Number($("pu-opt-concurrency")?.value || 2);
+  const rawMaxConc = Number($("pu-opt-concurrency")?.value || 2);
+  const maxConc = Math.max(1, Math.min(8, Math.round(rawMaxConc) || 2));
   const busyPolicy = $("pu-opt-busy-policy")?.value || "drain_wait";
 
   const ok = window.confirm(
@@ -347,6 +411,8 @@ async function handleStartPlatformUpgrade() {
   );
   if (!ok) return;
 
+  platformUpgradeState.starting = true;
+  _puSyncStartButton();
   try {
     const res = await fetchJson("/v1/system/platform-upgrade", {
       method: "POST",
@@ -369,6 +435,9 @@ async function handleStartPlatformUpgrade() {
     showToast("平台原地升级已启动，请勿关闭页面或手动重启服务。", "ok");
   } catch (err) {
     showToast(`启动平台升级失败：${err.message}`, "error");
+  } finally {
+    platformUpgradeState.starting = false;
+    _puSyncStartButton();
   }
 }
 

@@ -173,14 +173,26 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
-function renderStageCard(stage, summary, maxVals, opts) {
+function findPlanStage(stage, planStages) {
+  const list = Array.isArray(planStages) ? planStages : [];
+  const seq = stage && stage.seq_no;
+  if (seq !== null && seq !== undefined && seq !== "") {
+    const bySeq = list.find((p) => p && p.seq_no !== null && p.seq_no !== undefined && String(p.seq_no) === String(seq));
+    if (bySeq) return bySeq;
+  }
+  const name = stage && stage.stage_name !== undefined ? String(stage.stage_name || "") : "";
+  if (!name) return null;
+  return list.find((p) => p && String(p.stage_name || "") === name) || null;
+}
+
+function renderStageCard(stage, planStage, maxVals, opts) {
   const options = opts || {};
   const st = String(stage.status || "UNKNOWN");
   const stUp = st.toUpperCase();
   const seqNo = stage.seq_no === null || stage.seq_no === undefined ? "—" : pad2(stage.seq_no);
   const metrics = stage.metrics && typeof stage.metrics === "object" ? stage.metrics : {};
-  const engine = stage.engine || metrics.engine || summary.engine || "—";
-  const profile = stage.profile || metrics.profile || summary.profile || "—";
+  const engine = stage.engine || metrics.engine || (planStage && planStage.engine) || "—";
+  const profile = stage.profile || metrics.profile || (planStage && planStage.profile) || "—";
   const gateVerdict = String(stage.gate_verdict || "").toUpperCase();
   const gateClass = stage.gate_verdict ? gateTone(stage.gate_verdict) : "";
 
@@ -447,7 +459,7 @@ function renderDetail(data) {
         '</div>'
       );
     }
-    stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals, { collapsible })));
+    stages.forEach((st) => blocks.push(renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible })));
   } else if (!latestRun && planStages.length) {
     const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
     const planOpts = { editable: false, includeNode: true, seenAtoms: new Set() };

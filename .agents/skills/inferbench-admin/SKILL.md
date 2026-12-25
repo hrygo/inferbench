@@ -24,6 +24,14 @@ Always authenticate over HTTP with your personal admin token (`INFERBENCH_TOKEN`
 - Enable user: `inferbench api enable-user --user-id <id>` (`POST /v1/users/{user_id}/enable`)
 - Delete user: `inferbench api delete-user --user-id <id>` (`DELETE /v1/users/{user_id}`)
 
+## Handoff Loop (Delivering Access to Non-Admin Users)
+
+After creating a user or rotating a token, complete the onboarding handoff by giving the recipient:
+
+1. The reachable Control Plane URL (`INFERBENCH_CONTROL_URL`, not `127.0.0.1`).
+2. Their personal token (`INFERBENCH_TOKEN`, shown once on creation/rotation).
+3. The offline Skills bundle (`inferbench-agent-skills.zip` downloaded from `GET /v1/agent/bundle` or the Web UI) with instructions to follow `$inferbench-onboarding` for zero-CLI setup and `GET /v1/me` verification.
+
 ## Guardrails
 
 - Tokens are displayed once on creation or rotation and stored as `sha256:` hashes in `users.json` (`0600 root:root`).

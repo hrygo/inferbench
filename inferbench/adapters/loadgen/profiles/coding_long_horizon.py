@@ -5,12 +5,14 @@ from __future__ import annotations
 import math
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, crc32_session_route
-from inferbench.adapters.loadgen.profiles.atomic_profiles import _build_repo_context, _pad_prompt_tokens
+from inferbench.adapters.loadgen.profiles._common import build_deterministic_corpus as _build_repo_context
+from inferbench.adapters.loadgen.profiles._common import default_urls
+from inferbench.adapters.loadgen.profiles._common import pad_prompt_tokens as _pad_prompt_tokens
 from inferbench.domain.models import StageSpec
 
 
 def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
-    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    urls = default_urls(spec)
     total_requests = max(1, int(spec.num_requests))
     turns_per_user = max(
         1,
@@ -124,6 +126,7 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
                 turn_idx=turn_idx,
                 is_cold=(turn_idx == 0 or nocache),
                 extra=req_extra,
+                causal_group_key=user_id,
             )
         )
         histories[session_idx].append(f"- Turn {turn_idx}: refactor and test completed")
