@@ -1624,6 +1624,47 @@ def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
     assert "platformUpgradeState.starting" in pu_js
     assert "err.status === 401 || err.status === 403" in pu_js
     assert "disconnectedCount >= 36" in pu_js
+    assert 'const upBtn = $("btn-pu-upload");' in pu_js
+    assert "上传中..." in pu_js
+
+    # 5. Pre-stream Content-Length (413) & free-disk (507) fail-fast guards
+    import asyncio
+    from types import SimpleNamespace
+
+    async def _never_read_chunks():
+        raise AssertionError("Stream should not be consumed when pre-stream check fails")
+        yield b""  # pragma: no cover
+
+    svc_limit = _make_service(tmp_path / "limit_case")
+    svc_limit.platform_upgrade._max_package_bytes = 1024
+    try:
+        asyncio.run(
+            svc_limit.save_installer_package_stream(
+                f"inferbench-installer-{arch}-1.8.0.tar.gz",
+                _never_read_chunks(),
+                content_length=2048,
+            )
+        )
+        raise AssertionError("Expected PACKAGE_TOO_LARGE")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "PACKAGE_TOO_LARGE"
+        assert getattr(exc, "status_code", 0) == 413
+
+    svc_disk = _make_service(tmp_path / "disk_case")
+    svc_disk.platform_upgrade._disk_usage_fn = lambda _p: SimpleNamespace(free=512)  # type: ignore[method-assign]
+    try:
+        asyncio.run(
+            svc_disk.save_installer_package_stream(
+                f"inferbench-installer-{arch}-1.8.0.tar.gz",
+                _never_read_chunks(),
+                content_length=1024,
+            )
+        )
+        raise AssertionError("Expected INSUFFICIENT_DISK_SPACE")
+    except Exception as exc:
+        assert getattr(exc, "code", "") == "INSUFFICIENT_DISK_SPACE"
+        assert getattr(exc, "status_code", 0) == 507
+
 
 
 

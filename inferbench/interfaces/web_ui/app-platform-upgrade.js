@@ -155,6 +155,12 @@ function _puSyncStartButton() {
   btn.title = archMismatch
     ? `所选安装包架构 (${selectedPkg.arch}) 与控制面主机架构 (${hostArch}) 不匹配`
     : "";
+  const upBtn = $("btn-pu-upload");
+  if (upBtn) {
+    upBtn.disabled = platformUpgradeState.uploading || active;
+    const lbl = upBtn.querySelector(".btn-label");
+    if (lbl) lbl.textContent = platformUpgradeState.uploading ? "上传中..." : "上传 All-in-One 包";
+  }
 }
 
 function renderPlatformUpgradeStatus() {

@@ -359,6 +359,7 @@ class PlatformUpgradeService:
         chunk_iter: AsyncIterable[bytes],
         *,
         actor_name: str = "human",
+        content_length: int | None = None,
     ) -> dict[str, Any]:
         raw_name = Path(str(filename or "").replace("\\", "/")).name.strip()
         match = INSTALLER_FILENAME_RE.fullmatch(raw_name)
@@ -369,8 +370,27 @@ class PlatformUpgradeService:
                 status_code=422,
                 hint="请上传 All-in-One 离线安装包（如 inferbench-installer-x86_64-v1.6.2.tar.gz）",
             )
+        if content_length is not None and content_length > self._max_package_bytes:
+            raise PlatformUpgradeError(
+                "PACKAGE_TOO_LARGE",
+                f"Installer package exceeds {self._max_package_bytes // (1024 * 1024)} MiB limit",
+                status_code=413,
+            )
         expected_arch = match.group(1)
         self.installer_dir.mkdir(parents=True, exist_ok=True)
+        required_free = max(
+            self._min_free_disk_bytes,
+            int(content_length) if (content_length is not None and content_length > 0) else 0,
+        )
+        if required_free > 0:
+            usage = self._disk_usage_fn(self.installer_dir)
+            free_bytes = int(getattr(usage, "free", 0))
+            if free_bytes < required_free:
+                raise PlatformUpgradeError(
+                    "INSUFFICIENT_DISK_SPACE",
+                    f"Insufficient free disk space ({free_bytes} bytes available, {required_free} required)",
+                    status_code=507,
+                )
         dest = (self.installer_dir / raw_name).resolve()
         tmp = dest.with_name(f".{raw_name}.{os.getpid()}.{threading.get_ident()}.part")
         hasher = hashlib.sha256()

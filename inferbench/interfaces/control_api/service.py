@@ -291,11 +291,13 @@ class ControlPlaneService:
         chunk_iter: Any,
         *,
         actor_name: str = "human",
+        content_length: int | None = None,
     ) -> dict[str, Any]:
         return await self.platform_upgrade.save_installer_package_stream(
             filename,
             chunk_iter,
             actor_name=actor_name,
+            content_length=content_length,
         )
 
     def start_platform_upgrade(
