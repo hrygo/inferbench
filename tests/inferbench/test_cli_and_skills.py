@@ -101,6 +101,27 @@ class TestCliAndSkills(unittest.TestCase):
                 "list_upgrade_rollouts",
                 "get_upgrade_rollout",
                 "upgrade_rollout_action",
+                "get_upgrade_readiness",
+                "list_installer_packages",
+                "upload_installer_package",
+                "start_platform_upgrade",
+                "get_platform_upgrade_status",
+            },
+        )
+        deploy_tool_names = {t["name"] for t in contract.get("node_deploy_tools", [])}
+        self.assertEqual(
+            deploy_tool_names,
+            {
+                "list_agent_packages",
+                "upload_agent_package",
+                "test_node_ssh",
+                "deploy_node_agent",
+                "get_node_agent_deploy",
+                "cancel_node_agent_deploy",
+                "create_enrollment_code",
+                "list_enrollment_codes",
+                "revoke_enrollment_code",
+                "delete_node",
             },
         )
         self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")
@@ -127,6 +148,15 @@ class TestCliAndSkills(unittest.TestCase):
             fake.deploy_node_agent.return_value = {"deploy_id": "dep-1", "status": "running"}
             fake.wait_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed", "agent_verified": True}
             fake.get_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed"}
+            fake.cancel_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "cancelled"}
+            fake.create_enrollment_code.return_value = {"code_id": "ec-1", "code": "enroll-xxx"}
+            fake.list_enrollment_codes.return_value = {"codes": []}
+            fake.revoke_enrollment_code.return_value = {"code_id": "ec-1", "revoked": True}
+            fake.get_upgrade_readiness.return_value = {"ready": True}
+            fake.list_installer_packages.return_value = {"packages": []}
+            fake.upload_installer_package.return_value = {"filename": "inferbench-installer-x86_64-1.7.0.tar.gz"}
+            fake.start_platform_upgrade.return_value = {"upgrade_id": "plat-1", "status": "running"}
+            fake.get_platform_upgrade_status.return_value = {"upgrade_id": "plat-1", "status": "succeeded"}
             fake.delete_node.return_value = {"deleted": True}
             fake.start_node_sampler.return_value = {"running": True}
             fake.stop_node_sampler.return_value = {"running": False}
@@ -183,6 +213,15 @@ class TestCliAndSkills(unittest.TestCase):
                         "--wait",
                     ],
                     ["api", "deploy-status", "--deploy-id", "dep-1"],
+                    ["api", "deploy-cancel", "--deploy-id", "dep-1"],
+                    ["api", "create-enrollment-code", "--ttl-hours", "12", "--max-uses", "3", "--note", "batch"],
+                    ["api", "enrollment-codes", "--active-only"],
+                    ["api", "revoke-enrollment-code", "--code-id", "ec-1"],
+                    ["api", "upgrade-readiness"],
+                    ["api", "installer-packages"],
+                    ["api", "upload-installer-package", "--file", str(pkg)],
+                    ["api", "platform-upgrade", "--package-filename", "inferbench-installer-x86_64-1.7.0.tar.gz"],
+                    ["api", "platform-upgrade-status"],
                     ["api", "delete-node", "--node-id", "n1"],
                     ["api", "sampler-start", "--node-id", "n1", "--interval-sec", "2.5", "--metrics-url", "http://127.0.0.1:8000/metrics"],
                     ["api", "sampler-stop", "--node-id", "n1"],

@@ -51,7 +51,16 @@
     "create_upgrade_rollout",
     "list_upgrade_rollouts",
     "get_upgrade_rollout",
-    "upgrade_rollout_action"
+    "upgrade_rollout_action",
+    "get_upgrade_readiness",
+    "list_installer_packages",
+    "upload_installer_package",
+    "start_platform_upgrade",
+    "get_platform_upgrade_status",
+    "cancel_node_agent_deploy",
+    "create_enrollment_code",
+    "list_enrollment_codes",
+    "revoke_enrollment_code"
   ],
   "owner_or_admin_tools": [
     "confirm_experiment",
@@ -86,7 +95,12 @@
         "obs-overview",
         "nodes",
         "experiments",
-        "obs-events"
+        "obs-events",
+        "upgrade-readiness",
+        "installer-packages",
+        "upload-installer-package",
+        "platform-upgrade",
+        "platform-upgrade-status"
       ]
     },
     "compose": {
@@ -139,7 +153,16 @@
         "ssh-test",
         "deploy-agent",
         "deploy-status",
+        "deploy-cancel",
+        "create-enrollment-code",
+        "enrollment-codes",
+        "revoke-enrollment-code",
         "delete-node",
+        "upgrade-plan",
+        "upgrade-agents",
+        "list-upgrade-rollouts",
+        "get-upgrade-rollout",
+        "upgrade-rollout-action",
         "node-obs",
         "node-telemetry",
         "node-processes",
@@ -1027,9 +1050,52 @@
       "cli_subcommand": "upgrade-rollout-action",
       "skill": "inferbench-fleet",
       "description": "Pause, resume, cancel, or retry failed nodes in an Agent OTA rollout (requires X-Actor)"
+    },
+    {
+      "name": "get_upgrade_readiness",
+      "method": "GET",
+      "path": "/v1/system/upgrade-readiness",
+      "cli_subcommand": "upgrade-readiness",
+      "skill": "inferbench-init",
+      "description": "Admin preflight gate checking active experiments, Agent OTA rollouts, SSH deploys, exports, and platform upgrades before upgrading the Control Plane."
+    },
+    {
+      "name": "list_installer_packages",
+      "method": "GET",
+      "path": "/v1/system/installer-packages",
+      "cli_subcommand": "installer-packages",
+      "skill": "inferbench-init",
+      "description": "List locally stored All-in-One canonical installer packages (inferbench-installer-*.tar.gz) and host architecture compatibility. Requires an admin token."
+    },
+    {
+      "name": "upload_installer_package",
+      "method": "POST",
+      "path": "/v1/system/installer-packages/upload",
+      "cli_subcommand": "upload-installer-package",
+      "skill": "inferbench-init",
+      "query_params": {
+        "filename": "required basename: inferbench-installer-<arch>-<version>.tar.gz (streamed raw body)"
+      },
+      "description": "Stream-upload an All-in-One canonical installer tarball for Control Plane in-place upgrade. Requires an admin token."
+    },
+    {
+      "name": "start_platform_upgrade",
+      "method": "POST",
+      "path": "/v1/system/platform-upgrade",
+      "cli_subcommand": "platform-upgrade",
+      "skill": "inferbench-init",
+      "description": "Trigger an asynchronous Control Plane in-place upgrade with snapshot backup and automatic rollback (requires package_filename and admin token)."
+    },
+    {
+      "name": "get_platform_upgrade_status",
+      "method": "GET",
+      "path": "/v1/system/platform-upgrade/status",
+      "cli_subcommand": "platform-upgrade-status",
+      "skill": "inferbench-init",
+      "description": "Poll Control Plane in-place upgrade status, phase, target version, and rollback diagnostics. Requires an admin token."
     }
   ],
-  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
+  "node_deploy_tools_note": "All 10 node deployment and enrollment tools are accessible via Control Plane HTTP, Web UI, and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `deploy-cancel`, `create-enrollment-code`, `enrollment-codes`, `revoke-enrollment-code`, `delete-node`). Mutating operations require an admin token (personal admin token with is_admin=true or INFERBENCH_CLUSTER_TOKEN); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
   "node_deploy_tools": [
     {
       "name": "list_agent_packages",
@@ -1076,6 +1142,41 @@
       "cli_subcommand": "deploy-status",
       "skill": "inferbench-fleet",
       "description": "Poll a deployment job: status (running|pushed|installed|failed), phase, installed, agent_verified, mode, manual_install_command."
+    },
+    {
+      "name": "cancel_node_agent_deploy",
+      "method": "POST",
+      "path": "/v1/nodes/deploy-agent/{deploy_id}/cancel",
+      "cli_subcommand": "deploy-cancel",
+      "skill": "inferbench-fleet",
+      "description": "Cancel an in-progress SSH/SCP node agent deployment job. Requires an admin token."
+    },
+    {
+      "name": "create_enrollment_code",
+      "method": "POST",
+      "path": "/v1/nodes/enrollment-codes",
+      "cli_subcommand": "create-enrollment-code",
+      "skill": "inferbench-fleet",
+      "description": "Issue a time-limited, usage-bounded enrollment code (ttl_hours 1..72, max_uses 1..100) for passwordless node onboarding with per-node bound tokens. Requires an admin token."
+    },
+    {
+      "name": "list_enrollment_codes",
+      "method": "GET",
+      "path": "/v1/nodes/enrollment-codes",
+      "cli_subcommand": "enrollment-codes",
+      "skill": "inferbench-fleet",
+      "query_params": {
+        "include_inactive": "optional bool (default true)"
+      },
+      "description": "List issued node enrollment codes and their remaining uses/expiry status (metadata only, no secret code replay). Requires an admin token."
+    },
+    {
+      "name": "revoke_enrollment_code",
+      "method": "DELETE",
+      "path": "/v1/nodes/enrollment-codes/{code_id}",
+      "cli_subcommand": "revoke-enrollment-code",
+      "skill": "inferbench-fleet",
+      "description": "Revoke an active node enrollment code immediately so it can no longer enroll new nodes. Requires an admin token."
     },
     {
       "name": "delete_node",

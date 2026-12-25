@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.loadgen.httpx_engine import PlannedRequest, crc32_session_route
+from inferbench.adapters.loadgen.profiles._common import default_urls
 from inferbench.domain.models import StageSpec
 
 _MAX_TRACE_RECORDS = 100_000
@@ -59,7 +60,7 @@ def _load_trace_records(extra_params: dict[str, Any]) -> list[dict[str, Any]] | 
 def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[PlannedRequest]:
     if not records:
         raise ValueError("conversation_replay trace source contains no valid records")
-    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    urls = default_urls(spec)
     repeat = bool(spec.extra_params.get("repeat", False))
     system_prompt = str(
         spec.extra_params.get("system_prompt")
@@ -130,13 +131,14 @@ def _build_from_traces(spec: StageSpec, records: list[dict[str, Any]]) -> list[P
                 user_id=session_id,
                 turn_idx=turn_idx,
                 is_cold=(turn_idx == 0),
+                causal_group_key=session_id,
             )
         )
     return requests
 
 
 def _build_synthetic_seeded(spec: StageSpec) -> list[PlannedRequest]:
-    urls = spec.target_urls or ("http://127.0.0.1:30000",)
+    urls = default_urls(spec)
     seed = _coerce_int(spec.extra_params.get("seed"), 42, minimum=0)
     sessions = _coerce_int(spec.extra_params.get("sessions"), 8, minimum=1)
     turns_per_session = _coerce_int(spec.extra_params.get("turns_per_session"), 4, minimum=1)
@@ -194,6 +196,7 @@ def _build_synthetic_seeded(spec: StageSpec) -> list[PlannedRequest]:
                 user_id=sid,
                 turn_idx=turn_idx,
                 is_cold=(turn_idx == 0),
+                causal_group_key=sid,
             )
         )
     return requests
