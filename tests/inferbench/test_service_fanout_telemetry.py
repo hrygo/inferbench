@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import gzip
+import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -28,11 +30,14 @@ from inferbench.domain.inference_service import (
 from inferbench.domain.models import (
     CardTelemetry,
     ExperimentStatus,
+    GateVerdict,
     LoadGenEngine,
+    LoadMode,
     Node,
     NodeStatus,
     NormalizedBenchResult,
     StageSpec,
+    StageStatus,
     TelemetrySample,
     Vendor,
 )
@@ -329,6 +334,9 @@ def test_orchestrator_fanout_handles_none_retracted_delta_from_external_engine(t
             return None
 
     class _SingleNodeTransport:
+        def __init__(self) -> None:
+            self.retracted_calls = 0
+
         def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int, device_scope: tuple[int, ...] | None = None) -> dict[str, Any]:
             return {"run_id": run_id}
 
@@ -339,28 +347,34 @@ def test_orchestrator_fanout_handles_none_retracted_delta_from_external_engine(t
             return {"released": True}
 
         def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
-            return _make_sample("HG-231", {0: 60.0, 1: 62.0, 2: 61.0, 3: 63.0}, retracted=0)
+            self.retracted_calls += 1
+            retracted = 1 if self.retracted_calls == 1 else 4
+            return _make_sample("HG-231", {0: 60.0, 1: 62.0, 2: 61.0, 3: 63.0}, retracted=retracted)
 
     plan = planner.execute(
         name="baseline-smoke-none-retracted",
         stages=[
-            StageSpec(
-                seq_no=1,
-                stage_name="02_baseline_smoke",
-                node_id="",
-                service_id="svc_hg231_smoke",
-                profile="smoke",
-                engine=LoadGenEngine.EVALSCOPE,
-            )
+                StageSpec(
+                    seq_no=1,
+                    stage_name="02_baseline_smoke",
+                    node_id="",
+                    service_id="svc_hg231_smoke",
+                    profile="smoke",
+                    engine=LoadGenEngine.EVALSCOPE,
+                    extra_params={"acceptance_criteria": {"retracted_delta_max": 3}},
+                )
         ],
     )
+    transport = _SingleNodeTransport()
     orch = AutonomousRunUseCase(
         repo=exp_repo,
         artifacts=artifacts,
-        transport=_SingleNodeTransport(),  # type: ignore[arg-type]
+        transport=transport,  # type: ignore[arg-type]
         loadgen_router=_ExternalNoneRetractedRouter(),  # type: ignore[arg-type]
         service_repo=svc_repo,
-        telemetry_interval_sec=0.05,
+        # Keep the background monitor from polling so the only two samples are
+        # the pre-stage and post-stage fanout aggregates.
+        telemetry_interval_sec=60.0,
     )
     run = orch.confirm_and_run(
         plan.experiment.experiment_id,
@@ -370,7 +384,158 @@ def test_orchestrator_fanout_handles_none_retracted_delta_from_external_engine(t
     assert run.status == ExperimentStatus.COMPLETED
     stages = exp_repo.list_run_stages(run.run_id)
     assert stages[0].error is None
-    assert stages[0].metrics["retracted_delta"] == 0
+    assert transport.retracted_calls == 2
+    assert stages[0].metrics["retracted_delta"] == 3
+    assert stages[0].metrics["ttft_gt_120s_count"] is None
+
+
+def test_poll_local_bench_handles_explicit_null_integer_fields(tmp_path: Path) -> None:
+    """LOCAL_AGENT result and trace JSON may carry explicit nulls for integer fields."""
+    db = tmp_path / "ctrl_local_null.db"
+    exp_repo = SqliteExperimentRepo(db)
+    artifacts = LocalArtifactStore(tmp_path / "artifacts_local_null")
+    exp_repo.upsert_node(Node(node_id="node-local", hostname="node-local", host_ip="203.0.113.40", status=NodeStatus.ONLINE))
+    planner = PlanExperimentUseCase(exp_repo)
+
+    class _NullIntsLocalTransport:
+        def acquire_lease(self, node: Node, *, run_id: str, idempotency_key: str, ttl_sec: int, device_scope: tuple[int, ...] | None = None) -> dict[str, Any]:
+            return {"run_id": run_id}
+
+        def renew_lease(self, node: Node, *, run_id: str, ttl_sec: int) -> dict[str, Any]:
+            return {"run_id": run_id}
+
+        def release_lease(self, node: Node, *, run_id: str) -> dict[str, Any]:
+            return {"released": True}
+
+        def collect_metrics(self, node: Node, *, metrics_urls: tuple[str, ...] = ()) -> TelemetrySample:
+            return TelemetrySample(
+                ts_ns=time.time_ns(),
+                node_id=node.node_id,
+                vendor=Vendor.HYGON,
+                hbm_peak_pct=60.0,
+                host_ram_pct=55.0,
+                engine_retracted_total=None,
+            )
+
+        def start_local_bench(self, node: Node, *, job_id: str, run_id: str, spec: StageSpec) -> dict[str, Any]:
+            return {"ok": True, "job_id": job_id, "status": "running"}
+
+        def get_local_bench_status(self, node: Node, *, job_id: str) -> dict[str, Any]:
+            return {
+                "status": "completed",
+                "result": {
+                    "model": "DeepSeek-V4-Flash",
+                    "concurrency": None,
+                    "total_requests": None,
+                    "ok_count": None,
+                    "error_count": None,
+                    "wall_sec": None,
+                    "ttft_p50_ms": 35.0,
+                    "ttft_p95_ms": 55.0,
+                    "tpot_p95_ms": 10.0,
+                    "agg_output_tps": 180.0,
+                    "hbm_peak_pct": 60.0,
+                    "ram_peak_pct": 55.0,
+                    "cache_hit_rate": None,
+                    "retracted_delta": None,
+                    "ttft_gt_120s_count": None,
+                },
+                "traces": [
+                    {
+                        "req_id": "trace-explicit-null-ints",
+                        "ts_start_ns": None,
+                        "ts_end_ns": None,
+                        "template_id": "chat",
+                        "prompt_sha256": "0" * 64,
+                        "prompt_tokens": None,
+                        "completion_tokens": None,
+                        "ttft_ms": 40.0,
+                        "tpot_ms": 12.0,
+                        "itl_ms": None,
+                        "e2e_ms": None,
+                        "finish_reason": "stop",
+                        "http_status": None,
+                        "error_code": "",
+                        "worker_url": "",
+                        "user_id": "",
+                        "turn_idx": None,
+                        "content_empty": False,
+                        "tag_leak_flag": False,
+                    }
+                ],
+            }
+
+        def stop_local_bench(self, node: Node, *, job_id: str) -> bool:
+            return True
+
+    class _UnusedRouter:
+        def run(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("LOCAL_AGENT stage must not call the remote loadgen router")
+
+        def stop(self, *args: Any, **kwargs: Any) -> Any:
+            raise AssertionError("LOCAL_AGENT stage must not call the remote loadgen router")
+
+    plan = planner.execute(
+        name="local-bench-null-integers",
+        stages=[
+            StageSpec(
+                seq_no=1,
+                stage_name="local_smoke_null_ints",
+                node_id="node-local",
+                profile="smoke",
+                load_mode=LoadMode.LOCAL_AGENT,
+                concurrency=7,
+                num_requests=11,
+            )
+        ],
+    )
+    transport = _NullIntsLocalTransport()
+    orch = AutonomousRunUseCase(
+        repo=exp_repo,
+        artifacts=artifacts,
+        transport=transport,  # type: ignore[arg-type]
+        loadgen_router=_UnusedRouter(),  # type: ignore[arg-type]
+        telemetry_interval_sec=60.0,
+    )
+    run = orch.confirm_and_run(
+        plan.experiment.experiment_id,
+        expected_version=plan.experiment.resource_version,
+        idempotency_key="ik_local_null_ints",
+    )
+
+    assert run.status == ExperimentStatus.COMPLETED
+    stages = exp_repo.list_run_stages(run.run_id)
+    assert len(stages) == 1
+    stage = stages[0]
+    assert stage.status == StageStatus.COMPLETED
+    # Explicit nulls stay "unobserved": they warn instead of hard-failing the gate.
+    assert stage.gate_verdict == GateVerdict.WARN
+    assert stage.error is None
+    metrics = stage.metrics
+    assert metrics["concurrency"] == 7
+    assert metrics["total_requests"] == 11
+    assert metrics["ok_count"] == 0
+    assert metrics["error_count"] == 0
+    assert metrics["wall_sec"] == 0.0
+    assert metrics["retracted_delta"] is None
+    assert metrics["ttft_gt_120s_count"] is None
+    checks = {check["name"]: check for check in metrics["gate_checks"]}
+    for metric_name in ("retracted_delta", "ttft_gt_120s_count"):
+        assert checks[metric_name]["actual"] == "unavailable"
+        assert checks[metric_name]["passed"] is False
+
+    run_dir = artifacts.init_run_dir(plan.experiment.experiment_id, run.run_id)
+    with gzip.open(run_dir / "requests.jsonl.gz", "rt", encoding="utf-8") as fh:
+        traces = [json.loads(line) for line in fh if line.strip()]
+    assert len(traces) == 1
+    trace = traces[0]
+    assert trace["req_id"] == "trace-explicit-null-ints"
+    assert trace["ts_start_ns"] == 0
+    assert trace["ts_end_ns"] == 0
+    assert trace["prompt_tokens"] == 0
+    assert trace["completion_tokens"] == 0
+    assert trace["http_status"] == 200
+    assert trace["turn_idx"] == 0
 
 
 def test_collect_service_telemetry_falls_back_to_auto_discovery_on_http_400() -> None:
@@ -455,4 +620,3 @@ def test_collect_service_telemetry_falls_back_to_auto_discovery_on_http_400() ->
     )
     assert "HG-231" in agg_auth.errors
     assert calls == [("HG-231", (explicit_url,))]
-
