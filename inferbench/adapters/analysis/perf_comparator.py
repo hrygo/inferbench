@@ -156,11 +156,22 @@ class PerfComparator:
             buckets.setdefault(tid, []).append(d)
 
         result: dict[str, dict[str, Any]] = {}
+        cache_evidence: dict[str, dict[str, list[float]]] = {}
         for tid, rows in sorted(buckets.items()):
             ok_rows = [r for r in rows if not r.get("error_code") and 200 <= int(r.get("http_status", 200)) < 300]
             ttfts = [float(r["ttft_ms"]) for r in ok_rows if r.get("ttft_ms") is not None]
             tpots = [float(r["tpot_ms"]) for r in ok_rows if r.get("tpot_ms") is not None]
             itls = [float(r["itl_ms"]) for r in ok_rows if r.get("itl_ms") is not None]
+            cold_ttfts: list[float] = []
+            warm_ttfts: list[float] = []
+            for row in ok_rows:
+                cached = row.get("cache_hit_tokens")
+                if isinstance(cached, bool) or not isinstance(cached, (int, float)) or cached < 0:
+                    continue
+                if row.get("ttft_ms") is None:
+                    continue
+                (cold_ttfts if cached == 0 else warm_ttfts).append(float(row["ttft_ms"]))
+            cache_evidence[tid] = {"cold": cold_ttfts, "warm": warm_ttfts}
             result[tid] = {
                 "count": len(rows),
                 "ok_count": len(ok_rows),
@@ -170,11 +181,15 @@ class PerfComparator:
                 "itl_p95_ms": round(percentile(itls, 95.0), 2) if itls else None,
             }
         if "prefix_cold" in result and "prefix_warm" in result:
-            speedup = compute_prefix_cache_speedup(
-                nocache_ttft_p95_ms=result["prefix_cold"].get("ttft_p95_ms"),
-                cached_ttft_p95_ms=result["prefix_warm"].get("ttft_p95_ms"),
-            )
-            result["prefix_warm"]["cold_vs_warm_speedup"] = speedup
+            cold_ttfts = cache_evidence["prefix_cold"]["cold"]
+            warm_ttfts = cache_evidence["prefix_warm"]["warm"]
+            if cold_ttfts and warm_ttfts:
+                speedup = compute_prefix_cache_speedup(
+                    nocache_ttft_p95_ms=round(percentile(cold_ttfts, 95.0), 2),
+                    cached_ttft_p95_ms=round(percentile(warm_ttfts, 95.0), 2),
+                )
+                if speedup is not None:
+                    result["prefix_warm"]["cold_vs_warm_speedup"] = speedup
         return result
 
     @staticmethod

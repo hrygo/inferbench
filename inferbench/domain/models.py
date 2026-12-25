@@ -761,6 +761,8 @@ class RequestTraceRecord:
     tpot_basis: str = ""
     itl_basis: str = ""
     reasoning_tokens: int | None = None
+    cache_hit_tokens: int | None = None
+    cache_hit_rate: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -798,9 +800,10 @@ class RequestTraceRecord:
                 values[int_key] = int(values[int_key])
             elif int_key in values or int_key in ("ts_start_ns", "ts_end_ns", "prompt_tokens", "completion_tokens"):
                 values[int_key] = default_val
-        if "reasoning_tokens" in values and values["reasoning_tokens"] is not None:
-            values["reasoning_tokens"] = int(values["reasoning_tokens"])
-        for float_key in ("ttft_ms", "tpot_ms", "itl_ms", "e2e_ms"):
+        for opt_int in ("reasoning_tokens", "cache_hit_tokens"):
+            if opt_int in values and values[opt_int] is not None:
+                values[opt_int] = int(values[opt_int])
+        for float_key in ("ttft_ms", "tpot_ms", "itl_ms", "e2e_ms", "cache_hit_rate"):
             if float_key in values and values[float_key] is not None:
                 values[float_key] = float(values[float_key])
         for bool_key in ("content_empty", "tag_leak_flag"):
