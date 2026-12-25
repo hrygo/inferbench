@@ -22,8 +22,10 @@ from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, prepare
 from inferbench.adapters.loadgen.sse_metrics import (
     LiveAccumulator,
     aborted_trace,
+    accumulate_tool_call_deltas,
     finalize_trace,
-    parse_sse_json,
+    ordered_tool_calls,
+    parse_sse_frame,
     usage_completion_tokens,
     usage_reasoning_tokens,
 )
@@ -34,11 +36,14 @@ from inferbench.adapters.loadgen.transport_common import (
     clone_for_cycle,
     finalize_execution_meta,
     has_causal_groups,
+    has_dual_streams,
     init_execution_context,
     is_stream_options_rejection,
     normalize_chat_url,
     prompt_sha256,
     request_body_with_flags,
+    split_dual_streams,
+    split_root_barrier_requests,
 )
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 from inferbench.domain.routing_policy import ShardRoutingContext
@@ -107,6 +112,7 @@ def execute_urllib(
                 first_token_t: float | None = None
                 token_times: list[float] = []
                 content_chunks: list[str] = []
+                tool_call_acc: dict[int, dict[str, Any]] = {}
                 reasoning_deltas = 0
                 usage: dict[str, Any] | None = None
                 finish_reason, http_status, err_code, err_body = "", 200, "", ""
@@ -118,25 +124,26 @@ def execute_urllib(
                             if stop_ev.is_set():
                                 err_code = "ABORTED"
                                 break
-                            parsed = parse_sse_json(raw_b.decode("utf-8", errors="replace"))
-                            if parsed is None:
+                            frame = parse_sse_frame(raw_b.decode("utf-8", errors="replace"))
+                            if frame is None:
                                 continue
-                            c_txt, r_txt, fr, frame_usage, is_done = parsed
-                            if is_done:
+                            if frame.is_done:
                                 break
-                            if frame_usage is not None:
-                                usage = frame_usage
-                            if c_txt:
-                                content_chunks.append(c_txt)
-                            if r_txt:
+                            if frame.usage is not None:
+                                usage = frame.usage
+                            if frame.content:
+                                content_chunks.append(frame.content)
+                            if frame.tool_calls:
+                                accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
+                            if frame.reasoning:
                                 reasoning_deltas += 1
-                            if c_txt or r_txt:
+                            if frame.content or frame.reasoning or frame.tool_calls:
                                 now_t = time.monotonic()
                                 if first_token_t is None:
                                     first_token_t = now_t
                                 token_times.append(now_t)
-                            if fr:
-                                finish_reason = fr
+                            if frame.finish_reason:
+                                finish_reason = frame.finish_reason
                         if stop_ev.is_set():
                             err_code = err_code or "ABORTED"
                 except urllib.error.HTTPError as exc:
@@ -188,6 +195,7 @@ def execute_urllib(
                         shard_metrics=executor.shard_metrics(),
                     )
                 break
+            final_tool_calls = ordered_tool_calls(tool_call_acc)
             last_tr = finalize_trace(
                 req=req,
                 prompt_sha=psha,
@@ -200,12 +208,18 @@ def execute_urllib(
                 http_status=http_status,
                 err_code=err_code,
                 usage=usage,
+                tool_calls=final_tool_calls,
             )
             if attempt < ctx.max_retry and not stop_ev.is_set() and is_retryable_failure(http_status, err_code):
                 time.sleep(backoff_fn(attempt))
                 continue
             if captured_responses is not None:
-                captured_responses[req.req_id] = "".join(content_chunks)[:8192]
+                if final_tool_calls:
+                    captured_responses[req.req_id] = json.dumps(
+                        {"__native_tool_calls__": final_tool_calls}, ensure_ascii=False
+                    )
+                else:
+                    captured_responses[req.req_id] = "".join(content_chunks)[:8192]
             if trace_writer is not None and record_trace:
                 trace_writer.append(last_tr)
             if record_trace:
@@ -293,14 +307,70 @@ def execute_urllib(
                 for fut in futs:
                     fut.result()
             _maybe_save_urllib_cp(force=True)
+        elif has_dual_streams(planned):
+            bg_items, burst_items = split_dual_streams(planned)
+            burst_interval = max(0.0, float(extra.get("burst_interval_sec", 0.05) or 0.0))
+            bg_conc = max(1, spec.concurrency - 1) if spec.concurrency > 1 else 1
+            state_lock = threading.Lock()
+            bg_idx = [0]
+
+            def _record_dual(req: PlannedRequest) -> None:
+                if acc is not None:
+                    with acc.lock:
+                        acc.in_flight += 1
+                try:
+                    tr = _send_one(req, record_trace=True)
+                finally:
+                    if acc is not None:
+                        with acc.lock:
+                            acc.in_flight = max(0, acc.in_flight - 1)
+                if acc is not None:
+                    acc.record(tr)
+                with state_lock:
+                    traces.append(tr)
+                _record_cb(tr)
+
+            def _bg_urllib_worker() -> None:
+                while not stop_ev.is_set() and not local_stop.is_set():
+                    with state_lock:
+                        cur = bg_idx[0]
+                        if cur >= len(bg_items):
+                            break
+                        bg_idx[0] += 1
+                    _record_dual(bg_items[cur][1])
+
+            def _burst_urllib_worker() -> None:
+                for b_pos, (_seq, req) in enumerate(burst_items):
+                    if stop_ev.is_set() or local_stop.is_set():
+                        break
+                    if b_pos > 0 and burst_interval > 0:
+                        time.sleep(burst_interval)
+                    _record_dual(req)
+
+            worker_n = min(bg_conc, max(1, len(bg_items))) + 1
+            with ThreadPoolExecutor(max_workers=worker_n) as pool:
+                futs = [pool.submit(_burst_urllib_worker)]
+                for _ in range(min(bg_conc, max(1, len(bg_items)))):
+                    futs.append(pool.submit(_bg_urllib_worker))
+                for fut in futs:
+                    fut.result()
         elif has_causal_groups(planned):
-            group_order, group_queues = build_causal_queues(planned)
+            barrier_items, post_items = split_root_barrier_requests(planned)
+            for _b_seq, b_req in barrier_items:
+                tr = _send_one(b_req, record_trace=True)
+                if acc is not None:
+                    acc.record(tr)
+                traces.append(tr)
+                if not _record_cb(tr):
+                    break
+            causal_target = [req for _seq, req in post_items]
+            group_order, group_queues = build_causal_queues(causal_target)
             ready_q: queue.Queue[str | None] = queue.Queue()
             for gkey in group_order:
                 ready_q.put(gkey)
-            worker_n = max(1, min(spec.concurrency, len(group_order)))
+            worker_n = max(1, min(spec.concurrency, len(group_order))) if group_order else 0
             state_lock = threading.Lock()
-            remaining = [len(planned)]
+            remaining = [len(causal_target)]
 
             def _signal_done() -> None:
                 for _ in range(worker_n):
@@ -343,10 +413,11 @@ def execute_urllib(
                     if q:
                         ready_q.put(gkey)
 
-            with ThreadPoolExecutor(max_workers=worker_n) as pool:
-                futs = [pool.submit(_causal_urllib_worker) for _ in range(worker_n)]
-                for fut in futs:
-                    fut.result()
+            if worker_n > 0:
+                with ThreadPoolExecutor(max_workers=worker_n) as pool:
+                    futs = [pool.submit(_causal_urllib_worker) for _ in range(worker_n)]
+                    for fut in futs:
+                        fut.result()
         else:
             seq_lock = threading.Lock()
             local_idx = [0]

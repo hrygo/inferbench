@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import threading
 import time
 from typing import Any
@@ -19,8 +20,10 @@ from inferbench.adapters.loadgen.runtime_routing import PreparedRouting, prepare
 from inferbench.adapters.loadgen.sse_metrics import (
     LiveAccumulator,
     aborted_trace,
+    accumulate_tool_call_deltas,
     finalize_trace,
-    parse_sse_json,
+    ordered_tool_calls,
+    parse_sse_frame,
     usage_completion_tokens,
     usage_reasoning_tokens,
 )
@@ -31,11 +34,14 @@ from inferbench.adapters.loadgen.transport_common import (
     clone_for_cycle,
     finalize_execution_meta,
     has_causal_groups,
+    has_dual_streams,
     init_execution_context,
     is_stream_options_rejection,
     normalize_chat_url,
     prompt_sha256,
     request_body_with_flags,
+    split_dual_streams,
+    split_root_barrier_requests,
 )
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 from inferbench.domain.routing_policy import ShardRoutingContext
@@ -94,6 +100,7 @@ async def send_one_httpx(
             first_token_t: float | None = None
             token_times: list[float] = []
             content_chunks: list[str] = []
+            tool_call_acc: dict[int, dict[str, Any]] = {}
             reasoning_deltas = 0
             usage: dict[str, Any] | None = None
             finish_reason = ""
@@ -126,25 +133,26 @@ async def send_one_httpx(
                             if stop_ev.is_set():
                                 err_code = "ABORTED"
                                 break
-                            parsed = parse_sse_json(raw_line)
-                            if parsed is None:
+                            frame = parse_sse_frame(raw_line)
+                            if frame is None:
                                 continue
-                            c_txt, r_txt, fr, frame_usage, is_done = parsed
-                            if is_done:
+                            if frame.is_done:
                                 break
-                            if frame_usage is not None:
-                                usage = frame_usage
-                            if c_txt:
-                                content_chunks.append(c_txt)
-                            if r_txt:
+                            if frame.usage is not None:
+                                usage = frame.usage
+                            if frame.content:
+                                content_chunks.append(frame.content)
+                            if frame.tool_calls:
+                                accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
+                            if frame.reasoning:
                                 reasoning_deltas += 1
-                            if c_txt or r_txt:
+                            if frame.content or frame.reasoning or frame.tool_calls:
                                 now_t = time.monotonic()
                                 if first_token_t is None:
                                     first_token_t = now_t
                                 token_times.append(now_t)
-                            if fr:
-                                finish_reason = fr
+                            if frame.finish_reason:
+                                finish_reason = frame.finish_reason
                         if stop_ev.is_set():
                             err_code = err_code or "ABORTED"
             except Exception as exc:
@@ -184,6 +192,7 @@ async def send_one_httpx(
                 )
             break
 
+        final_tool_calls = ordered_tool_calls(tool_call_acc)
         tr = finalize_trace(
             req=req,
             prompt_sha=psha,
@@ -196,6 +205,7 @@ async def send_one_httpx(
             http_status=http_status,
             err_code=err_code,
             usage=usage,
+            tool_calls=final_tool_calls,
         )
         usage_tokens = usage_completion_tokens(usage)
         reasoning_tokens = usage_reasoning_tokens(usage)
@@ -206,7 +216,12 @@ async def send_one_httpx(
             await asyncio.sleep(backoff_fn(attempt))
             continue
         if captured_responses is not None:
-            captured_responses[req.req_id] = "".join(content_chunks)[:8192]
+            if final_tool_calls:
+                captured_responses[req.req_id] = json.dumps(
+                    {"__native_tool_calls__": final_tool_calls}, ensure_ascii=False
+                )
+            else:
+                captured_responses[req.req_id] = "".join(content_chunks)[:8192]
         return last_res
     assert last_res is not None
     return last_res
@@ -294,7 +309,8 @@ async def execute_httpx(
             if ctx.duration_sec > 0:
                 deadline = measurement_started + ctx.soak_state.remaining_duration_sec
             acc.t0 = measurement_started
-            use_causal = ctx.duration_sec <= 0 and has_causal_groups(planned)
+            use_dual = ctx.duration_sec <= 0 and has_dual_streams(planned)
+            use_causal = (not use_dual) and ctx.duration_sec <= 0 and has_causal_groups(planned)
 
             async def _dispatch_one(seq: int, req: PlannedRequest) -> bool:
                 nonlocal reasoning_toks, total_comp_toks
@@ -371,13 +387,47 @@ async def execute_httpx(
             if lag_monitor is not None:
                 lag_monitor.start()
             try:
-                if use_causal:
-                    group_order, group_queues = build_causal_queues(planned)
+                if use_dual:
+                    bg_items, burst_items = split_dual_streams(planned)
+                    burst_interval = max(0.0, float(extra.get("burst_interval_sec", 0.05) or 0.0))
+                    bg_conc = max(1, conc - 1) if conc > 1 else 1
+                    bg_idx = [0]
+
+                    async def _bg_worker() -> None:
+                        while not stop_ev.is_set() and not local_stop.is_set():
+                            cur = bg_idx[0]
+                            if cur >= len(bg_items):
+                                break
+                            bg_idx[0] += 1
+                            seq, req = bg_items[cur]
+                            if not await _dispatch_one(seq, req):
+                                break
+
+                    async def _burst_stream() -> None:
+                        for b_pos, (seq, req) in enumerate(burst_items):
+                            if stop_ev.is_set() or local_stop.is_set():
+                                break
+                            if b_pos > 0 and burst_interval > 0:
+                                await asyncio.sleep(burst_interval)
+                            if not await _dispatch_one(seq, req):
+                                break
+
+                    await asyncio.gather(
+                        _burst_stream(),
+                        *(_bg_worker() for _ in range(min(bg_conc, max(1, len(bg_items))))),
+                    )
+                elif use_causal:
+                    barrier_items, post_items = split_root_barrier_requests(planned)
+                    for b_seq, b_req in barrier_items:
+                        if not await _dispatch_one(b_seq, b_req):
+                            break
+                    causal_target = [req for _seq, req in post_items]
+                    group_order, group_queues = build_causal_queues(causal_target)
                     ready_q: asyncio.Queue[str | None] = asyncio.Queue()
                     for gkey in group_order:
                         ready_q.put_nowait(gkey)
-                    worker_n = max(1, min(conc, len(group_order)))
-                    remaining = [len(planned)]
+                    worker_n = max(1, min(conc, len(group_order))) if group_order else 0
+                    remaining = [len(causal_target)]
 
                     def _signal_done() -> None:
                         for _ in range(worker_n):
@@ -405,7 +455,8 @@ async def execute_httpx(
                             if q:
                                 ready_q.put_nowait(gkey)
 
-                    await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))
+                    if worker_n > 0:
+                        await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))
                 else:
                     worker_n = max(1, min(conc, len(planned) if ctx.duration_sec <= 0 else conc))
                     await asyncio.gather(*(_worker() for _ in range(worker_n)))

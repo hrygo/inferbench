@@ -711,6 +711,8 @@ class TelemetrySample:
     engine_queue_time_avg_ms: float | None = None
     engine_prefill_time_avg_ms: float | None = None
     engine_decode_time_avg_ms: float | None = None
+    engine_spec_accept_length: float | None = None
+    engine_spec_accept_rate: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()

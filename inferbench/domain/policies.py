@@ -574,12 +574,23 @@ def evaluate_env_probe_gate(result: NormalizedBenchResult) -> GateEvaluation:
         )
     elif "models_probe" in extra:
         probe = extra.get("models_probe")
+        avail = models_probe_available(probe if isinstance(probe, Mapping) else None)
+        model_ok = avail and not (
+            bool(extra.get("require_model_loaded")) and extra.get("target_model_loaded") is False
+        )
+        detail = ""
+        if avail and not model_ok:
+            detail = (
+                f"target model {extra.get('target_model')!r} not found in loaded models "
+                f"{extra.get('loaded_models')!r}"
+            )
         checks.append(
             GateCheck(
                 name="env_probe_model_availability",
-                passed=models_probe_available(probe if isinstance(probe, Mapping) else None),
+                passed=model_ok,
                 actual=probe,
-                threshold=">= 1 model available",
+                threshold="target model loaded" if extra.get("require_model_loaded") else ">= 1 model available",
+                detail=detail,
             )
         )
     if "collector_status" in extra:

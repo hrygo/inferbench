@@ -71,14 +71,18 @@ def extract_pd_interference_insights(stage_summaries: Sequence[Mapping[str, Any]
     out: dict[str, Any] = {}
     for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
         tb = ex.get("template_breakdown")
-        if not isinstance(tb, Mapping):
-            continue
-        bg = tb.get("bg_decode")
-        if isinstance(bg, Mapping) and bg.get("itl_p95_ms") is not None:
-            out["bg_decode_itl_p95_ms"] = bg["itl_p95_ms"]
-        burst = tb.get("burst_prefill")
-        if isinstance(burst, Mapping) and burst.get("ttft_p95_ms") is not None:
-            out["burst_prefill_ttft_p95_ms"] = burst["ttft_p95_ms"]
+        if isinstance(tb, Mapping):
+            bg = tb.get("bg_decode")
+            if isinstance(bg, Mapping):
+                if bg.get("itl_p95_ms") is not None:
+                    out["bg_decode_itl_p95_ms"] = bg["itl_p95_ms"]
+                if bg.get("itl_p99_ms") is not None:
+                    out["bg_decode_itl_p99_ms"] = bg["itl_p99_ms"]
+            burst = tb.get("burst_prefill")
+            if isinstance(burst, Mapping) and burst.get("ttft_p95_ms") is not None:
+                out["burst_prefill_ttft_p95_ms"] = burst["ttft_p95_ms"]
+        if ex.get("interference_overlap_ratio") is not None:
+            out["interference_overlap_ratio"] = float(ex["interference_overlap_ratio"])
     return out
 
 
@@ -88,11 +92,21 @@ def extract_validation_and_reasoning_insights(stage_summaries: Sequence[Mapping[
         tc = ex.get("tool_call_validation")
         if isinstance(tc, Mapping):
             out["tool_call_valid_rate"] = tc.get("tool_call_valid_rate")
+            if tc.get("native_tool_call_valid_rate") is not None:
+                out["native_tool_call_valid_rate"] = tc.get("native_tool_call_valid_rate")
         sc = ex.get("schema_validation")
         if isinstance(sc, Mapping):
             out["schema_valid_rate"] = sc.get("schema_valid_rate")
         if ex.get("reasoning_tokens_ratio") is not None:
             out["reasoning_tokens_ratio"] = float(ex["reasoning_tokens_ratio"])
+        if ex.get("reasoning_tokens_source") is not None:
+            out["reasoning_tokens_source"] = str(ex["reasoning_tokens_source"])
+        if ex.get("truncation_rate") is not None:
+            out["truncation_rate"] = float(ex["truncation_rate"])
+        if ex.get("spec_accept_length") is not None:
+            out["spec_accept_length"] = float(ex["spec_accept_length"])
+        if ex.get("spec_accept_rate") is not None:
+            out["spec_accept_rate"] = float(ex["spec_accept_rate"])
     return out
 
 

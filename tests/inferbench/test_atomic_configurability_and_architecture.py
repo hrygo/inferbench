@@ -325,8 +325,9 @@ class TestIssue118TypedPolicyAndWiring(unittest.TestCase):
             intensity="quick",
         )
         by_suffix = {s["stage_name"].split("_", 1)[1]: s for s in quick_spec["stages"]}
-        self.assertGreaterEqual(by_suffix["prefix_cold"]["num_requests"], 4)
-        self.assertEqual(by_suffix["prefix_cold"]["concurrency"], 2)
+        self.assertGreaterEqual(by_suffix["prefix_cold"]["num_requests"], 8)
+        self.assertEqual(by_suffix["prefix_cold"]["concurrency"], 4)
+        self.assertEqual(by_suffix["prefix_warm"]["concurrency"], 4)
         self.assertGreaterEqual(by_suffix["ctx_64k"]["num_requests"], 2)
         self.assertEqual(by_suffix["ctx_64k"]["concurrency"], 1)
 
