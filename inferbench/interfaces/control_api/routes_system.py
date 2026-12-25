@@ -51,14 +51,19 @@ def build_system_router(
         filename: str = "",
         x_filename: str | None = Header(default=None, alias="X-Filename"),
         x_actor: str | None = Header(default=None, alias="X-Actor"),
+        content_length: str | None = Header(default=None, alias="Content-Length"),
     ) -> Any:
         target_name = (filename or x_filename or "").strip()
         actor_name = str(x_actor or "").strip() or "human"
+        declared_size: int | None = None
+        if content_length is not None and str(content_length).strip().isdigit():
+            declared_size = int(str(content_length).strip())
         try:
             return await service.save_installer_package_stream(
                 target_name,
                 request.stream(),
                 actor_name=actor_name,
+                content_length=declared_size,
             )
         except Exception as exc:
             return _error_response(exc)

@@ -128,7 +128,7 @@ def register_upgrade_api_subparsers(
     p_plat.add_argument("--drain-timeout-sec", type=int, default=600)
     p_plat.add_argument("--failure-threshold", type=int, default=2)
     p_plat.add_argument("--wait", action="store_true")
-    p_plat.add_argument("--max-wait", type=float, default=90.0)
+    p_plat.add_argument("--max-wait", type=float, default=300.0)
     p_plat.set_defaults(func=cmd_api)
 
     p_plat_st = api_sub.add_parser(
@@ -136,7 +136,7 @@ def register_upgrade_api_subparsers(
         help="GET /v1/system/platform-upgrade/status",
     )
     p_plat_st.add_argument("--wait", action="store_true")
-    p_plat_st.add_argument("--max-wait", type=float, default=90.0)
+    p_plat_st.add_argument("--max-wait", type=float, default=300.0)
     p_plat_st.set_defaults(func=cmd_api)
 
 
