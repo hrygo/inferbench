@@ -211,7 +211,7 @@ function renderAtomCards() {
   const renderCard = (a) => {
     const stageCount = Array.isArray(a.stage_templates) ? a.stage_templates.length : 1;
     const pref = Array.isArray(a.preferred_engines) && a.preferred_engines.length ? a.preferred_engines[0] : (a.fallback_engine || "httpx");
-    const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics.slice(0, 2) : [];
+    const metrics = Array.isArray(a.primary_metrics) ? a.primary_metrics : [];
     return '<label class="atom-card" title="' + esc(a.purpose || "") + '">' +
       '<input class="atom-checkbox" type="checkbox" name="atom_ids" value="' + esc(a.atom_id) + '"' + (selected.has(a.atom_id) ? " checked" : "") + ' />' +
       '<span class="atom-body">' +
