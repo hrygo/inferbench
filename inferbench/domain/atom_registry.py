@@ -24,6 +24,7 @@ class AtomDeclaration:
     response_validator: str = ""
     insight_extractor: str = ""
     capture_responses: bool = False
+    eval_archive: bool = False
 
 
 _DECLARATIONS: tuple[AtomDeclaration, ...] = (
@@ -100,14 +101,15 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         response_validator="tool_call",
         insight_extractor="validation_and_reasoning",
         capture_responses=True,
+        eval_archive=True,
     ),
     AtomDeclaration(
         atom_id="intel_5d_eval",
         primary_profile="intel",
         routing_sensitivity="functional_only",
         required_traffic_patterns=("intel_question_bank", "response_capture"),
-        response_validator="intel",
         capture_responses=True,
+        eval_archive=True,
     ),
     AtomDeclaration(
         atom_id="heavy_tail_trace_replay",
@@ -227,11 +229,17 @@ def derive_capture_profiles() -> frozenset[str]:
     return frozenset(decl.primary_profile for decl in _DECLARATIONS if decl.capture_responses)
 
 
+def derive_eval_archive_profiles() -> frozenset[str]:
+    """Return the set of primary profiles that write an eval/probe archive."""
+    return frozenset(decl.primary_profile for decl in _DECLARATIONS if decl.eval_archive)
+
+
 __all__ = [
     "ATOM_DECLARATIONS",
     "AtomDeclaration",
     "derive_atom_required_traffic_patterns",
     "derive_atom_routing_sensitivity",
     "derive_capture_profiles",
+    "derive_eval_archive_profiles",
     "derive_profile_to_atom_id",
 ]

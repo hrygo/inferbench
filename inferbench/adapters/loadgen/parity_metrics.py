@@ -11,11 +11,17 @@ from inferbench.domain.calculators import percentile
 from inferbench.domain.models import RequestTraceRecord
 
 LOGPROBS_PREFIX = "__logprobs__:"
+_TOP_K = 5
+# Treat a candidate missing from one side's top-k as a bounded tail event,
+# not as an absolute 1e-9 probability that dominates log(p/q).
+_MISSING_TOP_K_FLOOR_RATIO = 1e-3
 
 
-def _softmax_dist(entries: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+def _top_k_logprobs(entries: Sequence[Mapping[str, Any]]) -> dict[str, float]:
     raw: dict[str, float] = {}
-    for item in entries:
+    for item in entries[:_TOP_K]:
+        if not isinstance(item, Mapping):
+            continue
         tok = str(item.get("token") or "")
         if not tok:
             continue
@@ -25,18 +31,45 @@ def _softmax_dist(entries: Sequence[Mapping[str, Any]]) -> dict[str, float]:
             continue
         if not math.isfinite(lp):
             continue
-        raw[tok] = max(raw.get(tok, -1e9), lp)
-    if not raw:
-        return {}
-    m = max(raw.values())
-    exps = {k: math.exp(max(-50.0, v - m)) for k, v in raw.items()}
-    total = sum(exps.values())
-    if total <= 0:
-        return {}
-    return {k: v / total for k, v in exps.items()}
+        raw[tok] = max(raw.get(tok, -math.inf), lp)
+    return raw
 
 
-def _symmetric_kl(p: Mapping[str, float], q: Mapping[str, float], eps: float = 1e-9) -> float:
+def _paired_top_k_distributions(
+    a_entries: Sequence[Mapping[str, Any]],
+    b_entries: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, float], dict[str, float], float] | None:
+    """Build both sides on one token union with a shared logprob scale.
+
+    Observed candidates use their actual relative probabilities (anchored to the
+    larger max-logprob of the pair). A token present on only one side receives
+    a relative floor of 1e-3 of that max probability; both distributions are
+    then normalized over the same union. Missing candidates are not replaced
+    by an absolute 1e-9 eps before log(p/q).
+    """
+    a_raw = _top_k_logprobs(a_entries)
+    b_raw = _top_k_logprobs(b_entries)
+    if not a_raw or not b_raw:
+        return None
+    a_tokens, b_tokens = set(a_raw), set(b_raw)
+    union = a_tokens | b_tokens
+    global_max = max(max(a_raw.values()), max(b_raw.values()))
+
+    def _normalized(raw: Mapping[str, float]) -> dict[str, float]:
+        weights: dict[str, float] = {}
+        for tok in union:
+            if tok in raw:
+                weights[tok] = math.exp(max(-700.0, raw[tok] - global_max))
+            else:
+                weights[tok] = _MISSING_TOP_K_FLOOR_RATIO
+        total = sum(weights.values())
+        return {tok: weight / total for tok, weight in weights.items()}
+
+    overlap_rate = len(a_tokens & b_tokens) / len(union)
+    return _normalized(a_raw), _normalized(b_raw), overlap_rate
+
+
+def _symmetric_kl(p: Mapping[str, float], q: Mapping[str, float], eps: float = 1e-12) -> float:
     keys = set(p) | set(q)
     if not keys:
         return 0.0
@@ -93,6 +126,9 @@ def compute_parity_metrics(
     pair_matches = 0
     pair_total = 0
     kl_values: list[float] = []
+    overlap_values: list[float] = []
+    step_mismatch_pairs = 0
+    unpaired_steps = 0
     for rows in by_prompt.values():
         if len(rows) < 2:
             continue
@@ -111,31 +147,45 @@ def compute_parity_metrics(
             if ok_both and ref_text == other_text:
                 pair_matches += 1
             other_steps = step_cache.get(other.req_id, [])
-            for a_step, b_step in zip(ref_steps, other_steps, strict=False):
+            common_steps = min(len(ref_steps), len(other_steps))
+            if len(ref_steps) != len(other_steps):
+                step_mismatch_pairs += 1
+                unpaired_steps += abs(len(ref_steps) - len(other_steps))
+            for step_idx in range(common_steps):
+                a_step = ref_steps[step_idx]
+                b_step = other_steps[step_idx]
                 a_top = a_step.get("top_logprobs")
                 b_top = b_step.get("top_logprobs")
                 if isinstance(a_top, list) and isinstance(b_top, list) and a_top and b_top:
-                    pa = _softmax_dist(a_top[:5])
-                    pb = _softmax_dist(b_top[:5])
-                    if pa and pb:
+                    paired = _paired_top_k_distributions(a_top, b_top)
+                    if paired is not None:
+                        pa, pb, overlap_rate = paired
                         kl_values.append(_symmetric_kl(pa, pb))
+                        overlap_values.append(overlap_rate)
 
-    if pair_total > 0:
-        match_rate = round(pair_matches / pair_total, 4)
-    elif det_traces:
+    match_rate = round(pair_matches / pair_total, 4) if pair_total > 0 else None
+    if det_traces:
         ok_det = sum(1 for t in det_traces if not t.error_code and 200 <= t.http_status < 300 and not t.content_empty)
-        match_rate = round(ok_det / len(det_traces), 4)
+        success_rate = round(ok_det / len(det_traces), 4)
+        logprobs_coverage = round(logprobs_observed / len(det_traces), 4)
     else:
-        match_rate = 1.0
+        success_rate = None
+        logprobs_coverage = None
 
-    kl_p95 = round(percentile(kl_values, 95.0), 6) if kl_values else (0.0 if logprobs_observed > 0 else None)
+    kl_p95 = round(percentile(kl_values, 95.0), 6) if kl_values else None
+    overlap_rate = round(sum(overlap_values) / len(overlap_values), 4) if overlap_values else None
     return {
         "deterministic_samples": len(det_traces),
         "deterministic_pairs": pair_total,
         "deterministic_match_rate": match_rate,
+        "deterministic_success_rate": success_rate,
         "top5_logprob_kl_p95": kl_p95,
         "top5_logprob_comparisons": len(kl_values),
+        "top5_overlap_rate": overlap_rate,
         "logprobs_observed_requests": logprobs_observed,
+        "logprobs_coverage": logprobs_coverage,
+        "logprob_step_mismatch_pairs": step_mismatch_pairs,
+        "logprob_unpaired_steps": unpaired_steps,
         "burst_samples": len(burst_traces),
         "burst_hang_count": burst_hang_count,
     }

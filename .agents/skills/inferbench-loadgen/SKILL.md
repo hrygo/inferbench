@@ -27,11 +27,11 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 - `--engine auto`（默认）严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
 - 多原子组合场景推荐仅使用 `engine="auto"`（按原子最佳）或 `engine="httpx"`（统一内置 `httpx`）；如需对支持多引擎的单个原子切换引擎，可通过 `overrides[atom_id].engine` 指定兼容引擎。
-- 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
+- 若人工或 API/CLI 显式指定不支持该原子语义或 profile 的外部引擎，`compose`/`plan` 会在规划期直接抛错拒绝（HTTP `400`），避免运行期 `LoadGenRouter` 崩溃或静默失真；`env_probe_and_liveness` / `env_probe` 仅接受 `auto` 或 `httpx`，全局 `engine` 与 `overrides[atom_id].engine` 对显式外部引擎均在 compose 阶段对称拒绝。对于既有历史归档中已落盘的 `semantic_scope: "generic"` 证据，离线门禁仍强制降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`。
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`，与 25 个原子实验达成 100% MECE 一一映射；历史别名 `soak`→`soak_endurance`、`tp_quality_probe`→`tool_call_gate`、`prefix_cache_zipf`→`kv_cache_eviction_thrash` 仅作受控兼容并输出弃用告警）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、数值 Parity（成对 `top-5 logprobs` KL 与突发挂起计数）、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、真实 `/v1/embeddings` 与 `/v1/rerank` 协议、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、24h 漂移监控 `soak_endurance`、分离式 `disaggregated_pd_transfer`、自适应二分 `slo_knee_point_finder` 及 `multi_lora_adapter_switch`。
+- **24 个内置 Profile**（另加零压测探活 `env_probe`，与 25 个原子实验达成 100% MECE 一一映射；历史别名 `soak`→`soak_endurance`、`tp_quality_probe`→`tool_call_gate`、`prefix_cache_zipf`→`kv_cache_eviction_thrash` 仅作受控兼容并输出弃用告警）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、数值 Parity（两侧 top-5 并集对称 KL、`top5_overlap_rate`/`logprobs_coverage` 与步数缺失诊断，无可比 pair 时 KL 为 `null`；突发挂起计数）、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、真实 `/v1/embeddings` 与 `/v1/rerank` 协议、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、24h 漂移监控 `soak_endurance`、分离式 `disaggregated_pd_transfer`、自适应二分 `slo_knee_point_finder`（`slo_knee_search.status` 仅 `bracketed` 时 `converged=true`，统计覆盖全轮 traces）及 `multi_lora_adapter_switch`。
 - **25 个原子实验（11 大类）+ 8 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
@@ -59,7 +59,7 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent"
    - `local_agent`：`GET /v1/nodes`（CLI：`inferbench api nodes`）核对 `capabilities.external_runners` 与 `capabilities.external_runner_versions`。缺失或版本不匹配会在 `plan` 阶段 fail-closed 拦截。
 2. **离线输入边界**：
    - 外部适配器默认离线合成/随机负载并设置 HF 离线环境变量。
-   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定会在 compose/plan 被拒。`model` 为本地路径时也会校验执行主机可见且含 tokenizer 文件，有效则自动以该目录作为 `--tokenizer`，无效则同样跳过/拒绝。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
+   - `sglang_bench` / `vllm_bench` 的 tokenizer 前置条件：传目标机本地目录 `extra_params.tokenizer_path`（或 `tokenizer`）；缺失时 `auto` 会跳过该引擎，显式指定（全局或 `overrides[atom_id].engine`）会在 compose/plan 被拒。`model` 为本地路径时也会校验执行主机可见且含 tokenizer 文件，有效则自动以该目录作为 `--tokenizer`，无效则同样跳过/拒绝。EvalScope 本地数据集同时传 `extra_params.dataset` 与 `extra_params.dataset_path`。
    - 仅经人工明确批准后才允许 `allow_tokenizer_download=true` 或 `allow_dataset_download=true`。
    - 便携包限制：`sglang_bench` 便携包仅支持 `dataset_name=random-ids`；`evalscope` 便携包支持合成 prompt 与本地 tokenizer。
 3. **高并发发压机与 `worker_processes` 选择规则**：

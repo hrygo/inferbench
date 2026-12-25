@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from inferbench.adapters.loadgen.parity_metrics import validate_parity_responses
-from inferbench.domain.atom_registry import derive_capture_profiles
+from inferbench.domain.atom_registry import derive_capture_profiles, derive_eval_archive_profiles
 from inferbench.domain.intelligence import normalize_intel_dimension
 from inferbench.domain.models import RequestTraceRecord, StageSpec
 
@@ -21,12 +21,7 @@ ResponseValidatorFn = Callable[[Mapping[str, str]], dict[str, Any]]
 ArchiveWriterFn = Callable[[StageSpec, Sequence[Any], Sequence[RequestTraceRecord], Mapping[str, str], str], tuple[str, str, list[str]]]
 
 RESPONSE_CAPTURE_PROFILES: frozenset[str] = derive_capture_profiles()
-EVAL_ARCHIVE_PROFILES: frozenset[str] = frozenset(
-    {
-        "intel",
-        "tool_call_gate",
-    }
-)
+EVAL_ARCHIVE_PROFILES: frozenset[str] = derive_eval_archive_profiles()
 
 
 def strip_code_fence(raw_text: str) -> str:
@@ -324,7 +319,7 @@ def write_eval_archive(
     if writer is None and spec.extra_params.get("sub_profile") == "tp_quality_probe":
         writer = ARCHIVE_WRITER_REGISTRY.get("tp_quality_probe")
     if writer is None:
-        writer = _build_tp_probe_archive_lines
+        return None
     archive_name, inner_name, lines = writer(spec, planned, traces, captured, safe_id)
     if not lines:
         return None
