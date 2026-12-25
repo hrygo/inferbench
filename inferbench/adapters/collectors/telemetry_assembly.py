@@ -173,6 +173,7 @@ def build_telemetry_sample(
         engine_decode_time_avg_ms=em.decode_time_avg_ms,
         engine_spec_accept_length=em.spec_accept_length,
         engine_spec_accept_rate=em.spec_accept_rate,
+        engine_kv_transfer_time_avg_ms=em.kv_transfer_time_avg_ms,
         collector_status=status,
         collector_error=error if status != "ok" else "",
         cards=cards,

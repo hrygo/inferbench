@@ -89,7 +89,7 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 
 - `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。
 - `httpx` 内置发压器按职责拆分为：`httpx_engine.py`（调度与多进程分片协调）、`transport_common.py`（请求构建、warmup、因果队列与执行上下文）、`httpx_transport.py`（`httpx2` 异步流式）、`urllib_transport.py`（标准库回退）、`sse_metrics.py`（SSE 解析、usage 计费、实时滑窗与聚合）、`soak_runtime.py`（断点续跑与水位线）及 `validators.py`（可插拔校验器与评测归档）；结果统一归一化为 `NormalizedBenchResult`。
-- 24 个内置 profile（另加零压测 `env_probe`）位于 `adapters/loadgen/profiles/`；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放；原子实验静态元数据单一真源位于 `domain/atom_registry.py`（派生路由敏感度、主 profile、必需流量模式、校验器/洞察钩子与响应捕获集合），19 个原子实验（10 大类）与 7 套场景配方位于 `application/atom_catalog.py` 与 `application/atom_catalog_extended.py`；5 个 `init-spec` 预设（`application/presets.py`）统一经 `compose_experiment_spec` 生成。
+- 24 个内置 profile（另加零压测 `env_probe`，100% MECE 映射）位于 `adapters/loadgen/profiles/`，历史别名（`soak`、`tp_quality_probe`、`prefix_cache_zipf`）仅通过 `DEPRECATED_PROFILE_ALIASES` 受控兼容并告警；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放，`embedding_rerank` 直连 `/v1/embeddings` 与 `/v1/rerank`，`parity` 支持成对 `top-5 logprobs` KL 与突发挂起检测；原子实验静态元数据单一真源位于 `domain/atom_registry.py`（派生路由敏感度、主 profile、必需流量模式、校验器/洞察钩子与响应捕获集合），25 个原子实验（11 大类）与 8 套场景配方位于 `application/atom_catalog.py` 与 `application/atom_catalog_extended.py`；5 个 `init-spec` 预设（`application/presets.py`）统一经 `compose_experiment_spec` 生成。
 - 外部适配器在 `adapters/loadgen/external/`，默认离线（强制 HF 离线环境变量）；缺失的可执行文件 / 版本不匹配在 `plan` 阶段 fail-closed。
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。

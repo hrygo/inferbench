@@ -13,6 +13,7 @@ def build_parity_requests(spec: StageSpec) -> list[PlannedRequest]:
     requests: list[PlannedRequest] = []
 
     for i in range(deterministic_n):
+        pair_idx = i // 2 if deterministic_n >= 2 else i
         payload = {
             "model": spec.model,
             "stream": True,
@@ -20,7 +21,7 @@ def build_parity_requests(spec: StageSpec) -> list[PlannedRequest]:
             "temperature": 0.0,
             "logprobs": True,
             "top_logprobs": 5,
-            "messages": [{"role": "user", "content": f"Parity deterministic probe #{i}: compute 17 * {i + 3}."}],
+            "messages": [{"role": "user", "content": f"Parity deterministic probe #{pair_idx}: compute 17 * {pair_idx + 3}."}],
         }
         requests.append(
             PlannedRequest(
@@ -29,6 +30,7 @@ def build_parity_requests(spec: StageSpec) -> list[PlannedRequest]:
                 worker_url=url,
                 payload=payload,
                 prompt_tokens_est=64,
+                extra={"pair_id": pair_idx, "repeat_idx": i % 2},
             )
         )
 

@@ -32,38 +32,20 @@ from inferbench.adapters.loadgen.runtime_routing import (
     attach_routing_metadata,
     prepare_runtime_executor,
 )
-from inferbench.adapters.loadgen.sse_metrics import (
-    LiveAccumulator as _LiveAccumulator,
-)
+from inferbench.adapters.loadgen.sse_metrics import LiveAccumulator as _LiveAccumulator
 from inferbench.adapters.loadgen.sse_metrics import (
     aborted_trace,
     aggregate_bench_result,
     finalize_trace,
 )
-from inferbench.adapters.loadgen.sse_metrics import (
-    measured_trace_span_sec as _measured_trace_span_sec,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    parse_sse_json as _parse_sse_json,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    trace_cache_is_cold as _trace_cache_is_cold,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    usage_cache_hit_tokens as _usage_cache_hit_tokens,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    usage_completion_tokens as _usage_completion_tokens,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    usage_generation_duration_sec as _usage_generation_duration_sec,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    usage_prompt_tokens as _usage_prompt_tokens,
-)
-from inferbench.adapters.loadgen.sse_metrics import (
-    usage_reasoning_tokens as _usage_reasoning_tokens,
-)
+from inferbench.adapters.loadgen.sse_metrics import measured_trace_span_sec as _measured_trace_span_sec
+from inferbench.adapters.loadgen.sse_metrics import parse_sse_json as _parse_sse_json
+from inferbench.adapters.loadgen.sse_metrics import trace_cache_is_cold as _trace_cache_is_cold
+from inferbench.adapters.loadgen.sse_metrics import usage_cache_hit_tokens as _usage_cache_hit_tokens
+from inferbench.adapters.loadgen.sse_metrics import usage_completion_tokens as _usage_completion_tokens
+from inferbench.adapters.loadgen.sse_metrics import usage_generation_duration_sec as _usage_generation_duration_sec
+from inferbench.adapters.loadgen.sse_metrics import usage_prompt_tokens as _usage_prompt_tokens
+from inferbench.adapters.loadgen.sse_metrics import usage_reasoning_tokens as _usage_reasoning_tokens
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProfileBuilder,
@@ -73,36 +55,16 @@ from inferbench.adapters.loadgen.transport_common import (
     crc32_session_route,
     round_robin_route,
 )
-from inferbench.adapters.loadgen.transport_common import (
-    build_causal_queues as _build_causal_queues,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    build_warmup_requests as _build_warmup_requests,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    clone_for_cycle as _clone_for_cycle,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    has_causal_groups as _has_causal_groups,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    is_stream_options_rejection as _is_stream_options_rejection,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    normalize_chat_url as _normalize_chat_url,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    partition_requests as _partition_requests,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    prompt_sha256 as _prompt_sha256,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    request_body as _request_body,
-)
-from inferbench.adapters.loadgen.transport_common import (
-    request_body_with_flags as _request_body_with_flags,
-)
+from inferbench.adapters.loadgen.transport_common import build_causal_queues as _build_causal_queues
+from inferbench.adapters.loadgen.transport_common import build_warmup_requests as _build_warmup_requests
+from inferbench.adapters.loadgen.transport_common import clone_for_cycle as _clone_for_cycle
+from inferbench.adapters.loadgen.transport_common import has_causal_groups as _has_causal_groups
+from inferbench.adapters.loadgen.transport_common import is_stream_options_rejection as _is_stream_options_rejection
+from inferbench.adapters.loadgen.transport_common import normalize_chat_url as _normalize_chat_url
+from inferbench.adapters.loadgen.transport_common import partition_requests as _partition_requests
+from inferbench.adapters.loadgen.transport_common import prompt_sha256 as _prompt_sha256
+from inferbench.adapters.loadgen.transport_common import request_body as _request_body
+from inferbench.adapters.loadgen.transport_common import request_body_with_flags as _request_body_with_flags
 from inferbench.adapters.loadgen.urllib_transport import execute_urllib
 from inferbench.adapters.loadgen.validators import (
     should_capture_responses,
@@ -186,8 +148,17 @@ class HttpxAsyncLoadGen:
     def engine_name(self) -> LoadGenEngine:
         return LoadGenEngine.HTTPX
 
+    def _resolve_profile(self, profile: str) -> tuple[str, str | None]:
+        if profile in self._registry:
+            return profile, None
+        from inferbench.adapters.loadgen.profiles import resolve_profile_name
+
+        canonical, warning = resolve_profile_name(profile)
+        return (canonical, warning) if canonical in self._registry else (profile, None)
+
     def supports(self, profile: str) -> bool:
-        return profile in self._registry
+        resolved, _ = self._resolve_profile(profile)
+        return resolved in self._registry
 
     def stop(self, job_id: str) -> bool:
         with self._stop_lock:
@@ -219,15 +190,25 @@ class HttpxAsyncLoadGen:
         job_id: str = "",
         progress_cb: ProgressCallback | None = None,
     ) -> LoadGenExecutionResult:
-        if not self.supports(spec.profile):
+        resolved_profile, alias_warning = self._resolve_profile(spec.profile)
+        if resolved_profile not in self._registry:
             raise ValueError(f"Unsupported built-in profile: {spec.profile}")
+        orig_profile = spec.profile
+        if resolved_profile == "slo_knee_point_finder" and not spec.extra_params.get("_slo_knee_inner"):
+            from inferbench.adapters.loadgen.slo_knee_controller import run_slo_knee_search
+
+            return run_slo_knee_search(self, spec, work_dir=work_dir, job_id=job_id, progress_cb=progress_cb)
+        if alias_warning is not None:
+            from dataclasses import replace
+
+            spec = replace(spec, profile=resolved_profile)
         work_dir.mkdir(parents=True, exist_ok=True)
         stop_ev = threading.Event()
         if job_id:
             with self._stop_lock:
                 self._stop_flags[job_id] = stop_ev
         try:
-            planned = self._registry[spec.profile](spec)
+            planned = self._registry[resolved_profile](spec)
             capture_eval = should_capture_responses(spec)
             captured_responses: dict[str, str] | None = {} if capture_eval else None
             duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
@@ -297,6 +278,13 @@ class HttpxAsyncLoadGen:
                 if archive is not None:
                     meta = dict(meta)
                     meta["eval_archive"] = str(archive)
+            if alias_warning is not None:
+                from dataclasses import replace
+
+                dep_info = {"requested": orig_profile, "canonical": resolved_profile, "warning": alias_warning}
+                norm_extra = {**normalized.extra, "deprecated_profile_alias": dep_info}
+                normalized = replace(normalized, profile=orig_profile, extra=norm_extra)
+                meta = {**meta, "deprecated_profile_alias": dep_info}
             return LoadGenExecutionResult(normalized=normalized, traces=tuple(traces), extra_metadata=meta)
         finally:
             if job_id:

@@ -69,7 +69,7 @@
   "cli_ootb_helpers": [
     "inferbench doctor --strict",
     "inferbench atoms list",
-    "inferbench compose --recipe <quick_onboarding_check|coding_agent_full_suite|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing|reasoning_model_eval|soak_24h_unattended> --node-id <id> --engine auto",
+    "inferbench compose --recipe <quick_onboarding_check|coding_agent_full_suite|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing|reasoning_model_eval|soak_24h_unattended|pd_disaggregated_tuning> --node-id <id> --engine auto",
     "inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context> --node-id <id>",
     "inferbench api obs-overview",
     "inferbench api topology-global",
@@ -353,9 +353,9 @@
       "cli_subcommand": "atoms",
       "skill": "inferbench-loadgen",
       "query_params": {
-        "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak)"
+        "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak, pd_disaggregation)"
       },
-      "description": "List all 19 built-in atomic experiments across 10 categories, 7 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "description": "List all 25 built-in MECE atomic experiments across 11 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
@@ -393,7 +393,8 @@
               "long_ctx_chunked_tuning",
               "production_goodput_sizing",
               "reasoning_model_eval",
-              "soak_24h_unattended"
+              "soak_24h_unattended",
+              "pd_disaggregated_tuning"
             ]
           },
           "atom_ids": {
@@ -526,10 +527,8 @@
                     "smoke",
                     "ab",
                     "coding_long_horizon",
-                    "prefix_cache_zipf",
                     "parity",
                     "intel",
-                    "tp_quality_probe",
                     "long_context",
                     "prefix_cold_warm",
                     "prefix_ratio_matrix",
@@ -540,13 +539,15 @@
                     "heavy_tail_replay",
                     "conversation_replay",
                     "embedding_rerank",
-                    "soak",
                     "reasoning_cot_asymmetric",
                     "kv_cache_eviction_thrash",
                     "rag_shared_knowledge_qa",
                     "poisson_burst_arrival",
                     "structured_json_constrained",
-                    "soak_endurance"
+                    "soak_endurance",
+                    "disaggregated_pd_transfer",
+                    "slo_knee_point_finder",
+                    "multi_lora_adapter_switch"
                   ]
                 },
                 "load_mode": {

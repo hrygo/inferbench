@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe`）、19 个原子实验（10 大类）、7 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **87 个 Control Plane 工具**（`tools` 77 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`，100% MECE 一一映射）、25 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **87 个 Control Plane 工具**（`tools` 77 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
 
@@ -13,7 +13,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | **`inferbench-operator`** | 主控编排 | `.agents/skills/inferbench-operator/SKILL.md` | **主控编排**：Agent-First 统一入口、两阶段人工确认 → 无人值守闭环、任务续接、异步导出、导出快照事后诊断与跨技能路由 | 具体安装细则、SSH 扩容、底层代码门禁 |
 | **`inferbench-init`** | Day-0 初始化 | `.agents/skills/inferbench-init/SKILL.md` | **全环境 canonical Day-0 初始化与交付**：双架构 `inferbench-installer-*.tar.gz`（内嵌另一架构完整 Agent）、两个完整独立 `inferbench-agent-*.tar.gz`、wheel/sdist、源码 loopback、非 root/容器/K8s、macOS 分析包初始化、`dsh-client.env` 配置、`inferbench-service`、自动预置两架构完整 Agent 种子、60s 回滚与 `doctor --strict` 6/6 门禁 | 批量 SSH 扩节点执行、实验矩阵规划 |
 | **`inferbench-fleet`** | 舰队与租约 | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点列表/注册/删除、canonical 自动预置的双架构完整 `agent-packages`（仅替换种子才上传）、SSH 预检、一键部署（零明文密码）、自举命令、版本漂移扫描、免 SSH 原生批量 OTA（金丝雀/受控并发/失败熔断）、心跳/时钟漂移（`< 100 ms`）、S0 预检与独占租约 | 实时曲线分析、实验矩阵设计、离线判分 |
-| **`inferbench-loadgen`** | 发压与配方 | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote`/`local_agent` × `httpx`/`evalscope`/`sglang_bench`/`vllm_bench`、24 个内置 profile（+ `env_probe`）、19 原子 / 7 配方 / 5 预设与离线输入边界；**导出快照事后口径审计**：并发名实、intensity/warmup/goodput、cold/warm 与客户端/服务端归因边界（见 [`references/metric-audit.md`](../../../.agents/skills/inferbench-loadgen/references/metric-audit.md)） | 节点部署、离线报告渲染、证据入库/判分 |
+| **`inferbench-loadgen`** | 发压与配方 | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote`/`local_agent` × `httpx`/`evalscope`/`sglang_bench`/`vllm_bench`、24 个内置 profile（+ `env_probe`）、25 原子 / 8 配方 / 5 预设与离线输入边界；**导出快照事后口径审计**：并发名实、intensity/warmup/goodput、cold/warm 与客户端/服务端归因边界（见 [`references/metric-audit.md`](../../../.agents/skills/inferbench-loadgen/references/metric-audit.md)） | 节点部署、离线报告渲染、证据入库/判分 |
 | **`inferbench-study`** | 多臂 Study | `.agents/skills/inferbench-study/SKILL.md` | **多臂 A/B/N Study 交互式创建与编排**：支持实验想法（Idea-First）与完整实验方案 Markdown（Doc-First）双模式多轮追问、实时服务对齐、静态/OFAT/引擎规则预检、创建 `DRAFT` 及预检/门禁/记分卡/Finals/发布回滚 | 单实验规划（转 `inferbench-loadgen`）、节点纳管（转 `inferbench-fleet`） |
 | **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性**：集群总览、单卡矩阵、历史降采样遥测（`raw`/`1m`/`15m`）、15s 滑动窗口进度、脱敏进程指纹、采样器远程启停与统一告警事件 | 拓扑拼接、离线归档入库 |
 | **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、Union-Find 全局图与 revision 变更审计 | SSH 部署、实时遥测曲线 |

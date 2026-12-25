@@ -1,6 +1,6 @@
 ---
 name: inferbench-loadgen
-description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、19 个原子实验、7 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；也用于已有实验导出快照的事后并发/吞吐/延迟口径复核、warmup/intensity/goodput 等指标失真诊断。不负责节点扩容、证据仓入库或离线判分。
+description: 为 InferBench 实验选择双模发压路径（remote / local_agent）、四种压测引擎（httpx / evalscope / sglang_bench / vllm_bench）、24 个内置 Profile（+ env_probe）、25 个原子实验、8 套场景配方与离线输入边界。在设计实验阶段矩阵、核验外部压测器就绪度、配置高并发多进程池或排查离线 tokenizer/dataset 约束时使用；也用于已有实验导出快照的事后并发/吞吐/延迟口径复核、warmup/intensity/goodput 等指标失真诊断。不负责节点扩容、证据仓入库或离线判分。
 ---
 
 # InferBench 双模 × 四引擎发压路由指南
@@ -18,20 +18,20 @@ description: 为 InferBench 实验选择双模发压路径（remote / local_agen
 
 | `engine` | 运行形态 | 适用场景与边界 |
 |---|---|---|
-| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、19 原子完整语义、门禁、A/B、长上下文、CoT、24h 浸泡；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
+| `httpx`（默认） | 内置异步 SSE 引擎（`httpx2` 主路径 + stdlib `urllib` 回退，`worker_processes >= 1`） | 零外部依赖，支持全量 24 Profile、25 原子完整语义、门禁、A/B、长上下文、CoT、P/D 传输、SLO 拐点搜索、多 LoRA、24h 浸泡与真实 `/v1/embeddings` `/v1/rerank`；默认 `stream_options.include_usage=true`（服务端 400/422 拒绝时自动降级重试不中断），输出 `token_count_source`（`usage`/`chunk_fallback`）与 `timing_basis` |
 | `evalscope` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.16.0`） | 经语义验证：`baseline_smoke`、`context_length_ladder`；其他原子显式指定时标记 `semantic_scope=generic` |
 | `sglang_bench` | `bundle_kind=portable`（客户端层，免 Torch，锁定 `1.0.1`） | 经语义验证：`context_length_ladder`（`random-ids`）；其他原子显式指定时标记 `semantic_scope=generic` |
 | `vllm_bench` | `bundle_kind=native`（需目标机匹配 Torch/GPU 栈，锁定 `0.35.0`） | 经语义验证：`context_length_ladder`、`goodput_concurrency_sweep`；其他原子显式指定时标记 `semantic_scope=generic` |
 
 ### 引擎语义能力矩阵与 `auto` 路由护栏
 
-- `--engine auto` 严格按 19 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 16 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
+- `--engine auto` 严格按 25 原子 × 4 引擎语义能力矩阵（`GET /v1/catalog/atoms` 返回 `engine_capability_matrix` 与 `atom_engine_matrix`）路由：**仅经语义验证的原子**（`baseline_smoke`、`context_length_ladder`、`goodput_concurrency_sweep`）在外部引擎就绪时自动选用外部引擎；其余 22 个语义特化原子（如冷热前缀、树形分支、P/D 干扰、分离式 P/D 传输、SLO 拐点搜索、多 LoRA 切换、Parity、工具调用、结构化 JSON、CoT 门禁等）固定留在 `httpx`，防止静默降级为通用随机发压。
 - 若人工显式指定不支持该原子语义的外部引擎，`plan`/`compose` 会在 stage 中显式标注 `semantic_scope: "generic"` 与 `engine_selection_reason` 并附带 `warnings`；**`generic` 运行绝不判为原子语义 `PASS`**（门禁与汇总自动降级为 `WARN` / `GENERIC_ONLY`、`atomic_semantic_passed=false`）。
 
 ## 2. 实验资产规模（复用优先）
 
-- **24 个内置 Profile**（另加零压测探活 `env_probe`）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、TP 探针、Parity、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、Zipf、embedding/rerank、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、`soak` 与 24h 漂移监控 `soak_endurance`。
-- **19 个原子实验（10 大类）+ 7 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
+- **24 个内置 Profile**（另加零压测探活 `env_probe`，与 25 个原子实验达成 100% MECE 一一映射；历史别名 `soak`→`soak_endurance`、`tp_quality_probe`→`tool_call_gate`、`prefix_cache_zipf`→`kv_cache_eviction_thrash` 仅作受控兼容并输出弃用告警）：覆盖冒烟、A/B、冷热前缀与共享矩阵（统一 `c=4, n=16`）、长程编码与多层树形分支（支持 `root_warmup_barrier`）、投机解码（独立上下文 + `/metrics` 接受率）、真双流 P/D 干扰、重尾回放（支持 Mooncake `trace_path`）、原生 OpenAI `tools` 工具调用门禁（支持文本回退）、数值 Parity（成对 `top-5 logprobs` KL 与突发挂起计数）、智能评测（统一 500 题，默认 30 题按 8 维分层抽样，可运行全量）、真实 `/v1/embeddings` 与 `/v1/rerank` 协议、确定性 `conversation_replay`（支持 OTel GenAI JSONL trace）、深度推理 `reasoning_cot_asymmetric`（默认 `max_tokens=4096`）、`kv_cache_eviction_thrash`（支持 `pool_distribution=zipf`）、`rag_shared_knowledge_qa`（`user_id` 绑定 `doc_idx` + `doc_distribution=zipf`）、`poisson_burst_arrival`（Gamma `burstiness` + 解耦 `length_jitter`）、`structured_json_constrained`（默认严格 `json_schema`）、24h 漂移监控 `soak_endurance`、分离式 `disaggregated_pd_transfer`、自适应二分 `slo_knee_point_finder` 及 `multi_lora_adapter_switch`。
+- **25 个原子实验（11 大类）+ 8 套场景配方 + 5 个 `init-spec` 预设**。完整明细与调优旋钮见 [references/profiles-atoms-recipes.md](references/profiles-atoms-recipes.md)。
 
 ```bash
 # 本机 CLI（可选）：查看目录与语义矩阵组合（--engine auto 仅对经语义验证的原子启用外部引擎，其余固定 httpx）

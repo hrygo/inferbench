@@ -120,6 +120,63 @@ def extract_soak_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[
     return out
 
 
+def extract_parity_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        pm = ex.get("parity_metrics")
+        if isinstance(pm, Mapping):
+            for key in ("deterministic_match_rate", "top5_logprob_kl_p95", "burst_hang_count"):
+                if pm.get(key) is not None:
+                    out[key] = pm[key]
+    return out
+
+
+def extract_embedding_rerank_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        er = ex.get("embedding_rerank_summary")
+        if isinstance(er, Mapping) and er:
+            out["embedding_rerank_summary"] = dict(er)
+    return out
+
+
+def extract_pd_disaggregation_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for sname, m, ex in _iter_stage_metrics(stage_summaries):
+        if "pd_kv_transfer" in sname and m.get("ttft_p95_ms") is not None:
+            out["pd_kv_transfer_ttft_p95_ms"] = float(m["ttft_p95_ms"])
+        elif "pd_decode_pool" in sname and m.get("tpot_p95_ms") is not None:
+            out["pd_decode_pool_tpot_p95_ms"] = float(m["tpot_p95_ms"])
+        if ex.get("engine_kv_transfer_time_avg_ms") is not None:
+            out["engine_kv_transfer_time_avg_ms"] = float(ex["engine_kv_transfer_time_avg_ms"])
+    return out
+
+
+def extract_slo_knee_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        sk = ex.get("slo_knee_search")
+        if isinstance(sk, Mapping):
+            if sk.get("max_goodput_rps") is not None:
+                out["slo_knee_max_goodput_rps"] = float(sk["max_goodput_rps"])
+            if sk.get("knee_request_rate_rps") is not None:
+                out["slo_knee_request_rate_rps"] = float(sk["knee_request_rate_rps"])
+            if sk.get("iterations") is not None:
+                out["slo_knee_iterations"] = int(sk["iterations"])
+    return out
+
+
+def extract_multi_lora_insights(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for _sname, _m, ex in _iter_stage_metrics(stage_summaries):
+        if ex.get("lora_switch_jitter_ms") is not None:
+            out["lora_switch_jitter_ms"] = float(ex["lora_switch_jitter_ms"])
+        lb = ex.get("lora_adapter_breakdown")
+        if isinstance(lb, Mapping) and lb:
+            out["lora_adapter_count"] = len(lb)
+    return out
+
+
 INSIGHT_EXTRACTOR_REGISTRY: dict[str, InsightExtractorFn] = {
     "single_stream_tps": extract_single_stream_tps,
     "cold_warm_speedup": extract_cold_warm_speedup,
@@ -127,6 +184,11 @@ INSIGHT_EXTRACTOR_REGISTRY: dict[str, InsightExtractorFn] = {
     "pd_interference": extract_pd_interference_insights,
     "validation_and_reasoning": extract_validation_and_reasoning_insights,
     "soak": extract_soak_insights,
+    "parity": extract_parity_insights,
+    "embedding_rerank": extract_embedding_rerank_insights,
+    "pd_disaggregation": extract_pd_disaggregation_insights,
+    "slo_knee": extract_slo_knee_insights,
+    "multi_lora": extract_multi_lora_insights,
 }
 
 

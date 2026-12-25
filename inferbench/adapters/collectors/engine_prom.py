@@ -21,6 +21,12 @@ _MAX_PROM_RESPONSE_BYTES = 4 * 1024 * 1024
 _QUEUE_TIME_BASES = ("vllm:request_queue_time_seconds", "sglang:queue_time_seconds")
 _PREFILL_TIME_BASES = ("vllm:request_prefill_time_seconds", "sglang:prefill_time_seconds")
 _DECODE_TIME_BASES = ("vllm:request_decode_time_seconds", "sglang:decode_time_seconds")
+_KV_TRANSFER_TIME_BASES = (
+    "sglang:kv_transfer_time_seconds",
+    "vllm:kv_transfer_time_seconds",
+    "sglang:disagg_kv_transfer_time_seconds",
+    "mooncake_kv_transfer_seconds",
+)
 
 
 @dataclass(frozen=True)
@@ -39,6 +45,7 @@ class EngineMetricsSnapshot:
     decode_time_avg_ms: float | None = None
     spec_accept_length: float | None = None
     spec_accept_rate: float | None = None
+    kv_transfer_time_avg_ms: float | None = None
     raw_metrics: dict[str, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -57,6 +64,7 @@ class EngineMetricsSnapshot:
             "decode_time_avg_ms": self.decode_time_avg_ms,
             "spec_accept_length": self.spec_accept_length,
             "spec_accept_rate": self.spec_accept_rate,
+            "kv_transfer_time_avg_ms": self.kv_transfer_time_avg_ms,
         }
 
 
@@ -184,6 +192,15 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
     queue_time_avg_ms = _pick_avg_duration_ms(agg, _QUEUE_TIME_BASES)
     prefill_time_avg_ms = _pick_avg_duration_ms(agg, _PREFILL_TIME_BASES)
     decode_time_avg_ms = _pick_avg_duration_ms(agg, _DECODE_TIME_BASES)
+    kv_transfer_time_avg_ms = _pick_avg_duration_ms(agg, _KV_TRANSFER_TIME_BASES)
+    if kv_transfer_time_avg_ms is None:
+        raw_kv_ms = _pick_avg_float(
+            agg,
+            counts,
+            ("sglang:kv_transfer_latency_ms", "vllm:kv_transfer_latency_ms"),
+        )
+        if raw_kv_ms is not None:
+            kv_transfer_time_avg_ms = round(raw_kv_ms, 2)
     spec_accept_length = _pick_avg_float(
         agg,
         counts,
@@ -218,6 +235,7 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
         decode_time_avg_ms=decode_time_avg_ms,
         spec_accept_length=round(spec_accept_length, 4) if spec_accept_length is not None else None,
         spec_accept_rate=round(spec_accept_rate, 4) if spec_accept_rate is not None else None,
+        kv_transfer_time_avg_ms=kv_transfer_time_avg_ms,
         raw_metrics=agg,
     )
 
@@ -286,6 +304,7 @@ def aggregate_engine_metrics(
     decode_times: list[float] = []
     spec_lengths: list[float] = []
     spec_rates: list[float] = []
+    kv_transfer_times: list[float] = []
     combined_raw: dict[str, float] = {}
 
     for murl in metrics_urls:
@@ -318,10 +337,13 @@ def aggregate_engine_metrics(
             spec_lengths.append(em.spec_accept_length)
         if em.spec_accept_rate is not None:
             spec_rates.append(em.spec_accept_rate)
+        if em.kv_transfer_time_avg_ms is not None:
+            kv_transfer_times.append(em.kv_transfer_time_avg_ms)
 
     weighted_queue_ms = _pick_avg_duration_ms(combined_raw, _QUEUE_TIME_BASES)
     weighted_prefill_ms = _pick_avg_duration_ms(combined_raw, _PREFILL_TIME_BASES)
     weighted_decode_ms = _pick_avg_duration_ms(combined_raw, _DECODE_TIME_BASES)
+    weighted_kv_transfer_ms = _pick_avg_duration_ms(combined_raw, _KV_TRANSFER_TIME_BASES)
 
     agg_cache_hit: float | None = None
     prefix_hits = combined_raw.get("vllm:prefix_cache_hits_total")
@@ -360,6 +382,11 @@ def aggregate_engine_metrics(
         ),
         spec_accept_length=(round(sum(spec_lengths) / len(spec_lengths), 4) if spec_lengths else None),
         spec_accept_rate=(round(sum(spec_rates) / len(spec_rates), 4) if spec_rates else None),
+        kv_transfer_time_avg_ms=(
+            weighted_kv_transfer_ms
+            if weighted_kv_transfer_ms is not None
+            else (round(sum(kv_transfer_times) / len(kv_transfer_times), 2) if kv_transfer_times else None)
+        ),
     )
 
 

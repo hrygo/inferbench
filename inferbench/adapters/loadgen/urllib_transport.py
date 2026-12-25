@@ -12,6 +12,7 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError
+from inferbench.adapters.loadgen.parity_metrics import LOGPROBS_PREFIX
 from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
     StreamingTraceWriter,
@@ -32,6 +33,7 @@ from inferbench.adapters.loadgen.sse_metrics import (
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProgressCallback,
+    append_logprob_steps,
     build_causal_queues,
     clone_for_cycle,
     finalize_execution_meta,
@@ -39,9 +41,10 @@ from inferbench.adapters.loadgen.transport_common import (
     has_dual_streams,
     init_execution_context,
     is_stream_options_rejection,
-    normalize_chat_url,
+    parse_non_stream_json_response,
     prompt_sha256,
     request_body_with_flags,
+    resolve_endpoint_url,
     split_dual_streams,
     split_root_barrier_requests,
 )
@@ -107,12 +110,16 @@ def execute_urllib(
                 req_headers = dict(routed.headers)
                 injected_dp = bool(routed.injected_dp)
                 body = json.dumps(req_body_dict).encode("utf-8")
-                url = normalize_chat_url(routed.url)
+                endpoint_path = str(req.extra.get("endpoint_path") or "") if isinstance(req.extra, dict) else ""
+                url = resolve_endpoint_url(routed.url, endpoint_path)
+                is_non_stream_json = endpoint_path in ("/v1/embeddings", "/v1/rerank") or req_body_dict.get("stream") is False
                 ts_start, t_start = time.time_ns(), time.monotonic()
                 first_token_t: float | None = None
                 token_times: list[float] = []
                 content_chunks: list[str] = []
                 tool_call_acc: dict[int, dict[str, Any]] = {}
+                logprob_steps: list[dict[str, Any]] = []
+                capture_lp = bool(routed.body.get("logprobs")) and captured_responses is not None
                 reasoning_deltas = 0
                 usage: dict[str, Any] | None = None
                 finish_reason, http_status, err_code, err_body = "", 200, "", ""
@@ -120,32 +127,55 @@ def execute_urllib(
                 try:
                     with urllib.request.urlopen(http_req, timeout=ctx.timeout_sec) as resp:  # noqa: S310
                         http_status = getattr(resp, "status", 200)
-                        for raw_b in resp:
-                            if stop_ev.is_set():
-                                err_code = "ABORTED"
-                                break
-                            frame = parse_sse_frame(raw_b.decode("utf-8", errors="replace"))
-                            if frame is None:
-                                continue
-                            if frame.is_done:
-                                break
-                            if frame.usage is not None:
-                                usage = frame.usage
-                            if frame.content:
-                                content_chunks.append(frame.content)
-                            if frame.tool_calls:
-                                accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
-                            if frame.reasoning:
-                                reasoning_deltas += 1
-                            if frame.content or frame.reasoning or frame.tool_calls:
-                                now_t = time.monotonic()
-                                if first_token_t is None:
+                        if is_non_stream_json:
+                            raw_bytes = resp.read()
+                            raw_text = (
+                                raw_bytes.decode("utf-8", errors="replace")
+                                if isinstance(raw_bytes, (bytes, bytearray))
+                                else str(raw_bytes or "")
+                            )
+                            if http_status >= 400:
+                                err_code = f"HTTP_{http_status}"
+                                err_body = raw_text[:2048]
+                            else:
+                                ok_json, p_tok, out_tok, j_err = parse_non_stream_json_response(endpoint_path, raw_text)
+                                if not ok_json:
+                                    err_code = j_err
+                                else:
+                                    now_t = time.monotonic()
                                     first_token_t = now_t
-                                token_times.append(now_t)
-                            if frame.finish_reason:
-                                finish_reason = frame.finish_reason
-                        if stop_ev.is_set():
-                            err_code = err_code or "ABORTED"
+                                    token_times.append(now_t)
+                                    finish_reason = "stop"
+                                    usage = {"prompt_tokens": p_tok or req.prompt_tokens_est, "completion_tokens": out_tok}
+                        else:
+                            for raw_b in resp:
+                                if stop_ev.is_set():
+                                    err_code = "ABORTED"
+                                    break
+                                frame = parse_sse_frame(raw_b.decode("utf-8", errors="replace"))
+                                if frame is None:
+                                    continue
+                                if frame.is_done:
+                                    break
+                                if frame.usage is not None:
+                                    usage = frame.usage
+                                if frame.content:
+                                    content_chunks.append(frame.content)
+                                if frame.tool_calls:
+                                    accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
+                                if capture_lp and frame.logprobs is not None:
+                                    append_logprob_steps(logprob_steps, frame.logprobs)
+                                if frame.reasoning:
+                                    reasoning_deltas += 1
+                                if frame.content or frame.reasoning or frame.tool_calls:
+                                    now_t = time.monotonic()
+                                    if first_token_t is None:
+                                        first_token_t = now_t
+                                    token_times.append(now_t)
+                                if frame.finish_reason:
+                                    finish_reason = frame.finish_reason
+                            if stop_ev.is_set():
+                                err_code = err_code or "ABORTED"
                 except urllib.error.HTTPError as exc:
                     http_status, err_code = exc.code, f"HTTP_{exc.code}"
                     if (injected_so and http_status in (400, 422)) or (
@@ -220,6 +250,8 @@ def execute_urllib(
                     )
                 else:
                     captured_responses[req.req_id] = "".join(content_chunks)[:8192]
+                if logprob_steps:
+                    captured_responses[f"{LOGPROBS_PREFIX}{req.req_id}"] = json.dumps(logprob_steps, ensure_ascii=False)
             if trace_writer is not None and record_trace:
                 trace_writer.append(last_tr)
             if record_trace:

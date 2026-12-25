@@ -10,6 +10,7 @@ from typing import Any
 
 from inferbench.adapters.loadgen.client_scaling import EventLoopLagMonitor
 from inferbench.adapters.loadgen.dp_routing_executor import RoutingAbortedError, RoutingExecutor
+from inferbench.adapters.loadgen.parity_metrics import LOGPROBS_PREFIX
 from inferbench.adapters.loadgen.resilience import (
     SoakCheckpointStore,
     StreamingTraceWriter,
@@ -30,6 +31,7 @@ from inferbench.adapters.loadgen.sse_metrics import (
 from inferbench.adapters.loadgen.transport_common import (
     PlannedRequest,
     ProgressCallback,
+    append_logprob_steps,
     build_causal_queues,
     clone_for_cycle,
     finalize_execution_meta,
@@ -37,9 +39,10 @@ from inferbench.adapters.loadgen.transport_common import (
     has_dual_streams,
     init_execution_context,
     is_stream_options_rejection,
-    normalize_chat_url,
+    parse_non_stream_json_response,
     prompt_sha256,
     request_body_with_flags,
+    resolve_endpoint_url,
     split_dual_streams,
     split_root_barrier_requests,
 )
@@ -93,7 +96,9 @@ async def send_one_httpx(
                 disable_stream_options=bool(so_state.get("disabled", False)),
             )
             req_headers = dict(routed.headers)
-            url = normalize_chat_url(routed.url)
+            endpoint_path = str(req.extra.get("endpoint_path") or "") if isinstance(req.extra, dict) else ""
+            url = resolve_endpoint_url(routed.url, endpoint_path)
+            is_non_stream_json = endpoint_path in ("/v1/embeddings", "/v1/rerank") or body.get("stream") is False
             injected_dp = bool(routed.injected_dp)
             ts_start = time.time_ns()
             t_start = time.monotonic()
@@ -101,63 +106,89 @@ async def send_one_httpx(
             token_times: list[float] = []
             content_chunks: list[str] = []
             tool_call_acc: dict[int, dict[str, Any]] = {}
+            logprob_steps: list[dict[str, Any]] = []
+            capture_lp = bool(routed.body.get("logprobs")) and captured_responses is not None
             reasoning_deltas = 0
             usage: dict[str, Any] | None = None
             finish_reason = ""
             http_status = 200
             err_code = ""
             err_body = ""
-            try:
-                async with client.stream("POST", url, json=body, headers=req_headers) as resp:
-                    http_status = resp.status_code
+            if is_non_stream_json:
+                try:
+                    resp = await client.post(url, json=body, headers=req_headers)
+                    http_status = int(resp.status_code)
+                    raw_text = resp.text if isinstance(getattr(resp, "text", None), str) else ""
                     if http_status >= 400:
                         err_code = f"HTTP_{http_status}"
-                        if (injected_so and http_status in (400, 422)) or (
-                            injected_dp and http_status in (400, 409, 422, 503)
-                        ):
-                            aread = getattr(resp, "aread", None)
-                            if callable(aread):
-                                try:
-                                    raw_err = await aread()
-                                    err_body = (
-                                        raw_err[:2048].decode("utf-8", errors="replace")
-                                        if isinstance(raw_err, (bytes, bytearray))
-                                        else str(raw_err)[:2048]
-                                    )
-                                except Exception:
-                                    err_body = ""
-                            elif hasattr(resp, "error_body"):
-                                err_body = str(resp.error_body or "")[:2048]
+                        err_body = raw_text[:2048]
                     else:
-                        async for raw_line in resp.aiter_lines():
+                        ok_json, p_tok, out_tok, j_err = parse_non_stream_json_response(endpoint_path, raw_text)
+                        if not ok_json:
+                            err_code = j_err
+                        else:
+                            now_t = time.monotonic()
+                            first_token_t = now_t
+                            token_times.append(now_t)
+                            finish_reason = "stop"
+                            usage = {"prompt_tokens": p_tok or req.prompt_tokens_est, "completion_tokens": out_tok}
+                except Exception as exc:
+                    http_status = 0
+                    err_code = type(exc).__name__
+            else:
+                try:
+                    async with client.stream("POST", url, json=body, headers=req_headers) as resp:
+                        http_status = resp.status_code
+                        if http_status >= 400:
+                            err_code = f"HTTP_{http_status}"
+                            if (injected_so and http_status in (400, 422)) or (
+                                injected_dp and http_status in (400, 409, 422, 503)
+                            ):
+                                aread = getattr(resp, "aread", None)
+                                if callable(aread):
+                                    try:
+                                        raw_err = await aread()
+                                        err_body = (
+                                            raw_err[:2048].decode("utf-8", errors="replace")
+                                            if isinstance(raw_err, (bytes, bytearray))
+                                            else str(raw_err)[:2048]
+                                        )
+                                    except Exception:
+                                        err_body = ""
+                                elif hasattr(resp, "error_body"):
+                                    err_body = str(resp.error_body or "")[:2048]
+                        else:
+                            async for raw_line in resp.aiter_lines():
+                                if stop_ev.is_set():
+                                    err_code = "ABORTED"
+                                    break
+                                frame = parse_sse_frame(raw_line)
+                                if frame is None:
+                                    continue
+                                if frame.is_done:
+                                    break
+                                if frame.usage is not None:
+                                    usage = frame.usage
+                                if frame.content:
+                                    content_chunks.append(frame.content)
+                                if frame.tool_calls:
+                                    accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
+                                if capture_lp and frame.logprobs is not None:
+                                    append_logprob_steps(logprob_steps, frame.logprobs)
+                                if frame.reasoning:
+                                    reasoning_deltas += 1
+                                if frame.content or frame.reasoning or frame.tool_calls:
+                                    now_t = time.monotonic()
+                                    if first_token_t is None:
+                                        first_token_t = now_t
+                                    token_times.append(now_t)
+                                if frame.finish_reason:
+                                    finish_reason = frame.finish_reason
                             if stop_ev.is_set():
-                                err_code = "ABORTED"
-                                break
-                            frame = parse_sse_frame(raw_line)
-                            if frame is None:
-                                continue
-                            if frame.is_done:
-                                break
-                            if frame.usage is not None:
-                                usage = frame.usage
-                            if frame.content:
-                                content_chunks.append(frame.content)
-                            if frame.tool_calls:
-                                accumulate_tool_call_deltas(tool_call_acc, frame.tool_calls)
-                            if frame.reasoning:
-                                reasoning_deltas += 1
-                            if frame.content or frame.reasoning or frame.tool_calls:
-                                now_t = time.monotonic()
-                                if first_token_t is None:
-                                    first_token_t = now_t
-                                token_times.append(now_t)
-                            if frame.finish_reason:
-                                finish_reason = frame.finish_reason
-                        if stop_ev.is_set():
-                            err_code = err_code or "ABORTED"
-            except Exception as exc:
-                http_status = 0
-                err_code = type(exc).__name__
+                                err_code = err_code or "ABORTED"
+                except Exception as exc:
+                    http_status = 0
+                    err_code = type(exc).__name__
             elapsed_ms = (time.monotonic() - t_start) * 1000.0
 
             if (
@@ -222,6 +253,8 @@ async def send_one_httpx(
                 )
             else:
                 captured_responses[req.req_id] = "".join(content_chunks)[:8192]
+            if logprob_steps:
+                captured_responses[f"{LOGPROBS_PREFIX}{req.req_id}"] = json.dumps(logprob_steps, ensure_ascii=False)
         return last_res
     assert last_res is not None
     return last_res

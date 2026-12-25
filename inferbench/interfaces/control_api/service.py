@@ -24,7 +24,7 @@ from inferbench.adapters.export.handback_v2_exporter import ExportScope
 from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
 from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
-from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES
+from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES, DEPRECATED_PROFILE_ALIASES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
@@ -180,7 +180,8 @@ class ControlPlaneService:
             self.repo,
             service_repo=self.service_repo,
             control_engine_checker=self._check_control_engine,
-            known_profiles=frozenset(BUILTIN_PROFILES),
+            known_profiles=frozenset(BUILTIN_PROFILES) | frozenset(DEPRECATED_PROFILE_ALIASES),
+            deprecated_profile_aliases=DEPRECATED_PROFILE_ALIASES,
         )
         self.exporter = build_export_scoped_bundle_use_case(self.repo, self.artifacts)
 
