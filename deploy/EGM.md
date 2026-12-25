@@ -20,7 +20,7 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 - `deploy/inferbench-service.sh`：安装为 `<install-root>/bin/inferbench-service`；接口 `inferbench-service <control|agent> <start|stop|restart|status|logs> [line-count]`，自动按安装时记录使用 systemd 或进程托管。
 - `deploy/systemd/inferbench-control.service.tmpl` / `inferbench-agent.service.tmpl`：systemd 单元模板，由安装器渲染；默认仍引用 `/etc/inferbench/*.env`，自定义 `--env-dir` 时安装器替换为实际路径。
 - `deploy/k8s/installer.Dockerfile` / `verify-installer-k8s.sh`：校验 canonical Release 的 `.tar.gz` installer（或本地兼容 `.run`）SHA-256 并打入最小 Ubuntu 镜像，在隔离 Kubernetes namespace 中验证跨 Pod `control -> agent` 注册与默认 all-in-one 模式。
-- `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
+- `deploy/k8s/Dockerfile`、`inferbench-local-k8s.yaml`、`mock_llm_server.py`、`mock_hy_smi.py`、`mock_npu_smi.py`、`verify-k8s.sh`：单机 Kubernetes 业务仿真，覆盖 1 个 Control Plane、8 个逻辑 Agent（6 Hygon + 2 Ascend）、租约、TTL、异步导出、Control 重启和节点故障恢复。
 - macOS ARM64 分析包内的 `ANALYSIS_QUICKSTART.md` / `bundle_manifest.json`：分别记录解压、离线分析、K8s 仿真命令与 `schema`、`target=macos-arm64`、`platform=macos`、`arch=arm64`、`python_platform=aarch64-apple-darwin`、`has_bundled_runtime`、`has_pydeps`、`file_count`、`files`；不包含 `install-inferbench.sh` 与 systemd 模板。
 
 ## Invariants
@@ -84,9 +84,11 @@ GitHub Release 发布恰 8 资产：两架构上述 installer（各 1）、两�
 - `verify-k8s.sh` 在执行 `kubectl apply` 前把清单中的字面占位镜像 `inferbench-local:dev` 替换为本次镜像 tag；harness、`Secret/inferbench-secret` 与 Agent readiness probe 必须使用同一个 cluster token。
 - Control Plane 固定 `replicas: 1` 且 `strategy.type: Recreate`，避免同一 SQLite PVC 被两个 Pod 同时挂载；Agent 拓扑固定为 `NODE-0..NODE-5`（Hygon）与 `NODE-6`/`NODE-7`（Ascend）。
 - K8s 镜像故意不携带外部工具链，规划 `evalscope` 阶段必须 fail-closed 返回 HTTP 400 且 detail 含 `unavailable`。
+- 仿真镜像在 `/opt/inferbench/mock-tools/hy-smi` 与 `/opt/inferbench/mock-tools/npu-smi` 提供确定性硬件遥测夹具，清单为 Agent 注入 `INFERBENCH_HY_SMI_BIN` / `INFERBENCH_NPU_SMI_BIN`；真实 Collector 按 `--vendor` 选择并解析。Hygon 模拟 8 张 144 GiB DCU 与 XGMI 拓扑，Ascend 模拟 8 张 64 GiB NPU 与 HCCS 拓扑，温度/功耗/显存利用率保持低负载且健康。夹具只替代缺失的驱动 CLI，不跳过 `env_probe` 门禁，不进入生产镜像或安装器。
 - K8s Dockerfile 在独立构建阶段从仓库根 `pyproject.toml` 构建 wheelhouse，并以 `inferbench[control,agent]` 安装到运行阶段；镜像不携带仓库中的其他应用代码。
 - Agent 默认只允许 loopback/本机 Prometheus metrics URL；K8s 仿真清单显式为 8 个 Agent 设置 `INFERBENCH_ALLOW_REMOTE_METRICS_URLS=1` 才能采集独立的 `mock-llm` Service，生产安装器不设置该开关。
-- Mock LLM 的 `cache_hit_rate` 固定为 `0.91`；`mock-error` 注入 503，`mock-retract` 增加 `sglang:num_retracted_reqs`；运行请求计数与 retraction 只在 `_STATE_LOCK` 下修改，活动请求在 `finally` 中递减以免断连泄漏。
+- Mock LLM 的 `cache_hit_rate` 固定为 `0.91`；开启 `stream_options.include_usage` 时，`usage.prompt_tokens_details.cached_tokens` 对带 `salt=shared-root` 与 `# Task` 的 warm 共享前缀返回非零命中、对 cold 唯一前缀返回 0，供新 loadgen 以响应证据分类冷热 TTFT。`mock-error` 注入 503，`mock-retract` 增加 `sglang:num_retracted_reqs`；运行请求计数与 retraction 只在 `_STATE_LOCK` 下修改，活动请求在 `finally` 中递减以免断连泄漏。
+- 仿真清单还为每个 Agent Pod 增加同镜像 `local-model-mock` sidecar，在 Pod 本地 30000 端口提供真实 `/v1/models` 响应；只有 `NODE-0` 经 K8s API 发现全局唯一 `mock-llm`，其余节点执行 `env_probe` 时由真实模型探针访问本地 sidecar，不改变发现归属、拓扑唯一性断言或安全门禁。
 - Agent `/v1/health` 需要 Token 与兼容的 `X-Protocol-Version`；harness 的所有 Agent 调用都发送这两个头。
 - `verify-k8s.sh` 通过 `EXIT` trap 在 `node1` 缩容后恢复 `replicas=1`；验证覆盖租约冲突、TTL 续租、过期租约中止本地压测、Control 重启孤儿 job/export 失败、节点故障 fail-closed 与恢复后重跑成功。
 - `verify-k8s.sh` 在业务阶段调用 `/v1/topology/refresh-all` 并断言 `/v1/topology/global` 出现唯一的 `mock-llm` 实例、`engine=mock` / `role=unified`、healthy 与可发压端点，防止拓扑页再次退化为仅有节点而无实例。

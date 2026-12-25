@@ -13,6 +13,7 @@ DEFAULT_TOKENS = 5
 MAX_TOKENS = 2000
 TOKEN_DELAY_SEC = min(0.25, max(0.0, float(os.environ.get("MOCK_LLM_TOKEN_DELAY_SEC", "0.01"))))
 CACHE_HIT_RATE = 0.91
+SHARED_PREFIX_CACHE_RATIO = 0.75
 
 _STATE_LOCK = threading.Lock()
 _ACTIVE_REQUESTS = 0
@@ -46,6 +47,16 @@ def _prompt_token_estimate(payload: dict[str, Any]) -> int:
 def _include_usage(payload: dict[str, Any]) -> bool:
     options = payload.get("stream_options")
     return isinstance(options, dict) and bool(options.get("include_usage"))
+
+
+def _cached_prompt_tokens(payload: dict[str, Any], text: str, prompt_tokens: int) -> int:
+    """Return deterministic response-evidenced cache hits for the warm shared prefix."""
+
+    if "salt=shared-root" not in text or "# Task " not in text:
+        return 0
+    if not _include_usage(payload):
+        return 0
+    return min(prompt_tokens, max(1, int(prompt_tokens * SHARED_PREFIX_CACHE_RATIO)))
 
 
 class MockLLMHandler(BaseHTTPRequestHandler):
@@ -126,6 +137,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                 token_budget = len(chunks)
             else:
                 chunks = ["Hello", " from", " mock", " cluster", "."]
+            cached_tokens = _cached_prompt_tokens(payload_in, raw_messages, prompt_tokens)
             try:
                 for idx in range(token_budget):
                     tok = chunks[idx % len(chunks)]
@@ -153,6 +165,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                             "prompt_tokens": prompt_tokens,
                             "completion_tokens": token_budget,
                             "total_tokens": prompt_tokens + token_budget,
+                            "prompt_tokens_details": {"cached_tokens": cached_tokens},
                         },
                     }
                     self.wfile.write(f"data: {json.dumps(usage_payload)}\n\n".encode("utf-8"))

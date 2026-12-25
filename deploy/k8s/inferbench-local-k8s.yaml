@@ -170,6 +170,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -202,6 +206,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -264,6 +289,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -296,6 +325,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -358,6 +408,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -390,6 +444,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -452,6 +527,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -484,6 +563,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -546,6 +646,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -578,6 +682,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -640,6 +765,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -672,6 +801,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -734,6 +884,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -766,6 +920,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
@@ -828,6 +1003,10 @@ spec:
               value: "1"
             - name: INFERBENCH_ALLOWED_TARGET_HOSTS
               value: "mock-llm"
+            - name: INFERBENCH_HY_SMI_BIN
+              value: /opt/inferbench/mock-tools/hy-smi
+            - name: INFERBENCH_NPU_SMI_BIN
+              value: /opt/inferbench/mock-tools/npu-smi
           ports:
             - containerPort: 8810
           readinessProbe:
@@ -860,6 +1039,27 @@ spec:
             limits:
               cpu: "1000m"
               memory: "2Gi"
+        # Non-owner simulated nodes probe this local OpenAI-compatible endpoint.
+        # The shared mock-llm Pod remains the sole K8s-discovered topology instance.
+        - name: local-model-mock
+          image: inferbench-local:dev
+          imagePullPolicy: IfNotPresent
+          command: ["python3", "-B", "/app/mock_llm_server.py"]
+          ports:
+            - containerPort: 30000
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 30000
+            initialDelaySeconds: 1
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: "20m"
+              memory: "32Mi"
+            limits:
+              cpu: "200m"
+              memory: "128Mi"
 ---
 apiVersion: v1
 kind: Service
