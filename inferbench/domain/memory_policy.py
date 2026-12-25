@@ -32,6 +32,7 @@ _STATIC_RESERVATION_KEYS = frozenset({"mem_fraction_static", "gpu_memory_utiliza
 # substantial live allocation; raw absolute ceilings are then re-applied so a
 # nearly full device (e.g. baseline 72% -> 97.5%) still aborts near OOM.
 _RAW_RECHECK_HEADROOM_FRACTION = 0.25
+_RAW_RECHECK_MIN_GROWTH_PP = 5.0
 _MIN_GROWTH_TOLERANCE_PP = 0.05
 
 
@@ -140,7 +141,7 @@ def attribute_memory_pct(
     if not floor_parts:
         pressure = live
     else:
-        raw_recheck_after = max(_MIN_GROWTH_TOLERANCE_PP, headroom * _RAW_RECHECK_HEADROOM_FRACTION)
+        raw_recheck_after = max(_RAW_RECHECK_MIN_GROWTH_PP, headroom * _RAW_RECHECK_HEADROOM_FRACTION)
         pressure = max(live, measured) if growth > raw_recheck_after else live
     return MemoryAttribution(
         measured_pct=measured,

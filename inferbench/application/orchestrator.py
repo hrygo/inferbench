@@ -54,8 +54,6 @@ from inferbench.domain.policies import (
     HBM_LIVE_ABORT_PCT,
     evaluate_safety_gates,
     models_probe_available,
-    resolve_acceptance_criteria,
-    retractions_expected_enabled,
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
@@ -1083,7 +1081,7 @@ class AutonomousRunUseCase:
         baseline_retracted: int | None = None,
         retracted_delta_abort_max: int | None = None,
         card_role_symmetric: bool | None = None,
-        hbm_abort_pct: float = HBM_LIVE_ABORT_PCT,
+        hbm_abort_pct: float | None = None,
         sample_interval_sec: float | None = None,
         on_trip: Callable[[str], None] | None = None,
         peak_state: dict[str, float] | None = None,
@@ -1140,8 +1138,40 @@ class AutonomousRunUseCase:
                         pass
             stop_ev.set()
 
+        def _warn_once(
+            event_type: str,
+            title: str,
+            *,
+            node_id: str,
+            detail: dict[str, Any],
+        ) -> None:
+            self._record_lifecycle_event(
+                severity=ObservabilitySeverity.WARN,
+                event_type=event_type,
+                title=title,
+                node_id=node_id,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                stage_id=stage_id,
+                seq_no=seq_no,
+                detail=detail,
+            )
+            self._emit(
+                {
+                    "type": event_type,
+                    "experiment_id": experiment_id,
+                    "run_id": run_id,
+                    "stage_id": stage_id,
+                    "seq_no": seq_no,
+                    "node_id": node_id,
+                    **detail,
+                }
+            )
+
         def _monitor_loop() -> None:
             last_tel_emit = 0.0
+            hbm_warned = False
+            retracted_warned = False
             while not stop_ev.wait(timeout=eff_interval):
                 if experiment_id and self._is_aborted(experiment_id):
                     _trip("ABORTED_BY_ACTOR")
@@ -1191,23 +1221,71 @@ class AutonomousRunUseCase:
                                 node_id=rec.node_id,
                                 sample=enriched,
                             )
-                        should_abort, abort_reason = check_service_hbm_abort(
-                            agg,
-                            threshold_pct=hbm_abort_pct,
-                            baseline_by_node=hbm_baseline_by_node,
-                            static_reserved_by_node=hbm_static_reserved_by_node,
-                            baseline_pct=hbm_baseline_pct,
-                            static_reserved_pct=hbm_static_reserved_pct,
-                        )
-                        if should_abort:
-                            _trip(abort_reason)
-                            break
+                        if hbm_abort_pct is not None and hbm_abort_pct > 0:
+                            should_abort, abort_reason = check_service_hbm_abort(
+                                agg,
+                                threshold_pct=hbm_abort_pct,
+                                baseline_by_node=hbm_baseline_by_node,
+                                static_reserved_by_node=hbm_static_reserved_by_node,
+                                baseline_pct=hbm_baseline_pct,
+                                static_reserved_pct=hbm_static_reserved_pct,
+                            )
+                            if should_abort:
+                                _trip(abort_reason)
+                                break
+                        elif not hbm_warned:
+                            warn_node_id = ""
+                            warn_peak: float | None = None
+                            warn_pressure: float | None = None
+                            for rec in agg.records:
+                                peak = rec.scoped_hbm_peak_pct if rec.scoped_hbm_peak_pct is not None else rec.sample.hbm_peak_pct
+                                if peak is None or float(peak) < HBM_LIVE_ABORT_PCT:
+                                    continue
+                                nid = rec.node_id or rec.sample.node_id
+                                attr = attribute_memory_pct(
+                                    peak,
+                                    baseline_pct=hbm_base_map.get(nid, hbm_baseline_pct),
+                                    static_reserved_pct=hbm_static_map.get(nid, hbm_static_reserved_pct),
+                                )
+                                warn_node_id = nid
+                                warn_peak = float(peak)
+                                warn_pressure = attr.pressure_pct
+                                break
+                            if warn_peak is None and agg.hbm_peak_pct is not None and float(agg.hbm_peak_pct) >= HBM_LIVE_ABORT_PCT:
+                                warn_node_id = agg.hbm_peak_node_id or primary_node_id
+                                warn_peak = float(agg.hbm_peak_pct)
+                                attr = attribute_memory_pct(
+                                    warn_peak,
+                                    baseline_pct=hbm_base_map.get(warn_node_id, hbm_baseline_pct),
+                                    static_reserved_pct=hbm_static_map.get(warn_node_id, hbm_static_reserved_pct),
+                                )
+                                warn_pressure = attr.pressure_pct
+                            if warn_peak is not None:
+                                hbm_warned = True
+                                _warn_once(
+                                    "hbm_high_water",
+                                    f"HBM 高水位告警（仅告警不阻断）: {warn_peak:.1f}%",
+                                    node_id=warn_node_id or primary_node_id,
+                                    detail={
+                                        "hbm_peak_pct": round(warn_peak, 2),
+                                        "pressure_pct": warn_pressure,
+                                        "threshold_pct": HBM_LIVE_ABORT_PCT,
+                                    },
+                                )
                         cur_retracted = agg.engine_retracted_total
-                        if baseline_retracted is not None and cur_retracted is not None and retracted_delta_abort_max is not None:
+                        if baseline_retracted is not None and cur_retracted is not None:
                             delta = int(cur_retracted) - int(baseline_retracted)
-                            if delta > int(retracted_delta_abort_max):
+                            if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
                                 _trip(f"RETRACTED_DELTA:{delta}")
                                 break
+                            if delta > 0 and not retracted_warned:
+                                retracted_warned = True
+                                _warn_once(
+                                    "retracted_warn",
+                                    f"KV 驱逐回退告警（仅告警不阻断）: +{delta}",
+                                    node_id=primary_node_id,
+                                    detail={"retracted_delta": delta},
+                                )
                         now_emit = time.monotonic()
                         if now_emit - last_tel_emit >= 2.0:
                             last_tel_emit = now_emit
@@ -1292,15 +1370,36 @@ class AutonomousRunUseCase:
                         baseline_pct=enriched.hbm_baseline_pct,
                         static_reserved_pct=enriched.hbm_static_reserved_pct,
                     )
-                    if hbm_attr.pressure_pct is not None and hbm_attr.pressure_pct >= hbm_abort_pct:
-                        _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
-                        break
+                    if hbm_abort_pct is not None and hbm_abort_pct > 0:
+                        if hbm_attr.pressure_pct is not None and hbm_attr.pressure_pct >= hbm_abort_pct:
+                            _trip(f"HBM_REDLINE:{float(hbm_pct):.1f}%")
+                            break
+                    elif not hbm_warned and hbm_pct is not None and float(hbm_pct) >= HBM_LIVE_ABORT_PCT:
+                        hbm_warned = True
+                        _warn_once(
+                            "hbm_high_water",
+                            f"HBM 高水位告警（仅告警不阻断）: {float(hbm_pct):.1f}%",
+                            node_id=node.node_id,
+                            detail={
+                                "hbm_peak_pct": round(float(hbm_pct), 2),
+                                "pressure_pct": hbm_attr.pressure_pct,
+                                "threshold_pct": HBM_LIVE_ABORT_PCT,
+                            },
+                        )
                     cur_retracted = sample.engine_retracted_total
-                    if baseline_retracted is not None and cur_retracted is not None and retracted_delta_abort_max is not None:
+                    if baseline_retracted is not None and cur_retracted is not None:
                         delta = int(cur_retracted) - int(baseline_retracted)
-                        if delta > int(retracted_delta_abort_max):
+                        if retracted_delta_abort_max is not None and delta > int(retracted_delta_abort_max):
                             _trip(f"RETRACTED_DELTA:{delta}")
                             break
+                        if delta > 0 and not retracted_warned:
+                            retracted_warned = True
+                            _warn_once(
+                                "retracted_warn",
+                                f"KV 驱逐回退告警（仅告警不阻断）: +{delta}",
+                                node_id=node.node_id,
+                                detail={"retracted_delta": delta},
+                            )
                 except Exception as exc:
                     self._report_storage_failure(
                         component="run_monitor",
@@ -1348,19 +1447,33 @@ class AutonomousRunUseCase:
 
         stage_policy = dict((spec.extra_params or {}).get("execution_policy") or {})
         max_retries = int(stage_policy.get("max_stage_retries", self._max_retries))
-        hbm_abort = float(spec.extra_params.get("hbm_abort_pct", stage_policy.get("hbm_abort_pct", HBM_LIVE_ABORT_PCT)))
-        raw_stage_criteria = (spec.extra_params or {}).get("acceptance_criteria")
-        try:
-            effective_stage_criteria = resolve_acceptance_criteria(raw_stage_criteria)
-        except Exception:
-            effective_stage_criteria = resolve_acceptance_criteria(None)
-        retracted_expected = retractions_expected_enabled(effective_stage_criteria.expected_retractions, spec.profile)
-        retracted_delta_abort_max: int | None = None if retracted_expected else int(effective_stage_criteria.retracted_delta_max)
-        if stage_policy.get("retracted_delta_abort_max") is not None and str(stage_policy.get("retracted_delta_abort_max")).strip() != "":
+        raw_hbm_abort = (
+            spec.extra_params.get("hbm_abort_pct")
+            if "hbm_abort_pct" in spec.extra_params
+            else stage_policy.get("hbm_abort_pct")
+        )
+        hbm_abort: float | None = None
+        if raw_hbm_abort is not None and str(raw_hbm_abort).strip() != "":
             try:
-                retracted_delta_abort_max = max(0, min(100_000, int(stage_policy["retracted_delta_abort_max"])))
+                hbm_abort_val = float(raw_hbm_abort)
             except (TypeError, ValueError):
-                retracted_delta_abort_max = int(effective_stage_criteria.retracted_delta_max)
+                hbm_abort_val = 0.0
+            if hbm_abort_val > 0:
+                hbm_abort = max(70.0, min(99.9, hbm_abort_val))
+        retracted_delta_abort_max: int | None = None
+        raw_retracted_abort: Any = None
+        for src_map in (spec.extra_params or {}, stage_policy):
+            if src_map.get("retracted_delta_abort_max") is not None and str(src_map.get("retracted_delta_abort_max")).strip() != "":
+                raw_retracted_abort = src_map.get("retracted_delta_abort_max")
+                break
+            if src_map.get("retracted_abort_delta") is not None and str(src_map.get("retracted_abort_delta")).strip() != "":
+                raw_retracted_abort = src_map.get("retracted_abort_delta")
+                break
+        if raw_retracted_abort is not None:
+            try:
+                retracted_delta_abort_max = max(0, min(100_000, int(raw_retracted_abort)))
+            except (TypeError, ValueError):
+                retracted_delta_abort_max = None
         dur_hint = float(spec.extra_params.get("duration_sec", 0.0) or 0.0)
         eff_sample_interval = max(self._telemetry_interval_sec, 5.0) if dur_hint >= 3600 else self._telemetry_interval_sec
         hbm_static_reserved_pct = normalize_static_reserved_pct(spec.extra_params.get("hbm_static_reserved_pct"))

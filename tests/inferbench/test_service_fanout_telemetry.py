@@ -254,10 +254,50 @@ def test_orchestrator_multinode_fanout_and_hbm_abort(tmp_path: Path) -> None:
     assert "prefill" in svc_tel["role_breakdown"]
     assert "decode" in svc_tel["role_breakdown"]
 
-    # 2. Hot decode member (card 3 @ 97.5%) triggers LIVE_SAFETY_GATE_TRIPPED and stops the stage!
+    # 2a. Default warn-only mode: hot decode member (card 3 @ 97.5%) emits hbm_high_water WARN once without aborting.
+    plan_warn = planner.execute(
+        name="pd-hot-warn",
+        stages=[StageSpec(seq_no=1, stage_name="s2_warn", node_id="", service_id="svc_pd_run", profile="ab")],
+    )
+    warn_events: list[dict[str, Any]] = []
+    router_warn = _SlowRouter(0.2)
+    orch_warn = AutonomousRunUseCase(
+        repo=exp_repo,
+        artifacts=artifacts,
+        transport=_ServiceTransport(hot_decode=True),  # type: ignore[arg-type]
+        loadgen_router=router_warn,  # type: ignore[arg-type]
+        service_repo=svc_repo,
+        telemetry_interval_sec=0.05,
+        event_callback=warn_events.append,
+    )
+    run_warn = orch_warn.confirm_and_run(
+        plan_warn.experiment.experiment_id,
+        expected_version=plan_warn.experiment.resource_version,
+        idempotency_key="ik_pd_hot_warn",
+    )
+    assert run_warn.status == ExperimentStatus.FAILED
+    assert router_warn.stopped is False
+    hbm_warns = [e for e in warn_events if e.get("type") == "hbm_high_water"]
+    assert len(hbm_warns) == 1
+    assert hbm_warns[0].get("node_id") == "node-d"
+    assert not [e for e in warn_events if e.get("type") == "safety_gate_tripped"]
+    warn_stages = exp_repo.list_run_stages(run_warn.run_id)
+    assert warn_stages[0].error is None
+    assert warn_stages[0].gate_verdict.value == "FAIL"
+
+    # 2b. Explicit hbm_abort_pct: hot decode member (card 3 @ 97.5%) triggers LIVE_SAFETY_GATE_TRIPPED and stops the stage!
     plan_hot = planner.execute(
         name="pd-hot",
-        stages=[StageSpec(seq_no=1, stage_name="s2", node_id="", service_id="svc_pd_run", profile="ab")],
+        stages=[
+            StageSpec(
+                seq_no=1,
+                stage_name="s2",
+                node_id="",
+                service_id="svc_pd_run",
+                profile="ab",
+                extra_params={"execution_policy": {"hbm_abort_pct": 95.0}},
+            )
+        ],
     )
     router_hot = _SlowRouter(1.5)
     orch_hot = AutonomousRunUseCase(

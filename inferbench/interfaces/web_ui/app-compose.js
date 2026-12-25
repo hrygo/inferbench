@@ -54,6 +54,7 @@ function initComposeUi() {
   ui.polCbThresh = $("pol-cb-thresh");
   ui.polWarmup = $("pol-warmup");
   ui.polHbmAbort = $("pol-hbm-abort");
+  ui.polRetractedAbort = $("pol-retracted-abort");
   ui.polWorkers = $("pol-workers");
   ui.criteriaDisclosure = $("criteria-disclosure");
   ui.criteriaSummaryChip = $("criteria-summary-chip");
@@ -491,7 +492,8 @@ function validateComposeInputs(p) {
     [ui.polReqRetries, "瞬态请求重试", 0, 5],
     [ui.polCbThresh, "连续失败熔断阈值", 3, 100],
     [ui.polWarmup, "预热请求数", 0, 16],
-    [ui.polHbmAbort, "HBM 动态红线熔断 (%)", 70, 99]
+    [ui.polHbmAbort, "HBM 动态红线熔断 (%)", 70, 99.9],
+    [ui.polRetractedAbort, "驱逐实时熔断上限", 0, 100000]
   ];
   for (const [el, label, minV, maxV] of policyChecks) {
     if (!el) continue;
