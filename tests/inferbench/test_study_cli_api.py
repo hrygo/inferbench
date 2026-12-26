@@ -1,4 +1,4 @@
-"""Contract tests for Study CLI, `inferbench api` parity and REST route semantics."""
+"""Contract tests for Study CLI and REST route semantics."""
 
 from __future__ import annotations
 

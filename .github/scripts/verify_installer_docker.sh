@@ -139,10 +139,12 @@ for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
   tar -tzf "$archive" >/dev/null
 done
 '
+CONTAINER_PY="/opt/inferbench/current/runtime/bin/python3"
+
 ib_http() {
   local method="$1" path="$2" body_file="${3:-}" raw_file="${4:-}" timeout="${5:-95}"
-  docker exec -i "$CONTROL" python3 - "$method" "$path" "$body_file" "$raw_file" "$timeout" <<'PY'
-import pathlib, sys, urllib.parse, urllib.request
+  docker exec -i "$CONTROL" "$CONTAINER_PY" - "$method" "$path" "$body_file" "$raw_file" "$timeout" <<'PY'
+import pathlib, sys, urllib.request
 method, path, body_file, raw_file, timeout = sys.argv[1:6]
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
@@ -154,7 +156,7 @@ if raw_file:
     headers["Content-Type"] = "application/octet-stream"
     headers["X-Filename"] = p.name
 elif body_file:
-    data = sys.stdin.buffer.read()
+    data = pathlib.Path(body_file).read_bytes()
     headers["Content-Type"] = "application/json"
 req = urllib.request.Request(f"http://127.0.0.1:8800{path}", data=data, headers=headers, method=method)
 with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=float(timeout)) as resp:
@@ -254,7 +256,7 @@ AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddr
 [[ -n "$SSH_NODE_IP" ]] || die "failed to resolve SSH node IP"
 [[ -n "$AGENT_NODE_IP" ]] || die "failed to resolve agent node IP"
 
-SSH_TEST_RAW="$(docker exec -i "$CONTROL" python3 - "$SSH_NODE_IP" <<'PY'
+SSH_TEST_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$SSH_NODE_IP" <<'PY'
 import json, pathlib, sys, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
@@ -277,13 +279,13 @@ assert data["arch"] == expected_arch, data
 ' "$EXPECTED_ARCH"
 
 echo "[5/7] Deploying unified installer via Control Plane SSH API ..."
-DEPLOY_RAW="$(docker exec -i "$CONTROL" python3 - "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" <<'PY'
+DEPLOY_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" <<'PY'
 import json, pathlib, sys, time, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
 host_ip, arch, vendor, ctrl, pkg_path = sys.argv[1:6]
 pw = pathlib.Path("/tmp/inferbench-smoke-ssh.pw").read_text().strip()
-payload = json.dumps({"node_id": "node-ssh", "host_ip": host_ip, "ssh_host": host_ip, "ssh_user": "root", "arch": arch, "vendor": vendor, "target_control_url": f"http://{ctrl}:8800", "package_path": pkg_path, "ssh_password": pw}).encode("utf-8")
+payload = json.dumps({"node_id": "node-ssh", "host_ip": host_ip, "ssh_host": host_ip, "ssh_user": "root", "arch": arch, "vendor": vendor, "control_url": f"http://{ctrl}:8800", "package_path": pkg_path, "ssh_password": pw}).encode("utf-8")
 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 req = urllib.request.Request("http://127.0.0.1:8800/v1/nodes/deploy-agent", data=payload, headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
 with opener.open(req, timeout=95) as resp:
@@ -370,7 +372,7 @@ for node_id in ("control-node", "node-ssh", "node-agent"):
 ' "$EXPECTED_ARCH"
 
 echo "[7/7] Verifying in-place Control Plane platform upgrade closed loop ..."
-UPGRADE_RAW="$(docker exec -i "$CONTROL" python3 - "$INSTALLER_NAME" <<'PY'
+UPGRADE_RAW="$(docker exec -i "$CONTROL" "$CONTAINER_PY" - "$INSTALLER_NAME" <<'PY'
 import json, pathlib, sys, time, urllib.error, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")

@@ -96,17 +96,21 @@ inferbench doctor --strict
 **常用运维动作（扩容 / 升级 / 批量 OTA）**：
 
 ```bash
-# 远程纳管异构算力节点（自动按目标架构选用预置 Agent 包，零明文密码）
-inferbench api deploy-agent --host <node-ip> --node-id <node-id> --arch aarch64 \
-  --target-control-url http://<control-host>:8800
+# 远程纳管异构算力节点（自动按目标架构选用预置 Agent 包，零明文密码；控制面 HTTP API）
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: human" \
+  -H "Content-Type: application/json" --data-binary @deploy_agent.json \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/deploy-agent"
 
 # 控制面一行零参数原地升级（自动继承端口/Token/配置，失败 60s 自动回滚）
 tar -xzf inferbench-installer-<arch>-<new-version>-<date>.tar.gz deploy/install-inferbench.sh
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-<arch>-<new-version>-<date>.tar.gz
 
 # 全集群 Agent 免 SSH 批量 OTA（先查看漂移计划，再金丝雀滚动升级）
-inferbench api upgrade-plan
-inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-plan"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: human" \
+  -H "Idempotency-Key: ota-$(date +%s)" -H "Content-Type: application/json" \
+  -d '{"all_outdated":true,"canary_first":true,"max_concurrency":2}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts"
 ```
 
 ### 角色 B：算法工程师 & AI Agent 用户 — 30 秒零安装接入
@@ -150,13 +154,16 @@ inferbench serve-agent --node-id demo-node --vendor hygon \
   --control-url "$INFERBENCH_CONTROL_URL" --host-ip 127.0.0.1 --port 8810 \
   --work-dir ./var/agent --host 127.0.0.1
 
-# 终端 3：体检 → 拓扑发现 → 规划实验 → 确认执行并导出脱敏分析包
+# 终端 3：体检 → 拓扑发现 → 组合规划 → 确认执行（控制面 HTTP API；完整 schema 见 tool_contract.json）
 inferbench doctor
-inferbench api topology-global
-inferbench api compose --recipe quick_onboarding_check --node-id demo-node --model <MODEL_ID> --engine auto
-inferbench api run-e2e --experiment-id <EXP_ID> --expected-version 1 \
-  --idempotency-key run-001 --preflight-node demo-node \
-  --output-dir ./var/handback --total-timeout 90
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \
+  -H "Content-Type: application/json" \
+  -d '{"recipe_id":"quick_onboarding_check","node_id":"demo-node","model":"<MODEL_ID>","engine":"auto","create_draft":true}' \
+  "$INFERBENCH_CONTROL_URL/v1/experiments/compose"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \
+  -H "If-Match: 1" -H "Idempotency-Key: run-001" \
+  "$INFERBENCH_CONTROL_URL/v1/experiments/<EXP_ID>/confirm"
 ```
 
 > **Apple Silicon macOS 工作站**与 **本地 Kubernetes 8 节点仿真**（`deploy/k8s/verify-k8s.sh`）及离线分析命令（`analyze` / `warehouse` / `publication export`），详见 [部署与配置文档](docs/deployment.md)。

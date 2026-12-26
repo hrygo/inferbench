@@ -779,7 +779,7 @@ the join command directly:
 ```bash
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \\
   -H "Content-Type: application/json" \\
-  -d '{{"target_control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-agent-{arch}-*.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
+  -d '{{"control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-agent-{arch}-*.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
   http://127.0.0.1:8800/v1/nodes/bootstrap-command
 ```
 
@@ -1042,7 +1042,7 @@ The control host can also generate a role-specific join command:
 ```bash
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \\
   -H "Content-Type: application/json" \\
-  -d '{{"target_control_url":"http://<CONTROL_IP>:8800","kit_tar":"{installer_filename}","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
+  -d '{{"control_url":"http://<CONTROL_IP>:8800","kit_tar":"{installer_filename}","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
   http://127.0.0.1:8800/v1/nodes/bootstrap-command
 ```
 

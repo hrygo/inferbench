@@ -66,7 +66,7 @@ flowchart LR
 
 - **首次使用零摩擦节点纳管（管理员空集群自动触发）**：
   1. 静默盘点 `GET /v1/nodes`、`GET /v1/nodes/agent-packages`（确认 Control 已自动预置 `x86_64`/`aarch64` 完整 Agent 种子包，普通路径无需上传）与 `GET /v1/topology/global`。
-  2. 询问接入方式（优先 **SSH 一键部署**；无 SSH 直连用 **离线自举单行命令** `POST /v1/nodes/bootstrap-command`），一次性收集最小必填项：`host_ip`、`ssh_user`、`arch`、`node_id` 与目标节点可达的 `target_control_url`（禁止落成 `127.0.0.1`）。
+  2. 询问接入方式（优先 **SSH 一键部署**；无 SSH 直连用 **离线自举单行命令** `POST /v1/nodes/bootstrap-command`），一次性收集最小必填项：`host_ip`、`ssh_user`、`arch`、`node_id` 与目标节点可达的 `control_url`（禁止落成 `127.0.0.1`）。
   3. 执行 `POST /v1/nodes/ssh-test` 预检 → 人工确认 → `POST /v1/nodes/deploy-agent`（短轮询 `<= 95s`，核验 `agent_verified=true`）→ 节点 `online` 后立即串联 `/v1/nodes`、`/v1/topology/global`、`/v1/observability/overview` 输出算力与服务全景，并顺势引导分发用户 Token 或发起 A/B/N 实验。
 
 ### 场景 B：完整实验闭环——压测、多臂 A/B/N 对照、QA 诊断与离线分析（普通用户 & 管理员全量具备）

@@ -247,7 +247,7 @@ bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<versi
 ```bash
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
-  -d '{"target_control_url":"http://<control-host>:8800","kit_tar":"./inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}' \
+  -d '{"control_url":"http://<control-host>:8800","kit_tar":"./inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}' \
   "$INFERBENCH_CONTROL_URL/v1/nodes/bootstrap-command"
 ```
 
@@ -265,7 +265,7 @@ sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-x86_64-<version
 
 独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机可直接执行 `inferbench doctor` 或通过 HTTP `GET /v1/nodes` 查状态（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 
-通过控制面 SSH 批量部署（`POST /v1/nodes/deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `target_control_url: "http://<control-host>:8800"`（控制面本机的 `127.0.0.1` 不能被远端节点使用）。普通路径不传 `package_path`：Control 从 canonical installer 自动预置的两架构完整 Agent 中按目标架构选包，远程自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 安装；核对返回 `package_name=inferbench-agent-<target_arch>-*`、`installed=true`、`agent_verified=true`。仅在替换/轮换种子时通过 Web UI「上传安装包」或 `POST /v1/nodes/agent-packages/upload` 上传（<= 512 MiB，完整独立 Agent）。x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent 两个方向都必须通过真实容器验收，详见 `inferbench-fleet` / `inferbench-qa`。
+通过控制面 SSH 批量部署（`POST /v1/nodes/deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `control_url: "http://<control-host>:8800"`（控制面本机的 `127.0.0.1` 不能被远端节点使用）。普通路径不传 `package_path`：Control 从 canonical installer 自动预置的两架构完整 Agent 中按目标架构选包，远程自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 安装；核对返回 `package_name=inferbench-agent-<target_arch>-*`、`installed=true`、`agent_verified=true`。仅在替换/轮换种子时通过 Web UI「上传安装包」或 `POST /v1/nodes/agent-packages/upload` 上传（<= 512 MiB，完整独立 Agent）。x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent 两个方向都必须通过真实容器验收，详见 `inferbench-fleet` / `inferbench-qa`。
 
 ## macOS ARM64 离线分析包
 

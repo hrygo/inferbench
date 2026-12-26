@@ -45,7 +45,7 @@ canonical installer 安装成功后，会在任何 Control 状态变更之前自
 | `--dsh-group` | 可读 `dsh-client.env`（`640`）的用户组；与 `install-control.sh` 语义一致 |
 | `--service-manager` / `--python-bin` / `--version` / `--keep-releases` / `--allow-non-root` | 同统一安装器 |
 
-独立 Agent 安装同样会写入 `<env-dir>/dsh-client.env`（`PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），并在写入前备份旧文件、失败时回滚。节点本机的 `inferbench` wrapper 会导出 `INFERBENCH_ENV_FILE`，因此无需手工导出控制面 URL 即可使用 `inferbench api` / `doctor`；个人 Token 由使用者通过 `INFERBENCH_TOKEN` 提供。
+独立 Agent 安装同样会写入 `<env-dir>/dsh-client.env`（`PATH`、`INFERBENCH_BIN`、`INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），并在写入前备份旧文件、失败时回滚。节点本机的 `inferbench` wrapper 会导出 `INFERBENCH_ENV_FILE`，方便直接执行 `inferbench doctor`；控制面查询统一通过 HTTP API，个人 Token 由使用者通过 `INFERBENCH_TOKEN` 提供。
 
 ## 3. 环境变量速查
 
@@ -78,7 +78,7 @@ canonical installer 安装成功后，会在任何 Control 状态变更之前自
 | `control_plane: FAIL` | 控制面未启动、端口不匹配或 Token 不一致 | 检查 `inferbench-service control status` / `logs 100` 及 `control.env` Token |
 | 容器中 systemd 报错 | 容器未运行 PID 1 systemd | 追加 `--service-manager process`（`auto` 模式下通常会自动切换）；`none` 模式需手工启动进程 |
 | `inferbench-service` 报 unsupported manager `none` | 使用了 `--service-manager none` 静态铺包 | `none` 不写 manager 元数据；改用 `inferbench serve-control` / `serve-agent` 或重新以 `process`/`systemd` 安装 |
-| Agent 健康但未上线 | `control_url` 不可达、防火墙拦截或 Token 不符 | 核对 `agent.env` 的 `INFERBENCH_CONTROL_URL` 与控制面 `8800/tcp` 连通性；复查 `inferbench api nodes` |
+| Agent 健康但未上线 | `control_url` 不可达、防火墙拦截或 Token 不符 | 核对 `agent.env` 的 `INFERBENCH_CONTROL_URL` 与控制面 `8800/tcp` 连通性；复查 `GET /v1/nodes` |
 | `deploy-agent` 报找不到安装包 | `INFERBENCH_AGENT_PACKAGES_DIR`、`state_dir/kits`、`/opt/inferbench/kits`、`dist/kits` 均无目标架构包（报错会列出已检测到的架构） | 先检查 `control.env` 与种子目录、以及安装日志是否在 seed 校验失败。canonical installer 本应自动预置两个架构；不要手工上传另一个架构 installer 冒充独立 Agent。仅在种子被删除/损坏时用 `upload-agent-package --file inferbench-agent-<目标架构>-*.tar.gz` 替换（完整独立 Agent，文件名为目标架构）；或重跑匹配 Control 架构的 canonical installer。包名需带 `x86_64`/`aarch64` 架构，架构不匹配会被拒绝 |
 | `deploy-agent` 后节点装成控制面 | 旧样式统一包的旧 Control 未按 Agent profile 选择安装模式 | 当前 canonical 预置与上传只接受完整独立 Agent；`deploy-agent` 自动解出该包 `deploy/bootstrap-agent.sh` 并以 `--mode agent` 调用。若仍异常，检查 `package_name` 是否为 `inferbench-agent-<target_arch>-*`；若为旧 installer 或 `.run` 则不是 canonical 种子，应从 Release 重新获取并升级 |
 | `deploy-agent` 返回 `installed=true` 但 `agent_verified=false`，或节点始终不上线 | 远端 Agent 的 `control_url` 不可达；常见原因是控制面主机本地 CLI 的 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800` 被回落到远端 | 在 `deploy-agent` 显式传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，确认目标节点到该地址的 TCP 8800 连通与 Token 一致后重新部署；每个远程节点单独验证 `agent_verified=true` 与 `api nodes` 的 `online` |

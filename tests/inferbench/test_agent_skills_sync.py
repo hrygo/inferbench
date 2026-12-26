@@ -196,7 +196,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "inferbench-service",
             "dsh-client.env",
             "每个远程算力节点",
-            "--target-control-url",
+            "control_url",
         ):
             self.assertIn(token, init_skill)
 
@@ -209,7 +209,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "DELETE /v1/nodes/{node_id}",
             "ssh_password",
             "deploy-agent",
-            "target_control_url",
+            "control_url",
         ):
             self.assertIn(token, fleet)
 
@@ -316,7 +316,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "--dsh-group",
             "verify-installer-k8s.sh",
             "deploy-agent",
-            "--target-control-url",
+            "control_url",
             "每个远程算力节点",
             "bootstrap",
             "升级",
@@ -338,7 +338,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "macOS",
             "installation-scenario-matrix.md",
             "inferbench-fleet",
-            "--target-control-url",
+            "control_url",
             "每个远程节点",
         ):
             self.assertIn(token, operator, token)

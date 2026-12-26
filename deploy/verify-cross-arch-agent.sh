@@ -150,9 +150,11 @@ for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
   tar -tzf "$archive" >/dev/null
 done
 '
+local container_py="/opt/inferbench/current/runtime/bin/python3"
+
 ib_http_get() {
   local container="$1" path="$2"
-  docker exec -i "$container" python3 - "$path" <<'PY'
+  docker exec -i "$container" "$container_py" - "$path" <<'PY'
 import pathlib, sys, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
@@ -213,7 +215,7 @@ rm -rf /tmp/inferbench-installer-extract
   local target_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$target")"
   [[ -n "$target_ip" ]] || die "failed to resolve target container IP"
 
-  local deploy_json="$(docker exec -i "$control" python3 - "$target_ip" "$target_arch" "$target_vendor" "$control" <<'PY'
+  local deploy_json="$(docker exec -i "$control" "$container_py" - "$target_ip" "$target_arch" "$target_vendor" "$control" <<'PY'
 import json, pathlib, sys, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
@@ -226,7 +228,7 @@ payload = json.dumps({
     "ssh_user": "root",
     "arch": arch,
     "vendor": vendor,
-    "target_control_url": f"http://{ctrl}:8800",
+    "control_url": f"http://{ctrl}:8800",
     "ssh_password": pw,
 }).encode("utf-8")
 req = urllib.request.Request(
@@ -248,7 +250,7 @@ PY
   while [[ "$deploy_status" == "running" && -n "$deploy_id" && "$poll_attempt" -lt 120 ]]; do
     sleep 2
     poll_attempt=$((poll_attempt + 1))
-    deploy_json="$(docker exec -i "$control" python3 - "$deploy_id" <<'PY'
+    deploy_json="$(docker exec -i "$control" "$container_py" - "$deploy_id" <<'PY'
 import pathlib, sys, urllib.request
 env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
 tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
@@ -288,7 +290,6 @@ for node_id, arch in (("control-node", control_arch), ("node-cross", target_arch
     node = nodes[node_id]
     assert node["status"] == "online", node
     assert node["arch"] == arch, node
-' "$control_arch" "$target_arch"
 print(f"both nodes online: {control_arch} control -> {target_arch} agent")
 ' "$control_arch" "$target_arch"
   rm -f "$WORK_DIR/ssh-password"

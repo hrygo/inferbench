@@ -157,11 +157,11 @@ curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Filename: inferb
 # 无 SSH 直连：生成单行自举命令，在目标节点执行
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
-  -d '{"target_control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<ID>","host_ip":"<IP>"}' \
+  -d '{"control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<ID>","host_ip":"<IP>"}' \
   "$INFERBENCH_CONTROL_URL/v1/nodes/bootstrap-command"
 ```
 
-SSH 预检、`deploy-agent`（必传 `--target-control-url` / `target_control_url` 为节点可达地址）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `GET /v1/nodes` 与宿主机 `inferbench doctor --strict` 验收。
+SSH 预检、`deploy-agent`（必传节点可达的 `control_url`）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `GET /v1/nodes` 与宿主机 `inferbench doctor --strict` 验收。
 
 上传安装包、生成自举命令、SSH 预检/部署与删除节点属于管理操作，需管理员 Token（`is_admin=true` 的 `INFERBENCH_TOKEN` 或 `INFERBENCH_CLUSTER_TOKEN`）；只读 `GET /v1/nodes` 与 `GET /v1/nodes/agent-packages` 可用个人 Token。
 

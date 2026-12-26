@@ -1,4 +1,4 @@
-"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, `inferbench api` HTTP client, and full skill bundling."""
+"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, HTTP client, and full skill bundling."""
 
 from __future__ import annotations
 
