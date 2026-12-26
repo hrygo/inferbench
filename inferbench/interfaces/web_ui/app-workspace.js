@@ -5,7 +5,7 @@ const VIEW_META = {
   overview: { title: "总览", subtitle: "实时态势与算力容量。" },
   compose: { title: "单次压测", subtitle: "编排单次基准压测、原子阶段与发压策略。" },
   studies: { title: "A/B/N 对照", subtitle: "多臂对照设计、门禁流转、记分卡与采纳闭环。" },
-  runs: { title: "实验记录", subtitle: "筛选复核草稿、遥测详情与快照导出。" },
+  runs: { title: "实验记录", subtitle: "筛选复核草稿、遥测详情与快照导入导出。" },
   nodes: { title: "算力节点", subtitle: "节点状态、实时观测与 SSH/离线接入。" },
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
   topology: { title: "集群拓扑", subtitle: "跨节点引擎架构、PD/DP 分离与端点流向。" },
@@ -40,6 +40,7 @@ function initWorkspaceUi() {
   ui.topbarViewCrumb = $("topbar-view-crumb");
   ui.btnHeaderPrimary = $("btn-header-primary");
   ui.btnOpenCreateStudy = $("btn-open-create-study");
+  ui.btnImportSnapshot = $("btn-import-snapshot");
   ui.btnExportAll = $("btn-export-all");
   ui.btnOpenAddNode = $("btn-open-add-node");
   ui.btnSyncServices = $("btn-sync-services");
@@ -94,6 +95,7 @@ function syncHeaderControls(target) {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
   if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies" || !admin;
+  if (ui.btnImportSnapshot) ui.btnImportSnapshot.hidden = target !== "runs";
   if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
   if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;

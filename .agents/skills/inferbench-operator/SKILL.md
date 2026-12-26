@@ -109,7 +109,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
     "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"
   ```
-- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`export --async`、`get-export`、`download-export`。
+- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`run-environment --run-id <id>`、`export --async`、`get-export`、`download-export`、`import-snapshot --file <path>`（支持将导出的 `handback_v2` 快照重新导入任意控制面离线分析）。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
@@ -130,4 +130,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 - 端到端无 UI 场景剧本与 8 视图 Web UI ↔ Agent CLI 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 78 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 89 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

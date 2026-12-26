@@ -118,6 +118,8 @@ class SqliteExperimentRepo:
             # Existing single-file control-plane databases predate the lightweight
             # owner/lock metadata. Additive ALTERs keep upgrades in place.
             self._ensure_column(conn, "experiments", "owner_name", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "experiments", "origin", "TEXT NOT NULL DEFAULT 'local'")
+            self._ensure_column(conn, "experiments", "import_meta_json", "TEXT NOT NULL DEFAULT '{}'")
             self._ensure_column(conn, "leases", "owner_name", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
@@ -544,13 +546,15 @@ class SqliteExperimentRepo:
 
     def create_experiment(self, exp: Experiment, plan: ExperimentPlan) -> Experiment:
         plan_json = json.dumps(plan.to_dict(), ensure_ascii=False)
+        import_meta_json = json.dumps(exp.import_meta or {}, ensure_ascii=False)
+        origin_val = str(exp.origin or "local").strip() or "local"
         with self._write_lock, self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO experiments (
-                    experiment_id, name, description, created_by, owner_name, status,
+                    experiment_id, name, description, created_by, owner_name, origin, import_meta_json, status,
                     resource_version, created_at, confirmed_at, finished_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     exp.experiment_id,
@@ -558,6 +562,8 @@ class SqliteExperimentRepo:
                     exp.description,
                     exp.created_by.value,
                     exp.owner_name,
+                    origin_val,
+                    import_meta_json,
                     exp.status.value,
                     exp.resource_version,
                     exp.created_at,
@@ -637,15 +643,26 @@ class SqliteExperimentRepo:
                 )
         return stored
 
-    def list_experiments(self, *, status: ExperimentStatus | None = None) -> list[Experiment]:
+    def list_experiments(
+        self,
+        *,
+        status: ExperimentStatus | None = None,
+        origin: str | None = None,
+    ) -> list[Experiment]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if status is not None:
+            clauses.append("status = ?")
+            params.append(status.value)
+        if origin is not None and str(origin).strip():
+            clauses.append("origin = ?")
+            params.append(str(origin).strip())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         with self._connect() as conn:
-            if status is not None:
-                rows = conn.execute(
-                    "SELECT * FROM experiments WHERE status = ? ORDER BY created_at DESC",
-                    (status.value,),
-                ).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM experiments ORDER BY created_at DESC").fetchall()
+            rows = conn.execute(
+                f"SELECT * FROM experiments {where} ORDER BY created_at DESC",
+                tuple(params),
+            ).fetchall()
         return [self._row_to_experiment(r) for r in rows]
 
     def get_latest_plan(self, experiment_id: str) -> ExperimentPlan | None:
@@ -726,12 +743,20 @@ class SqliteExperimentRepo:
 
     @staticmethod
     def _row_to_experiment(row: sqlite3.Row) -> Experiment:
+        keys = set(row.keys())
+        raw_origin = str(row["origin"] or "local") if "origin" in keys else "local"
+        try:
+            meta = json.loads(row["import_meta_json"] or "{}") if "import_meta_json" in keys else {}
+        except (TypeError, ValueError):
+            meta = {}
         return Experiment(
             experiment_id=row["experiment_id"],
             name=row["name"],
             description=row["description"],
             created_by=ActorKind(row["created_by"]),
             owner_name=str(row["owner_name"] or ""),
+            origin=raw_origin or "local",
+            import_meta=dict(meta) if isinstance(meta, dict) else {},
             status=ExperimentStatus(row["status"]),
             resource_version=int(row["resource_version"]),
             created_at=row["created_at"],
@@ -786,24 +811,38 @@ class SqliteExperimentRepo:
         since: str | None = None,
         until: str | None = None,
     ) -> list[Run]:
-        clauses: list[str] = []
-        params: list[Any] = []
-        if experiment_ids:
-            placeholders = ",".join("?" for _ in experiment_ids)
-            clauses.append(f"experiment_id IN ({placeholders})")
-            params.extend(experiment_ids)
+        time_clauses: list[str] = []
+        time_params: list[Any] = []
         if since:
-            clauses.append("started_at >= ?")
-            params.append(since)
+            time_clauses.append("started_at >= ?")
+            time_params.append(since)
         if until:
-            clauses.append("started_at <= ?")
-            params.append(until)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            time_clauses.append("started_at <= ?")
+            time_params.append(until)
+        if not experiment_ids:
+            where = f"WHERE {' AND '.join(time_clauses)}" if time_clauses else ""
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"SELECT * FROM runs {where} ORDER BY started_at ASC", time_params
+                ).fetchall()
+            return [self._row_to_run(r) for r in rows]
+
+        chunk_size = 500
+        runs: list[Run] = []
         with self._connect() as conn:
-            rows = conn.execute(
-                f"SELECT * FROM runs {where} ORDER BY started_at ASC", params
-            ).fetchall()
-        return [self._row_to_run(r) for r in rows]
+            for idx in range(0, len(experiment_ids), chunk_size):
+                chunk = experiment_ids[idx : idx + chunk_size]
+                placeholders = ",".join("?" for _ in chunk)
+                clauses = [f"experiment_id IN ({placeholders})", *time_clauses]
+                params = [*chunk, *time_params]
+                rows = conn.execute(
+                    f"SELECT * FROM runs WHERE {' AND '.join(clauses)} ORDER BY started_at ASC",
+                    params,
+                ).fetchall()
+                runs.extend(self._row_to_run(r) for r in rows)
+        if len(experiment_ids) > chunk_size:
+            runs.sort(key=lambda r: r.started_at or "")
+        return runs
 
     def finish_run(
         self,
@@ -878,6 +917,27 @@ class SqliteExperimentRepo:
                 ),
             )
         return stage
+
+    def list_run_ids_by_nodes(
+        self,
+        run_ids: tuple[str, ...],
+        node_ids: tuple[str, ...],
+    ) -> set[str]:
+        if not run_ids or not node_ids:
+            return set()
+        matched: set[str] = set()
+        node_ph = ",".join("?" for _ in node_ids)
+        chunk_size = max(1, 500 - len(node_ids))
+        with self._connect() as conn:
+            for idx in range(0, len(run_ids), chunk_size):
+                chunk = run_ids[idx : idx + chunk_size]
+                run_ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT DISTINCT run_id FROM run_stages WHERE run_id IN ({run_ph}) AND node_id IN ({node_ph})",
+                    [*chunk, *node_ids],
+                ).fetchall()
+                matched.update(str(r["run_id"]) for r in rows)
+        return matched
 
     def list_run_stages(self, run_id: str) -> list[RunStage]:
         with self._connect() as conn:

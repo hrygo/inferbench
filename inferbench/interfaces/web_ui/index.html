@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261224r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261224r67" />
+  <link rel="stylesheet" href="./styles.css?v=20261226r1" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -991,6 +991,11 @@
           <p id="page-subtitle">实时态势与算力容量。</p>
         </div>
         <div class="page-header-actions" id="page-header-actions">
+          <button class="btn btn--secondary btn--small" id="btn-import-snapshot" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
+            <span class="btn-label">导入快照</span>
+          </button>
+          <input id="snapshot-import-file" type="file" accept=".tar.gz,.tgz" hidden />
           <button class="btn btn--secondary btn--small" id="btn-export-all" type="button" hidden>
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
             <span class="btn-label">导出快照</span>
@@ -1781,13 +1786,20 @@
       <section id="view-runs" class="app-view" data-view-panel="runs" hidden>
         <section class="panel ledger-panel" id="ledger" aria-label="实验记录列表">
           <div class="ledger-toolbar">
-            <div id="exp-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按状态筛选实验">
-              <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
-              <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
-              <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
-              <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
-              <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
-              <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
+            <div class="ledger-filter-group">
+              <div id="exp-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按状态筛选实验">
+                <button type="button" data-exp-filter="all" aria-pressed="true">全部 <span data-filter-count="all">0</span></button>
+                <button type="button" data-exp-filter="draft" aria-pressed="false">待确认 <span data-filter-count="draft">0</span></button>
+                <button type="button" data-exp-filter="running" aria-pressed="false">运行中 <span data-filter-count="running">0</span></button>
+                <button type="button" data-exp-filter="completed" aria-pressed="false">已完成 <span data-filter-count="completed">0</span></button>
+                <button type="button" data-exp-filter="failed" aria-pressed="false">失败 <span data-filter-count="failed">0</span></button>
+                <button type="button" data-exp-filter="aborted" aria-pressed="false" hidden>已中止 <span data-filter-count="aborted">0</span></button>
+              </div>
+              <div id="exp-origin-filters" class="filter-bar filter-bar--compact" role="group" aria-label="按来源筛选实验">
+                <button type="button" data-origin-filter="all" aria-pressed="true">全部来源 <span data-origin-count="all">0</span></button>
+                <button type="button" data-origin-filter="local" aria-pressed="false">本机 <span data-origin-count="local">0</span></button>
+                <button type="button" data-origin-filter="imported" aria-pressed="false">导入 <span data-origin-count="imported">0</span></button>
+              </div>
             </div>
             <search>
               <label class="search-box">
@@ -1801,11 +1813,21 @@
 
           <p id="export-status" class="inline-feedback" role="status" aria-live="polite"></p>
 
+          <div id="runs-batch-bar" class="runs-batch-bar" hidden>
+            <span class="runs-batch-summary">已勾选 <strong id="runs-batch-count">0</strong> 个实验</span>
+            <div class="runs-batch-actions">
+              <button class="btn btn--primary btn--small" id="btn-batch-export-selected" type="button">导出已选快照</button>
+              <button class="btn btn--secondary btn--small" id="btn-batch-export-modal" type="button">更多导出策略…</button>
+              <button class="btn btn--ghost btn--small" id="btn-batch-clear" type="button">清空勾选</button>
+            </div>
+          </div>
+
           <div class="ledger-table-wrap" role="region" tabindex="0" aria-labelledby="ledger-table-caption">
             <table class="ledger-table">
               <caption id="ledger-table-caption" class="visually-hidden">实验执行记录列表</caption>
               <thead>
                 <tr>
+                  <th scope="col" class="col-select"><label class="ledger-select-hit" title="全选当前已加载行"><input type="checkbox" id="exp-select-all" aria-label="全选当前已加载行实验" /></label></th>
                   <th scope="col" data-sort-col="name" aria-sort="none">
                     <button class="sort-btn" type="button" data-sort-by="name">实验 <span class="sort-ind" aria-hidden="true"></span></button>
                   </th>
@@ -1963,6 +1985,7 @@
           <!-- Right Detail Workbench -->
           <section class="study-workbench" aria-label="A/B/N 对照实验工作台">
             <div id="study-message" class="study-message" role="status" aria-live="polite" hidden></div>
+            <p id="study-export-status" class="inline-feedback" role="status" aria-live="polite" hidden></p>
 
             <!-- Empty Welcome State -->
             <div id="study-empty-state" class="panel study-empty-hero">
@@ -2147,6 +2170,7 @@
         <div class="detail-header-copy">
           <div class="detail-eyebrow-row">
             <span id="exp-detail-status-wrap"></span>
+            <span id="exp-detail-origin-wrap"></span>
             <span id="exp-detail-verdict-wrap"></span>
             <span class="detail-live-chip" id="exp-detail-live" hidden><i aria-hidden="true"></i>实时同步</span>
           </div>
@@ -2165,6 +2189,7 @@
         <div id="exp-detail-observe" class="observe-section" hidden></div>
         <div id="exp-detail-kpis" class="detail-kpi-strip" hidden></div>
         <div id="exp-detail-insights" class="insight-section"></div>
+        <div id="exp-detail-env" class="detail-env-section" hidden></div>
         <div id="exp-detail-stages" class="stage-stack"></div>
       </div>
     </div>
@@ -3073,19 +3098,126 @@
     </div>
   </dialog>
 
+  <dialog id="batch-export-dialog" class="action-dialog modal--lg batch-export-dialog" closedby="any" aria-labelledby="batch-export-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-download"></use></svg></span>
+          <div class="modal-head-copy">
+            <h2 id="batch-export-title">批量选择实验导出快照</h2>
+            <p class="modal-head-sub">支持按时间与多维条件组合筛选、勾选重点实验或按 A/B/N 对照实验导出脱敏快照包。</p>
+          </div>
+        </div>
+        <button class="btn btn--ghost btn--small" id="btn-close-batch-export" type="button" aria-label="关闭批量导出弹窗">关闭</button>
+      </header>
+
+      <div class="modal-tabs-bar">
+        <div class="batch-export-tabs" role="tablist" aria-label="批量导出选择策略">
+          <button id="batch-tab-filter" class="batch-tab-btn is-active" type="button" role="tab" data-batch-tab="filter" aria-controls="batch-pane-filter" aria-selected="true" tabindex="0">按时间与条件筛选</button>
+          <button id="batch-tab-selected" class="batch-tab-btn" type="button" role="tab" data-batch-tab="selected" aria-controls="batch-pane-selected" aria-selected="false" tabindex="-1">重点 / 勾选实验</button>
+          <button id="batch-tab-studies" class="batch-tab-btn" type="button" role="tab" data-batch-tab="studies" aria-controls="batch-pane-studies" aria-selected="false" tabindex="-1">A/B/N 对照实验</button>
+        </div>
+      </div>
+
+      <div class="modal-body modal-body--compact batch-export-body">
+        <p class="batch-strategy-note">以上 3 个策略标签页互斥，导出仅按当前激活标签页的条件生效；「按时间与条件筛选」内支持时间范围与来源/状态/节点自由组合。</p>
+
+        <section id="batch-pane-filter" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-filter" data-batch-pane="filter">
+          <div class="form-field">
+            <span class="field-label">运行时间范围（按运行开始时间）</span>
+            <div class="batch-time-presets" role="group" aria-label="快捷时间范围">
+              <button class="btn btn--secondary btn--small" type="button" data-time-preset="1" aria-pressed="false">最近 24 小时</button>
+              <button class="btn btn--secondary btn--small is-active" type="button" data-time-preset="7" aria-pressed="true">最近一周（7 天）</button>
+              <button class="btn btn--secondary btn--small" type="button" data-time-preset="30" aria-pressed="false">最近 30 天</button>
+              <button class="btn btn--secondary btn--small" type="button" data-time-preset="all" aria-pressed="false">全部时间</button>
+              <button class="btn btn--secondary btn--small" type="button" data-time-preset="custom" aria-pressed="false">自定义起止时间</button>
+            </div>
+          </div>
+          <div id="batch-time-custom" class="batch-time-custom" hidden>
+            <label class="form-field"><span>开始时间（本地时间）</span><input id="batch-time-since" type="datetime-local" /></label>
+            <label class="form-field"><span>结束时间（本地时间）</span><input id="batch-time-until" type="datetime-local" /></label>
+            <div class="batch-time-custom-foot">
+              <span id="batch-tz-hint" class="field-hint">本地时间将自动转换为 UTC 提交。</span>
+              <button class="btn btn--ghost btn--small" id="btn-batch-fill-7d" type="button">填入最近 7 天</button>
+            </div>
+          </div>
+          <div class="batch-filter-grid">
+            <label class="form-field"><span>实验来源</span>
+              <select id="batch-filter-origin">
+                <option value="all">全部来源（本机 + 导入）</option>
+                <option value="local">仅本机实验</option>
+                <option value="imported">仅外部导入快照</option>
+              </select>
+            </label>
+            <div class="form-field"><span class="field-label">实验状态（不选表示全部）</span>
+              <div class="batch-chip-group">
+                <label class="batch-chip-check"><input type="checkbox" data-batch-status="COMPLETED" /><span>已完成</span></label>
+                <label class="batch-chip-check"><input type="checkbox" data-batch-status="FAILED" /><span>失败</span></label>
+                <label class="batch-chip-check"><input type="checkbox" data-batch-status="ABORTED" /><span>已中止</span></label>
+                <label class="batch-chip-check"><input type="checkbox" data-batch-status="RUNNING" /><span>运行中</span></label>
+              </div>
+            </div>
+            <div class="form-field batch-filter-span"><span class="field-label">计算节点（不选表示全部）</span>
+              <div id="batch-filter-nodes" class="batch-chip-group"></div>
+            </div>
+            <label class="batch-inline-check batch-filter-span">
+              <input id="batch-filter-arms" type="checkbox" checked />
+              <span>包含 A/B/N 对照实验关联的对照臂实验</span>
+            </label>
+          </div>
+        </section>
+
+        <section id="batch-pane-selected" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-selected" data-batch-pane="selected" hidden>
+          <div class="batch-pane-toolbar">
+            <input id="batch-exp-search" type="search" aria-label="按实验名称、ID 或节点搜索" placeholder="按实验名称、ID 或节点搜索…" />
+            <div class="batch-pane-quick">
+              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="ledger">同步台账已选</button>
+              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="completed">全选已完成</button>
+              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="clear">清空</button>
+            </div>
+          </div>
+          <div id="batch-exp-list" class="batch-check-list"></div>
+        </section>
+
+        <section id="batch-pane-studies" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-studies" data-batch-pane="studies" hidden>
+          <div class="batch-pane-toolbar">
+            <input id="batch-study-search" type="search" aria-label="按对照实验名称或 ID 搜索" placeholder="按对照实验名称或 ID 搜索…" />
+          </div>
+          <p class="batch-pane-hint">选中一个或多个已运行的 A/B/N 对照实验后，将自动打包其关联的全部对照臂实验与运行记录。</p>
+          <div id="batch-study-list" class="batch-check-list"></div>
+        </section>
+
+        <label class="batch-inline-check batch-compat-opt">
+          <input id="batch-opt-compat" type="checkbox" checked />
+          <span>同时生成离线分析兼容包（handback_v2）</span>
+        </label>
+
+        <div id="batch-export-preview" class="batch-export-preview" role="status" aria-live="polite"></div>
+      </div>
+      <footer class="modal-footer">
+        <span class="modal-foot-hint" id="batch-export-foot-hint">实时预览不写入磁盘</span>
+        <div class="modal-foot-actions">
+          <button class="btn btn--ghost" id="btn-cancel-batch-export" type="button">取消</button>
+          <button class="btn btn--primary" id="btn-batch-export-submit" type="button" disabled>生成并导出快照</button>
+        </div>
+      </footer>
+    </div>
+  </dialog>
+
   <div id="toast-region" class="toast-region" role="status" aria-live="polite" aria-atomic="false"></div>
   <noscript>需要启用 JavaScript 才能操作控制面。</noscript>
   <script src="./app-core.js?v=20261224r35"></script>
   <script src="./app-refresh-dom.js?v=20261225r1"></script>
-  <script src="./app-refresh-scope.js?v=20261225r1"></script>
+  <script src="./app-refresh-scope.js?v=20261225r2"></script>
   <script src="./app-blueprint.js?v=20261224r2"></script>
   <script src="./app-compose-helpers.js?v=20261225r2"></script>
   <script src="./app-compose.js?v=20261225r2"></script>
   <script src="./app-observe.js?v=20261225r2"></script>
   <script src="./app-node-observe-alerts.js?v=20261224r1"></script>
   <script src="./app-node-observe.js?v=20261225r2"></script>
-  <script src="./app-runs-helpers.js?v=20261225r1"></script>
-  <script src="./app-runs.js?v=20261225r2"></script>
+  <script src="./app-runs-helpers.js?v=20261226r1"></script>
+  <script src="./app-runs.js?v=20261226r1"></script>
+  <script src="./app-export.js?v=20261226r1"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>
@@ -3093,10 +3225,10 @@
   <script src="./app-services.js?v=20261224r32"></script>
   <script src="./app-topology-helpers.js?v=20261224r1"></script>
   <script src="./app-topology.js?v=20261224r3"></script>
-  <script src="./app-activity.js?v=20261225r1"></script>
+  <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261223r49"></script>
-  <script src="./app-studies.js?v=20261224r05"></script>
-  <script src="./app.js?v=20261225r1"></script>
+  <script src="./app-workspace.js?v=20261225r1"></script>
+  <script src="./app-studies.js?v=20261226r1"></script>
+  <script src="./app.js?v=20261225r2"></script>
 </body>
 </html>

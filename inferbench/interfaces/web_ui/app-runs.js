@@ -7,7 +7,10 @@ let detailObserveMountKey = "";
 function initRunsUi() {
   ui.expSearch = $("exp-search");
   ui.expFilters = $("exp-filters");
+  ui.expOriginFilters = $("exp-origin-filters");
   ui.exportStatus = $("export-status");
+  ui.btnImportSnapshot = $("btn-import-snapshot");
+  ui.snapshotImportFile = $("snapshot-import-file");
   ui.btnExportAll = $("btn-export-all");
   ui.expsTbody = $("exps-tbody");
   ui.ledgerTable = document.querySelector(".ledger-table");
@@ -16,6 +19,7 @@ function initRunsUi() {
   ui.btnShowMore = $("btn-show-more");
   ui.detailPanel = $("exp-detail-panel");
   ui.detailStatusWrap = $("exp-detail-status-wrap");
+  ui.detailOriginWrap = $("exp-detail-origin-wrap");
   ui.detailVerdictWrap = $("exp-detail-verdict-wrap");
   ui.detailLive = $("exp-detail-live");
   ui.detailTitle = $("exp-detail-title");
@@ -25,6 +29,7 @@ function initRunsUi() {
   ui.detailObserve = $("exp-detail-observe");
   ui.detailKpis = $("exp-detail-kpis");
   ui.detailInsights = $("exp-detail-insights");
+  ui.detailEnv = $("exp-detail-env");
   ui.detailStages = $("exp-detail-stages");
   ui.btnCloseDetail = $("btn-close-detail");
   ui.actionDialog = $("action-dialog");
@@ -53,6 +58,15 @@ function countExperiments() {
   return counts;
 }
 
+function countExperimentOrigins() {
+  let local = 0, imported = 0;
+  for (const exp of state.experiments) {
+    if (typeof isImportedExperiment === "function" && isImportedExperiment(exp)) imported += 1;
+    else local += 1;
+  }
+  return { all: state.experiments.length, local, imported };
+}
+
 function sortExperiments(list) {
   const dir = state.sortDir === "asc" ? 1 : -1;
   return list.slice().sort((a, b) => {
@@ -77,6 +91,9 @@ function syncSortHeaders() {
 }
 
 function experimentMatchesLedgerFilter(exp) {
+  const originFilter = state.originFilter || "all";
+  const imported = typeof isImportedExperiment === "function" && isImportedExperiment(exp);
+  if ((originFilter === "local" && imported) || (originFilter === "imported" && !imported)) return false;
   const status = String(exp.status || "").toUpperCase();
   if (state.filter === "draft" && status !== "DRAFT") return false;
   if (state.filter === "running" && status !== "CONFIRMED" && status !== "RUNNING") return false;
@@ -101,22 +118,26 @@ function renderExperimentRowHtml(exp) {
   const name = String(exp.name || "未命名实验");
   const status = String(exp.status || "UNKNOWN");
   const up = status.toUpperCase();
-  const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
+  const imported = typeof isImportedExperiment === "function" && isImportedExperiment(exp);
+  const controllable = !imported && (typeof canControlExperiment === "function" ? canControlExperiment(exp) : true);
   const actions = [];
   if (up === "DRAFT" && controllable) {
     actions.push('<button class="btn btn--accent btn--small" type="button" data-confirm="' + esc(expId) + '">确认启动</button>');
     actions.push('<button class="btn btn--ghost btn--small" type="button" data-abort="' + esc(expId) + '">放弃</button>');
   } else if ((up === "CONFIRMED" || up === "RUNNING") && controllable) {
     actions.push('<button class="btn btn--danger-ghost btn--small" type="button" data-abort="' + esc(expId) + '">中止</button>');
-  } else if (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING") {
+  } else if (imported || (up !== "DRAFT" && up !== "CONFIRMED" && up !== "RUNNING")) {
     actions.push('<button class="btn btn--ghost btn--small" type="button" data-clone="' + esc(expId) + '">复用</button>');
   }
   actions.push('<button class="btn btn--secondary btn--small" type="button" data-detail="' + esc(expId) + '">详情</button>');
-  const liveEv = (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
+  const liveEv = !imported && (up === "RUNNING" || up === "CONFIRMED") && typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null;
   const liveNoteText = liveExperimentNoteText(liveEv);
   const liveNote = liveNoteText ? ('<span class="exp-live-note">' + esc(liveNoteText) + '</span>') : "";
-  return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-row-detail="' + esc(expId) + '">' +
-    '<td><div class="exp-main"><span class="exp-name">' + esc(name) + '</span>' +
+  const originTag = typeof originBadgeHtml === "function" ? originBadgeHtml(exp) : "";
+  const checked = (state.selectedExpIds instanceof Set && state.selectedExpIds.has(expId)) ? " checked" : "";
+  return '<tr data-experiment-id="' + esc(expId) + '" data-status="' + esc(status) + '" data-origin="' + (imported ? "imported" : "local") + '" data-row-detail="' + esc(expId) + '">' +
+    '<td class="col-select"><label class="ledger-select-hit"><input type="checkbox" class="ledger-select-cb" data-select-exp="' + esc(expId) + '" aria-label="选择实验 ' + esc(name) + '"' + checked + ' /></label></td>' +
+    '<td><div class="exp-main"><span class="exp-name-row"><span class="exp-name">' + esc(name) + '</span>' + originTag + '</span>' +
       '<span class="exp-id"><code>' + esc(expId) + '</code><span>v' + esc(exp.resource_version) + '</span>' + (exp.owner_name ? '<span>' + esc(exp.owner_name) + '</span>' : (exp.created_by ? '<span>' + esc(actorLabel(exp.created_by)) + '</span>' : "")) + (Array.isArray(exp.target_nodes) && exp.target_nodes.length ? '<span>目标 ' + esc(exp.target_nodes.join(",")) + '</span>' : "") + liveNote + '</span></div></td>' +
     '<td>' + expBadge(status) + '</td>' +
     '<td class="exp-time" title="' + esc(formatFullTime(exp.created_at)) + '">' + esc(formatDateTime(exp.created_at)) + '</td>' +
@@ -188,11 +209,21 @@ function renderLedger() {
     btn.setAttribute("aria-pressed", key === state.filter ? "true" : "false");
     if (key === "aborted") btn.hidden = counts.aborted === 0;
   });
+  if (ui.expOriginFilters) {
+    const oCounts = countExperimentOrigins(), activeOrigin = state.originFilter || "all";
+    ui.expOriginFilters.querySelectorAll("button[data-origin-filter]").forEach((btn) => {
+      const key = btn.getAttribute("data-origin-filter");
+      const cSpan = btn.querySelector("[data-origin-count]");
+      if (cSpan) cSpan.textContent = String(oCounts[key] === undefined ? 0 : oCounts[key]);
+      btn.setAttribute("aria-pressed", key === activeOrigin ? "true" : "false");
+    });
+  }
   syncSortHeaders();
 
   const filtered = sortExperiments(state.experiments).filter(experimentMatchesLedgerFilter);
   const visible = filtered.slice(0, state.visibleLimit);
   ui.expsTbody.innerHTML = visible.map(renderExperimentRowHtml).join("");
+  if (typeof syncLedgerSelectionUi === "function") syncLedgerSelectionUi();
 
   const total = state.experiments.length;
   const empty = filtered.length === 0;
@@ -207,9 +238,11 @@ function renderLedger() {
     if (actBox) {
       actBox.innerHTML = total
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
-        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button>';
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入快照</button>';
       const rb = $("btn-reset-exp-filter");
-      if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
+      if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.originFilter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
+      const ib = $("btn-empty-import-snapshot");
+      if (ib && ui.snapshotImportFile) ib.addEventListener("click", () => { ui.snapshotImportFile.click(); });
     }
   }
   if (!total) ui.ledgerCount.textContent = "暂无实验记录";
@@ -251,10 +284,12 @@ function renderDetail(data) {
   const statusUp = String(exp.status || "").toUpperCase();
   const verdict = String(summary.overall_verdict || "").toUpperCase();
 
+  const imported = typeof isImportedExperiment === "function" && isImportedExperiment(exp);
   state.activeDetailExpId = expId;
   state.activeDetailStatus = statusUp;
-  ui.detailLive.hidden = !(statusUp === "RUNNING" || statusUp === "CONFIRMED");
+  ui.detailLive.hidden = imported || !(statusUp === "RUNNING" || statusUp === "CONFIRMED");
   renderDetailSlot(ui.detailStatusWrap, expBadge(exp.status));
+  if (ui.detailOriginWrap) renderDetailSlot(ui.detailOriginWrap, typeof originBadgeHtml === "function" ? originBadgeHtml(exp) : "");
   renderDetailSlot(ui.detailVerdictWrap, verdict ? ('<span class="badge badge--' + gateTone(verdict) + '">总门禁 ' + esc(verdict) + '</span>') : "");
   const detailTitleText = exp.name || expId || "实验运行详情";
   if (ui.detailTitle.textContent !== detailTitleText) ui.detailTitle.textContent = detailTitleText;
@@ -279,10 +314,14 @@ function renderDetail(data) {
   metaBits.push('<span>创建 ' + esc(formatFullTime(exp.created_at)) + '</span>');
   metaBits.push('<span>计划 v' + esc(plan.plan_version === undefined ? "—" : plan.plan_version) + ' · ' + esc(stageCount) + ' 阶段</span>');
   metaBits.push('<span>创建人 ' + esc(exp.owner_name || actorLabel(exp.created_by)) + '</span>');
+  if (imported && typeof formatImportProvenance === "function") {
+    const prov = formatImportProvenance(exp);
+    if (prov) metaBits.push('<span class="detail-origin-provenance">' + esc(prov) + '</span>');
+  }
   renderDetailSlot(ui.detailMeta, metaBits.join(""));
 
   // Contextual Action Bar inside Drawer
-  const controllable = typeof canControlExperiment === "function" ? canControlExperiment(exp) : true;
+  const controllable = !imported && (typeof canControlExperiment === "function" ? canControlExperiment(exp) : true);
   const btns = [];
   if (statusUp === "DRAFT" && controllable) {
     btns.push('<button class="btn btn--primary btn--small" type="button" data-drawer-confirm="' + esc(expId) + '">' + iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">确认并启动</span></button>');
@@ -294,7 +333,9 @@ function renderDetail(data) {
   if (latestRun) {
     btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
   }
-  if (!controllable && (statusUp === "DRAFT" || statusUp === "RUNNING" || statusUp === "CONFIRMED")) {
+  if (imported) {
+    btns.push('<span class="detail-readonly-note">外部导入快照（离线只读分析，不可在本机直接启动）</span>');
+  } else if (!controllable && (statusUp === "DRAFT" || statusUp === "RUNNING" || statusUp === "CONFIRMED")) {
     const ownerLabel = exp.owner_name || actorLabel(exp.created_by) || "创建人";
     btns.push('<span class="detail-readonly-note">仅创建人（' + esc(ownerLabel) + '）或管理员可启停</span>');
   }
@@ -389,6 +430,11 @@ function renderDetail(data) {
     lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' style="color:var(--warn);"' : "") + '>' + esc(critText) + '</strong></div>';
   }
   renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
+  if (ui.detailEnv) {
+    const envHtml = typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "";
+    ui.detailEnv.hidden = !envHtml;
+    renderDetailSlot(ui.detailEnv, envHtml);
+  }
 
   if (typeof renderDetailObserve === "function") renderDetailObserve(expId, statusUp, latestRun, summary, stages, planStages, liveSnap);
 
@@ -474,7 +520,9 @@ async function loadExperimentDetail(expId, options) {
     ui.detailKpis.hidden = true;
     if (ui.detailObserve) { ui.detailObserve.hidden = true; ui.detailObserve.innerHTML = ""; }
     detailObserveMountKey = "";
+    if (ui.detailOriginWrap) { ui.detailOriginWrap.innerHTML = ""; ui.detailOriginWrap.__ibMorphHtml = ""; }
     ui.detailInsights.innerHTML = "";
+    if (ui.detailEnv) { ui.detailEnv.hidden = true; ui.detailEnv.innerHTML = ""; ui.detailEnv.__ibMorphHtml = ""; }
     ui.detailStages.innerHTML = '<p class="empty-note">正在读取计划与运行结果…</p>';
     // Direct skeleton writes bypass morphDomHtml; invalidate caches so reopened
     // drawers always replace the placeholder with the fetched detail.
@@ -634,56 +682,6 @@ async function submitAction() {
   }
 }
 
-async function downloadExport(exportId, filename, btn) {
-  if (btn) { btn.disabled = true; btn.textContent = "下载中…"; }
-  try {
-    const resp = await fetch("/v1/exports/" + encodeURIComponent(exportId) + "/download", { headers: authHeaders() });
-    if (!resp.ok) throw new Error("下载失败（HTTP " + resp.status + "）");
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url; a.download = filename || "inferbench-export.tar.gz";
-    document.body.appendChild(a); a.click(); a.remove();
-    window.setTimeout(() => URL.revokeObjectURL(url), 4000);
-    showToast("已开始下载：" + a.download, "ok");
-  } catch (err) {
-    showToast("下载失败：" + friendlyError(err), "error");
-  } finally {
-    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "下载快照包"; }
-  }
-}
-
-async function handleExport(expIds, targetEl, triggerBtn) {
-  const statusEl = targetEl || ui.exportStatus;
-  if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "生成中…"; }
-  if (statusEl) { statusEl.hidden = false; setFeedback(statusEl, "正在生成脱敏快照包…", null); }
-  try {
-    const payload = { include_handback_compat: true };
-    if (Array.isArray(expIds) && expIds.length) payload.experiment_ids = expIds;
-    const res = await fetchJson("/v1/exports", {
-      method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" },
-      body: JSON.stringify(payload)
-    });
-    if (!res || !res.export_id) throw new Error("控制面未返回导出标识。");
-    state.flow.exported = true;
-    const fname = res.filename || res.export_id;
-    statusEl.classList.remove("is-error");
-    statusEl.classList.add("is-ok");
-    statusEl.innerHTML = '快照已生成：<code>' + esc(fname) + '</code> <button class="btn btn--primary btn--small" type="button" data-dl-id="' + esc(res.export_id) + '" data-dl-name="' + esc(fname) + '">下载快照包</button>';
-    const dlBtn = statusEl.querySelector("[data-dl-id]");
-    if (dlBtn) dlBtn.addEventListener("click", () => { void downloadExport(res.export_id, fname, dlBtn); });
-    showToast("快照包已生成，可下载保存。", "ok");
-  } catch (err) {
-    setFeedback(statusEl, "导出失败：" + friendlyError(err), "error");
-    showToast("导出失败：" + friendlyError(err), "error");
-  } finally {
-    if (triggerBtn && triggerBtn.isConnected) {
-      triggerBtn.disabled = false;
-      triggerBtn.textContent = (expIds && expIds.length) ? "导出本实验快照" : "导出快照";
-    }
-  }
-}
-
 function wireRunsEvents() {
   initRunsUi();
   bindDialogLightDismiss(ui.detailPanel, () => true);
@@ -696,6 +694,15 @@ function wireRunsEvents() {
     state.visibleLimit = PAGE_SIZE;
     renderLedger();
   });
+  if (ui.expOriginFilters) {
+    ui.expOriginFilters.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("button[data-origin-filter]") : null;
+      if (!btn) return;
+      state.originFilter = btn.getAttribute("data-origin-filter") || "all";
+      state.visibleLimit = PAGE_SIZE;
+      renderLedger();
+    });
+  }
   document.querySelectorAll("button[data-sort-by]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const col = btn.getAttribute("data-sort-by");
@@ -705,10 +712,21 @@ function wireRunsEvents() {
     });
   });
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
-  ui.btnExportAll.addEventListener("click", () => { void handleExport(null, ui.exportStatus, ui.btnExportAll); });
+  ui.btnExportAll.addEventListener("click", () => {
+    if (typeof openBatchExportDialog === "function") openBatchExportDialog();
+    else void handleExport(null, ui.exportStatus, ui.btnExportAll);
+  });
+  if (ui.btnImportSnapshot && ui.snapshotImportFile) {
+    ui.btnImportSnapshot.addEventListener("click", () => { ui.snapshotImportFile.click(); });
+    ui.snapshotImportFile.addEventListener("change", () => {
+      const file = ui.snapshotImportFile.files && ui.snapshotImportFile.files[0];
+      ui.snapshotImportFile.value = "";
+      if (file && typeof handleSnapshotImportFile === "function") void handleSnapshotImportFile(file, ui.exportStatus, ui.btnImportSnapshot);
+    });
+  }
   ui.expsTbody.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
-    if (!el) return;
+    if (!el || el.closest(".col-select, [data-select-exp]")) return;
     const cBtn = el.closest("[data-confirm]");
     if (cBtn) { await runActionTrigger(cBtn, "confirm", cBtn.getAttribute("data-confirm")); return; }
     const aBtn = el.closest("[data-abort]");

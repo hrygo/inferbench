@@ -75,6 +75,7 @@ class TestCliAndSkills(unittest.TestCase):
                 "create_export",
                 "get_export",
                 "download_export",
+                "import_snapshot",
                 "create_study",
                 "aggregate_study",
                 "list_studies",

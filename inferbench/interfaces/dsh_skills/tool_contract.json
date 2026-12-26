@@ -127,13 +127,15 @@
         "confirm",
         "abort",
         "run",
+        "run-environment",
         "run-telemetry",
         "job",
         "wait",
         "run-e2e",
         "export",
         "get-export",
-        "download-export"
+        "download-export",
+        "import-snapshot"
       ]
     },
     "nodes": {
@@ -642,6 +644,14 @@
       "description": "Get immutable run summary and per-stage execution records."
     },
     {
+      "name": "get_run_environment",
+      "method": "GET",
+      "path": "/v1/runs/{run_id}/environment",
+      "cli_subcommand": "run-environment",
+      "skill": "inferbench-operator",
+      "description": "Get the frozen structured environment, topology, inference service launch parameters, and redacted env snapshot for a run."
+    },
+    {
       "name": "get_run_telemetry",
       "method": "GET",
       "path": "/v1/runs/{run_id}/telemetry",
@@ -795,7 +805,71 @@
       "path": "/v1/exports",
       "cli_subcommand": "export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or independent review (supports ?async=true)."
+      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "experiment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "study_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A/B/N Study IDs whose linked arm experiments will be exported."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO-8601 start timestamp filter."
+          },
+          "until": {
+            "type": "string",
+            "description": "ISO-8601 end timestamp filter."
+          },
+          "recent_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Relative lookback window in days (e.g. 7 for the past week)."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "all",
+              "local",
+              "imported"
+            ]
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_study_arms": {
+            "type": "boolean"
+          },
+          "include_handback_compat": {
+            "type": "boolean",
+            "default": true
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return matched experiment/run counts and preview list without writing an archive."
+          }
+        }
+      }
     },
     {
       "name": "get_export",
@@ -812,6 +886,18 @@
       "cli_subcommand": "download-export",
       "skill": "inferbench-operator",
       "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
+    },
+    {
+      "name": "import_snapshot",
+      "method": "POST",
+      "path": "/v1/exports/import",
+      "cli_subcommand": "import-snapshot",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "filename": "optional archive filename (.tar.gz / .tgz)",
+        "conflict_policy": "skip (default, idempotent) | error (atomic 409 on existing experiment_id/run_id)"
+      },
+      "description": "Stream-upload and verify a sanitized offline analysis bundle (handback_v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
     },
     {
       "name": "list_services",
