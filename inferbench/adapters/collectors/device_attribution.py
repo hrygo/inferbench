@@ -27,7 +27,10 @@ _VISIBLE_ENV_KEYS = (
     "ROCR_VISIBLE_DEVICES",
     "ASCEND_RT_VISIBLE_DEVICES",
 )
-_SECRET_ENV_RE = re.compile(r"(TOKEN|SECRET|KEY|PASS|AUTH|CRED|COOKIE)", re.IGNORECASE)
+_SECRET_ENV_RE = re.compile(
+    r"(TOKEN|SECRET|KEY|PASS|PWD|AUTH|CRED|COOKIE|DSN|CERT|PRIVATE|SIGN|SIGNATURE)",
+    re.IGNORECASE,
+)
 _ENV_ALLOW_EXACT = frozenset(
     {
         *_VISIBLE_ENV_KEYS,
@@ -42,7 +45,29 @@ _ENV_ALLOW_EXACT = frozenset(
         "HOST_IP",
     }
 )
-_ENV_ALLOW_PREFIXES = ("VLLM_DP_", "SGLANG_", "MINDIE_", "HCCL_", "LWS_")
+_ENV_ALLOW_PREFIXES = (
+    "VLLM_",
+    "SGLANG_",
+    "MINDIE_",
+    "ASCEND_",
+    "HCCL_",
+    "NCCL_",
+    "RCCL_",
+    "HIP_",
+    "ROCM_",
+    "ROCR_",
+    "CUDA_",
+    "HSA_",
+    "TORCH_",
+    "OMP_",
+    "RAY_",
+    "TRITON_",
+    "FLASHINFER_",
+    "HYGON_",
+    "DTK_",
+    "DCU_",
+    "LWS_",
+)
 
 _DEV_MOUNT_RE = re.compile(r"^/dev/(?:nvidia|davinci|dcu|hcu)(\d+)$")
 _DRI_RENDER_RE = re.compile(r"^/dev/dri/renderD(\d+)$")

@@ -127,13 +127,15 @@
         "confirm",
         "abort",
         "run",
+        "run-environment",
         "run-telemetry",
         "job",
         "wait",
         "run-e2e",
         "export",
         "get-export",
-        "download-export"
+        "download-export",
+        "import-snapshot"
       ]
     },
     "nodes": {
@@ -426,7 +428,7 @@
           },
           "overrides": {
             "type": "object",
-            "description": "Optional per-atom parameter overrides keyed by atom_id (concurrency, num_requests, prompt_tokens, max_tokens, engine, extra_params). Per-atom engine overrides are validated against the atom's full-semantic compatible engines."
+            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, plus dynamic grids (context_lengths, concurrency_steps, prefix_ratios)."
           },
           "target_port": {
             "type": "integer"
@@ -456,10 +458,6 @@
           "sample_scale": {
             "type": "number",
             "description": "Optional independent sample-count multiplier (clamped by AtomStageTemplate.min_requests)."
-          },
-          "overrides": {
-            "type": "object",
-            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, plus dynamic grids (context_lengths, concurrency_steps, prefix_ratios)."
           },
           "execution_policy": {
             "type": "object",
@@ -642,6 +640,14 @@
       "description": "Get immutable run summary and per-stage execution records."
     },
     {
+      "name": "get_run_environment",
+      "method": "GET",
+      "path": "/v1/runs/{run_id}/environment",
+      "cli_subcommand": "run-environment",
+      "skill": "inferbench-operator",
+      "description": "Get the frozen structured environment, topology, inference service launch parameters, and redacted env snapshot for a run."
+    },
+    {
       "name": "get_run_telemetry",
       "method": "GET",
       "path": "/v1/runs/{run_id}/telemetry",
@@ -795,7 +801,71 @@
       "path": "/v1/exports",
       "cli_subcommand": "export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or independent review (supports ?async=true)."
+      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "experiment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "study_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A/B/N Study IDs whose linked arm experiments will be exported."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO-8601 start timestamp filter."
+          },
+          "until": {
+            "type": "string",
+            "description": "ISO-8601 end timestamp filter."
+          },
+          "recent_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Relative lookback window in days (e.g. 7 for the past week)."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "all",
+              "local",
+              "imported"
+            ]
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_study_arms": {
+            "type": "boolean"
+          },
+          "include_handback_compat": {
+            "type": "boolean",
+            "default": true
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return matched experiment/run counts and preview list without writing an archive."
+          }
+        }
+      }
     },
     {
       "name": "get_export",
@@ -812,6 +882,18 @@
       "cli_subcommand": "download-export",
       "skill": "inferbench-operator",
       "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
+    },
+    {
+      "name": "import_snapshot",
+      "method": "POST",
+      "path": "/v1/exports/import",
+      "cli_subcommand": "import-snapshot",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "filename": "optional archive filename (.tar.gz / .tgz)",
+        "conflict_policy": "skip (default, idempotent) | error (atomic 409 on existing experiment_id/run_id)"
+      },
+      "description": "Stream-upload and verify a sanitized offline analysis bundle (handback_v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
     },
     {
       "name": "list_services",
@@ -1129,6 +1211,190 @@
       "cli_subcommand": "platform-upgrade-status",
       "skill": "inferbench-init",
       "description": "Poll Control Plane in-place upgrade status, phase, target version, and rollback diagnostics. Requires an admin token."
+    },
+    {
+      "name": "preview_fleet_export",
+      "method": "POST",
+      "path": "/v1/fleet-exports/preview",
+      "cli_subcommand": "fleet-export-preview",
+      "skill": "inferbench-observability",
+      "description": "Dry-run preview of filtered fleet, service, topology, and long-term telemetry export counts and pruning stats."
+    },
+    {
+      "name": "create_fleet_export",
+      "method": "POST",
+      "path": "/v1/fleet-exports",
+      "cli_subcommand": "fleet-export-create",
+      "skill": "inferbench-observability",
+      "description": "Create a filtered inferbench.fleet_snapshot.v1 tar.gz archive (supports internal_raw with real IPs or redacted mode; always strips credentials)."
+    },
+    {
+      "name": "get_fleet_export",
+      "method": "GET",
+      "path": "/v1/fleet-exports/{export_id}",
+      "cli_subcommand": "fleet-export-status",
+      "skill": "inferbench-observability",
+      "description": "Poll filtered fleet export job status and archive counts."
+    },
+    {
+      "name": "download_fleet_export",
+      "method": "GET",
+      "path": "/v1/fleet-exports/{export_id}/download",
+      "cli_subcommand": "fleet-export-download",
+      "skill": "inferbench-observability",
+      "description": "Stream-download a completed filtered fleet snapshot tar.gz archive."
+    },
+    {
+      "name": "import_offline_snapshot",
+      "method": "POST",
+      "path": "/v1/offline-snapshots/import",
+      "cli_subcommand": "offline-snapshot-import",
+      "skill": "inferbench-observability",
+      "description": "Import an inferbench.fleet_snapshot.v1 tar.gz into a physically isolated read-only mirror.db sandbox."
+    },
+    {
+      "name": "list_offline_snapshots",
+      "method": "GET",
+      "path": "/v1/offline-snapshots",
+      "cli_subcommand": "offline-snapshots",
+      "skill": "inferbench-observability",
+      "description": "List imported offline fleet snapshot mirrors."
+    },
+    {
+      "name": "compare_offline_snapshots",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/compare",
+      "cli_subcommand": "offline-snapshot-compare",
+      "skill": "inferbench-observability",
+      "description": "Read-only diff of two isolated offline fleet snapshots across nodes, services, topology, and long-term telemetry."
+    },
+    {
+      "name": "get_offline_snapshot",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}",
+      "cli_subcommand": "offline-snapshot",
+      "skill": "inferbench-observability",
+      "description": "Fetch metadata for an imported offline fleet snapshot."
+    },
+    {
+      "name": "update_offline_snapshot",
+      "method": "PATCH",
+      "path": "/v1/offline-snapshots/{snapshot_id}",
+      "cli_subcommand": "offline-snapshot-update",
+      "skill": "inferbench-observability",
+      "description": "Update display name or notes for an offline snapshot catalog entry."
+    },
+    {
+      "name": "delete_offline_snapshot",
+      "method": "DELETE",
+      "path": "/v1/offline-snapshots/{snapshot_id}",
+      "cli_subcommand": "offline-snapshot-delete",
+      "skill": "inferbench-observability",
+      "description": "Delete an isolated offline fleet snapshot mirror directory and catalog record."
+    },
+    {
+      "name": "get_offline_overview",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/overview",
+      "cli_subcommand": "offline-overview",
+      "skill": "inferbench-observability",
+      "description": "Read-only overview, precomputed summary, and highlight windows of an offline fleet snapshot."
+    },
+    {
+      "name": "list_offline_nodes",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/nodes",
+      "cli_subcommand": "offline-nodes",
+      "skill": "inferbench-observability",
+      "description": "List filtered compute nodes inside an isolated offline snapshot."
+    },
+    {
+      "name": "get_offline_node_observability",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/observability",
+      "cli_subcommand": "offline-node-observability",
+      "skill": "inferbench-observability",
+      "description": "Fetch runtime card matrix, health summary, and highlight windows for a node in an offline snapshot."
+    },
+    {
+      "name": "get_offline_node_telemetry",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/telemetry",
+      "cli_subcommand": "offline-node-telemetry",
+      "skill": "inferbench-observability",
+      "description": "Query snapshot-anchored long-term 15m/1m/raw telemetry for a node inside an offline snapshot."
+    },
+    {
+      "name": "list_offline_services",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/services",
+      "cli_subcommand": "offline-services",
+      "skill": "inferbench-topology",
+      "description": "List valid logical inference services inside an isolated offline snapshot."
+    },
+    {
+      "name": "get_offline_service",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/services/{service_id}",
+      "cli_subcommand": "offline-service",
+      "skill": "inferbench-topology",
+      "description": "Fetch service detail and scoped runtime telemetry snapshot from an offline snapshot."
+    },
+    {
+      "name": "get_offline_service_telemetry",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/services/{service_id}/telemetry",
+      "cli_subcommand": "offline-service-telemetry",
+      "skill": "inferbench-observability",
+      "description": "Query snapshot-anchored long-term service-level telemetry (HBM/util/KV/cache/queue/retracted) from an offline snapshot."
+    },
+    {
+      "name": "get_offline_global_topology",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/topology/global",
+      "cli_subcommand": "offline-topology-global",
+      "skill": "inferbench-topology",
+      "description": "Fetch frozen filtered global inference cluster topology graph from an offline snapshot."
+    },
+    {
+      "name": "list_offline_topology_changes",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/topology/changes",
+      "cli_subcommand": "offline-topology-changes",
+      "skill": "inferbench-topology",
+      "description": "List topology change events within an offline snapshot."
+    },
+    {
+      "name": "get_offline_node_topology",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/topology",
+      "cli_subcommand": "offline-node-topology",
+      "skill": "inferbench-topology",
+      "description": "Fetch pruned node topology and revisions inside an offline snapshot."
+    },
+    {
+      "name": "list_offline_events",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/events",
+      "cli_subcommand": "offline-events",
+      "skill": "inferbench-observability",
+      "description": "List observability alert events inside an offline snapshot."
+    },
+    {
+      "name": "list_offline_linked_experiments",
+      "method": "GET",
+      "path": "/v1/offline-snapshots/{snapshot_id}/linked-experiments",
+      "cli_subcommand": "offline-linked-experiments",
+      "skill": "inferbench-operator",
+      "description": "List experiments and runs linked to nodes/services inside an offline snapshot."
+    },
+    {
+      "name": "offline_import_auto",
+      "method": "POST",
+      "path": "/v1/offline/import",
+      "cli_subcommand": "offline-import",
+      "skill": "inferbench-observability",
+      "description": "Auto-detect and import an experiment snapshot (inferbench.export.v1), isolated fleet mirror (inferbench.fleet_snapshot.v1), or unified combo bundle linking both."
     }
   ],
   "node_deploy_tools_note": "All 10 node deployment and enrollment tools are accessible via Control Plane HTTP, Web UI, and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `deploy-cancel`, `create-enrollment-code`, `enrollment-codes`, `revoke-enrollment-code`, `delete-node`). Mutating operations require an admin token (personal admin token with is_admin=true or INFERBENCH_CLUSTER_TOKEN); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",

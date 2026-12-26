@@ -66,6 +66,10 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" "$INFERBENCH_CO
 - **共享拓扑写保护**：刷新拓扑与上报拓扑仅接受管理员 Token；普通使用者只读查询即可。
 - **变更必审计**：A/B 对比前若 `topology-changes` 显示目标服务在实验窗口内发生过 revision 变更，必须告知用户并重新确认基准一致性。
 
-## 5. 参考速查
+## 5. 离线镜像中的服务与拓扑只读查询
+
+- 独立只读命名空间（物理隔离于生产表）：`GET /v1/offline-snapshots/{snapshot_id}/services`、`GET /v1/offline-snapshots/{snapshot_id}/services/{service_id}`、`GET /v1/offline-snapshots/{snapshot_id}/topology/global`、`GET /v1/offline-snapshots/{snapshot_id}/topology/changes`、`GET /v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/topology`（CLI：`offline-services` / `offline-service` / `offline-topology-global` / `offline-topology-changes` / `offline-node-topology`）。
+
+## 6. 参考速查
 
 - 拓扑快照字段、变更事件语义与规划防错对照表：[references/topology-schema-and-parsers.md](references/topology-schema-and-parsers.md)

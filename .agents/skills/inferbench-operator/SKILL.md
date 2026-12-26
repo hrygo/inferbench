@@ -109,7 +109,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
     "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"
   ```
-- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`export --async`、`get-export`、`download-export`。
+- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`run-environment --run-id <id>`、`export --async`、`get-export`、`download-export`、`import-snapshot --file <path>`（支持将导出的 `handback_v2` 快照重新导入任意控制面离线分析）。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
@@ -117,6 +117,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 - **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
 - **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；HTTP 对等入口为 `inferbench api study-create|study-aggregate|study-validate|study-preflight|study-confirm|study-resume|study-scorecard|study-select-winner|study-finals|study-s4|study-promote|study-rollback` 等 21 个 Study 动作（`X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
+- **算力/服务/拓扑离线镜像关联实验**：查询已导入离线镜像内关联的实验记录使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments`（CLI：`inferbench api offline-linked-experiments --snapshot-id <sid>`），该数据物理隔离于生产运行态表。
 
 ## 3. 体系级强制红线
 
@@ -130,4 +131,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 - 端到端无 UI 场景剧本与 8 视图 Web UI ↔ Agent CLI 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 78 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 89 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

@@ -556,6 +556,8 @@ class Experiment:
     confirmed_at: str | None = None
     finished_at: str | None = None
     owner_name: str = ""
+    origin: str = "local"
+    import_meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -569,6 +571,8 @@ class Experiment:
             "confirmed_at": self.confirmed_at,
             "finished_at": self.finished_at,
             "owner_name": self.owner_name,
+            "origin": self.origin,
+            "import_meta": dict(self.import_meta),
         }
 
 

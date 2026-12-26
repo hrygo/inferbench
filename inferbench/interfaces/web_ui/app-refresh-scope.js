@@ -21,6 +21,7 @@ function resolveSseRefreshScope(typeValue) {
   if (type === "topology_changed" || type === "topology_refreshed") return "topology";
   if (type === "observability_alert") return "alert";
   if (type === "export_created" || type === "export_reconciled") return "export";
+  if (type === "snapshot_imported") return "experiment";
   if (type === "safety_gate_tripped" || type === "job_reconciled" || type.startsWith("stage_") || type.startsWith("experiment_") || type === "run_started" || type === "run_finished") return "experiment";
   if (type === "preflight_collected" || type === "agent_package_uploaded" || type.startsWith("enrollment_code_") || type.startsWith("node_") || type.startsWith("lease_")) return "node";
   if (type.startsWith("service_") || type === "services_synced") return "service";
@@ -70,6 +71,10 @@ function scheduleScopedServiceRefresh() {
 }
 
 function scheduleScopedRefresh(parsed) {
+  // Complete SSE isolation: production live events never mutate offline snapshot views.
+  if (typeof state === "object" && state && String(state.view || "").startsWith("offline-")) {
+    return "offline_isolated";
+  }
   const ev = parsed || {};
   const scope = resolveSseRefreshScope(ev.type);
   if (scope === "experiment") {

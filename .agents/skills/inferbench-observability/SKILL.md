@@ -64,6 +64,11 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Typ
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。
 
-## 5. 参考速查
+## 5. 筛选导出与全隔离离线镜像（所有已登录用户）
+
+- **筛选导出**：`POST /v1/fleet-exports/preview`、`POST /v1/fleet-exports`、`GET /v1/fleet-exports/{export_id}`、`GET /v1/fleet-exports/{export_id}/download`（CLI：`fleet-export-preview` / `fleet-export-create` / `fleet-export-status` / `fleet-export-download`）。支持 `internal_raw`（保留真实 IP，强制剥离凭据）与 `redacted` 脱敏模式，仅导有效筛选节点、推理服务及长期节点/服务级指标。
+- **离线导入与只读查询**：统一智能导入 `POST /v1/offline/import`（CLI：`offline-import`，自动识别实验快照 / 算力镜像 / 单文件组合包并双向关联）；专用端点 `POST /v1/offline-snapshots/import`、`GET /v1/offline-snapshots`、`GET /v1/offline-snapshots/compare`、`GET/PATCH/DELETE /v1/offline-snapshots/{snapshot_id}`、`overview` / `nodes` / `nodes/{node_id}/observability` / `nodes/{node_id}/telemetry` / `services/{service_id}/telemetry` / `events`（CLI：`offline-snapshot-*` / `offline-overview` / `offline-nodes` / `offline-node-observability` / `offline-node-telemetry` / `offline-service-telemetry` / `offline-events`）。导入数据落入物理隔离只读 `mirror.db`，绝不混入生产表。
+
+## 6. 参考速查
 
 - 时间窗口/粒度参数、告警分级与 HBM/KV/retracted 排障决策树：[references/telemetry-and-alerts.md](references/telemetry-and-alerts.md)

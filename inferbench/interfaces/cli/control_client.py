@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from inferbench.interfaces.cli.offline_http_client import OfflineSnapshotHttpClientMixin
 from inferbench.interfaces.cli.study_http_client import StudyHttpClientMixin
 
 
@@ -90,7 +91,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     return merged
 
 
-class ControlPlaneHttpClient(StudyHttpClientMixin):
+class ControlPlaneHttpClient(StudyHttpClientMixin, OfflineSnapshotHttpClientMixin):
     """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(
@@ -655,6 +656,9 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     def get_run(self, run_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/runs/{urllib.parse.quote(run_id)}")
 
+    def get_run_environment(self, run_id: str) -> dict[str, Any]:
+        return self.request_json("GET", f"/v1/runs/{urllib.parse.quote(run_id)}/environment")
+
     def get_run_telemetry(
         self,
         run_id: str,
@@ -730,6 +734,23 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
 
     def download_export(self, export_id: str, output_path: Path) -> Path:
         return self.download_file(f"/v1/exports/{urllib.parse.quote(export_id)}/download", output_path)
+
+    def import_snapshot(
+        self,
+        file_path: Path,
+        *,
+        conflict_policy: str = "skip",
+        filename: str | None = None,
+    ) -> dict[str, Any]:
+        src = Path(file_path)
+        target_name = (filename or src.name).strip()
+        qs = urllib.parse.urlencode({"filename": target_name, "conflict_policy": conflict_policy})
+        return self.upload_file_stream(
+            f"/v1/exports/import?{qs}",
+            src,
+            extra_headers={"X-Filename": target_name},
+            timeout_sec=600.0,
+        )
 
     def run_e2e_unattended(
         self,
