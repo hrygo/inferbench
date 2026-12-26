@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 全栈观测"
-  short_description: "集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、进程指纹与告警事件"
+  short_description: "全栈实时观测、筛选导出、统一智能导入、隔离离线镜像分析与双快照对比"

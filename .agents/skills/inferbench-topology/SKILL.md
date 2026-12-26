@@ -1,6 +1,6 @@
 ---
 name: inferbench-topology
-description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件互连/NUMA、K8s 容器、多端口 PID 聚合、SGLang/vLLM/MindIE 并行策略 TP/PP/DP/EP、PD 角色、KV 传输后端与 bootstrap 端口），并审计拓扑不可变 revision 变更事件。在实验规划前确认真实部署形态、排查角色/端点漂移或脱离 Web UI 操作拓扑视图时使用；不负责 SSH 部署节点（转 $inferbench-fleet）或实时曲线采样（转 $inferbench-observability）。
+description: 查询与刷新 InferBench 节点及集群推理拓扑图（硬件互连/NUMA、K8s 容器、多端口 PID 聚合、SGLang/vLLM/MindIE 并行策略 TP/PP/DP/EP、PD 角色、KV 传输后端与 bootstrap 端口）、审计拓扑不可变 revision 变更事件，并支持在物理隔离离线镜像中只读查询服务明细、全局/节点拓扑与变更历史。在实验规划前确认真实部署形态、排查角色/端点漂移或离线镜像拓扑审计时使用；不负责 SSH 部署节点（转 $inferbench-fleet）或实时/离线遥测曲线与导出导入（转 $inferbench-observability）。
 ---
 
 # InferBench 自动推理拓扑发现与变更治理

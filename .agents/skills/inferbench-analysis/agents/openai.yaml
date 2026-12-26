@@ -1,3 +1,3 @@
 interface:
   display_name: "InferBench 离线分析"
-  short_description: "证据仓入库、Vault 净化、S0/500 题判分/TP4 离线分析与 v2 发布（性能口径/失败分诊转 loadgen/qa）"
+  short_description: "handback_v2 证据仓/判分/v2 发布及 fleet_mirror/unified_bundle 离线双轨路由"

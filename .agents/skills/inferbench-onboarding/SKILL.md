@@ -34,7 +34,7 @@ Use this skill when a new operator or local AI agent joins an existing InferBenc
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
    ```
    Once `GET /v1/me` returns your username and `role` (`user` or `admin`), your local AI agent can use the installed skills directly against the Remote API without installing any local `inferbench` CLI:
-   - **`role == "user"` (`is_admin == false`)**: Proceed directly to `$inferbench-operator` (single runs), `$inferbench-study` (multi-arm A/B/N studies), `$inferbench-observability` / `$inferbench-topology` (read-only checks), or `$inferbench-analysis` (offline `handback_v2` analysis).
+   - **`role == "user"` (`is_admin == false`)**: Proceed directly to `$inferbench-operator` (single runs), `$inferbench-study` (multi-arm A/B/N studies), `$inferbench-observability` / `$inferbench-topology` (read-only checks, filtered fleet export, unified smart import via `/v1/offline/import`, and isolated offline mirror analysis/diff), or `$inferbench-analysis` (offline `handback_v2` analysis).
    - **`role == "admin"` (`is_admin == true`)**: If `GET /v1/nodes` shows no remote compute nodes yet, proceed to `$inferbench-fleet` for guided zero-friction node onboarding; use `$inferbench-admin` to issue personal tokens and `$inferbench-init` for Control Plane upgrades.
 
 See [references/onboarding-guide.md](references/onboarding-guide.md) for environment persistence, loopback-address checks, and troubleshooting.

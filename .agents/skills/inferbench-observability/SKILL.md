@@ -1,6 +1,6 @@
 ---
 name: inferbench-observability
-description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件，以及远程启停节点后台遥测采样器。在压测护航、异常排障、HBM/KV 压力诊断或脱离 Web UI 监控运行时使用；不负责拓扑图拼接（转 $inferbench-topology）或离线归档分析（转 $inferbench-analysis）。
+description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件、远程启停节点采样器，并执行集群/服务/拓扑筛选导出（fleet_mirror / unified_bundle）、统一智能导入（/v1/offline/import）、物理隔离离线镜像遥测查询与双快照对比。在压测护航、异常排障、离线镜像导出导入或跨快照对比时使用；不负责生产拓扑图拼接（转 $inferbench-topology）或 handback_v2 本地证据仓入库判分（转 $inferbench-analysis）。
 ---
 
 # InferBench 全栈可观测性与压测护航

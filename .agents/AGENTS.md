@@ -21,7 +21,7 @@ flowchart TD
     StillMissing -- 否 --> ProbeMe
     CheckEnv -- 是 --> ProbeMe["调用 GET /v1/me 识别 role 与 is_admin"]
     ProbeMe --> Role{"is_admin == true?"}
-    Role -- 否: 普通用户 user --> UserPath["完整实验闭环能力<br/>观测 / 压测 / A-B-N Study / QA分诊 / 离线分析<br/>不具备节点管理与用户管理, 越权前置拦截"]
+    Role -- 否: 普通用户 user --> UserPath["完整实验闭环能力<br/>观测 / 压测 / A-B-N Study / QA分诊 / 离线镜像与分析<br/>不具备节点管理与用户管理, 越权前置拦截"]
     Role -- 是: 管理员 admin --> CheckNodes{"GET /v1/nodes 是否无远程算力节点?"}
     CheckNodes -- 是: 首次/空集群 --> AdminGuide["主动进入零摩擦引导式节点纳管<br/>inferbench-fleet -> topology/observability 摸底"]
     CheckNodes -- 否: 已有节点 --> AdminPath["完整实验闭环 + 管理员专属能力<br/>用户与Token管理 / 节点纳管与OTA / 控制面升级维护"]
@@ -42,7 +42,7 @@ flowchart TD
   set -a; source ~/.config/inferbench/client.env; set +a
   ```
 - **自然角色识别（`GET /v1/me`）**：`curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/me"`，按 `role`（`admin` / `user`）与 `is_admin` 自动切换权限边界：
-  - **普通用户（`role == "user"`）**：具备**完整实验闭环能力**——集群与服务只读感知、单次/配方压测、多臂 A/B/N 对照实验（Study）、导出 `handback_v2`、QA 故障分诊与口径核验、离线分析与证据仓入库发布；**仅不具备「用户/Token 管理」与「节点/平台管理」两类管理权限**（含节点纳管/部署/OTA/删除、服务注册变更、拓扑强制刷新、采样器启停、控制面安装/升级及干预他人实验）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
+  - **普通用户（`role == "user"`）**：具备**完整实验闭环能力**——集群与服务只读感知、单次/配方压测、多臂 A/B/N 对照实验（Study）、导出 `handback_v2` 与算力/服务/拓扑筛选包（`fleet_mirror` / `unified_bundle`）、统一智能导入（`POST /v1/offline/import`）与物理隔离离线镜像分析/对比、QA 故障分诊与口径核验、离线分析与证据仓入库发布；**仅不具备「用户/Token 管理」与「节点/平台管理」两类管理权限**（含节点纳管/部署/OTA/删除、服务注册变更、拓扑强制刷新、采样器启停、控制面安装/升级及干预他人实验）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
   - **管理员（`role == "admin"`）**：在普通用户完整实验闭环能力之上，叠加**用户/Token 管理**与**算力节点及控制面全生命周期治理**；管理员个人 Token（`is_admin == true`）与 `INFERBENCH_CLUSTER_TOKEN` 均可调用管理 API。
 
 ## 2. 场景化 Skills 组合编排图
@@ -71,9 +71,10 @@ flowchart LR
     Sense["inferbench-topology<br/>+ inferbench-observability<br/>实时核验节点/模型/HBM基线"] --> Choose{"实验形态"}
     Choose -- 单次/配方压测 --> Single["inferbench-operator<br/>+ inferbench-loadgen<br/>compose/plan -> 人工确认 -> run-e2e"]
     Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study -> preflight -> 门禁执行 -> 记分卡/采纳"]
-    Single --> Export["导出脱敏 handback_v2<br/>POST /v1/exports"]
+    Single --> Export["双轨脱敏导出<br/>POST /v1/exports (handback_v2)<br/>POST /v1/fleet-exports (fleet_mirror / unified_bundle)"]
     Study --> Export
     Export --> Post{"后续目标"}
+    Post -- 离线镜像入库与双快照对比 --> Mirror["inferbench-observability + topology<br/>POST /v1/offline/import -> 隔离镜像分析/对比"]
     Post -- 口径复核 / 失败归因 --> Diag["inferbench-loadgen (指标口径)<br/>+ inferbench-qa (ErrorEnvelope分诊)"]
     Post -- 判分 / 入仓 / 摘要发布 --> Analysis["inferbench-analysis<br/>Vault入仓 / 500题判分 / v2摘要"]
 ```

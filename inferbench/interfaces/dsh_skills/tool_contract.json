@@ -1218,7 +1218,115 @@
       "path": "/v1/fleet-exports/preview",
       "cli_subcommand": "fleet-export-preview",
       "skill": "inferbench-observability",
-      "description": "Dry-run preview of filtered fleet, service, topology, and long-term telemetry export counts and pruning stats."
+      "description": "Dry-run preview of filtered fleet, service, topology, and long-term telemetry export counts and pruning stats.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_cluster": {
+            "type": "string",
+            "default": "production"
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty means all eligible nodes in scope."
+          },
+          "vendors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_offline_nodes": {
+            "type": "boolean",
+            "default": false
+          },
+          "service_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty means no service filter (all active services)."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_stale_services": {
+            "type": "boolean",
+            "default": false
+          },
+          "window": {
+            "type": "string",
+            "default": "30d"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "telemetry_preset": {
+            "type": "string",
+            "enum": [
+              "high_value",
+              "long_term_summary",
+              "full_window"
+            ],
+            "default": "high_value"
+          },
+          "focus_1m_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "default": 7
+          },
+          "sensitivity_mode": {
+            "type": "string",
+            "enum": [
+              "internal_raw",
+              "redacted"
+            ],
+            "default": "internal_raw"
+          },
+          "include_linked_experiments": {
+            "type": "boolean",
+            "default": true
+          },
+          "embed_linked_experiments_bundle": {
+            "type": "boolean",
+            "default": false,
+            "description": "Embed linked local experiments bundle (disabled in redacted mode)."
+          },
+          "thresholds": {
+            "type": "object",
+            "properties": {
+              "hbm_peak_pct": {
+                "type": "number",
+                "default": 85.0
+              },
+              "kv_cache_pct": {
+                "type": "number",
+                "default": 80.0
+              }
+            }
+          }
+        }
+      }
     },
     {
       "name": "create_fleet_export",
@@ -1226,7 +1334,118 @@
       "path": "/v1/fleet-exports",
       "cli_subcommand": "fleet-export-create",
       "skill": "inferbench-observability",
-      "description": "Create a filtered inferbench.fleet_snapshot.v1 tar.gz archive (supports internal_raw with real IPs or redacted mode; always strips credentials)."
+      "description": "Create a filtered inferbench.fleet_snapshot.v1 tar.gz archive (supports internal_raw with real IPs or redacted mode; always strips credentials).",
+      "query_params": {
+        "async": "true (default, background job) | false (synchronous)"
+      },
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "source_cluster": {
+            "type": "string",
+            "default": "production"
+          },
+          "display_name": {
+            "type": "string",
+            "default": ""
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty means all eligible nodes in scope."
+          },
+          "vendors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_offline_nodes": {
+            "type": "boolean",
+            "default": false
+          },
+          "service_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Empty means no service filter (all active services)."
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_stale_services": {
+            "type": "boolean",
+            "default": false
+          },
+          "window": {
+            "type": "string",
+            "default": "30d"
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "telemetry_preset": {
+            "type": "string",
+            "enum": [
+              "high_value",
+              "long_term_summary",
+              "full_window"
+            ],
+            "default": "high_value"
+          },
+          "focus_1m_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "default": 7
+          },
+          "sensitivity_mode": {
+            "type": "string",
+            "enum": [
+              "internal_raw",
+              "redacted"
+            ],
+            "default": "internal_raw"
+          },
+          "include_linked_experiments": {
+            "type": "boolean",
+            "default": true
+          },
+          "embed_linked_experiments_bundle": {
+            "type": "boolean",
+            "default": false,
+            "description": "Embed linked local experiments bundle (disabled in redacted mode)."
+          },
+          "thresholds": {
+            "type": "object",
+            "properties": {
+              "hbm_peak_pct": {
+                "type": "number",
+                "default": 85.0
+              },
+              "kv_cache_pct": {
+                "type": "number",
+                "default": 80.0
+              }
+            }
+          }
+        }
+      }
     },
     {
       "name": "get_fleet_export",
@@ -1250,7 +1469,14 @@
       "path": "/v1/offline-snapshots/import",
       "cli_subcommand": "offline-snapshot-import",
       "skill": "inferbench-observability",
-      "description": "Import an inferbench.fleet_snapshot.v1 tar.gz into a physically isolated read-only mirror.db sandbox."
+      "description": "Stream-upload raw binary (.tar.gz via --data-binary, Content-Type: application/octet-stream, X-Filename) of an inferbench.fleet_snapshot.v1 archive into a physically isolated read-only mirror.db sandbox.",
+      "query_params": {
+        "filename": "optional archive filename (.tar.gz / .tgz); also accepted via X-Filename header",
+        "conflict_policy": "skip (default, idempotent) | error (409 on duplicate SHA-256) | allow_duplicate",
+        "display_name": "optional override display name for imported offline mirror",
+        "source_cluster": "optional override source cluster label",
+        "notes": "optional notes for imported offline mirror"
+      }
     },
     {
       "name": "list_offline_snapshots",
@@ -1266,7 +1492,11 @@
       "path": "/v1/offline-snapshots/compare",
       "cli_subcommand": "offline-snapshot-compare",
       "skill": "inferbench-observability",
-      "description": "Read-only diff of two isolated offline fleet snapshots across nodes, services, topology, and long-term telemetry."
+      "description": "Read-only diff of two isolated offline fleet snapshots across nodes, services, topology, and long-term telemetry.",
+      "query_params": {
+        "left": "required baseline snapshot_id",
+        "right": "required candidate snapshot_id"
+      }
     },
     {
       "name": "get_offline_snapshot",
@@ -1282,7 +1512,18 @@
       "path": "/v1/offline-snapshots/{snapshot_id}",
       "cli_subcommand": "offline-snapshot-update",
       "skill": "inferbench-observability",
-      "description": "Update display name or notes for an offline snapshot catalog entry."
+      "description": "Update display name or notes for an offline snapshot catalog entry.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "display_name": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      }
     },
     {
       "name": "delete_offline_snapshot",
@@ -1322,7 +1563,14 @@
       "path": "/v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/telemetry",
       "cli_subcommand": "offline-node-telemetry",
       "skill": "inferbench-observability",
-      "description": "Query snapshot-anchored long-term 15m/1m/raw telemetry for a node inside an offline snapshot."
+      "description": "Query snapshot-anchored long-term 15m/1m/raw telemetry for a node inside an offline snapshot.",
+      "query_params": {
+        "window": "all (default, snapshot-anchored) | 1h | 6h | 24h | 7d | 30d",
+        "since_ts_ns": "optional explicit start timestamp in epoch nanoseconds",
+        "until_ts_ns": "optional explicit end timestamp in epoch nanoseconds",
+        "granularity": "auto (default: <=7d prefers 1m->15m->raw; >7d prefers 15m->1m->raw) | 15m | 1m | raw",
+        "limit": "max sampled points (10..2000, default 360)"
+      }
     },
     {
       "name": "list_offline_services",
@@ -1346,7 +1594,14 @@
       "path": "/v1/offline-snapshots/{snapshot_id}/services/{service_id}/telemetry",
       "cli_subcommand": "offline-service-telemetry",
       "skill": "inferbench-observability",
-      "description": "Query snapshot-anchored long-term service-level telemetry (HBM/util/KV/cache/queue/retracted) from an offline snapshot."
+      "description": "Query snapshot-anchored long-term service-level telemetry (HBM/util/KV/cache/queue/retracted) from an offline snapshot.",
+      "query_params": {
+        "window": "all (default, snapshot-anchored) | 1h | 6h | 24h | 7d | 30d",
+        "since_ts_ns": "optional explicit start timestamp in epoch nanoseconds",
+        "until_ts_ns": "optional explicit end timestamp in epoch nanoseconds",
+        "granularity": "auto (default: <=7d prefers 1m->15m->raw; >7d prefers 15m->1m->raw) | 15m | 1m | raw",
+        "limit": "max sampled points (10..2000, default 360)"
+      }
     },
     {
       "name": "get_offline_global_topology",
@@ -1362,7 +1617,11 @@
       "path": "/v1/offline-snapshots/{snapshot_id}/topology/changes",
       "cli_subcommand": "offline-topology-changes",
       "skill": "inferbench-topology",
-      "description": "List topology change events within an offline snapshot."
+      "description": "List topology change events within an offline snapshot.",
+      "query_params": {
+        "node_id": "optional node_id filter",
+        "limit": "max events (1..500, default 100)"
+      }
     },
     {
       "name": "get_offline_node_topology",
@@ -1378,7 +1637,12 @@
       "path": "/v1/offline-snapshots/{snapshot_id}/events",
       "cli_subcommand": "offline-events",
       "skill": "inferbench-observability",
-      "description": "List observability alert events inside an offline snapshot."
+      "description": "List observability alert events inside an offline snapshot.",
+      "query_params": {
+        "node_id": "optional node_id filter",
+        "severity": "optional severity filter (info|warn|critical)",
+        "limit": "max events (1..1000, default 200)"
+      }
     },
     {
       "name": "list_offline_linked_experiments",
@@ -1386,7 +1650,10 @@
       "path": "/v1/offline-snapshots/{snapshot_id}/linked-experiments",
       "cli_subcommand": "offline-linked-experiments",
       "skill": "inferbench-operator",
-      "description": "List experiments and runs linked to nodes/services inside an offline snapshot."
+      "description": "List experiments and runs linked to nodes/services inside an offline snapshot.",
+      "query_params": {
+        "service_id": "optional service_id filter"
+      }
     },
     {
       "name": "offline_import_auto",
@@ -1394,7 +1661,14 @@
       "path": "/v1/offline/import",
       "cli_subcommand": "offline-import",
       "skill": "inferbench-observability",
-      "description": "Auto-detect and import an experiment snapshot (inferbench.export.v1), isolated fleet mirror (inferbench.fleet_snapshot.v1), or unified combo bundle linking both."
+      "description": "Stream-upload raw binary (.tar.gz via --data-binary, Content-Type: application/octet-stream, X-Filename) to auto-detect and import an experiment snapshot (inferbench.export.v1), isolated fleet mirror (inferbench.fleet_snapshot.v1), or unified combo bundle linking both.",
+      "query_params": {
+        "filename": "optional archive filename (.tar.gz / .tgz); also accepted via X-Filename header",
+        "conflict_policy": "skip (default, idempotent) | error (409 on duplicate SHA-256) | allow_duplicate",
+        "display_name": "optional override display name for imported offline mirror",
+        "source_cluster": "optional override source cluster label",
+        "notes": "optional notes for imported offline mirror"
+      }
     }
   ],
   "node_deploy_tools_note": "All 10 node deployment and enrollment tools are accessible via Control Plane HTTP, Web UI, and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `deploy-cancel`, `create-enrollment-code`, `enrollment-codes`, `revoke-enrollment-code`, `delete-node`). Mutating operations require an admin token (personal admin token with is_admin=true or INFERBENCH_CLUSTER_TOKEN); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
