@@ -20,11 +20,11 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 | Day-0 选包与安装、控制面原地升级与回滚：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、`/v1/system/platform-upgrade`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health` + 两架构种子 `agent-packages` 均非空；非完整形态按技能内验收表执行 |
 | 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `deploy-status.package_name` 匹配目标架构且 `agent_verified=true`；`inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
+| `remote`/`local_agent` × 四引擎选型、24 Profile / 25 原子 / 8 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
 | 已有实验导出快照的事后诊断：逐请求 trace 并发/吞吐/延迟口径复核、warmup/intensity/goodput 核对与 ErrorEnvelope/外部引擎失败归因 | `$inferbench-loadgen`（指标口径）+ `$inferbench-qa`（失败分诊）；需入库/判分时加 `$inferbench-analysis` | 先复算 trace 口径与失败分层，输出脱敏证据表（客户端 in-flight/请求错误 + 服务端 running/queue）与口径复算结果 |
 | 多臂 A/B/N 对照实验（Study）：从实验想法或完整实验方案 Markdown 交互式追问并创建 Study、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `$inferbench-study` | 通过 `study-validate` 的 DRAFT Study 或完整记分卡/采纳结论 |
-| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 实时指标/事件核对结论 |
-| 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | `topology-global` / `topology-changes` 证据 |
+| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件，以及算力/服务/拓扑筛选导出（`fleet_mirror`/`unified_bundle`）、统一智能导入（`/v1/offline/import`）、隔离离线镜像查询与双快照对比 | `$inferbench-observability` | 实时指标/事件核对结论或隔离离线镜像分析/对比报告 |
+| 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件，以及离线镜像只读服务/拓扑查询 | `$inferbench-topology` | `topology-global` / `topology-changes` 或离线拓扑证据 |
 | 8 资产发行物完整性、回归门禁、canonical `build-kit --artifact-profile agent` 与 `installer` 两阶段构建、内嵌 Agent 原始字节一致与双方向异构交付验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `$inferbench-qa` | 门禁日志 + `SHA256SUMS` / manifest / `verify_cross_arch_agent_delivery.sh` / QEMU 容器 E2E 证据 |
 | `handback_v2` 解包、Vault/Warehouse 入库、S0/500 题智能判分/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | `warehouse inspect` / `evidence verify` / `publication export --dry-run` |
 
@@ -58,7 +58,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
    inferbench api topology-global
    inferbench api models --node-id <node_id>
    ```
-3. **复用优先规划**（19 个内置原子实验 / 10 大类 / 7 套场景配方 / 5 套 `init-spec` 预设）：
+3. **复用优先规划**（25 个内置原子实验 / 11 大类 / 8 套场景配方 / 5 套 `init-spec` 预设）：
    ```bash
    # 本机 CLI（可选）：
    inferbench api atoms
@@ -79,7 +79,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
      "$INFERBENCH_CONTROL_URL/v1/experiments/plan"
    ```
    规划会以共享模式登记目标节点占用，其他用户仍可继续规划同一节点；确认执行时控制面一次性独占计划内全部节点，忙时返回带占用者显示名的冲突并保留草稿。
-   7 套场景配方：`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`、`reasoning_model_eval`、`soak_24h_unattended`。
+   8 套场景配方：`quick_onboarding_check`、`coding_agent_full_suite`、`speculative_rollout_gate`、`long_ctx_chunked_tuning`、`production_goodput_sizing`、`reasoning_model_eval`、`soak_24h_unattended`、`pd_disaggregated_tuning`。
 4. **硬门禁**：向用户完整展示阶段矩阵（`node_id`、`load_mode`、`engine`、`semantic_scope`、`engine_selection_reason`、`profile`、`model`、`concurrency`、`num_requests`、预估耗时）与 `warnings`（若存在 `semantic_scope=generic` 阶段必须明示其不可判为原子语义 `PASS`），**等待明确人工确认后再执行**。
 
 ### 阶段二：确认后（无人值守闭环 → 观测 → 异步导出）
@@ -117,7 +117,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 - **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
 - **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；HTTP 对等入口为 `inferbench api study-create|study-aggregate|study-validate|study-preflight|study-confirm|study-resume|study-scorecard|study-select-winner|study-finals|study-s4|study-promote|study-rollback` 等 21 个 Study 动作（`X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
-- **算力/服务/拓扑离线镜像关联实验**：查询已导入离线镜像内关联的实验记录使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments`（CLI：`inferbench api offline-linked-experiments --snapshot-id <sid>`），该数据物理隔离于生产运行态表。
+- **算力/服务/拓扑离线镜像导出与导入闭环**：导出筛选包/单文件组合包（`fleet-export-preview` / `fleet-export-create`）、统一智能导入（`offline-import`）与双快照对比路由 `$inferbench-observability`；查询离线镜像内关联实验使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments[?service_id=<svc_id>]`（CLI：`inferbench api offline-linked-experiments --snapshot-id <sid> [--service-id <svc_id>]`），该数据物理隔离于生产运行态表。
 
 ## 3. 体系级强制红线
 
@@ -131,4 +131,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 - 端到端无 UI 场景剧本与 8 视图 Web UI ↔ Agent CLI 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 89 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 112 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

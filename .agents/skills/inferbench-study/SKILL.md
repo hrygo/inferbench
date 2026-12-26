@@ -57,7 +57,7 @@ inferbench api atoms
 3. **Track / Wave / Arm 矩阵**：
    - 每个臂唯一 `label`、`role`（`control` / `challenger` / `quality_anchor` / `finalist`）、`service_id`、`engine`、`cli_params`、`effective_server_info`、可选 `parent_label` / `parent_ref`、`purpose`、`expected_goal`。
 4. **测试套件（`suite_spec`）**：
-   - `atoms`（来自 19 个内置原子实验，非空）、`replicates`（`>= 1`，如需 Bootstrap 置信区间建议 `>= 3`）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
+   - `atoms`（来自 25 个内置原子实验，非空）、`replicates`（`>= 1`，如需 Bootstrap 置信区间建议 `>= 3`）、`warmup_requests`（默认 `8`）、`ignore_eos_perf`（默认 `true`）、`max_tokens_by_atom`、`rounds_by_atom`、`prompt_seed`。
 5. **护栏策略（`guardrail_policy`，只紧不松）**：
    - `p0_safety_floor`：不得放宽系统底层数值底线（`error_count_max=0`、`retracted_delta_max=0`、`ttft_gt_120s_count_max=0`、`hbm_peak_pct_max <= 92.0`、`ram_peak_pct_max <= 85.0`）。
    - `expected_retractions`（顶层，默认 `null`）：`null` 按各臂 profile 推导（`kv_cache_eviction_thrash` 的 `retracted_delta` 仅记录，不判 P0 FAIL）；`true` 显式声明其他驱逐实验为预期回退；`false` 显式恢复严格零回退门禁。

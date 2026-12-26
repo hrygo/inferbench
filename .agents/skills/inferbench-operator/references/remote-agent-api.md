@@ -71,9 +71,24 @@ curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
   -d '{"experiment_ids":["<exp_id>"]}' "$BASE/v1/exports?async=true"
 curl -sS -H "$AUTH" "$BASE/v1/exports/<export_id>"
 curl -sS -H "$AUTH" -OJ "$BASE/v1/exports/<export_id>/download"
+
+# 6) 筛选导出算力/服务/拓扑离线镜像（或单文件组合包）→ 统一智能导入 → 隔离只读分析与对比
+curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"source_cluster":"prod-a","window":"30d","telemetry_preset":"high_value","sensitivity_mode":"internal_raw","embed_linked_experiments_bundle":true}' \
+  "$BASE/v1/fleet-exports/preview"
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" -H "Content-Type: application/json" \
+  -d '{"source_cluster":"prod-a","window":"30d","telemetry_preset":"high_value","sensitivity_mode":"internal_raw","embed_linked_experiments_bundle":true}' \
+  "$BASE/v1/fleet-exports?async=true"
+curl -sS -H "$AUTH" -o ./fleet_mirror.tar.gz "$BASE/v1/fleet-exports/<export_id>/download"
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
+  -H "X-Filename: fleet_mirror.tar.gz" -H "Content-Type: application/octet-stream" \
+  --data-binary @./fleet_mirror.tar.gz \
+  "$BASE/v1/offline/import?filename=fleet_mirror.tar.gz&conflict_policy=skip"
+curl -sS -H "$AUTH" "$BASE/v1/offline-snapshots/<sid>/overview"
+curl -sS -H "$AUTH" "$BASE/v1/offline-snapshots/compare?left=<sid_left>&right=<sid_right>"
 ```
 
-异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。
+异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）；离线镜像更新/删除（`PATCH`/`DELETE /v1/offline-snapshots/<sid>`）仅限导入者或管理员。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。
 
 ## 4. 冲突与错误语义
 
