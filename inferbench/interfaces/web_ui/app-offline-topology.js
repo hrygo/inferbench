@@ -102,6 +102,7 @@ async function loadOfflineTopologyView() {
       (edgeRows || '<tr><td colspan="6">无跨节点连接边</td></tr>') + '</tbody></table>' +
       '<h4>窗口内拓扑变更事件</h4>' + chgHtml;
   } catch (err) {
+    if (viewSeq !== _offTopoViewSeq) return;
     host.innerHTML = '<div class="muted-note">加载离线集群拓扑失败：' + _offEsc(err.message || err) + '</div>';
   }
 }

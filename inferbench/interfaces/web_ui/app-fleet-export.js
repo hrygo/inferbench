@@ -107,6 +107,9 @@ function _syncFleetExportSensitivityUi() {
 function openFleetExportDialog() {
   const dlg = $("fleet-export-dialog");
   if (!dlg) return;
+  if (fleetExportState.pollTimer) { window.clearTimeout(fleetExportState.pollTimer); fleetExportState.pollTimer = 0; }
+  if (fleetExportState.previewTimer) { window.clearTimeout(fleetExportState.previewTimer); fleetExportState.previewTimer = 0; }
+  if (fleetExportState.previewAbort) { try { fleetExportState.previewAbort.abort(); } catch (_e) {} fleetExportState.previewAbort = null; }
   fleetExportState.selectedNodes.clear();
   fleetExportState.selectedServices.clear();
   fleetExportState.nodesTouched = false;
@@ -118,11 +121,24 @@ function openFleetExportDialog() {
   const prevBox = $("fleet-export-preview-box");
   if (prevBox) prevBox.innerHTML = "";
   const dlLink = $("fleet-export-download-link");
-  if (dlLink) dlLink.hidden = true;
+  if (dlLink) {
+    dlLink.hidden = true;
+    dlLink.href = "#";
+    dlLink.onclick = null;
+  }
   _syncFleetExportSensitivityUi();
   renderFleetExportSelectors();
   if (typeof dlg.showModal === "function") dlg.showModal();
   else dlg.open = true;
+  const hasNodes = Array.isArray(state.nodes) && state.nodes.length > 0;
+  if (!hasNodes && typeof loadNodes === "function") {
+    void Promise.resolve(loadNodes()).then(() => {
+      if (dlg.open) {
+        _captureFleetExportSelections();
+        renderFleetExportSelectors();
+      }
+    }).catch(() => {});
+  }
   const hasSvcs = (typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) && SVC_STATE.items.length > 0);
   if (!hasSvcs && typeof loadServices === "function") {
     void Promise.resolve(loadServices()).then(() => {
@@ -139,6 +155,11 @@ function validateFleetExportSelection() {
   const checkedNodes = nodeBoxes.filter((el) => el.checked);
   if (nodeBoxes.length > 0 && checkedNodes.length === 0) {
     return "请至少勾选 1 个导出节点。";
+  }
+  const svcBoxes = Array.from(document.querySelectorAll("#fleet-export-service-list input[data-fe-service]"));
+  const checkedSvcs = svcBoxes.filter((el) => el.checked);
+  if (svcBoxes.length > 0 && checkedSvcs.length === 0) {
+    return "请至少勾选 1 个推理服务（取消全部服务会导致范围歧义）。";
   }
   return "";
 }
@@ -227,6 +248,7 @@ async function runFleetExportPreview() {
 async function triggerFleetExportDownload() {
   const statusEl = $("fleet-export-status");
   const btn = $("btn-fleet-export-submit");
+  const dlLink = $("fleet-export-download-link");
   const selErr = validateFleetExportSelection();
   if (selErr) {
     if (statusEl) statusEl.textContent = selErr;
@@ -236,6 +258,7 @@ async function triggerFleetExportDownload() {
     window.clearTimeout(fleetExportState.pollTimer);
     fleetExportState.pollTimer = 0;
   }
+  if (dlLink) { dlLink.hidden = true; dlLink.onclick = null; }
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.textContent = "正在后台打包离线分析镜像…";
   try {
@@ -257,8 +280,20 @@ async function triggerFleetExportDownload() {
         const st = await fetchJson("/v1/fleet-exports/" + encodeURIComponent(exportId));
         if (st.status === "completed") {
           if (statusEl) statusEl.textContent = "导出完成：" + st.filename + "（" + _feFormatBytes(st.size_bytes) + "），正在下载…";
+          if (dlLink) {
+            dlLink.href = "#fleet-export-redownload";
+            dlLink.textContent = "重新下载 " + (st.filename || (exportId + ".tar.gz"));
+            dlLink.hidden = false;
+            dlLink.onclick = (ev) => {
+              ev.preventDefault();
+              void downloadFleetExportFile(exportId, st.filename).catch((dlErr) => {
+                if (statusEl) statusEl.textContent = "重新下载失败：" + (dlErr && dlErr.message ? dlErr.message : String(dlErr));
+              });
+            };
+          }
           if (btn) btn.disabled = false;
           await downloadFleetExportFile(exportId, st.filename);
+          if (statusEl) statusEl.textContent = "导出完成：" + st.filename + "（" + _feFormatBytes(st.size_bytes) + "），已触发下载（若未自动开始可点击重新下载）。";
         } else if (st.status === "failed") {
           if (statusEl) statusEl.textContent = "导出失败：" + (st.error || "未知错误");
           if (btn) btn.disabled = false;

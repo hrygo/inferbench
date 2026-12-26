@@ -629,3 +629,143 @@ def test_round3_archive_header_first_per_node_windows_and_diff_extremes(tmp_path
     assert sm["granularity_right"] == "1m"
     assert sm["running_req_avg_delta"] == 8.5
     assert sm["queue_depth_max_delta"] == 5
+
+
+def test_round4_highlight_window_scope_diff_retracted_and_precomputed_sha(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from inferbench.adapters.export import fleet_snapshot_importer as imp_mod
+    from inferbench.adapters.export.fleet_snapshot_exporter import _clip_highlight_interval_tuples
+    from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
+    from inferbench.domain.fleet_snapshot import merge_highlight_windows
+
+    # 1. Global + node-specific overlap preserves global scope (node_ids == []).
+    hw = merge_highlight_windows(
+        [
+            (1_000, 3_000, "linked_run", ""),
+            (1_500, 2_500, "hbm_peak", "node-a"),
+        ]
+    )
+    assert len(hw) == 1
+    assert hw[0]["node_ids"] == []
+    assert hw[0]["reasons"] == ["hbm_peak", "linked_run"]
+
+    # 2. Clipped raw tuples preserve exact per-node intervals without cross-node time inflation.
+    clipped = _clip_highlight_interval_tuples(
+        [
+            (0, 10_000, "hbm_peak", "node-a"),
+            (5_000, 15_000, "kv_cache_pressure", "node-b"),
+        ],
+        min_ts_ns=2_000,
+        max_ts_ns=12_000,
+    )
+    assert clipped == [(2_000, 10_000, "node-a"), (5_000, 12_000, "node-b")]
+
+    # 3. Missing retracted_sum stays None in compute_snapshot_diff instead of coercing to 0.
+    diff_res = compute_snapshot_diff(
+        left_meta={"snapshot_id": "s-l"},
+        right_meta={"snapshot_id": "s-r"},
+        left_nodes=[{"node_id": "n1"}],
+        right_nodes=[{"node_id": "n1"}],
+        left_services=[{"service_id": "svc1", "display_name": "Svc1"}],
+        right_services=[{"service_id": "svc1", "display_name": "Svc1"}],
+        left_topo={},
+        right_topo={},
+        left_node_stats={"n1": {"retracted_sum": 5}},
+        right_node_stats={"n1": {}},
+        left_svc_stats={"svc1": {"retracted_sum": 4}},
+        right_svc_stats={"svc1": {}},
+    )
+    assert diff_res["nodes"]["metrics"][0]["retracted_delta_left"] == 5
+    assert diff_res["nodes"]["metrics"][0]["retracted_delta_right"] is None
+    assert diff_res["nodes"]["metrics"][0]["retracted_diff"] is None
+    assert diff_res["services"]["metrics"][0]["retracted_delta_left"] == 4
+    assert diff_res["services"]["metrics"][0]["retracted_delta_right"] is None
+    assert diff_res["services"]["metrics"][0]["retracted_diff"] is None
+
+    # 4. Precomputed archive_sha256 bypasses _sha256_file disk re-read.
+    repo, tel, topo, services, _now_ns = _seed_prod_env(tmp_path)
+    exporter = FleetSnapshotExporter(repo, tel)
+    tar_path, _ = exporter.export_to_tar(
+        FleetExportScope(source_cluster="prod-a", window="30d"),
+        tmp_path / "exports",
+        export_id="fltexp_r4",
+        global_topology=topo,
+        services=services,
+    )
+    expected_sha = hashlib.sha256(tar_path.read_bytes()).hexdigest()
+    iso_dir = tmp_path / "iso_r4"
+    SqliteExperimentRepo(iso_dir / "inferbench.db")
+    store = SqliteOfflineSnapshotStore(catalog_db_path=iso_dir / "inferbench.db", state_dir=iso_dir)
+    imp = FleetSnapshotImporter(store)
+
+    def _forbid_rehash(_path: Path) -> str:
+        raise AssertionError("_sha256_file should not be called when precomputed_archive_sha256 is provided")
+
+    monkeypatch.setattr(imp_mod, "_sha256_file", _forbid_rehash)
+    res = imp.import_from_tar(tar_path, precomputed_archive_sha256=expected_sha)
+    assert res["status"] == "imported"
+    assert res["snapshot"]["archive_sha256"] == expected_sha
+
+
+def test_round5_auto_granularity_preview_skip_15m_hl_and_cli_flags(tmp_path: Path) -> None:
+    import argparse
+
+    from inferbench.interfaces.cli.cmd_api_offline import _scope_payload, register_offline_api_subparsers
+
+    repo, tel, topo, services, now_ns = _seed_prod_env(tmp_path)
+    t_base = now_ns - 15 * 86400 * 1_000_000_000
+    t_1m = (t_base // (60 * 1_000_000_000)) * (60 * 1_000_000_000)
+    # Seed a 1m rollup bucket alongside the sparse raw row.
+    with tel._connect() as conn:
+        conn.execute(
+            """INSERT INTO node_telemetry_rollup (
+                granularity, node_id, bucket_ts_ns, sample_count, hbm_peak_pct_avg, hbm_peak_pct_max,
+                card_util_avg_pct_avg, engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max,
+                engine_cache_hit_rate_avg, engine_running_requests_avg, engine_queue_depth_max,
+                engine_retracted_delta, error_samples
+            ) VALUES ('1m', 'bw1100-01', ?, 5, 86.0, 88.5, 73.0, 80.0, 82.0, 0.62, 18.0, 3, 2, 0)""",
+            (t_1m,),
+        )
+
+    # 1. Preview skips thresholds scan on 15m when 1m rollup rows exist.
+    seen_calls: list[tuple[str, bool]] = []
+    orig_summary = tel.query_rollup_preview_summary
+
+    def _spy_summary(*args, **kwargs):
+        seen_calls.append((str(kwargs.get("granularity")), kwargs.get("thresholds") is not None))
+        return orig_summary(*args, **kwargs)
+
+    tel.query_rollup_preview_summary = _spy_summary  # type: ignore[method-assign]
+    exporter = FleetSnapshotExporter(repo, tel)
+    scope = FleetExportScope(source_cluster="prod-a", window="30d", telemetry_preset="high_value", focus_1m_days=30)
+    exporter.preview(scope, global_topology=topo, services=services)
+    assert seen_calls == [("1m", True), ("15m", False)]
+
+    # 2. Offline query_node_telemetry(granularity="auto") on <= 6h span prefers 1m over sparse raw,
+    #    while explicit granularity="raw" still returns raw points.
+    tar_path, _ = exporter.export_to_tar(
+        scope, tmp_path / "exports", export_id="fltexp_r5", global_topology=topo, services=services
+    )
+    iso_dir = tmp_path / "iso_r5"
+    SqliteExperimentRepo(iso_dir / "inferbench.db")
+    store = SqliteOfflineSnapshotStore(catalog_db_path=iso_dir / "inferbench.db", state_dir=iso_dir)
+    sid = FleetSnapshotImporter(store).import_from_tar(tar_path)["snapshot"]["snapshot_id"]
+
+    auto_tel = store.query_node_telemetry(sid, "bw1100-01", window="all", granularity="auto")
+    assert auto_tel["granularity"] == "1m"
+    raw_tel = store.query_node_telemetry(sid, "bw1100-01", window="all", granularity="raw")
+    assert raw_tel["granularity"] == "raw"
+
+    # 3. CLI parses new threshold, --no-linked-experiments, and --service-id flags.
+    parser = argparse.ArgumentParser()
+    sub = parser.add_subparsers(dest="api_action")
+    register_offline_api_subparsers(sub, lambda *_a, **_k: None)
+    ns_exp = parser.parse_args(
+        ["fleet-export-preview", "--hbm-threshold", "92.5", "--kv-threshold", "77", "--no-linked-experiments"]
+    )
+    payload = _scope_payload(ns_exp)
+    assert payload["include_linked_experiments"] is False
+    assert payload["thresholds"] == {"hbm_peak_pct": 92.5, "kv_cache_pct": 77.0}
+    ns_le = parser.parse_args(["offline-linked-experiments", "--snapshot-id", "snap_1", "--service-id", "svc_real"])
+    assert ns_le.service_id == "svc_real"

@@ -848,20 +848,10 @@ class FleetSnapshotExporter:
         ]
         need_hl = scope.telemetry_preset == "high_value"
         if hasattr(self._telemetry, "query_rollup_preview_summary"):
-            s15 = self._telemetry.query_rollup_preview_summary(
-                granularity="15m",
-                node_ids=nids,
-                since_ts_ns=start_ns,
-                until_ts_ns=end_ns,
-                service_node_sets=svc_node_sets,
-                thresholds=scope.thresholds if need_hl else None,
-            )
-            r15_count = int(s15["non_empty_rows"])
-            pruned_empty = int(s15["pruned_empty_rows"])
-            svc_rollup_count = int(s15["service_rollup_rows"])
-            r15_hl = s15["highlighted_rows"]
             r1_count = 0
             r1_hl: list[dict[str, Any]] = []
+            pruned_empty = 0
+            svc_rollup_count = 0
             if scope.telemetry_preset in ("high_value", "full_window"):
                 r1_start = (
                     start_ns
@@ -880,6 +870,18 @@ class FleetSnapshotExporter:
                 pruned_empty += int(s1["pruned_empty_rows"])
                 svc_rollup_count += int(s1["service_rollup_rows"])
                 r1_hl = s1["highlighted_rows"]
+            s15 = self._telemetry.query_rollup_preview_summary(
+                granularity="15m",
+                node_ids=nids,
+                since_ts_ns=start_ns,
+                until_ts_ns=end_ns,
+                service_node_sets=svc_node_sets,
+                thresholds=scope.thresholds if (need_hl and r1_count == 0) else None,
+            )
+            r15_count = int(s15["non_empty_rows"])
+            pruned_empty += int(s15["pruned_empty_rows"])
+            svc_rollup_count += int(s15["service_rollup_rows"])
+            r15_hl = s15["highlighted_rows"]
             hl_source_rows = r1_hl if r1_count > 0 else r15_hl
         else:
             r15_all = self._telemetry.query_rollup_rows_for_export(

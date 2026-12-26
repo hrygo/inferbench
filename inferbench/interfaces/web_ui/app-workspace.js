@@ -578,6 +578,7 @@ async function attemptConnect(rawToken, auto) {
     delete document.documentElement.dataset.boot;
     if (typeof loadServices === "function") void loadServices();
     if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
+    if (typeof loadOfflineSnapshots === "function") void loadOfflineSnapshots();
     void loadAtomCatalog();
     connectSSE();
     return true;

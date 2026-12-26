@@ -16,6 +16,7 @@ let _offSnapshotsLoadPromise = null;
 let _offEditTargetId = "";
 let _offDeleteTargetId = "";
 let _offChartSeq = 0;
+let _offDiffSeq = 0;
 const _offChartRegistry = Object.create(null);
 
 function _offEsc(val) {
@@ -63,7 +64,9 @@ function _offFmtDelta(val, suffix, invertGood) {
   if (!Number.isFinite(n)) return "—";
   if (Math.abs(n) < 1e-6) return "0" + (suffix || "");
   const sign = n > 0 ? "+" : "";
-  const cls = (n > 0) ? (invertGood ? "off-delta--down" : "off-delta--up") : (invertGood ? "off-delta--up" : "off-delta--down");
+  const cls = invertGood === "neutral"
+    ? "off-delta--neutral"
+    : ((n > 0) ? (invertGood ? "off-delta--down" : "off-delta--up") : (invertGood ? "off-delta--up" : "off-delta--down"));
   return '<span class="' + cls + '">' + sign + _offEsc(_offFmtNum(n, suffix, 2)) + '</span>';
 }
 
@@ -132,7 +135,7 @@ function renderOfflineActiveKpis() {
       '<div><strong>' + _offEsc(summary.total_cards || 0) + ' 卡</strong><span>HBM ' + _offEsc(summary.total_hbm_gib || "—") + ' GiB</span></div>' +
       '<div><strong>' + _offEsc(_offFmtNum(summary.avg_hbm_peak_pct, "%")) + '</strong><span>加权 HBM 峰值均值' + _offEsc(granLabel) + '</span></div>' +
       '<div><strong>' + _offEsc(_offFmtNum(summary.avg_kv_cache_pct, "%")) + '</strong><span>加权 KV Cache 均值' + _offEsc(granLabel) + '</span></div>' +
-      '<div><strong>' + _offEsc(summary.highlight_window_count || 0) + ' 窗</strong><span>异常切片 · Retracted ' + _offEsc(summary.retracted_delta_total || 0) + '</span></div>' +
+      '<div><strong>' + _offEsc(summary.highlight_window_count || 0) + ' 窗</strong><span>异常切片 · Retracted ' + _offEsc(_offFmtNum(summary.retracted_delta_total, "", 0)) + '</span></div>' +
       '<div><strong>' + _offEsc(fs.pruned_false_instances || 0) + ' / ' + _offEsc(fs.pruned_noise_containers || 0) + '</strong><span>剔除虚假实例 / 噪音容器</span></div>' +
     '</div>';
 }
@@ -233,14 +236,35 @@ function renderOfflineSnapshotList() {
 function renderOfflineDiffSelectors() {
   const leftSel = $("offline-diff-left");
   const rightSel = $("offline-diff-right");
+  const diffBtn = $("btn-offline-diff-run");
+  const out = $("offline-diff-result");
   if (!leftSel || !rightSel) return;
+  const prevLeft = leftSel.value;
+  const prevRight = rightSel.value;
   const list = state.offline.snapshots || [];
+  const idSet = new Set(list.map((s) => String(s.snapshot_id)));
   const opts = list.map((s) => '<option value="' + _offEsc(s.snapshot_id) + '">' + _offEsc(s.display_name) + ' (' + _offEsc(s.source_cluster) + ')</option>').join("");
   leftSel.innerHTML = opts;
   rightSel.innerHTML = opts;
-  if (list.length >= 2) {
-    leftSel.value = list[1].snapshot_id;
-    rightSel.value = list[0].snapshot_id;
+  const canDiff = list.length >= 2;
+  leftSel.disabled = !canDiff;
+  rightSel.disabled = !canDiff;
+  if (diffBtn) diffBtn.disabled = !canDiff;
+  if (canDiff) {
+    if (prevLeft && prevRight && prevLeft !== prevRight && idSet.has(prevLeft) && idSet.has(prevRight)) {
+      leftSel.value = prevLeft;
+      rightSel.value = prevRight;
+    } else {
+      leftSel.value = list[1].snapshot_id;
+      rightSel.value = list[0].snapshot_id;
+    }
+    if (out && out.dataset.offDiffHint === "1") {
+      out.innerHTML = "";
+      delete out.dataset.offDiffHint;
+    }
+  } else if (out && (!out.innerHTML.trim() || out.dataset.offDiffHint === "1")) {
+    out.dataset.offDiffHint = "1";
+    out.innerHTML = '<div class="muted-note">至少导入 2 个离线镜像后可执行对比。</div>';
   }
 }
 
@@ -277,6 +301,7 @@ async function runOfflineSnapshotDiff() {
   const leftId = ($("offline-diff-left") && $("offline-diff-left").value) || "";
   const rightId = ($("offline-diff-right") && $("offline-diff-right").value) || "";
   const out = $("offline-diff-result");
+  const diffBtn = $("btn-offline-diff-run");
   if (!out) return;
   if (!leftId || !rightId) {
     out.innerHTML = '<div class="muted-note">请先选择两个需要对比的离线镜像。</div>';
@@ -286,9 +311,12 @@ async function runOfflineSnapshotDiff() {
     out.innerHTML = '<div class="offline-warn-line">左右两侧选择了同一个离线镜像，请选择两个不同的镜像执行对比。</div>';
     return;
   }
+  const seq = ++_offDiffSeq;
+  if (diffBtn) diffBtn.disabled = true;
   out.innerHTML = '<div class="muted-note">正在计算双快照差异…</div>';
   try {
     const d = await fetchJson("/v1/offline-snapshots/compare?left=" + encodeURIComponent(leftId) + "&right=" + encodeURIComponent(rightId));
+    if (seq !== _offDiffSeq) return;
     const nm = (d.nodes && d.nodes.metrics) || [];
     const sm = (d.services && d.services.metrics) || [];
     const topo = d.topology || {};
@@ -344,12 +372,17 @@ async function runOfflineSnapshotDiff() {
         '<td>' + _offEsc(_offFmtNum(r.hbm_peak_avg_left, "%")) + ' → ' + _offEsc(_offFmtNum(r.hbm_peak_avg_right, "%")) + ' (' + _offFmtDelta(r.hbm_peak_avg_delta, "%", false) + ')</td>' +
         '<td>' + _offEsc(_offFmtNum(r.kv_cache_avg_left, "%")) + ' → ' + _offEsc(_offFmtNum(r.kv_cache_avg_right, "%")) + ' (' + _offFmtDelta(r.kv_cache_avg_delta, "%", false) + ')</td>' +
         '<td>' + _offEsc(fmtHitPct(r.cache_hit_avg_left)) + ' → ' + _offEsc(fmtHitPct(r.cache_hit_avg_right)) + ' (' + fmtHitDelta(r.cache_hit_avg_left, r.cache_hit_avg_right) + ')</td>' +
-        '<td>' + _offEsc(_offFmtNum(r.running_req_avg_left, "")) + ' → ' + _offEsc(_offFmtNum(r.running_req_avg_right, "")) + ' (' + _offFmtDelta(r.running_req_avg_delta, "", true) + ')</td>' +
+        '<td>' + _offEsc(_offFmtNum(r.running_req_avg_left, "")) + ' → ' + _offEsc(_offFmtNum(r.running_req_avg_right, "")) + ' (' + _offFmtDelta(r.running_req_avg_delta, "", "neutral") + ')</td>' +
         '<td>' + _offEsc(_offFmtNum(r.queue_depth_max_left, "")) + ' → ' + _offEsc(_offFmtNum(r.queue_depth_max_right, "")) + ' (' + _offFmtDelta(r.queue_depth_max_delta, "", false) + ')</td>' +
         '<td>' + _offFmtDelta(r.retracted_diff, "", false) + '</td></tr>').join("") : '<tr><td colspan="7">无共同服务</td></tr>') +
       '</tbody></table>';
   } catch (err) {
+    if (seq !== _offDiffSeq) return;
     out.innerHTML = '<div class="muted-note">对比失败：' + _offEsc(err.message || err) + '</div>';
+  } finally {
+    if (seq === _offDiffSeq && diffBtn) {
+      diffBtn.disabled = (state.offline.snapshots || []).length < 2;
+    }
   }
 }
 
@@ -436,6 +469,10 @@ async function handleOfflineSnapshotUpload(file) {
         quickBtns.push('<button class="btn btn--secondary btn--small" type="button" data-off-jump-view="offline-topology">查看离线拓扑</button>');
       }
     }
+    const nameInput = $("offline-import-name");
+    const notesInput = $("offline-import-notes");
+    if (nameInput) nameInput.value = "";
+    if (notesInput) notesInput.value = "";
     if (actionsEl && quickBtns.length) {
       actionsEl.innerHTML = quickBtns.join("");
       actionsEl.hidden = false;
@@ -622,6 +659,9 @@ function wireOfflineSnapshotsUi() {
       const jumpRuns = target.closest("[data-off-jump-imported-runs]");
       if (jumpRuns) {
         state.originFilter = "imported";
+        state.filter = "all";
+        state.query = "";
+        if (ui && ui.expSearch) ui.expSearch.value = "";
         if (typeof setView === "function") setView("runs");
         if (typeof renderLedger === "function") renderLedger();
         return;
@@ -705,6 +745,7 @@ function wireOfflineSnapshotsUi() {
           method: "DELETE",
           headers: { "X-Actor": "human" }
         });
+        _offDiffSeq += 1;
         state.offline.overview = null;
         state.offline.cache = {};
         const diffOut = $("offline-diff-result");

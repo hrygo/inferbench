@@ -73,6 +73,7 @@ async function loadOfflineNodesView() {
     _offNodeZoomRange = null;
     await loadOfflineNodeDetail(sid, _offNodeActiveId);
   } catch (err) {
+    if (viewSeq !== _offNodesViewSeq) return;
     if (detailEl) detailEl.innerHTML = '<div class="muted-note">加载离线节点失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
@@ -141,7 +142,8 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
       ? '<ul class="off-event-list">' + events.slice(0, 15).map((e) =>
           '<li><span class="offline-badge">' + _offEsc(e.severity || "info") + '</span> ' +
           _offEsc(_offFmtNs(e.ts_ns)) + ' · ' + _offEsc(e.title || e.event_type || "") + '</li>'
-        ).join("") + '</ul>'
+        ).join("") + '</ul>' +
+        (events.length > 15 ? '<div class="muted-note">仅显示最新 15 / 共 ' + _offEsc(events.length) + ' 条事件</div>' : "")
       : '<div class="muted-note">无告警事件</div>';
     detailEl.innerHTML =
       '<div class="off-detail-head"><h3>节点 <code>' + _offEsc(nodeId) + '</code>（当前粒度：<code>' + _offEsc(tel.granularity) + '</code> · ' + _offEsc(tel.total_points || 0) + ' 点）</h3>' +
@@ -155,6 +157,7 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
       '<h4>末态单卡矩阵</h4>' + cardHtml +
       '<h4>离线告警事件</h4>' + evHtml;
   } catch (err) {
+    if (reqSeq !== _offNodeDetailSeq) return;
     detailEl.innerHTML = '<div class="muted-note">加载节点详情失败：' + _offEsc(err.message || err) + '</div>';
   }
 }

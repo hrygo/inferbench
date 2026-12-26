@@ -75,6 +75,7 @@ async function loadOfflineServicesView() {
     }
     await loadOfflineServiceDetail(sid, _offSvcActiveId);
   } catch (err) {
+    if (viewSeq !== _offServicesViewSeq) return;
     if (detailEl) detailEl.innerHTML = '<div class="muted-note">加载离线推理服务失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
@@ -137,7 +138,8 @@ async function loadOfflineServiceDetail(sid, serviceId) {
             '</code></td><td>' + _offEsc(e.engine) + '</td><td><span class="offline-badge">' + _offEsc(matchLabel) +
             '</span></td><td>' + _offEsc(e.status) + '</td><td>' +
             _offEsc(startedText) + '</td><td>' + actionHtml + '</td></tr>';
-        }).join("") + '</tbody></table>'
+        }).join("") + '</tbody></table>' +
+        (exps.length > 20 ? '<div class="muted-note">仅显示前 20 / 共 ' + _offEsc(exps.length) + ' 条关联实验</div>' : "")
       : '<div class="muted-note">当前时间窗无关联实验记录</div>';
 
     detailEl.innerHTML =
@@ -158,6 +160,7 @@ async function loadOfflineServiceDetail(sid, serviceId) {
       '<h4>成员节点与物理卡归属</h4><table class="data-table"><thead><tr><th>节点</th><th>角色</th><th>物理卡</th><th>归属来源</th></tr></thead><tbody>' + memberHtml + '</tbody></table>' +
       '<h4>关联实验记录</h4>' + expHtml;
   } catch (err) {
+    if (reqSeq !== _offSvcDetailSeq) return;
     detailEl.innerHTML = '<div class="muted-note">加载服务详情失败：' + _offEsc(err.message || err) + '</div>';
   }
 }

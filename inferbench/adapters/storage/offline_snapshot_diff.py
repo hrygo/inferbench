@@ -70,9 +70,13 @@ def compute_snapshot_diff(
                 "kv_cache_avg_left": ls.get("kv_cache_avg"),
                 "kv_cache_avg_right": rs.get("kv_cache_avg"),
                 "kv_cache_avg_delta": _delta(ls.get("kv_cache_avg"), rs.get("kv_cache_avg")),
-                "retracted_delta_left": int(ls.get("retracted_sum") or 0),
-                "retracted_delta_right": int(rs.get("retracted_sum") or 0),
-                "retracted_diff": int(rs.get("retracted_sum") or 0) - int(ls.get("retracted_sum") or 0),
+                "retracted_delta_left": int(ls["retracted_sum"]) if ls.get("retracted_sum") is not None else None,
+                "retracted_delta_right": int(rs["retracted_sum"]) if rs.get("retracted_sum") is not None else None,
+                "retracted_diff": (
+                    int(rs["retracted_sum"]) - int(ls["retracted_sum"])
+                    if (ls.get("retracted_sum") is not None and rs.get("retracted_sum") is not None)
+                    else None
+                ),
             }
         )
 
@@ -126,9 +130,13 @@ def compute_snapshot_diff(
                 "queue_depth_max_left": ls.get("queue_depth_max"),
                 "queue_depth_max_right": rs.get("queue_depth_max"),
                 "queue_depth_max_delta": _delta(ls.get("queue_depth_max"), rs.get("queue_depth_max"), digits=0),
-                "retracted_delta_left": int(ls.get("retracted_sum") or 0),
-                "retracted_delta_right": int(rs.get("retracted_sum") or 0),
-                "retracted_diff": int(rs.get("retracted_sum") or 0) - int(ls.get("retracted_sum") or 0),
+                "retracted_delta_left": int(ls["retracted_sum"]) if ls.get("retracted_sum") is not None else None,
+                "retracted_delta_right": int(rs["retracted_sum"]) if rs.get("retracted_sum") is not None else None,
+                "retracted_diff": (
+                    int(rs["retracted_sum"]) - int(ls["retracted_sum"])
+                    if (ls.get("retracted_sum") is not None and rs.get("retracted_sum") is not None)
+                    else None
+                ),
             }
         )
 

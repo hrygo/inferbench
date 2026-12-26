@@ -181,8 +181,9 @@ class OfflineSnapshotHttpClientMixin:
             f"/v1/offline-snapshots/{urllib.parse.quote(snapshot_id)}/events?{qs}",
         )
 
-    def list_offline_linked_experiments(self, snapshot_id: str) -> dict[str, Any]:
+    def list_offline_linked_experiments(self, snapshot_id: str, *, service_id: str = "") -> dict[str, Any]:
+        suffix = f"?{urllib.parse.urlencode({'service_id': service_id})}" if service_id else ""
         return self.request_json(  # type: ignore[attr-defined]
             "GET",
-            f"/v1/offline-snapshots/{urllib.parse.quote(snapshot_id)}/linked-experiments",
+            f"/v1/offline-snapshots/{urllib.parse.quote(snapshot_id)}/linked-experiments{suffix}",
         )

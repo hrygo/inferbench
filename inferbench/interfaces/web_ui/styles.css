@@ -6407,6 +6407,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .offline-diff-changes details summary { cursor: pointer; font-weight: 600; color: var(--ink-primary); }
 .off-delta--up { color: var(--danger-text, #dc2626); font-weight: 600; }
 .off-delta--down { color: var(--success-text, #059669); font-weight: 600; }
+.off-delta--neutral { color: var(--ink-secondary, #475569); font-weight: 600; }
 .fe-body { padding: 14px; }
 .fe-form-grid, .fe-select-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 10px; }
 .fe-form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--ink-secondary); }

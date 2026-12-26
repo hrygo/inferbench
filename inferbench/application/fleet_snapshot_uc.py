@@ -452,6 +452,7 @@ class FleetSnapshotUseCase:
         notes: str = "",
         source_filename: str = "",
         extract_embedded_to: Path | None = None,
+        precomputed_archive_sha256: str | None = None,
     ) -> dict[str, Any]:
         import_kwargs: dict[str, Any] = {
             "imported_by": imported_by,
@@ -463,6 +464,8 @@ class FleetSnapshotUseCase:
         }
         if extract_embedded_to is not None:
             import_kwargs["extract_embedded_to"] = extract_embedded_to
+        if precomputed_archive_sha256:
+            import_kwargs["precomputed_archive_sha256"] = precomputed_archive_sha256
         result = self._importer.import_from_tar(archive_path, **import_kwargs)
         snap = result.get("snapshot") or {}
         if result.get("status") == "imported":
@@ -491,6 +494,7 @@ class FleetSnapshotUseCase:
         source_cluster: str = "",
         notes: str = "",
         source_filename: str = "",
+        precomputed_archive_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Auto-detect and import experiment snapshots, fleet mirrors, or unified combo bundles."""
         manifest, has_embedded = _sniff_archive_manifest(archive_path)
@@ -529,6 +533,7 @@ class FleetSnapshotUseCase:
                     notes=notes,
                     source_filename=source_filename,
                     extract_embedded_to=pre_emb_tmp,
+                    precomputed_archive_sha256=precomputed_archive_sha256,
                 )
                 snap = fleet_res.get("snapshot") or {}
                 exp_import_dict: dict[str, Any] | None = None

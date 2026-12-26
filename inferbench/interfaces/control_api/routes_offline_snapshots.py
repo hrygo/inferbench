@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import tempfile
 from pathlib import Path
@@ -52,12 +53,13 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
 
     _UPLOAD_FLUSH_BYTES = 2 * 1024 * 1024  # 2 MiB write buffer to minimize thread-pool hops
 
-    async def _stream_upload_to_tempfile(request: Request, *, prefix: str, limit_detail: str) -> tuple[Path, int]:
+    async def _stream_upload_to_tempfile(request: Request, *, prefix: str, limit_detail: str) -> tuple[Path, int, str]:
         tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(prefix=prefix, suffix=".tar.gz", delete=False) as tf:
                 tmp_path = Path(tf.name)
                 total = 0
+                hasher = hashlib.sha256()
                 buf = bytearray()
                 async for chunk in request.stream():
                     if not chunk:
@@ -65,6 +67,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                     total += len(chunk)
                     if total > MAX_UPLOAD_BYTES:
                         raise HTTPException(status_code=413, detail=limit_detail)
+                    hasher.update(chunk)
                     buf.extend(chunk)
                     if len(buf) >= _UPLOAD_FLUSH_BYTES:
                         payload = bytes(buf)
@@ -72,7 +75,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                         await asyncio.to_thread(tf.write, payload)
                 if buf:
                     await asyncio.to_thread(tf.write, bytes(buf))
-            return tmp_path, total
+            return tmp_path, total, hasher.hexdigest()
         except Exception:
             if tmp_path is not None and tmp_path.exists():
                 try:
@@ -99,7 +102,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
         imported_by = str(getattr(principal, "name", "") or "human")
         tmp_path: Path | None = None
         try:
-            tmp_path, total = await _stream_upload_to_tempfile(
+            tmp_path, total, archive_sha256 = await _stream_upload_to_tempfile(
                 request,
                 prefix="ib_offauto_",
                 limit_detail="Offline bundle exceeds 1 GiB upload limit",
@@ -116,6 +119,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                 source_cluster=source_cluster,
                 notes=notes,
                 source_filename=eff_name,
+                precomputed_archive_sha256=archive_sha256,
             )
         except (FleetSnapshotConflictError, SnapshotImportConflictError) as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -144,7 +148,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
         imported_by = str(getattr(principal, "name", "") or "human")
         tmp_path: Path | None = None
         try:
-            tmp_path, total = await _stream_upload_to_tempfile(
+            tmp_path, total, archive_sha256 = await _stream_upload_to_tempfile(
                 request,
                 prefix="ib_offimp_",
                 limit_detail="Offline snapshot archive exceeds 1 GiB upload limit",
@@ -161,6 +165,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                 source_cluster=source_cluster,
                 notes=notes,
                 source_filename=eff_name,
+                precomputed_archive_sha256=archive_sha256,
             )
         except FleetSnapshotConflictError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc

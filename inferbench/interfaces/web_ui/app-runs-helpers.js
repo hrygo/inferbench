@@ -228,7 +228,11 @@ function handleSnapshotImportFile(file, targetEl, triggerBtn) {
           } else if (kind === "unified_bundle") {
             const expParts = ["新增 " + impExps + " 项实验", impRuns + " 次运行"];
             if (skipExps > 0) expParts.push("跳过已存在 " + skipExps + " 项");
-            msg = "已识别为单文件组合包（" + fname + "）：离线镜像 " + (snap ? (snap.display_name || snap.snapshot_id) : "") + " + " + expParts.join(" · ") + "。";
+            const mirrorDup = data.status === "skipped" || data.reason === "duplicate_archive";
+            const mirrorText = mirrorDup
+              ? "离线镜像已存在（已跳过重复）"
+              : ("离线镜像 " + (snap ? (snap.display_name || snap.snapshot_id) : ""));
+            msg = "已识别为单文件组合包（" + fname + "）：" + mirrorText + " + " + expParts.join(" · ") + "。";
             actionBtns = ' <button class="btn btn--ghost btn--small" type="button" data-jump-origin="imported">仅看外部导入</button>';
             if (snap && snap.snapshot_id) {
               actionBtns += ' <button class="btn btn--secondary btn--small" type="button" data-jump-mirror="' + esc(snap.snapshot_id) + '">前往离线镜像</button>';
@@ -247,7 +251,15 @@ function handleSnapshotImportFile(file, targetEl, triggerBtn) {
             statusEl.dataset.tone = "ok";
             statusEl.innerHTML = esc(msg) + actionBtns;
             const jumpBtn = statusEl.querySelector("[data-jump-origin]");
-            if (jumpBtn) jumpBtn.addEventListener("click", () => { state.originFilter = "imported"; if (typeof renderLedger === "function") renderLedger(); });
+            if (jumpBtn) {
+              jumpBtn.addEventListener("click", () => {
+                state.originFilter = "imported";
+                state.filter = "all";
+                state.query = "";
+                if (ui.expSearch) ui.expSearch.value = "";
+                if (typeof renderLedger === "function") renderLedger();
+              });
+            }
             const mirrorBtn = statusEl.querySelector("[data-jump-mirror]");
             if (mirrorBtn) {
               mirrorBtn.addEventListener("click", async () => {

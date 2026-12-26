@@ -630,7 +630,7 @@ class SqliteOfflineSnapshotStore:
             req_g = str(granularity or "auto").strip().lower()
             span = max(0, u_ns - s_ns)
             order = (req_g,) if req_g in ("raw", "1m", "15m") else (
-                ("raw", "1m", "15m") if span <= 6 * 3600 * _NS_PER_SEC else (("1m", "15m", "raw") if span <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m", "raw"))
+                ("1m", "15m", "raw") if span <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m", "raw")
             )
             chosen = order[0]
             total = 0

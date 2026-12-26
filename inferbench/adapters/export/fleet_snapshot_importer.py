@@ -168,6 +168,7 @@ class FleetSnapshotImporter:
         notes: str = "",
         source_filename: str = "",
         extract_embedded_to: Path | None = None,
+        precomputed_archive_sha256: str | None = None,
     ) -> dict[str, Any]:
         policy = str(conflict_policy or "skip").strip().lower()
         if policy not in CONFLICT_POLICIES:
@@ -178,7 +179,8 @@ class FleetSnapshotImporter:
         if not src.is_file():
             raise FleetSnapshotValidationError(f"Fleet snapshot archive not found: {src}")
 
-        archive_sha256 = _sha256_file(src)
+        cleaned_sha = str(precomputed_archive_sha256 or "").strip().lower()
+        archive_sha256 = cleaned_sha if len(cleaned_sha) == _SHA256_RE_LEN else _sha256_file(src)
         existing = self._store.find_by_archive_sha256(archive_sha256)
         if existing is not None:
             if policy == "skip":

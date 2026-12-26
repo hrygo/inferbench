@@ -50,6 +50,13 @@ def _add_scope_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--telemetry-preset", choices=["high_value", "long_term_summary", "full_window"], default="high_value")
     p.add_argument("--focus-1m-days", type=int, default=7)
     p.add_argument("--sensitivity-mode", choices=["internal_raw", "redacted"], default="internal_raw")
+    p.add_argument("--hbm-threshold", type=float, default=85.0, help="HBM peak % highlight threshold (default: 85.0)")
+    p.add_argument("--kv-threshold", type=float, default=80.0, help="KV cache % highlight threshold (default: 80.0)")
+    p.add_argument(
+        "--no-linked-experiments",
+        action="store_true",
+        help="Exclude linked local experiment summaries from the exported fleet snapshot",
+    )
     p.add_argument(
         "--embed-linked-experiments",
         action="store_true",
@@ -73,7 +80,12 @@ def _scope_payload(args: argparse.Namespace) -> dict[str, Any]:
         "telemetry_preset": args.telemetry_preset,
         "focus_1m_days": int(args.focus_1m_days),
         "sensitivity_mode": args.sensitivity_mode,
+        "include_linked_experiments": not bool(getattr(args, "no_linked_experiments", False)),
         "embed_linked_experiments_bundle": bool(getattr(args, "embed_linked_experiments", False)),
+        "thresholds": {
+            "hbm_peak_pct": float(getattr(args, "hbm_threshold", 85.0)),
+            "kv_cache_pct": float(getattr(args, "kv_threshold", 80.0)),
+        },
     }
 
 
@@ -138,11 +150,15 @@ def register_offline_api_subparsers(api_sub: Any, cmd_api: Any) -> None:
         ("offline-nodes", "/nodes"),
         ("offline-services", "/services"),
         ("offline-topology-global", "/topology/global"),
-        ("offline-linked-experiments", "/linked-experiments"),
     ):
         p = api_sub.add_parser(cmd_name, help=f"GET /v1/offline-snapshots/{{snapshot_id}}{path_desc}")
         p.add_argument("--snapshot-id", required=True)
         p.set_defaults(func=cmd_api)
+
+    p_le = api_sub.add_parser("offline-linked-experiments", help="GET /v1/offline-snapshots/{snapshot_id}/linked-experiments")
+    p_le.add_argument("--snapshot-id", required=True)
+    p_le.add_argument("--service-id", default="")
+    p_le.set_defaults(func=cmd_api)
 
     p_no = api_sub.add_parser("offline-node-observability", help="GET /v1/offline-snapshots/{sid}/nodes/{nid}/observability")
     p_no.add_argument("--snapshot-id", required=True)
@@ -260,5 +276,5 @@ def dispatch_offline_api(client: Any, args: argparse.Namespace) -> tuple[Any, in
     if action == "offline-events":
         return client.list_offline_events(args.snapshot_id, node_id=args.node_id, severity=args.severity, limit=args.limit), 0
     if action == "offline-linked-experiments":
-        return client.list_offline_linked_experiments(args.snapshot_id), 0
+        return client.list_offline_linked_experiments(args.snapshot_id, service_id=args.service_id), 0
     raise ValueError(f"Unsupported offline api action: {action}")
