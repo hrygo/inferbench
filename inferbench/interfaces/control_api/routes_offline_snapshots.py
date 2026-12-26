@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import hmac
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -35,6 +37,19 @@ def _parse_actor(raw: str | None) -> ActorKind:
 def build_offline_snapshots_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
     from fastapi import APIRouter, Header, HTTPException, Query
 
+    def _require_snapshot_control(snapshot: dict[str, Any], request: Request, action: str) -> None:
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "is_admin", False):
+            return
+        owner = str(snapshot.get("imported_by") or "").strip()
+        pname = str(getattr(principal, "name", "") or "").strip()
+        if owner and pname and hmac.compare_digest(owner.encode("utf-8"), pname.encode("utf-8")):
+            return
+        raise HTTPException(
+            status_code=403,
+            detail=f"Only the snapshot importer ({owner or 'unknown'}) or an administrator may {action} this offline snapshot",
+        )
+
     router = APIRouter(dependencies=auth_dependencies)
 
     @router.post("/v1/offline/import")
@@ -65,7 +80,8 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                     tf.write(chunk)
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
-            return service.fleet_snapshots.import_auto(
+            return await asyncio.to_thread(
+                service.fleet_snapshots.import_auto,
                 tmp_path,
                 imported_by=imported_by,
                 actor=_parse_actor(x_actor),
@@ -114,7 +130,8 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                     tf.write(chunk)
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
-            return service.fleet_snapshots.import_archive(
+            return await asyncio.to_thread(
+                service.fleet_snapshots.import_archive,
                 tmp_path,
                 imported_by=imported_by,
                 actor=_parse_actor(x_actor),
@@ -161,8 +178,11 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
     def update_offline_snapshot(
         snapshot_id: str,
         body: dict[str, Any],
+        request: Request,
     ) -> dict[str, Any]:
         try:
+            snap = service.fleet_snapshots.get_snapshot(snapshot_id)
+            _require_snapshot_control(snap, request, "update")
             return service.fleet_snapshots.update_snapshot(
                 snapshot_id,
                 display_name=body.get("display_name") if "display_name" in body else None,
@@ -174,9 +194,12 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
     @router.delete("/v1/offline-snapshots/{snapshot_id}")
     def delete_offline_snapshot(
         snapshot_id: str,
+        request: Request,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         try:
+            snap = service.fleet_snapshots.get_snapshot(snapshot_id)
+            _require_snapshot_control(snap, request, "delete")
             return service.fleet_snapshots.delete_snapshot(snapshot_id, actor=_parse_actor(x_actor))
         except OfflineSnapshotNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -304,14 +327,19 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.get("/v1/offline-snapshots/{snapshot_id}/linked-experiments")
-    def list_offline_linked_experiments(snapshot_id: str) -> dict[str, Any]:
+    def list_offline_linked_experiments(
+        snapshot_id: str,
+        service_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
         try:
-            items = service.fleet_snapshots.list_linked_experiments(snapshot_id)
+            items = service.fleet_snapshots.list_linked_experiments(snapshot_id, service_id=service_id)
+            local_ids = {e.experiment_id for e in service.repo.list_experiments()}
+            enriched = [{**item, "exists_locally": str(item.get("experiment_id") or "") in local_ids} for item in items]
             return {
                 "data_scope": "offline_snapshot",
                 "snapshot_id": snapshot_id,
                 "readonly": True,
-                "experiments": items,
+                "experiments": enriched,
             }
         except OfflineSnapshotNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc

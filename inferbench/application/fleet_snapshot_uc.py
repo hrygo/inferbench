@@ -25,6 +25,8 @@ from inferbench.ports.fleet_snapshot import (
 _EXPERIMENT_EXPORT_SCHEMA = "inferbench.export.v1"
 _MAX_SNIFF_MANIFEST_BYTES = 16 * 1024 * 1024
 _MAX_EMBEDDED_TAR_BYTES = 512 * 1024 * 1024
+_STREAM_CHUNK_BYTES = 1024 * 1024
+_MAX_CACHED_EXPORTS = 64
 
 
 def _sniff_archive_manifest(archive_path: Path) -> tuple[dict[str, Any], bool]:
@@ -61,7 +63,7 @@ def _sniff_archive_manifest(archive_path: Path) -> tuple[dict[str, Any], bool]:
 
 
 def _extract_verified_embedded_experiments(archive_path: Path, manifest: Mapping[str, Any]) -> Path | None:
-    """Extract embedded_experiments.tar.gz to a temp file after verifying its manifest SHA-256."""
+    """Stream embedded_experiments.tar.gz to a temp file while verifying its manifest SHA-256."""
     expected_sha = ""
     for entry in manifest.get("files") or ():
         if isinstance(entry, Mapping) and str(entry.get("path") or "").lstrip("./") == "embedded_experiments.tar.gz":
@@ -83,17 +85,31 @@ def _extract_verified_embedded_experiments(archive_path: Path, manifest: Mapping
         fp = tf.extractfile(target)
         if fp is None:
             return None
-        raw = fp.read(_MAX_EMBEDDED_TAR_BYTES + 1)
-        if len(raw) > _MAX_EMBEDDED_TAR_BYTES:
-            raise FleetSnapshotValidationError("embedded_experiments.tar.gz exceeds 512 MiB limit")
-        actual_sha = hashlib.sha256(raw).hexdigest()
-        if actual_sha != expected_sha:
-            raise FleetSnapshotValidationError(
-                f"embedded_experiments.tar.gz SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
-            )
-        with tempfile.NamedTemporaryFile(prefix="ib_embexp_", suffix=".tar.gz", delete=False) as out:
-            out.write(raw)
-            return Path(out.name)
+        out_path: Path | None = None
+        try:
+            h = hashlib.sha256()
+            written = 0
+            with tempfile.NamedTemporaryFile(prefix="ib_embexp_", suffix=".tar.gz", delete=False) as out:
+                out_path = Path(out.name)
+                while True:
+                    chunk = fp.read(_STREAM_CHUNK_BYTES)
+                    if not chunk:
+                        break
+                    written += len(chunk)
+                    if written > _MAX_EMBEDDED_TAR_BYTES:
+                        raise FleetSnapshotValidationError("embedded_experiments.tar.gz exceeds 512 MiB limit")
+                    h.update(chunk)
+                    out.write(chunk)
+            actual_sha = h.hexdigest()
+            if actual_sha != expected_sha:
+                raise FleetSnapshotValidationError(
+                    f"embedded_experiments.tar.gz SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+                )
+            return out_path
+        except Exception:
+            if out_path is not None:
+                out_path.unlink(missing_ok=True)
+            raise
 
 
 def _now_iso() -> str:
@@ -167,6 +183,14 @@ class FleetSnapshotUseCase:
         preview = self._exporter.preview(scope, global_topology=topo, services=svcs)
         return preview.to_dict()
 
+    def _prune_exports_locked(self) -> None:
+        if len(self._exports) <= _MAX_CACHED_EXPORTS:
+            return
+        removable = [eid for eid, rec in self._exports.items() if rec.get("status") != "running"]
+        excess = len(self._exports) - _MAX_CACHED_EXPORTS
+        for eid in removable[:excess]:
+            self._exports.pop(eid, None)
+
     def _build_embedded_experiments_tar(
         self,
         scope: FleetExportScope,
@@ -174,20 +198,29 @@ class FleetSnapshotUseCase:
         svcs: list[dict[str, Any]],
         *,
         actor: ActorKind | str = ActorKind.HUMAN,
+        precomputed: tuple[int, int, dict[str, Any]] | None = None,
     ) -> Path | None:
         if not scope.embed_linked_experiments_bundle or self._exp_exporter is None:
             return None
         from inferbench.domain.fleet_snapshot import ns_to_iso, resolve_export_window_ns
 
-        start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
-        preview = self._exporter.preview(scope, global_topology=topo, services=svcs)
-        if not preview.counts.get("linked_experiments"):
-            return None
+        if precomputed is not None:
+            start_ns, end_ns, selected = precomputed
+            if not selected.get("linked_experiments"):
+                return None
+            node_ids = tuple(sorted(selected.get("selected_nids") or ()))
+        else:
+            start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
+            preview = self._exporter.preview(scope, global_topology=topo, services=svcs)
+            if not preview.counts.get("linked_experiments"):
+                return None
+            node_ids = preview.node_ids
         eff_actor = actor if isinstance(actor, ActorKind) else ActorKind.HUMAN
         exp_scope = ExportScope(
-            node_ids=preview.node_ids,
+            node_ids=node_ids,
             since=scope.since or ns_to_iso(start_ns),
             until=scope.until or ns_to_iso(end_ns),
+            origin="local",
             include_handback_compat=True,
             auto_redact=True,
         )
@@ -205,14 +238,24 @@ class FleetSnapshotUseCase:
         emb_tar: Path | None = None
         try:
             topo, svcs = self._filtered_truth_sources()
-            emb_tar = self._build_embedded_experiments_tar(scope, topo, svcs, actor=actor)
+            precomputed = (
+                self._exporter.select_entities_for_scope(scope, global_topology=topo, services=svcs)
+                if hasattr(self._exporter, "select_entities_for_scope")
+                else None
+            )
+            emb_tar = self._build_embedded_experiments_tar(scope, topo, svcs, actor=actor, precomputed=precomputed)
+            export_kwargs: dict[str, Any] = {
+                "export_id": export_id,
+                "global_topology": topo,
+                "services": svcs,
+                "embedded_experiments_tar": emb_tar,
+            }
+            if precomputed is not None:
+                export_kwargs["precomputed"] = precomputed
             archive_path, manifest = self._exporter.export_to_tar(
                 scope,
                 self._exports_dir,
-                export_id=export_id,
-                global_topology=topo,
-                services=svcs,
-                embedded_experiments_tar=emb_tar,
+                **export_kwargs,
             )
             rec = {
                 "export_id": export_id,
@@ -231,6 +274,7 @@ class FleetSnapshotUseCase:
             }
             with self._lock:
                 self._exports[export_id] = rec
+                self._prune_exports_locked()
             self._audit_event(
                 actor,
                 "fleet_export_created",
@@ -256,6 +300,7 @@ class FleetSnapshotUseCase:
             }
             with self._lock:
                 self._exports[export_id] = rec
+                self._prune_exports_locked()
             return dict(rec)
         finally:
             if emb_tar is not None:
@@ -291,6 +336,7 @@ class FleetSnapshotUseCase:
         }
         with self._lock:
             self._exports[export_id] = pending
+            self._prune_exports_locked()
         thread = threading.Thread(
             target=self._run_export,
             args=(export_id, scope, actor),
@@ -323,16 +369,19 @@ class FleetSnapshotUseCase:
         source_cluster: str = "",
         notes: str = "",
         source_filename: str = "",
+        extract_embedded_to: Path | None = None,
     ) -> dict[str, Any]:
-        result = self._importer.import_from_tar(
-            archive_path,
-            imported_by=imported_by,
-            conflict_policy=conflict_policy,
-            display_name=display_name,
-            source_cluster=source_cluster,
-            notes=notes,
-            source_filename=source_filename,
-        )
+        import_kwargs: dict[str, Any] = {
+            "imported_by": imported_by,
+            "conflict_policy": conflict_policy,
+            "display_name": display_name,
+            "source_cluster": source_cluster,
+            "notes": notes,
+            "source_filename": source_filename,
+        }
+        if extract_embedded_to is not None:
+            import_kwargs["extract_embedded_to"] = extract_embedded_to
+        result = self._importer.import_from_tar(archive_path, **import_kwargs)
         snap = result.get("snapshot") or {}
         if result.get("status") == "imported":
             self._audit_event(
@@ -382,45 +431,68 @@ class FleetSnapshotUseCase:
                 "snapshot": None,
             }
         if schema == FLEET_SNAPSHOT_SCHEMA_VERSION:
-            fleet_res = self.import_archive(
-                archive_path,
-                imported_by=imported_by,
-                actor=actor,
-                conflict_policy=conflict_policy,
-                display_name=display_name,
-                source_cluster=source_cluster,
-                notes=notes,
-                source_filename=source_filename,
-            )
-            snap = fleet_res.get("snapshot") or {}
-            exp_import_dict: dict[str, Any] | None = None
-            bundle_kind = "fleet_mirror"
-            if has_embedded and self._exp_importer is not None:
-                emb_tmp = _extract_verified_embedded_experiments(archive_path, manifest)
-                if emb_tmp is not None:
-                    try:
-                        exp_policy = "skip" if conflict_policy == "allow_duplicate" else conflict_policy
-                        extra_meta = {
-                            "linked_offline_snapshot_id": str(snap.get("snapshot_id") or ""),
-                            "linked_source_cluster": str(snap.get("source_cluster") or ""),
-                        }
-                        exp_res = self._exp_importer.execute(
-                            emb_tmp,
-                            conflict_policy=exp_policy,
-                            actor=actor,
-                            source_filename=f"{source_filename or archive_path.name}::embedded_experiments.tar.gz",
-                            extra_import_meta=extra_meta,
-                        )
-                        exp_import_dict = exp_res.to_dict()
-                        bundle_kind = "unified_bundle"
-                        self._emit({"type": "snapshot_imported", "import_id": exp_res.import_id})
-                    finally:
-                        emb_tmp.unlink(missing_ok=True)
-            return {
-                **fleet_res,
-                "bundle_kind": bundle_kind,
-                "experiment_import": exp_import_dict,
-            }
+            want_embedded = bool(has_embedded and self._exp_importer is not None)
+            pre_emb_tmp: Path | None = None
+            if want_embedded:
+                with tempfile.NamedTemporaryFile(prefix="ib_embexp_", suffix=".tar.gz", delete=False) as tf:
+                    pre_emb_tmp = Path(tf.name)
+            try:
+                fleet_res = self.import_archive(
+                    archive_path,
+                    imported_by=imported_by,
+                    actor=actor,
+                    conflict_policy=conflict_policy,
+                    display_name=display_name,
+                    source_cluster=source_cluster,
+                    notes=notes,
+                    source_filename=source_filename,
+                    extract_embedded_to=pre_emb_tmp,
+                )
+                snap = fleet_res.get("snapshot") or {}
+                exp_import_dict: dict[str, Any] | None = None
+                bundle_kind = "fleet_mirror"
+                exp_imported_any = False
+                if want_embedded:
+                    emb_tmp: Path | None = None
+                    if fleet_res.pop("embedded_experiments_extracted", False) and pre_emb_tmp is not None and pre_emb_tmp.is_file():
+                        emb_tmp = pre_emb_tmp
+                    else:
+                        if pre_emb_tmp is not None:
+                            pre_emb_tmp.unlink(missing_ok=True)
+                            pre_emb_tmp = None
+                        emb_tmp = _extract_verified_embedded_experiments(archive_path, manifest)
+                    if emb_tmp is not None:
+                        try:
+                            exp_policy = "skip" if conflict_policy == "allow_duplicate" else conflict_policy
+                            extra_meta = {
+                                "linked_offline_snapshot_id": str(snap.get("snapshot_id") or ""),
+                                "linked_source_cluster": str(snap.get("source_cluster") or ""),
+                            }
+                            exp_res = self._exp_importer.execute(
+                                emb_tmp,
+                                conflict_policy=exp_policy,
+                                actor=actor,
+                                source_filename=f"{source_filename or archive_path.name}::embedded_experiments.tar.gz",
+                                extra_import_meta=extra_meta,
+                            )
+                            exp_import_dict = exp_res.to_dict()
+                            exp_imported_any = bool(exp_res.imported_experiments or exp_res.imported_runs)
+                            bundle_kind = "unified_bundle"
+                            self._emit({"type": "snapshot_imported", "import_id": exp_res.import_id})
+                        finally:
+                            emb_tmp.unlink(missing_ok=True)
+                            if emb_tmp == pre_emb_tmp:
+                                pre_emb_tmp = None
+                eff_status = "imported" if (fleet_res.get("status") == "imported" or exp_imported_any) else fleet_res.get("status", "skipped")
+                return {
+                    **fleet_res,
+                    "status": eff_status,
+                    "bundle_kind": bundle_kind,
+                    "experiment_import": exp_import_dict,
+                }
+            finally:
+                if pre_emb_tmp is not None:
+                    pre_emb_tmp.unlink(missing_ok=True)
         raise FleetSnapshotValidationError(f"Unsupported offline archive schema_version: {schema!r}")
 
     def list_snapshots(self) -> list[dict[str, Any]]:
@@ -527,8 +599,8 @@ class FleetSnapshotUseCase:
     ) -> list[dict[str, Any]]:
         return self._store.list_events(snapshot_id, node_id=node_id, severity=severity, limit=limit)
 
-    def list_linked_experiments(self, snapshot_id: str) -> list[dict[str, Any]]:
-        return self._store.list_linked_experiments(snapshot_id)
+    def list_linked_experiments(self, snapshot_id: str, *, service_id: str | None = None) -> list[dict[str, Any]]:
+        return self._store.list_linked_experiments(snapshot_id, service_id=service_id)
 
     def compare_snapshots(self, left_id: str, right_id: str) -> dict[str, Any]:
         return self._store.compare_snapshots(left_id, right_id)

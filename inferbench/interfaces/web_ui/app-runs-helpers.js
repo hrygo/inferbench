@@ -184,7 +184,7 @@ function handleSnapshotImportFile(file, targetEl, triggerBtn) {
     statusEl.hidden = false;
     setFeedback(statusEl, "正在上传并校验快照：" + fname + " …", null);
   }
-  const url = "/v1/exports/import?conflict_policy=skip&filename=" + encodeURIComponent(fname);
+  const url = "/v1/offline/import?conflict_policy=skip&filename=" + encodeURIComponent(fname);
   return new Promise((resolve) => {
     const finishBtn = () => {
       if (triggerBtn && triggerBtn.isConnected) {
@@ -198,6 +198,7 @@ function handleSnapshotImportFile(file, targetEl, triggerBtn) {
       const tok = typeof getToken === "function" ? getToken() : "";
       if (tok) xhr.setRequestHeader("X-Cluster-Token", tok);
       xhr.setRequestHeader("X-Actor", "human");
+      xhr.setRequestHeader("X-Filename", fname);
       xhr.setRequestHeader("Content-Type", "application/octet-stream");
       xhr.upload.onprogress = (ev) => {
         if (!statusEl || !ev.lengthComputable || ev.total <= 0) return;
@@ -208,26 +209,64 @@ function handleSnapshotImportFile(file, targetEl, triggerBtn) {
         let data = null;
         try { data = JSON.parse(xhr.responseText || "{}"); } catch (_e) { data = null; }
         if (xhr.status >= 200 && xhr.status < 300 && data) {
-          const impExps = Number(data.imported_experiment_count || 0);
-          const skipExps = Number(data.skipped_experiment_count || 0);
-          const impRuns = Number(data.imported_run_count || 0);
-          const impArts = Number(data.restored_artifact_files || 0);
-          const parts = ["新增 " + impExps + " 项实验", impRuns + " 次运行"];
-          if (impArts > 0) parts.push(impArts + " 个遥测/明细文件");
-          if (skipExps > 0) parts.push("跳过已存在 " + skipExps + " 项");
-          const msg = "快照导入完成（" + fname + "）：" + parts.join(" · ") + "。";
+          const kind = String(data.bundle_kind || "experiment_snapshot");
+          const expData = data.experiment_import || data;
+          const snap = data.snapshot || null;
+          const impExps = Number(expData.imported_experiment_count || 0);
+          const skipExps = Number(expData.skipped_experiment_count || 0);
+          const impRuns = Number(expData.imported_run_count || 0);
+          const impArts = Number(expData.restored_artifact_files || 0);
+          let msg = "";
+          let actionBtns = "";
+          if (kind === "fleet_mirror") {
+            msg = data.status === "skipped"
+              ? ("离线镜像已存在（" + fname + "），已跳过重复导入。")
+              : ("已识别为离线算力镜像并导入：" + (snap ? (snap.display_name || snap.snapshot_id) : fname) + "。");
+            if (snap && snap.snapshot_id) {
+              actionBtns = ' <button class="btn btn--secondary btn--small" type="button" data-jump-mirror="' + esc(snap.snapshot_id) + '">前往离线镜像</button>';
+            }
+          } else if (kind === "unified_bundle") {
+            const expParts = ["新增 " + impExps + " 项实验", impRuns + " 次运行"];
+            if (skipExps > 0) expParts.push("跳过已存在 " + skipExps + " 项");
+            msg = "已识别为单文件组合包（" + fname + "）：离线镜像 " + (snap ? (snap.display_name || snap.snapshot_id) : "") + " + " + expParts.join(" · ") + "。";
+            actionBtns = ' <button class="btn btn--ghost btn--small" type="button" data-jump-origin="imported">仅看外部导入</button>';
+            if (snap && snap.snapshot_id) {
+              actionBtns += ' <button class="btn btn--secondary btn--small" type="button" data-jump-mirror="' + esc(snap.snapshot_id) + '">前往离线镜像</button>';
+            }
+          } else {
+            const parts = ["新增 " + impExps + " 项实验", impRuns + " 次运行"];
+            if (impArts > 0) parts.push(impArts + " 个遥测/明细文件");
+            if (skipExps > 0) parts.push("跳过已存在 " + skipExps + " 项");
+            msg = "快照导入完成（" + fname + "）：" + parts.join(" · ") + "。";
+            actionBtns = ' <button class="btn btn--ghost btn--small" type="button" data-jump-origin="imported">仅看外部导入</button>';
+          }
           if (statusEl) {
             statusEl.hidden = false;
             statusEl.classList.remove("is-error");
             statusEl.classList.add("is-ok");
             statusEl.dataset.tone = "ok";
-            statusEl.innerHTML = esc(msg) + ' <button class="btn btn--ghost btn--small" type="button" data-jump-origin="imported">仅看外部导入</button>';
+            statusEl.innerHTML = esc(msg) + actionBtns;
             const jumpBtn = statusEl.querySelector("[data-jump-origin]");
             if (jumpBtn) jumpBtn.addEventListener("click", () => { state.originFilter = "imported"; if (typeof renderLedger === "function") renderLedger(); });
+            const mirrorBtn = statusEl.querySelector("[data-jump-mirror]");
+            if (mirrorBtn) {
+              mirrorBtn.addEventListener("click", async () => {
+                const sid = mirrorBtn.getAttribute("data-jump-mirror") || "";
+                if (typeof loadOfflineSnapshots === "function") await loadOfflineSnapshots();
+                if (sid && typeof selectOfflineSnapshot === "function") await selectOfflineSnapshot(sid);
+                if (typeof setView === "function") setView("offline-nodes");
+              });
+            }
           }
           showToast(msg, "ok");
           finishBtn();
-          if (typeof refreshAll === "function") await refreshAll();
+          if (kind !== "experiment_snapshot" && typeof loadOfflineSnapshots === "function") {
+            await loadOfflineSnapshots();
+            if (snap && snap.snapshot_id && typeof selectOfflineSnapshot === "function") {
+              await selectOfflineSnapshot(snap.snapshot_id);
+            }
+          }
+          if (kind !== "fleet_mirror" && typeof refreshAll === "function") await refreshAll();
           resolve(data);
           return;
         }

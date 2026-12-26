@@ -715,14 +715,23 @@ function wireRunsEvents() {
   });
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
   if (ui.detailEnv) {
-    ui.detailEnv.addEventListener("click", (ev) => {
+    ui.detailEnv.addEventListener("click", async (ev) => {
       const btn = ev.target instanceof Element ? ev.target.closest("[data-open-linked-mirror]") : null;
       if (!btn) return;
       const sid = btn.getAttribute("data-open-linked-mirror") || "";
       const view = btn.getAttribute("data-linked-view") || "offline-nodes";
       if (!sid) return;
       if (ui.detailPanel && ui.detailPanel.open) ui.detailPanel.close();
-      if (typeof selectOfflineSnapshot === "function") void selectOfflineSnapshot(sid);
+      let list = (state.offline && Array.isArray(state.offline.snapshots)) ? state.offline.snapshots : [];
+      if (!list.some((s) => String(s.snapshot_id) === sid) && typeof loadOfflineSnapshots === "function") {
+        list = await loadOfflineSnapshots();
+      }
+      if (!list.some((s) => String(s.snapshot_id) === sid)) {
+        if (typeof showToast === "function") showToast("关联的离线镜像已不存在（可能已被删除）。", "error");
+        if (typeof setView === "function") setView("offline-snapshots");
+        return;
+      }
+      if (typeof selectOfflineSnapshot === "function") await selectOfflineSnapshot(sid);
       if (typeof setView === "function") setView(view);
     });
   }

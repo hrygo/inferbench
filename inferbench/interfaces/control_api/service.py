@@ -2643,6 +2643,10 @@ class ControlPlaneService:
         exp = self.repo.get_experiment(experiment_id)
         if exp is None:
             raise KeyError(f"Experiment not found: {experiment_id}")
+        if str(exp.origin or "local") == "imported":
+            raise ValueError(
+                f"Imported experiment {experiment_id} is read-only for offline analysis and cannot be aborted"
+            )
         self._require_experiment_control(exp, principal, action="abort")
         if exp.status == ExperimentStatus.ABORTED:
             return exp.to_dict()

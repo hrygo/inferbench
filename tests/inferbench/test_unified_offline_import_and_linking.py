@@ -219,3 +219,163 @@ def test_unified_web_ui_fusion_contract() -> None:
     helpers_js = (WEB_UI_DIR / "app-runs-helpers.js").read_text(encoding="utf-8")
     assert "renderLinkedOfflineMirrorBar" in helpers_js
     assert "linked_offline_snapshot_id" in helpers_js
+    assert "/v1/offline/import" in helpers_js
+
+    runs_js = (WEB_UI_DIR / "app-runs.js").read_text(encoding="utf-8")
+    assert "loadOfflineSnapshots" in runs_js
+
+    fe_js = (WEB_UI_DIR / "app-fleet-export.js").read_text(encoding="utf-8")
+    assert "validateFleetExportSelection" in fe_js
+    assert "data-fe-node-offline" in fe_js
+    assert "data-fe-svc-stale" in fe_js
+
+    assert "service_id=" in svc_js
+    assert "exists_locally" in svc_js
+
+
+def test_isolation_abort_imported_and_exclude_imported_from_fleet_export(tmp_path: Path) -> None:
+    """Imported experiments cannot be aborted and never leak into production fleet exports."""
+    prod_svc = _make_svc(tmp_path / "prod")
+    exp_id, _ = _seed_prod_with_experiment(prod_svc)
+    prod_client = TestClient(create_control_fastapi_app(prod_svc))
+    user_headers = {"X-Cluster-Token": "user-tok-alice-0002", "X-Actor": "human"}
+
+    # Export pure experiment and import it onto a second host that ALSO has a local node with same id.
+    exp_resp = prod_client.post("/v1/exports", headers=user_headers, json={"experiment_ids": [exp_id]})
+    assert exp_resp.status_code == 200
+    exp_bytes = prod_client.get(f"/v1/exports/{exp_resp.json()['export_id']}/download", headers=user_headers).content
+
+    host_b = _make_svc(tmp_path / "host_b")
+    # Seed a local node with the same node_id so any naive join would falsely pick up the imported exp.
+    host_b.repo.upsert_node(
+        Node(
+            node_id="n-combo-01",
+            hostname="local-b-01",
+            host_ip="10.0.0.10",
+            arch=Arch.X86_64,
+            vendor=Vendor.HYGON,
+            card_count=4,
+            agent_version="1.6.4",
+            status=NodeStatus.ONLINE,
+        )
+    )
+    client_b = TestClient(create_control_fastapi_app(host_b))
+    imp_resp = client_b.post("/v1/offline/import?filename=exp.tar.gz", headers=user_headers, content=exp_bytes)
+    assert imp_resp.status_code == 200
+
+    # 1. Aborting an imported experiment must be blocked (409 Conflict).
+    abort_resp = client_b.post(f"/v1/experiments/{exp_id}/abort", headers=user_headers, json={"reason": "test"})
+    assert abort_resp.status_code == 409
+    assert "read-only" in abort_resp.text
+
+    # 2. Fleet export on host_b must NOT include the imported experiment in linked_experiments or embedded archive.
+    flt_resp = client_b.post(
+        "/v1/fleet-exports?async=false",
+        headers=user_headers,
+        json={"source_cluster": "host-b", "window": "7d", "embed_linked_experiments_bundle": True},
+    )
+    assert flt_resp.status_code == 200, flt_resp.text
+    counts = flt_resp.json()["counts"]
+    assert counts["linked_experiments"] == 0
+    assert counts["embedded_experiment_archive"] == 0
+
+
+def test_offline_snapshot_rbac_linked_experiments_filter_and_schema_indexes(tmp_path: Path) -> None:
+    """Verify PATCH/DELETE RBAC, service_id + exists_locally filtering, and no redundant WITHOUT ROWID indexes."""
+    import sqlite3
+
+    prod_svc = _make_svc(tmp_path / "prod")
+    exp_id, _ = _seed_prod_with_experiment(prod_svc)
+    prod_client = TestClient(create_control_fastapi_app(prod_svc))
+    alice_headers = {"X-Cluster-Token": "user-tok-alice-0002", "X-Actor": "human"}
+
+    combo_resp = prod_client.post(
+        "/v1/fleet-exports?async=false",
+        headers=alice_headers,
+        json={"source_cluster": "prod-rbac", "window": "7d", "embed_linked_experiments_bundle": True},
+    )
+    assert combo_resp.status_code == 200
+    combo_bytes = prod_client.get(
+        f"/v1/fleet-exports/{combo_resp.json()['export_id']}/download", headers=alice_headers
+    ).content
+
+    target_svc = ControlPlaneService(
+        state_dir=tmp_path / "target",
+        cluster_token="admin-tok-0001",
+        user_tokens={"user-tok-alice-0002": "alice", "user-tok-bob-0003": "bob"},
+        auto_start_fleet_observer=False,
+        auto_start_upgrade_workers=False,
+    )
+    client = TestClient(create_control_fastapi_app(target_svc))
+    bob_headers = {"X-Cluster-Token": "user-tok-bob-0003", "X-Actor": "human"}
+    admin_headers = {"X-Cluster-Token": "admin-tok-0001", "X-Actor": "human"}
+
+    imp = client.post("/v1/offline/import?filename=combo.tar.gz", headers=alice_headers, content=combo_bytes)
+    assert imp.status_code == 200
+    sid = imp.json()["snapshot"]["snapshot_id"]
+
+    # 1. Non-owner non-admin (bob) cannot PATCH or DELETE alice's snapshot.
+    assert client.patch(f"/v1/offline-snapshots/{sid}", headers=bob_headers, json={"display_name": "hijack"}).status_code == 403
+    assert client.delete(f"/v1/offline-snapshots/{sid}", headers=bob_headers).status_code == 403
+
+    # 2. Importer (alice) CAN PATCH.
+    ok_patch = client.patch(f"/v1/offline-snapshots/{sid}", headers=alice_headers, json={"display_name": "alice-renamed"})
+    assert ok_patch.status_code == 200
+    assert ok_patch.json()["display_name"] == "alice-renamed"
+
+    # 3. linked-experiments returns exists_locally=True and respects service_id filter.
+    le_all = client.get(f"/v1/offline-snapshots/{sid}/linked-experiments", headers=alice_headers)
+    assert le_all.status_code == 200
+    items = le_all.json()["experiments"]
+    assert len(items) == 1
+    assert items[0]["experiment_id"] == exp_id
+    assert items[0]["exists_locally"] is True
+
+    le_miss = client.get(
+        f"/v1/offline-snapshots/{sid}/linked-experiments?service_id=nonexistent-svc",
+        headers=alice_headers,
+    )
+    assert le_miss.status_code == 200
+    assert le_miss.json()["experiments"] == []
+
+    # 4. mirror.db should NOT have the 3 redundant WITHOUT ROWID indexes.
+    mirror_db = tmp_path / "target" / "offline_snapshots" / sid / "mirror.db"
+    conn = sqlite3.connect(str(mirror_db))
+    try:
+        idx_names = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+    finally:
+        conn.close()
+    assert "idx_m_rollup_node" not in idx_names
+    assert "idx_m_raw_node" not in idx_names
+    assert "idx_m_svc_rollup" not in idx_names
+
+    # 5. Admin CAN DELETE alice's snapshot.
+    assert client.delete(f"/v1/offline-snapshots/{sid}", headers=admin_headers).status_code == 200
+
+
+def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatch) -> None:
+    """Verify bounded gzip reader rejects oversized uncompressed payloads and CLI exposes --embed-linked-experiments."""
+    import argparse
+    import gzip
+    import pytest
+    from inferbench.adapters.export import fleet_snapshot_importer as imp_mod
+    from inferbench.interfaces.cli.cmd_api_offline import _add_scope_args, _scope_payload
+    from inferbench.ports.fleet_snapshot import FleetSnapshotValidationError
+
+    # 1. Gzip bomb guard triggers when decompressed bytes exceed MAX_DECOMPRESSED_MEMBER_BYTES.
+    gz_path = tmp_path / "big.jsonl.gz"
+    with gzip.open(gz_path, "wb") as fh:
+        fh.write((b'{"k":"' + b"x" * 1000 + b'"}\n') * 20)
+
+    monkeypatch.setattr(imp_mod, "MAX_SINGLE_MEMBER_BYTES", 4096)
+    with pytest.raises(FleetSnapshotValidationError):
+        list(imp_mod._iter_jsonl_gz_file(gz_path))
+
+    # 2. CLI scope parser supports --embed-linked-experiments and maps it into scope payload.
+    parser = argparse.ArgumentParser()
+    _add_scope_args(parser)
+    args = parser.parse_args(["--source-cluster", "c1", "--embed-linked-experiments"])
+    assert args.embed_linked_experiments is True
+    payload = _scope_payload(args)
+    assert payload["embed_linked_experiments_bundle"] is True
+

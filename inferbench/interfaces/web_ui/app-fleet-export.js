@@ -27,6 +27,8 @@ function _feFormatBytes(bytes) {
 function renderFleetExportSelectors() {
   const nodeWrap = $("fleet-export-node-list");
   const svcWrap = $("fleet-export-service-list");
+  const incOffline = Boolean($("fleet-export-inc-offline") && $("fleet-export-inc-offline").checked);
+  const incStale = Boolean($("fleet-export-inc-stale") && $("fleet-export-inc-stale").checked);
   if (nodeWrap) {
     const nodes = Array.isArray(state.nodes) ? state.nodes : [];
     if (!nodes.length) {
@@ -34,8 +36,11 @@ function renderFleetExportSelectors() {
     } else {
       nodeWrap.innerHTML = nodes.map((n) => {
         const nid = String(n.node_id || "");
-        const checked = fleetExportState.selectedNodes.size === 0 || fleetExportState.selectedNodes.has(nid);
+        const isOffline = String(n.status || "").toLowerCase() !== "online";
+        const defaultOn = incOffline || !isOffline;
+        const checked = fleetExportState.selectedNodes.size === 0 ? defaultOn : fleetExportState.selectedNodes.has(nid);
         return '<label class="fe-check-item"><input type="checkbox" data-fe-node="' + _feEsc(nid) + '"' +
+          (isOffline ? ' data-fe-node-offline="1"' : "") +
           (checked ? " checked" : "") + ' /><span><code>' + _feEsc(nid) + '</code> ' +
           '<small>' + _feEsc(n.vendor || "") + ' · ' + _feEsc(n.card_count || 0) + '卡 · ' + _feEsc(n.status || "") + '</small></span></label>';
       }).join("");
@@ -49,9 +54,11 @@ function renderFleetExportSelectors() {
       svcWrap.innerHTML = svcs.map((s) => {
         const sid = String(s.service_id || "");
         const st = String(s.status || "active").toLowerCase();
-        const defaultOn = st !== "stale" && st !== "archived";
+        const isStale = st === "stale" || st === "archived";
+        const defaultOn = incStale || !isStale;
         const checked = fleetExportState.selectedServices.size === 0 ? defaultOn : fleetExportState.selectedServices.has(sid);
         return '<label class="fe-check-item"><input type="checkbox" data-fe-service="' + _feEsc(sid) + '"' +
+          (isStale ? ' data-fe-svc-stale="1"' : "") +
           (checked ? " checked" : "") + ' /><span>' + _feEsc(s.display_name || sid) + ' ' +
           '<small>' + _feEsc((s.models || []).join(", ")) + ' · ' + _feEsc(st) + '</small></span></label>';
       }).join("");
@@ -75,11 +82,22 @@ function openFleetExportDialog() {
   else dlg.open = true;
 }
 
+function validateFleetExportSelection() {
+  const nodeBoxes = Array.from(document.querySelectorAll("#fleet-export-node-list input[data-fe-node]"));
+  const checkedNodes = nodeBoxes.filter((el) => el.checked);
+  if (nodeBoxes.length > 0 && checkedNodes.length === 0) {
+    return "请至少勾选 1 个导出节点。";
+  }
+  return "";
+}
+
 function collectFleetExportPayload() {
   const nodeBoxes = Array.from(document.querySelectorAll("#fleet-export-node-list input[data-fe-node]"));
   const checkedNodes = nodeBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-node") || "").filter(Boolean);
   const svcBoxes = Array.from(document.querySelectorAll("#fleet-export-service-list input[data-fe-service]"));
   const checkedSvcs = svcBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-service") || "").filter(Boolean);
+  const incOffline = Boolean($("fleet-export-inc-offline") && $("fleet-export-inc-offline").checked);
+  const incStale = Boolean($("fleet-export-inc-stale") && $("fleet-export-inc-stale").checked);
   const allNodesChecked = nodeBoxes.length > 0 && checkedNodes.length === nodeBoxes.length;
   const allSvcsChecked = svcBoxes.length > 0 && checkedSvcs.length === svcBoxes.length;
   return {
@@ -88,8 +106,8 @@ function collectFleetExportPayload() {
     window: String(($("fleet-export-window") && $("fleet-export-window").value) || "30d"),
     telemetry_preset: String(($("fleet-export-preset") && $("fleet-export-preset").value) || "high_value"),
     sensitivity_mode: String(($("fleet-export-sensitivity") && $("fleet-export-sensitivity").value) || "internal_raw"),
-    include_offline_nodes: Boolean($("fleet-export-inc-offline") && $("fleet-export-inc-offline").checked),
-    include_stale_services: Boolean($("fleet-export-inc-stale") && $("fleet-export-inc-stale").checked),
+    include_offline_nodes: incOffline,
+    include_stale_services: incStale,
     include_linked_experiments: Boolean(!$("fleet-export-inc-exps") || $("fleet-export-inc-exps").checked),
     embed_linked_experiments_bundle: Boolean($("fleet-export-embed-exps") && $("fleet-export-embed-exps").checked),
     node_ids: allNodesChecked ? [] : checkedNodes,
@@ -109,6 +127,12 @@ function scheduleFleetExportPreview() {
 async function runFleetExportPreview() {
   const statusEl = $("fleet-export-status");
   const prevBox = $("fleet-export-preview-box");
+  const selErr = validateFleetExportSelection();
+  if (selErr) {
+    if (statusEl) statusEl.textContent = selErr;
+    if (prevBox) prevBox.innerHTML = "";
+    return;
+  }
   if (fleetExportState.previewAbort) {
     try { fleetExportState.previewAbort.abort(); } catch (_e) {}
   }
@@ -150,6 +174,11 @@ async function runFleetExportPreview() {
 async function triggerFleetExportDownload() {
   const statusEl = $("fleet-export-status");
   const btn = $("btn-fleet-export-submit");
+  const selErr = validateFleetExportSelection();
+  if (selErr) {
+    if (statusEl) statusEl.textContent = selErr;
+    return;
+  }
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.textContent = "正在后台打包离线分析镜像…";
   try {
@@ -214,6 +243,22 @@ function wireFleetExportUi() {
     const dlg = $("fleet-export-dialog");
     if (dlg) dlg.close();
   });
+  const incOfflineEl = $("fleet-export-inc-offline");
+  if (incOfflineEl) {
+    incOfflineEl.addEventListener("change", () => {
+      document.querySelectorAll("#fleet-export-node-list input[data-fe-node-offline='1']").forEach((el) => {
+        el.checked = Boolean(incOfflineEl.checked);
+      });
+    });
+  }
+  const incStaleEl = $("fleet-export-inc-stale");
+  if (incStaleEl) {
+    incStaleEl.addEventListener("change", () => {
+      document.querySelectorAll("#fleet-export-service-list input[data-fe-svc-stale='1']").forEach((el) => {
+        el.checked = Boolean(incStaleEl.checked);
+      });
+    });
+  }
   const dlg = $("fleet-export-dialog");
   if (dlg) {
     dlg.addEventListener("change", () => { scheduleFleetExportPreview(); });

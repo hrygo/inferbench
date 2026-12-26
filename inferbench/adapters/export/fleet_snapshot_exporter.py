@@ -269,18 +269,42 @@ class FleetSnapshotExporter:
                     if ts_ns is None or (start_ns <= ts_ns <= end_ns):
                         topo_changes.append(dict(chg))
 
-        # Linked experiments & runs overlapping window and selected nodes.
+        # Linked LOCAL experiments & runs overlapping window and selected nodes (never leak imported experiments).
         linked_experiments: list[dict[str, Any]] = []
         if scope.include_linked_experiments and hasattr(self._repo, "list_runs"):
             since_iso = ns_to_iso(start_ns)
             until_iso = ns_to_iso(end_ns)
+            local_exp_map: dict[str, Any] = {}
+            if hasattr(self._repo, "list_experiments"):
+                try:
+                    all_local = self._repo.list_experiments(origin="local")
+                except TypeError:
+                    all_local = [e for e in self._repo.list_experiments() if str(getattr(e, "origin", "local") or "local") != "imported"]
+                local_exp_map = {e.experiment_id: e for e in all_local}
             runs = self._repo.list_runs(since=since_iso, until=until_iso)
+            if local_exp_map:
+                runs = [r for r in runs if r.experiment_id in local_exp_map]
+            if selected_nids and runs and hasattr(self._repo, "list_run_ids_by_nodes"):
+                matched_rids = self._repo.list_run_ids_by_nodes(
+                    tuple(r.run_id for r in runs),
+                    tuple(sorted(selected_nids)),
+                )
+            else:
+                matched_rids = None
             for run in runs:
-                stages = self._repo.list_run_stages(run.run_id)
-                stage_nodes = sorted({s.node_id for s in stages if s.node_id})
-                if selected_nids and stage_nodes and not (set(stage_nodes) & selected_nids):
+                exp = local_exp_map.get(run.experiment_id) if local_exp_map else self._repo.get_experiment(run.experiment_id)
+                if exp is not None and str(getattr(exp, "origin", "local") or "local") == "imported":
                     continue
-                exp = self._repo.get_experiment(run.experiment_id)
+                if matched_rids is not None and run.run_id not in matched_rids:
+                    stages = self._repo.list_run_stages(run.run_id)
+                    stage_nodes = sorted({s.node_id for s in stages if s.node_id})
+                    if stage_nodes:
+                        continue
+                else:
+                    stages = self._repo.list_run_stages(run.run_id)
+                    stage_nodes = sorted({s.node_id for s in stages if s.node_id})
+                    if selected_nids and stage_nodes and not (set(stage_nodes) & selected_nids):
+                        continue
                 linked_experiments.append(
                     {
                         "experiment_id": run.experiment_id,
@@ -643,6 +667,17 @@ class FleetSnapshotExporter:
             warnings=tuple(tel["warnings"]),
         )
 
+    def select_entities_for_scope(
+        self,
+        scope: FleetExportScope,
+        *,
+        global_topology: Mapping[str, Any],
+        services: Sequence[Mapping[str, Any]],
+    ) -> tuple[int, int, dict[str, Any]]:
+        start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
+        selected = self._select_entities(scope, global_topology=global_topology, services=services, start_ns=start_ns, end_ns=end_ns)
+        return start_ns, end_ns, selected
+
     def export_to_tar(
         self,
         scope: FleetExportScope,
@@ -652,10 +687,14 @@ class FleetSnapshotExporter:
         global_topology: Mapping[str, Any],
         services: Sequence[Mapping[str, Any]],
         embedded_experiments_tar: Path | None = None,
+        precomputed: tuple[int, int, dict[str, Any]] | None = None,
     ) -> tuple[Path, FleetSnapshotManifest]:
         output_dir.mkdir(parents=True, exist_ok=True)
-        start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
-        selected = self._select_entities(scope, global_topology=global_topology, services=services, start_ns=start_ns, end_ns=end_ns)
+        if precomputed is not None:
+            start_ns, end_ns, selected = precomputed
+        else:
+            start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
+            selected = self._select_entities(scope, global_topology=global_topology, services=services, start_ns=start_ns, end_ns=end_ns)
         tel = self._collect_telemetry_bundle(scope, selected, start_ns=start_ns, end_ns=end_ns)
         analysis_summary = self._build_analysis_summary(selected, tel)
 

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import shutil
 import sqlite3
 import threading
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
 from inferbench.domain.fleet_snapshot import ns_to_iso
@@ -48,12 +49,21 @@ CREATE TABLE mirror_service_telemetry_snapshot (service_id TEXT PRIMARY KEY, pay
 CREATE TABLE mirror_highlight_windows (window_id TEXT PRIMARY KEY, start_ts_ns INTEGER NOT NULL, end_ts_ns INTEGER NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_observability_events (event_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, severity TEXT NOT NULL DEFAULT 'info', node_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
 CREATE TABLE mirror_linked_experiments (record_key TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
-CREATE INDEX idx_m_rollup_node ON mirror_telemetry_rollup(granularity, node_id, bucket_ts_ns);
-CREATE INDEX idx_m_raw_node ON mirror_telemetry_raw(node_id, ts_ns);
-CREATE INDEX idx_m_svc_rollup ON mirror_service_telemetry_rollup(granularity, service_id, bucket_ts_ns);
 CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
 CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
 """
+
+_T = TypeVar("_T")
+_INSERT_BATCH_SIZE = 2000
+
+
+def _iter_batches(items: Iterable[_T], batch_size: int = _INSERT_BATCH_SIZE) -> Iterator[list[_T]]:
+    it = iter(items)
+    while True:
+        batch = list(itertools.islice(it, batch_size))
+        if not batch:
+            break
+        yield batch
 
 
 def _jloads(raw: str | None, fallback: Any) -> Any:
@@ -69,13 +79,14 @@ def _jdumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _downsample(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+def _downsample(rows: Sequence[_T], limit: int) -> list[_T]:
     cap = max(1, int(limit))
-    if len(rows) <= cap:
-        return rows
+    n = len(rows)
+    if n <= cap:
+        return list(rows)
     if cap == 1:
         return [rows[-1]]
-    step = (len(rows) - 1) / (cap - 1)
+    step = (n - 1) / (cap - 1)
     return [rows[int(round(i * step))] for i in range(cap)]
 
 
@@ -88,19 +99,22 @@ class SqliteOfflineSnapshotStore:
         self._mirrors_root = (self._state_dir / "offline_snapshots").resolve()
         self._mirrors_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
+        self._meta_cache: dict[str, dict[str, Any]] = {}
 
     @property
     def mirrors_root(self) -> Path:
         return self._mirrors_root
 
     @contextmanager
-    def _catalog_conn(self) -> Iterator[sqlite3.Connection]:
+    def _catalog_conn(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self._catalog_db), timeout=30.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode = WAL;")
         conn.execute("PRAGMA busy_timeout = 5000;")
         try:
-            with conn:
+            if write:
+                with conn:
+                    yield conn
+            else:
                 yield conn
         finally:
             conn.close()
@@ -110,6 +124,8 @@ class SqliteOfflineSnapshotStore:
         meta = self.get_snapshot(snapshot_id)
         db_path = (self._state_dir / str(meta["db_relpath"])).resolve()
         if not db_path.is_relative_to(self._mirrors_root) or not db_path.is_file():
+            with self._lock:
+                self._meta_cache.pop(snapshot_id, None)
             raise OfflineSnapshotNotFoundError(f"Offline snapshot mirror DB missing: {snapshot_id}")
         uri = f"file:{db_path.as_posix()}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=15.0, check_same_thread=False)
@@ -156,14 +172,24 @@ class SqliteOfflineSnapshotStore:
     def list_snapshots(self) -> list[dict[str, Any]]:
         with self._catalog_conn() as conn:
             rows = conn.execute("SELECT * FROM offline_snapshots ORDER BY imported_at DESC").fetchall()
-            return [self._row_to_meta(r) for r in rows]
+            items = [self._row_to_meta(r) for r in rows]
+        with self._lock:
+            self._meta_cache = {m["snapshot_id"]: dict(m) for m in items}
+        return items
 
     def get_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        with self._lock:
+            cached = self._meta_cache.get(snapshot_id)
+            if cached is not None:
+                return dict(cached)
         with self._catalog_conn() as conn:
             row = conn.execute("SELECT * FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
             if row is None:
                 raise OfflineSnapshotNotFoundError(f"Offline snapshot not found: {snapshot_id}")
-            return self._row_to_meta(row)
+            meta = self._row_to_meta(row)
+        with self._lock:
+            self._meta_cache[snapshot_id] = dict(meta)
+        return meta
 
     def find_by_archive_sha256(self, archive_sha256: str) -> dict[str, Any] | None:
         with self._catalog_conn() as conn:
@@ -183,18 +209,20 @@ class SqliteOfflineSnapshotStore:
         current = self.get_snapshot(snapshot_id)
         new_name = str(display_name).strip() if display_name is not None and str(display_name).strip() else current["display_name"]
         new_notes = str(notes) if notes is not None else current["notes"]
-        with self._lock, self._catalog_conn() as conn:
+        with self._lock, self._catalog_conn(write=True) as conn:
             conn.execute(
                 "UPDATE offline_snapshots SET display_name = ?, notes = ? WHERE snapshot_id = ?",
                 (new_name, new_notes, snapshot_id),
             )
+            self._meta_cache.pop(snapshot_id, None)
         return self.get_snapshot(snapshot_id)
 
     def delete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
         meta = self.get_snapshot(snapshot_id)
         target_dir = (self._mirrors_root / snapshot_id).resolve()
-        with self._lock, self._catalog_conn() as conn:
+        with self._lock, self._catalog_conn(write=True) as conn:
             conn.execute("DELETE FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,))
+            self._meta_cache.pop(snapshot_id, None)
         if target_dir.is_relative_to(self._mirrors_root) and target_dir != self._mirrors_root and target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=False)
         return {"deleted": True, "snapshot_id": snapshot_id, "display_name": meta["display_name"]}
@@ -217,9 +245,9 @@ class SqliteOfflineSnapshotStore:
         topology_revisions: Sequence[Mapping[str, Any]],
         topology_changes: Sequence[Mapping[str, Any]],
         global_topology: Mapping[str, Any],
-        rollup_rows: Sequence[Mapping[str, Any]],
-        raw_rows: Sequence[Mapping[str, Any]],
-        service_rollup_rows: Sequence[Mapping[str, Any]],
+        rollup_rows: Iterable[Mapping[str, Any]],
+        raw_rows: Iterable[Mapping[str, Any]],
+        service_rollup_rows: Iterable[Mapping[str, Any]],
         highlight_windows: Sequence[Mapping[str, Any]],
         events: Sequence[Mapping[str, Any]],
         linked_experiments: Sequence[Mapping[str, Any]],
@@ -314,16 +342,16 @@ class SqliteOfflineSnapshotStore:
                     "INSERT INTO mirror_global_topology(id, payload_json) VALUES (1, ?)",
                     (_jdumps(dict(global_topology)),),
                 )
-                conn.executemany(
-                    """INSERT OR REPLACE INTO mirror_telemetry_rollup (
+                rollup_sql = """INSERT OR REPLACE INTO mirror_telemetry_rollup (
                         granularity, node_id, bucket_ts_ns, sample_count, hbm_peak_pct_avg, hbm_peak_pct_max, hbm_peak_pct_min,
                         hbm_used_gib_avg, hbm_used_gib_max, card_util_avg_pct_avg, card_util_avg_pct_max, card_util_imbalance_pct_max,
                         card_temp_max_c_max, card_power_total_w_avg, card_power_total_w_max, host_ram_pct_avg, host_ram_pct_max,
                         cpu_util_pct_avg, cpu_util_pct_max, engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max,
                         engine_cache_hit_rate_avg, engine_queue_depth_max, engine_running_requests_avg, engine_running_requests_max,
                         engine_retracted_delta, error_samples
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    [
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                for batch in _iter_batches(
+                    (
                         (
                             str(r.get("granularity") or "15m"), str(r.get("node_id") or ""), int(r.get("bucket_ts_ns") or 0),
                             int(r.get("sample_count") or 0), r.get("hbm_peak_pct_avg"), r.get("hbm_peak_pct_max"),
@@ -338,18 +366,20 @@ class SqliteOfflineSnapshotStore:
                         )
                         for r in rollup_rows
                         if r.get("node_id")
-                    ],
-                )
-                conn.executemany(
-                    """INSERT OR REPLACE INTO mirror_telemetry_raw (
+                    )
+                ):
+                    conn.executemany(rollup_sql, batch)
+
+                raw_sql = """INSERT OR REPLACE INTO mirror_telemetry_raw (
                         node_id, ts_ns, vendor, source_mode, run_id, hbm_used_gib, hbm_total_gib, hbm_peak_pct,
                         card_util_avg_pct, card_util_imbalance_pct, card_temp_max_c, card_power_total_w, host_ram_pct,
                         cpu_util_pct, engine_retracted_total, engine_cache_hit_rate, engine_queue_depth,
                         engine_running_requests, engine_kv_cache_usage_pct, engine_queue_time_avg_ms,
                         engine_prefill_time_avg_ms, engine_decode_time_avg_ms, engine_hicache_host_used_tokens,
                         engine_hicache_load_back_tokens_total, collector_status, cards_json
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    [
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                for batch in _iter_batches(
+                    (
                         (
                             str(r.get("node_id") or ""), int(r.get("ts_ns") or 0), str(r.get("vendor") or "hygon"),
                             str(r.get("source_mode") or "idle"), r.get("run_id"), r.get("hbm_used_gib"), r.get("hbm_total_gib"),
@@ -363,17 +393,19 @@ class SqliteOfflineSnapshotStore:
                         )
                         for r in raw_rows
                         if r.get("node_id")
-                    ],
-                )
-                conn.executemany(
-                    """INSERT OR REPLACE INTO mirror_service_telemetry_rollup (
+                    )
+                ):
+                    conn.executemany(raw_sql, batch)
+
+                svc_rollup_sql = """INSERT OR REPLACE INTO mirror_service_telemetry_rollup (
                         granularity, service_id, bucket_ts_ns, sample_count, member_node_count, allocated_card_count,
                         attribution_basis, hbm_peak_pct_avg, hbm_peak_pct_max, card_util_avg_pct_avg, card_util_avg_pct_max,
                         engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max, engine_cache_hit_rate_avg,
                         engine_running_requests_avg, engine_running_requests_max, engine_queue_depth_max,
                         engine_retracted_delta, error_samples, role_breakdown_json
-                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-                    [
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                for batch in _iter_batches(
+                    (
                         (
                             str(r.get("granularity") or "15m"), str(r.get("service_id") or ""), int(r.get("bucket_ts_ns") or 0),
                             int(r.get("sample_count") or 0), int(r.get("member_node_count") or 0),
@@ -387,8 +419,9 @@ class SqliteOfflineSnapshotStore:
                         )
                         for r in service_rollup_rows
                         if r.get("service_id")
-                    ],
-                )
+                    )
+                ):
+                    conn.executemany(svc_rollup_sql, batch)
                 conn.executemany(
                     "INSERT OR REPLACE INTO mirror_highlight_windows(window_id, start_ts_ns, end_ts_ns, payload_json) VALUES (?, ?, ?, ?)",
                     [
@@ -432,7 +465,7 @@ class SqliteOfflineSnapshotStore:
             **counts,
             "summary": dict(analysis_summary),
         }
-        with self._lock, self._catalog_conn() as cconn:
+        with self._lock, self._catalog_conn(write=True) as cconn:
             cconn.execute(
                 """INSERT INTO offline_snapshots (
                     snapshot_id, display_name, source_cluster, captured_at,
@@ -547,7 +580,8 @@ class SqliteOfflineSnapshotStore:
                 ("raw", "1m", "15m") if span <= 6 * 3600 * _NS_PER_SEC else (("1m", "15m", "raw") if span <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m", "raw"))
             )
             chosen = order[0]
-            rows: list[dict[str, Any]] = []
+            total = 0
+            points: list[dict[str, Any]] = []
             for cand in order:
                 if cand == "raw":
                     db_rows = conn.execute(
@@ -556,7 +590,8 @@ class SqliteOfflineSnapshotStore:
                     ).fetchall()
                     if db_rows:
                         chosen = "raw"
-                        rows = [{**dict(r), "cards": _jloads(r["cards_json"], [])} for r in db_rows]
+                        total = len(db_rows)
+                        points = [{**dict(r), "cards": _jloads(r["cards_json"], [])} for r in _downsample(db_rows, limit)]
                         break
                 else:
                     db_rows = conn.execute(
@@ -565,9 +600,9 @@ class SqliteOfflineSnapshotStore:
                     ).fetchall()
                     if db_rows:
                         chosen = cand
-                        rows = [dict(r) for r in db_rows]
+                        total = len(db_rows)
+                        points = [dict(r) for r in _downsample(db_rows, limit)]
                         break
-            total = len(rows)
             return self._wrap(
                 snapshot_id,
                 {
@@ -577,7 +612,7 @@ class SqliteOfflineSnapshotStore:
                     "since_ts_ns": s_ns,
                     "until_ts_ns": u_ns,
                     "total_points": total,
-                    "points": _downsample(rows, limit),
+                    "points": points,
                 },
             )
 
@@ -629,7 +664,8 @@ class SqliteOfflineSnapshotStore:
             req_g = str(granularity or "auto").strip().lower()
             order = (req_g,) if req_g in ("1m", "15m") else (("1m", "15m") if (u_ns - s_ns) <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m"))
             chosen = order[0]
-            rows: list[dict[str, Any]] = []
+            total = 0
+            points: list[dict[str, Any]] = []
             for cand in order:
                 db_rows = conn.execute(
                     "SELECT * FROM mirror_service_telemetry_rollup WHERE granularity = ? AND service_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? ORDER BY bucket_ts_ns ASC",
@@ -637,7 +673,8 @@ class SqliteOfflineSnapshotStore:
                 ).fetchall()
                 if db_rows:
                     chosen = cand
-                    rows = [{**dict(r), "role_breakdown": _jloads(r["role_breakdown_json"], {})} for r in db_rows]
+                    total = len(db_rows)
+                    points = [{**dict(r), "role_breakdown": _jloads(r["role_breakdown_json"], {})} for r in _downsample(db_rows, limit)]
                     break
             return self._wrap(
                 snapshot_id,
@@ -647,8 +684,8 @@ class SqliteOfflineSnapshotStore:
                     "window": window,
                     "since_ts_ns": s_ns,
                     "until_ts_ns": u_ns,
-                    "total_points": len(rows),
-                    "points": _downsample(rows, limit),
+                    "total_points": total,
+                    "points": points,
                 },
             )
 
@@ -691,10 +728,25 @@ class SqliteOfflineSnapshotStore:
             rows = conn.execute(f"SELECT payload_json FROM mirror_observability_events {where} ORDER BY ts_ns DESC LIMIT ?", params).fetchall()
             return [_jloads(r["payload_json"], {}) for r in rows]
 
-    def list_linked_experiments(self, snapshot_id: str) -> list[dict[str, Any]]:
+    def list_linked_experiments(self, snapshot_id: str, *, service_id: str | None = None) -> list[dict[str, Any]]:
         with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
             rows = conn.execute("SELECT payload_json FROM mirror_linked_experiments ORDER BY experiment_id ASC, run_id ASC").fetchall()
-            return [_jloads(r["payload_json"], {}) for r in rows]
+            items = [_jloads(r["payload_json"], {}) for r in rows]
+            if not service_id:
+                return items
+            mem_rows = conn.execute(
+                "SELECT DISTINCT node_id FROM mirror_service_members WHERE service_id = ?",
+                (service_id,),
+            ).fetchall()
+            svc_nodes = {str(r["node_id"]) for r in mem_rows if r["node_id"]}
+            if not svc_nodes:
+                return [it for it in items if str(it.get("service_id") or "") == service_id]
+            return [
+                it
+                for it in items
+                if str(it.get("service_id") or "") == service_id
+                or bool({str(n) for n in (it.get("node_ids") or ()) if n} & svc_nodes)
+            ]
 
     def _agg_node_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
         with self._mirror_ro_conn(snapshot_id) as (conn, _meta):

@@ -50,7 +50,7 @@ async function loadOfflineServiceDetail(sid, serviceId) {
     const [detail, tel, linked] = await Promise.all([
       fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId)),
       fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId) + "/telemetry?window=" + encodeURIComponent(_offSvcWindow) + "&limit=360"),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/linked-experiments")
+      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/linked-experiments?service_id=" + encodeURIComponent(serviceId))
     ]);
     const svc = detail.service || {};
     const tsnap = detail.telemetry_snapshot || {};
@@ -85,7 +85,8 @@ async function loadOfflineServiceDetail(sid, serviceId) {
       ? '<table class="data-table"><thead><tr><th>实验</th><th>Run</th><th>引擎</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>' +
         exps.slice(0, 20).map((e) => {
           const eid = String(e.experiment_id || "");
-          const actionHtml = localExpIds.has(eid)
+          const hasLocal = e.exists_locally !== undefined ? Boolean(e.exists_locally) : localExpIds.has(eid);
+          const actionHtml = hasLocal
             ? '<button class="btn btn--secondary btn--small" type="button" data-off-open-exp="' + _offEsc(eid) + '">查看完整实验详情</button>'
             : '<span class="muted-note">仅摘要</span>';
           return '<tr><td>' + _offEsc(e.experiment_name || eid) + '</td><td><code>' + _offEsc(e.run_id) +
