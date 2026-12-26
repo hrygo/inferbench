@@ -230,9 +230,10 @@ function renderStudyCtaBar(study) {
   const admin = studyCanMutate();
   const st = String(study.status || "DRAFT").toUpperCase();
   const b = (cls, attr, val, txt) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '">' + txt + '</button>';
+  const expBtnHtml = st === "DRAFT" ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出快照</button>' : b("secondary", "data-study-export", "1", "导出快照");
   const btns = [];
   if (!admin) {
-    btns.push(b("secondary", "data-study-direct", "validate", "静态校验"));
+    btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml);
     btns.push('<span class="detail-readonly-note">只读视角</span>');
     bar.innerHTML = btns.join("");
     return;
@@ -244,6 +245,7 @@ function renderStudyCtaBar(study) {
   else if (st === "COMPLETED") btns.push(b("secondary", "data-study-modal", "select-winner", "锁定胜者"), b("primary", "data-study-modal", "promote-all", "封存并发布"));
   else if (st === "PROMOTED") btns.push(b("danger", "data-study-modal", "rollback", "一键回滚"));
   else btns.push(b("secondary", "data-study-direct", "validate", "重新校验"));
+  btns.push(expBtnHtml);
   btns.push(
     '<details class="study-more-menu"><summary>更多操作 ▾</summary><div class="study-more-popover">' +
       '<button type="button" data-study-direct="validate">静态校验</button>' +
@@ -749,6 +751,8 @@ function wireStudiesEvents() {
       if (studyUi.activeTab === "scorecard" && !studyUi.scorecard && studyUi.current) void loadStudyScorecard(studyUi.current, false);
       return;
     }
+    const expBtn = e.target.closest("[data-study-export]");
+    if (expBtn && studyUi.current && typeof handleExport === "function") { void handleExport({ study_ids: [studyUi.current], include_handback_compat: true }, $("study-export-status") || $("study-message"), expBtn); return; }
     const direct = e.target.closest("[data-study-direct]");
     if (direct) { direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
     const modalBtn = e.target.closest("[data-study-modal]");

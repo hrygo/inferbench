@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from inferbench import EXPORT_SCHEMA_VERSION
+from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
 from inferbench.domain.models import ExportFileEntry, ExportManifest
 from inferbench.domain.policies import redact_text, scan_text_for_secrets
 from inferbench.domain.protocol import generate_id
@@ -32,9 +33,16 @@ class SecretLeakBlockedError(RuntimeError):
 class HandbackV2Exporter:
     """Streams selected experiments/runs into a verified, redacted inferbench.export.v1 tar.gz."""
 
-    def __init__(self, repo: ExportReadRepoPort, artifacts: ArtifactStorePort) -> None:
+    def __init__(
+        self,
+        repo: ExportReadRepoPort,
+        artifacts: ArtifactStorePort,
+        *,
+        service_repo: Any | None = None,
+    ) -> None:
         self._repo = repo
         self._artifacts = artifacts
+        self._service_repo = service_repo
 
     def export_to_tar(
         self,
@@ -112,10 +120,13 @@ class HandbackV2Exporter:
                     }
                 )
 
+                has_env_snapshot = False
                 if run.artifact_dir:
                     rdir = Path(run.artifact_dir)
                     for fpath in self._artifacts.list_run_files(rdir):
                         rel = fpath.relative_to(rdir).as_posix()
+                        if rel == ENV_SNAPSHOT_FILENAME:
+                            has_env_snapshot = True
                         raw = self._sanitize_file_bytes(
                             fpath.read_bytes(),
                             filename=rel,
@@ -132,6 +143,20 @@ class HandbackV2Exporter:
                                 entries.append(
                                     self._add_bytes(tar, f"handback_compat/{run.run_id}_{fpath.name}", raw)
                                 )
+                if not has_env_snapshot:
+                    fallback_env = self._synthesize_export_env_snapshot(
+                        run=run,
+                        stages=stages,
+                        captured_at=now_iso,
+                    )
+                    if fallback_env is not None:
+                        entries.append(
+                            self._add_bytes(
+                                tar,
+                                f"{run_prefix}/{ENV_SNAPSHOT_FILENAME}",
+                                self._sanitize_json_bytes(fallback_env, auto_redact=scope.auto_redact),
+                            )
+                        )
 
                 if scope.include_handback_compat and run.summary:
                     perf_compat_bytes = self._sanitize_json_bytes(
@@ -188,6 +213,103 @@ class HandbackV2Exporter:
             )
 
         return archive_path, manifest
+
+    def _synthesize_export_env_snapshot(
+        self,
+        *,
+        run: Any,
+        stages: list[Any],
+        captured_at: str,
+    ) -> dict[str, Any] | None:
+        """Fallback synthesis of environment_snapshot.json at export time for historical runs."""
+        plan = self._repo.get_latest_plan(run.experiment_id)
+        node_ids: set[str] = {str(s.node_id) for s in stages if getattr(s, "node_id", "")}
+        service_ids: set[str] = set()
+        target_urls: list[str] = []
+        models: list[str] = []
+        if plan is not None:
+            for st in plan.stages:
+                node_ids.update(st.effective_node_ids())
+                if st.service_id:
+                    service_ids.add(str(st.service_id))
+                for u in st.target_urls:
+                    if u not in target_urls:
+                        target_urls.append(str(u))
+                if st.model and st.model not in models:
+                    models.append(str(st.model))
+
+        nodes_payload: list[dict[str, Any]] = []
+        topos_payload: list[dict[str, Any]] = []
+        services_payload: list[dict[str, Any]] = []
+
+        get_node = getattr(self._repo, "get_node", None)
+        get_topo = getattr(self._repo, "get_node_topology", None)
+        for nid in sorted(node_ids):
+            if callable(get_node):
+                try:
+                    n = get_node(nid)
+                    if n is not None:
+                        nodes_payload.append(n.to_dict())
+                except Exception:
+                    pass
+            if callable(get_topo):
+                try:
+                    topo = get_topo(nid)
+                    if isinstance(topo, dict):
+                        topos_payload.append(topo)
+                except Exception:
+                    pass
+
+        if self._service_repo is not None:
+            seen_sids: set[str] = set()
+            get_service = getattr(self._service_repo, "get_service", None)
+            if callable(get_service):
+                for sid in sorted(service_ids):
+                    try:
+                        svc = get_service(sid)
+                        if svc is not None:
+                            services_payload.append(svc.to_dict())
+                            seen_sids.add(str(svc.service_id))
+                    except Exception:
+                        pass
+            list_services = getattr(self._service_repo, "list_services", None)
+            if callable(list_services) and (node_ids or target_urls):
+                target_url_set = {u.rstrip("/") for u in target_urls if u}
+                try:
+                    for svc in list_services():
+                        sid = str(getattr(svc, "service_id", "") or "")
+                        if not sid or sid in seen_sids:
+                            continue
+                        member_nodes = set(svc.member_node_ids()) if hasattr(svc, "member_node_ids") else set()
+                        entry_urls = (
+                            {str(u).rstrip("/") for u in svc.effective_entry_urls()}
+                            if hasattr(svc, "effective_entry_urls")
+                            else set()
+                        )
+                        if (node_ids and member_nodes & node_ids) or (target_url_set and entry_urls & target_url_set):
+                            services_payload.append(svc.to_dict())
+                            seen_sids.add(sid)
+                except Exception:
+                    pass
+
+        if not nodes_payload and not topos_payload and not services_payload:
+            return None
+
+        return build_environment_snapshot(
+            experiment_id=run.experiment_id,
+            run_id=run.run_id,
+            capture_timing="at_export",
+            nodes=nodes_payload,
+            topologies=topos_payload,
+            services=services_payload,
+            plan_summary={
+                "node_ids": sorted(node_ids),
+                "service_ids": sorted(service_ids),
+                "target_urls": target_urls,
+                "models": models,
+            },
+            captured_at=captured_at,
+        )
 
     @staticmethod
     def _add_bytes(tar: tarfile.TarFile, arcname: str, data: bytes) -> ExportFileEntry:

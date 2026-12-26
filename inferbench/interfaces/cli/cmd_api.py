@@ -249,6 +249,8 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(client.abort_experiment(args.experiment_id))
         elif action == "run":
             _print_json(client.get_run(args.run_id))
+        elif action == "run-environment":
+            _print_json(client.get_run_environment(args.run_id))
         elif action == "run-telemetry":
             _print_json(
                 client.get_run_telemetry(
@@ -330,17 +332,40 @@ def cmd_api(args: argparse.Namespace) -> int:
             _print_json(res)
             return 0 if res.get("status") != "failed" else 1
         elif action == "export":
-            payload = {
+            payload: dict[str, object] = {
                 "experiment_ids": args.experiment_id or [],
+                "study_ids": args.study_id or [],
                 "node_ids": args.node_id or [],
                 "include_handback_compat": not args.no_compat,
             }
+            if args.since:
+                payload["since"] = args.since
+            if args.until:
+                payload["until"] = args.until
+            if args.recent_days is not None:
+                payload["recent_days"] = int(args.recent_days)
+            if args.origin and args.origin != "all":
+                payload["origin"] = args.origin
+            if args.status:
+                payload["statuses"] = list(args.status)
+            if args.exclude_study_arms:
+                payload["include_study_arms"] = False
+            if args.dry_run:
+                payload["dry_run"] = True
             _print_json(client.create_export(payload, async_mode=bool(args.async_mode)))
         elif action == "get-export":
             _print_json(client.get_export(args.export_id))
         elif action == "download-export":
             out = client.download_export(args.export_id, Path(args.output))
             _print_json({"export_id": args.export_id, "output": str(out), "size_bytes": out.stat().st_size})
+        elif action == "import-snapshot":
+            _print_json(
+                client.import_snapshot(
+                    Path(args.file),
+                    conflict_policy=args.conflict_policy,
+                    filename=args.filename or None,
+                )
+            )
         elif action == "run-e2e":
             if not args.resume_job_id and not args.idempotency_key:
                 print("--idempotency-key is required unless --resume-job-id is provided", file=sys.stderr)
@@ -562,6 +587,10 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_run.add_argument("--run-id", required=True)
     p_api_run.set_defaults(func=cmd_api)
 
+    p_api_renv = api_sub.add_parser("run-environment", help="GET /v1/runs/{run_id}/environment")
+    p_api_renv.add_argument("--run-id", required=True)
+    p_api_renv.set_defaults(func=cmd_api)
+
     p_api_rtel = api_sub.add_parser("run-telemetry", help="GET /v1/runs/{run_id}/telemetry")
     p_api_rtel.add_argument("--run-id", required=True)
     p_api_rtel.add_argument("--limit", type=int, default=240)
@@ -676,9 +705,17 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_e2e.add_argument("--total-timeout", type=float, default=3600.0)
     p_api_e2e.set_defaults(func=cmd_api)
 
-    p_api_exp = api_sub.add_parser("export", help="POST /v1/exports")
-    p_api_exp.add_argument("--experiment-id", action="append")
-    p_api_exp.add_argument("--node-id", action="append")
+    p_api_exp = api_sub.add_parser("export", help="POST /v1/exports (supports flexible batch selection & dry-run preview)")
+    p_api_exp.add_argument("--experiment-id", action="append", help="Repeatable experiment ID(s) to include")
+    p_api_exp.add_argument("--study-id", action="append", help="Repeatable A/B/N Study ID(s); exports all linked arm experiments")
+    p_api_exp.add_argument("--node-id", action="append", help="Repeatable node ID filter")
+    p_api_exp.add_argument("--since", default="", help="ISO-8601 start timestamp (UTC)")
+    p_api_exp.add_argument("--until", default="", help="ISO-8601 end timestamp (UTC)")
+    p_api_exp.add_argument("--recent-days", type=int, default=None, help="Shortcut window: last N days (e.g. 7 for one week)")
+    p_api_exp.add_argument("--origin", choices=["all", "local", "imported"], default="all", help="Filter by experiment origin")
+    p_api_exp.add_argument("--status", action="append", help="Repeatable experiment status filter (e.g. COMPLETED, FAILED)")
+    p_api_exp.add_argument("--exclude-study-arms", action="store_true", help="Exclude experiments linked to A/B/N Study arms")
+    p_api_exp.add_argument("--dry-run", action="store_true", help="Preview matched experiments and runs without writing a tarball")
     p_api_exp.add_argument("--no-compat", action="store_true")
     p_api_exp.add_argument("--async", dest="async_mode", action="store_true")
     p_api_exp.set_defaults(func=cmd_api)
@@ -691,5 +728,11 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
+
+    p_api_imp = api_sub.add_parser("import-snapshot", help="POST /v1/exports/import")
+    p_api_imp.add_argument("--file", required=True)
+    p_api_imp.add_argument("--conflict-policy", choices=["skip", "error"], default="skip")
+    p_api_imp.add_argument("--filename", default="")
+    p_api_imp.set_defaults(func=cmd_api)
     register_upgrade_api_subparsers(api_sub, cmd_api)
     register_study_api_subparsers(api_sub, cmd_api)
