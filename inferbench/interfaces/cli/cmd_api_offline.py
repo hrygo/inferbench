@@ -50,8 +50,8 @@ def _add_scope_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--telemetry-preset", choices=["high_value", "long_term_summary", "full_window"], default="high_value")
     p.add_argument("--focus-1m-days", type=int, default=7)
     p.add_argument("--sensitivity-mode", choices=["internal_raw", "redacted"], default="internal_raw")
-    p.add_argument("--hbm-threshold", type=float, default=85.0, help="HBM peak % highlight threshold (default: 85.0)")
-    p.add_argument("--kv-threshold", type=float, default=80.0, help="KV cache % highlight threshold (default: 80.0)")
+    p.add_argument("--hbm-threshold", type=float, default=85.0, help="HBM peak %% highlight threshold (default: 85.0)")
+    p.add_argument("--kv-threshold", type=float, default=80.0, help="KV cache %% highlight threshold (default: 80.0)")
     p.add_argument(
         "--no-linked-experiments",
         action="store_true",
