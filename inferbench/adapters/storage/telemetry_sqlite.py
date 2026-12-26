@@ -6,7 +6,7 @@ import json
 import sqlite3
 import threading
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -898,41 +898,164 @@ class SqliteTelemetryStore:
         with self._connect() as conn:
             return [dict(r) for r in conn.execute(sql, params).fetchall()]
 
+    def query_rollup_preview_summary(
+        self,
+        *,
+        granularity: str,
+        node_ids: Iterable[str],
+        since_ts_ns: int,
+        until_ts_ns: int,
+        service_node_sets: Sequence[Sequence[str]] = (),
+        thresholds: Any | None = None,
+    ) -> dict[str, Any]:
+        """Lightweight SQL-side rollup count, service bucket count, and highlight scan for preview."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not ids:
+            return {
+                "non_empty_rows": 0,
+                "pruned_empty_rows": 0,
+                "service_rollup_rows": 0,
+                "highlighted_rows": [],
+            }
+        placeholders = ",".join("?" for _ in ids)
+        non_empty_pred = (
+            "COALESCE(sample_count, 1) > 0 AND ("
+            "hbm_peak_pct_avg IS NOT NULL OR hbm_peak_pct_max IS NOT NULL OR "
+            "card_util_avg_pct_avg IS NOT NULL OR card_util_avg_pct_max IS NOT NULL OR "
+            "host_ram_pct_avg IS NOT NULL OR cpu_util_pct_avg IS NOT NULL OR "
+            "engine_kv_cache_usage_pct_avg IS NOT NULL OR engine_cache_hit_rate_avg IS NOT NULL OR "
+            "engine_running_requests_avg IS NOT NULL OR engine_queue_depth_max IS NOT NULL OR "
+            "COALESCE(engine_retracted_delta, 0) > 0 OR COALESCE(error_samples, 0) > 0)"
+        )
+        base_where = (
+            f"WHERE granularity = ? AND node_id IN ({placeholders}) "
+            "AND bucket_ts_ns >= ? AND bucket_ts_ns <= ?"
+        )
+        base_params: list[Any] = [str(granularity), *ids, int(since_ts_ns), int(until_ts_ns)]
+        with self._connect() as conn:
+            cnt_row = conn.execute(
+                f"SELECT COUNT(*) AS total, SUM(CASE WHEN {non_empty_pred} THEN 1 ELSE 0 END) AS non_empty "
+                f"FROM node_telemetry_rollup {base_where}",
+                base_params,
+            ).fetchone()
+            total_rows = int(cnt_row["total"] or 0) if cnt_row else 0
+            non_empty_rows = int(cnt_row["non_empty"] or 0) if cnt_row else 0
+            pruned_empty_rows = max(0, total_rows - non_empty_rows)
+
+            svc_rollup_rows = 0
+            if non_empty_rows > 0 and service_node_sets:
+                for svc_nids in service_node_sets:
+                    clean_snids = sorted({str(n).strip() for n in svc_nids if str(n).strip()})
+                    if not clean_snids:
+                        continue
+                    s_ph = ",".join("?" for _ in clean_snids)
+                    s_row = conn.execute(
+                        "SELECT COUNT(DISTINCT bucket_ts_ns) AS c FROM node_telemetry_rollup "
+                        f"WHERE granularity = ? AND node_id IN ({s_ph}) "
+                        f"AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? AND ({non_empty_pred})",
+                        [str(granularity), *clean_snids, int(since_ts_ns), int(until_ts_ns)],
+                    ).fetchone()
+                    svc_rollup_rows += int(s_row["c"] or 0) if s_row else 0
+
+            highlighted_rows: list[dict[str, Any]] = []
+            if non_empty_rows > 0 and thresholds is not None:
+                hl_preds: list[str] = []
+                hl_params: list[Any] = list(base_params)
+                if getattr(thresholds, "include_errors", True):
+                    hl_preds.append("COALESCE(error_samples, 0) > 0")
+                if getattr(thresholds, "include_retracted", True):
+                    hl_preds.append("COALESCE(engine_retracted_delta, 0) > 0")
+                hl_preds.append("hbm_peak_pct_max >= ?")
+                hl_params.append(float(getattr(thresholds, "hbm_peak_pct", 85.0)))
+                hl_preds.append("engine_kv_cache_usage_pct_max >= ?")
+                hl_params.append(float(getattr(thresholds, "kv_cache_pct", 80.0)))
+                hl_preds.append("card_util_imbalance_pct_max >= ?")
+                hl_params.append(float(getattr(thresholds, "card_imbalance_pct", 40.0)))
+                if getattr(thresholds, "include_queue_depth", True):
+                    hl_preds.append("COALESCE(engine_queue_depth_max, 0) > 0")
+                hl_sql = (
+                    "SELECT node_id, bucket_ts_ns, error_samples, engine_retracted_delta, "
+                    "hbm_peak_pct_max, engine_kv_cache_usage_pct_max, "
+                    "card_util_imbalance_pct_max, engine_queue_depth_max "
+                    f"FROM node_telemetry_rollup {base_where} AND ({non_empty_pred}) "
+                    f"AND ({' OR '.join(hl_preds)}) ORDER BY bucket_ts_ns ASC, node_id ASC"
+                )
+                highlighted_rows = [dict(r) for r in conn.execute(hl_sql, hl_params).fetchall()]
+
+        return {
+            "non_empty_rows": non_empty_rows,
+            "pruned_empty_rows": pruned_empty_rows,
+            "service_rollup_rows": svc_rollup_rows,
+            "highlighted_rows": highlighted_rows,
+        }
+
+    @staticmethod
+    def _group_windows_by_node(
+        ids: Sequence[str],
+        windows: Iterable[tuple[Any, ...]],
+    ) -> dict[str, list[tuple[int, int]]]:
+        """Normalize (start, end) or (start, end, node_id) windows into merged per-node intervals."""
+        id_set = set(ids)
+        per_node: dict[str, list[tuple[int, int]]] = {nid: [] for nid in ids}
+        global_wins: list[tuple[int, int]] = []
+        for win in windows:
+            if len(win) < 2:
+                continue
+            s, e = int(win[0]), int(win[1])
+            if e < s:
+                continue
+            wnid = str(win[2]).strip() if len(win) >= 3 and win[2] is not None else ""
+            if not wnid:
+                global_wins.append((s, e))
+            elif wnid in id_set:
+                per_node[wnid].append((s, e))
+        merged_by_node: dict[str, list[tuple[int, int]]] = {}
+        for nid in ids:
+            combined = sorted(per_node[nid] + global_wins)
+            if not combined:
+                continue
+            merged: list[tuple[int, int]] = []
+            for s, e in combined:
+                if not merged or s > merged[-1][1]:
+                    merged.append((s, e))
+                else:
+                    merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+            merged_by_node[nid] = merged
+        return merged_by_node
+
     def query_raw_rows_in_windows(
         self,
         *,
         node_ids: Iterable[str],
-        windows: Iterable[tuple[int, int]],
+        windows: Iterable[tuple[Any, ...]],
         max_rows: int = 200_000,
     ) -> list[dict[str, Any]]:
-        """Return deduplicated raw 5s telemetry dicts falling inside any highlight window."""
+        """Return deduplicated raw 5s telemetry dicts falling inside node-scoped or global highlight windows."""
         ids = [str(n).strip() for n in node_ids if str(n).strip()]
-        win_list = [(int(s), int(e)) for s, e in windows if int(e) >= int(s)]
-        if not ids or not win_list:
+        if not ids:
+            return []
+        merged_by_node = self._group_windows_by_node(ids, windows)
+        if not merged_by_node:
             return []
         cap = max(1, int(max_rows))
-        placeholders = ",".join("?" for _ in ids)
-        seen: set[tuple[str, int]] = set()
         out: list[dict[str, Any]] = []
         with self._connect() as conn:
-            for start_ns, end_ns in win_list:
-                remaining = cap - len(out)
-                if remaining <= 0:
+            for nid in sorted(merged_by_node):
+                for start_ns, end_ns in merged_by_node[nid]:
+                    remaining = cap - len(out)
+                    if remaining <= 0:
+                        break
+                    sql = (
+                        "SELECT * FROM node_telemetry_raw "
+                        "WHERE node_id = ? AND ts_ns >= ? AND ts_ns <= ? "
+                        "ORDER BY ts_ns ASC LIMIT ?"
+                    )
+                    for row in conn.execute(sql, (nid, start_ns, end_ns, remaining)).fetchall():
+                        d = dict(row)
+                        d["cards"] = _safe_json_loads(d.pop("cards_json", "[]"), [])
+                        out.append(d)
+                if len(out) >= cap:
                     break
-                sql = (
-                    "SELECT * FROM node_telemetry_raw "
-                    f"WHERE node_id IN ({placeholders}) AND ts_ns >= ? AND ts_ns <= ? "
-                    "ORDER BY ts_ns ASC, node_id ASC LIMIT ?"
-                )
-                params: list[Any] = [*ids, start_ns, end_ns, remaining]
-                for row in conn.execute(sql, params).fetchall():
-                    key = (str(row["node_id"]), int(row["ts_ns"]))
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    d = dict(row)
-                    d["cards"] = _safe_json_loads(d.pop("cards_json", "[]"), [])
-                    out.append(d)
         out.sort(key=lambda r: (int(r["ts_ns"]), str(r["node_id"])))
         return out
 
@@ -940,33 +1063,29 @@ class SqliteTelemetryStore:
         self,
         *,
         node_ids: Iterable[str],
-        windows: Iterable[tuple[int, int]],
+        windows: Iterable[tuple[Any, ...]],
         max_rows: int = 200_000,
     ) -> int:
-        """Count raw 5s telemetry rows in highlight windows without fetching payloads or parsing cards_json."""
+        """Count raw 5s telemetry rows in node-scoped or global highlight windows without fetching payloads."""
         ids = [str(n).strip() for n in node_ids if str(n).strip()]
-        win_list = sorted((int(s), int(e)) for s, e in windows if int(e) >= int(s))
-        if not ids or not win_list:
+        if not ids:
             return 0
-        merged: list[tuple[int, int]] = []
-        for s, e in win_list:
-            if not merged or s > merged[-1][1]:
-                merged.append((s, e))
-            else:
-                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        merged_by_node = self._group_windows_by_node(ids, windows)
+        if not merged_by_node:
+            return 0
         cap = max(1, int(max_rows))
-        placeholders = ",".join("?" for _ in ids)
         total = 0
         with self._connect() as conn:
-            for start_ns, end_ns in merged:
-                row = conn.execute(
-                    f"SELECT COUNT(*) AS cnt FROM node_telemetry_raw "
-                    f"WHERE node_id IN ({placeholders}) AND ts_ns >= ? AND ts_ns <= ?",
-                    [*ids, start_ns, end_ns],
-                ).fetchone()
-                total += int(row["cnt"] or 0) if row is not None else 0
-                if total >= cap:
-                    return cap
+            for nid in sorted(merged_by_node):
+                for start_ns, end_ns in merged_by_node[nid]:
+                    row = conn.execute(
+                        "SELECT COUNT(*) AS cnt FROM node_telemetry_raw "
+                        "WHERE node_id = ? AND ts_ns >= ? AND ts_ns <= ?",
+                        (nid, start_ns, end_ns),
+                    ).fetchone()
+                    total += int(row["cnt"] or 0) if row is not None else 0
+                    if total >= cap:
+                        return cap
         return total
 
     def query_event_timestamps_for_export(
@@ -976,8 +1095,8 @@ class SqliteTelemetryStore:
         since_ts_ns: int,
         until_ts_ns: int,
         limit: int = 20_000,
-    ) -> tuple[int, list[tuple[int, str]]]:
-        """Lightweight count + high-severity event timestamps for preview without decoding detail_json."""
+    ) -> tuple[int, list[tuple[int, str, str]]]:
+        """Lightweight count + high-severity event timestamps (with node_id) for preview."""
         ids = [str(n).strip() for n in node_ids if str(n).strip()]
         if not ids:
             return 0, []
@@ -994,14 +1113,17 @@ class SqliteTelemetryStore:
             if total == 0:
                 return 0, []
             rows = conn.execute(
-                f"SELECT ts_ns, severity FROM observability_events "
+                f"SELECT ts_ns, severity, node_id FROM observability_events "
                 f"WHERE (node_id IN ({placeholders}) OR node_id = '') "
                 "AND ts_ns >= ? AND ts_ns <= ? "
                 "AND LOWER(severity) IN ('warn', 'warning', 'critical', 'error') "
                 "ORDER BY ts_ns ASC LIMIT ?",
                 [*ids, int(since_ts_ns), int(until_ts_ns), cap],
             ).fetchall()
-            return total, [(int(r["ts_ns"]), str(r["severity"] or "").lower()) for r in rows]
+            return total, [
+                (int(r["ts_ns"]), str(r["severity"] or "").lower(), str(r["node_id"] or ""))
+                for r in rows
+            ]
 
     def query_events_for_export(
         self,

@@ -17,6 +17,7 @@ from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnap
 from inferbench.domain.fleet_snapshot import (
     CONFLICT_POLICIES,
     FLEET_SNAPSHOT_SCHEMA_VERSION,
+    sanitize_telemetry_row,
     strip_credentials_from_value,
 )
 from inferbench.domain.protocol import generate_id
@@ -28,6 +29,7 @@ from inferbench.ports.fleet_snapshot import (
 MAX_ARCHIVE_MEMBERS = 2000
 MAX_UNCOMPRESSED_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB
 MAX_SINGLE_MEMBER_BYTES = 512 * 1024 * 1024  # 512 MiB
+MAX_DECOMPRESSED_TELEMETRY_BYTES = 2 * 1024 * 1024 * 1024  # 2 GiB streaming cap per .jsonl.gz
 MAX_JSON_FILE_BYTES = 64 * 1024 * 1024  # 64 MiB for in-memory JSON docs
 _STREAM_CHUNK_BYTES = 1024 * 1024
 _SHA256_RE_LEN = 64
@@ -113,26 +115,36 @@ def _iter_jsonl_file(path: Path | None) -> Iterator[dict[str, Any]]:
         raise FleetSnapshotValidationError(f"Invalid JSONL payload in {path.name}: {exc}") from exc
 
 
-def _iter_jsonl_gz_file(path: Path | None) -> Iterator[dict[str, Any]]:
+def _iter_jsonl_gz_file(
+    path: Path | None,
+    *,
+    max_decompressed_bytes: int | None = None,
+    telemetry_fast_path: bool = False,
+) -> Iterator[dict[str, Any]]:
     """Bounded streaming gzip reader that enforces decompressed byte limit on the fly (anti-gzip-bomb)."""
     if path is None or not path.is_file() or path.stat().st_size == 0:
         return
+    cap = int(max_decompressed_bytes if max_decompressed_bytes is not None else MAX_DECOMPRESSED_TELEMETRY_BYTES)
+    line_limit = min(cap, MAX_JSON_FILE_BYTES)
+    sanitize_fn = sanitize_telemetry_row if telemetry_fast_path else strip_credentials_from_value
     try:
         with gzip.GzipFile(filename=path, mode="rb") as gz:
             decompressed_bytes = 0
             while True:
-                raw_line = gz.readline(MAX_SINGLE_MEMBER_BYTES + 1)
+                raw_line = gz.readline(line_limit + 1)
                 if not raw_line:
                     break
+                if len(raw_line) > line_limit:
+                    raise FleetSnapshotValidationError("Decompressed jsonl.gz member exceeds size limit")
                 decompressed_bytes += len(raw_line)
-                if decompressed_bytes > MAX_SINGLE_MEMBER_BYTES:
+                if decompressed_bytes > cap:
                     raise FleetSnapshotValidationError("Decompressed jsonl.gz member exceeds size limit")
                 text = raw_line.decode("utf-8").strip()
                 if not text:
                     continue
                 item = json.loads(text)
                 if isinstance(item, dict):
-                    yield strip_credentials_from_value(item)
+                    yield sanitize_fn(item)
     except FleetSnapshotValidationError:
         raise
     except (OSError, EOFError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -247,12 +259,16 @@ class FleetSnapshotImporter:
                 return strip_credentials_from_value(_parse_json_file(verified_files.get(rel), fallback))
 
             rollup_rows = itertools.chain(
-                _iter_jsonl_gz_file(verified_files.get("telemetry/rollup_15m.jsonl.gz")),
-                _iter_jsonl_gz_file(verified_files.get("telemetry/rollup_1m.jsonl.gz")),
+                _iter_jsonl_gz_file(verified_files.get("telemetry/rollup_15m.jsonl.gz"), telemetry_fast_path=True),
+                _iter_jsonl_gz_file(verified_files.get("telemetry/rollup_1m.jsonl.gz"), telemetry_fast_path=True),
             )
             service_rollup_rows = itertools.chain(
-                _iter_jsonl_gz_file(verified_files.get("telemetry/service_rollup_15m.jsonl.gz")),
-                _iter_jsonl_gz_file(verified_files.get("telemetry/service_rollup_1m.jsonl.gz")),
+                _iter_jsonl_gz_file(
+                    verified_files.get("telemetry/service_rollup_15m.jsonl.gz"), telemetry_fast_path=True
+                ),
+                _iter_jsonl_gz_file(
+                    verified_files.get("telemetry/service_rollup_1m.jsonl.gz"), telemetry_fast_path=True
+                ),
             )
             snapshot_id = generate_id("offsnap")
             record = self._store.create_snapshot_from_parsed(
@@ -270,7 +286,9 @@ class FleetSnapshotImporter:
                 topology_changes=list(_iter_jsonl_file(verified_files.get("topology/topology_changes.jsonl"))),
                 global_topology=_get_json("topology/global_topology.json", {}),
                 rollup_rows=rollup_rows,
-                raw_rows=_iter_jsonl_gz_file(verified_files.get("telemetry/raw_highlights.jsonl.gz")),
+                raw_rows=_iter_jsonl_gz_file(
+                    verified_files.get("telemetry/raw_highlights.jsonl.gz"), telemetry_fast_path=True
+                ),
                 service_rollup_rows=service_rollup_rows,
                 highlight_windows=_get_json("telemetry/highlight_windows.json", []),
                 events=list(_iter_jsonl_gz_file(verified_files.get("telemetry/events.jsonl.gz"))),

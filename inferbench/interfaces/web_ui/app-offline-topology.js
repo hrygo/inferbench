@@ -1,16 +1,42 @@
 "use strict";
 // Isolated read-only offline frozen cluster topology and pruned revision history view.
 
+let _offTopoViewSeq = 0;
+
+function _ensureOfflineTopologyDelegation(host) {
+  if (!host || host.dataset.offTopoWired) return;
+  host.dataset.offTopoWired = "1";
+  host.addEventListener("click", (ev) => {
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+    if (target.closest("[data-off-goto-center]")) {
+      if (typeof setView === "function") setView("offline-snapshots");
+      return;
+    }
+    const jumpBtn = target.closest("[data-off-jump-node]");
+    if (jumpBtn) {
+      const nid = jumpBtn.getAttribute("data-off-jump-node") || "";
+      if (!nid) return;
+      if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
+      if (typeof setView === "function") setView("offline-nodes");
+    }
+  });
+}
+
 async function loadOfflineTopologyView() {
+  const viewSeq = ++_offTopoViewSeq;
   let sid = state.offline && state.offline.activeSnapshotId;
   if (!sid && state.connected && typeof loadOfflineSnapshots === "function") {
     await loadOfflineSnapshots();
     sid = state.offline && state.offline.activeSnapshotId;
   }
+  if (viewSeq !== _offTopoViewSeq) return;
   const host = $("offline-topology-content");
   if (!host) return;
+  _ensureOfflineTopologyDelegation(host);
   if (!sid) {
-    host.innerHTML = '<div class="offline-empty-state">请先在「离线镜像中心」导入或选择一个快照。</div>';
+    host.innerHTML = '<div class="offline-empty-state"><span>请先在「离线镜像中心」导入或选择一个快照。</span>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往离线镜像中心</button></div>';
     return;
   }
   try {
@@ -18,6 +44,7 @@ async function loadOfflineTopologyView() {
       fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/topology/global"),
       fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/topology/changes?limit=100")
     ]);
+    if (viewSeq !== _offTopoViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const clusters = Array.isArray(topo.clusters) ? topo.clusters : [];
     const instances = Array.isArray(topo.instances) ? topo.instances : [];
     const edges = Array.isArray(topo.edges) ? topo.edges : [];
@@ -39,7 +66,7 @@ async function loadOfflineTopologyView() {
         const v = par[k + "_size"];
         return v && Number(v) > 1 ? k.toUpperCase() + v : "";
       }).filter(Boolean).join("/") || "TP1";
-      return '<tr><td><code>' + _offEsc(i.node_id) + '</code></td><td><code>' + _offEsc(i.host_ip || "—") +
+      return '<tr><td><button class="btn btn--ghost btn--small" type="button" data-off-jump-node="' + _offEsc(i.node_id) + '"><code>' + _offEsc(i.node_id) + '</code></button></td><td><code>' + _offEsc(i.host_ip || "—") +
         '</code></td><td>' + _offEsc(i.engine || "") + '</td><td>' + _offEsc(i.role || "") +
         '</td><td>' + _offEsc(parStr) + '</td><td>' + _offEsc((i.models || []).join(", ") || "—") +
         '</td><td><code>' + _offEsc((i.listen_ports || []).join(",")) + '</code></td></tr>';
@@ -53,7 +80,7 @@ async function loadOfflineTopologyView() {
 
     const chgHtml = changes.length
       ? '<ul class="off-event-list">' + changes.map((c) =>
-          '<li><code>' + _offEsc(String(c.ts || "").slice(0, 19)) + '</code> · <code>' + _offEsc(c.node_id) +
+          '<li><code>' + _offEsc(typeof _offFmtIso === "function" ? _offFmtIso(c.ts) : String(c.ts || "").slice(0, 19)) + '</code> · <code>' + _offEsc(c.node_id) +
           '</code> · ' + _offEsc(c.change_type || "") + ' · ' + _offEsc(c.summary || "") + '</li>'
         ).join("") + '</ul>'
       : '<div class="muted-note">窗口内无拓扑变更事件</div>';

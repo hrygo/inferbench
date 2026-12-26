@@ -267,7 +267,7 @@ def test_export_filters_noise_derives_service_metrics_and_isolates_mirror(tmp_pa
     stel = store.query_service_telemetry(sid, "svc_real", window="all", granularity="15m")
     assert stel["total_points"] == 1
     assert stel["points"][0]["allocated_card_count"] == 2
-    assert stel["points"][0]["attribution_basis"] == "device_scoped_members"
+    assert stel["points"][0]["attribution_basis"] == "node_level_proxy"
 
     # Mirror DB strictly locked read-only at SQLite engine level!
     mirror_path = iso_dir / res["snapshot"]["db_relpath"]
@@ -375,3 +375,257 @@ def test_importer_rejects_traversal_and_bad_sha256(tmp_path: Path) -> None:
         tf.addfile(minfo, io.BytesIO(mbytes))
     with pytest.raises(FleetSnapshotValidationError, match="SHA-256 mismatch"):
         imp.import_from_tar(bad_sha)
+
+
+def test_service_rollup_dedup_weighted_avg_shared_node_and_node_highlight_isolation(tmp_path: Path) -> None:
+    from inferbench.domain.fleet_snapshot import aggregate_service_rollup_bucket, merge_highlight_windows
+
+    # 1. Co-located multi-member on same node must NOT double-count retracted/sample_count,
+    #    and multi-node running_requests must SUM across distinct nodes with weighted averages.
+    row_n1 = {
+        "sample_count": 100,
+        "hbm_peak_pct_avg": 80.0,
+        "hbm_peak_pct_max": 85.0,
+        "card_util_avg_pct_avg": 70.0,
+        "engine_kv_cache_usage_pct_avg": 60.0,
+        "engine_cache_hit_rate_avg": 0.8,
+        "engine_running_requests_avg": 10.0,
+        "engine_running_requests_max": 16.0,
+        "engine_queue_depth_max": 3,
+        "engine_retracted_delta": 2,
+        "error_samples": 1,
+    }
+    row_n2 = {
+        "sample_count": 300,
+        "hbm_peak_pct_avg": 40.0,
+        "hbm_peak_pct_max": 50.0,
+        "card_util_avg_pct_avg": 30.0,
+        "engine_kv_cache_usage_pct_avg": 20.0,
+        "engine_cache_hit_rate_avg": 0.4,
+        "engine_running_requests_avg": 14.0,
+        "engine_running_requests_max": 20.0,
+        "engine_queue_depth_max": 5,
+        "engine_retracted_delta": 1,
+        "error_samples": 0,
+    }
+    agg = aggregate_service_rollup_bucket(
+        service_id="svc_dp",
+        granularity="15m",
+        bucket_ts_ns=1_700_000_000_000_000_000,
+        member_rows=[
+            ("node-1", "prefill", 4, row_n1),
+            ("node-1", "decode", 4, row_n1),
+            ("node-2", "decode", 4, row_n2),
+        ],
+        has_explicit_devices=True,
+        is_shared_node=True,
+    )
+    assert agg["attribution_basis"] == "node_level_proxy_shared"
+    assert agg["member_node_count"] == 2
+    assert agg["allocated_card_count"] == 12
+    assert agg["sample_count"] == 400
+    assert agg["engine_retracted_delta"] == 3
+    assert agg["hbm_peak_pct_avg"] == 50.0
+    assert agg["engine_running_requests_avg"] == 24.0
+    assert agg["engine_queue_depth_max"] == 8
+
+    # 2. _derive_service_snapshots deduplicates node-level retracted_total across co-located members.
+    snaps = FleetSnapshotExporter._derive_service_snapshots(
+        services=[
+            {
+                "service_id": "svc_coloc",
+                "members": [
+                    {"node_id": "node-1", "role": "prefill", "physical_device_indices": [0, 1]},
+                    {"node_id": "node-1", "role": "decode", "physical_device_indices": [2, 3]},
+                ],
+            }
+        ],
+        runtime_snapshots=[
+            {
+                "node_id": "node-1",
+                "sample": {
+                    "engine_retracted_total": 7,
+                    "engine_kv_cache_usage_pct": 55.0,
+                    "cards": [
+                        {"card_index": 0, "hbm_pct": 82.0, "util_pct": 60.0},
+                        {"card_index": 2, "hbm_pct": 74.0, "util_pct": 50.0},
+                    ],
+                },
+            }
+        ],
+    )
+    assert snaps[0]["engine_retracted_total"] == 7
+    assert snaps[0]["hbm_peak_pct"] == 82.0
+
+    # 3. _build_analysis_summary falls back to 1m rollup when 15m is absent and uses weighted averages.
+    summary = FleetSnapshotExporter._build_analysis_summary(
+        selected={"nodes": [{"node_id": "n1", "status": "online", "card_count": 8}], "services": [], "filter_stats": {}},
+        tel={
+            "rollup_15m": [],
+            "rollup_1m": [
+                {"sample_count": 10, "hbm_peak_pct_avg": 90.0, "card_util_avg_pct_avg": 80.0, "engine_kv_cache_usage_pct_avg": 70.0, "engine_retracted_delta": 2},
+                {"sample_count": 30, "hbm_peak_pct_avg": 50.0, "card_util_avg_pct_avg": 40.0, "engine_kv_cache_usage_pct_avg": 30.0, "engine_retracted_delta": 1},
+            ],
+            "raw_highlights": [],
+            "highlight_windows": [],
+            "events": [],
+            "pruned_empty_rollups": 0,
+        },
+    )
+    assert summary["summary_granularity"] == "1m"
+    assert summary["avg_hbm_peak_pct"] == 60.0
+    assert summary["retracted_delta_total"] == 3
+
+    # 4. Highlight windows track triggering node_ids cleanly.
+    hw = merge_highlight_windows(
+        [(1_000, 2_000, "hbm_peak", "node-a"), (1_500, 2_500, "kv_cache_pressure", "node-b")],
+    )
+    assert len(hw) == 1
+    assert hw[0]["node_ids"] == ["node-a", "node-b"]
+
+    # 5. compute_snapshot_diff preserves 4-decimal precision on cache_hit_avg_delta.
+    from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
+
+    diff_res = compute_snapshot_diff(
+        left_meta={"snapshot_id": "s-left"},
+        right_meta={"snapshot_id": "s-right"},
+        left_nodes=[],
+        right_nodes=[],
+        left_services=[{"service_id": "svc_a", "display_name": "Svc A"}],
+        right_services=[{"service_id": "svc_a", "display_name": "Svc A"}],
+        left_topo={},
+        right_topo={},
+        left_node_stats={},
+        right_node_stats={},
+        left_svc_stats={"svc_a": {"cache_hit_avg": 0.8510}},
+        right_svc_stats={"svc_a": {"cache_hit_avg": 0.8549}},
+    )
+    assert diff_res["services"]["metrics"][0]["cache_hit_avg_delta"] == 0.0039
+
+    # 6. _agg_node_stats_conn performs per-entity 15m -> 1m fallback so 1m-only nodes are retained.
+    mem_conn = sqlite3.connect(":memory:")
+    mem_conn.row_factory = sqlite3.Row
+    mem_conn.execute(
+        """CREATE TABLE mirror_telemetry_rollup (
+            granularity TEXT, node_id TEXT, bucket_ts_ns INTEGER, sample_count INTEGER,
+            hbm_peak_pct_avg REAL, hbm_peak_pct_max REAL, card_util_avg_pct_avg REAL,
+            engine_kv_cache_usage_pct_avg REAL, engine_retracted_delta INTEGER
+        )"""
+    )
+    mem_conn.executemany(
+        "INSERT INTO mirror_telemetry_rollup VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            ("15m", "n-old", 1000, 10, 60.0, 65.0, 50.0, 40.0, 1),
+            ("1m", "n-old", 1000, 2, 99.0, 99.0, 99.0, 99.0, 9),
+            ("1m", "n-new", 2000, 5, 72.5, 80.0, 55.0, 45.0, 2),
+        ],
+    )
+    try:
+        agg_stats = SqliteOfflineSnapshotStore._agg_node_stats_conn(mem_conn)
+    finally:
+        mem_conn.close()
+    assert agg_stats["n-old"]["granularity"] == "15m"
+    assert agg_stats["n-old"]["hbm_peak_avg"] == 60.0
+    assert agg_stats["n-new"]["granularity"] == "1m"
+    assert agg_stats["n-new"]["hbm_peak_avg"] == 72.5
+    assert agg_stats["n-new"]["retracted_sum"] == 2
+
+
+def test_round3_archive_header_first_per_node_windows_and_diff_extremes(tmp_path: Path) -> None:
+    from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
+    from inferbench.application.fleet_snapshot_uc import _sniff_archive_manifest
+
+    repo, tel, topo, services, now_ns = _seed_prod_env(tmp_path)
+    # Add a second online node with a normal raw sample at the exact same timestamp as bw1100-01's anomaly.
+    n_quiet = Node(
+        node_id="bw1100-02",
+        hostname="host-02",
+        host_ip="198.51.100.20",
+        arch=Arch.X86_64,
+        vendor=Vendor.HYGON,
+        card_count=8,
+        agent_version="1.6.4",
+        status=NodeStatus.ONLINE,
+    )
+    repo.upsert_node(n_quiet)
+    t_base = now_ns - 15 * 86400 * 1_000_000_000
+    t_1m = (t_base // (60 * 1_000_000_000)) * (60 * 1_000_000_000)
+    quiet_sample = TelemetrySample(
+        ts_ns=t_1m + 10_000_000_000,
+        node_id="bw1100-02",
+        vendor=Vendor.HYGON,
+        hbm_used_gib=100.0,
+        hbm_total_gib=1024.0,
+        hbm_peak_pct=10.0,
+        card_util_avg_pct=5.0,
+        engine_kv_cache_usage_pct=5.0,
+    )
+    tel.insert_node_samples([(quiet_sample, {"node_id": "bw1100-02", "source_mode": "idle"})])
+
+    # 1. Per-node window scoping: anomaly window scoped to bw1100-01 must NOT pull bw1100-02's raw row.
+    win_start = t_1m - 60_000_000_000
+    win_end = t_1m + 60_000_000_000
+    scoped_rows = tel.query_raw_rows_in_windows(
+        node_ids=["bw1100-01", "bw1100-02"], windows=[(win_start, win_end, "bw1100-01")]
+    )
+    assert [r["node_id"] for r in scoped_rows] == ["bw1100-01"]
+    assert tel.count_raw_rows_in_windows(
+        node_ids=["bw1100-01", "bw1100-02"], windows=[(win_start, win_end, "bw1100-01")]
+    ) == 1
+
+    # 2. Preview and export_to_tar agree on raw_highlight_rows, and archive_header.json is the first tar member.
+    exporter = FleetSnapshotExporter(repo, tel)
+    scope = FleetExportScope(source_cluster="prod-a", window="30d", telemetry_preset="high_value")
+    preview = exporter.preview(scope, global_topology=topo, services=services)
+    tar_path, manifest = exporter.export_to_tar(
+        scope, tmp_path / "exports", export_id="fltexp_r3", global_topology=topo, services=services
+    )
+    assert preview.counts["raw_highlight_rows"] == manifest.counts["raw_highlight_rows"] == 1
+    with tarfile.open(tar_path, "r:gz") as tf:
+        first_member = tf.next()
+        assert first_member is not None
+        assert first_member.name == "archive_header.json"
+    sniffed, has_emb = _sniff_archive_manifest(tar_path)
+    assert sniffed.get("schema_version") == FLEET_SNAPSHOT_SCHEMA_VERSION
+    assert has_emb is False
+    assert sniffed.get("export_id") == "fltexp_r3"
+
+    # 3. Raw-only analysis summary marks retracted_delta_total as None rather than misleading 0.
+    raw_only_summary = FleetSnapshotExporter._build_analysis_summary(
+        selected={"nodes": [{"node_id": "bw1100-01", "status": "online", "card_count": 8}], "services": [], "filter_stats": {}},
+        tel={
+            "rollup_15m": [],
+            "rollup_1m": [],
+            "raw_highlights": [{"hbm_peak_pct": 88.5, "card_util_avg_pct": 70.0, "engine_kv_cache_usage_pct": 80.0}],
+            "highlight_windows": [],
+            "events": [],
+            "pruned_empty_rollups": 0,
+        },
+    )
+    assert raw_only_summary["summary_granularity"] == "raw"
+    assert raw_only_summary["retracted_delta_total"] is None
+
+    # 4. compute_snapshot_diff exposes granularity_left/right and peak/load deltas.
+    diff_res = compute_snapshot_diff(
+        left_meta={"snapshot_id": "s-l"},
+        right_meta={"snapshot_id": "s-r"},
+        left_nodes=[{"node_id": "n1"}],
+        right_nodes=[{"node_id": "n1"}],
+        left_services=[{"service_id": "svc1", "display_name": "Svc1"}],
+        right_services=[{"service_id": "svc1", "display_name": "Svc1"}],
+        left_topo={},
+        right_topo={},
+        left_node_stats={"n1": {"granularity": "15m", "hbm_peak_max": 80.0}},
+        right_node_stats={"n1": {"granularity": "1m", "hbm_peak_max": 92.5}},
+        left_svc_stats={"svc1": {"granularity": "15m", "running_req_avg": 10.0, "queue_depth_max": 2}},
+        right_svc_stats={"svc1": {"granularity": "1m", "running_req_avg": 18.5, "queue_depth_max": 7}},
+    )
+    nm = diff_res["nodes"]["metrics"][0]
+    assert nm["granularity_left"] == "15m"
+    assert nm["granularity_right"] == "1m"
+    assert nm["hbm_peak_max_delta"] == 12.5
+    sm = diff_res["services"]["metrics"][0]
+    assert sm["granularity_left"] == "15m"
+    assert sm["granularity_right"] == "1m"
+    assert sm["running_req_avg_delta"] == 8.5
+    assert sm["queue_depth_max_delta"] == 5

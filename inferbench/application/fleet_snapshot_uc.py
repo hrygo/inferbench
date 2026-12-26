@@ -31,7 +31,7 @@ _MAX_EXPORT_FILES_ON_DISK = 32
 
 
 def _sniff_archive_manifest(archive_path: Path) -> tuple[dict[str, Any], bool]:
-    """Read manifest.json safely without extracting archive to disk."""
+    """Identify archive schema and embedded-experiments presence with minimal decompression."""
     try:
         with tarfile.open(archive_path, mode="r:gz") as tf:
             manifest_member = None
@@ -42,21 +42,45 @@ def _sniff_archive_manifest(archive_path: Path) -> tuple[dict[str, Any], bool]:
                 norm = member.name.replace("\\", "/").lstrip("./")
                 if ".." in norm.split("/") or norm.startswith("/"):
                     raise FleetSnapshotValidationError(f"Unsafe archive entry path: {member.name!r}")
-                if norm == "manifest.json":
+                if norm == "archive_header.json" and member.isfile():
+                    if member.size > _MAX_SNIFF_MANIFEST_BYTES:
+                        raise FleetSnapshotValidationError("archive_header.json exceeds size limit")
+                    fp = tf.extractfile(member)
+                    if fp is not None:
+                        hdr = json.loads(fp.read(_MAX_SNIFF_MANIFEST_BYTES + 1).decode("utf-8"))
+                        if isinstance(hdr, dict) and hdr.get("schema_version") == FLEET_SNAPSHOT_SCHEMA_VERSION:
+                            return hdr, bool(hdr.get("has_embedded_experiments"))
+                elif norm == "manifest.json":
                     if member.size > _MAX_SNIFF_MANIFEST_BYTES:
                         raise FleetSnapshotValidationError("manifest.json exceeds size limit")
                     manifest_member = member
+                    fp = tf.extractfile(member)
+                    if fp is None:
+                        raise FleetSnapshotValidationError("Unable to read manifest.json")
+                    manifest = json.loads(fp.read(_MAX_SNIFF_MANIFEST_BYTES + 1).decode("utf-8"))
+                    if not isinstance(manifest, dict):
+                        raise FleetSnapshotValidationError("manifest.json must be a JSON object")
+                    if str(manifest.get("schema_version") or "").strip() == _EXPERIMENT_EXPORT_SCHEMA:
+                        return manifest, False
+                    counts = manifest.get("counts") if isinstance(manifest.get("counts"), Mapping) else {}
+                    if "embedded_experiment_archive" in counts:
+                        return manifest, bool(int(counts.get("embedded_experiment_archive") or 0))
+                    # Legacy archive without embedded_experiment_archive count: scan remaining members.
+                    for rest in tf:
+                        if rest.issym() or rest.islnk() or rest.isdev() or rest.isfifo():
+                            raise FleetSnapshotValidationError(f"Unsafe archive entry type rejected: {rest.name!r}")
+                        rnorm = rest.name.replace("\\", "/").lstrip("./")
+                        if ".." in rnorm.split("/") or rnorm.startswith("/"):
+                            raise FleetSnapshotValidationError(f"Unsafe archive entry path: {rest.name!r}")
+                        if rnorm == "embedded_experiments.tar.gz":
+                            has_embedded = True
+                            break
+                    return manifest, has_embedded
                 elif norm == "embedded_experiments.tar.gz":
                     has_embedded = True
             if manifest_member is None:
                 raise FleetSnapshotValidationError("Missing manifest.json in snapshot archive")
-            fp = tf.extractfile(manifest_member)
-            if fp is None:
-                raise FleetSnapshotValidationError("Unable to read manifest.json")
-            manifest = json.loads(fp.read(_MAX_SNIFF_MANIFEST_BYTES + 1).decode("utf-8"))
-            if not isinstance(manifest, dict):
-                raise FleetSnapshotValidationError("manifest.json must be a JSON object")
-            return manifest, has_embedded
+            raise FleetSnapshotValidationError("Unable to read manifest.json")
     except FleetSnapshotValidationError:
         raise
     except (tarfile.TarError, OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -70,47 +94,65 @@ def _extract_verified_embedded_experiments(archive_path: Path, manifest: Mapping
         if isinstance(entry, Mapping) and str(entry.get("path") or "").lstrip("./") == "embedded_experiments.tar.gz":
             expected_sha = str(entry.get("sha256") or "").lower()
             break
-    if not expected_sha:
-        return None
-    with tarfile.open(archive_path, mode="r:gz") as tf:
-        target = None
-        for member in tf:
-            norm = member.name.replace("\\", "/").lstrip("./")
-            if norm == "embedded_experiments.tar.gz" and member.isfile():
-                target = member
-                break
-        if target is None:
-            return None
-        if target.size > _MAX_EMBEDDED_TAR_BYTES:
-            raise FleetSnapshotValidationError("embedded_experiments.tar.gz exceeds 512 MiB limit")
-        fp = tf.extractfile(target)
-        if fp is None:
-            return None
-        out_path: Path | None = None
-        try:
-            h = hashlib.sha256()
-            written = 0
-            with tempfile.NamedTemporaryFile(prefix="ib_embexp_", suffix=".tar.gz", delete=False) as out:
-                out_path = Path(out.name)
-                while True:
-                    chunk = fp.read(_STREAM_CHUNK_BYTES)
-                    if not chunk:
-                        break
-                    written += len(chunk)
-                    if written > _MAX_EMBEDDED_TAR_BYTES:
+    out_path: Path | None = None
+    actual_sha = ""
+    found_embedded = False
+    try:
+        with tarfile.open(archive_path, mode="r:gz") as tf:
+            for member in tf:
+                norm = member.name.replace("\\", "/").lstrip("./")
+                if norm == "embedded_experiments.tar.gz" and member.isfile():
+                    if member.size > _MAX_EMBEDDED_TAR_BYTES:
                         raise FleetSnapshotValidationError("embedded_experiments.tar.gz exceeds 512 MiB limit")
-                    h.update(chunk)
-                    out.write(chunk)
-            actual_sha = h.hexdigest()
-            if actual_sha != expected_sha:
-                raise FleetSnapshotValidationError(
-                    f"embedded_experiments.tar.gz SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
-                )
-            return out_path
-        except Exception:
+                    fp = tf.extractfile(member)
+                    if fp is None:
+                        continue
+                    h = hashlib.sha256()
+                    written = 0
+                    with tempfile.NamedTemporaryFile(prefix="ib_embexp_", suffix=".tar.gz", delete=False) as out:
+                        out_path = Path(out.name)
+                        while True:
+                            chunk = fp.read(_STREAM_CHUNK_BYTES)
+                            if not chunk:
+                                break
+                            written += len(chunk)
+                            if written > _MAX_EMBEDDED_TAR_BYTES:
+                                raise FleetSnapshotValidationError("embedded_experiments.tar.gz exceeds 512 MiB limit")
+                            h.update(chunk)
+                            out.write(chunk)
+                    actual_sha = h.hexdigest()
+                    found_embedded = True
+                    if expected_sha:
+                        break
+                elif not expected_sha and norm == "manifest.json" and member.isfile():
+                    if member.size > _MAX_SNIFF_MANIFEST_BYTES:
+                        raise FleetSnapshotValidationError("manifest.json exceeds size limit")
+                    fp = tf.extractfile(member)
+                    if fp is not None:
+                        full_manifest = json.loads(fp.read(_MAX_SNIFF_MANIFEST_BYTES + 1).decode("utf-8"))
+                        if isinstance(full_manifest, Mapping):
+                            for entry in full_manifest.get("files") or ():
+                                if (
+                                    isinstance(entry, Mapping)
+                                    and str(entry.get("path") or "").lstrip("./") == "embedded_experiments.tar.gz"
+                                ):
+                                    expected_sha = str(entry.get("sha256") or "").lower()
+                                    break
+                    if found_embedded:
+                        break
+        if not found_embedded or not expected_sha:
             if out_path is not None:
                 out_path.unlink(missing_ok=True)
-            raise
+            return None
+        if actual_sha != expected_sha:
+            raise FleetSnapshotValidationError(
+                f"embedded_experiments.tar.gz SHA-256 mismatch: expected {expected_sha}, got {actual_sha}"
+            )
+        return out_path
+    except Exception:
+        if out_path is not None:
+            out_path.unlink(missing_ok=True)
+        raise
 
 
 def _now_iso() -> str:
@@ -237,10 +279,15 @@ class FleetSnapshotUseCase:
             return None
         from inferbench.domain.fleet_snapshot import ns_to_iso, resolve_export_window_ns
 
+        linked_exp_ids: tuple[str, ...] = ()
         if precomputed is not None:
             start_ns, end_ns, selected = precomputed
-            if not selected.get("linked_experiments"):
+            linked = selected.get("linked_experiments") or ()
+            if not linked:
                 return None
+            linked_exp_ids = tuple(
+                sorted({str(x.get("experiment_id") or "") for x in linked if x.get("experiment_id")})
+            )
             node_ids = tuple(sorted(selected.get("selected_nids") or ()))
         else:
             start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
@@ -250,9 +297,10 @@ class FleetSnapshotUseCase:
             node_ids = preview.node_ids
         eff_actor = actor if isinstance(actor, ActorKind) else ActorKind.HUMAN
         exp_scope = ExportScope(
-            node_ids=node_ids,
-            since=scope.since or ns_to_iso(start_ns),
-            until=scope.until or ns_to_iso(end_ns),
+            experiment_ids=linked_exp_ids,
+            node_ids=() if linked_exp_ids else node_ids,
+            since=None if linked_exp_ids else (scope.since or ns_to_iso(start_ns)),
+            until=None if linked_exp_ids else (scope.until or ns_to_iso(end_ns)),
             origin="local",
             include_handback_compat=True,
             auto_redact=True,

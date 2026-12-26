@@ -62,6 +62,22 @@ def test_offline_fleet_snapshot_api_all_users_and_isolation(tmp_path: Path) -> N
     assert dl.status_code == 200
     tar_bytes = dl.content
 
+    # Single-use streaming download ticket: succeeds once, rejects replay and wrong export_id.
+    tk_resp = client.post(f"/v1/fleet-exports/{eid}/download-ticket", headers=user_headers)
+    assert tk_resp.status_code == 200, tk_resp.text
+    ticket = tk_resp.json()["ticket"]
+    assert ticket
+    wrong_stream = client.get(f"/v1/fleet-exports/other_export_id/stream?ticket={ticket}")
+    assert wrong_stream.status_code == 401
+    # Re-issue a fresh ticket because failed check on wrong_export_id doesn't consume it, or verify valid use:
+    tk_resp2 = client.post(f"/v1/fleet-exports/{eid}/download-ticket", headers=user_headers)
+    ticket2 = tk_resp2.json()["ticket"]
+    stream_ok = client.get(f"/v1/fleet-exports/{eid}/stream?ticket={ticket2}")
+    assert stream_ok.status_code == 200
+    assert stream_ok.content == tar_bytes
+    stream_replay = client.get(f"/v1/fleet-exports/{eid}/stream?ticket={ticket2}")
+    assert stream_replay.status_code == 401
+
     imp = client.post(
         "/v1/offline-snapshots/import?filename=lab.tar.gz&conflict_policy=error",
         headers=user_headers,

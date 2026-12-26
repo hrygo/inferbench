@@ -498,14 +498,16 @@ class DeterministicAnonymizer:
 
 
 def merge_highlight_windows(
-    intervals: Iterable[tuple[int, int, str]],
+    intervals: Iterable[tuple[int, int, str] | tuple[int, int, str, str]],
     *,
     min_ts_ns: int | None = None,
     max_ts_ns: int | None = None,
 ) -> list[dict[str, Any]]:
-    """Merge overlapping [start_ns, end_ns, reason] intervals into clean sorted highlight windows."""
-    normalized: list[tuple[int, int, str]] = []
-    for start_ns, end_ns, reason in intervals:
+    """Merge overlapping [start_ns, end_ns, reason(, node_id)] intervals into clean sorted highlight windows."""
+    normalized: list[tuple[int, int, str, str]] = []
+    for item in intervals:
+        start_ns, end_ns, reason = item[0], item[1], item[2]
+        node_id = str(item[3]).strip() if len(item) >= 4 and item[3] is not None else ""
         s = int(start_ns)
         e = int(end_ns)
         if min_ts_ns is not None:
@@ -514,18 +516,22 @@ def merge_highlight_windows(
             e = min(e, int(max_ts_ns))
         if e < s:
             continue
-        normalized.append((s, e, str(reason or "highlight")))
+        normalized.append((s, e, str(reason or "highlight"), node_id))
     if not normalized:
         return []
     normalized.sort(key=lambda x: (x[0], x[1]))
-    merged: list[tuple[int, int, set[str]]] = []
-    for s, e, reason in normalized:
+    merged: list[tuple[int, int, set[str], set[str], bool]] = []
+    for s, e, reason, node_id in normalized:
+        is_glob = not bool(node_id)
         if not merged or s > merged[-1][1]:
-            merged.append((s, e, {reason}))
+            nset = {node_id} if node_id else set()
+            merged.append((s, e, {reason}, nset, is_glob))
         else:
-            prev_s, prev_e, prev_r = merged[-1]
+            prev_s, prev_e, prev_r, prev_n, prev_glob = merged[-1]
             prev_r.add(reason)
-            merged[-1] = (prev_s, max(prev_e, e), prev_r)
+            if node_id:
+                prev_n.add(node_id)
+            merged[-1] = (prev_s, max(prev_e, e), prev_r, prev_n, prev_glob or is_glob)
     return [
         {
             "window_id": f"hw_{idx:03d}",
@@ -535,8 +541,9 @@ def merge_highlight_windows(
             "end_at": ns_to_iso(e),
             "duration_sec": round((e - s) / _NS_PER_SEC, 1),
             "reasons": sorted(reasons),
+            "node_ids": [] if is_glob else sorted(node_ids),
         }
-        for idx, (s, e, reasons) in enumerate(merged, start=1)
+        for idx, (s, e, reasons, node_ids, is_glob) in enumerate(merged, start=1)
     ]
 
 
@@ -598,6 +605,15 @@ def _avg_nums(vals: Sequence[float]) -> float | None:
     return round(sum(vals) / len(vals), 3) if vals else None
 
 
+def _weighted_avg_nums(pairs: Sequence[tuple[float, float]]) -> float | None:
+    if not pairs:
+        return None
+    total_w = sum(w for _, w in pairs if w > 0)
+    if total_w <= 0:
+        return round(sum(v for v, _ in pairs) / len(pairs), 3)
+    return round(sum(v * w for v, w in pairs if w > 0) / total_w, 3)
+
+
 def aggregate_service_rollup_bucket(
     *,
     service_id: str,
@@ -605,45 +621,55 @@ def aggregate_service_rollup_bucket(
     bucket_ts_ns: int,
     member_rows: Sequence[tuple[str, str, int, Mapping[str, Any]]],
     has_explicit_devices: bool,
+    is_shared_node: bool = False,
 ) -> dict[str, Any]:
     """Aggregate member node rollup rows for one service and time bucket.
 
     Each tuple in ``member_rows`` is ``(node_id, role, allocated_card_count, rollup_row)``.
+    Node-level telemetry is deduplicated by ``node_id`` so multi-member co-located
+    instances on the same node never double-count samples, retracted counts, or averages.
     """
-    hbm_avgs: list[float] = []
+    hbm_avgs: list[tuple[float, float]] = []
     hbm_maxs: list[float] = []
-    util_avgs: list[float] = []
+    util_avgs: list[tuple[float, float]] = []
     util_maxs: list[float] = []
-    kv_avgs: list[float] = []
+    kv_avgs: list[tuple[float, float]] = []
     kv_maxs: list[float] = []
-    hit_avgs: list[float] = []
+    hit_avgs: list[tuple[float, float]] = []
     run_avgs: list[float] = []
     run_maxs: list[float] = []
     q_maxs: list[int] = []
     retracted_sum = 0
     error_sum = 0
     sample_sum = 0
-    by_role: dict[str, list[Mapping[str, Any]]] = {}
+    by_role: dict[str, dict[str, Mapping[str, Any]]] = {}
     unique_nodes: set[str] = set()
     allocated_cards = 0
 
     for node_id, role, cards, row in member_rows:
-        if node_id not in unique_nodes:
-            unique_nodes.add(node_id)
-            allocated_cards += max(0, int(cards))
+        allocated_cards += max(0, int(cards))
         r_key = str(role or "unified").strip().lower()
-        by_role.setdefault(r_key, []).append(row)
+        by_role.setdefault(r_key, {})[node_id] = row
+        if node_id in unique_nodes:
+            continue
+        unique_nodes.add(node_id)
+        weight = float(max(1, int(row.get("sample_count") or 0)))
         sample_sum += int(row.get("sample_count") or 0)
         retracted_sum += int(row.get("engine_retracted_delta") or 0)
         error_sum += int(row.get("error_samples") or 0)
-        for col, bucket in (
+        for col, wbucket in (
             ("hbm_peak_pct_avg", hbm_avgs),
-            ("hbm_peak_pct_max", hbm_maxs),
             ("card_util_avg_pct_avg", util_avgs),
-            ("card_util_avg_pct_max", util_maxs),
             ("engine_kv_cache_usage_pct_avg", kv_avgs),
-            ("engine_kv_cache_usage_pct_max", kv_maxs),
             ("engine_cache_hit_rate_avg", hit_avgs),
+        ):
+            val = row.get(col)
+            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                wbucket.append((float(val), weight))
+        for col, bucket in (
+            ("hbm_peak_pct_max", hbm_maxs),
+            ("card_util_avg_pct_max", util_maxs),
+            ("engine_kv_cache_usage_pct_max", kv_maxs),
             ("engine_running_requests_avg", run_avgs),
             ("engine_running_requests_max", run_maxs),
         ):
@@ -655,10 +681,13 @@ def aggregate_service_rollup_bucket(
             q_maxs.append(int(qv))
 
     role_breakdown: dict[str, dict[str, Any]] = {}
-    for role_name, rows in sorted(by_role.items()):
+    for role_name, node_map in sorted(by_role.items()):
+        rows = list(node_map.values())
         r_hbms = [float(r["hbm_peak_pct_max"]) for r in rows if isinstance(r.get("hbm_peak_pct_max"), (int, float))]
         r_utils = [
-            float(r["card_util_avg_pct_avg"]) for r in rows if isinstance(r.get("card_util_avg_pct_avg"), (int, float))
+            (float(r["card_util_avg_pct_avg"]), float(max(1, int(r.get("sample_count") or 0))))
+            for r in rows
+            if isinstance(r.get("card_util_avg_pct_avg"), (int, float))
         ]
         r_kvs = [
             float(r["engine_kv_cache_usage_pct_max"])
@@ -667,10 +696,18 @@ def aggregate_service_rollup_bucket(
         ]
         role_breakdown[role_name] = {
             "hbm_peak_pct_max": round(max(r_hbms), 2) if r_hbms else None,
-            "card_util_avg_pct_avg": _avg_nums(r_utils),
+            "card_util_avg_pct_avg": _weighted_avg_nums(r_utils),
             "engine_kv_cache_usage_pct_max": round(max(r_kvs), 2) if r_kvs else None,
             "engine_retracted_delta": sum(int(r.get("engine_retracted_delta") or 0) for r in rows),
         }
+
+    # Historical node_telemetry_rollup is whole-node granularity (not per-card).
+    if is_shared_node:
+        basis = "node_level_proxy_shared"
+    elif has_explicit_devices:
+        basis = "node_level_proxy"
+    else:
+        basis = "whole_member_nodes"
 
     return {
         "service_id": service_id,
@@ -679,18 +716,213 @@ def aggregate_service_rollup_bucket(
         "sample_count": sample_sum,
         "member_node_count": len(unique_nodes),
         "allocated_card_count": allocated_cards,
-        "attribution_basis": "device_scoped_members" if has_explicit_devices else "whole_member_nodes",
-        "hbm_peak_pct_avg": _avg_nums(hbm_avgs),
+        "attribution_basis": basis,
+        "hbm_peak_pct_avg": _weighted_avg_nums(hbm_avgs),
         "hbm_peak_pct_max": round(max(hbm_maxs), 2) if hbm_maxs else None,
-        "card_util_avg_pct_avg": _avg_nums(util_avgs),
+        "card_util_avg_pct_avg": _weighted_avg_nums(util_avgs),
         "card_util_avg_pct_max": round(max(util_maxs), 2) if util_maxs else None,
-        "engine_kv_cache_usage_pct_avg": _avg_nums(kv_avgs),
+        "engine_kv_cache_usage_pct_avg": _weighted_avg_nums(kv_avgs),
         "engine_kv_cache_usage_pct_max": round(max(kv_maxs), 2) if kv_maxs else None,
-        "engine_cache_hit_rate_avg": _avg_nums(hit_avgs),
-        "engine_running_requests_avg": _avg_nums(run_avgs),
-        "engine_running_requests_max": round(max(run_maxs), 2) if run_maxs else None,
-        "engine_queue_depth_max": max(q_maxs) if q_maxs else None,
+        "engine_cache_hit_rate_avg": _weighted_avg_nums(hit_avgs),
+        "engine_running_requests_avg": round(sum(run_avgs), 3) if run_avgs else None,
+        "engine_running_requests_max": round(sum(run_maxs), 2) if run_maxs else None,
+        "engine_queue_depth_max": sum(q_maxs) if q_maxs else None,
         "engine_retracted_delta": retracted_sum,
         "error_samples": error_sum,
         "role_breakdown": role_breakdown,
     }
+
+
+_TELEMETRY_NUMERIC_KEYS = frozenset(
+    {
+        "bucket_ts_ns",
+        "ts_ns",
+        "sample_count",
+        "hbm_peak_pct_avg",
+        "hbm_peak_pct_max",
+        "hbm_peak_pct_min",
+        "hbm_used_gib_avg",
+        "hbm_used_gib_max",
+        "hbm_used_gib",
+        "hbm_total_gib",
+        "hbm_peak_pct",
+        "card_util_avg_pct_avg",
+        "card_util_avg_pct_max",
+        "card_util_avg_pct",
+        "card_util_min_pct",
+        "card_util_max_pct",
+        "card_util_imbalance_pct_max",
+        "card_util_imbalance_pct",
+        "card_temp_max_c_max",
+        "card_temp_max_c",
+        "card_power_total_w_avg",
+        "card_power_total_w_max",
+        "card_power_total_w",
+        "card_clock_avg_mhz",
+        "hw_health_ok",
+        "host_ram_used_gib",
+        "host_ram_total_gib",
+        "host_ram_pct_avg",
+        "host_ram_pct_max",
+        "host_ram_pct",
+        "cpu_util_pct_avg",
+        "cpu_util_pct_max",
+        "cpu_util_pct",
+        "net_err_total",
+        "net_drop_total",
+        "engine_kv_cache_usage_pct_avg",
+        "engine_kv_cache_usage_pct_max",
+        "engine_kv_cache_usage_pct",
+        "engine_cache_hit_rate_avg",
+        "engine_cache_hit_rate",
+        "engine_queue_depth_max",
+        "engine_queue_depth",
+        "engine_running_requests_avg",
+        "engine_running_requests_max",
+        "engine_running_requests",
+        "engine_retracted_delta",
+        "engine_retracted_total",
+        "engine_prompt_tokens_total",
+        "engine_cached_tokens_total",
+        "engine_hicache_host_used_tokens",
+        "engine_hicache_load_back_tokens_total",
+        "engine_queue_time_avg_ms",
+        "engine_prefill_time_avg_ms",
+        "engine_decode_time_avg_ms",
+        "error_samples",
+        "member_node_count",
+        "allocated_card_count",
+        "seq_no",
+    }
+)
+_TELEMETRY_ENUM_STR_KEYS = frozenset(
+    {"granularity", "vendor", "source_mode", "collector_status", "attribution_basis"}
+)
+_KNOWN_SAFE_ENUM_VALUES = frozenset(
+    {
+        "1m",
+        "15m",
+        "raw",
+        "hygon",
+        "ascend",
+        "nvidia",
+        "cpu",
+        "unknown",
+        "idle",
+        "experiment",
+        "run",
+        "active",
+        "ok",
+        "degraded",
+        "error",
+        "warn",
+        "warning",
+        "partial",
+        "whole_member_nodes",
+        "device_scoped_members",
+        "node_level_proxy",
+        "node_level_proxy_shared",
+    }
+)
+_TELEMETRY_ID_STR_KEYS = frozenset({"service_id", "run_id", "stage_id"})
+_TELEMETRY_CARD_NUMERIC_KEYS = frozenset(
+    {
+        "card_index",
+        "hbm_used_gib",
+        "hbm_total_gib",
+        "hbm_pct",
+        "util_pct",
+        "temp_c",
+        "power_w",
+        "clock_mhz",
+        "mem_used_mib",
+        "mem_total_mib",
+        "in_service_scope",
+    }
+)
+
+
+def sanitize_telemetry_row(
+    row: Mapping[str, Any],
+    *,
+    anonymizer: DeterministicAnonymizer | None = None,
+) -> dict[str, Any]:
+    """Security-equivalent fast path for telemetry rows avoiding regex on numeric columns."""
+    out: dict[str, Any] = {}
+    for k, v in row.items():
+        if k in _TELEMETRY_NUMERIC_KEYS and (v is None or isinstance(v, (int, float, bool))):
+            out[k] = v
+            continue
+        if k == "node_id" and isinstance(v, str):
+            s = redact_text(v)
+            out[k] = anonymizer.map_node_id(s) if anonymizer is not None else s
+            continue
+        if k in _TELEMETRY_ENUM_STR_KEYS and isinstance(v, str):
+            if anonymizer is None and v in _KNOWN_SAFE_ENUM_VALUES:
+                out[k] = v
+            else:
+                s = redact_text(v)
+                out[k] = anonymizer.redact_string(s) if anonymizer is not None else s
+            continue
+        if k in _TELEMETRY_ID_STR_KEYS and isinstance(v, str):
+            s = redact_text(v)
+            out[k] = anonymizer.redact_string(s) if anonymizer is not None else s
+            continue
+        if k == "cards" and isinstance(v, list):
+            clean_cards: list[Any] = []
+            for card in v:
+                if isinstance(card, Mapping):
+                    c_out: dict[str, Any] = {}
+                    for ck, cv in card.items():
+                        cks = str(ck)
+                        if cks in _TELEMETRY_CARD_NUMERIC_KEYS and (cv is None or isinstance(cv, (int, float, bool))):
+                            c_out[cks] = cv
+                        elif cks.lower() in FORBIDDEN_TRACE_BODY_KEYS:
+                            continue
+                        else:
+                            val = strip_credentials_from_value(cv, key_name=cks)
+                            if anonymizer is not None:
+                                val = anonymizer.apply(val, key_name=cks)
+                            c_out[cks] = val
+                    clean_cards.append(c_out)
+                else:
+                    val = strip_credentials_from_value(card)
+                    if anonymizer is not None:
+                        val = anonymizer.apply(val)
+                    clean_cards.append(val)
+            out[k] = clean_cards
+            continue
+        if k == "role_breakdown" and isinstance(v, Mapping):
+            clean_rb: dict[str, Any] = {}
+            for role_name, role_val in v.items():
+                rns = str(role_name)
+                if isinstance(role_val, Mapping):
+                    r_out: dict[str, Any] = {}
+                    for rk, rv in role_val.items():
+                        rks = str(rk)
+                        if rks in _TELEMETRY_NUMERIC_KEYS and (rv is None or isinstance(rv, (int, float, bool))):
+                            r_out[rks] = rv
+                        elif rks.lower() in FORBIDDEN_TRACE_BODY_KEYS:
+                            continue
+                        else:
+                            val = strip_credentials_from_value(rv, key_name=rks)
+                            if anonymizer is not None:
+                                val = anonymizer.apply(val, key_name=rks)
+                            r_out[rks] = val
+                    clean_rb[rns] = r_out
+                else:
+                    val = strip_credentials_from_value(role_val, key_name=rns)
+                    if anonymizer is not None:
+                        val = anonymizer.apply(val, key_name=rns)
+                    clean_rb[rns] = val
+            out[k] = clean_rb
+            continue
+        ks = str(k)
+        if ks.lower() in FORBIDDEN_TRACE_BODY_KEYS:
+            continue
+        val = strip_credentials_from_value(v, key_name=ks)
+        if anonymizer is not None:
+            val = anonymizer.apply(val, key_name=ks)
+            ks = anonymizer._node_map.get(ks, ks)
+        out[ks] = val
+    return out

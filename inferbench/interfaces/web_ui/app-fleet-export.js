@@ -4,11 +4,28 @@
 const fleetExportState = {
   selectedNodes: new Set(),
   selectedServices: new Set(),
+  nodesTouched: false,
+  servicesTouched: false,
   pollTimer: 0,
   previewTimer: 0,
   previewAbort: null,
   lastExportId: ""
 };
+
+function _captureFleetExportSelections() {
+  const nodeBoxes = Array.from(document.querySelectorAll("#fleet-export-node-list input[data-fe-node]"));
+  if (nodeBoxes.length) {
+    fleetExportState.selectedNodes = new Set(
+      nodeBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-node") || "").filter(Boolean)
+    );
+  }
+  const svcBoxes = Array.from(document.querySelectorAll("#fleet-export-service-list input[data-fe-service]"));
+  if (svcBoxes.length) {
+    fleetExportState.selectedServices = new Set(
+      svcBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-service") || "").filter(Boolean)
+    );
+  }
+}
 
 function _feEsc(val) {
   if (typeof escapeHtml === "function") return escapeHtml(val);
@@ -38,7 +55,7 @@ function renderFleetExportSelectors() {
         const nid = String(n.node_id || "");
         const isOffline = String(n.status || "").toLowerCase() !== "online";
         const defaultOn = incOffline || !isOffline;
-        const checked = fleetExportState.selectedNodes.size === 0 ? defaultOn : fleetExportState.selectedNodes.has(nid);
+        const checked = !fleetExportState.nodesTouched ? defaultOn : fleetExportState.selectedNodes.has(nid);
         return '<label class="fe-check-item"><input type="checkbox" data-fe-node="' + _feEsc(nid) + '"' +
           (isOffline ? ' data-fe-node-offline="1"' : "") +
           (checked ? " checked" : "") + ' /><span><code>' + _feEsc(nid) + '</code> ' +
@@ -56,7 +73,7 @@ function renderFleetExportSelectors() {
         const st = String(s.status || "active").toLowerCase();
         const isStale = st === "stale" || st === "archived";
         const defaultOn = incStale || !isStale;
-        const checked = fleetExportState.selectedServices.size === 0 ? defaultOn : fleetExportState.selectedServices.has(sid);
+        const checked = !fleetExportState.servicesTouched ? defaultOn : fleetExportState.selectedServices.has(sid);
         return '<label class="fe-check-item"><input type="checkbox" data-fe-service="' + _feEsc(sid) + '"' +
           (isStale ? ' data-fe-svc-stale="1"' : "") +
           (checked ? " checked" : "") + ' /><span>' + _feEsc(s.display_name || sid) + ' ' +
@@ -68,13 +85,19 @@ function renderFleetExportSelectors() {
 
 function _syncFleetExportSensitivityUi() {
   const sensEl = $("fleet-export-sensitivity");
+  const incExpsEl = $("fleet-export-inc-exps");
   const embedEl = $("fleet-export-embed-exps");
-  if (!sensEl || !embedEl) return;
-  const isRedacted = String(sensEl.value || "") === "redacted";
+  if (!embedEl) return;
+  const isRedacted = Boolean(sensEl && String(sensEl.value || "") === "redacted");
+  const incExps = !incExpsEl || Boolean(incExpsEl.checked);
   if (isRedacted) {
     embedEl.checked = false;
     embedEl.disabled = true;
     embedEl.title = "匿名脱敏模式下禁止内嵌关联实验包，以防泄露真实节点 ID";
+  } else if (!incExps) {
+    embedEl.checked = false;
+    embedEl.disabled = true;
+    embedEl.title = "请先勾选「附带关联实验摘要」后再内嵌实验完整包";
   } else {
     embedEl.disabled = false;
     embedEl.title = "";
@@ -86,6 +109,10 @@ function openFleetExportDialog() {
   if (!dlg) return;
   fleetExportState.selectedNodes.clear();
   fleetExportState.selectedServices.clear();
+  fleetExportState.nodesTouched = false;
+  fleetExportState.servicesTouched = false;
+  const subBtn = $("btn-fleet-export-submit");
+  if (subBtn) subBtn.disabled = false;
   const statusEl = $("fleet-export-status");
   if (statusEl) statusEl.textContent = "可先点击「预估范围」查看剪枝后的数据量与预计包体大小。";
   const prevBox = $("fleet-export-preview-box");
@@ -99,7 +126,10 @@ function openFleetExportDialog() {
   const hasSvcs = (typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) && SVC_STATE.items.length > 0);
   if (!hasSvcs && typeof loadServices === "function") {
     void Promise.resolve(loadServices()).then(() => {
-      if (dlg.open) renderFleetExportSelectors();
+      if (dlg.open) {
+        _captureFleetExportSelections();
+        renderFleetExportSelectors();
+      }
     }).catch(() => {});
   }
 }
@@ -248,6 +278,24 @@ async function triggerFleetExportDownload() {
 }
 
 async function downloadFleetExportFile(exportId, filename) {
+  const dlName = filename || ("fleet_snapshot_" + exportId + ".tar.gz");
+  try {
+    const tk = await fetchJson("/v1/fleet-exports/" + encodeURIComponent(exportId) + "/download-ticket", {
+      method: "POST",
+      headers: { "X-Actor": "human" }
+    });
+    if (tk && tk.ticket) {
+      const a = document.createElement("a");
+      a.href = "/v1/fleet-exports/" + encodeURIComponent(exportId) + "/stream?ticket=" + encodeURIComponent(tk.ticket);
+      a.download = dlName;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+  } catch (_e) {
+    // Fallback to authenticated blob download if ticket endpoint is unavailable.
+  }
   const token = typeof getToken === "function" ? getToken() : "";
   const resp = await fetch("/v1/fleet-exports/" + encodeURIComponent(exportId) + "/download", {
     headers: token ? { "X-Cluster-Token": token } : {}
@@ -257,7 +305,7 @@ async function downloadFleetExportFile(exportId, filename) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = filename || ("fleet_snapshot_" + exportId + ".tar.gz");
+  a.download = dlName;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -274,7 +322,9 @@ function wireFleetExportUi() {
   const closeBtn = $("btn-fleet-export-close");
   if (closeBtn) closeBtn.addEventListener("click", () => {
     const dlg = $("fleet-export-dialog");
-    if (dlg) dlg.close();
+    if (!dlg) return;
+    if (typeof closeDialogSmooth === "function") closeDialogSmooth(dlg);
+    else dlg.close();
   });
   const incOfflineEl = $("fleet-export-inc-offline");
   if (incOfflineEl) {
@@ -282,6 +332,8 @@ function wireFleetExportUi() {
       document.querySelectorAll("#fleet-export-node-list input[data-fe-node-offline='1']").forEach((el) => {
         el.checked = Boolean(incOfflineEl.checked);
       });
+      fleetExportState.nodesTouched = true;
+      _captureFleetExportSelections();
     });
   }
   const incStaleEl = $("fleet-export-inc-stale");
@@ -290,19 +342,35 @@ function wireFleetExportUi() {
       document.querySelectorAll("#fleet-export-service-list input[data-fe-svc-stale='1']").forEach((el) => {
         el.checked = Boolean(incStaleEl.checked);
       });
+      fleetExportState.servicesTouched = true;
+      _captureFleetExportSelections();
     });
   }
   const sensEl = $("fleet-export-sensitivity");
-  if (sensEl) {
-    sensEl.addEventListener("change", _syncFleetExportSensitivityUi);
-  }
+  if (sensEl) sensEl.addEventListener("change", _syncFleetExportSensitivityUi);
+  const incExpsEl = $("fleet-export-inc-exps");
+  if (incExpsEl) incExpsEl.addEventListener("change", _syncFleetExportSensitivityUi);
   const dlg = $("fleet-export-dialog");
   if (dlg) {
-    dlg.addEventListener("change", () => { scheduleFleetExportPreview(); });
+    dlg.addEventListener("change", (ev) => {
+      const target = ev.target;
+      if (target instanceof HTMLInputElement) {
+        if (target.hasAttribute("data-fe-node")) {
+          fleetExportState.nodesTouched = true;
+          _captureFleetExportSelections();
+        } else if (target.hasAttribute("data-fe-service")) {
+          fleetExportState.servicesTouched = true;
+          _captureFleetExportSelections();
+        }
+      }
+      scheduleFleetExportPreview();
+    });
     dlg.addEventListener("close", () => {
       if (fleetExportState.pollTimer) { window.clearTimeout(fleetExportState.pollTimer); fleetExportState.pollTimer = 0; }
       if (fleetExportState.previewTimer) { window.clearTimeout(fleetExportState.previewTimer); fleetExportState.previewTimer = 0; }
       if (fleetExportState.previewAbort) { try { fleetExportState.previewAbort.abort(); } catch (_e) {} fleetExportState.previewAbort = null; }
+      const btn = $("btn-fleet-export-submit");
+      if (btn) btn.disabled = false;
     });
   }
 }

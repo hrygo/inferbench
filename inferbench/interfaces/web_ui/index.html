@@ -2156,45 +2156,24 @@
           </aside>
         </div>
       </section>
-    </div>
-
-    <nav class="mobile-tabbar" aria-label="移动端导航">
-      <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>总览</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="compose">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>压测</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="studies">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg><span>对照</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="runs">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>记录</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="nodes">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="services">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg><span>服务</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="topology">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg><span>拓扑</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="activity">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>动态</span>
-      </button>
-    </nav>
-
     <div id="offline-isolation-banner" class="offline-isolation-banner" role="region" aria-label="离线隔离提示" hidden>
-      <div class="offline-banner-left">
-        <span class="offline-banner-pill">离线导入数据 · 与生产物理隔离 · 只读</span>
-        <span id="offline-banner-ip-badge" class="offline-badge">无活跃镜像</span>
-        <span id="offline-banner-meta" class="offline-banner-meta">请先在「离线镜像中心」导入 .tar.gz 快照包</span>
+      <div class="offline-banner-top">
+        <div class="offline-banner-left">
+          <span class="offline-banner-pill">离线导入数据 · 与生产物理隔离 · 只读</span>
+          <span id="offline-banner-ip-badge" class="offline-badge">无活跃镜像</span>
+          <span id="offline-banner-meta" class="offline-banner-meta">请先在「离线镜像中心」导入 .tar.gz 快照包</span>
+        </div>
+        <div class="offline-banner-right">
+          <label class="sr-only" for="offline-banner-select">切换离线镜像</label>
+          <select id="offline-banner-select" class="offline-banner-select"></select>
+        </div>
       </div>
-      <div class="offline-banner-right">
-        <label class="sr-only" for="offline-banner-select">切换离线镜像</label>
-        <select id="offline-banner-select" class="offline-banner-select"></select>
-      </div>
+      <nav class="offline-banner-tabs" aria-label="离线子视图切换">
+        <button type="button" class="offline-tab-btn" data-view-target="offline-snapshots">镜像中心</button>
+        <button type="button" class="offline-tab-btn" data-view-target="offline-nodes">算力节点</button>
+        <button type="button" class="offline-tab-btn" data-view-target="offline-services">推理服务</button>
+        <button type="button" class="offline-tab-btn" data-view-target="offline-topology">集群拓扑</button>
+      </nav>
     </div>
 
     <section id="view-offline-snapshots" class="app-view" data-view-panel="offline-snapshots" hidden>
@@ -2203,10 +2182,19 @@
         <div class="offline-import-bar">
           <input id="offline-import-name" type="text" class="input" placeholder="自定义镜像名称（可选）" />
           <input id="offline-import-notes" type="text" class="input" placeholder="备注（可选）" />
+          <label class="fe-check-inline" title="默认按 SHA-256 跳过重复镜像；勾选后允许保留带独立名称/备注的副本">
+            <input id="offline-import-allow-dup" type="checkbox" />
+            <span>允许重复导入</span>
+          </label>
           <input id="offline-import-file" type="file" accept=".tar.gz,.tgz" hidden />
           <button id="btn-offline-import-trigger" class="btn btn--primary btn--small" type="button">选择并导入 .tar.gz</button>
         </div>
+        <div id="offline-import-progress" class="offline-import-progress" hidden>
+          <div class="offline-import-progress-bar"><span id="offline-import-progress-fill"></span></div>
+          <span id="offline-import-progress-label" class="muted-note">0%</span>
+        </div>
         <div id="offline-import-status" class="muted-note">自动识别 <code>inferbench.export.v1</code>（导入实验记录）、<code>inferbench.fleet_snapshot.v1</code>（落入只读 <code>mirror.db</code>）或单文件组合包（双向自动关联）。</div>
+        <div id="offline-import-actions" class="off-chip-bar" hidden></div>
       </div>
       <div class="panel offline-panel">
         <h3>当前镜像总览 KPIs</h3>
@@ -2253,6 +2241,37 @@
     <section id="view-offline-topology" class="app-view" data-view-panel="offline-topology" hidden>
       <div class="panel offline-panel" id="offline-topology-content"></div>
     </section>
+    </div>
+
+    <nav class="mobile-tabbar" aria-label="移动端导航">
+      <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>总览</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="compose">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>压测</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="studies">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg><span>对照</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="runs">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg><span>记录</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="nodes">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="services">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg><span>服务</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="topology">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg><span>拓扑</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="offline-snapshots">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg><span>离线</span>
+      </button>
+      <button class="mobile-tab" type="button" data-view-target="activity">
+        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>动态</span>
+      </button>
+    </nav>
   </main>
 
   <dialog id="fleet-export-dialog" class="action-dialog modal--lg" closedby="any" aria-labelledby="fleet-export-title">
@@ -2265,7 +2284,9 @@
             <p class="modal-sub">基于已筛选的有效节点、推理服务与合规拓扑，支持保留真实 IP（强制剥离凭据）或组合导出关联实验。</p>
           </div>
         </div>
-        <button id="btn-fleet-export-close" class="btn btn--ghost btn--small" type="button">关闭</button>
+        <button id="btn-fleet-export-close" class="dialog-close-btn" type="button" aria-label="关闭导出弹窗">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
       </header>
       <div class="modal-body fe-body">
         <div class="fe-form-grid">
@@ -2294,6 +2315,52 @@
         <button id="btn-fleet-export-preview" class="btn btn--secondary" type="button">预估范围与体积</button>
         <button id="btn-fleet-export-submit" class="btn btn--primary" type="button">生成并下载离线包</button>
         <a id="fleet-export-download-link" hidden>下载</a>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="offline-snapshot-edit-dialog" class="action-dialog modal--sm" closedby="any" aria-labelledby="offline-snap-edit-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <div class="modal-head-copy">
+            <h2 id="offline-snap-edit-title">编辑离线镜像信息</h2>
+            <p class="modal-sub">修改镜像显示名称与备注（仅更新离线目录元数据，不改动镜像只读数据）。</p>
+          </div>
+        </div>
+        <button id="btn-offline-edit-close" class="dialog-close-btn" type="button" aria-label="关闭编辑弹窗">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-body fe-body">
+        <div class="fe-form-grid">
+          <label>镜像显示名称<input id="offline-edit-display-name" class="input" type="text" placeholder="镜像显示名称" /></label>
+          <label>备注<input id="offline-edit-notes" class="input" type="text" placeholder="添加分析备注（可选）" /></label>
+        </div>
+      </div>
+      <footer class="modal-footer fe-actions">
+        <button id="btn-offline-edit-cancel" class="btn btn--secondary" type="button">取消</button>
+        <button id="btn-offline-edit-save" class="btn btn--primary" type="button">保存</button>
+      </footer>
+    </div>
+  </dialog>
+
+  <dialog id="offline-snapshot-delete-dialog" class="action-dialog modal--sm" data-tone="danger" closedby="any" aria-labelledby="offline-snap-del-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <div class="modal-head-copy">
+            <h2 id="offline-snap-del-title">删除离线镜像</h2>
+            <p class="modal-sub" id="offline-delete-desc">确认彻底删除该离线镜像目录及其只读 mirror.db？不会影响任何生产节点与服务。</p>
+          </div>
+        </div>
+        <button id="btn-offline-del-close" class="dialog-close-btn" type="button" aria-label="关闭删除确认弹窗">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <footer class="modal-footer fe-actions">
+        <button id="btn-offline-del-cancel" class="btn btn--secondary" type="button">取消</button>
+        <button id="btn-offline-del-confirm" class="btn btn--danger" type="button">确认删除</button>
       </footer>
     </div>
   </dialog>

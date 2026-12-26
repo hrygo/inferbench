@@ -122,7 +122,9 @@ function setView(viewName, options) {
   ui.viewPanels.forEach((p) => { p.hidden = p.getAttribute("data-view-panel") !== target; });
   const ph = document.querySelector(".page-header"); if (ph) ph.dataset.view = target;
   ui.navItems.forEach((item) => {
-    const active = item.getAttribute("data-view-target") === target;
+    const itemTarget = item.getAttribute("data-view-target");
+    const active = itemTarget === target ||
+      (item.classList.contains("mobile-tab") && itemTarget === "offline-snapshots" && target.startsWith("offline-"));
     item.classList.toggle("is-active", active);
     if (active) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");

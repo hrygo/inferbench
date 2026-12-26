@@ -44,14 +44,16 @@ CREATE TABLE mirror_topology_revisions (revision_id TEXT PRIMARY KEY, node_id TE
 CREATE TABLE mirror_topology_changes (event_id TEXT PRIMARY KEY, ts TEXT NOT NULL, node_id TEXT NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_global_topology (id INTEGER PRIMARY KEY CHECK (id = 1), payload_json TEXT NOT NULL);
 CREATE TABLE mirror_telemetry_rollup (granularity TEXT NOT NULL, node_id TEXT NOT NULL, bucket_ts_ns INTEGER NOT NULL, sample_count INTEGER NOT NULL DEFAULT 0, hbm_peak_pct_avg REAL, hbm_peak_pct_max REAL, hbm_peak_pct_min REAL, hbm_used_gib_avg REAL, hbm_used_gib_max REAL, card_util_avg_pct_avg REAL, card_util_avg_pct_max REAL, card_util_imbalance_pct_max REAL, card_temp_max_c_max REAL, card_power_total_w_avg REAL, card_power_total_w_max REAL, host_ram_pct_avg REAL, host_ram_pct_max REAL, cpu_util_pct_avg REAL, cpu_util_pct_max REAL, engine_kv_cache_usage_pct_avg REAL, engine_kv_cache_usage_pct_max REAL, engine_cache_hit_rate_avg REAL, engine_queue_depth_max INTEGER, engine_running_requests_avg REAL, engine_running_requests_max REAL, engine_retracted_delta INTEGER NOT NULL DEFAULT 0, error_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (granularity, node_id, bucket_ts_ns)) WITHOUT ROWID;
-CREATE TABLE mirror_telemetry_raw (node_id TEXT NOT NULL, ts_ns INTEGER NOT NULL, vendor TEXT NOT NULL DEFAULT 'hygon', source_mode TEXT NOT NULL DEFAULT 'idle', run_id TEXT, hbm_used_gib REAL, hbm_total_gib REAL, hbm_peak_pct REAL, card_util_avg_pct REAL, card_util_imbalance_pct REAL, card_temp_max_c REAL, card_power_total_w REAL, host_ram_pct REAL, cpu_util_pct REAL, engine_retracted_total INTEGER, engine_cache_hit_rate REAL, engine_queue_depth INTEGER, engine_running_requests INTEGER, engine_kv_cache_usage_pct REAL, engine_queue_time_avg_ms REAL, engine_prefill_time_avg_ms REAL, engine_decode_time_avg_ms REAL, engine_hicache_host_used_tokens INTEGER, engine_hicache_load_back_tokens_total INTEGER, collector_status TEXT NOT NULL DEFAULT 'ok', cards_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (node_id, ts_ns)) WITHOUT ROWID;
+CREATE TABLE mirror_telemetry_raw (node_id TEXT NOT NULL, ts_ns INTEGER NOT NULL, vendor TEXT NOT NULL DEFAULT 'hygon', source_mode TEXT NOT NULL DEFAULT 'idle', run_id TEXT, hbm_used_gib REAL, hbm_total_gib REAL, hbm_peak_pct REAL, card_util_avg_pct REAL, card_util_imbalance_pct REAL, card_temp_max_c REAL, card_power_total_w REAL, host_ram_pct REAL, cpu_util_pct REAL, engine_retracted_total INTEGER, engine_cache_hit_rate REAL, engine_queue_depth INTEGER, engine_running_requests INTEGER, engine_kv_cache_usage_pct REAL, engine_queue_time_avg_ms REAL, engine_prefill_time_avg_ms REAL, engine_decode_time_avg_ms REAL, engine_hicache_host_used_tokens INTEGER, engine_hicache_load_back_tokens_total INTEGER, collector_status TEXT NOT NULL DEFAULT 'ok', cards_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (node_id, ts_ns));
 CREATE TABLE mirror_service_telemetry_rollup (granularity TEXT NOT NULL, service_id TEXT NOT NULL, bucket_ts_ns INTEGER NOT NULL, sample_count INTEGER NOT NULL DEFAULT 0, member_node_count INTEGER NOT NULL DEFAULT 0, allocated_card_count INTEGER NOT NULL DEFAULT 0, attribution_basis TEXT NOT NULL DEFAULT 'whole_member_nodes', hbm_peak_pct_avg REAL, hbm_peak_pct_max REAL, card_util_avg_pct_avg REAL, card_util_avg_pct_max REAL, engine_kv_cache_usage_pct_avg REAL, engine_kv_cache_usage_pct_max REAL, engine_cache_hit_rate_avg REAL, engine_running_requests_avg REAL, engine_running_requests_max REAL, engine_queue_depth_max INTEGER, engine_retracted_delta INTEGER NOT NULL DEFAULT 0, error_samples INTEGER NOT NULL DEFAULT 0, role_breakdown_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (granularity, service_id, bucket_ts_ns)) WITHOUT ROWID;
 CREATE TABLE mirror_service_telemetry_snapshot (service_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_highlight_windows (window_id TEXT PRIMARY KEY, start_ts_ns INTEGER NOT NULL, end_ts_ns INTEGER NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_observability_events (event_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, severity TEXT NOT NULL DEFAULT 'info', node_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
 CREATE TABLE mirror_linked_experiments (record_key TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
 CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
+CREATE INDEX idx_m_events_node_ts ON mirror_observability_events(node_id, ts_ns DESC);
 CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
+CREATE INDEX idx_m_topo_chg_node_ts ON mirror_topology_changes(node_id, ts DESC);
 """
 
 _T = TypeVar("_T")
@@ -77,7 +79,7 @@ def _jloads(raw: str | None, fallback: Any) -> Any:
 
 
 def _jdumps(value: Any) -> str:
-    return json.dumps(value, ensure_ascii=False)
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 def _downsample(rows: Sequence[_T], limit: int) -> list[_T]:
@@ -96,7 +98,7 @@ class SqliteOfflineSnapshotStore:
 
     def __init__(self, *, catalog_db_path: Path | str, state_dir: Path | str) -> None:
         self._catalog_db = Path(catalog_db_path)
-        self._state_dir = Path(state_dir)
+        self._state_dir = Path(state_dir).resolve()
         self._mirrors_root = (self._state_dir / "offline_snapshots").resolve()
         self._mirrors_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
@@ -309,6 +311,7 @@ class SqliteOfflineSnapshotStore:
 
         conn = sqlite3.connect(str(tmp_db), timeout=30.0)
         try:
+            conn.execute("PRAGMA page_size = 8192;")
             conn.execute("PRAGMA journal_mode = DELETE;")
             conn.execute("PRAGMA synchronous = NORMAL;")
             conn.executescript(_MIRROR_DDL)
@@ -590,16 +593,24 @@ class SqliteOfflineSnapshotStore:
                 raise KeyError(f"Offline node not found: {node_id}")
             rtrow = conn.execute("SELECT payload_json FROM mirror_node_runtime_snapshot WHERE node_id = ?", (node_id,)).fetchone()
             rt = _jloads(rtrow["payload_json"], {}) if rtrow else {}
-            windows = [
+            all_windows = [
                 _jloads(r["payload_json"], {})
                 for r in conn.execute("SELECT payload_json FROM mirror_highlight_windows ORDER BY start_ts_ns ASC").fetchall()
             ]
+            # Filter highlight windows so nodes only see windows triggered by themselves or cluster-wide windows.
+            scoped_windows: list[dict[str, Any]] = []
+            for w in all_windows:
+                w_nodes = [str(n) for n in (w.get("node_ids") or ()) if n]
+                if not w_nodes:
+                    scoped_windows.append({**w, "scope": "cluster"})
+                elif node_id in w_nodes:
+                    scoped_windows.append({**w, "scope": "node"})
             return self._wrap(
                 snapshot_id,
                 {
                     "node": _jloads(nrow["payload_json"], {}),
                     "runtime": rt,
-                    "highlight_windows": windows,
+                    "highlight_windows": scoped_windows,
                 },
             )
 
@@ -796,58 +807,77 @@ class SqliteOfflineSnapshotStore:
                 (service_id,),
             ).fetchall()
             svc_nodes = {str(r["node_id"]) for r in mem_rows if r["node_id"]}
-            if not svc_nodes:
-                return [it for it in items if str(it.get("service_id") or "") == service_id]
-            return [
-                it
-                for it in items
-                if str(it.get("service_id") or "") == service_id
-                or bool({str(n) for n in (it.get("node_ids") or ()) if n} & svc_nodes)
-            ]
+            matched: list[dict[str, Any]] = []
+            for it in items:
+                explicit_sid = str(it.get("target_service_id") or it.get("service_id") or "").strip()
+                if explicit_sid:
+                    if explicit_sid == service_id:
+                        matched.append({**it, "match_basis": "service_id"})
+                elif svc_nodes and bool({str(n) for n in (it.get("node_ids") or ()) if n} & svc_nodes):
+                    matched.append({**it, "match_basis": "shared_node"})
+            return matched
 
-    def _agg_node_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
-        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
-            rows = conn.execute(
-                """SELECT node_id, AVG(hbm_peak_pct_avg) AS hbm_avg, MAX(hbm_peak_pct_max) AS hbm_max,
-                   AVG(card_util_avg_pct_avg) AS util_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
-                   SUM(engine_retracted_delta) AS ret_sum
-                   FROM mirror_telemetry_rollup WHERE granularity = '15m' GROUP BY node_id"""
-            ).fetchall()
-            if not rows:
-                rows = conn.execute(
-                    """SELECT node_id, AVG(hbm_peak_pct_avg) AS hbm_avg, MAX(hbm_peak_pct_max) AS hbm_max,
-                       AVG(card_util_avg_pct_avg) AS util_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
-                       SUM(engine_retracted_delta) AS ret_sum
-                       FROM mirror_telemetry_rollup GROUP BY node_id"""
-                ).fetchall()
-            return {
-                str(r["node_id"]): {
+    @staticmethod
+    def _agg_node_stats_conn(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+        sql = """SELECT node_id,
+            CASE WHEN SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN hbm_peak_pct_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS hbm_avg,
+            MAX(hbm_peak_pct_max) AS hbm_max,
+            CASE WHEN SUM(CASE WHEN card_util_avg_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN card_util_avg_pct_avg IS NOT NULL THEN card_util_avg_pct_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN card_util_avg_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS util_avg,
+            CASE WHEN SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN engine_kv_cache_usage_pct_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS kv_avg,
+            SUM(engine_retracted_delta) AS ret_sum
+            FROM mirror_telemetry_rollup WHERE granularity = ? GROUP BY node_id"""
+        out: dict[str, dict[str, Any]] = {}
+        for gran in ("15m", "1m"):
+            for r in conn.execute(sql, (gran,)).fetchall():
+                nid = str(r["node_id"])
+                if nid in out:
+                    continue
+                out[nid] = {
+                    "granularity": gran,
                     "hbm_peak_avg": round(float(r["hbm_avg"]), 2) if r["hbm_avg"] is not None else None,
                     "hbm_peak_max": round(float(r["hbm_max"]), 2) if r["hbm_max"] is not None else None,
                     "card_util_avg": round(float(r["util_avg"]), 2) if r["util_avg"] is not None else None,
                     "kv_cache_avg": round(float(r["kv_avg"]), 2) if r["kv_avg"] is not None else None,
                     "retracted_sum": int(r["ret_sum"] or 0),
                 }
-                for r in rows
-            }
+        return out
 
-    def _agg_service_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
+    def _agg_node_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
         with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
-            rows = conn.execute(
-                """SELECT service_id, AVG(hbm_peak_pct_avg) AS hbm_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
-                   AVG(engine_cache_hit_rate_avg) AS hit_avg, AVG(engine_running_requests_avg) AS req_avg,
-                   MAX(engine_queue_depth_max) AS q_max, SUM(engine_retracted_delta) AS ret_sum
-                   FROM mirror_service_telemetry_rollup WHERE granularity = '15m' GROUP BY service_id"""
-            ).fetchall()
-            if not rows:
-                rows = conn.execute(
-                    """SELECT service_id, AVG(hbm_peak_pct_avg) AS hbm_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
-                       AVG(engine_cache_hit_rate_avg) AS hit_avg, AVG(engine_running_requests_avg) AS req_avg,
-                       MAX(engine_queue_depth_max) AS q_max, SUM(engine_retracted_delta) AS ret_sum
-                       FROM mirror_service_telemetry_rollup GROUP BY service_id"""
-                ).fetchall()
-            return {
-                str(r["service_id"]): {
+            return self._agg_node_stats_conn(conn)
+
+    @staticmethod
+    def _agg_service_stats_conn(conn: sqlite3.Connection) -> dict[str, dict[str, Any]]:
+        sql = """SELECT service_id,
+            CASE WHEN SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN hbm_peak_pct_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN hbm_peak_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS hbm_avg,
+            CASE WHEN SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN engine_kv_cache_usage_pct_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN engine_kv_cache_usage_pct_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS kv_avg,
+            CASE WHEN SUM(CASE WHEN engine_cache_hit_rate_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN engine_cache_hit_rate_avg IS NOT NULL THEN engine_cache_hit_rate_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN engine_cache_hit_rate_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS hit_avg,
+            CASE WHEN SUM(CASE WHEN engine_running_requests_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) > 0
+                 THEN SUM(CASE WHEN engine_running_requests_avg IS NOT NULL THEN engine_running_requests_avg * MAX(sample_count, 1) ELSE 0 END)
+                      / SUM(CASE WHEN engine_running_requests_avg IS NOT NULL THEN MAX(sample_count, 1) ELSE 0 END) END AS req_avg,
+            MAX(engine_queue_depth_max) AS q_max,
+            SUM(engine_retracted_delta) AS ret_sum
+            FROM mirror_service_telemetry_rollup WHERE granularity = ? GROUP BY service_id"""
+        out: dict[str, dict[str, Any]] = {}
+        for gran in ("15m", "1m"):
+            for r in conn.execute(sql, (gran,)).fetchall():
+                sid = str(r["service_id"])
+                if sid in out:
+                    continue
+                out[sid] = {
+                    "granularity": gran,
                     "hbm_peak_avg": round(float(r["hbm_avg"]), 2) if r["hbm_avg"] is not None else None,
                     "kv_cache_avg": round(float(r["kv_avg"]), 2) if r["kv_avg"] is not None else None,
                     "cache_hit_avg": round(float(r["hit_avg"]), 4) if r["hit_avg"] is not None else None,
@@ -855,23 +885,43 @@ class SqliteOfflineSnapshotStore:
                     "queue_depth_max": int(r["q_max"]) if r["q_max"] is not None else None,
                     "retracted_sum": int(r["ret_sum"] or 0),
                 }
-                for r in rows
-            }
+        return out
+
+    def _agg_service_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            return self._agg_service_stats_conn(conn)
+
+    def _read_compare_bundle(self, snapshot_id: str) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], dict[str, Any], dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+        """Load all comparison inputs for one snapshot using a single RO SQLite connection."""
+        with self._mirror_ro_conn(snapshot_id) as (conn, meta):
+            nodes = [
+                _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT payload_json FROM mirror_nodes ORDER BY node_id ASC").fetchall()
+            ]
+            services = [
+                _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT payload_json FROM mirror_services ORDER BY service_id ASC").fetchall()
+            ]
+            trow = conn.execute("SELECT payload_json FROM mirror_global_topology WHERE id = 1").fetchone()
+            topo = _jloads(trow["payload_json"], {}) if trow else {}
+            node_stats = self._agg_node_stats_conn(conn)
+            svc_stats = self._agg_service_stats_conn(conn)
+            return meta, nodes, services, topo, node_stats, svc_stats
 
     def compare_snapshots(self, left_id: str, right_id: str) -> dict[str, Any]:
-        left_meta = self.get_snapshot(left_id)
-        right_meta = self.get_snapshot(right_id)
+        left_meta, left_nodes, left_services, left_topo, left_node_stats, left_svc_stats = self._read_compare_bundle(left_id)
+        right_meta, right_nodes, right_services, right_topo, right_node_stats, right_svc_stats = self._read_compare_bundle(right_id)
         return compute_snapshot_diff(
             left_meta=left_meta,
             right_meta=right_meta,
-            left_nodes=self.list_nodes(left_id),
-            right_nodes=self.list_nodes(right_id),
-            left_services=self.list_services(left_id),
-            right_services=self.list_services(right_id),
-            left_topo=self.get_global_topology(left_id),
-            right_topo=self.get_global_topology(right_id),
-            left_node_stats=self._agg_node_stats(left_id),
-            right_node_stats=self._agg_node_stats(right_id),
-            left_svc_stats=self._agg_service_stats(left_id),
-            right_svc_stats=self._agg_service_stats(right_id),
+            left_nodes=left_nodes,
+            right_nodes=right_nodes,
+            left_services=left_services,
+            right_services=right_services,
+            left_topo=left_topo,
+            right_topo=right_topo,
+            left_node_stats=left_node_stats,
+            right_node_stats=right_node_stats,
+            left_svc_stats=left_svc_stats,
+            right_svc_stats=right_svc_stats,
         )

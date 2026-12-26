@@ -50,6 +50,37 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
             detail=f"Only the snapshot importer ({owner or 'unknown'}) or an administrator may {action} this offline snapshot",
         )
 
+    _UPLOAD_FLUSH_BYTES = 2 * 1024 * 1024  # 2 MiB write buffer to minimize thread-pool hops
+
+    async def _stream_upload_to_tempfile(request: Request, *, prefix: str, limit_detail: str) -> tuple[Path, int]:
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix=prefix, suffix=".tar.gz", delete=False) as tf:
+                tmp_path = Path(tf.name)
+                total = 0
+                buf = bytearray()
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail=limit_detail)
+                    buf.extend(chunk)
+                    if len(buf) >= _UPLOAD_FLUSH_BYTES:
+                        payload = bytes(buf)
+                        buf.clear()
+                        await asyncio.to_thread(tf.write, payload)
+                if buf:
+                    await asyncio.to_thread(tf.write, bytes(buf))
+            return tmp_path, total
+        except Exception:
+            if tmp_path is not None and tmp_path.exists():
+                try:
+                    tmp_path.unlink()
+                except OSError:
+                    pass
+            raise
+
     router = APIRouter(dependencies=auth_dependencies)
 
     @router.post("/v1/offline/import")
@@ -68,16 +99,11 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
         imported_by = str(getattr(principal, "name", "") or "human")
         tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(prefix="ib_offauto_", suffix=".tar.gz", delete=False) as tf:
-                tmp_path = Path(tf.name)
-                total = 0
-                async for chunk in request.stream():
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(status_code=413, detail="Offline bundle exceeds 1 GiB upload limit")
-                    await asyncio.to_thread(tf.write, chunk)
+            tmp_path, total = await _stream_upload_to_tempfile(
+                request,
+                prefix="ib_offauto_",
+                limit_detail="Offline bundle exceeds 1 GiB upload limit",
+            )
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
             return await asyncio.to_thread(
@@ -118,16 +144,11 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
         imported_by = str(getattr(principal, "name", "") or "human")
         tmp_path: Path | None = None
         try:
-            with tempfile.NamedTemporaryFile(prefix="ib_offimp_", suffix=".tar.gz", delete=False) as tf:
-                tmp_path = Path(tf.name)
-                total = 0
-                async for chunk in request.stream():
-                    if not chunk:
-                        continue
-                    total += len(chunk)
-                    if total > MAX_UPLOAD_BYTES:
-                        raise HTTPException(status_code=413, detail="Offline snapshot archive exceeds 1 GiB upload limit")
-                    await asyncio.to_thread(tf.write, chunk)
+            tmp_path, total = await _stream_upload_to_tempfile(
+                request,
+                prefix="ib_offimp_",
+                limit_detail="Offline snapshot archive exceeds 1 GiB upload limit",
+            )
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
             return await asyncio.to_thread(

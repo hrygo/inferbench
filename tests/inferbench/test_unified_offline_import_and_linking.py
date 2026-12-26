@@ -364,14 +364,21 @@ def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatc
     from inferbench.interfaces.cli.cmd_api_offline import _add_scope_args, _scope_payload
     from inferbench.ports.fleet_snapshot import FleetSnapshotValidationError
 
-    # 1. Gzip bomb guard triggers when decompressed bytes exceed MAX_DECOMPRESSED_MEMBER_BYTES.
+    # 1. Gzip bomb guard triggers when decompressed bytes exceed MAX_DECOMPRESSED_TELEMETRY_BYTES.
     gz_path = tmp_path / "big.jsonl.gz"
     with gzip.open(gz_path, "wb") as fh:
         fh.write((b'{"k":"' + b"x" * 1000 + b'"}\n') * 20)
 
-    monkeypatch.setattr(imp_mod, "MAX_SINGLE_MEMBER_BYTES", 4096)
+    monkeypatch.setattr(imp_mod, "MAX_DECOMPRESSED_TELEMETRY_BYTES", 4096)
     with pytest.raises(FleetSnapshotValidationError):
         list(imp_mod._iter_jsonl_gz_file(gz_path))
+
+    # Oversized single line (exceeds min(cap, MAX_JSON_FILE_BYTES)) is also rejected.
+    one_line_gz = tmp_path / "huge_line.jsonl.gz"
+    with gzip.open(one_line_gz, "wb") as fh:
+        fh.write(b'{"k":"' + b"x" * 5000 + b'"}\n')
+    with pytest.raises(FleetSnapshotValidationError):
+        list(imp_mod._iter_jsonl_gz_file(one_line_gz))
 
     # 2. CLI scope parser supports --embed-linked-experiments and maps it into scope payload.
     parser = argparse.ArgumentParser()
@@ -595,5 +602,145 @@ def test_pr157_frontend_hardening_contract() -> None:
 
     runs_js = (WEB_UI_DIR / "app-runs.js").read_text(encoding="utf-8")
     assert "setOfflineActiveNodeId" in runs_js
+
+
+def test_symlink_state_dir_and_raw_table_storage_layout(tmp_path: Path) -> None:
+    """Symlinked state_dir imports cleanly; mirror_telemetry_raw uses ROWID + 8 KiB pages."""
+    import json
+    import sqlite3
+
+    prod_svc = _make_svc(tmp_path / "prod")
+    _seed_prod_with_experiment(prod_svc)
+    headers = {"X-Cluster-Token": "user-tok-alice-0002", "X-Actor": "human"}
+    p_client = TestClient(create_control_fastapi_app(prod_svc))
+
+    flt = p_client.post(
+        "/v1/fleet-exports?async=false",
+        headers=headers,
+        json={"source_cluster": "prod-sym", "window": "7d", "telemetry_preset": "long_term_summary"},
+    )
+    assert flt.status_code == 200
+    flt_bytes = p_client.get(f"/v1/fleet-exports/{flt.json()['export_id']}/download", headers=headers).content
+
+    real_dir = tmp_path / "real_target"
+    real_dir.mkdir(parents=True)
+    link_dir = tmp_path / "link_target"
+    link_dir.symlink_to(real_dir)
+
+    target_svc = _make_svc(link_dir)
+    t_client = TestClient(create_control_fastapi_app(target_svc))
+    imp = t_client.post("/v1/offline/import?filename=sym.tar.gz", headers=headers, content=flt_bytes)
+    assert imp.status_code == 200, imp.text
+    sid = imp.json()["snapshot"]["snapshot_id"]
+
+    ov = target_svc.fleet_snapshots.get_overview(sid)
+    assert ov["snapshot_id"] == sid
+
+    mirror_db = real_dir / "offline_snapshots" / sid / "mirror.db"
+    conn = sqlite3.connect(str(mirror_db))
+    try:
+        page_size = conn.execute("PRAGMA page_size").fetchone()[0]
+        raw_sql = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='mirror_telemetry_raw'"
+        ).fetchone()[0]
+        idx_names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'").fetchall()}
+        ts_ns = 1_700_000_000_000_000_000
+        conn.execute(
+            """
+            INSERT INTO mirror_telemetry_raw (
+                node_id, ts_ns, vendor, source_mode, hbm_peak_pct, card_util_avg_pct, collector_status, cards_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "n-combo-01",
+                ts_ns,
+                "hygon",
+                "idle",
+                88.5,
+                64.2,
+                "ok",
+                json.dumps([{"card_index": 0, "hbm_pct": 88.5, "util_pct": 64.2}], separators=(",", ":")),
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    assert page_size == 8192
+    assert "WITHOUT ROWID" not in raw_sql.upper()
+    assert "idx_m_raw_node" not in idx_names
+
+    raw_res = target_svc.fleet_snapshots.query_node_telemetry(
+        sid, "n-combo-01", granularity="raw", since_ts_ns=ts_ns, until_ts_ns=ts_ns, limit=10
+    )
+    assert raw_res["total_points"] == 1
+    assert raw_res["points"][0]["cards"] == [{"card_index": 0, "hbm_pct": 88.5, "util_pct": 64.2}]
+
+
+def test_sanitize_telemetry_row_security_equivalence_and_preview_warning(tmp_path: Path) -> None:
+    """Fast-path telemetry sanitizer must match full credential stripping & anonymization."""
+    from inferbench.domain.fleet_snapshot import (
+        DeterministicAnonymizer,
+        sanitize_telemetry_row,
+        strip_credentials_from_value,
+    )
+
+    sample_row = {
+        "node_id": "prod-hygon-01",
+        "ts_ns": 1_700_000_000_000_000_000,
+        "granularity": "1m",
+        "vendor": "hygon",
+        "source_mode": "idle",
+        "collector_status": "ok",
+        "hbm_peak_pct": 91.2,
+        "card_util_avg_pct": 75.5,
+        "api_key": "sk-secret-value-1234567890",
+        "password": "super-secret-password",
+        "prompt": "raw user prompt must be dropped",
+        "collector_error": "Authorization: Bearer tok-abcdef1234567890",
+        "cards": [
+            {
+                "card_index": 0,
+                "hbm_pct": 91.2,
+                "util_pct": 75.5,
+                "api_key": "sk-card-secret-1234567890",
+                "prompt": "drop me",
+            }
+        ],
+        "role_breakdown": {
+            "prefill": {"hbm_peak_pct_max": 92.0, "engine_retracted_delta": 1, "secret_note": "drop-or-redact"}
+        },
+    }
+
+    fast = sanitize_telemetry_row(sample_row)
+    full = strip_credentials_from_value(sample_row)
+    assert fast == full
+    assert "prompt" not in fast
+    assert fast["api_key"] == "[REDACTED]"
+    assert fast["password"] == "[REDACTED]"
+    assert "tok-abcdef1234567890" not in fast["collector_error"]
+    assert "prompt" not in fast["cards"][0]
+    assert fast["cards"][0]["api_key"] == "[REDACTED]"
+
+    # Redacted anonymizer mode preserves node_id mapping and numeric values.
+    anon = DeterministicAnonymizer(node_ids=["prod-hygon-01"], ips=["198.51.100.10"])
+    fast_red = sanitize_telemetry_row(sample_row, anonymizer=anon)
+    assert fast_red["node_id"] == "node-01"
+    assert fast_red["hbm_peak_pct"] == 91.2
+    assert "prompt" not in fast_red
+
+    # Preview warns when embedded_experiments.tar.gz is enabled with linked experiments.
+    svc = _make_svc(tmp_path / "prod_warn")
+    _seed_prod_with_experiment(svc)
+    prev = svc.fleet_snapshots.preview_export(
+        {
+            "source_cluster": "prod-warn",
+            "window": "7d",
+            "sensitivity_mode": "internal_raw",
+            "embed_linked_experiments_bundle": True,
+        }
+    )
+    assert prev["counts"]["linked_experiments"] >= 1
+    assert any("excludes embedded_experiments.tar.gz" in w for w in prev["warnings"])
 
 

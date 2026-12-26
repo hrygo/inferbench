@@ -6,10 +6,10 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 
-def _delta(left: float | None, right: float | None) -> float | None:
+def _delta(left: float | None, right: float | None, *, digits: int = 2) -> float | None:
     if left is None or right is None:
         return None
-    return round(float(right) - float(left), 2)
+    return round(float(right) - float(left), digits)
 
 
 def _node_key(node: Mapping[str, Any]) -> str:
@@ -56,11 +56,14 @@ def compute_snapshot_diff(
         node_metric_diffs.append(
             {
                 "node_id": nid,
+                "granularity_left": ls.get("granularity"),
+                "granularity_right": rs.get("granularity"),
                 "hbm_peak_avg_left": ls.get("hbm_peak_avg"),
                 "hbm_peak_avg_right": rs.get("hbm_peak_avg"),
                 "hbm_peak_avg_delta": _delta(ls.get("hbm_peak_avg"), rs.get("hbm_peak_avg")),
                 "hbm_peak_max_left": ls.get("hbm_peak_max"),
                 "hbm_peak_max_right": rs.get("hbm_peak_max"),
+                "hbm_peak_max_delta": _delta(ls.get("hbm_peak_max"), rs.get("hbm_peak_max")),
                 "card_util_avg_left": ls.get("card_util_avg"),
                 "card_util_avg_right": rs.get("card_util_avg"),
                 "card_util_avg_delta": _delta(ls.get("card_util_avg"), rs.get("card_util_avg")),
@@ -106,6 +109,8 @@ def compute_snapshot_diff(
             {
                 "service_id": sid,
                 "display_name": str(rs_obj.get("display_name") or ls_obj.get("display_name") or sid),
+                "granularity_left": ls.get("granularity"),
+                "granularity_right": rs.get("granularity"),
                 "hbm_peak_avg_left": ls.get("hbm_peak_avg"),
                 "hbm_peak_avg_right": rs.get("hbm_peak_avg"),
                 "hbm_peak_avg_delta": _delta(ls.get("hbm_peak_avg"), rs.get("hbm_peak_avg")),
@@ -114,11 +119,13 @@ def compute_snapshot_diff(
                 "kv_cache_avg_delta": _delta(ls.get("kv_cache_avg"), rs.get("kv_cache_avg")),
                 "cache_hit_avg_left": ls.get("cache_hit_avg"),
                 "cache_hit_avg_right": rs.get("cache_hit_avg"),
-                "cache_hit_avg_delta": _delta(ls.get("cache_hit_avg"), rs.get("cache_hit_avg")),
+                "cache_hit_avg_delta": _delta(ls.get("cache_hit_avg"), rs.get("cache_hit_avg"), digits=4),
                 "running_req_avg_left": ls.get("running_req_avg"),
                 "running_req_avg_right": rs.get("running_req_avg"),
+                "running_req_avg_delta": _delta(ls.get("running_req_avg"), rs.get("running_req_avg")),
                 "queue_depth_max_left": ls.get("queue_depth_max"),
                 "queue_depth_max_right": rs.get("queue_depth_max"),
+                "queue_depth_max_delta": _delta(ls.get("queue_depth_max"), rs.get("queue_depth_max"), digits=0),
                 "retracted_delta_left": int(ls.get("retracted_sum") or 0),
                 "retracted_delta_right": int(rs.get("retracted_sum") or 0),
                 "retracted_diff": int(rs.get("retracted_sum") or 0) - int(ls.get("retracted_sum") or 0),

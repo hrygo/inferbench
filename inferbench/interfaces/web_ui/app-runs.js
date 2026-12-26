@@ -722,30 +722,9 @@ function wireRunsEvents() {
       const view = btn.getAttribute("data-linked-view") || "offline-nodes";
       if (!sid) return;
       if (ui.detailPanel && ui.detailPanel.open) ui.detailPanel.close();
-      let list = (state.offline && Array.isArray(state.offline.snapshots)) ? state.offline.snapshots : [];
-      if (!list.some((s) => String(s.snapshot_id) === sid) && typeof loadOfflineSnapshots === "function") {
-        list = await loadOfflineSnapshots();
-      }
-      if (!list.some((s) => String(s.snapshot_id) === sid)) {
-        if (typeof showToast === "function") showToast("关联的离线镜像已不存在（可能已被删除）。", "error");
-        if (typeof setView === "function") setView("offline-snapshots");
-        return;
-      }
-      if (view === "offline-nodes" && lastDetailData) {
-        const planStages = (lastDetailData.plan && Array.isArray(lastDetailData.plan.stages)) ? lastDetailData.plan.stages : [];
-        const expNodes = (lastDetailData.experiment && Array.isArray(lastDetailData.experiment.target_nodes)) ? lastDetailData.experiment.target_nodes : [];
-        const firstNode = String(
-          expNodes[0] ||
-          (planStages[0] && (planStages[0].node_id || (Array.isArray(planStages[0].target_nodes) && planStages[0].target_nodes[0]))) ||
-          ""
-        );
-        if (firstNode) {
-          if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(firstNode);
-          if (state.offline) state.offline.pendingNodeId = firstNode;
-        }
-      }
-      if (typeof selectOfflineSnapshot === "function") await selectOfflineSnapshot(sid);
-      if (typeof setView === "function") setView(view);
+      const firstNode = view === "offline-nodes" && typeof resolveDetailFirstNodeId === "function" ? resolveDetailFirstNodeId(lastDetailData) : "";
+      if (firstNode && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(firstNode);
+      if (typeof openLinkedOfflineMirror === "function") await openLinkedOfflineMirror(sid, view, firstNode, typeof loadOfflineSnapshots === "function" ? loadOfflineSnapshots : null);
     });
   }
   ui.btnExportAll.addEventListener("click", () => {

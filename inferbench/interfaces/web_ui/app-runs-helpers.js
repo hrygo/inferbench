@@ -494,6 +494,16 @@ async function pollExportUntilReady(initialRes, statusEl) {
 
 async function handleExport(scopeOrIds, targetEl, triggerBtn) {
   const statusEl = targetEl || ui.exportStatus;
+  if (Array.isArray(scopeOrIds) && scopeOrIds.length && Array.isArray(state.experiments) && state.experiments.length) {
+    const expById = new Map(state.experiments.map((e) => [String(e.experiment_id || ""), e]));
+    const matched = scopeOrIds.map((id) => expById.get(String(id))).filter(Boolean);
+    if (matched.length && matched.every((e) => String(e.status || "").toUpperCase() === "DRAFT" && Number(e.run_count || 0) === 0)) {
+      const msg = "所选实验均为未执行的草稿（DRAFT），没有可导出的运行记录。";
+      if (statusEl) { statusEl.hidden = false; statusEl.dataset.tone = "warn"; setFeedback(statusEl, msg, false); }
+      if (typeof showToast === "function") showToast(msg, "warn");
+      return;
+    }
+  }
   const origHtml = triggerBtn ? triggerBtn.innerHTML : "";
   if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "生成中…"; }
   if (statusEl) { statusEl.hidden = false; statusEl.dataset.tone = "info"; setFeedback(statusEl, "正在生成脱敏快照包…", null); }
@@ -538,4 +548,30 @@ async function handleExport(scopeOrIds, targetEl, triggerBtn) {
       triggerBtn.innerHTML = origHtml || ((Array.isArray(scopeOrIds) && scopeOrIds.length) ? "导出本实验快照" : "导出快照");
     }
   }
+}
+
+function resolveDetailFirstNodeId(detailData) {
+  if (!detailData) return "";
+  const planStages = (detailData.plan && Array.isArray(detailData.plan.stages)) ? detailData.plan.stages : [];
+  const expNodes = (detailData.experiment && Array.isArray(detailData.experiment.target_nodes)) ? detailData.experiment.target_nodes : [];
+  return String(
+    expNodes[0] ||
+    (planStages[0] && (planStages[0].node_id || (Array.isArray(planStages[0].target_nodes) && planStages[0].target_nodes[0]))) ||
+    ""
+  );
+}
+
+async function openLinkedOfflineMirror(sid, view, firstNode, loader) {
+  let list = (state.offline && Array.isArray(state.offline.snapshots)) ? state.offline.snapshots : [];
+  if (!list.some((s) => String(s.snapshot_id) === sid) && typeof loader === "function") {
+    list = await loader();
+  }
+  if (!list.some((s) => String(s.snapshot_id) === sid)) {
+    if (typeof showToast === "function") showToast("关联的离线镜像已不存在（可能已被删除）。", "error");
+    if (typeof setView === "function") setView("offline-snapshots");
+    return;
+  }
+  if (firstNode && state.offline) state.offline.pendingNodeId = firstNode;
+  if (typeof selectOfflineSnapshot === "function") await selectOfflineSnapshot(sid);
+  if (typeof setView === "function") setView(view);
 }
