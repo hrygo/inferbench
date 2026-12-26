@@ -7,99 +7,23 @@ import contextlib
 import io
 import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
 
 import pytest
 
 
-def _api_subchoices(parser):
-    for action in parser._actions:
-        if isinstance(action, argparse._SubParsersAction) and "api" in action.choices:
-            api_parser = action.choices["api"]
-            for sub in api_parser._actions:
-                if isinstance(sub, argparse._SubParsersAction):
-                    return sub.choices
-    raise AssertionError("api subparser missing")
-
-
-def test_every_study_contract_tool_has_api_subcommand():
+def test_every_study_contract_tool_is_http_only():
     from inferbench.interfaces.cli.main import build_parser
 
     root = Path(__file__).resolve().parents[2]
     contract = json.loads((root / "inferbench/interfaces/dsh_skills/tool_contract.json").read_text(encoding="utf-8"))
-    choices = _api_subchoices(build_parser())
-    study_tools = [t for t in contract["tools"] if t["cli_subcommand"].startswith("study") or t["cli_subcommand"] == "studies"]
+    top_choices = next(
+        a.choices for a in build_parser()._actions if isinstance(a, argparse._SubParsersAction)
+    )
+    assert "api" not in top_choices
+    study_tools = [t for t in contract["tools"] if t["path"].startswith("/v1/studies")]
     assert len(study_tools) == 21
     for tool in study_tools:
-        assert tool["path"].startswith("/v1/studies")
-        assert tool["cli_subcommand"] in choices, tool["name"]
-
-
-def test_study_api_dispatch_builds_bodies_headers_and_queries():
-    from inferbench.interfaces.cli.cmd_api_study import dispatch_study_api
-    from inferbench.interfaces.cli.main import build_parser
-
-    parser = build_parser()
-    fake = MagicMock()
-    args = parser.parse_args(["api", "study-create", "--spec-json", '{"name":"s"}', "--validate"])
-    dispatch_study_api(fake, args)
-    fake.create_study.assert_called_once_with({"name": "s"}, validate=True)
-    args = parser.parse_args(["api", "study-confirm", "--study-id", "S", "--if-match", "7", "--idempotency-key", "ik", "--auto-resume-if-idle"])
-    dispatch_study_api(fake, args)
-    fake.confirm_study.assert_called_once_with("S", expected_version=7, idempotency_key="ik", payload={"auto_resume_if_idle": True})
-    args = parser.parse_args(["api", "study-resume", "--study-id", "S", "--if-match", "8", "--idempotency-key", "ik2", "--token", "t o k", "--target-arm-ref", "B0"])
-    dispatch_study_api(fake, args)
-    fake.resume_study.assert_called_once_with("S", expected_version=8, idempotency_key="ik2", token="t o k", payload={"target_arm_ref": "B0"})
-    args = parser.parse_args(["api", "study-preflight", "--study-id", "S", "--arm", "B0", "--dry-run", "--node-id", "n1", "--atom", "a"])
-    dispatch_study_api(fake, args)
-    fake.preflight_study_arm.assert_called_once_with("S", "B0", dry_run=True, node_ids=["n1"], endpoint="", atoms=["a"])
-    args = parser.parse_args(["api", "study-promote", "--study-id", "S", "--if-match", "9", "--winner", "B0", "--rollback-baseline", "A0", "--phase", "all"])
-    dispatch_study_api(fake, args)
-    fake.promote_study.assert_called_once_with("S", {"phase": "all", "winner_arm_refs": ["B0"], "rollback_baseline_arm_ref": "A0"}, expected_version=9, idempotency_key="")
-    args = parser.parse_args(["api", "study-scorecard", "--study-id", "S", "--baseline", "A0", "--pareto-axes", "goodput:maximize"])
-    dispatch_study_api(fake, args)
-    fake.get_study_scorecard.assert_called_once_with("S", baseline_arm_ref="A0", stage_filter=None, pareto_axes="goodput:maximize")
-
-
-def test_control_plane_http_client_study_mixin_paths_and_headers():
-    from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
-
-    class _Client(ControlPlaneHttpClient):
-        def __init__(self):
-            self.calls = []
-
-        def request_json(self, method, path, **kwargs):
-            self.calls.append((method, path, kwargs))
-            return {"ok": True}
-
-    client = _Client()
-    client.create_study({"study_id": "S"}, validate=True)
-    assert client.calls[-1] == ("POST", "/v1/studies", {"body": {"study_id": "S", "validate": True}})
-    client.patch_study("S 1", {"name": "n"}, expected_version=3)
-    method, path, kw = client.calls[-1]
-    assert (method, path) == ("PATCH", "/v1/studies/S%201") and kw["extra_headers"] == {"If-Match": "3"}
-    client.confirm_study("S", expected_version=4, idempotency_key="k", payload={"auto_resume_if_idle": True})
-    assert client.calls[-1][2]["extra_headers"] == {"If-Match": "4", "Idempotency-Key": "k"}
-    client.get_study_scorecard("S", baseline_arm_ref="A0", pareto_axes="goodput:maximize")
-    assert client.calls[-1][1] == "/v1/studies/S/scorecard?baseline_arm_ref=A0&pareto_axes=goodput%3Amaximize"
-    client.list_studies(status="RUNNING")
-    assert client.calls[-1][1] == "/v1/studies?status=RUNNING"
-    client.resume_study("S", expected_version=5, token="a b")
-    assert client.calls[-1][1] == "/v1/studies/S/resume"
-    assert client.calls[-1][2]["body"] == {"token": "a b"}
-
-
-def test_cmd_api_routes_study_action_to_client():
-    from inferbench.interfaces.cli.cmd_api import cmd_api
-    from inferbench.interfaces.cli.main import build_parser
-
-    args = build_parser().parse_args(["api", "study-scorecard", "--study-id", "S", "--baseline", "A0"])
-    out = io.StringIO()
-    with patch("inferbench.interfaces.cli.control_client.ControlPlaneHttpClient") as cls, contextlib.redirect_stdout(out):
-        cls.return_value.get_study_scorecard.return_value = {"rows": [], "final_verdict": "PENDING"}
-        rc = cmd_api(args)
-    assert rc == 0 and json.loads(out.getvalue())["final_verdict"] == "PENDING"
-    cls.return_value.get_study_scorecard.assert_called_once_with("S", baseline_arm_ref="A0", stage_filter=None, pareto_axes=None)
+        assert "cli_subcommand" not in tool, tool["name"]
 
 
 def test_local_study_cli_create_list_show_and_scorecard(tmp_path, capsys):

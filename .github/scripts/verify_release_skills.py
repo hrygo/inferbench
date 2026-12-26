@@ -5,11 +5,21 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import tarfile
+import zipfile
 from pathlib import Path
 
 SKILLS_PREFIX = ".agents/skills/"
-MACOS_SKILL_NAMES = frozenset({"inferbench-analysis", "inferbench-qa"})
+MACOS_SKILL_NAMES = frozenset(
+    {
+        "inferbench-analysis",
+        "inferbench-loadgen",
+        "inferbench-observability",
+        "inferbench-qa",
+        "inferbench-topology",
+    }
+)
 
 
 def _sha256(data: bytes) -> str:
@@ -66,8 +76,34 @@ def _assert_snapshot(archive: Path, actual: dict[str, str], expected: dict[str, 
     )
 
 
+def _skills_zip_snapshot(
+    path: Path,
+) -> tuple[dict[str, str], bytes, bytes, dict[str, object]]:
+    skills: dict[str, str] = {}
+    agents_md = b""
+    tool_contract = b""
+    manifest: dict[str, object] = {}
+    with zipfile.ZipFile(path, "r") as archive:
+        for info in archive.infolist():
+            if info.is_dir():
+                continue
+            name = info.filename
+            data = archive.read(info)
+            if name == "AGENTS.md":
+                agents_md = data
+            elif name == "tool_contract.json":
+                tool_contract = data
+            elif name == "manifest.json":
+                manifest = json.loads(data.decode("utf-8"))
+            elif name.startswith("inferbench-"):
+                skills[f".agents/skills/{name}"] = _sha256(data)
+            else:
+                raise ValueError(f"Agent Skills zip {path.name} contains unexpected member (must be pure text, no wheels): {name!r}")
+    return skills, agents_md, tool_contract, manifest
+
+
 def verify_release_skills(directory: Path, repo_root: Path) -> list[str]:
-    """Verify all Linux archives have every tag skill byte and macOS has its scoped subset."""
+    """Verify all Linux archives, macOS scoped bundle, and standalone skills zip match the tag."""
     expected = _source_skills_snapshot(repo_root)
     agents = sorted(directory.glob("inferbench-agent-*.tar.gz"))
     installers = sorted(directory.glob("inferbench-installer-*.tar.gz"))
@@ -98,9 +134,28 @@ def verify_release_skills(directory: Path, repo_root: Path) -> list[str]:
             for name, digest in expected.items()
             if name.split("/")[2] in MACOS_SKILL_NAMES
         }
-        actual_macos, _ = _archive_snapshot(macos[0])
+        actual_macos, macos_guides = _archive_snapshot(macos[0])
         _assert_snapshot(macos[0], actual_macos, expected_macos)
+        _assert_snapshot(macos[0], macos_guides, {".agents/AGENTS.md": expected_runtime_agents_md})
         verified.append(macos[0].name)
+
+    skills_zips = sorted(directory.glob("inferbench-agent-skills-*.zip"))
+    if skills_zips:
+        if len(skills_zips) != 1:
+            raise ValueError(f"Expected at most one Agent Skills zip, found {[p.name for p in skills_zips]}")
+        zip_path = skills_zips[0]
+        actual_zip_skills, zip_agents_md, zip_contract, zip_manifest = _skills_zip_snapshot(zip_path)
+        _assert_snapshot(zip_path, actual_zip_skills, expected)
+        if _sha256(zip_agents_md) != expected_runtime_agents_md:
+            raise ValueError(f"Agent Skills snapshot mismatch for {zip_path.name}: AGENTS.md differs")
+        expected_contract = (repo_root / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json").read_bytes()
+        if _sha256(zip_contract) != _sha256(expected_contract):
+            raise ValueError(f"Agent Skills snapshot mismatch for {zip_path.name}: tool_contract.json differs")
+        if zip_manifest.get("includes_tool_contract") is not True or zip_manifest.get("transport") != "http":
+            raise ValueError(
+                f"Agent Skills manifest invalid for {zip_path.name}: expected transport='http' and includes_tool_contract=true"
+            )
+        verified.append(zip_path.name)
     return sorted(verified)
 
 

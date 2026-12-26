@@ -1,10 +1,10 @@
 # InferBench Agent Skills 体系总览（1 + 10 Agent-First）
 
-InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill**（两架构 canonical installer 与两个完整独立 Agent 包均携带全部 11 个；Apple Silicon macOS 分析包携带 `inferbench-analysis` + `inferbench-qa` 两个；wheel/sdist 不携带 Skills 目录），与 8 视图 Web UI **100% 并行**。所有控制面与执行面操作均经由 Control Plane HTTP / `inferbench api` 发起，支持完全脱离 UI 完成 Day-0 初始化、节点纳管、拓扑审计、发压规划、多臂 A/B/N 对照、确认执行、实时观测、脱敏导出、离线分析与质量门禁全链路。
+InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill**（两架构 canonical installer、两个完整独立 Agent 包及纯文本 `inferbench-agent-skills-<version>.zip` 均携带全部 11 个；Apple Silicon macOS 分析包携带 `inferbench-analysis`、`inferbench-qa`、`inferbench-loadgen`、`inferbench-observability`、`inferbench-topology` 5 个与 `.agents/AGENTS.md`；wheel/sdist 不携带 Skills 目录），与 8 视图 Web UI **100% 并行**。所有控制面与执行面操作均经由 Control Plane HTTP API 发起（已移除冗余 `inferbench api` CLI 包装层），支持完全脱离 UI 完成 Day-0 初始化、节点纳管、拓扑审计、发压规划、多臂 A/B/N 对照、确认执行、实时观测、脱敏导出、离线分析与质量门禁全链路。
 
-> **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
+> **HTTP-first 单真源与零 CLI 解耦**：Skills 以 Remote HTTP API 为唯一控制面契约（`tool_contract.json` + 纯文本 `inferbench-agent-skills-<version>.zip`，不含 `.whl` 或二进制）。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe`，100% MECE 一一映射）、25 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **112 个 Control Plane 工具**（`tools` 102 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`，100% MECE 一一映射）、25 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **112 个 Control Plane 工具**（`tools` 102 个 + `node_deploy_tools` 10 个），全部与 Control API 路由及归属 Skill 一一对齐。
 
 ## 1. 技能矩阵与职责边界
 
@@ -62,11 +62,11 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 ### 2.1 多臂 Study 控制面工具
 
-路线 `/v1/studies` 提供 21 个与 `inferbench api` 一一对应的工具：`study-create`、`study-aggregate`、`studies`、`study`、`study-update`、`study-validate`、`study-preflight`、`study-confirm`、`study-resume`、`study-retry-arm`、`study-skip-arm`、`study-abort`、`study-waiver`、`study-waivers`、`study-scorecard`、`study-select-winner`、`study-finals`、`study-s4`、`study-promote`、`study-rollback`、`study-trace`。全部支持 `If-Match` 乐观锁、`X-Actor` 审计归属；异步动作返回 `job_id`，静态校验、Preflight dry-run 与记分卡零副作用。`inferbench study ...` 提供本地直接操作入口，`inferbench api ...` 提供远程 HTTP 对等入口。
+路线 `/v1/studies` 提供 21 个 HTTP 工具（`study-create` / `study-aggregate` / `studies` / `study` / `study-update` / `study-validate` / `study-preflight` / `study-confirm` / `study-resume` / `study-retry-arm` / `study-skip-arm` / `study-abort` / `study-waiver` / `study-waivers` / `study-scorecard` / `study-select-winner` / `study-finals` / `study-s4` / `study-promote` / `study-rollback` / `study-trace`）。全部支持 `If-Match` 乐观锁、`X-Actor` 审计归属；异步动作返回 `job_id`，静态校验、Preflight dry-run 与记分卡零副作用。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
 
 ## 3. Web UI 8 视图 ↔ Agent-First 并行对照
 
-| Web UI 视图（分组） | 主责 Skills | 等价 `inferbench api` 子命令 |
+| Web UI 视图（分组） | 主责 Skills | 代表性 HTTP API 工具 |
 |---|---|---|
 | `overview`（总览） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events`、`upgrade-readiness`、`installer-packages`、`upload-installer-package`、`platform-upgrade`、`platform-upgrade-status` |
 | `compose`（单次压测 · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan` |
@@ -98,11 +98,11 @@ inferbench-operator（Agent-First 主控编排）
 
 ## 5. 工具契约（112 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 102 个 `tools` + 10 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 102 个 `tools` + 10 个 `node_deploy_tools`，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码 100% 同步。
 
 ### 5.1 `tools`（102 个，含 23 个筛选导出与隔离离线镜像/统一导入工具、2 个实验快照/环境查询工具、21 个 Study 工具与 7 个用户/身份工具）
 
-| 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
+| 工具名 | HTTP | 逻辑操作名 | 归属 Skill |
 |---|---|---|---|
 | `health` | `GET /v1/health` | `health` | `inferbench-init` |
 | `list_nodes` | `GET /v1/nodes` | `nodes` | `inferbench-fleet` |
@@ -156,9 +156,9 @@ inferbench-operator（Agent-First 主控编排）
 | `start_platform_upgrade` | `POST /v1/system/platform-upgrade` | `platform-upgrade` | `inferbench-init` |
 | `get_platform_upgrade_status` | `GET /v1/system/platform-upgrade/status` | `platform-upgrade-status` | `inferbench-init` |
 
-### 5.2 `node_deploy_tools`（10 个，HTTP / Web UI / CLI 三轨可用）
+### 5.2 `node_deploy_tools`（10 个，HTTP / Web UI 双轨可用）
 
-| 工具名 | HTTP | `inferbench api` 子命令 | 归属 Skill |
+| 工具名 | HTTP | 逻辑操作名 | 归属 Skill |
 |---|---|---|---|
 | `list_agent_packages` | `GET /v1/nodes/agent-packages` | `agent-packages` | `inferbench-fleet` |
 | `upload_agent_package` | `POST /v1/nodes/agent-packages/upload` | `upload-agent-package` | `inferbench-fleet` |

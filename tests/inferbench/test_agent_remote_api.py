@@ -12,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 from urllib.parse import unquote
 
-from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
+from inferbench.interfaces.cli.client_env import MinimalControlClient
 from inferbench.interfaces.cli.main import build_parser
 from inferbench.interfaces.control_api import ControlPlaneService
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
@@ -111,11 +111,19 @@ class TestAgentRemoteApi(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
                 names = set(archive.namelist())
                 bundled_agents_md = archive.read("AGENTS.md").decode("utf-8")
+                bundled_contract = json.loads(archive.read("tool_contract.json").decode("utf-8"))
+                bundled_manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
             self.assertIn("AGENTS.md", names)
             runtime_agents_md = (
                 Path(__file__).resolve().parents[2] / ".agents" / "AGENTS.md"
             ).read_text(encoding="utf-8")
             self.assertEqual(bundled_agents_md, runtime_agents_md)
+            self.assertEqual(bundled_contract, json.loads(CONTRACT_PATH.read_text(encoding="utf-8")))
+            self.assertEqual(bundled_manifest["schema"], "inferbench.agent-skills-bundle.v1")
+            self.assertEqual(bundled_manifest["transport"], "http")
+            self.assertTrue(bundled_manifest["includes_tool_contract"])
+            self.assertEqual(len(bundled_manifest["skills"]), 11)
+            self.assertFalse(any(name.endswith(".whl") for name in names))
             self.assertIn("inferbench-operator/SKILL.md", names)
             self.assertIn("inferbench-operator/references/remote-agent-api.md", names)
             self.assertIn("inferbench-analysis/SKILL.md", names)
@@ -123,6 +131,25 @@ class TestAgentRemoteApi(unittest.TestCase):
             self.assertIn("inferbench-onboarding/SKILL.md", names)
             self.assertIn("inferbench-study/SKILL.md", names)
             self.assertEqual(sum(1 for name in names if name.endswith("/SKILL.md")), 11)
+
+    def test_bundle_is_pure_text_and_ignores_external_wheel_env(self) -> None:
+        from inferbench import __version__
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            wheel_path = root / f"inferbench-{__version__}-py3-none-any.whl"
+            wheel_path.write_bytes(b"PK\x03\x04fake-wheel-payload")
+            _, client = self._app(root / "state")
+            with mock.patch.dict(os.environ, {"INFERBENCH_CLI_WHEEL_PATH": str(wheel_path)}):
+                bundle = client.get("/v1/agent/bundle", headers={"X-Cluster-Token": "alice-token"})
+            self.assertEqual(bundle.status_code, 200, bundle.text)
+            with zipfile.ZipFile(io.BytesIO(bundle.content)) as archive:
+                names = set(archive.namelist())
+                manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+            self.assertFalse(any(name.endswith(".whl") for name in names))
+            self.assertFalse(any(name.startswith("wheels/") for name in names))
+            self.assertEqual(manifest["transport"], "http")
+            self.assertNotIn("cli_wheel", manifest)
 
     def test_custom_skills_dir_is_used_when_explicit(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -170,15 +197,11 @@ class TestAgentRemoteApi(unittest.TestCase):
 
     def test_cli_token_resolution_never_loads_admin_token_from_shared_env_file(self) -> None:
         import contextlib
-        import json
 
-        from inferbench.interfaces.cli.cmd_api import _resolve_access_token
         from inferbench.interfaces.cli.main import main as cli_main
 
         parser = build_parser()
-        # The plaintext --token alias is gone; --token-file is the safe explicit entrypoint.
-        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
-            parser.parse_args(["api", "--token", "tok-arg", "nodes"])
+        # The redundant `inferbench api` subcommand group is removed; HTTP API is single source of truth.
         self.assertEqual(parser.parse_args(["doctor", "--cluster-token", "tok-doc"]).cluster_token, "tok-doc")
 
         with tempfile.TemporaryDirectory() as td:
@@ -197,29 +220,20 @@ class TestAgentRemoteApi(unittest.TestCase):
             )
             with mock.patch.dict(os.environ, {}, clear=True):
                 # A shared 0640 client env file must never hand out the admin token.
-                self.assertEqual(ControlPlaneHttpClient(env_file=admin_only_file).cluster_token, "")
-                self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "file-personal")
+                self.assertEqual(MinimalControlClient(env_file=admin_only_file).cluster_token, "")
+                self.assertEqual(MinimalControlClient(env_file=env_file).cluster_token, "file-personal")
                 with mock.patch.dict(os.environ, {"INFERBENCH_CLUSTER_TOKEN": "env-admin"}):
                     # Admin token is honored only when explicitly exported by the admin shell.
-                    self.assertEqual(ControlPlaneHttpClient(env_file=admin_only_file).cluster_token, "env-admin")
-                    self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "file-personal")
+                    self.assertEqual(MinimalControlClient(env_file=admin_only_file).cluster_token, "env-admin")
+                    self.assertEqual(MinimalControlClient(env_file=env_file).cluster_token, "file-personal")
                 with mock.patch.dict(os.environ, {"INFERBENCH_TOKEN": "env-personal"}):
-                    self.assertEqual(ControlPlaneHttpClient(env_file=env_file).cluster_token, "env-personal")
+                    self.assertEqual(MinimalControlClient(env_file=env_file).cluster_token, "env-personal")
                 self.assertEqual(
-                    ControlPlaneHttpClient(env_file=env_file, cluster_token="explicit").cluster_token,
+                    MinimalControlClient(env_file=env_file, cluster_token="explicit").cluster_token,
                     "explicit",
                 )
-
             token_file = Path(td) / "personal.token"
             token_file.write_text("file-token\n", encoding="utf-8")
-            parsed = parser.parse_args(["api", "--token-file", str(token_file), "nodes"])
-            self.assertEqual(_resolve_access_token(parsed), "file-token")
-            both = parser.parse_args(
-                ["api", "--token-file", str(token_file), "--cluster-token", "tok", "nodes"]
-            )
-            with self.assertRaises(ValueError):
-                _resolve_access_token(both)
-
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc = cli_main(

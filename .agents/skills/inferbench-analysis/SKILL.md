@@ -11,7 +11,7 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 ## 0. 安装形态与初始化
 
-> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`（或本机已装 CLI 时 `inferbench api download-export --export-id <id> --output <path>`）。
+> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`。
 
 > **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 Linux 安装归档；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
 
@@ -87,7 +87,7 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
     --data-binary @./fleet_mirror.tar.gz \
     "$INFERBENCH_CONTROL_URL/v1/offline/import?filename=fleet_mirror.tar.gz&conflict_policy=skip"
   ```
-  （本机已装 CLI 时等价：`inferbench api offline-import --file ./fleet_mirror.tar.gz --conflict-policy skip`）。控制面自动识别归档类型：实验快照入实验记录，镜像包落入物理隔离只读 `mirror.db`，组合包双向导入（镜像已存在时仍按去重策略导入新增关联实验）。
+  控制面自动识别归档类型：实验快照入实验记录，镜像包落入物理隔离只读 `mirror.db`，组合包双向导入（镜像已存在时仍按去重策略导入新增关联实验）。
 - **离线分析路由**：节点/服务长期遥测、异常窗口与双快照对比（`offline-snapshot-compare`）转 `$inferbench-observability`（远程按 `GET /v1/agent/skills/inferbench-observability` 获取）；离线服务明细、拓扑图与变更历史转 `$inferbench-topology`；关联实验查询（`GET /v1/offline-snapshots/{sid}/linked-experiments[?service_id=...]`）转 `$inferbench-operator`。
 - **导出新包**：需要从源集群打包 `fleet_mirror` 或 `unified_bundle`（`embed_linked_experiments_bundle: true`）时，转 `$inferbench-observability` 的 `POST /v1/fleet-exports/preview` 与 `POST /v1/fleet-exports?async=true`。
 

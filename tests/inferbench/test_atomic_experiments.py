@@ -453,12 +453,6 @@ class AtomicExperimentsTest(unittest.TestCase):
         self.assertEqual(args_comp.command, "compose")
         self.assertEqual(args_comp.recipe, "coding_agent_full_suite")
 
-        args_api = parser.parse_args(
-            ["api", "compose", "--node-id", "node-4", "--atom", "env_probe_and_liveness", "--preview-only"]
-        )
-        self.assertEqual(args_api.api_action, "compose")
-        self.assertTrue(args_api.preview_only)
-
         contract_path = Path(__file__).resolve().parents[2] / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json"
         contract = json.loads(contract_path.read_text(encoding="utf-8"))
         tool_names = {t["name"] for t in contract["tools"]}

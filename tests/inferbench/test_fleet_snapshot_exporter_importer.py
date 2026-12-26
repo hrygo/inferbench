@@ -709,10 +709,6 @@ def test_round4_highlight_window_scope_diff_retracted_and_precomputed_sha(
 
 
 def test_round5_auto_granularity_preview_skip_15m_hl_and_cli_flags(tmp_path: Path) -> None:
-    import argparse
-
-    from inferbench.interfaces.cli.cmd_api_offline import _scope_payload, register_offline_api_subparsers
-
     repo, tel, topo, services, now_ns = _seed_prod_env(tmp_path)
     t_base = now_ns - 15 * 86400 * 1_000_000_000
     t_1m = (t_base // (60 * 1_000_000_000)) * (60 * 1_000_000_000)
@@ -756,16 +752,3 @@ def test_round5_auto_granularity_preview_skip_15m_hl_and_cli_flags(tmp_path: Pat
     assert auto_tel["granularity"] == "1m"
     raw_tel = store.query_node_telemetry(sid, "bw1100-01", window="all", granularity="raw")
     assert raw_tel["granularity"] == "raw"
-
-    # 3. CLI parses new threshold, --no-linked-experiments, and --service-id flags.
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="api_action")
-    register_offline_api_subparsers(sub, lambda *_a, **_k: None)
-    ns_exp = parser.parse_args(
-        ["fleet-export-preview", "--hbm-threshold", "92.5", "--kv-threshold", "77", "--no-linked-experiments"]
-    )
-    payload = _scope_payload(ns_exp)
-    assert payload["include_linked_experiments"] is False
-    assert payload["thresholds"] == {"hbm_peak_pct": 92.5, "kv_cache_pct": 77.0}
-    ns_le = parser.parse_args(["offline-linked-experiments", "--snapshot-id", "snap_1", "--service-id", "svc_real"])
-    assert ns_le.service_id == "svc_real"

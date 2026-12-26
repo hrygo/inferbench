@@ -762,8 +762,8 @@ Key installer options:
 
 ```bash
 inferbench doctor --strict
-inferbench api health
-inferbench api nodes
+curl -fsS http://127.0.0.1:8800/v1/health
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" http://127.0.0.1:8800/v1/nodes
 inferbench-service control status
 inferbench-service control logs 100
 ```
@@ -777,8 +777,10 @@ the Agent archive (`inferbench-agent-{arch}-*.tar.gz`) to each compute node, or 
 the join command directly:
 
 ```bash
-inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \\
-  --kit-tar inferbench-agent-{arch}-*.tar.gz --node-id <NODE_ID> --host-ip <NODE_IP>
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"target_control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-agent-{arch}-*.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
+  http://127.0.0.1:8800/v1/nodes/bootstrap-command
 ```
 
 ## 6. Upgrade, rollback & troubleshooting
@@ -850,8 +852,8 @@ manifest lists both `self` and `embedded` in `agent_packages`. During Control in
 the installer verifies those checksums and automatically seeds the complete x86_64 AND
 aarch64 Agent archives into `INFERBENCH_AGENT_PACKAGES_DIR` (default `<install-root>/kits`).
 No manual upload, directory staging, extraction or recompression is needed: after install
-verify both `inferbench api agent-packages --arch x86_64` and `--arch aarch64`, then use
-`inferbench api deploy-agent --arch <target-arch>` for heterogeneous compute nodes.
+verify both `GET /v1/nodes/agent-packages?arch=x86_64` and `?arch=aarch64`, then use
+`POST /v1/nodes/deploy-agent` (`arch=<target-arch>`) for heterogeneous compute nodes.
 
 ## 1. Extract and install directly from the archive
 
@@ -871,7 +873,7 @@ Modes:
 ## 2. Configuration, verification & service ops
 
 - Config files: `/etc/inferbench/control.env` (0600), `/etc/inferbench/agent.env` (0600), `/etc/inferbench/users.json` (0600), `/etc/inferbench/dsh-client.env` (0644)
-- Verify: `inferbench doctor --strict`, `inferbench api health`, `inferbench api nodes`
+- Verify: `inferbench doctor --strict`, `GET /v1/health`, `GET /v1/nodes`
 - Web UI: `http://<CONTROL_IP>:8800/`
 - Service control: `inferbench-service control status|restart|logs`, `inferbench-service agent status|restart|logs`
 
@@ -1029,8 +1031,8 @@ inferbench-service control restart
 ```
 
 For a running Linux installation built from this kit, verify with
-`inferbench doctor --strict` (6/6 PASS), `inferbench api health`, and
-`inferbench api nodes`. Static staging (`--service-manager none`) only checks
+`inferbench doctor --strict` (6/6 PASS), `GET /v1/health`, and
+`GET /v1/nodes`. Static staging (`--service-manager none`) only checks
 files and permissions because no service is started.
 
 ## 2. Control-plane-generated join command
@@ -1038,26 +1040,35 @@ files and permissions because no service is started.
 The control host can also generate a role-specific join command:
 
 ```bash
-inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar {installer_filename} --node-id <NODE_ID> --host-ip <NODE_IP>
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \\
+  -H "Content-Type: application/json" \\
+  -d '{{"target_control_url":"http://<CONTROL_IP>:8800","kit_tar":"{installer_filename}","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}}' \\
+  http://127.0.0.1:8800/v1/nodes/bootstrap-command
 ```
 
 Run the printed command on the target node. The installer verifies both local agent
 health and Control Plane registration before returning success.
 
-## 3. Operator loop
+## 3. Operator loop (HTTP API + tool_contract.json)
 
 ```bash
 inferbench doctor
-inferbench api nodes
-inferbench api models --node-id <NODE_ID>
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<NODE_ID>/models"
 inferbench init-spec --preset s1_acceptance --node-id <NODE_ID> --model <MODEL> --output spec.json
-inferbench api plan --spec-json spec.json
-# After explicit human confirmation of the plan, run preflight -> confirm -> wait -> export -> download:
-inferbench api run-e2e --experiment-id <EXP_ID> --expected-version 1 --idempotency-key run_001 --preflight-node <NODE_ID> --output-dir handback
-# Or export step by step:
-inferbench api export --experiment-id <EXP_ID> --async
-inferbench api get-export --export-id <EXPORT_ID>
-inferbench api download-export --export-id <EXPORT_ID> --output handback.tar.gz
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \\
+  -H "Content-Type: application/json" --data-binary @spec.json \\
+  "$INFERBENCH_CONTROL_URL/v1/experiments/plan"
+# After explicit human confirmation of the plan:
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \\
+  -H "If-Match: 1" -H "Idempotency-Key: run_001" \\
+  "$INFERBENCH_CONTROL_URL/v1/experiments/<EXP_ID>/confirm"
+# Poll and export (see tool_contract.json for all endpoints):
+curl -fsS --max-time 95 -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/jobs/<JOB_ID>/wait?max_wait=90"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \\
+  -d '{{"experiment_ids":["<EXP_ID>"]}}' "$INFERBENCH_CONTROL_URL/v1/exports?async=true"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o handback.tar.gz \\
+  "$INFERBENCH_CONTROL_URL/v1/exports/<EXPORT_ID>/download"
 ```
 
 ## 4. Offline analysis (analysis workstation)

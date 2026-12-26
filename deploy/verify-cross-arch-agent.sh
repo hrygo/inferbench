@@ -150,15 +150,21 @@ for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
   tar -tzf "$archive" >/dev/null
 done
 '
+ib_http_get() {
+  local container="$1" path="$2"
+  docker exec -i "$container" python3 - "$path" <<'PY'
+import pathlib, sys, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+req = urllib.request.Request(f"http://127.0.0.1:8800{sys.argv[1]}", headers={"X-Cluster-Token": tok})
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+}
+
   local arch
   for arch in "$control_arch" "$target_arch"; do
-    docker exec "$control" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api agent-packages --arch "$1"
-' sh "$arch" | python3 -c '
+    ib_http_get "$control" "/v1/nodes/agent-packages?arch=$arch" | python3 -c '
 import json
 import sys
 
@@ -207,38 +213,53 @@ rm -rf /tmp/inferbench-installer-extract
   local target_ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$target")"
   [[ -n "$target_ip" ]] || die "failed to resolve target container IP"
 
-  local deploy_json="$(docker exec "$control" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api deploy-agent \
-  --node-id node-cross \
-  --host-ip "$1" \
-  --ssh-user root \
-  --arch "$2" \
-  --vendor "$3" \
-  --target-control-url "http://$4:8800" \
-  --ssh-password-file /tmp/inferbench-cross-ssh.pw \
-  --wait --max-wait 90
-' sh "$target_ip" "$target_arch" "$target_vendor" "$control")"
+  local deploy_json="$(docker exec -i "$control" python3 - "$target_ip" "$target_arch" "$target_vendor" "$control" <<'PY'
+import json, pathlib, sys, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+host_ip, arch, vendor, ctrl = sys.argv[1:5]
+pw = pathlib.Path("/tmp/inferbench-cross-ssh.pw").read_text().strip()
+payload = json.dumps({
+    "node_id": "node-cross",
+    "host_ip": host_ip,
+    "ssh_host": host_ip,
+    "ssh_user": "root",
+    "arch": arch,
+    "vendor": vendor,
+    "target_control_url": f"http://{ctrl}:8800",
+    "ssh_password": pw,
+}).encode("utf-8")
+req = urllib.request.Request(
+    "http://127.0.0.1:8800/v1/nodes/deploy-agent",
+    data=payload,
+    headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"},
+    method="POST",
+)
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=95) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+)"
   local deploy_id deploy_status poll_attempt
   deploy_id="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(json.load(sys.stdin).get("deploy_id", ""))')"
   deploy_status="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("status", "")).lower())')"
-  # wait_node_agent_deploy clamps a single wait call at 95s; QEMU-emulated
-  # cross-arch installs can legitimately take 2-4 minutes. Poll deploy-status
-  # until terminal status (up to +240s) before asserting installed.
+  # QEMU-emulated cross-arch installs can legitimately take 2-4 minutes.
+  # Poll GET /v1/nodes/deploy-agent/{id} until terminal status (up to +240s).
   poll_attempt=0
   while [[ "$deploy_status" == "running" && -n "$deploy_id" && "$poll_attempt" -lt 120 ]]; do
     sleep 2
     poll_attempt=$((poll_attempt + 1))
-    deploy_json="$(docker exec "$control" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api deploy-status --deploy-id "$1"
-' sh "$deploy_id")"
+    deploy_json="$(docker exec -i "$control" python3 - "$deploy_id" <<'PY'
+import pathlib, sys, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+req = urllib.request.Request(
+    f"http://127.0.0.1:8800/v1/nodes/deploy-agent/{sys.argv[1]}",
+    headers={"X-Cluster-Token": tok},
+)
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+)"
     deploy_status="$(printf '%s' "$deploy_json" | python3 -c 'import json, sys; print(str(json.load(sys.stdin).get("status", "")).lower())')"
   done
   printf '%s' "$deploy_json" | python3 -c '
@@ -256,8 +277,7 @@ print("seeded package selected:", data["package_name"])
 
   docker exec "$target" sh -c 'set -a; . /etc/inferbench/agent.env; set +a; inferbench doctor --strict' \
     | python3 -c 'import json, sys; data = json.load(sys.stdin); assert data["overall"] == "PASS", data'
-  docker exec "$control" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
-    | python3 -c '
+  ib_http_get "$control" "/v1/nodes" | python3 -c '
 import json
 import sys
 
@@ -268,6 +288,7 @@ for node_id, arch in (("control-node", control_arch), ("node-cross", target_arch
     node = nodes[node_id]
     assert node["status"] == "online", node
     assert node["arch"] == arch, node
+' "$control_arch" "$target_arch"
 print(f"both nodes online: {control_arch} control -> {target_arch} agent")
 ' "$control_arch" "$target_arch"
   rm -f "$WORK_DIR/ssh-password"

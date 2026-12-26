@@ -395,34 +395,8 @@ class TestBatchExport(unittest.TestCase):
 
     def test_cli_export_argument_parsing(self) -> None:
         parser = build_parser()
-        args = parser.parse_args(
-            [
-                "api",
-                "export",
-                "--experiment-id",
-                "exp_1",
-                "--study-id",
-                "std_1",
-                "--recent-days",
-                "7",
-                "--origin",
-                "local",
-                "--status",
-                "COMPLETED",
-                "--node-id",
-                "node-a",
-                "--exclude-study-arms",
-                "--dry-run",
-            ]
-        )
+        args = parser.parse_args(["export", "--state-dir", "/tmp/state", "--experiment-id", "exp_1"])
         self.assertEqual(args.experiment_id, ["exp_1"])
-        self.assertEqual(args.study_id, ["std_1"])
-        self.assertEqual(args.recent_days, 7)
-        self.assertEqual(args.origin, "local")
-        self.assertEqual(args.status, ["COMPLETED"])
-        self.assertEqual(args.node_id, ["node-a"])
-        self.assertTrue(args.exclude_study_arms)
-        self.assertTrue(args.dry_run)
 
 
 if __name__ == "__main__":

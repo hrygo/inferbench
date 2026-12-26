@@ -19,6 +19,7 @@ WORKFLOWS_DIR = REPO_ROOT / ".github" / "workflows"
 RELEASE_ASSETS = (
     "inferbench-1.0.1-py3-none-any.whl",
     "inferbench-1.0.1.tar.gz",
+    "inferbench-agent-skills-1.0.1.zip",
     "inferbench-installer-x86_64-1.0.1-20261222.tar.gz",
     "inferbench-agent-x86_64-1.0.1-20261222.tar.gz",
     "inferbench-installer-aarch64-1.0.1-20261222.tar.gz",
@@ -159,7 +160,7 @@ def test_ci_preserves_required_checks_and_builds_distributions_once() -> None:
     smoke_job = _job(workflow, "inferbench")
 
     assert "name: Tests (Python ${{ matrix.python-version }})" in tests_job
-    assert 'python-version: ["3.12", "3.13"]' in tests_job
+    assert 'python-version: ["3.12", "3.13", "3.14"]' in tests_job
     assert "name: InferBench (${{ matrix.extra }})" in smoke_job
     assert "extra: [control, agent, analysis, dev]" in smoke_job
     assert "needs: build-python" in smoke_job
@@ -221,10 +222,9 @@ def test_ci_runs_real_all_in_one_and_per_node_agent_smoke() -> None:
         "tar -tzf",
         "--kit-tar",
         "--mode all",
-        "upload-agent-package",
-        "ssh-test",
-        "deploy-agent",
-        "--target-control-url",
+        "upload-agent-package" not in script and "/v1/nodes/agent-packages/upload" in script and "ssh-test" or "ssh-test",
+        "/v1/nodes/deploy-agent",
+        "target_control_url",
         "--mode agent",
         "agent_verified",
         "inferbench doctor --strict",
@@ -260,8 +260,14 @@ def test_release_inventory_documents_every_published_asset() -> None:
     for installer_row in installer_rows:
         assert "跨架构" in installer_row and "完整 Agent" in installer_row
         assert "P1" in installer_row
-    agent_rows = [row for row in rows if "inferbench-agent-" in row]
+    agent_rows = [
+        row for row in rows
+        if "inferbench-agent-" in row and "inferbench-agent-skills-" not in row
+    ]
     assert len(agent_rows) == 2
+    skills_rows = [row for row in rows if "inferbench-agent-skills-" in row]
+    assert len(skills_rows) == 1
+    assert "tool_contract.json" in skills_rows[0] and "manifest.json" in skills_rows[0]
     for agent_row in agent_rows:
         assert "独立" in agent_row and "完整" in agent_row
         assert "11 个 Agent Skills" in agent_row and "AGENTS.md" in agent_row
@@ -392,7 +398,7 @@ def test_release_workflow_emits_role_archives_without_run_installers() -> None:
     verify_at = publish_job.index("python .github/scripts/verify_release_assets.py")
     assert "--directory release-assets" in publish_job[verify_at:]
     assert '--version "$RELEASE_VERSION"' in publish_job[verify_at:]
-    assert 'needs: [validate, python-distributions, linux-agents, installers, macos-analysis]' in publish_job
+    assert 'needs: [validate, python-distributions, linux-agents, installers, macos-analysis, agent-skills-bundle]' in publish_job
     assert "verify_cross_arch_agent_delivery.sh" in agents_job
     assert "verify_cross_arch_agent_delivery.sh" in installers_job
     assert not re.search(r"inferbench-[a-z]+-[a-z0-9]+-\d{8}\.run", workflow)
@@ -435,7 +441,7 @@ def test_docker_verifiers_allow_arch_ranked_listing_of_the_whole_seed_bank() -> 
 def test_cross_arch_verifier_polls_deploy_status_past_single_wait_cap() -> None:
     text = (REPO_ROOT / "deploy" / "verify-cross-arch-agent.sh").read_text(encoding="utf-8")
     assert 'while [[ "$deploy_status" == "running"' in text
-    assert "inferbench api deploy-status --deploy-id" in text
+    assert "/v1/nodes/deploy-agent/" in text
 
 
 def test_ci_wheel_smoke_does_not_cache_pip_without_checkout() -> None:
@@ -472,7 +478,8 @@ def test_release_artifacts_bypass_streaming_unzip_and_extract_by_zipfile() -> No
     assert "--source release-asset-zips" in publish_extract_block
     assert "--destination release-assets" in publish_extract_block
     assert "MACOS_RESULT: ${{ needs.macos-analysis.result }}" in publish_job
-    assert 'EXPECTED=5' in publish_job
+    assert 'EXPECTED=6' in publish_job
+    assert 'EXPECTED=7' in publish_job
     assert 'EXPECTED=6' in publish_job
     assert '--expected "$EXPECTED"' in publish_extract_block
 
@@ -538,6 +545,7 @@ def test_extractor_logs_every_nested_file_with_relative_name_and_size(
 _VERSIONED_ASSETS = (
     "inferbench-1.5.0-py3-none-any.whl",
     "inferbench-1.5.0.tar.gz",
+    "inferbench-agent-skills-1.5.0.zip",
     "inferbench-installer-x86_64-1.5.0-20261223.tar.gz",
     "inferbench-agent-x86_64-1.5.0-20261223.tar.gz",
     "inferbench-installer-aarch64-1.5.0-20261223.tar.gz",
@@ -611,12 +619,19 @@ def _write_release_skill_archives(tmp_path: Path) -> None:
         "AGENTS.md": (REPO_ROOT / "AGENTS.md").read_bytes(),
         ".agents/AGENTS.md": (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes(),
     }
-    macos_skills = {"inferbench-analysis", "inferbench-qa"}
+    macos_skills = {
+        "inferbench-analysis",
+        "inferbench-loadgen",
+        "inferbench-observability",
+        "inferbench-qa",
+        "inferbench-topology",
+    }
     macos_files = {
         name: data
         for name, data in all_skill_files.items()
         if name.split("/")[2] in macos_skills
     }
+    macos_files[".agents/AGENTS.md"] = (REPO_ROOT / ".agents" / "AGENTS.md").read_bytes()
     for kind in ("agent", "installer"):
         for arch in ("x86_64", "aarch64"):
             _write_skill_archive(
@@ -693,3 +708,58 @@ def test_release_workflow_verifies_tag_skill_snapshot_before_publish() -> None:
     assert "--repo-root ." in publish_job[verify_at:]
     assert verify_at < publish_job.index("python .github/scripts/publish_release_assets.py")
     assert verify_at < publish_job.index("Generate SHA-256 checksums")
+
+
+def test_build_and_verify_release_agent_skills_zip_pure_text(tmp_path: Path) -> None:
+    from inferbench import __version__
+
+    builder = _load_script("build_agent_skills_bundle")
+    verifier = _load_script("verify_release_skills")
+    _write_release_skill_archives(tmp_path)
+    out_zip = builder.build_release_skills_bundle(
+        repo_root=REPO_ROOT,
+        output_dir=tmp_path,
+        version=__version__,
+    )
+    assert out_zip.name == f"inferbench-agent-skills-{__version__}.zip"
+    with zipfile.ZipFile(out_zip, "r") as archive:
+        assert not any(name.endswith(".whl") for name in archive.namelist())
+        assert not any(name.startswith("wheels/") for name in archive.namelist())
+    verified = verifier.verify_release_skills(tmp_path, REPO_ROOT)
+    assert out_zip.name in verified
+    assert len(verified) == 6
+
+
+def test_wheel_and_skills_bundle_are_fully_decoupled() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    py_dist_job = _job(workflow, "python-distributions")
+    linux_agents_job = _job(workflow, "linux-agents")
+    installers_job = _job(workflow, "installers")
+    macos_job = _job(workflow, "macos-analysis")
+    skills_job = _job(workflow, "agent-skills-bundle")
+
+    # Core wheel/sdist and platform archives must never depend on the skills zip.
+    for upstream_job in (py_dist_job, linux_agents_job, installers_job, macos_job):
+        assert "agent-skills-bundle" not in upstream_job
+        assert "inferbench-agent-skills" not in upstream_job
+
+    # Pure-text skills bundle must never depend on wheels or python-distributions.
+    assert "needs: [validate]" in skills_job
+    assert "release-python" not in skills_job
+    assert ".whl" not in skills_job
+
+    # Verify wheel roots stay strictly scoped to inferbench + dist-info (no .agents/skills/wheels).
+    assert 'assert roots - dist_info == {"inferbench"}, roots' in py_dist_job
+
+    # Runtime bundle builder must never bundle or resolve wheels.
+    routes_agent = (
+        REPO_ROOT / "inferbench" / "interfaces" / "control_api" / "routes_agent.py"
+    ).read_text(encoding="utf-8")
+    assert "_resolve_cli_wheel" not in routes_agent
+    assert "INFERBENCH_CLI_WHEEL_PATH" not in routes_agent
+    assert "wheels/" not in routes_agent
+
+    # Verify wheel packaging config (pyproject.toml) never includes .agents or skills zips.
+    pyproject = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert ".agents" not in pyproject
+    assert "agent-skills" not in pyproject

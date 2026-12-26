@@ -23,7 +23,6 @@ from inferbench.adapters.packaging.artifact_profiles import ARTIFACT_PROFILES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
-from inferbench.interfaces.cli.cmd_api import register_api_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
@@ -309,8 +308,8 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     from inferbench.adapters.loadgen.external.toolchain import ExternalToolchain, external_tool_manifest
     from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
-    from inferbench.interfaces.cli.control_client import (  # noqa: PLC0415
-        ControlPlaneHttpClient,
+    from inferbench.interfaces.cli.client_env import (  # noqa: PLC0415
+        MinimalControlClient,
         load_client_env,
         resolve_default_client_env_path,
     )
@@ -407,7 +406,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
     if resolved_url:
         try:
-            client = ControlPlaneHttpClient(
+            client = MinimalControlClient(
                 base_url=resolved_url,
                 cluster_token=resolved_token,
                 actor="human",
@@ -684,7 +683,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_atoms_subparsers(sub)
     register_study_subparsers(sub)
-    register_api_subparser(sub)
     register_setup_subparser(sub)
 
     return parser

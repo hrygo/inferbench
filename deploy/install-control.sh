@@ -189,9 +189,9 @@ if eligible:
     names = [str(row.get("node_id") or "unknown") for row in eligible[:16]]
     suffix = " ..." if len(eligible) > len(names) else ""
     print("  Eligible nodes: " + ", ".join(names) + suffix)
-print("Next commands:")
-print("  inferbench api upgrade-plan")
-print("  inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2")
+print("Next HTTP API commands (with admin token in $TOKEN):")
+print('  curl -fsS -H "X-Cluster-Token: $TOKEN" http://127.0.0.1:' + str(os.environ.get("INFERBENCH_CONTROL_PORT", "8800")) + '/v1/nodes/upgrade-plan')
+print('  curl -fsS -X POST -H "X-Cluster-Token: $TOKEN" -H "X-Actor: human" -H "Idempotency-Key: ota-$(date +%s)" -H "Content-Type: application/json" -d \'{"all_outdated":true,"canary_first":true,"max_concurrency":2}\' http://127.0.0.1:' + str(os.environ.get("INFERBENCH_CONTROL_PORT", "8800")) + '/v1/nodes/upgrade-rollouts')
 PY
 }
 

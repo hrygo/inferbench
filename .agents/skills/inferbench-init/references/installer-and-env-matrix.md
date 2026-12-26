@@ -82,4 +82,26 @@ canonical installer 安装成功后，会在任何 Control 状态变更之前自
 | `deploy-agent` 报找不到安装包 | `INFERBENCH_AGENT_PACKAGES_DIR`、`state_dir/kits`、`/opt/inferbench/kits`、`dist/kits` 均无目标架构包（报错会列出已检测到的架构） | 先检查 `control.env` 与种子目录、以及安装日志是否在 seed 校验失败。canonical installer 本应自动预置两个架构；不要手工上传另一个架构 installer 冒充独立 Agent。仅在种子被删除/损坏时用 `upload-agent-package --file inferbench-agent-<目标架构>-*.tar.gz` 替换（完整独立 Agent，文件名为目标架构）；或重跑匹配 Control 架构的 canonical installer。包名需带 `x86_64`/`aarch64` 架构，架构不匹配会被拒绝 |
 | `deploy-agent` 后节点装成控制面 | 旧样式统一包的旧 Control 未按 Agent profile 选择安装模式 | 当前 canonical 预置与上传只接受完整独立 Agent；`deploy-agent` 自动解出该包 `deploy/bootstrap-agent.sh` 并以 `--mode agent` 调用。若仍异常，检查 `package_name` 是否为 `inferbench-agent-<target_arch>-*`；若为旧 installer 或 `.run` 则不是 canonical 种子，应从 Release 重新获取并升级 |
 | `deploy-agent` 返回 `installed=true` 但 `agent_verified=false`，或节点始终不上线 | 远端 Agent 的 `control_url` 不可达；常见原因是控制面主机本地 CLI 的 `INFERBENCH_CONTROL_URL=http://127.0.0.1:8800` 被回落到远端 | 在 `deploy-agent` 显式传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`，确认目标节点到该地址的 TCP 8800 连通与 Token 一致后重新部署；每个远程节点单独验证 `agent_verified=true` 与 `api nodes` 的 `online` |
-| macOS 上 `doctor --strict` 失败 | macOS 分析包只携带 `analysis` 依赖与 2 个 Skills，不含控制面 | 这是预期边界；改用 `./bin/inferbench --version` 与 `analyze` / `warehouse` 冒烟验收 |
+| macOS 上 `doctor --strict` 失败 | macOS 分析包只携带 `analysis` 依赖与 5 个分析/镜像/口径 Skills（含 `.agents/AGENTS.md`），不含控制面 | 这是预期边界；改用 `./bin/inferbench --version` 与 `analyze` / `warehouse` 冒烟验收 |
+
+## 5. 存量原地升级（v1.6.0+）详细机制与命令
+
+- **配置继承优先级**：CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值。未显式传入的端口、Token、`state-dir`、`agent-packages-dir`、`advertised-control-url`（保留原 `http`/`https` scheme）、`node-id`、`host-ip`、`vendor`、`agent-port`、`work-dir`、`is-control-host`、`node-roles`、`install-root`、`env-dir`、`service-manager` 均继承既有实例；管理员自定义的其它 `INFERBENCH_*` 键原样保留。未指定 `--mode` 时按既有 `control.env` / `agent.env` 自动推导；存量纯 `agent` 升级可省略 `--control-url` 与 token。
+- **控制面五步安全切换**：① 双目录 `df` 预检 + `GET /v1/system/upgrade-readiness` 在途门禁（有在途实验/升级批次/部署/导出或探测失败默认退出码 3；确认可中断才追加 `--force-restart-running`）；② 置 `ROLLBACK_ARMED=1` 并停旧控制面（验证原始 PID 已退出或为 zombie 且 systemd unit 非 active）；③ 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`（`0700`，`umask 077`）静态快照 `inferbench.db`/`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`；④ 原子切换 `current` 并启动新控制面；⑤ 60s 版本看门狗（HTTP 200、`status=="ok"`、`version==inferbench_version`）通过后清除回滚武装并写入/延迟写入 Agent 种子库。
+- **自动回滚**：按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段恢复 SQLite 与全部配置快照、清理 `-wal`/`-shm`、必要时切回旧 `current`、`systemctl reset-failed` 防 `start-limit-hit` 后重启旧服务。`EXIT` trap 不再删除备份目录；旧 release 清理（默认保留最新 2 个版本）始终豁免 `current` 与 `PREV_TARGET`。
+- **All-in-One handoff**：`install-inferbench.sh` 在 `<state-dir>/backups/` 写 `0600` handoff 文件，调用 `install-control.sh --defer-finalize --handoff-file <path>` 暂缓种子库写入与轮转；`bootstrap-agent.sh --co-located-with-control` 复用已切换的 `current`；本机 Agent `online` 验收通过后 `install-control.sh --finalize-handoff <path>` 收尾；任一失败或中断由 `install-control.sh --rollback-handoff <path>` 恢复旧控制面、旧 Agent 与快照。
+
+```bash
+# 远程 HTTP（零 CLI 等价）原地升级
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
+curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d '{"package_filename":"inferbench-installer-x86_64-<version>-<date>.tar.gz"}' \
+  "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade"
+curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade/status"
+
+# 宿主机本地安装器入口 / 独立 Agent 手动存量升级
+sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
+sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<version>-<date>.tar.gz
+```

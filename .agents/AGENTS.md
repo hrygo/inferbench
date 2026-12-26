@@ -27,10 +27,15 @@ flowchart TD
     CheckNodes -- 否: 已有节点 --> AdminPath["完整实验闭环 + 管理员专属能力<br/>用户与Token管理 / 节点纳管与OTA / 控制面升级维护"]
 ```
 
-- **运行环境智能感知**：
-  - **纯 Remote API 环境（零本地 CLI）**：普通用户仅解压 `inferbench-agent-skills.zip` 时，直接通过 `curl` 调用 Control Plane HTTP API（`X-Cluster-Token: ${INFERBENCH_TOKEN}` 或 `Authorization: Bearer ${INFERBENCH_TOKEN}`，写操作附带 `X-Actor`），无需安装本地 `inferbench` CLI。
-  - **本地 CLI / 分析包环境**：检测到 `command -v inferbench` 或 `./bin/inferbench`（Linux 安装机、macOS ARM64 离线分析包或开发机）时，控制面操作可等价使用 `inferbench api <action>`，离线分析与入仓可直接在本地执行。
-  - **纯离线快照分析场景**：用户已持有 `handback_v2_*.tar.gz` 且不涉及在线控制面操作时，跳过远程 Token 初始化，直接进入诊断/分析闭环。
+- **运行环境智能感知（HTTP-first 单真源 + 按需引导安装 CLI）**：
+  - **默认通道：Remote HTTP API（零安装、零漂移）**：全部控制面操作（观测、压测、Study、导出/导入、离线镜像对比、用户/节点/OTA/升级管理）默认直接经 `curl` 调用 HTTP API（`X-Cluster-Token: ${INFERBENCH_TOKEN}` 或 `Authorization: Bearer ${INFERBENCH_TOKEN}`，写操作附 `X-Actor: dsh_agent`，长轮询 `--max-time 95`，复杂 JSON 用 `--data-binary @file`）。优先读取包内 `tool_contract.json` 与 `manifest.json`，并在首次连接时比对 `manifest.json`（`version` / `protocol_version`）与 `GET /v1/agent/manifest`（不一致时提示更新纯文本 `inferbench-agent-skills-<ver>.zip`）。
+  - **纯文本解耦边界**：`inferbench-agent-skills-<ver>.zip` **不含 `wheel` 或任何二进制**，与 Python `wheel` 完全解耦；本机不存在本地专属任务时，**不要引导下载或安装 CLI**。
+  - **场景智能发现与按需引导下载/安装 CLI**：仅当任务命中以下 4 类本地专属场景时，先执行只读环境探测（`command -v inferbench || test -x ./bin/inferbench`、`uname -s -m`、`python3 -V`、按需检测 `pydantic`/`jinja2`），再按精确矩阵引导下载安装（来源优先级：本地已有包 / 内网镜像或管理员分发 → GitHub Release + `SHA256SUMS` 校验；装后必验 `--version`）：
+    1. **离线证据分析（`handback_v2` / `warehouse` / `publication` / `evidence`）**：Apple Silicon macOS（`Darwin arm64`）引导下载 `inferbench-analysis-macos-arm64-<ver>-<date>.tar.gz`（自带 Python 3.14 + 依赖，解压即用 `./bin/inferbench`）；Linux/其他且 `Python >= 3.12` 引导 `inferbench-<ver>-py3-none-any.whl` 并执行 `pip install "./inferbench-<ver>-py3-none-any.whl[analysis]"`；无 Python 3.12 的 Linux 引导同架构 `inferbench-agent-<arch>-<ver>-<date>.tar.gz`。
+    2. **本机运维诊断（`doctor --strict` / `inferbench-service`）**：仅在控制面/节点宿主机可用；缺失时按架构引导 `inferbench-installer-<arch>-<ver>-<date>.tar.gz` 或 `inferbench-agent-<arch>-<ver>-<date>.tar.gz`。
+    3. **服务端部署 / 节点纳管 / 打包（`install-*.sh` / `bootstrap-agent.sh` / `serve-*` / `build-*`）**：引导对应架构 canonical `.tar.gz` 或源码环境，转 `$inferbench-init` / `$inferbench-fleet`。
+    4. **在线控制面操作永不需要本地 CLI**：`inferbench api` 包装层已移除；全部控制面操作一律通过 Remote HTTP API + 包内 `tool_contract.json` 调用（零安装、零版本漂移）。
+  - **纯离线快照分析场景**：用户已持有 `handback_v2_*.tar.gz` 且不涉及在线控制面操作时，跳过远程 Token 初始化，直接按上述第 1 类完成本地 CLI 发现与分析闭环。
 - **环境变量初始化（连接控制面时）**：缺失配置先尝试加载 `~/.config/inferbench/client.env`，仍缺失则加载 `inferbench-onboarding` 引导用户向管理员获取地址与个人 Token 并写入 `0600` 文件：
   ```bash
   mkdir -p ~/.config/inferbench

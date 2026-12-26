@@ -139,14 +139,31 @@ for archive in "$INFERBENCH_AGENT_PACKAGES_DIR"/*.tar.gz; do
   tar -tzf "$archive" >/dev/null
 done
 '
+ib_http() {
+  local method="$1" path="$2" body_file="${3:-}" raw_file="${4:-}" timeout="${5:-95}"
+  docker exec -i "$CONTROL" python3 - "$method" "$path" "$body_file" "$raw_file" "$timeout" <<'PY'
+import pathlib, sys, urllib.parse, urllib.request
+method, path, body_file, raw_file, timeout = sys.argv[1:6]
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+headers = {"X-Cluster-Token": tok, "X-Actor": "human"}
+data = None
+if raw_file:
+    p = pathlib.Path(raw_file)
+    data = p.read_bytes()
+    headers["Content-Type"] = "application/octet-stream"
+    headers["X-Filename"] = p.name
+elif body_file:
+    data = sys.stdin.buffer.read()
+    headers["Content-Type"] = "application/json"
+req = urllib.request.Request(f"http://127.0.0.1:8800{path}", data=data, headers=headers, method=method)
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=float(timeout)) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+}
+
 for arch in "$EXPECTED_ARCH" "$OPPOSITE_ARCH"; do
-  docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api agent-packages --arch "$1"
-' sh "$arch" | python3 -c '
+  ib_http GET "/v1/nodes/agent-packages?arch=$arch" | python3 -c '
 import json
 import sys
 
@@ -194,13 +211,7 @@ docker cp "$WORK_DIR/ssh-password" "$CONTROL:/tmp/inferbench-smoke-ssh.pw"
 docker exec "$CONTROL" chmod 600 /tmp/inferbench-smoke-ssh.pw
 
 UPLOADED_UNIFIED_PATH="$(
-  docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api upload-installer-package --file "/tmp/$1" --filename "$1"
-' sh "$INSTALLER_NAME" | python3 -c '
+  ib_http POST "/v1/system/installer-packages/upload?filename=$INSTALLER_NAME" "" "/tmp/$INSTALLER_NAME" 120 | python3 -c '
 import json
 import sys
 
@@ -214,13 +225,7 @@ print(path)
 )"
 [[ -n "$UPLOADED_UNIFIED_PATH" ]] || die "installer-package upload returned empty path"
 
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api installer-packages
-' | python3 -c '
+ib_http GET "/v1/system/installer-packages" | python3 -c '
 import json
 import sys
 
@@ -231,14 +236,8 @@ assert name in packages, packages
 assert packages[name]["arch"] == arch, packages[name]
 ' "$INSTALLER_NAME" "$EXPECTED_ARCH"
 
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api upload-agent-package --file "/tmp/$1" --filename "$1" >/dev/null
-inferbench api agent-packages --arch "$2"
-' sh "$AGENT_INSTALLER_NAME" "$EXPECTED_ARCH" | python3 -c '
+ib_http POST "/v1/nodes/agent-packages/upload?filename=$AGENT_INSTALLER_NAME" "" "/tmp/$AGENT_INSTALLER_NAME" 120 >/dev/null
+ib_http GET "/v1/nodes/agent-packages?arch=$EXPECTED_ARCH" | python3 -c '
 import json
 import sys
 
@@ -255,16 +254,18 @@ AGENT_NODE_IP="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddr
 [[ -n "$SSH_NODE_IP" ]] || die "failed to resolve SSH node IP"
 [[ -n "$AGENT_NODE_IP" ]] || die "failed to resolve agent node IP"
 
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api ssh-test \
-  --ssh-host "$1" \
-  --ssh-user root \
-  --ssh-password-file /tmp/inferbench-smoke-ssh.pw
-' sh "$SSH_NODE_IP" | python3 -c '
+SSH_TEST_RAW="$(docker exec -i "$CONTROL" python3 - "$SSH_NODE_IP" <<'PY'
+import json, pathlib, sys, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+pw = pathlib.Path("/tmp/inferbench-smoke-ssh.pw").read_text().strip()
+payload = json.dumps({"ssh_host": sys.argv[1], "ssh_user": "root", "ssh_password": pw}).encode("utf-8")
+req = urllib.request.Request("http://127.0.0.1:8800/v1/nodes/ssh-test", data=payload, headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=30) as resp:
+    sys.stdout.write(resp.read().decode("utf-8"))
+PY
+)"
+printf '%s' "$SSH_TEST_RAW" | python3 -c '
 import json
 import sys
 
@@ -276,22 +277,28 @@ assert data["arch"] == expected_arch, data
 ' "$EXPECTED_ARCH"
 
 echo "[5/7] Deploying unified installer via Control Plane SSH API ..."
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api deploy-agent \
-  --node-id node-ssh \
-  --host-ip "$1" \
-  --ssh-user root \
-  --arch "$2" \
-  --vendor "$3" \
-  --target-control-url "http://$4:8800" \
-  --package-path "$5" \
-  --ssh-password-file /tmp/inferbench-smoke-ssh.pw \
-  --wait --max-wait 90
-' sh "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" | python3 -c '
+DEPLOY_RAW="$(docker exec -i "$CONTROL" python3 - "$SSH_NODE_IP" "$EXPECTED_ARCH" "$VENDOR" "$CONTROL" "$UPLOADED_UNIFIED_PATH" <<'PY'
+import json, pathlib, sys, time, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+host_ip, arch, vendor, ctrl, pkg_path = sys.argv[1:6]
+pw = pathlib.Path("/tmp/inferbench-smoke-ssh.pw").read_text().strip()
+payload = json.dumps({"node_id": "node-ssh", "host_ip": host_ip, "ssh_host": host_ip, "ssh_user": "root", "arch": arch, "vendor": vendor, "target_control_url": f"http://{ctrl}:8800", "package_path": pkg_path, "ssh_password": pw}).encode("utf-8")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req = urllib.request.Request("http://127.0.0.1:8800/v1/nodes/deploy-agent", data=payload, headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with opener.open(req, timeout=95) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+did = data.get("deploy_id", "")
+deadline = time.monotonic() + 90.0
+while str(data.get("status", "")).lower() == "running" and did and time.monotonic() < deadline:
+    time.sleep(1.5)
+    poll = urllib.request.Request(f"http://127.0.0.1:8800/v1/nodes/deploy-agent/{did}", headers={"X-Cluster-Token": tok})
+    with opener.open(poll, timeout=30) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+sys.stdout.write(json.dumps(data))
+PY
+)"
+printf '%s' "$DEPLOY_RAW" | python3 -c '
 import json
 import sys
 
@@ -338,8 +345,7 @@ for container in "$CONTROL" "$SSH_NODE" "$AGENT_NODE"; do
   docker exec "$container" /opt/inferbench/bin/inferbench-service agent status >/dev/null
 done
 
-docker exec "$CONTROL" sh -c \
-  'set -a; . /etc/inferbench/control.env; set +a; inferbench api health' \
+ib_http GET "/v1/health" \
   | python3 -c '
 import json
 import sys
@@ -349,8 +355,7 @@ assert data["status"] == "ok", data
 assert data["node_count"] == 3, data
 '
 
-docker exec "$CONTROL" sh -c \
-  'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
+ib_http GET "/v1/nodes" \
   | python3 -c '
 import json
 import sys
@@ -365,13 +370,28 @@ for node_id in ("control-node", "node-ssh", "node-agent"):
 ' "$EXPECTED_ARCH"
 
 echo "[7/7] Verifying in-place Control Plane platform upgrade closed loop ..."
-docker exec "$CONTROL" sh -c '
-set -eu
-set -a
-. /etc/inferbench/control.env
-set +a
-inferbench api platform-upgrade --package-filename "$1" --wait --max-wait 120
-' sh "$INSTALLER_NAME" | python3 -c '
+UPGRADE_RAW="$(docker exec -i "$CONTROL" python3 - "$INSTALLER_NAME" <<'PY'
+import json, pathlib, sys, time, urllib.error, urllib.request
+env = dict(line.split("=", 1) for line in pathlib.Path("/etc/inferbench/control.env").read_text().splitlines() if "=" in line and not line.strip().startswith("#"))
+tok = env.get("INFERBENCH_CLUSTER_TOKEN", "").strip().strip('"').strip("'")
+pkg = sys.argv[1]
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+req = urllib.request.Request("http://127.0.0.1:8800/v1/system/platform-upgrade", data=json.dumps({"package_filename": pkg}).encode("utf-8"), headers={"X-Cluster-Token": tok, "X-Actor": "human", "Content-Type": "application/json"}, method="POST")
+with opener.open(req, timeout=30) as resp:
+    data = json.loads(resp.read().decode("utf-8"))
+deadline = time.monotonic() + 120.0
+while str(data.get("status", "")).lower() in {"pending", "running", "in_progress", "restarting", "queued", ""} and time.monotonic() < deadline:
+    time.sleep(2.0)
+    try:
+        poll = urllib.request.Request("http://127.0.0.1:8800/v1/system/platform-upgrade/status", headers={"X-Cluster-Token": tok})
+        with opener.open(poll, timeout=10) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except (OSError, urllib.error.URLError):
+        continue
+sys.stdout.write(json.dumps(data))
+PY
+)"
+printf '%s' "$UPGRADE_RAW" | python3 -c '
 import json
 import sys
 
@@ -385,8 +405,7 @@ docker exec "$CONTROL" sh -c 'set -a; . /etc/inferbench/control.env; set +a; inf
 docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service control status >/dev/null
 docker exec "$CONTROL" /opt/inferbench/bin/inferbench-service agent status >/dev/null
 
-docker exec "$CONTROL" sh -c \
-  'set -a; . /etc/inferbench/control.env; set +a; inferbench api nodes' \
+ib_http GET "/v1/nodes" \
   | python3 -c '
 import json
 import sys

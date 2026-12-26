@@ -33,6 +33,12 @@ def verify_release_assets(directory: Path, version: str) -> list[str]:
         )
     remaining = files - {wheels[0], sdists[0]}
     escaped_version = re.escape(version)
+    skills_zip = f"inferbench-agent-skills-{version}.zip"
+    if skills_zip not in remaining:
+        raise ValueError(
+            f"Expected release skills bundle {skills_zip}, all files: {sorted(files)}"
+        )
+    remaining.remove(skills_zip)
     for arch in ("x86_64", "aarch64"):
         for kind in ("installer", "agent"):
             pattern = re.compile(
@@ -63,7 +69,7 @@ def verify_release_assets(directory: Path, version: str) -> list[str]:
         raise ValueError(
             f"Unexpected release files: {sorted(remaining)}; all files: {sorted(files)}"
         )
-    expected_count = 6 + len(macos)
+    expected_count = 7 + len(macos)
     if len(files) != expected_count:
         raise ValueError(
             f"Expected {expected_count} release files, found {len(files)}: {sorted(files)}"
