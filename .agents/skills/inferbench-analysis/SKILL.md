@@ -1,6 +1,6 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写，也不负责实验导出快照的并发/吞吐/延迟性能归因或 ErrorEnvelope 失败分诊（分别转 inferbench-loadgen / inferbench-qa）。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布，并处理 handback_v2 与 fleet_mirror/unified_bundle 离线包的双轨路由。本机或他人收到离线归档（handback_v2_*.tar.gz / inferbench_fleet_mirror_*.tar.gz）时使用；算力镜像的导入、遥测与双快照对比转 inferbench-observability，离线拓扑转 inferbench-topology，并发/吞吐/延迟性能归因与失败分诊转 inferbench-loadgen / inferbench-qa。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
@@ -77,12 +77,28 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
 - **元数据抽取（v2.2–v2.3）**：白名单提取 host baseline、SGLang `/get_server_info`、`/v1/models`、Prometheus 与 S0 硬件/启动参数。
 - **`ReportRenderer`**：一次渲染 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。
 
-## 3. 强制红线
+## 3. 双轨离线分析路由（实验包 vs 算力/服务/拓扑镜像）
+
+除上述针对 `handback_v2` 实验快照的本地 CLI 闭环外，若收到的是**算力/服务/拓扑离线镜像（`fleet_mirror`）或单文件组合包（`unified_bundle`）**，可直接通过零 CLI 纯 HTTP（或本地 CLI）导入任意 Control Plane 并在隔离只读沙箱中分析：
+- **统一智能导入（零 CLI 纯 HTTP）**：
+  ```bash
+  curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+    -H "X-Filename: fleet_mirror.tar.gz" -H "Content-Type: application/octet-stream" \
+    --data-binary @./fleet_mirror.tar.gz \
+    "$INFERBENCH_CONTROL_URL/v1/offline/import?filename=fleet_mirror.tar.gz&conflict_policy=skip"
+  ```
+  （本机已装 CLI 时等价：`inferbench api offline-import --file ./fleet_mirror.tar.gz --conflict-policy skip`）。控制面自动识别归档类型：实验快照入实验记录，镜像包落入物理隔离只读 `mirror.db`，组合包双向导入（镜像已存在时仍按去重策略导入新增关联实验）。
+- **离线分析路由**：节点/服务长期遥测、异常窗口与双快照对比（`offline-snapshot-compare`）转 `$inferbench-observability`（远程按 `GET /v1/agent/skills/inferbench-observability` 获取）；离线服务明细、拓扑图与变更历史转 `$inferbench-topology`；关联实验查询（`GET /v1/offline-snapshots/{sid}/linked-experiments[?service_id=...]`）转 `$inferbench-operator`。
+- **导出新包**：需要从源集群打包 `fleet_mirror` 或 `unified_bundle`（`embed_linked_experiments_bundle: true`）时，转 `$inferbench-observability` 的 `POST /v1/fleet-exports/preview` 与 `POST /v1/fleet-exports?async=true`。
+
+## 4. 强制红线
 
 - **隔离与净化分离**：`quarantine/` 原始对象严禁被修订或周报引用；只有经过白名单解析、密钥扫描与脱敏的对象才可进入 `vault/`。
+- **离线镜像口径严谨**：`raw`-only 镜像的 `retracted_delta_total` 与缺失指标对比差值为 `null`（展示 `—`，禁强转 `0`）；离线遥测 `granularity="auto"` 默认优先 `1m`/`15m` 连续聚合，不把稀疏 `raw` 切片当连续趋势。
 - **修订不可变**：修改结论必须生成后续修订并携带 `supersedes_summary_sha256`；禁止覆盖已封存修订。
 - **v2 摘要有界**：`tuning-evidence-publication/v2` 上限 **16 KiB**，严禁携带本地路径、原始包、逐请求明细或凭据；不再生成旧版 `tuning-run-ingest/v1`。
 
-## 4. 参考速查
+## 5. 参考速查
 
 - Vault/Quarantine 分离规则、CAS 幂等与 v2 文档边界：[references/warehouse-and-v2-contract.md](references/warehouse-and-v2-contract.md)
+- 筛选导出、统一智能导入与隔离离线镜像完整契约：参见 `$inferbench-observability`（远程通过 `GET /v1/agent/skills/inferbench-observability` 与 `GET /v1/agent/tool-contract` 获取）

@@ -1,6 +1,6 @@
 ---
 name: inferbench-observability
-description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件，以及远程启停节点后台遥测采样器。在压测护航、异常排障、HBM/KV 压力诊断或脱离 Web UI 监控运行时使用；不负责拓扑图拼接（转 $inferbench-topology）或离线归档分析（转 $inferbench-analysis）。
+description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件、远程启停节点采样器，并执行集群/服务/拓扑筛选导出（fleet_mirror / unified_bundle）、统一智能导入（/v1/offline/import）、物理隔离离线镜像遥测查询与双快照对比。在压测护航、异常排障、离线镜像导出导入或跨快照对比时使用；不负责生产拓扑图拼接（转 $inferbench-topology）或 handback_v2 本地证据仓入库判分（转 $inferbench-analysis）。
 ---
 
 # InferBench 全栈可观测性与压测护航
@@ -64,6 +64,16 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Typ
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。
 
-## 5. 参考速查
+## 5. 筛选导出、统一智能导入与隔离离线镜像（所有已登录用户）
+
+- **筛选导出与下载**：`POST /v1/fleet-exports/preview`、`POST /v1/fleet-exports?async=true`、`GET /v1/fleet-exports/{export_id}`、`GET /v1/fleet-exports/{export_id}/download`（浏览器短期票据：`POST .../download-ticket` + `GET .../stream?ticket=...`；CLI：`fleet-export-preview` / `fleet-export-create` / `fleet-export-status` / `fleet-export-download`）。
+  - 关键参数：`--hbm-threshold`（默认 `85.0`）、`--kv-threshold`（默认 `80.0`）、`--telemetry-preset high_value|long_term_summary|full_window`、`--focus-1m-days`、`--sensitivity-mode internal_raw|redacted`、`--no-linked-experiments`、`--embed-linked-experiments`（`redacted` 模式下禁止内嵌实验包）。
+  - **作用域红线**：API 中 `service_ids: []` 语义为“不过滤 = 导出全部有效服务”；若用户在 UI 中取消全部服务勾选，应拦截提示而非静默回退全量导出。
+- **统一智能导入**：`POST /v1/offline/import`（CLI：`offline-import --file <path> --conflict-policy skip|error|allow_duplicate`）自动识别 `experiment_snapshot`（`handback_v2`）、`fleet_mirror`（算力/服务/拓扑镜像）与 `unified_bundle`（单文件组合包，镜像重复跳过时仍会导入新关联实验）；专用镜像导入入口为 `POST /v1/offline-snapshots/import`（CLI：`offline-snapshot-import`）。
+- **只读镜像分析与双快照对比**：`GET /v1/offline-snapshots`、`GET /v1/offline-snapshots/compare?left=<id>&right=<id>`、`GET/PATCH/DELETE /v1/offline-snapshots/{snapshot_id}`、`overview` / `nodes` / `nodes/{node_id}/observability` / `nodes/{node_id}/telemetry` / `services/{service_id}/telemetry` / `events`（CLI：`offline-snapshots` / `offline-snapshot-compare` / `offline-overview` / `offline-nodes` / `offline-node-observability` / `offline-node-telemetry` / `offline-service-telemetry` / `offline-events`）。导入数据落入物理隔离的 SQLite `mode=ro` `mirror.db`，绝不混入生产表。
+- **口径红线**：`offline-node-telemetry` 在 `granularity="auto"` 下优先返回连续聚合（`<= 7d`：`1m → 15m → raw`；`> 7d`：`15m → 1m → raw`），仅放大异常切片时显式传 `granularity=raw`；`retracted_delta_total` 与对比 `retracted_diff` 为 `null` 时表示缺失/不可得（展示 `—`），严禁强转为 `0`。
+
+## 6. 参考速查
 
 - 时间窗口/粒度参数、告警分级与 HBM/KV/retracted 排障决策树：[references/telemetry-and-alerts.md](references/telemetry-and-alerts.md)
+- 筛选导出、统一智能导入与隔离离线镜像完整 CLI/API 速查：[references/offline-export-import-and-mirrors.md](references/offline-export-import-and-mirrors.md)

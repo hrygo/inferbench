@@ -124,6 +124,7 @@ function init() {
   wireWorkspaceEvents();
   wireComposeEvents();
   wireRunsEvents();
+  if (typeof wireBatchExportEvents === "function") wireBatchExportEvents();
   wireAddNodeEvents();
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
   if (typeof wireUpgradeEvents === "function") wireUpgradeEvents();
@@ -149,6 +150,11 @@ function init() {
     if (typeof openConnectScreen === "function") openConnectScreen();
     if (typeof showConnectError === "function") showConnectError("会话已失效，请重新输入访问 Token。");
   });
+
+  if (typeof wireFleetExportUi === "function") wireFleetExportUi();
+  if (typeof wireOfflineSnapshotsUi === "function") wireOfflineSnapshotsUi();
+  if (typeof wireOfflineNodesUi === "function") wireOfflineNodesUi();
+  if (typeof wireOfflineServicesUi === "function") wireOfflineServicesUi();
 
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
   const savedToken = getToken();

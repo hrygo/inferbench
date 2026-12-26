@@ -25,7 +25,8 @@ const EVENT_TYPE_META = {
   topology_changed: { label: "拓扑变更", cat: "node" },
   node_deploy_started: { label: "Agent 部署", cat: "node" },
   node_deploy_completed: { label: "部署完成", cat: "node" },
-  export_created: { label: "快照导出", cat: "export" }
+  export_created: { label: "快照导出", cat: "export" },
+  snapshot_imported: { label: "快照导入", cat: "export" }
 };
 
 let activityItems = [];

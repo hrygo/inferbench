@@ -164,10 +164,16 @@ if BaseModel is not None:
 
     class ExportCreateRequest(BaseModel):
         experiment_ids: list[str] = Field(default_factory=list)
+        study_ids: list[str] = Field(default_factory=list)
         node_ids: list[str] = Field(default_factory=list)
         since: str | None = None
         until: str | None = None
+        recent_days: int | None = None
+        origin: str | None = None
+        statuses: list[str] = Field(default_factory=list)
+        include_study_arms: bool | None = None
         include_handback_compat: bool = True
+        dry_run: bool = False
 
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]

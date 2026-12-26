@@ -23,6 +23,7 @@ from inferbench.application.service_telemetry import (
     collect_node_metrics_with_fallback,
     collect_service_telemetry,
 )
+from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
 from inferbench.domain.memory_policy import attribute_memory_pct, normalize_static_reserved_pct
 from inferbench.domain.models import (
     ActorKind,
@@ -503,6 +504,60 @@ class AutonomousRunUseCase:
                 exc=exc,
             )
 
+    def _freeze_run_environment_snapshot(
+        self,
+        *,
+        run_dir: Any,
+        experiment_id: str,
+        run_id: str,
+        plan: Any,
+        target_nodes: list[Any],
+        captured_at: str,
+    ) -> None:
+        """Best-effort freeze of structured node/topology/service/launch-param/env snapshot at run start."""
+        try:
+            nodes_payload = [n.to_dict() for n in target_nodes]
+            topos_payload: list[dict[str, Any]] = []
+            get_topo = getattr(self._repo, "get_node_topology", None)
+            if callable(get_topo):
+                for n in target_nodes:
+                    topo = get_topo(n.node_id)
+                    if isinstance(topo, dict):
+                        topos_payload.append(topo)
+            service_ids = sorted({str(st.service_id) for st in plan.stages if getattr(st, "service_id", "")})
+            services_payload: list[dict[str, Any]] = []
+            if self._service_repo is not None:
+                for sid in service_ids:
+                    svc = self._service_repo.get_service(sid)
+                    if svc is not None:
+                        services_payload.append(svc.to_dict())
+            target_urls: list[str] = []
+            models: list[str] = []
+            for st in plan.stages:
+                for u in st.target_urls:
+                    if u not in target_urls:
+                        target_urls.append(str(u))
+                if st.model and st.model not in models:
+                    models.append(str(st.model))
+            snap = build_environment_snapshot(
+                experiment_id=experiment_id,
+                run_id=run_id,
+                capture_timing="at_run_start",
+                nodes=nodes_payload,
+                topologies=topos_payload,
+                services=services_payload,
+                plan_summary={
+                    "node_ids": [n.node_id for n in target_nodes],
+                    "service_ids": service_ids,
+                    "target_urls": target_urls,
+                    "models": models,
+                },
+                captured_at=captured_at,
+            )
+            self._artifacts.write_json(run_dir, ENV_SNAPSHOT_FILENAME, snap)
+        except Exception as exc:
+            logger.warning("Failed to freeze environment snapshot for run=%s: %s", run_id, exc)
+
     def request_abort(self, experiment_id: str) -> None:
         with self._abort_lock:
             self._aborted_experiments.add(experiment_id)
@@ -863,6 +918,14 @@ class AutonomousRunUseCase:
                 )
             run_dir = self._artifacts.init_run_dir(experiment_id, run_id)
             self._artifacts.write_json(run_dir, "plan.json", plan.to_dict())
+            self._freeze_run_environment_snapshot(
+                run_dir=run_dir,
+                experiment_id=experiment_id,
+                run_id=run_id,
+                plan=plan,
+                target_nodes=target_nodes,
+                captured_at=now_iso,
+            )
             run = Run(
                 run_id=run_id,
                 experiment_id=experiment_id,

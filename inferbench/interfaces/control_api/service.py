@@ -73,6 +73,8 @@ from inferbench.domain.protocol import generate_id
 from inferbench.interfaces.composition import (
     build_export_scoped_bundle_use_case,
     build_fleet_observability_service,
+    build_fleet_snapshot_use_case,
+    build_import_snapshot_bundle_use_case,
     build_telemetry_store,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
@@ -183,7 +185,26 @@ class ControlPlaneService:
             known_profiles=frozenset(BUILTIN_PROFILES) | frozenset(DEPRECATED_PROFILE_ALIASES),
             deprecated_profile_aliases=DEPRECATED_PROFILE_ALIASES,
         )
-        self.exporter = build_export_scoped_bundle_use_case(self.repo, self.artifacts)
+        self.exporter = build_export_scoped_bundle_use_case(
+            self.repo,
+            self.artifacts,
+            service_repo=self.service_repo,
+        )
+        self.importer = build_import_snapshot_bundle_use_case(self.repo, self.artifacts)
+        self.fleet_exports_dir = self.state_dir / "fleet_exports"
+        self.fleet_exports_dir.mkdir(parents=True, exist_ok=True)
+        self.fleet_snapshots = build_fleet_snapshot_use_case(
+            repo=self.repo,
+            telemetry_store=self.telemetry_store,
+            topology_service=self.topology,
+            service_registry=self.service_registry,
+            catalog_db_path=self.db_path,
+            state_dir=self.state_dir,
+            exports_dir=self.fleet_exports_dir,
+            experiment_exporter=self.exporter,
+            experiment_importer=self.importer,
+            event_callback=self._publish_event,
+        )
 
         self._lock = threading.RLock()
         self._event_hub = EventHub(maxlen=500)
@@ -694,12 +715,17 @@ class ControlPlaneService:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
+        all_exps = self.repo.list_experiments()
+        imported_count = sum(1 for e in all_exps if str(getattr(e, "origin", "local") or "local") == "imported")
+        local_count = len(all_exps) - imported_count
         info: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
             "node_count": len(self.repo.list_nodes()),
-            "experiment_count": len(self.repo.list_experiments()),
+            "experiment_count": len(all_exps),
+            "local_experiment_count": local_count,
+            "imported_experiment_count": imported_count,
         }
         advertised_url = os.environ.get("INFERBENCH_ADVERTISED_CONTROL_URL", "").strip()
         if advertised_url:
@@ -731,6 +757,10 @@ class ControlPlaneService:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)
+        if hasattr(self.fleet_snapshots, "list_running_export_ids"):
+            for export_id in self.fleet_snapshots.list_running_export_ids():
+                if export_id and export_id not in active_exports:
+                    active_exports.append(export_id)
         active_platform_upgrade_id = self.platform_upgrade.active_upgrade_id()
         platform_upgrade_active = bool(active_platform_upgrade_id)
         ready = not any(
@@ -1980,10 +2010,18 @@ class ControlPlaneService:
         planned = self.plan_experiment(spec, actor=actor, owner_name=owner_name)
         return {"composed_spec": spec, **planned}
 
-    def list_experiments(self, *, include_study_arms: bool = False) -> list[dict[str, Any]]:
+    def list_experiments(
+        self,
+        *,
+        include_study_arms: bool = False,
+        origin: str | None = None,
+    ) -> list[dict[str, Any]]:
+        eff_origin = str(origin or "").strip().lower() or None
+        if eff_origin == "all":
+            eff_origin = None
         out: list[dict[str, Any]] = []
         linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
-        for exp in self.repo.list_experiments():
+        for exp in self.repo.list_experiments(origin=eff_origin):
             if exp.experiment_id in linked and not include_study_arms:
                 continue
             item = exp.to_dict()
@@ -1996,6 +2034,37 @@ class ControlPlaneService:
             out.append(item)
         return out
 
+    def _load_run_environment_snapshot(self, run: Any) -> dict[str, Any] | None:
+        import json as _json
+
+        from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME
+
+        if run is None:
+            return None
+        candidates: list[Path] = []
+        if getattr(run, "artifact_dir", ""):
+            candidates.append(Path(str(run.artifact_dir)) / ENV_SNAPSHOT_FILENAME)
+        candidates.append(self.artifacts_dir / run.experiment_id / run.run_id / ENV_SNAPSHOT_FILENAME)
+        for path in candidates:
+            try:
+                if path.is_file():
+                    data = _json.loads(path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict):
+                        return data
+            except (OSError, ValueError):
+                continue
+        return None
+
+    def get_run_environment(self, run_id: str) -> dict[str, Any]:
+        run = self.repo.get_run(run_id)
+        if run is None:
+            raise KeyError(f"Run not found: {run_id}")
+        return {
+            "run_id": run.run_id,
+            "experiment_id": run.experiment_id,
+            "environment_snapshot": self._load_run_environment_snapshot(run),
+        }
+
     def get_experiment(self, experiment_id: str) -> dict[str, Any]:
         exp = self.repo.get_experiment(experiment_id)
         if exp is None:
@@ -2005,6 +2074,7 @@ class ControlPlaneService:
         latest_run = runs[0] if runs else None
         stages = [s.to_dict() for s in self.repo.list_run_stages(latest_run.run_id)] if latest_run else []
         live = self.orchestrator.get_live_snapshot(latest_run.run_id) if latest_run else None
+        env_snapshot = self._load_run_environment_snapshot(latest_run) if latest_run else None
         target_nodes = (
             sorted({nid for stage in plan.stages for nid in stage.effective_node_ids()})
             if plan
@@ -2017,6 +2087,7 @@ class ControlPlaneService:
             "runs": [r.to_dict() for r in runs],
             "stages": stages,
             "live": live,
+            "environment_snapshot": env_snapshot,
         }
 
     def get_run_telemetry(
@@ -2199,6 +2270,10 @@ class ControlPlaneService:
             exp = self.repo.get_experiment(experiment_id)
             if exp is None:
                 raise KeyError(f"Experiment not found: {experiment_id}")
+            if str(exp.origin or "local") == "imported":
+                raise ValueError(
+                    f"Imported experiment {experiment_id} is read-only for offline analysis and cannot be executed locally"
+                )
             self._require_experiment_control(exp, principal, action="confirm")
             if idempotency_key:
                 existing_run = self.repo.get_run_by_idempotency_key(idempotency_key)
@@ -2577,6 +2652,10 @@ class ControlPlaneService:
         exp = self.repo.get_experiment(experiment_id)
         if exp is None:
             raise KeyError(f"Experiment not found: {experiment_id}")
+        if str(exp.origin or "local") == "imported":
+            raise ValueError(
+                f"Imported experiment {experiment_id} is read-only for offline analysis and cannot be aborted"
+            )
         self._require_experiment_control(exp, principal, action="abort")
         if exp.status == ExperimentStatus.ABORTED:
             return exp.to_dict()
@@ -2664,14 +2743,158 @@ class ControlPlaneService:
             "port": port,
         }
 
-    def create_export(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+    def _resolve_export_scope(
+        self, payload: Mapping[str, Any]
+    ) -> tuple[ExportScope, list[Experiment], list[Any], bool, int]:
+        exp_ids = list(
+            dict.fromkeys(
+                str(x).strip() for x in (payload.get("experiment_ids") or ()) if str(x).strip()
+            )
+        )
+        study_ids = list(
+            dict.fromkeys(
+                str(x).strip() for x in (payload.get("study_ids") or ()) if str(x).strip()
+            )
+        )
+        node_ids = tuple(
+            dict.fromkeys(
+                str(x).strip() for x in (payload.get("node_ids") or ()) if str(x).strip()
+            )
+        )
+        raw_origin = str(payload.get("origin") or "").strip().lower()
+        if raw_origin in ("", "all"):
+            eff_origin: str | None = None
+        elif raw_origin in ("local", "imported"):
+            eff_origin = raw_origin
+        else:
+            raise ValueError(f"Unsupported origin filter: {raw_origin!r} (expected 'all', 'local', or 'imported')")
+
+        valid_statuses = {st.value for st in ExperimentStatus}
+        statuses = tuple(
+            dict.fromkeys(
+                str(s).strip().upper() for s in (payload.get("statuses") or ()) if str(s).strip()
+            )
+        )
+        invalid_statuses = [s for s in statuses if s not in valid_statuses]
+        if invalid_statuses:
+            raise ValueError(f"Unsupported status filter: {', '.join(invalid_statuses)}")
+
+        raw_since = str(payload.get("since") or "").strip() or None
+        raw_until = str(payload.get("until") or "").strip() or None
+        raw_recent = payload.get("recent_days")
+        recent_days: int | None = None
+        if raw_recent is not None and str(raw_recent).strip() != "":
+            if raw_since is not None:
+                raise ValueError("Cannot specify both 'recent_days' and 'since'")
+            try:
+                recent_days = int(raw_recent)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f"Invalid recent_days: {raw_recent!r}") from exc
+            if not (1 <= recent_days <= 3650):
+                raise ValueError("recent_days must be between 1 and 3650")
+            eff_since: str | None = (
+                datetime.now(timezone.utc) - timedelta(days=recent_days)
+            ).isoformat(timespec="seconds")
+        else:
+            eff_since = raw_since
+        eff_until = raw_until
+
+        def _parse_iso_dt(raw: str, field: str) -> datetime:
+            try:
+                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError(f"Invalid ISO-8601 timestamp for '{field}': {raw!r}") from exc
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=timezone.utc)
+            return dt
+
+        since_dt = _parse_iso_dt(eff_since, "since") if eff_since else None
+        until_dt = _parse_iso_dt(eff_until, "until") if eff_until else None
+        if since_dt is not None and until_dt is not None and since_dt > until_dt:
+            raise ValueError("'since' must be earlier than or equal to 'until'")
+
+        raw_inc_arms = payload.get("include_study_arms")
+        include_study_arms: bool | None = None if raw_inc_arms is None else bool(raw_inc_arms)
+
+        study_exp_ids: list[str] = []
+        seen_study_exps: set[str] = set()
+        for sid in study_ids:
+            bundle = self.study_repo.get_study(sid)
+            for arm in bundle.arms:
+                aid = str(getattr(arm, "experiment_id", "") or "").strip()
+                if aid and aid not in seen_study_exps:
+                    seen_study_exps.add(aid)
+                    study_exp_ids.append(aid)
+
+        explicit_exp_ids = list(dict.fromkeys([*exp_ids, *study_exp_ids]))
+        has_filter = bool(
+            exp_ids
+            or study_ids
+            or node_ids
+            or eff_origin
+            or statuses
+            or eff_since
+            or eff_until
+            or include_study_arms is False
+        )
+
+        if study_ids and not explicit_exp_ids:
+            candidate_exps: list[Experiment] = []
+        else:
+            all_exps = self.repo.list_experiments(origin=eff_origin)
+            if explicit_exp_ids:
+                allowed = set(explicit_exp_ids)
+                candidate_exps = [e for e in all_exps if e.experiment_id in allowed]
+            else:
+                candidate_exps = list(all_exps)
+            if statuses:
+                status_set = set(statuses)
+                candidate_exps = [e for e in candidate_exps if e.status.value in status_set]
+            if include_study_arms is False and not study_ids and not exp_ids:
+                linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
+                candidate_exps = [e for e in candidate_exps if e.experiment_id not in linked]
+
+        narrowed_exps = bool(explicit_exp_ids or statuses or eff_origin or include_study_arms is False)
+        if candidate_exps:
+            cand_ids = tuple(e.experiment_id for e in candidate_exps) if narrowed_exps else ()
+            runs = self.repo.list_runs(experiment_ids=cand_ids, since=eff_since, until=eff_until)
+        else:
+            runs = []
+
+        if node_ids and runs:
+            matched_rids = self.repo.list_run_ids_by_nodes(tuple(r.run_id for r in runs), node_ids)
+            runs = [r for r in runs if r.run_id in matched_rids]
+
+        matched_run_exp_ids = {r.experiment_id for r in runs}
+        matched_exps = [e for e in candidate_exps if e.experiment_id in matched_run_exp_ids]
+        unrun_candidate_count = max(0, len(candidate_exps) - len(matched_exps))
+        resolved_exp_ids = (
+            tuple(e.experiment_id for e in matched_exps)
+            if has_filter
+            else tuple(exp_ids)
+        )
         scope = ExportScope(
-            experiment_ids=tuple(payload.get("experiment_ids") or ()),
-            node_ids=tuple(payload.get("node_ids") or ()),
-            since=payload.get("since"),
-            until=payload.get("until"),
+            experiment_ids=resolved_exp_ids,
+            study_ids=tuple(study_ids),
+            node_ids=node_ids,
+            since=eff_since,
+            until=eff_until,
+            recent_days=recent_days,
+            origin=eff_origin,
+            statuses=statuses,
+            include_study_arms=include_study_arms,
             include_handback_compat=bool(payload.get("include_handback_compat", True)),
         )
+        return scope, matched_exps, runs, has_filter, unrun_candidate_count
+
+    def _execute_export_resolved(
+        self,
+        scope: ExportScope,
+        matched_exps: list[Experiment],
+        matched_runs: list[Any],
+        *,
+        actor: ActorKind,
+    ) -> dict[str, Any]:
         archive_path, manifest = self.exporter.execute(scope, output_dir=self.exports_dir, actor=actor)
         rec = {
             "export_id": manifest.export_id,
@@ -2679,6 +2902,9 @@ class ControlPlaneService:
             "filename": archive_path.name,
             "archive_path": str(archive_path),
             "file_count": len(manifest.files),
+            "experiment_count": len(matched_exps),
+            "run_count": len(matched_runs),
+            "scope": scope.to_dict(),
         }
         with self._lock:
             self._exports[manifest.export_id] = rec
@@ -2687,7 +2913,63 @@ class ControlPlaneService:
         self._publish_event({"type": "export_created", "export_id": manifest.export_id, "filename": archive_path.name})
         return dict(rec)
 
+    def _has_matching_preflight_only(self, scope: ExportScope) -> bool:
+        """Allow exporting a node's S0 preflight archive when only node_ids is specified."""
+        if not scope.node_ids:
+            return False
+        if (
+            scope.experiment_ids
+            or scope.study_ids
+            or scope.since
+            or scope.until
+            or scope.recent_days is not None
+            or scope.origin
+            or scope.statuses
+            or scope.include_study_arms is not None
+        ):
+            return False
+        pf_dir = Path(self.artifacts_dir) / "_preflight"
+        if not pf_dir.is_dir():
+            return False
+        wanted = {n.lower() for n in scope.node_ids}
+        return any(
+            any(f.name.lower().startswith(f"{nid}_") for nid in wanted)
+            for f in pf_dir.glob("*_raw.tar.gz")
+        )
+
+    def create_export(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+        scope, matched_exps, matched_runs, has_filter, unrun_count = self._resolve_export_scope(payload)
+        if bool(payload.get("dry_run")):
+            return {
+                "dry_run": True,
+                "experiment_count": len(matched_exps),
+                "run_count": len(matched_runs),
+                "matched_experiment_count": len(matched_exps),
+                "matched_run_count": len(matched_runs),
+                "unrun_candidate_count": unrun_count,
+                "experiment_ids": [e.experiment_id for e in matched_exps[:200]],
+                "experiments": [
+                    {
+                        "experiment_id": e.experiment_id,
+                        "name": e.name,
+                        "status": e.status.value,
+                        "origin": e.origin,
+                        "created_at": e.created_at,
+                    }
+                    for e in matched_exps[:50]
+                ],
+                "study_ids": list(scope.study_ids),
+                "resolved_scope": scope.to_dict(),
+            }
+        if has_filter and not matched_runs and not self._has_matching_preflight_only(scope):
+            raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
+        return self._execute_export_resolved(scope, matched_exps, matched_runs, actor=actor)
+
     def create_export_async(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+        # Validate scope upfront so invalid study_ids / filters / empty matches return 400/404 immediately.
+        scope, matched_exps, matched_runs, has_filter, _unrun = self._resolve_export_scope(payload)
+        if has_filter and not matched_runs and not self._has_matching_preflight_only(scope):
+            raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
         export_id = generate_id("expjob")
         rec: dict[str, Any] = {
             "export_id": export_id,
@@ -2695,6 +2977,8 @@ class ControlPlaneService:
             "filename": "",
             "archive_path": "",
             "file_count": 0,
+            "experiment_count": len(matched_exps),
+            "run_count": len(matched_runs),
             "error": None,
         }
         with self._lock:
@@ -2704,7 +2988,7 @@ class ControlPlaneService:
 
         def _worker() -> None:
             try:
-                done = self.create_export(payload, actor=actor)
+                done = self._execute_export_resolved(scope, matched_exps, matched_runs, actor=actor)
                 with self._lock:
                     rec.update(done)
                     rec["export_id"] = export_id
@@ -2733,3 +3017,81 @@ class ControlPlaneService:
             self._exports[export_id] = dict(persisted)
             self._prune_cache_locked(self._exports, self._max_cached_exports)
         return dict(persisted)
+
+    def import_snapshot_archive(
+        self,
+        archive_path: Path,
+        *,
+        conflict_policy: str = "skip",
+        actor: ActorKind = ActorKind.HUMAN,
+        source_filename: str = "",
+    ) -> dict[str, Any]:
+        result = self.importer.execute(
+            Path(archive_path),
+            conflict_policy=conflict_policy,
+            actor=actor,
+            source_filename=source_filename,
+        )
+        payload = result.to_dict()
+        payload["filename"] = source_filename or Path(archive_path).name
+        self._publish_event(
+            {
+                "type": "snapshot_imported",
+                "import_id": result.import_id,
+                "source_export_id": result.source_export_id,
+                "filename": payload["filename"],
+                "imported_experiment_count": len(result.imported_experiments),
+                "skipped_experiment_count": len(result.skipped_experiments),
+                "imported_run_count": len(result.imported_runs),
+                "actor": actor.value,
+            }
+        )
+        return payload
+
+    async def import_snapshot_stream(
+        self,
+        chunk_iter: Any,
+        *,
+        filename: str = "",
+        conflict_policy: str = "skip",
+        actor: ActorKind = ActorKind.HUMAN,
+        content_length: int | None = None,
+    ) -> dict[str, Any]:
+        import asyncio
+
+        from inferbench.ports.export import SnapshotImportValidationError
+
+        max_bytes = 512 * 1024 * 1024
+        if content_length is not None and content_length > max_bytes:
+            raise SnapshotImportValidationError(
+                f"Uploaded snapshot exceeds {max_bytes // (1024 * 1024)} MiB limit"
+            )
+        clean_name = Path(str(filename or "snapshot.tar.gz").replace("\\", "/")).name.strip()
+        if not clean_name or clean_name in (".", ".."):
+            clean_name = "snapshot.tar.gz"
+        tmp_dir = self.exports_dir / ".imports_tmp"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        tmp_path = tmp_dir / f".{generate_id('imp')}_{os.getpid()}.tar.gz.part"
+        total = 0
+        try:
+            with open(tmp_path, "wb") as fh:
+                async for chunk in chunk_iter:
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        raise SnapshotImportValidationError(
+                            f"Uploaded snapshot exceeds {max_bytes // (1024 * 1024)} MiB limit"
+                        )
+                    fh.write(chunk)
+            if total == 0:
+                raise SnapshotImportValidationError("Uploaded snapshot archive is empty")
+            return await asyncio.to_thread(
+                self.import_snapshot_archive,
+                tmp_path,
+                conflict_policy=conflict_policy,
+                actor=actor,
+                source_filename=clean_name,
+            )
+        finally:
+            tmp_path.unlink(missing_ok=True)
