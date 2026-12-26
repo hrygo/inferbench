@@ -93,7 +93,7 @@ flowchart LR
 
 ## 3. 项目背景与运行时架构
 
-**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（87 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
+**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（109 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
 
 - **Control Plane（控制面）**：HTTP/SSE Control API、8 视图 Web UI（`overview` / `compose` / `studies` / `runs` / `nodes` / `services` / `topology` / `activity`）、SQLite WAL 存储、租约互斥与作业编排。
 - **Node Agent（节点执行面）**：心跳上报、硬件互连/NUMA/K8s 与推理服务（SGLang/vLLM/MindIE 等）拓扑发现、遥测采集，以及 `remote` / `local_agent` 多引擎发压。

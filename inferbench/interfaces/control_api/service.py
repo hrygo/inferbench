@@ -73,6 +73,7 @@ from inferbench.domain.protocol import generate_id
 from inferbench.interfaces.composition import (
     build_export_scoped_bundle_use_case,
     build_fleet_observability_service,
+    build_fleet_snapshot_use_case,
     build_telemetry_store,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
@@ -184,6 +185,18 @@ class ControlPlaneService:
             deprecated_profile_aliases=DEPRECATED_PROFILE_ALIASES,
         )
         self.exporter = build_export_scoped_bundle_use_case(self.repo, self.artifacts)
+        self.fleet_exports_dir = self.state_dir / "fleet_exports"
+        self.fleet_exports_dir.mkdir(parents=True, exist_ok=True)
+        self.fleet_snapshots = build_fleet_snapshot_use_case(
+            repo=self.repo,
+            telemetry_store=self.telemetry_store,
+            topology_service=self.topology,
+            service_registry=self.service_registry,
+            catalog_db_path=self.db_path,
+            state_dir=self.state_dir,
+            exports_dir=self.fleet_exports_dir,
+            event_callback=self._publish_event,
+        )
 
         self._lock = threading.RLock()
         self._event_hub = EventHub(maxlen=500)

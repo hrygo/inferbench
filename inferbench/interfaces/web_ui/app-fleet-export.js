@@ -1,0 +1,202 @@
+"use strict";
+// Filtered fleet/service/topology/long-term telemetry export dialog (ALL authenticated users).
+
+const fleetExportState = {
+  selectedNodes: new Set(),
+  selectedServices: new Set(),
+  pollTimer: 0,
+  lastExportId: ""
+};
+
+function _feEsc(val) {
+  if (typeof escapeHtml === "function") return escapeHtml(val);
+  return String(val === undefined || val === null ? "" : val)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function _feFormatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
+  return (n / (1024 * 1024)).toFixed(2) + " MiB";
+}
+
+function renderFleetExportSelectors() {
+  const nodeWrap = $("fleet-export-node-list");
+  const svcWrap = $("fleet-export-service-list");
+  if (nodeWrap) {
+    const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+    if (!nodes.length) {
+      nodeWrap.innerHTML = '<div class="muted-note">当前无已注册节点</div>';
+    } else {
+      nodeWrap.innerHTML = nodes.map((n) => {
+        const nid = String(n.node_id || "");
+        const checked = fleetExportState.selectedNodes.size === 0 || fleetExportState.selectedNodes.has(nid);
+        return '<label class="fe-check-item"><input type="checkbox" data-fe-node="' + _feEsc(nid) + '"' +
+          (checked ? " checked" : "") + ' /><span><code>' + _feEsc(nid) + '</code> ' +
+          '<small>' + _feEsc(n.vendor || "") + ' · ' + _feEsc(n.card_count || 0) + '卡 · ' + _feEsc(n.status || "") + '</small></span></label>';
+      }).join("");
+    }
+  }
+  if (svcWrap) {
+    const svcs = Array.isArray(state.services) ? state.services : [];
+    if (!svcs.length) {
+      svcWrap.innerHTML = '<div class="muted-note">默认自动纳入当前全部有效推理服务（active/degraded）</div>';
+    } else {
+      svcWrap.innerHTML = svcs.map((s) => {
+        const sid = String(s.service_id || "");
+        const st = String(s.status || "active").toLowerCase();
+        const defaultOn = st !== "stale" && st !== "archived";
+        const checked = fleetExportState.selectedServices.size === 0 ? defaultOn : fleetExportState.selectedServices.has(sid);
+        return '<label class="fe-check-item"><input type="checkbox" data-fe-service="' + _feEsc(sid) + '"' +
+          (checked ? " checked" : "") + ' /><span>' + _feEsc(s.display_name || sid) + ' ' +
+          '<small>' + _feEsc((s.models || []).join(", ")) + ' · ' + _feEsc(st) + '</small></span></label>';
+      }).join("");
+    }
+  }
+}
+
+function openFleetExportDialog() {
+  const dlg = $("fleet-export-dialog");
+  if (!dlg) return;
+  fleetExportState.selectedNodes.clear();
+  fleetExportState.selectedServices.clear();
+  const statusEl = $("fleet-export-status");
+  if (statusEl) statusEl.textContent = "可先点击「预估范围」查看剪枝后的数据量与预计包体大小。";
+  const prevBox = $("fleet-export-preview-box");
+  if (prevBox) prevBox.innerHTML = "";
+  const dlLink = $("fleet-export-download-link");
+  if (dlLink) dlLink.hidden = true;
+  renderFleetExportSelectors();
+  if (typeof dlg.showModal === "function") dlg.showModal();
+  else dlg.open = true;
+}
+
+function collectFleetExportPayload() {
+  const nodeBoxes = Array.from(document.querySelectorAll("#fleet-export-node-list input[data-fe-node]"));
+  const checkedNodes = nodeBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-node") || "").filter(Boolean);
+  const svcBoxes = Array.from(document.querySelectorAll("#fleet-export-service-list input[data-fe-service]"));
+  const checkedSvcs = svcBoxes.filter((el) => el.checked).map((el) => el.getAttribute("data-fe-service") || "").filter(Boolean);
+  const allNodesChecked = nodeBoxes.length > 0 && checkedNodes.length === nodeBoxes.length;
+  const allSvcsChecked = svcBoxes.length > 0 && checkedSvcs.length === svcBoxes.length;
+  return {
+    source_cluster: String(($("fleet-export-cluster") && $("fleet-export-cluster").value) || "production").trim() || "production",
+    display_name: String(($("fleet-export-name") && $("fleet-export-name").value) || "").trim(),
+    window: String(($("fleet-export-window") && $("fleet-export-window").value) || "30d"),
+    telemetry_preset: String(($("fleet-export-preset") && $("fleet-export-preset").value) || "high_value"),
+    sensitivity_mode: String(($("fleet-export-sensitivity") && $("fleet-export-sensitivity").value) || "internal_raw"),
+    include_offline_nodes: Boolean($("fleet-export-inc-offline") && $("fleet-export-inc-offline").checked),
+    include_stale_services: Boolean($("fleet-export-inc-stale") && $("fleet-export-inc-stale").checked),
+    include_linked_experiments: Boolean(!$("fleet-export-inc-exps") || $("fleet-export-inc-exps").checked),
+    node_ids: allNodesChecked ? [] : checkedNodes,
+    service_ids: allSvcsChecked ? [] : checkedSvcs,
+    thresholds: {
+      hbm_peak_pct: Number(($("fleet-export-thr-hbm") && $("fleet-export-thr-hbm").value) || 85),
+      kv_cache_pct: Number(($("fleet-export-thr-kv") && $("fleet-export-thr-kv").value) || 80)
+    }
+  };
+}
+
+async function runFleetExportPreview() {
+  const statusEl = $("fleet-export-status");
+  const prevBox = $("fleet-export-preview-box");
+  if (statusEl) statusEl.textContent = "正在计算筛选范围与剪枝统计…";
+  try {
+    const data = await fetchJson("/v1/fleet-exports/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Actor": "human" },
+      body: JSON.stringify(collectFleetExportPayload())
+    });
+    const c = data.counts || {};
+    const f = data.filter_stats || {};
+    const warnHtml = (data.warnings || []).length
+      ? '<div class="offline-warn-line">' + _feEsc(data.warnings.join("；")) + '</div>' : "";
+    if (prevBox) {
+      prevBox.innerHTML =
+        '<div class="fe-preview-grid">' +
+          '<div><strong>' + _feEsc(c.nodes || 0) + '</strong><span>节点 (剔除 ' + _feEsc(f.pruned_nodes || 0) + ')</span></div>' +
+          '<div><strong>' + _feEsc(c.services || 0) + '</strong><span>有效服务 (剔除 ' + _feEsc(f.pruned_services || 0) + ')</span></div>' +
+          '<div><strong>' + _feEsc(c.topology_instances || 0) + '</strong><span>合规实例 (剔除虚假 ' + _feEsc(f.pruned_false_instances || 0) + ')</span></div>' +
+          '<div><strong>' + _feEsc(c.rollup_15m_rows || 0) + ' / ' + _feEsc(c.rollup_1m_rows || 0) + '</strong><span>节点 15m/1m 行</span></div>' +
+          '<div><strong>' + _feEsc(c.service_rollup_rows || 0) + '</strong><span>服务级指标行</span></div>' +
+          '<div><strong>' + _feEsc(c.raw_highlight_rows || 0) + '</strong><span>高价值 5s 切片 (' + _feEsc(c.highlight_windows || 0) + '窗)</span></div>' +
+        '</div>' +
+        '<div class="fe-preview-foot">预计归档大小：<strong>' + _feEsc(_feFormatBytes(data.estimated_archive_bytes)) +
+        '</strong> · 模式：' + (data.contains_real_ips ? '<code>internal_raw（保留真实 IP，剥离凭据）</code>' : '<code>redacted（已匿名脱敏）</code>') +
+        ' · 已剪枝空桶 ' + _feEsc(f.pruned_empty_rollups || 0) + ' · 噪音容器 ' + _feEsc(f.pruned_noise_containers || 0) + '</div>' + warnHtml;
+    }
+    if (statusEl) statusEl.textContent = "预估完成，确认无误后点击「生成并下载离线包」。";
+  } catch (err) {
+    if (statusEl) statusEl.textContent = "预估失败：" + (err && err.message ? err.message : String(err));
+  }
+}
+
+async function triggerFleetExportDownload() {
+  const statusEl = $("fleet-export-status");
+  const btn = $("btn-fleet-export-submit");
+  if (btn) btn.disabled = true;
+  if (statusEl) statusEl.textContent = "正在后台打包离线分析镜像…";
+  try {
+    const started = await fetchJson("/v1/fleet-exports?async=true", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Actor": "human" },
+      body: JSON.stringify(collectFleetExportPayload())
+    });
+    const exportId = String(started.export_id || "");
+    fleetExportState.lastExportId = exportId;
+    const poll = async (attempt) => {
+      if (attempt > 90) {
+        if (statusEl) statusEl.textContent = "打包超时，请稍后查询任务 " + exportId;
+        if (btn) btn.disabled = false;
+        return;
+      }
+      const st = await fetchJson("/v1/fleet-exports/" + encodeURIComponent(exportId));
+      if (st.status === "completed") {
+        if (statusEl) statusEl.textContent = "导出完成：" + st.filename + "（" + _feFormatBytes(st.size_bytes) + "），正在下载…";
+        if (btn) btn.disabled = false;
+        await downloadFleetExportFile(exportId, st.filename);
+      } else if (st.status === "failed") {
+        if (statusEl) statusEl.textContent = "导出失败：" + (st.error || "未知错误");
+        if (btn) btn.disabled = false;
+      } else {
+        window.setTimeout(() => { void poll(attempt + 1); }, 800);
+      }
+    };
+    await poll(0);
+  } catch (err) {
+    if (statusEl) statusEl.textContent = "启动导出失败：" + (err && err.message ? err.message : String(err));
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function downloadFleetExportFile(exportId, filename) {
+  const token = typeof getToken === "function" ? getToken() : "";
+  const resp = await fetch("/v1/fleet-exports/" + encodeURIComponent(exportId) + "/download", {
+    headers: token ? { "X-Cluster-Token": token } : {}
+  });
+  if (!resp.ok) throw new Error("下载失败 HTTP " + resp.status);
+  const blob = await resp.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || ("fleet_snapshot_" + exportId + ".tar.gz");
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+
+function wireFleetExportUi() {
+  const openBtn = $("btn-open-fleet-export");
+  if (openBtn) openBtn.addEventListener("click", openFleetExportDialog);
+  const prevBtn = $("btn-fleet-export-preview");
+  if (prevBtn) prevBtn.addEventListener("click", () => { void runFleetExportPreview(); });
+  const subBtn = $("btn-fleet-export-submit");
+  if (subBtn) subBtn.addEventListener("click", () => { void triggerFleetExportDownload(); });
+  const closeBtn = $("btn-fleet-export-close");
+  if (closeBtn) closeBtn.addEventListener("click", () => {
+    const dlg = $("fleet-export-dialog");
+    if (dlg) dlg.close();
+  });
+}

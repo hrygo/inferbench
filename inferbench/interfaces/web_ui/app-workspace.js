@@ -9,7 +9,11 @@ const VIEW_META = {
   nodes: { title: "算力节点", subtitle: "节点状态、实时观测与 SSH/离线接入。" },
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
   topology: { title: "集群拓扑", subtitle: "跨节点引擎架构、PD/DP 分离与端点流向。" },
-  activity: { title: "实时动态", subtitle: "状态变更事件流与控制面诊断。" }
+  activity: { title: "实时动态", subtitle: "状态变更事件流与控制面诊断。" },
+  "offline-snapshots": { title: "离线镜像中心", subtitle: "物理隔离 · 导入、切换、备注与双快照对比。" },
+  "offline-nodes": { title: "离线算力节点", subtitle: "只读离线快照 · 节点长期指标与异常 5s 切片。" },
+  "offline-services": { title: "离线推理服务", subtitle: "只读离线快照 · 服务级长期指标与关联实验。" },
+  "offline-topology": { title: "离线集群拓扑", subtitle: "只读离线快照 · 已过滤虚假实例的冻结拓扑。" }
 };
 
 function initWorkspaceUi() {
@@ -99,6 +103,8 @@ function syncHeaderControls(target) {
   if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
   if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
   if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology" || !admin;
+  const fleetExpBtn = $("btn-open-fleet-export");
+  if (fleetExpBtn) fleetExpBtn.hidden = !(target === "nodes" || target === "services" || target === "topology");
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
   if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
   if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
@@ -136,6 +142,11 @@ function setView(viewName, options) {
   if (target === "topology" && typeof loadGlobalTopology === "function") void loadGlobalTopology();
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
   if (target === "studies" && typeof loadStudies === "function") void loadStudies();
+  if (typeof renderOfflineIsolationBanner === "function") renderOfflineIsolationBanner();
+  if (target === "offline-snapshots" && typeof loadOfflineSnapshots === "function") void loadOfflineSnapshots();
+  if (target === "offline-nodes" && typeof loadOfflineNodesView === "function") void loadOfflineNodesView();
+  if (target === "offline-services" && typeof loadOfflineServicesView === "function") void loadOfflineServicesView();
+  if (target === "offline-topology" && typeof loadOfflineTopologyView === "function") void loadOfflineTopologyView();
   if (!opts.skipHistory) {
     const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
     window.history.replaceState(null, "", nextUrl);

@@ -70,6 +70,7 @@ _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
 _MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
 _MIGRATION_007 = Path(__file__).resolve().parent / "migrations" / "007_upgrade_rollouts.sql"
+_MIGRATION_008 = Path(__file__).resolve().parent / "migrations" / "008_offline_fleet_snapshots.sql"
 
 
 class SqliteExperimentRepo:
@@ -104,6 +105,7 @@ class SqliteExperimentRepo:
         ddl_004 = _MIGRATION_004.read_text(encoding="utf-8") if _MIGRATION_004.exists() else ""
         ddl_006 = _MIGRATION_006.read_text(encoding="utf-8") if _MIGRATION_006.exists() else ""
         ddl_007 = _MIGRATION_007.read_text(encoding="utf-8") if _MIGRATION_007.exists() else ""
+        ddl_008 = _MIGRATION_008.read_text(encoding="utf-8") if _MIGRATION_008.exists() else ""
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             if ddl_004:
@@ -112,6 +114,8 @@ class SqliteExperimentRepo:
                 conn.executescript(ddl_006)
             if ddl_007:
                 conn.executescript(ddl_007)
+            if ddl_008:
+                conn.executescript(ddl_008)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():
                 conn.executescript(_MIGRATION_005.read_text(encoding="utf-8"))
