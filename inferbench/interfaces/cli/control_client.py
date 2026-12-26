@@ -13,6 +13,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from inferbench.interfaces.cli.offline_http_client import OfflineSnapshotHttpClientMixin
 from inferbench.interfaces.cli.study_http_client import StudyHttpClientMixin
 
 
@@ -90,7 +91,7 @@ def load_client_env(env_file: Path | str | None = None) -> dict[str, str]:
     return merged
 
 
-class ControlPlaneHttpClient(StudyHttpClientMixin):
+class ControlPlaneHttpClient(StudyHttpClientMixin, OfflineSnapshotHttpClientMixin):
     """Zero-dependency HTTP client tailored for automated agents & operators."""
 
     def __init__(

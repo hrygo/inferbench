@@ -71,6 +71,10 @@ function scheduleScopedServiceRefresh() {
 }
 
 function scheduleScopedRefresh(parsed) {
+  // Complete SSE isolation: production live events never mutate offline snapshot views.
+  if (typeof state === "object" && state && String(state.view || "").startsWith("offline-")) {
+    return "offline_isolated";
+  }
   const ev = parsed || {};
   const scope = resolveSseRefreshScope(ev.type);
   if (scope === "experiment") {

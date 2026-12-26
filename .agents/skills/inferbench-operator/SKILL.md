@@ -117,6 +117,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 - **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
 - **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；HTTP 对等入口为 `inferbench api study-create|study-aggregate|study-validate|study-preflight|study-confirm|study-resume|study-scorecard|study-select-winner|study-finals|study-s4|study-promote|study-rollback` 等 21 个 Study 动作（`X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
+- **算力/服务/拓扑离线镜像关联实验**：查询已导入离线镜像内关联的实验记录使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments`（CLI：`inferbench api offline-linked-experiments --snapshot-id <sid>`），该数据物理隔离于生产运行态表。
 
 ## 3. 体系级强制红线
 

@@ -1,0 +1,768 @@
+"""Physically isolated read-only mirror.db store for imported offline fleet snapshots."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import sqlite3
+import threading
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
+from inferbench.domain.fleet_snapshot import ns_to_iso
+from inferbench.ports.fleet_snapshot import OfflineSnapshotNotFoundError
+
+_NS_PER_SEC = 1_000_000_000
+_NS_PER_MIN = 60 * _NS_PER_SEC
+_NS_PER_15M = 15 * _NS_PER_MIN
+_WINDOW_SEC_MAP = {
+    "1h": 3600,
+    "6h": 6 * 3600,
+    "24h": 24 * 3600,
+    "1d": 24 * 3600,
+    "7d": 7 * 86400,
+    "14d": 14 * 86400,
+    "30d": 30 * 86400,
+    "90d": 90 * 86400,
+}
+
+_MIRROR_DDL = """
+CREATE TABLE mirror_meta (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
+CREATE TABLE mirror_nodes (node_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_node_runtime_snapshot (node_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL DEFAULT 0, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_services (service_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_service_members (service_id TEXT NOT NULL, node_id TEXT NOT NULL, instance_id TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'unified', payload_json TEXT NOT NULL, PRIMARY KEY (service_id, node_id, instance_id, role));
+CREATE TABLE mirror_node_topologies (node_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_topology_revisions (revision_id TEXT PRIMARY KEY, node_id TEXT NOT NULL, revision_no INTEGER NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_topology_changes (event_id TEXT PRIMARY KEY, ts TEXT NOT NULL, node_id TEXT NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_global_topology (id INTEGER PRIMARY KEY CHECK (id = 1), payload_json TEXT NOT NULL);
+CREATE TABLE mirror_telemetry_rollup (granularity TEXT NOT NULL, node_id TEXT NOT NULL, bucket_ts_ns INTEGER NOT NULL, sample_count INTEGER NOT NULL DEFAULT 0, hbm_peak_pct_avg REAL, hbm_peak_pct_max REAL, hbm_peak_pct_min REAL, hbm_used_gib_avg REAL, hbm_used_gib_max REAL, card_util_avg_pct_avg REAL, card_util_avg_pct_max REAL, card_util_imbalance_pct_max REAL, card_temp_max_c_max REAL, card_power_total_w_avg REAL, card_power_total_w_max REAL, host_ram_pct_avg REAL, host_ram_pct_max REAL, cpu_util_pct_avg REAL, cpu_util_pct_max REAL, engine_kv_cache_usage_pct_avg REAL, engine_kv_cache_usage_pct_max REAL, engine_cache_hit_rate_avg REAL, engine_queue_depth_max INTEGER, engine_running_requests_avg REAL, engine_running_requests_max REAL, engine_retracted_delta INTEGER NOT NULL DEFAULT 0, error_samples INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (granularity, node_id, bucket_ts_ns)) WITHOUT ROWID;
+CREATE TABLE mirror_telemetry_raw (node_id TEXT NOT NULL, ts_ns INTEGER NOT NULL, vendor TEXT NOT NULL DEFAULT 'hygon', source_mode TEXT NOT NULL DEFAULT 'idle', run_id TEXT, hbm_used_gib REAL, hbm_total_gib REAL, hbm_peak_pct REAL, card_util_avg_pct REAL, card_util_imbalance_pct REAL, card_temp_max_c REAL, card_power_total_w REAL, host_ram_pct REAL, cpu_util_pct REAL, engine_retracted_total INTEGER, engine_cache_hit_rate REAL, engine_queue_depth INTEGER, engine_running_requests INTEGER, engine_kv_cache_usage_pct REAL, engine_queue_time_avg_ms REAL, engine_prefill_time_avg_ms REAL, engine_decode_time_avg_ms REAL, engine_hicache_host_used_tokens INTEGER, engine_hicache_load_back_tokens_total INTEGER, collector_status TEXT NOT NULL DEFAULT 'ok', cards_json TEXT NOT NULL DEFAULT '[]', PRIMARY KEY (node_id, ts_ns)) WITHOUT ROWID;
+CREATE TABLE mirror_service_telemetry_rollup (granularity TEXT NOT NULL, service_id TEXT NOT NULL, bucket_ts_ns INTEGER NOT NULL, sample_count INTEGER NOT NULL DEFAULT 0, member_node_count INTEGER NOT NULL DEFAULT 0, allocated_card_count INTEGER NOT NULL DEFAULT 0, attribution_basis TEXT NOT NULL DEFAULT 'whole_member_nodes', hbm_peak_pct_avg REAL, hbm_peak_pct_max REAL, card_util_avg_pct_avg REAL, card_util_avg_pct_max REAL, engine_kv_cache_usage_pct_avg REAL, engine_kv_cache_usage_pct_max REAL, engine_cache_hit_rate_avg REAL, engine_running_requests_avg REAL, engine_running_requests_max REAL, engine_queue_depth_max INTEGER, engine_retracted_delta INTEGER NOT NULL DEFAULT 0, error_samples INTEGER NOT NULL DEFAULT 0, role_breakdown_json TEXT NOT NULL DEFAULT '{}', PRIMARY KEY (granularity, service_id, bucket_ts_ns)) WITHOUT ROWID;
+CREATE TABLE mirror_service_telemetry_snapshot (service_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_highlight_windows (window_id TEXT PRIMARY KEY, start_ts_ns INTEGER NOT NULL, end_ts_ns INTEGER NOT NULL, payload_json TEXT NOT NULL);
+CREATE TABLE mirror_observability_events (event_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, severity TEXT NOT NULL DEFAULT 'info', node_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
+CREATE TABLE mirror_linked_experiments (record_key TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
+CREATE INDEX idx_m_rollup_node ON mirror_telemetry_rollup(granularity, node_id, bucket_ts_ns);
+CREATE INDEX idx_m_raw_node ON mirror_telemetry_raw(node_id, ts_ns);
+CREATE INDEX idx_m_svc_rollup ON mirror_service_telemetry_rollup(granularity, service_id, bucket_ts_ns);
+CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
+CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
+"""
+
+
+def _jloads(raw: str | None, fallback: Any) -> Any:
+    if not raw:
+        return fallback
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return fallback
+
+
+def _jdumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _downsample(rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    cap = max(1, int(limit))
+    if len(rows) <= cap:
+        return rows
+    if cap == 1:
+        return [rows[-1]]
+    step = (len(rows) - 1) / (cap - 1)
+    return [rows[int(round(i * step))] for i in range(cap)]
+
+
+class SqliteOfflineSnapshotStore:
+    """Catalog in control-plane DB + isolated per-snapshot read-only SQLite mirrors."""
+
+    def __init__(self, *, catalog_db_path: Path | str, state_dir: Path | str) -> None:
+        self._catalog_db = Path(catalog_db_path)
+        self._state_dir = Path(state_dir)
+        self._mirrors_root = (self._state_dir / "offline_snapshots").resolve()
+        self._mirrors_root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+
+    @property
+    def mirrors_root(self) -> Path:
+        return self._mirrors_root
+
+    @contextmanager
+    def _catalog_conn(self) -> Iterator[sqlite3.Connection]:
+        conn = sqlite3.connect(str(self._catalog_db), timeout=30.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA busy_timeout = 5000;")
+        try:
+            with conn:
+                yield conn
+        finally:
+            conn.close()
+
+    @contextmanager
+    def _mirror_ro_conn(self, snapshot_id: str) -> Iterator[tuple[sqlite3.Connection, dict[str, Any]]]:
+        meta = self.get_snapshot(snapshot_id)
+        db_path = (self._state_dir / str(meta["db_relpath"])).resolve()
+        if not db_path.is_relative_to(self._mirrors_root) or not db_path.is_file():
+            raise OfflineSnapshotNotFoundError(f"Offline snapshot mirror DB missing: {snapshot_id}")
+        uri = f"file:{db_path.as_posix()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True, timeout=15.0, check_same_thread=False)
+        conn.row_factory = sqlite3.Row
+        try:
+            yield conn, meta
+        finally:
+            conn.close()
+
+    def _row_to_meta(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "snapshot_id": str(row["snapshot_id"]),
+            "display_name": str(row["display_name"]),
+            "source_cluster": str(row["source_cluster"]),
+            "captured_at": str(row["captured_at"]),
+            "window_start_ns": int(row["window_start_ns"]),
+            "window_end_ns": int(row["window_end_ns"]),
+            "window_start": ns_to_iso(int(row["window_start_ns"])),
+            "window_end": ns_to_iso(int(row["window_end_ns"])),
+            "data_min_ts_ns": int(row["data_min_ts_ns"]),
+            "data_max_ts_ns": int(row["data_max_ts_ns"]),
+            "data_min_at": ns_to_iso(int(row["data_min_ts_ns"])),
+            "data_max_at": ns_to_iso(int(row["data_max_ts_ns"])),
+            "sensitivity_mode": str(row["sensitivity_mode"]),
+            "contains_real_ips": bool(int(row["contains_real_ips"])),
+            "filter_summary": _jloads(row["filter_summary_json"], {}),
+            "stats": _jloads(row["stats_json"], {}),
+            "archive_sha256": str(row["archive_sha256"]),
+            "source_filename": str(row["source_filename"]),
+            "db_relpath": str(row["db_relpath"]),
+            "size_bytes": int(row["size_bytes"]),
+            "imported_by": str(row["imported_by"]),
+            "imported_at": str(row["imported_at"]),
+            "notes": str(row["notes"]),
+            "data_scope": "offline_snapshot",
+            "readonly": True,
+        }
+
+    def _wrap(self, snapshot_id: str, payload: Mapping[str, Any]) -> dict[str, Any]:
+        return {"data_scope": "offline_snapshot", "snapshot_id": snapshot_id, "readonly": True, **dict(payload)}
+
+    # --- Catalog CRUD ---
+
+    def list_snapshots(self) -> list[dict[str, Any]]:
+        with self._catalog_conn() as conn:
+            rows = conn.execute("SELECT * FROM offline_snapshots ORDER BY imported_at DESC").fetchall()
+            return [self._row_to_meta(r) for r in rows]
+
+    def get_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        with self._catalog_conn() as conn:
+            row = conn.execute("SELECT * FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,)).fetchone()
+            if row is None:
+                raise OfflineSnapshotNotFoundError(f"Offline snapshot not found: {snapshot_id}")
+            return self._row_to_meta(row)
+
+    def find_by_archive_sha256(self, archive_sha256: str) -> dict[str, Any] | None:
+        with self._catalog_conn() as conn:
+            row = conn.execute(
+                "SELECT * FROM offline_snapshots WHERE archive_sha256 = ? ORDER BY imported_at DESC LIMIT 1",
+                (archive_sha256,),
+            ).fetchone()
+            return self._row_to_meta(row) if row is not None else None
+
+    def update_snapshot_meta(
+        self,
+        snapshot_id: str,
+        *,
+        display_name: str | None = None,
+        notes: str | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_snapshot(snapshot_id)
+        new_name = str(display_name).strip() if display_name is not None and str(display_name).strip() else current["display_name"]
+        new_notes = str(notes) if notes is not None else current["notes"]
+        with self._lock, self._catalog_conn() as conn:
+            conn.execute(
+                "UPDATE offline_snapshots SET display_name = ?, notes = ? WHERE snapshot_id = ?",
+                (new_name, new_notes, snapshot_id),
+            )
+        return self.get_snapshot(snapshot_id)
+
+    def delete_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        meta = self.get_snapshot(snapshot_id)
+        target_dir = (self._mirrors_root / snapshot_id).resolve()
+        with self._lock, self._catalog_conn() as conn:
+            conn.execute("DELETE FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,))
+        if target_dir.is_relative_to(self._mirrors_root) and target_dir != self._mirrors_root and target_dir.exists():
+            shutil.rmtree(target_dir, ignore_errors=False)
+        return {"deleted": True, "snapshot_id": snapshot_id, "display_name": meta["display_name"]}
+
+    # --- Atomic Mirror Creation ---
+
+    def create_snapshot_from_parsed(
+        self,
+        *,
+        snapshot_id: str,
+        manifest: Mapping[str, Any],
+        archive_sha256: str,
+        source_filename: str,
+        imported_by: str,
+        nodes: Sequence[Mapping[str, Any]],
+        runtime_snapshots: Sequence[Mapping[str, Any]],
+        services: Sequence[Mapping[str, Any]],
+        service_snapshots: Sequence[Mapping[str, Any]],
+        node_topologies: Sequence[Mapping[str, Any]],
+        topology_revisions: Sequence[Mapping[str, Any]],
+        topology_changes: Sequence[Mapping[str, Any]],
+        global_topology: Mapping[str, Any],
+        rollup_rows: Sequence[Mapping[str, Any]],
+        raw_rows: Sequence[Mapping[str, Any]],
+        service_rollup_rows: Sequence[Mapping[str, Any]],
+        highlight_windows: Sequence[Mapping[str, Any]],
+        events: Sequence[Mapping[str, Any]],
+        linked_experiments: Sequence[Mapping[str, Any]],
+        analysis_summary: Mapping[str, Any],
+        display_name_override: str = "",
+        source_cluster_override: str = "",
+        notes: str = "",
+    ) -> dict[str, Any]:
+        snap_dir = (self._mirrors_root / snapshot_id).resolve()
+        if not snap_dir.is_relative_to(self._mirrors_root):
+            raise ValueError(f"Unsafe snapshot_id path: {snapshot_id!r}")
+        snap_dir.mkdir(parents=True, exist_ok=True)
+        tmp_db = snap_dir / "mirror.db.tmp"
+        final_db = snap_dir / "mirror.db"
+        if tmp_db.exists():
+            tmp_db.unlink()
+
+        conn = sqlite3.connect(str(tmp_db), timeout=30.0)
+        try:
+            conn.execute("PRAGMA journal_mode = DELETE;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
+            conn.executescript(_MIRROR_DDL)
+            with conn:
+                conn.executemany(
+                    "INSERT INTO mirror_meta(key, value_json) VALUES (?, ?)",
+                    [
+                        ("manifest", _jdumps(dict(manifest))),
+                        ("analysis_summary", _jdumps(dict(analysis_summary))),
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_nodes(node_id, payload_json) VALUES (?, ?)",
+                    [(str(n.get("node_id") or ""), _jdumps(dict(n))) for n in nodes if n.get("node_id")],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_node_runtime_snapshot(node_id, ts_ns, payload_json) VALUES (?, ?, ?)",
+                    [
+                        (str(r.get("node_id") or ""), int(r.get("ts_ns") or 0), _jdumps(dict(r)))
+                        for r in runtime_snapshots
+                        if r.get("node_id")
+                    ],
+                )
+                svc_member_rows = []
+                for s in services:
+                    sid = str(s.get("service_id") or "")
+                    if not sid:
+                        continue
+                    conn.execute(
+                        "INSERT OR REPLACE INTO mirror_services(service_id, payload_json) VALUES (?, ?)",
+                        (sid, _jdumps(dict(s))),
+                    )
+                    for m in s.get("members") or ():
+                        if isinstance(m, Mapping):
+                            svc_member_rows.append(
+                                (sid, str(m.get("node_id") or ""), str(m.get("instance_id") or ""), str(m.get("role") or "unified"), _jdumps(dict(m)))
+                            )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_service_members(service_id, node_id, instance_id, role, payload_json) VALUES (?, ?, ?, ?, ?)",
+                    svc_member_rows,
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_service_telemetry_snapshot(service_id, payload_json) VALUES (?, ?)",
+                    [
+                        (str(r.get("service_id") or ""), _jdumps(dict(r)))
+                        for r in service_snapshots
+                        if r.get("service_id")
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_node_topologies(node_id, payload_json) VALUES (?, ?)",
+                    [
+                        (str(t.get("node_id") or ""), _jdumps(dict(t)))
+                        for t in node_topologies
+                        if t.get("node_id")
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_topology_revisions(revision_id, node_id, revision_no, payload_json) VALUES (?, ?, ?, ?)",
+                    [
+                        (str(r.get("revision_id") or f"rev_{idx}"), str(r.get("node_id") or ""), int(r.get("revision_no") or 1), _jdumps(dict(r)))
+                        for idx, r in enumerate(topology_revisions)
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_topology_changes(event_id, ts, node_id, payload_json) VALUES (?, ?, ?, ?)",
+                    [
+                        (str(c.get("event_id") or f"tc_{idx}"), str(c.get("ts") or ""), str(c.get("node_id") or ""), _jdumps(dict(c)))
+                        for idx, c in enumerate(topology_changes)
+                    ],
+                )
+                conn.execute(
+                    "INSERT INTO mirror_global_topology(id, payload_json) VALUES (1, ?)",
+                    (_jdumps(dict(global_topology)),),
+                )
+                conn.executemany(
+                    """INSERT OR REPLACE INTO mirror_telemetry_rollup (
+                        granularity, node_id, bucket_ts_ns, sample_count, hbm_peak_pct_avg, hbm_peak_pct_max, hbm_peak_pct_min,
+                        hbm_used_gib_avg, hbm_used_gib_max, card_util_avg_pct_avg, card_util_avg_pct_max, card_util_imbalance_pct_max,
+                        card_temp_max_c_max, card_power_total_w_avg, card_power_total_w_max, host_ram_pct_avg, host_ram_pct_max,
+                        cpu_util_pct_avg, cpu_util_pct_max, engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max,
+                        engine_cache_hit_rate_avg, engine_queue_depth_max, engine_running_requests_avg, engine_running_requests_max,
+                        engine_retracted_delta, error_samples
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    [
+                        (
+                            str(r.get("granularity") or "15m"), str(r.get("node_id") or ""), int(r.get("bucket_ts_ns") or 0),
+                            int(r.get("sample_count") or 0), r.get("hbm_peak_pct_avg"), r.get("hbm_peak_pct_max"),
+                            r.get("hbm_peak_pct_min"), r.get("hbm_used_gib_avg"), r.get("hbm_used_gib_max"),
+                            r.get("card_util_avg_pct_avg"), r.get("card_util_avg_pct_max"), r.get("card_util_imbalance_pct_max"),
+                            r.get("card_temp_max_c_max"), r.get("card_power_total_w_avg"), r.get("card_power_total_w_max"),
+                            r.get("host_ram_pct_avg"), r.get("host_ram_pct_max"), r.get("cpu_util_pct_avg"), r.get("cpu_util_pct_max"),
+                            r.get("engine_kv_cache_usage_pct_avg"), r.get("engine_kv_cache_usage_pct_max"),
+                            r.get("engine_cache_hit_rate_avg"), r.get("engine_queue_depth_max"),
+                            r.get("engine_running_requests_avg"), r.get("engine_running_requests_max"),
+                            int(r.get("engine_retracted_delta") or 0), int(r.get("error_samples") or 0),
+                        )
+                        for r in rollup_rows
+                        if r.get("node_id")
+                    ],
+                )
+                conn.executemany(
+                    """INSERT OR REPLACE INTO mirror_telemetry_raw (
+                        node_id, ts_ns, vendor, source_mode, run_id, hbm_used_gib, hbm_total_gib, hbm_peak_pct,
+                        card_util_avg_pct, card_util_imbalance_pct, card_temp_max_c, card_power_total_w, host_ram_pct,
+                        cpu_util_pct, engine_retracted_total, engine_cache_hit_rate, engine_queue_depth,
+                        engine_running_requests, engine_kv_cache_usage_pct, engine_queue_time_avg_ms,
+                        engine_prefill_time_avg_ms, engine_decode_time_avg_ms, engine_hicache_host_used_tokens,
+                        engine_hicache_load_back_tokens_total, collector_status, cards_json
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    [
+                        (
+                            str(r.get("node_id") or ""), int(r.get("ts_ns") or 0), str(r.get("vendor") or "hygon"),
+                            str(r.get("source_mode") or "idle"), r.get("run_id"), r.get("hbm_used_gib"), r.get("hbm_total_gib"),
+                            r.get("hbm_peak_pct"), r.get("card_util_avg_pct"), r.get("card_util_imbalance_pct"),
+                            r.get("card_temp_max_c"), r.get("card_power_total_w"), r.get("host_ram_pct"), r.get("cpu_util_pct"),
+                            r.get("engine_retracted_total"), r.get("engine_cache_hit_rate"), r.get("engine_queue_depth"),
+                            r.get("engine_running_requests"), r.get("engine_kv_cache_usage_pct"), r.get("engine_queue_time_avg_ms"),
+                            r.get("engine_prefill_time_avg_ms"), r.get("engine_decode_time_avg_ms"),
+                            r.get("engine_hicache_host_used_tokens"), r.get("engine_hicache_load_back_tokens_total"),
+                            str(r.get("collector_status") or "ok"), _jdumps(r.get("cards") or []),
+                        )
+                        for r in raw_rows
+                        if r.get("node_id")
+                    ],
+                )
+                conn.executemany(
+                    """INSERT OR REPLACE INTO mirror_service_telemetry_rollup (
+                        granularity, service_id, bucket_ts_ns, sample_count, member_node_count, allocated_card_count,
+                        attribution_basis, hbm_peak_pct_avg, hbm_peak_pct_max, card_util_avg_pct_avg, card_util_avg_pct_max,
+                        engine_kv_cache_usage_pct_avg, engine_kv_cache_usage_pct_max, engine_cache_hit_rate_avg,
+                        engine_running_requests_avg, engine_running_requests_max, engine_queue_depth_max,
+                        engine_retracted_delta, error_samples, role_breakdown_json
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    [
+                        (
+                            str(r.get("granularity") or "15m"), str(r.get("service_id") or ""), int(r.get("bucket_ts_ns") or 0),
+                            int(r.get("sample_count") or 0), int(r.get("member_node_count") or 0),
+                            int(r.get("allocated_card_count") or 0), str(r.get("attribution_basis") or "whole_member_nodes"),
+                            r.get("hbm_peak_pct_avg"), r.get("hbm_peak_pct_max"), r.get("card_util_avg_pct_avg"),
+                            r.get("card_util_avg_pct_max"), r.get("engine_kv_cache_usage_pct_avg"),
+                            r.get("engine_kv_cache_usage_pct_max"), r.get("engine_cache_hit_rate_avg"),
+                            r.get("engine_running_requests_avg"), r.get("engine_running_requests_max"),
+                            r.get("engine_queue_depth_max"), int(r.get("engine_retracted_delta") or 0),
+                            int(r.get("error_samples") or 0), _jdumps(r.get("role_breakdown") or {}),
+                        )
+                        for r in service_rollup_rows
+                        if r.get("service_id")
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_highlight_windows(window_id, start_ts_ns, end_ts_ns, payload_json) VALUES (?, ?, ?, ?)",
+                    [
+                        (str(w.get("window_id") or f"hw_{idx}"), int(w.get("start_ts_ns") or 0), int(w.get("end_ts_ns") or 0), _jdumps(dict(w)))
+                        for idx, w in enumerate(highlight_windows)
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_observability_events(event_id, ts_ns, severity, node_id, payload_json) VALUES (?, ?, ?, ?, ?)",
+                    [
+                        (str(e.get("event_id") or f"ev_{idx}"), int(e.get("ts_ns") or 0), str(e.get("severity") or "info"), str(e.get("node_id") or ""), _jdumps(dict(e)))
+                        for idx, e in enumerate(events)
+                    ],
+                )
+                conn.executemany(
+                    "INSERT OR REPLACE INTO mirror_linked_experiments(record_key, experiment_id, run_id, payload_json) VALUES (?, ?, ?, ?)",
+                    [
+                        (f"{x.get('experiment_id', '')}:{x.get('run_id', '')}:{idx}", str(x.get("experiment_id") or ""), str(x.get("run_id") or ""), _jdumps(dict(x)))
+                        for idx, x in enumerate(linked_experiments)
+                    ],
+                )
+        except Exception:
+            conn.close()
+            shutil.rmtree(snap_dir, ignore_errors=True)
+            raise
+        finally:
+            conn.close()
+
+        os.replace(tmp_db, final_db)
+        size_bytes = final_db.stat().st_size
+        db_relpath = final_db.relative_to(self._state_dir).as_posix()
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        source_cluster = (source_cluster_override or str(manifest.get("source_cluster") or "production")).strip()
+        display_name = (
+            display_name_override
+            or str(manifest.get("display_name") or "").strip()
+            or f"{source_cluster} · {str(manifest.get('generated_at') or now_iso)[:10]}"
+        )
+        counts = dict(manifest.get("counts") or {})
+        stats = {
+            **counts,
+            "summary": dict(analysis_summary),
+        }
+        with self._lock, self._catalog_conn() as cconn:
+            cconn.execute(
+                """INSERT INTO offline_snapshots (
+                    snapshot_id, display_name, source_cluster, captured_at,
+                    window_start_ns, window_end_ns, data_min_ts_ns, data_max_ts_ns,
+                    sensitivity_mode, contains_real_ips, filter_summary_json, stats_json,
+                    archive_sha256, source_filename, db_relpath, size_bytes,
+                    imported_by, imported_at, notes
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                (
+                    snapshot_id, display_name, source_cluster, str(manifest.get("generated_at") or ""),
+                    int(manifest.get("window_start_ns") or 0), int(manifest.get("window_end_ns") or 0),
+                    int(manifest.get("data_min_ts_ns") or 0), int(manifest.get("data_max_ts_ns") or 0),
+                    str(manifest.get("sensitivity_mode") or "internal_raw"),
+                    1 if manifest.get("contains_real_ips", True) else 0,
+                    _jdumps(manifest.get("filter_stats") or {}),
+                    _jdumps(stats), archive_sha256, source_filename, db_relpath, size_bytes,
+                    imported_by, now_iso, notes,
+                ),
+            )
+        return self.get_snapshot(snapshot_id)
+
+    # --- Read-Only Query APIs (Anchor timeline to snapshot data_max_ts_ns!) ---
+
+    def _resolve_anchor_bounds(
+        self,
+        meta: Mapping[str, Any],
+        window: str,
+        since_ts_ns: int | None,
+        until_ts_ns: int | None,
+    ) -> tuple[int, int]:
+        d_min = int(meta.get("data_min_ts_ns") or 0)
+        d_max = int(meta.get("data_max_ts_ns") or 0)
+        w_start = int(meta.get("window_start_ns") or d_min)
+        w_end = int(meta.get("window_end_ns") or d_max)
+        eff_until = int(until_ts_ns) if until_ts_ns is not None else (d_max or w_end)
+        if since_ts_ns is not None:
+            return int(since_ts_ns), eff_until
+        key = str(window or "all").strip().lower()
+        if key == "all" or key not in _WINDOW_SEC_MAP:
+            return (d_min or w_start), eff_until
+        return max(d_min or 0, eff_until - _WINDOW_SEC_MAP[key] * _NS_PER_SEC), eff_until
+
+    def get_overview(self, snapshot_id: str) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, meta):
+            summary_row = conn.execute("SELECT value_json FROM mirror_meta WHERE key = 'analysis_summary'").fetchone()
+            summary = _jloads(summary_row["value_json"], {}) if summary_row else {}
+            windows = [
+                _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT payload_json FROM mirror_highlight_windows ORDER BY start_ts_ns ASC").fetchall()
+            ]
+            return self._wrap(
+                snapshot_id,
+                {"snapshot": meta, "analysis_summary": summary, "highlight_windows": windows},
+            )
+
+    def list_nodes(self, snapshot_id: str) -> list[dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute("SELECT payload_json FROM mirror_nodes ORDER BY node_id ASC").fetchall()
+            rt_map = {
+                str(r["node_id"]): _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT node_id, payload_json FROM mirror_node_runtime_snapshot").fetchall()
+            }
+            out = []
+            for r in rows:
+                nd = _jloads(r["payload_json"], {})
+                nid = str(nd.get("node_id") or "")
+                rt = rt_map.get(nid)
+                if rt:
+                    nd["runtime_summary"] = rt.get("health_summary") or {}
+                    nd["models"] = rt.get("models") or []
+                nd["data_scope"] = "offline_snapshot"
+                nd["readonly"] = True
+                out.append(nd)
+            return out
+
+    def get_node_observability(self, snapshot_id: str, node_id: str) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            nrow = conn.execute("SELECT payload_json FROM mirror_nodes WHERE node_id = ?", (node_id,)).fetchone()
+            if nrow is None:
+                raise KeyError(f"Offline node not found: {node_id}")
+            rtrow = conn.execute("SELECT payload_json FROM mirror_node_runtime_snapshot WHERE node_id = ?", (node_id,)).fetchone()
+            rt = _jloads(rtrow["payload_json"], {}) if rtrow else {}
+            windows = [
+                _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT payload_json FROM mirror_highlight_windows ORDER BY start_ts_ns ASC").fetchall()
+            ]
+            return self._wrap(
+                snapshot_id,
+                {
+                    "node": _jloads(nrow["payload_json"], {}),
+                    "runtime": rt,
+                    "highlight_windows": windows,
+                },
+            )
+
+    def query_node_telemetry(
+        self,
+        snapshot_id: str,
+        node_id: str,
+        *,
+        window: str = "all",
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        granularity: str = "auto",
+        limit: int = 360,
+    ) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, meta):
+            s_ns, u_ns = self._resolve_anchor_bounds(meta, window, since_ts_ns, until_ts_ns)
+            req_g = str(granularity or "auto").strip().lower()
+            span = max(0, u_ns - s_ns)
+            order = (req_g,) if req_g in ("raw", "1m", "15m") else (
+                ("raw", "1m", "15m") if span <= 6 * 3600 * _NS_PER_SEC else (("1m", "15m", "raw") if span <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m", "raw"))
+            )
+            chosen = order[0]
+            rows: list[dict[str, Any]] = []
+            for cand in order:
+                if cand == "raw":
+                    db_rows = conn.execute(
+                        "SELECT * FROM mirror_telemetry_raw WHERE node_id = ? AND ts_ns >= ? AND ts_ns <= ? ORDER BY ts_ns ASC",
+                        (node_id, s_ns, u_ns),
+                    ).fetchall()
+                    if db_rows:
+                        chosen = "raw"
+                        rows = [{**dict(r), "cards": _jloads(r["cards_json"], [])} for r in db_rows]
+                        break
+                else:
+                    db_rows = conn.execute(
+                        "SELECT * FROM mirror_telemetry_rollup WHERE granularity = ? AND node_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? ORDER BY bucket_ts_ns ASC",
+                        (cand, node_id, s_ns, u_ns),
+                    ).fetchall()
+                    if db_rows:
+                        chosen = cand
+                        rows = [dict(r) for r in db_rows]
+                        break
+            total = len(rows)
+            return self._wrap(
+                snapshot_id,
+                {
+                    "node_id": node_id,
+                    "granularity": chosen,
+                    "window": window,
+                    "since_ts_ns": s_ns,
+                    "until_ts_ns": u_ns,
+                    "total_points": total,
+                    "points": _downsample(rows, limit),
+                },
+            )
+
+    def list_services(self, snapshot_id: str) -> list[dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute("SELECT payload_json FROM mirror_services ORDER BY service_id ASC").fetchall()
+            snap_map = {
+                str(r["service_id"]): _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT service_id, payload_json FROM mirror_service_telemetry_snapshot").fetchall()
+            }
+            out = []
+            for r in rows:
+                sd = _jloads(r["payload_json"], {})
+                sid = str(sd.get("service_id") or "")
+                if sid in snap_map:
+                    sd["telemetry_snapshot"] = snap_map[sid]
+                sd["data_scope"] = "offline_snapshot"
+                sd["readonly"] = True
+                out.append(sd)
+            return out
+
+    def get_service(self, snapshot_id: str, service_id: str) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            row = conn.execute("SELECT payload_json FROM mirror_services WHERE service_id = ?", (service_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Offline service not found: {service_id}")
+            srow = conn.execute("SELECT payload_json FROM mirror_service_telemetry_snapshot WHERE service_id = ?", (service_id,)).fetchone()
+            return self._wrap(
+                snapshot_id,
+                {
+                    "service": _jloads(row["payload_json"], {}),
+                    "telemetry_snapshot": _jloads(srow["payload_json"], {}) if srow else {},
+                },
+            )
+
+    def query_service_telemetry(
+        self,
+        snapshot_id: str,
+        service_id: str,
+        *,
+        window: str = "all",
+        since_ts_ns: int | None = None,
+        until_ts_ns: int | None = None,
+        granularity: str = "auto",
+        limit: int = 360,
+    ) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, meta):
+            s_ns, u_ns = self._resolve_anchor_bounds(meta, window, since_ts_ns, until_ts_ns)
+            req_g = str(granularity or "auto").strip().lower()
+            order = (req_g,) if req_g in ("1m", "15m") else (("1m", "15m") if (u_ns - s_ns) <= 7 * 86400 * _NS_PER_SEC else ("15m", "1m"))
+            chosen = order[0]
+            rows: list[dict[str, Any]] = []
+            for cand in order:
+                db_rows = conn.execute(
+                    "SELECT * FROM mirror_service_telemetry_rollup WHERE granularity = ? AND service_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? ORDER BY bucket_ts_ns ASC",
+                    (cand, service_id, s_ns, u_ns),
+                ).fetchall()
+                if db_rows:
+                    chosen = cand
+                    rows = [{**dict(r), "role_breakdown": _jloads(r["role_breakdown_json"], {})} for r in db_rows]
+                    break
+            return self._wrap(
+                snapshot_id,
+                {
+                    "service_id": service_id,
+                    "granularity": chosen,
+                    "window": window,
+                    "since_ts_ns": s_ns,
+                    "until_ts_ns": u_ns,
+                    "total_points": len(rows),
+                    "points": _downsample(rows, limit),
+                },
+            )
+
+    def get_global_topology(self, snapshot_id: str) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            row = conn.execute("SELECT payload_json FROM mirror_global_topology WHERE id = 1").fetchone()
+            return self._wrap(snapshot_id, _jloads(row["payload_json"], {}) if row else {})
+
+    def get_node_topology(self, snapshot_id: str, node_id: str) -> dict[str, Any]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            row = conn.execute("SELECT payload_json FROM mirror_node_topologies WHERE node_id = ?", (node_id,)).fetchone()
+            if row is None:
+                raise KeyError(f"Offline node topology not found: {node_id}")
+            revs = [
+                _jloads(r["payload_json"], {})
+                for r in conn.execute("SELECT payload_json FROM mirror_topology_revisions WHERE node_id = ? ORDER BY revision_no DESC LIMIT 50", (node_id,)).fetchall()
+            ]
+            return self._wrap(snapshot_id, {"node_id": node_id, "topology": _jloads(row["payload_json"], {}), "revisions": revs})
+
+    def list_topology_changes(self, snapshot_id: str, *, node_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            if node_id:
+                rows = conn.execute("SELECT payload_json FROM mirror_topology_changes WHERE node_id = ? ORDER BY ts DESC LIMIT ?", (node_id, max(1, min(500, limit)))).fetchall()
+            else:
+                rows = conn.execute("SELECT payload_json FROM mirror_topology_changes ORDER BY ts DESC LIMIT ?", (max(1, min(500, limit)),)).fetchall()
+            return [_jloads(r["payload_json"], {}) for r in rows]
+
+    def list_events(self, snapshot_id: str, *, node_id: str | None = None, severity: str | None = None, limit: int = 200) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if node_id:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if severity:
+            clauses.append("severity = ?")
+            params.append(severity.lower())
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        params.append(max(1, min(1000, limit)))
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute(f"SELECT payload_json FROM mirror_observability_events {where} ORDER BY ts_ns DESC LIMIT ?", params).fetchall()
+            return [_jloads(r["payload_json"], {}) for r in rows]
+
+    def list_linked_experiments(self, snapshot_id: str) -> list[dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute("SELECT payload_json FROM mirror_linked_experiments ORDER BY experiment_id ASC, run_id ASC").fetchall()
+            return [_jloads(r["payload_json"], {}) for r in rows]
+
+    def _agg_node_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute(
+                """SELECT node_id, AVG(hbm_peak_pct_avg) AS hbm_avg, MAX(hbm_peak_pct_max) AS hbm_max,
+                   AVG(card_util_avg_pct_avg) AS util_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
+                   SUM(engine_retracted_delta) AS ret_sum
+                   FROM mirror_telemetry_rollup WHERE granularity = '15m' GROUP BY node_id"""
+            ).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    """SELECT node_id, AVG(hbm_peak_pct_avg) AS hbm_avg, MAX(hbm_peak_pct_max) AS hbm_max,
+                       AVG(card_util_avg_pct_avg) AS util_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
+                       SUM(engine_retracted_delta) AS ret_sum
+                       FROM mirror_telemetry_rollup GROUP BY node_id"""
+                ).fetchall()
+            return {
+                str(r["node_id"]): {
+                    "hbm_peak_avg": round(float(r["hbm_avg"]), 2) if r["hbm_avg"] is not None else None,
+                    "hbm_peak_max": round(float(r["hbm_max"]), 2) if r["hbm_max"] is not None else None,
+                    "card_util_avg": round(float(r["util_avg"]), 2) if r["util_avg"] is not None else None,
+                    "kv_cache_avg": round(float(r["kv_avg"]), 2) if r["kv_avg"] is not None else None,
+                    "retracted_sum": int(r["ret_sum"] or 0),
+                }
+                for r in rows
+            }
+
+    def _agg_service_stats(self, snapshot_id: str) -> dict[str, dict[str, Any]]:
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            rows = conn.execute(
+                """SELECT service_id, AVG(hbm_peak_pct_avg) AS hbm_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
+                   AVG(engine_cache_hit_rate_avg) AS hit_avg, AVG(engine_running_requests_avg) AS req_avg,
+                   MAX(engine_queue_depth_max) AS q_max, SUM(engine_retracted_delta) AS ret_sum
+                   FROM mirror_service_telemetry_rollup WHERE granularity = '15m' GROUP BY service_id"""
+            ).fetchall()
+            if not rows:
+                rows = conn.execute(
+                    """SELECT service_id, AVG(hbm_peak_pct_avg) AS hbm_avg, AVG(engine_kv_cache_usage_pct_avg) AS kv_avg,
+                       AVG(engine_cache_hit_rate_avg) AS hit_avg, AVG(engine_running_requests_avg) AS req_avg,
+                       MAX(engine_queue_depth_max) AS q_max, SUM(engine_retracted_delta) AS ret_sum
+                       FROM mirror_service_telemetry_rollup GROUP BY service_id"""
+                ).fetchall()
+            return {
+                str(r["service_id"]): {
+                    "hbm_peak_avg": round(float(r["hbm_avg"]), 2) if r["hbm_avg"] is not None else None,
+                    "kv_cache_avg": round(float(r["kv_avg"]), 2) if r["kv_avg"] is not None else None,
+                    "cache_hit_avg": round(float(r["hit_avg"]), 4) if r["hit_avg"] is not None else None,
+                    "running_req_avg": round(float(r["req_avg"]), 2) if r["req_avg"] is not None else None,
+                    "queue_depth_max": int(r["q_max"]) if r["q_max"] is not None else None,
+                    "retracted_sum": int(r["ret_sum"] or 0),
+                }
+                for r in rows
+            }
+
+    def compare_snapshots(self, left_id: str, right_id: str) -> dict[str, Any]:
+        left_meta = self.get_snapshot(left_id)
+        right_meta = self.get_snapshot(right_id)
+        return compute_snapshot_diff(
+            left_meta=left_meta,
+            right_meta=right_meta,
+            left_nodes=self.list_nodes(left_id),
+            right_nodes=self.list_nodes(right_id),
+            left_services=self.list_services(left_id),
+            right_services=self.list_services(right_id),
+            left_topo=self.get_global_topology(left_id),
+            right_topo=self.get_global_topology(right_id),
+            left_node_stats=self._agg_node_stats(left_id),
+            right_node_stats=self._agg_node_stats(right_id),
+            left_svc_stats=self._agg_service_stats(left_id),
+            right_svc_stats=self._agg_service_stats(right_id),
+        )

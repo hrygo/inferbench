@@ -278,6 +278,21 @@ function originBadgeHtml(exp) {
   return '<span class="badge badge--origin-local" title="本机控制面创建并执行的实验">本机</span>';
 }
 
+function renderLinkedOfflineMirrorBar(exp) {
+  const meta = exp && exp.import_meta && typeof exp.import_meta === "object" ? exp.import_meta : {};
+  const sid = String(meta.linked_offline_snapshot_id || "").trim();
+  if (!sid) return "";
+  const cluster = String(meta.linked_source_cluster || "离线镜像").trim();
+  return '<div class="detail-lineage-bar offline-link-bar">' +
+    '<span>已关联离线算力镜像（只读隔离）</span>' +
+    '<strong>' + esc(cluster) + ' · <code>' + esc(sid) + '</code></strong>' +
+    '<div class="offline-link-actions">' +
+      '<button class="btn btn--secondary btn--small" type="button" data-open-linked-mirror="' + esc(sid) + '" data-linked-view="offline-nodes">查看当时节点与指标</button>' +
+      '<button class="btn btn--ghost btn--small" type="button" data-open-linked-mirror="' + esc(sid) + '" data-linked-view="offline-topology">查看当时拓扑</button>' +
+    '</div>' +
+  '</div>';
+}
+
 function renderEnvKvEntries(obj, maxItems) {
   if (!obj || typeof obj !== "object") return "";
   const keys = Object.keys(obj).filter((k) => obj[k] !== null && obj[k] !== undefined && obj[k] !== "");

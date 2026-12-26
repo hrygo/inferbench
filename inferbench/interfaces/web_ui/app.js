@@ -151,6 +151,11 @@ function init() {
     if (typeof showConnectError === "function") showConnectError("会话已失效，请重新输入访问 Token。");
   });
 
+  if (typeof wireFleetExportUi === "function") wireFleetExportUi();
+  if (typeof wireOfflineSnapshotsUi === "function") wireOfflineSnapshotsUi();
+  if (typeof wireOfflineNodesUi === "function") wireOfflineNodesUi();
+  if (typeof wireOfflineServicesUi === "function") wireOfflineServicesUi();
+
   setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
   const savedToken = getToken();
   ui.tokenInput.value = savedToken;

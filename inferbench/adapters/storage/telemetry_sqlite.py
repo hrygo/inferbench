@@ -856,3 +856,110 @@ class SqliteTelemetryStore:
             except sqlite3.OperationalError:
                 pass
         return counts
+
+    # --- Read-Only Export Helpers (Fleet Snapshot Isolation) ---
+
+    def list_active_node_ids_in_window(self, since_ts_ns: int, until_ts_ns: int) -> set[str]:
+        """Return node IDs with at least one rollup, raw sample, or runtime snapshot in window."""
+        active: set[str] = set()
+        with self._connect() as conn:
+            for row in conn.execute(
+                "SELECT DISTINCT node_id FROM node_telemetry_rollup WHERE bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                (int(since_ts_ns), int(until_ts_ns)),
+            ):
+                active.add(str(row["node_id"]))
+            for row in conn.execute(
+                "SELECT DISTINCT node_id FROM node_telemetry_raw WHERE ts_ns >= ? AND ts_ns <= ?",
+                (int(since_ts_ns), int(until_ts_ns)),
+            ):
+                active.add(str(row["node_id"]))
+        return active
+
+    def query_rollup_rows_for_export(
+        self,
+        *,
+        granularity: str,
+        node_ids: Iterable[str],
+        since_ts_ns: int,
+        until_ts_ns: int,
+    ) -> list[dict[str, Any]]:
+        """Return ordered rollup dicts for the selected nodes and window."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        sql = (
+            "SELECT * FROM node_telemetry_rollup "
+            f"WHERE granularity = ? AND node_id IN ({placeholders}) "
+            "AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? "
+            "ORDER BY bucket_ts_ns ASC, node_id ASC"
+        )
+        params: list[Any] = [str(granularity), *ids, int(since_ts_ns), int(until_ts_ns)]
+        with self._connect() as conn:
+            return [dict(r) for r in conn.execute(sql, params).fetchall()]
+
+    def query_raw_rows_in_windows(
+        self,
+        *,
+        node_ids: Iterable[str],
+        windows: Iterable[tuple[int, int]],
+        max_rows: int = 200_000,
+    ) -> list[dict[str, Any]]:
+        """Return deduplicated raw 5s telemetry dicts falling inside any highlight window."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        win_list = [(int(s), int(e)) for s, e in windows if int(e) >= int(s)]
+        if not ids or not win_list:
+            return []
+        cap = max(1, int(max_rows))
+        placeholders = ",".join("?" for _ in ids)
+        seen: set[tuple[str, int]] = set()
+        out: list[dict[str, Any]] = []
+        with self._connect() as conn:
+            for start_ns, end_ns in win_list:
+                remaining = cap - len(out)
+                if remaining <= 0:
+                    break
+                sql = (
+                    "SELECT * FROM node_telemetry_raw "
+                    f"WHERE node_id IN ({placeholders}) AND ts_ns >= ? AND ts_ns <= ? "
+                    "ORDER BY ts_ns ASC, node_id ASC LIMIT ?"
+                )
+                params: list[Any] = [*ids, start_ns, end_ns, remaining]
+                for row in conn.execute(sql, params).fetchall():
+                    key = (str(row["node_id"]), int(row["ts_ns"]))
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    d = dict(row)
+                    d["cards"] = _safe_json_loads(d.pop("cards_json", "[]"), [])
+                    out.append(d)
+        out.sort(key=lambda r: (int(r["ts_ns"]), str(r["node_id"])))
+        return out
+
+    def query_events_for_export(
+        self,
+        *,
+        node_ids: Iterable[str],
+        since_ts_ns: int,
+        until_ts_ns: int,
+        limit: int = 20_000,
+    ) -> list[dict[str, Any]]:
+        """Return observability events for selected nodes (or cluster-wide empty node_id)."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        sql = (
+            "SELECT * FROM observability_events "
+            f"WHERE (node_id IN ({placeholders}) OR node_id = '') "
+            "AND ts_ns >= ? AND ts_ns <= ? "
+            "ORDER BY ts_ns ASC LIMIT ?"
+        )
+        params: list[Any] = [*ids, int(since_ts_ns), int(until_ts_ns), max(1, int(limit))]
+        with self._connect() as conn:
+            out: list[dict[str, Any]] = []
+            for row in conn.execute(sql, params).fetchall():
+                d = dict(row)
+                d["detail"] = _safe_json_loads(d.pop("detail_json", "{}"), {})
+                out.append(d)
+            return out

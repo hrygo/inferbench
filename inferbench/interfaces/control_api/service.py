@@ -73,6 +73,7 @@ from inferbench.domain.protocol import generate_id
 from inferbench.interfaces.composition import (
     build_export_scoped_bundle_use_case,
     build_fleet_observability_service,
+    build_fleet_snapshot_use_case,
     build_import_snapshot_bundle_use_case,
     build_telemetry_store,
 )
@@ -190,6 +191,20 @@ class ControlPlaneService:
             service_repo=self.service_repo,
         )
         self.importer = build_import_snapshot_bundle_use_case(self.repo, self.artifacts)
+        self.fleet_exports_dir = self.state_dir / "fleet_exports"
+        self.fleet_exports_dir.mkdir(parents=True, exist_ok=True)
+        self.fleet_snapshots = build_fleet_snapshot_use_case(
+            repo=self.repo,
+            telemetry_store=self.telemetry_store,
+            topology_service=self.topology,
+            service_registry=self.service_registry,
+            catalog_db_path=self.db_path,
+            state_dir=self.state_dir,
+            exports_dir=self.fleet_exports_dir,
+            experiment_exporter=self.exporter,
+            experiment_importer=self.importer,
+            event_callback=self._publish_event,
+        )
 
         self._lock = threading.RLock()
         self._event_hub = EventHub(maxlen=500)
@@ -2885,6 +2900,30 @@ class ControlPlaneService:
         self._publish_event({"type": "export_created", "export_id": manifest.export_id, "filename": archive_path.name})
         return dict(rec)
 
+    def _has_matching_preflight_only(self, scope: ExportScope) -> bool:
+        """Allow exporting a node's S0 preflight archive when only node_ids is specified."""
+        if not scope.node_ids:
+            return False
+        if (
+            scope.experiment_ids
+            or scope.study_ids
+            or scope.since
+            or scope.until
+            or scope.recent_days is not None
+            or scope.origin
+            or scope.statuses
+            or scope.include_study_arms is not None
+        ):
+            return False
+        pf_dir = Path(self.artifacts_dir) / "_preflight"
+        if not pf_dir.is_dir():
+            return False
+        wanted = {n.lower() for n in scope.node_ids}
+        return any(
+            any(f.name.lower().startswith(f"{nid}_") for nid in wanted)
+            for f in pf_dir.glob("*_raw.tar.gz")
+        )
+
     def create_export(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
         scope, matched_exps, matched_runs, has_filter, unrun_count = self._resolve_export_scope(payload)
         if bool(payload.get("dry_run")):
@@ -2909,14 +2948,14 @@ class ControlPlaneService:
                 "study_ids": list(scope.study_ids),
                 "resolved_scope": scope.to_dict(),
             }
-        if has_filter and not matched_runs:
+        if has_filter and not matched_runs and not self._has_matching_preflight_only(scope):
             raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
         return self._execute_export_resolved(scope, matched_exps, matched_runs, actor=actor)
 
     def create_export_async(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
         # Validate scope upfront so invalid study_ids / filters / empty matches return 400/404 immediately.
         scope, matched_exps, matched_runs, has_filter, _unrun = self._resolve_export_scope(payload)
-        if has_filter and not matched_runs:
+        if has_filter and not matched_runs and not self._has_matching_preflight_only(scope):
             raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
         export_id = generate_id("expjob")
         rec: dict[str, Any] = {

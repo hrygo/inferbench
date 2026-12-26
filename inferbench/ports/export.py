@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
@@ -116,4 +117,5 @@ class BundleImporterPort(Protocol):
         import_id: str | None = None,
         conflict_policy: str = "skip",
         source_filename: str = "",
+        extra_import_meta: Mapping[str, Any] | None = None,
     ) -> SnapshotImportResult: ...

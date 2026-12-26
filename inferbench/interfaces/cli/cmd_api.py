@@ -8,6 +8,11 @@ import os
 import sys
 from pathlib import Path
 
+from inferbench.interfaces.cli.cmd_api_offline import (
+    OFFLINE_API_ACTIONS,
+    dispatch_offline_api,
+    register_offline_api_subparsers,
+)
 from inferbench.interfaces.cli.cmd_api_study import (
     STUDY_API_ACTIONS,
     dispatch_study_api,
@@ -86,6 +91,10 @@ def cmd_api(args: argparse.Namespace) -> int:
             warn_version = getattr(client, "warn_if_version_mismatch", None)
             if callable(warn_version):
                 warn_version()
+        if action in OFFLINE_API_ACTIONS:
+            payload, rc = dispatch_offline_api(client, args)
+            _print_json(payload)
+            return rc
         if action in UPGRADE_API_ACTIONS:
             payload, rc = dispatch_upgrade_api(client, args)
             _print_json(payload)
@@ -735,4 +744,5 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_imp.add_argument("--filename", default="")
     p_api_imp.set_defaults(func=cmd_api)
     register_upgrade_api_subparsers(api_sub, cmd_api)
+    register_offline_api_subparsers(api_sub, cmd_api)
     register_study_api_subparsers(api_sub, cmd_api)

@@ -431,9 +431,11 @@ function renderDetail(data) {
   }
   renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
   if (ui.detailEnv) {
-    const envHtml = typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "";
-    ui.detailEnv.hidden = !envHtml;
-    renderDetailSlot(ui.detailEnv, envHtml);
+    const linkedHtml = typeof renderLinkedOfflineMirrorBar === "function" ? renderLinkedOfflineMirrorBar(exp) : "";
+    const envHtml = (typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "") || "";
+    const combinedEnv = linkedHtml + envHtml;
+    ui.detailEnv.hidden = !combinedEnv;
+    renderDetailSlot(ui.detailEnv, combinedEnv);
   }
 
   if (typeof renderDetailObserve === "function") renderDetailObserve(expId, statusUp, latestRun, summary, stages, planStages, liveSnap);
@@ -712,6 +714,18 @@ function wireRunsEvents() {
     });
   });
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
+  if (ui.detailEnv) {
+    ui.detailEnv.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-open-linked-mirror]") : null;
+      if (!btn) return;
+      const sid = btn.getAttribute("data-open-linked-mirror") || "";
+      const view = btn.getAttribute("data-linked-view") || "offline-nodes";
+      if (!sid) return;
+      if (ui.detailPanel && ui.detailPanel.open) ui.detailPanel.close();
+      if (typeof selectOfflineSnapshot === "function") void selectOfflineSnapshot(sid);
+      if (typeof setView === "function") setView(view);
+    });
+  }
   ui.btnExportAll.addEventListener("click", () => {
     if (typeof openBatchExportDialog === "function") openBatchExportDialog();
     else void handleExport(null, ui.exportStatus, ui.btnExportAll);

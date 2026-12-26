@@ -83,6 +83,8 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "routes_nodes.py",
         "routes_experiments.py",
         "routes_exports.py",
+        "routes_fleet_exports.py",
+        "routes_offline_snapshots.py",
         "routes_observability.py",
         "routes_topology.py",
         "routes_services.py",
@@ -345,9 +347,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 79)
+        self.assertEqual(len(contract["tools"]), 102)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
-        self.assertEqual(len(all_tools), 89)
+        self.assertEqual(len(all_tools), 112)
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES

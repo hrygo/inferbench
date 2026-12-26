@@ -9,6 +9,7 @@ import re
 import shutil
 import sqlite3
 import tarfile
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from typing import Any, Protocol
@@ -210,6 +211,7 @@ class HandbackV2Importer:
         import_id: str | None = None,
         conflict_policy: str = "skip",
         source_filename: str = "",
+        extra_import_meta: Mapping[str, Any] | None = None,
     ) -> SnapshotImportResult:
         policy = str(conflict_policy or "skip").strip().lower()
         if policy not in VALID_CONFLICT_POLICIES:
@@ -249,6 +251,7 @@ class HandbackV2Importer:
                 run_artifact_members=run_artifact_members,
                 preflight_members=preflight_members,
                 warnings=warnings,
+                extra_import_meta=extra_import_meta,
             )
 
     def _scan_and_validate_members(self, tf: tarfile.TarFile) -> dict[str, tarfile.TarInfo]:
@@ -592,6 +595,7 @@ class HandbackV2Importer:
         run_artifact_members: dict[tuple[str, str], list[tuple[str, tarfile.TarInfo]]],
         preflight_members: list[tuple[str, tarfile.TarInfo]],
         warnings: list[str],
+        extra_import_meta: Mapping[str, Any] | None = None,
     ) -> SnapshotImportResult:
         imported_exps: list[str] = []
         skipped_exps: list[str] = []
@@ -608,6 +612,10 @@ class HandbackV2Importer:
             "source_generated_at": str(manifest.get("generated_at") or ""),
             "imported_at": imported_at,
         }
+        if isinstance(extra_import_meta, Mapping):
+            for k, v in extra_import_meta.items():
+                if v not in (None, ""):
+                    import_meta[str(k)] = v
 
         created_run_dirs: list[Path] = []
         created_preflight_files: list[Path] = []

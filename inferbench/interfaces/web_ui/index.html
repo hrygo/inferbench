@@ -804,6 +804,25 @@
           <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
           <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
         </button>
+        <div class="nav-offline-divider" aria-hidden="true"></div>
+        <span class="nav-group-label nav-group-label--offline" aria-hidden="true">离线分析（只读隔离）</span>
+        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-snapshots" title="离线镜像中心">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+          <span>离线镜像中心</span>
+          <span class="nav-badge nav-badge--quiet" id="nav-offline-badge" hidden>0</span>
+        </button>
+        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-nodes" title="离线算力节点">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
+          <span>离线算力节点</span>
+        </button>
+        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-services" title="离线推理服务">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg>
+          <span>离线推理服务</span>
+        </button>
+        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-topology" title="离线集群拓扑">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
+          <span>离线集群拓扑</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -996,6 +1015,10 @@
             <span class="btn-label">导入快照</span>
           </button>
           <input id="snapshot-import-file" type="file" accept=".tar.gz,.tgz" hidden />
+          <button class="btn btn--secondary btn--small" id="btn-open-fleet-export" type="button" hidden>
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
+            <span class="btn-label">导出离线分析包</span>
+          </button>
           <button class="btn btn--secondary btn--small" id="btn-export-all" type="button" hidden>
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
             <span class="btn-label">导出快照</span>
@@ -2161,7 +2184,119 @@
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>动态</span>
       </button>
     </nav>
+
+    <div id="offline-isolation-banner" class="offline-isolation-banner" role="region" aria-label="离线隔离提示" hidden>
+      <div class="offline-banner-left">
+        <span class="offline-banner-pill">离线导入数据 · 与生产物理隔离 · 只读</span>
+        <span id="offline-banner-ip-badge" class="offline-badge">无活跃镜像</span>
+        <span id="offline-banner-meta" class="offline-banner-meta">请先在「离线镜像中心」导入 .tar.gz 快照包</span>
+      </div>
+      <div class="offline-banner-right">
+        <label class="sr-only" for="offline-banner-select">切换离线镜像</label>
+        <select id="offline-banner-select" class="offline-banner-select"></select>
+      </div>
+    </div>
+
+    <section id="view-offline-snapshots" class="app-view" data-view-panel="offline-snapshots" hidden>
+      <div class="panel offline-panel">
+        <h3>统一智能导入（自动识别实验快照 / 算力镜像 / 组合包）</h3>
+        <div class="offline-import-bar">
+          <input id="offline-import-name" type="text" class="input" placeholder="自定义镜像名称（可选）" />
+          <input id="offline-import-notes" type="text" class="input" placeholder="备注（可选）" />
+          <input id="offline-import-file" type="file" accept=".tar.gz,.tgz" hidden />
+          <button id="btn-offline-import-trigger" class="btn btn--primary btn--small" type="button">选择并导入 .tar.gz</button>
+        </div>
+        <div id="offline-import-status" class="muted-note">自动识别 <code>inferbench.export.v1</code>（导入实验记录）、<code>inferbench.fleet_snapshot.v1</code>（落入只读 <code>mirror.db</code>）或单文件组合包（双向自动关联）。</div>
+      </div>
+      <div class="panel offline-panel">
+        <h3>当前镜像总览 KPIs</h3>
+        <div id="offline-active-kpis"></div>
+      </div>
+      <div class="panel offline-panel">
+        <h3>已导入的离线镜像</h3>
+        <div id="offline-snapshot-list" class="offline-snapshot-list"></div>
+      </div>
+      <div class="panel offline-panel">
+        <h3>双快照对比（Diff）</h3>
+        <div class="offline-diff-bar">
+          <select id="offline-diff-left" class="input"></select>
+          <span>vs</span>
+          <select id="offline-diff-right" class="input"></select>
+          <button id="btn-offline-diff-run" class="btn btn--secondary btn--small" type="button">执行对比</button>
+        </div>
+        <div id="offline-diff-result"></div>
+      </div>
+    </section>
+
+    <section id="view-offline-nodes" class="app-view" data-view-panel="offline-nodes" hidden>
+      <div class="panel offline-panel">
+        <h3>离线算力节点清单</h3>
+        <table class="data-table">
+          <thead><tr><th>节点</th><th>IP</th><th>厂商/卡数</th><th>末态 HBM</th><th>末态 Util</th><th>状态</th></tr></thead>
+          <tbody id="offline-nodes-table-body"></tbody>
+        </table>
+      </div>
+      <div class="panel offline-panel" id="offline-node-detail"></div>
+    </section>
+
+    <section id="view-offline-services" class="app-view" data-view-panel="offline-services" hidden>
+      <div class="panel offline-panel">
+        <h3>离线推理服务清单（已过滤 stale/archived）</h3>
+        <table class="data-table">
+          <thead><tr><th>服务</th><th>模型</th><th>架构/DP</th><th>末态 HBM</th><th>KV Cache</th><th>状态</th></tr></thead>
+          <tbody id="offline-services-table-body"></tbody>
+        </table>
+      </div>
+      <div class="panel offline-panel" id="offline-service-detail"></div>
+    </section>
+
+    <section id="view-offline-topology" class="app-view" data-view-panel="offline-topology" hidden>
+      <div class="panel offline-panel" id="offline-topology-content"></div>
+    </section>
   </main>
+
+  <dialog id="fleet-export-dialog" class="action-dialog modal--lg" closedby="any" aria-labelledby="fleet-export-title">
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-download"></use></svg></span>
+          <div class="modal-head-copy">
+            <h2 id="fleet-export-title">导出算力/服务/拓扑离线分析包</h2>
+            <p class="modal-sub">基于已筛选的有效节点、推理服务与合规拓扑，支持保留真实 IP（强制剥离凭据）或组合导出关联实验。</p>
+          </div>
+        </div>
+        <button id="btn-fleet-export-close" class="btn btn--ghost btn--small" type="button">关闭</button>
+      </header>
+      <div class="modal-body fe-body">
+        <div class="fe-form-grid">
+          <label>来源集群标识<input id="fleet-export-cluster" class="input" type="text" value="production" /></label>
+          <label>镜像显示名<input id="fleet-export-name" class="input" type="text" placeholder="可选，默认集群+日期" /></label>
+          <label>长期指标时间窗<select id="fleet-export-window" class="input"><option value="24h">最近 24h</option><option value="7d">最近 7d</option><option value="30d" selected>最近 30d</option><option value="90d">最近 90d</option></select></label>
+          <label>遥测剪枝档位<select id="fleet-export-preset" class="input"><option value="high_value" selected>high_value（推荐：15m全量 + 7d 1m + 异常5s）</option><option value="long_term_summary">long_term_summary（仅 15m 趋势）</option><option value="full_window">full_window（全量，raw 上限7d）</option></select></label>
+          <label>敏感度模式<select id="fleet-export-sensitivity" class="input"><option value="internal_raw" selected>internal_raw（保留真实 IP，强剥离凭据）</option><option value="redacted">redacted（匿名映射至 RFC 5737）</option></select></label>
+          <label>HBM 高价值阈值(%)<input id="fleet-export-thr-hbm" class="input" type="number" value="85" min="1" max="100" /></label>
+          <label>KV 高价值阈值(%)<input id="fleet-export-thr-kv" class="input" type="number" value="80" min="1" max="100" /></label>
+        </div>
+        <div class="fe-check-row">
+          <label><input id="fleet-export-inc-offline" type="checkbox" /> 包含离线/无活跃节点</label>
+          <label><input id="fleet-export-inc-stale" type="checkbox" /> 包含 stale/archived 服务</label>
+          <label><input id="fleet-export-inc-exps" type="checkbox" checked /> 附带关联实验摘要</label>
+          <label><input id="fleet-export-embed-exps" type="checkbox" /> 一并内嵌关联实验完整包（单文件组合包）</label>
+        </div>
+        <div class="fe-select-cols">
+          <div><h4>勾选节点（默认仅有效活跃节点）</h4><div id="fleet-export-node-list" class="fe-check-list"></div></div>
+          <div><h4>勾选推理服务（默认仅有效服务）</h4><div id="fleet-export-service-list" class="fe-check-list"></div></div>
+        </div>
+        <div id="fleet-export-preview-box"></div>
+        <div id="fleet-export-status" class="muted-note"></div>
+      </div>
+      <footer class="modal-footer fe-actions">
+        <button id="btn-fleet-export-preview" class="btn btn--secondary" type="button">预估范围与体积</button>
+        <button id="btn-fleet-export-submit" class="btn btn--primary" type="button">生成并下载离线包</button>
+        <a id="fleet-export-download-link" hidden>下载</a>
+      </footer>
+    </div>
+  </dialog>
 
   <!-- Dialog 1: Experiment Detail Drawer -->
   <dialog id="exp-detail-panel" class="detail-dialog" closedby="any" aria-labelledby="exp-detail-title">
@@ -3227,8 +3362,13 @@
   <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261225r1"></script>
+  <script src="./app-workspace.js?v=20261226r2"></script>
   <script src="./app-studies.js?v=20261226r1"></script>
-  <script src="./app.js?v=20261225r2"></script>
+  <script src="./app-fleet-export.js?v=20261226r2"></script>
+  <script src="./app-offline-snapshots.js?v=20261226r2"></script>
+  <script src="./app-offline-nodes.js?v=20261226r2"></script>
+  <script src="./app-offline-services.js?v=20261226r2"></script>
+  <script src="./app-offline-topology.js?v=20261226r2"></script>
+  <script src="./app.js?v=20261226r2"></script>
 </body>
 </html>

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from inferbench.domain.models import ActorKind, AuditEvent
 from inferbench.domain.protocol import generate_id
@@ -23,6 +25,7 @@ class ImportSnapshotBundleUseCase:
         conflict_policy: str = "skip",
         actor: ActorKind | str = ActorKind.HUMAN,
         source_filename: str = "",
+        extra_import_meta: Mapping[str, Any] | None = None,
     ) -> SnapshotImportResult:
         eff_actor = actor if isinstance(actor, ActorKind) else ActorKind.HUMAN
         if isinstance(actor, str):
@@ -37,6 +40,7 @@ class ImportSnapshotBundleUseCase:
             import_id=import_id,
             conflict_policy=conflict_policy,
             source_filename=eff_filename,
+            extra_import_meta=extra_import_meta,
         )
         self._repo.append_audit_event(
             AuditEvent(
