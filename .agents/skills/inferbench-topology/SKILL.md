@@ -68,7 +68,11 @@ curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" "$INFERBENCH_CO
 
 ## 5. 离线镜像中的服务与拓扑只读查询
 
-- 独立只读命名空间（物理隔离于生产表）：`GET /v1/offline-snapshots/{snapshot_id}/services`、`GET /v1/offline-snapshots/{snapshot_id}/services/{service_id}`、`GET /v1/offline-snapshots/{snapshot_id}/topology/global`、`GET /v1/offline-snapshots/{snapshot_id}/topology/changes`、`GET /v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/topology`（CLI：`offline-services` / `offline-service` / `offline-topology-global` / `offline-topology-changes` / `offline-node-topology`）。
+- **独立只读命名空间**（物理隔离于生产表，写入自 `mirror.db` `mode=ro`）：
+  - 服务列表与详情：`GET /v1/offline-snapshots/{snapshot_id}/services`、`GET /v1/offline-snapshots/{snapshot_id}/services/{service_id}`（CLI：`offline-services` / `offline-service`）
+  - 全局与单节点拓扑：`GET /v1/offline-snapshots/{snapshot_id}/topology/global`、`GET /v1/offline-snapshots/{snapshot_id}/nodes/{node_id}/topology`（CLI：`offline-topology-global` / `offline-node-topology`）
+  - 拓扑变更事件：`GET /v1/offline-snapshots/{snapshot_id}/topology/changes`（CLI：`offline-topology-changes --snapshot-id <sid> [--node-id <nid>] --limit 100`）
+- **剪枝口径与关联跳转**：离线镜像已剔除虚假监听实例（`pruned_false_instances`）与噪音容器（`pruned_noise_containers`），服务级长期指标时序查询（`offline-service-telemetry`）转 `$inferbench-observability`，服务关联实验（`offline-linked-experiments --service-id <svc_id>`）转 `$inferbench-operator`。
 
 ## 6. 参考速查
 
