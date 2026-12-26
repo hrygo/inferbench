@@ -77,7 +77,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                     total += len(chunk)
                     if total > MAX_UPLOAD_BYTES:
                         raise HTTPException(status_code=413, detail="Offline bundle exceeds 1 GiB upload limit")
-                    tf.write(chunk)
+                    await asyncio.to_thread(tf.write, chunk)
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
             return await asyncio.to_thread(
@@ -127,7 +127,7 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
                     total += len(chunk)
                     if total > MAX_UPLOAD_BYTES:
                         raise HTTPException(status_code=413, detail="Offline snapshot archive exceeds 1 GiB upload limit")
-                    tf.write(chunk)
+                    await asyncio.to_thread(tf.write, chunk)
             if total == 0:
                 raise HTTPException(status_code=400, detail="Empty upload payload")
             return await asyncio.to_thread(
@@ -333,7 +333,11 @@ def build_offline_snapshots_router(service: ControlPlaneService, *, auth_depende
     ) -> dict[str, Any]:
         try:
             items = service.fleet_snapshots.list_linked_experiments(snapshot_id, service_id=service_id)
-            local_ids = {e.experiment_id for e in service.repo.list_experiments()}
+            cand_ids = [str(item.get("experiment_id") or "") for item in items if item.get("experiment_id")]
+            if hasattr(service.repo, "list_existing_experiment_ids"):
+                local_ids = service.repo.list_existing_experiment_ids(cand_ids)
+            else:
+                local_ids = {e.experiment_id for e in service.repo.list_experiments()}
             enriched = [{**item, "exists_locally": str(item.get("experiment_id") or "") in local_ids} for item in items]
             return {
                 "data_scope": "offline_snapshot",

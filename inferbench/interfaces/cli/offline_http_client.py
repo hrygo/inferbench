@@ -45,9 +45,9 @@ class OfflineSnapshotHttpClientMixin:
         if notes:
             params["notes"] = notes
         qs = urllib.parse.urlencode(params)
-        return self.upload_bytes(  # type: ignore[attr-defined]
+        return self.upload_file_stream(  # type: ignore[attr-defined]
             f"/v1/offline/import?{qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
         )
 
@@ -70,9 +70,9 @@ class OfflineSnapshotHttpClientMixin:
         if notes:
             params["notes"] = notes
         qs = urllib.parse.urlencode(params)
-        return self.upload_bytes(  # type: ignore[attr-defined]
+        return self.upload_file_stream(  # type: ignore[attr-defined]
             f"/v1/offline-snapshots/import?{qs}",
-            file_path.read_bytes(),
+            file_path,
             extra_headers={"X-Filename": target_name},
         )
 

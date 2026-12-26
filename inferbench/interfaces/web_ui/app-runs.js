@@ -731,6 +731,19 @@ function wireRunsEvents() {
         if (typeof setView === "function") setView("offline-snapshots");
         return;
       }
+      if (view === "offline-nodes" && lastDetailData) {
+        const planStages = (lastDetailData.plan && Array.isArray(lastDetailData.plan.stages)) ? lastDetailData.plan.stages : [];
+        const expNodes = (lastDetailData.experiment && Array.isArray(lastDetailData.experiment.target_nodes)) ? lastDetailData.experiment.target_nodes : [];
+        const firstNode = String(
+          expNodes[0] ||
+          (planStages[0] && (planStages[0].node_id || (Array.isArray(planStages[0].target_nodes) && planStages[0].target_nodes[0]))) ||
+          ""
+        );
+        if (firstNode) {
+          if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(firstNode);
+          if (state.offline) state.offline.pendingNodeId = firstNode;
+        }
+      }
       if (typeof selectOfflineSnapshot === "function") await selectOfflineSnapshot(sid);
       if (typeof setView === "function") setView(view);
     });

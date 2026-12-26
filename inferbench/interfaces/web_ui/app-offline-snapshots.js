@@ -7,9 +7,12 @@ if (typeof state === "object" && state && !state.offline) {
     activeSnapshotId: "",
     snapshots: [],
     overview: null,
-    cache: {}
+    cache: {},
+    pendingNodeId: ""
   };
 }
+
+let _offSnapshotsLoadPromise = null;
 
 function _offEsc(val) {
   if (typeof escapeHtml === "function") return escapeHtml(val);
@@ -111,30 +114,36 @@ async function selectOfflineSnapshot(snapshotId) {
 
 async function loadOfflineSnapshots() {
   if (!state.connected) return [];
-  try {
-    const resp = await fetchJson("/v1/offline-snapshots");
-    const list = Array.isArray(resp.snapshots) ? resp.snapshots : [];
-    state.offline.snapshots = list;
-    const badge = $("nav-offline-badge");
-    if (badge) {
-      badge.textContent = String(list.length);
-      badge.hidden = list.length === 0;
+  if (_offSnapshotsLoadPromise) return _offSnapshotsLoadPromise;
+  _offSnapshotsLoadPromise = (async () => {
+    try {
+      const resp = await fetchJson("/v1/offline-snapshots");
+      const list = Array.isArray(resp.snapshots) ? resp.snapshots : [];
+      state.offline.snapshots = list;
+      const badge = $("nav-offline-badge");
+      if (badge) {
+        badge.textContent = String(list.length);
+        badge.hidden = list.length === 0;
+      }
+      if (!state.offline.activeSnapshotId && list.length) {
+        state.offline.activeSnapshotId = String(list[0].snapshot_id);
+      } else if (state.offline.activeSnapshotId && !list.some((s) => s.snapshot_id === state.offline.activeSnapshotId)) {
+        state.offline.activeSnapshotId = list.length ? String(list[0].snapshot_id) : "";
+      }
+      renderOfflineIsolationBanner();
+      renderOfflineActiveKpis();
+      renderOfflineSnapshotList();
+      renderOfflineDiffSelectors();
+      return list;
+    } catch (err) {
+      const box = $("offline-snapshot-list");
+      if (box) box.innerHTML = '<div class="muted-note">加载离线镜像列表失败：' + _offEsc(err.message || err) + '</div>';
+      return [];
+    } finally {
+      _offSnapshotsLoadPromise = null;
     }
-    if (!state.offline.activeSnapshotId && list.length) {
-      state.offline.activeSnapshotId = String(list[0].snapshot_id);
-    } else if (state.offline.activeSnapshotId && !list.some((s) => s.snapshot_id === state.offline.activeSnapshotId)) {
-      state.offline.activeSnapshotId = list.length ? String(list[0].snapshot_id) : "";
-    }
-    renderOfflineIsolationBanner();
-    renderOfflineActiveKpis();
-    renderOfflineSnapshotList();
-    renderOfflineDiffSelectors();
-    return list;
-  } catch (err) {
-    const box = $("offline-snapshot-list");
-    if (box) box.innerHTML = '<div class="muted-note">加载离线镜像列表失败：' + _offEsc(err.message || err) + '</div>';
-    return [];
-  }
+  })();
+  return _offSnapshotsLoadPromise;
 }
 
 function renderOfflineSnapshotList() {
@@ -251,7 +260,9 @@ async function handleOfflineSnapshotUpload(file) {
     if (statusEl) {
       if (kind === "experiment_snapshot") {
         const ei = data.experiment_import || {};
-        statusEl.textContent = "已识别为实验快照并导入实验记录：新增实验 " + (ei.imported_experiment_count || 0) + " / Run " + (ei.imported_run_count || 0) + "（可前往「实验记录」查看）。";
+        statusEl.innerHTML = "已识别为实验快照并导入实验记录：新增实验 " + _offEsc(ei.imported_experiment_count || 0) +
+          " / Run " + _offEsc(ei.imported_run_count || 0) +
+          ' <button class="btn btn--secondary btn--small" type="button" data-off-jump-imported-runs="1">前往查看导入实验</button>';
       } else if (kind === "unified_bundle") {
         const ei = data.experiment_import || {};
         statusEl.textContent = "已识别为单文件组合包并完成双向导入：隔离镜像 " + (data.snapshot ? data.snapshot.display_name : "") + " + 实验 " + (ei.imported_experiment_count || 0) + " 个！";
@@ -328,6 +339,16 @@ function wireOfflineSnapshotsUi() {
       if (f) void handleOfflineSnapshotUpload(f);
     });
   }
+  const importStatusEl = $("offline-import-status");
+  if (importStatusEl) {
+    importStatusEl.addEventListener("click", (ev) => {
+      const btn = ev.target instanceof Element ? ev.target.closest("[data-off-jump-imported-runs]") : null;
+      if (!btn) return;
+      state.originFilter = "imported";
+      if (typeof setView === "function") setView("runs");
+      if (typeof renderLedger === "function") renderLedger();
+    });
+  }
   const diffBtn = $("btn-offline-diff-run");
   if (diffBtn) diffBtn.addEventListener("click", () => { void runOfflineSnapshotDiff(); });
   const listEl = $("offline-snapshot-list");
@@ -358,7 +379,13 @@ function wireOfflineSnapshotsUi() {
           void fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid), {
             method: "DELETE",
             headers: { "X-Actor": "human" }
-          }).then(() => loadOfflineSnapshots());
+          }).then(() => {
+            state.offline.overview = null;
+            state.offline.cache = {};
+            const diffOut = $("offline-diff-result");
+            if (diffOut) diffOut.innerHTML = "";
+            return loadOfflineSnapshots();
+          });
         }
       }
     });

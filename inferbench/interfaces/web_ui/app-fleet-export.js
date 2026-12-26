@@ -47,7 +47,7 @@ function renderFleetExportSelectors() {
     }
   }
   if (svcWrap) {
-    const svcs = Array.isArray(state.services) ? state.services : [];
+    const svcs = (typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)) ? SVC_STATE.items : (Array.isArray(state.services) ? state.services : []);
     if (!svcs.length) {
       svcWrap.innerHTML = '<div class="muted-note">默认自动纳入当前全部有效推理服务（active/degraded）</div>';
     } else {
@@ -66,6 +66,21 @@ function renderFleetExportSelectors() {
   }
 }
 
+function _syncFleetExportSensitivityUi() {
+  const sensEl = $("fleet-export-sensitivity");
+  const embedEl = $("fleet-export-embed-exps");
+  if (!sensEl || !embedEl) return;
+  const isRedacted = String(sensEl.value || "") === "redacted";
+  if (isRedacted) {
+    embedEl.checked = false;
+    embedEl.disabled = true;
+    embedEl.title = "匿名脱敏模式下禁止内嵌关联实验包，以防泄露真实节点 ID";
+  } else {
+    embedEl.disabled = false;
+    embedEl.title = "";
+  }
+}
+
 function openFleetExportDialog() {
   const dlg = $("fleet-export-dialog");
   if (!dlg) return;
@@ -77,9 +92,16 @@ function openFleetExportDialog() {
   if (prevBox) prevBox.innerHTML = "";
   const dlLink = $("fleet-export-download-link");
   if (dlLink) dlLink.hidden = true;
+  _syncFleetExportSensitivityUi();
   renderFleetExportSelectors();
   if (typeof dlg.showModal === "function") dlg.showModal();
   else dlg.open = true;
+  const hasSvcs = (typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) && SVC_STATE.items.length > 0);
+  if (!hasSvcs && typeof loadServices === "function") {
+    void Promise.resolve(loadServices()).then(() => {
+      if (dlg.open) renderFleetExportSelectors();
+    }).catch(() => {});
+  }
 }
 
 function validateFleetExportSelection() {
@@ -100,16 +122,17 @@ function collectFleetExportPayload() {
   const incStale = Boolean($("fleet-export-inc-stale") && $("fleet-export-inc-stale").checked);
   const allNodesChecked = nodeBoxes.length > 0 && checkedNodes.length === nodeBoxes.length;
   const allSvcsChecked = svcBoxes.length > 0 && checkedSvcs.length === svcBoxes.length;
+  const sensitivityMode = String(($("fleet-export-sensitivity") && $("fleet-export-sensitivity").value) || "internal_raw");
   return {
     source_cluster: String(($("fleet-export-cluster") && $("fleet-export-cluster").value) || "production").trim() || "production",
     display_name: String(($("fleet-export-name") && $("fleet-export-name").value) || "").trim(),
     window: String(($("fleet-export-window") && $("fleet-export-window").value) || "30d"),
     telemetry_preset: String(($("fleet-export-preset") && $("fleet-export-preset").value) || "high_value"),
-    sensitivity_mode: String(($("fleet-export-sensitivity") && $("fleet-export-sensitivity").value) || "internal_raw"),
+    sensitivity_mode: sensitivityMode,
     include_offline_nodes: incOffline,
     include_stale_services: incStale,
     include_linked_experiments: Boolean(!$("fleet-export-inc-exps") || $("fleet-export-inc-exps").checked),
-    embed_linked_experiments_bundle: Boolean($("fleet-export-embed-exps") && $("fleet-export-embed-exps").checked),
+    embed_linked_experiments_bundle: sensitivityMode === "redacted" ? false : Boolean($("fleet-export-embed-exps") && $("fleet-export-embed-exps").checked),
     node_ids: allNodesChecked ? [] : checkedNodes,
     service_ids: allSvcsChecked ? [] : checkedSvcs,
     thresholds: {
@@ -179,6 +202,10 @@ async function triggerFleetExportDownload() {
     if (statusEl) statusEl.textContent = selErr;
     return;
   }
+  if (fleetExportState.pollTimer) {
+    window.clearTimeout(fleetExportState.pollTimer);
+    fleetExportState.pollTimer = 0;
+  }
   if (btn) btn.disabled = true;
   if (statusEl) statusEl.textContent = "正在后台打包离线分析镜像…";
   try {
@@ -190,21 +217,27 @@ async function triggerFleetExportDownload() {
     const exportId = String(started.export_id || "");
     fleetExportState.lastExportId = exportId;
     const poll = async (attempt) => {
+      fleetExportState.pollTimer = 0;
       if (attempt > 90) {
         if (statusEl) statusEl.textContent = "打包超时，请稍后查询任务 " + exportId;
         if (btn) btn.disabled = false;
         return;
       }
-      const st = await fetchJson("/v1/fleet-exports/" + encodeURIComponent(exportId));
-      if (st.status === "completed") {
-        if (statusEl) statusEl.textContent = "导出完成：" + st.filename + "（" + _feFormatBytes(st.size_bytes) + "），正在下载…";
+      try {
+        const st = await fetchJson("/v1/fleet-exports/" + encodeURIComponent(exportId));
+        if (st.status === "completed") {
+          if (statusEl) statusEl.textContent = "导出完成：" + st.filename + "（" + _feFormatBytes(st.size_bytes) + "），正在下载…";
+          if (btn) btn.disabled = false;
+          await downloadFleetExportFile(exportId, st.filename);
+        } else if (st.status === "failed") {
+          if (statusEl) statusEl.textContent = "导出失败：" + (st.error || "未知错误");
+          if (btn) btn.disabled = false;
+        } else {
+          fleetExportState.pollTimer = window.setTimeout(() => { void poll(attempt + 1); }, 800);
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = "查询导出进度失败：" + (err && err.message ? err.message : String(err));
         if (btn) btn.disabled = false;
-        await downloadFleetExportFile(exportId, st.filename);
-      } else if (st.status === "failed") {
-        if (statusEl) statusEl.textContent = "导出失败：" + (st.error || "未知错误");
-        if (btn) btn.disabled = false;
-      } else {
-        window.setTimeout(() => { void poll(attempt + 1); }, 800);
       }
     };
     await poll(0);
@@ -259,8 +292,17 @@ function wireFleetExportUi() {
       });
     });
   }
+  const sensEl = $("fleet-export-sensitivity");
+  if (sensEl) {
+    sensEl.addEventListener("change", _syncFleetExportSensitivityUi);
+  }
   const dlg = $("fleet-export-dialog");
   if (dlg) {
     dlg.addEventListener("change", () => { scheduleFleetExportPreview(); });
+    dlg.addEventListener("close", () => {
+      if (fleetExportState.pollTimer) { window.clearTimeout(fleetExportState.pollTimer); fleetExportState.pollTimer = 0; }
+      if (fleetExportState.previewTimer) { window.clearTimeout(fleetExportState.previewTimer); fleetExportState.previewTimer = 0; }
+      if (fleetExportState.previewAbort) { try { fleetExportState.previewAbort.abort(); } catch (_e) {} fleetExportState.previewAbort = null; }
+    });
   }
 }

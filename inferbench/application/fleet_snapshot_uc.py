@@ -27,6 +27,7 @@ _MAX_SNIFF_MANIFEST_BYTES = 16 * 1024 * 1024
 _MAX_EMBEDDED_TAR_BYTES = 512 * 1024 * 1024
 _STREAM_CHUNK_BYTES = 1024 * 1024
 _MAX_CACHED_EXPORTS = 64
+_MAX_EXPORT_FILES_ON_DISK = 32
 
 
 def _sniff_archive_manifest(archive_path: Path) -> tuple[dict[str, Any], bool]:
@@ -191,6 +192,38 @@ class FleetSnapshotUseCase:
         for eid in removable[:excess]:
             self._exports.pop(eid, None)
 
+    def _prune_export_files_on_disk_locked(self, *, keep_latest: int = _MAX_EXPORT_FILES_ON_DISK) -> None:
+        """Keep only the newest completed export archives on disk to prevent unbounded disk growth."""
+        cap = max(1, int(keep_latest))
+        active_paths = {
+            str(rec.get("archive_path") or "")
+            for rec in self._exports.values()
+            if str(rec.get("status") or "").lower() == "running" and rec.get("archive_path")
+        }
+        try:
+            files = sorted(
+                (p for p in self._exports_dir.glob("*.tar.gz") if p.is_file()),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return
+        for old_path in files[cap:]:
+            if str(old_path) in active_paths:
+                continue
+            try:
+                old_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+    def list_running_export_ids(self) -> list[str]:
+        with self._lock:
+            return [
+                eid
+                for eid, rec in self._exports.items()
+                if str(rec.get("status") or "").lower() == "running"
+            ]
+
     def _build_embedded_experiments_tar(
         self,
         scope: FleetExportScope,
@@ -275,6 +308,7 @@ class FleetSnapshotUseCase:
             with self._lock:
                 self._exports[export_id] = rec
                 self._prune_exports_locked()
+                self._prune_export_files_on_disk_locked()
             self._audit_event(
                 actor,
                 "fleet_export_created",

@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
+from urllib.parse import quote as _url_quote
 
 from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
 from inferbench.domain.fleet_snapshot import ns_to_iso
@@ -127,13 +128,54 @@ class SqliteOfflineSnapshotStore:
             with self._lock:
                 self._meta_cache.pop(snapshot_id, None)
             raise OfflineSnapshotNotFoundError(f"Offline snapshot mirror DB missing: {snapshot_id}")
-        uri = f"file:{db_path.as_posix()}?mode=ro"
+        uri = f"file:{_url_quote(db_path.as_posix(), safe='/:')}?mode=ro"
         conn = sqlite3.connect(uri, uri=True, timeout=15.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
         try:
             yield conn, meta
         finally:
             conn.close()
+
+    @staticmethod
+    def _query_sampled_rows(
+        conn: sqlite3.Connection,
+        *,
+        table: str,
+        where_sql: str,
+        order_col: str,
+        params: Sequence[Any],
+        limit: int,
+    ) -> tuple[int, list[sqlite3.Row]]:
+        """Fetch at most ~2*limit rows from SQLite via ROW_NUMBER() stride sampling, then finalize downsample."""
+        cnt_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {table} WHERE {where_sql}", params).fetchone()
+        total = int(cnt_row["cnt"] or 0) if cnt_row is not None else 0
+        if total == 0:
+            return 0, []
+        cap = max(1, int(limit))
+        if total <= cap:
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE {where_sql} ORDER BY {order_col} ASC",
+                params,
+            ).fetchall()
+            return total, list(rows)
+        if cap == 1:
+            rows = conn.execute(
+                f"SELECT * FROM {table} WHERE {where_sql} ORDER BY {order_col} DESC LIMIT 1",
+                params,
+            ).fetchall()
+            return total, list(rows)
+        stride = max(1, (total - 1) // (cap - 1))
+        rows = conn.execute(
+            f"WITH numbered AS ("
+            f"  SELECT *, ROW_NUMBER() OVER (ORDER BY {order_col} ASC) AS _ib_rn "
+            f"  FROM {table} WHERE {where_sql}"
+            f") "
+            f"SELECT * FROM numbered "
+            f"WHERE _ib_rn = 1 OR _ib_rn = ? OR ((_ib_rn - 1) % ? = 0) "
+            f"ORDER BY _ib_rn ASC",
+            [*params, total, stride],
+        ).fetchall()
+        return total, _downsample(rows, cap)
 
     def _row_to_meta(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
@@ -584,24 +626,33 @@ class SqliteOfflineSnapshotStore:
             points: list[dict[str, Any]] = []
             for cand in order:
                 if cand == "raw":
-                    db_rows = conn.execute(
-                        "SELECT * FROM mirror_telemetry_raw WHERE node_id = ? AND ts_ns >= ? AND ts_ns <= ? ORDER BY ts_ns ASC",
-                        (node_id, s_ns, u_ns),
-                    ).fetchall()
-                    if db_rows:
+                    total, sampled = self._query_sampled_rows(
+                        conn,
+                        table="mirror_telemetry_raw",
+                        where_sql="node_id = ? AND ts_ns >= ? AND ts_ns <= ?",
+                        order_col="ts_ns",
+                        params=(node_id, s_ns, u_ns),
+                        limit=limit,
+                    )
+                    if total > 0:
                         chosen = "raw"
-                        total = len(db_rows)
-                        points = [{**dict(r), "cards": _jloads(r["cards_json"], [])} for r in _downsample(db_rows, limit)]
+                        points = [
+                            {k: v for k, v in dict(r).items() if k != "_ib_rn"} | {"cards": _jloads(r["cards_json"], [])}
+                            for r in sampled
+                        ]
                         break
                 else:
-                    db_rows = conn.execute(
-                        "SELECT * FROM mirror_telemetry_rollup WHERE granularity = ? AND node_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? ORDER BY bucket_ts_ns ASC",
-                        (cand, node_id, s_ns, u_ns),
-                    ).fetchall()
-                    if db_rows:
+                    total, sampled = self._query_sampled_rows(
+                        conn,
+                        table="mirror_telemetry_rollup",
+                        where_sql="granularity = ? AND node_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                        order_col="bucket_ts_ns",
+                        params=(cand, node_id, s_ns, u_ns),
+                        limit=limit,
+                    )
+                    if total > 0:
                         chosen = cand
-                        total = len(db_rows)
-                        points = [dict(r) for r in _downsample(db_rows, limit)]
+                        points = [{k: v for k, v in dict(r).items() if k != "_ib_rn"} for r in sampled]
                         break
             return self._wrap(
                 snapshot_id,
@@ -667,14 +718,20 @@ class SqliteOfflineSnapshotStore:
             total = 0
             points: list[dict[str, Any]] = []
             for cand in order:
-                db_rows = conn.execute(
-                    "SELECT * FROM mirror_service_telemetry_rollup WHERE granularity = ? AND service_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ? ORDER BY bucket_ts_ns ASC",
-                    (cand, service_id, s_ns, u_ns),
-                ).fetchall()
-                if db_rows:
+                total, sampled = self._query_sampled_rows(
+                    conn,
+                    table="mirror_service_telemetry_rollup",
+                    where_sql="granularity = ? AND service_id = ? AND bucket_ts_ns >= ? AND bucket_ts_ns <= ?",
+                    order_col="bucket_ts_ns",
+                    params=(cand, service_id, s_ns, u_ns),
+                    limit=limit,
+                )
+                if total > 0:
                     chosen = cand
-                    total = len(db_rows)
-                    points = [{**dict(r), "role_breakdown": _jloads(r["role_breakdown_json"], {})} for r in _downsample(db_rows, limit)]
+                    points = [
+                        {k: v for k, v in dict(r).items() if k != "_ib_rn"} | {"role_breakdown": _jloads(r["role_breakdown_json"], {})}
+                        for r in sampled
+                    ]
                     break
             return self._wrap(
                 snapshot_id,

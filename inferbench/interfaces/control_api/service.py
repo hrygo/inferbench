@@ -715,12 +715,17 @@ class ControlPlaneService:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
+        all_exps = self.repo.list_experiments()
+        imported_count = sum(1 for e in all_exps if str(getattr(e, "origin", "local") or "local") == "imported")
+        local_count = len(all_exps) - imported_count
         info: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
             "node_count": len(self.repo.list_nodes()),
-            "experiment_count": len(self.repo.list_experiments()),
+            "experiment_count": len(all_exps),
+            "local_experiment_count": local_count,
+            "imported_experiment_count": imported_count,
         }
         advertised_url = os.environ.get("INFERBENCH_ADVERTISED_CONTROL_URL", "").strip()
         if advertised_url:
@@ -752,6 +757,10 @@ class ControlPlaneService:
             export_id = str(rec.get("export_id") or "")
             if export_id and str(rec.get("status") or "").lower() == "running" and export_id not in active_exports:
                 active_exports.append(export_id)
+        if hasattr(self.fleet_snapshots, "list_running_export_ids"):
+            for export_id in self.fleet_snapshots.list_running_export_ids():
+                if export_id and export_id not in active_exports:
+                    active_exports.append(export_id)
         active_platform_upgrade_id = self.platform_upgrade.active_upgrade_id()
         platform_upgrade_active = bool(active_platform_upgrade_id)
         ready = not any(

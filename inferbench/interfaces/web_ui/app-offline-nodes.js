@@ -5,8 +5,20 @@ let _offNodeActiveId = "";
 let _offNodeWindow = "all";
 let _offNodeGran = "auto";
 
+function setOfflineActiveNodeId(nodeId) {
+  _offNodeActiveId = String(nodeId || "");
+}
+
 async function loadOfflineNodesView() {
-  const sid = state.offline && state.offline.activeSnapshotId;
+  let sid = state.offline && state.offline.activeSnapshotId;
+  if (!sid && state.connected && typeof loadOfflineSnapshots === "function") {
+    await loadOfflineSnapshots();
+    sid = state.offline && state.offline.activeSnapshotId;
+  }
+  if (state.offline && state.offline.pendingNodeId) {
+    _offNodeActiveId = String(state.offline.pendingNodeId);
+    state.offline.pendingNodeId = "";
+  }
   const listEl = $("offline-nodes-table-body");
   const detailEl = $("offline-node-detail");
   if (!sid) {

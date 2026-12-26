@@ -77,6 +77,20 @@ def _add_bytes(tar: tarfile.TarFile, arcname: str, data: bytes) -> FleetSnapshot
     return FleetSnapshotFileEntry(path=arcname, size=len(data), sha256=hashlib.sha256(data).hexdigest())
 
 
+def _add_file_stream(tar: tarfile.TarFile, arcname: str, file_path: Path) -> FleetSnapshotFileEntry:
+    """Stream a file into a tar archive while computing SHA-256 without loading it into memory."""
+    size = file_path.stat().st_size
+    h = hashlib.sha256()
+    with file_path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    info = tarfile.TarInfo(name=arcname)
+    info.size = size
+    with file_path.open("rb") as fh:
+        tar.addfile(info, fh)
+    return FleetSnapshotFileEntry(path=arcname, size=size, sha256=h.hexdigest())
+
+
 def _is_row_highlighted(row: Mapping[str, Any], thresholds: Any) -> str | None:
     if thresholds.include_errors and int(row.get("error_samples") or 0) > 0:
         return "collector_error"
@@ -284,27 +298,20 @@ class FleetSnapshotExporter:
             runs = self._repo.list_runs(since=since_iso, until=until_iso)
             if local_exp_map:
                 runs = [r for r in runs if r.experiment_id in local_exp_map]
-            if selected_nids and runs and hasattr(self._repo, "list_run_ids_by_nodes"):
-                matched_rids = self._repo.list_run_ids_by_nodes(
-                    tuple(r.run_id for r in runs),
-                    tuple(sorted(selected_nids)),
-                )
-            else:
-                matched_rids = None
+            run_nodes_map: dict[str, list[str]] | None = None
+            if runs and hasattr(self._repo, "list_run_node_ids"):
+                run_nodes_map = self._repo.list_run_node_ids(tuple(r.run_id for r in runs))
             for run in runs:
                 exp = local_exp_map.get(run.experiment_id) if local_exp_map else self._repo.get_experiment(run.experiment_id)
                 if exp is not None and str(getattr(exp, "origin", "local") or "local") == "imported":
                     continue
-                if matched_rids is not None and run.run_id not in matched_rids:
-                    stages = self._repo.list_run_stages(run.run_id)
-                    stage_nodes = sorted({s.node_id for s in stages if s.node_id})
-                    if stage_nodes:
-                        continue
+                if run_nodes_map is not None:
+                    stage_nodes = list(run_nodes_map.get(run.run_id) or ())
                 else:
                     stages = self._repo.list_run_stages(run.run_id)
                     stage_nodes = sorted({s.node_id for s in stages if s.node_id})
-                    if selected_nids and stage_nodes and not (set(stage_nodes) & selected_nids):
-                        continue
+                if selected_nids and stage_nodes and not (set(stage_nodes) & selected_nids):
+                    continue
                 linked_experiments.append(
                     {
                         "experiment_id": run.experiment_id,
@@ -617,6 +624,139 @@ class FleetSnapshotExporter:
             return anonymizer.apply(stripped)
         return stripped
 
+    @staticmethod
+    def _count_service_rollup_rows(
+        services: Sequence[Mapping[str, Any]],
+        r15: Sequence[Mapping[str, Any]],
+        r1: Sequence[Mapping[str, Any]],
+    ) -> int:
+        total = 0
+        for rows in (r15, r1):
+            if not rows or not services:
+                continue
+            node_buckets: dict[str, set[int]] = defaultdict(set)
+            for row in rows:
+                nid = str(row.get("node_id") or "")
+                b_ts = int(row.get("bucket_ts_ns") or 0)
+                if nid and b_ts:
+                    node_buckets[nid].add(b_ts)
+            for svc in services:
+                sid = str(svc.get("service_id") or "")
+                members = [m for m in (svc.get("members") or ()) if isinstance(m, Mapping) and m.get("node_id")]
+                if not sid or not members:
+                    continue
+                svc_buckets: set[int] = set()
+                for m in members:
+                    svc_buckets.update(node_buckets.get(str(m["node_id"]), ()))
+                total += len(svc_buckets)
+        return total
+
+    def _collect_telemetry_preview_counts(
+        self,
+        scope: FleetExportScope,
+        selected: dict[str, Any],
+        *,
+        start_ns: int,
+        end_ns: int,
+    ) -> dict[str, Any]:
+        """Lightweight preview path: avoids fetching raw rows, decoding cards_json/detail_json, or building service dicts."""
+        nids = sorted(selected["selected_nids"])
+        warnings: list[str] = []
+        r15_all = self._telemetry.query_rollup_rows_for_export(
+            granularity="15m", node_ids=nids, since_ts_ns=start_ns, until_ts_ns=end_ns
+        )
+        pruned_empty = sum(1 for r in r15_all if is_empty_rollup_row(r))
+        r15 = [r for r in r15_all if not is_empty_rollup_row(r)]
+
+        r1: list[dict[str, Any]] = []
+        if scope.telemetry_preset in ("high_value", "full_window"):
+            r1_start = (
+                start_ns
+                if scope.telemetry_preset == "full_window"
+                else max(start_ns, end_ns - scope.focus_1m_days * 86400 * _NS_PER_SEC)
+            )
+            r1_all = self._telemetry.query_rollup_rows_for_export(
+                granularity="1m", node_ids=nids, since_ts_ns=r1_start, until_ts_ns=end_ns
+            )
+            pruned_empty += sum(1 for r in r1_all if is_empty_rollup_row(r))
+            r1 = [r for r in r1_all if not is_empty_rollup_row(r)]
+
+        if hasattr(self._telemetry, "query_event_timestamps_for_export"):
+            event_count, high_sev_events = self._telemetry.query_event_timestamps_for_export(
+                node_ids=nids, since_ts_ns=start_ns, until_ts_ns=end_ns
+            )
+        else:
+            events = self._telemetry.query_events_for_export(node_ids=nids, since_ts_ns=start_ns, until_ts_ns=end_ns)
+            event_count = len(events)
+            high_sev_events = [
+                (int(ev.get("ts_ns") or 0), str(ev.get("severity") or "").lower())
+                for ev in events
+                if str(ev.get("severity") or "").lower() in ("warn", "warning", "critical", "error")
+                and int(ev.get("ts_ns") or 0) > 0
+            ]
+
+        intervals: list[tuple[int, int, str]] = []
+        pad_ns = scope.thresholds.pad_sec * _NS_PER_SEC
+        if scope.telemetry_preset == "full_window":
+            capped_start = max(start_ns, end_ns - MAX_FULL_WINDOW_RAW_DAYS * 86400 * _NS_PER_SEC)
+            if capped_start > start_ns:
+                warnings.append(f"full_window raw telemetry capped to last {MAX_FULL_WINDOW_RAW_DAYS} days")
+            intervals.append((capped_start, end_ns, "full_window"))
+        elif scope.telemetry_preset == "high_value":
+            for row in (r1 if r1 else r15):
+                reason = _is_row_highlighted(row, scope.thresholds)
+                if reason:
+                    ts = int(row.get("bucket_ts_ns") or 0)
+                    if ts > 0:
+                        intervals.append((ts - pad_ns, ts + pad_ns, reason))
+            if scope.thresholds.include_events:
+                for ts, sev in high_sev_events:
+                    if ts > 0:
+                        intervals.append((ts - pad_ns, ts + pad_ns, f"event_{sev}"))
+            for chg in selected["topology_changes"]:
+                ts = parse_iso_to_ns(str(chg.get("ts") or ""))
+                if ts:
+                    intervals.append((ts - pad_ns, ts + pad_ns, "topology_change"))
+            if scope.thresholds.include_linked_runs:
+                for lexp in selected["linked_experiments"]:
+                    rs = parse_iso_to_ns(str(lexp.get("started_at") or ""))
+                    re_ns = parse_iso_to_ns(str(lexp.get("ended_at") or "")) or rs
+                    if rs and re_ns:
+                        intervals.append((rs - 60 * _NS_PER_SEC, re_ns + 60 * _NS_PER_SEC, "linked_run"))
+
+        highlight_windows = merge_highlight_windows(intervals, min_ts_ns=start_ns, max_ts_ns=end_ns)
+        raw_count = 0
+        if scope.telemetry_preset in ("high_value", "full_window") and highlight_windows:
+            win_tuples = [(w["start_ts_ns"], w["end_ts_ns"]) for w in highlight_windows]
+            if hasattr(self._telemetry, "count_raw_rows_in_windows"):
+                raw_count = self._telemetry.count_raw_rows_in_windows(
+                    node_ids=nids,
+                    windows=win_tuples,
+                    max_rows=scope.max_raw_rows,
+                )
+            else:
+                raw_count = len(
+                    self._telemetry.query_raw_rows_in_windows(
+                        node_ids=nids,
+                        windows=win_tuples,
+                        max_rows=scope.max_raw_rows,
+                    )
+                )
+            if raw_count >= scope.max_raw_rows:
+                warnings.append(f"raw_highlights capped at max_raw_rows={scope.max_raw_rows}")
+
+        svc_rollup_count = self._count_service_rollup_rows(selected["services"], r15, r1)
+        return {
+            "rollup_15m_rows": len(r15),
+            "rollup_1m_rows": len(r1),
+            "raw_highlight_rows": raw_count,
+            "service_rollup_rows": svc_rollup_count,
+            "highlight_windows": len(highlight_windows),
+            "events": event_count,
+            "pruned_empty_rollups": pruned_empty,
+            "warnings": warnings,
+        }
+
     def preview(
         self,
         scope: FleetExportScope,
@@ -626,19 +766,19 @@ class FleetSnapshotExporter:
     ) -> FleetExportPreview:
         start_ns, end_ns = resolve_export_window_ns(window=scope.window, since=scope.since, until=scope.until)
         selected = self._select_entities(scope, global_topology=global_topology, services=services, start_ns=start_ns, end_ns=end_ns)
-        tel = self._collect_telemetry_bundle(scope, selected, start_ns=start_ns, end_ns=end_ns)
+        tel_counts = self._collect_telemetry_preview_counts(scope, selected, start_ns=start_ns, end_ns=end_ns)
         counts = {
             "nodes": len(selected["nodes"]),
             "services": len(selected["services"]),
             "topology_instances": len(selected["global_topology"]["instances"]),
             "topology_revisions": len(selected["topology_revisions"]),
             "topology_changes": len(selected["topology_changes"]),
-            "rollup_15m_rows": len(tel["rollup_15m"]),
-            "rollup_1m_rows": len(tel["rollup_1m"]),
-            "raw_highlight_rows": len(tel["raw_highlights"]),
-            "service_rollup_rows": len(tel["service_rollups"]),
-            "highlight_windows": len(tel["highlight_windows"]),
-            "events": len(tel["events"]),
+            "rollup_15m_rows": tel_counts["rollup_15m_rows"],
+            "rollup_1m_rows": tel_counts["rollup_1m_rows"],
+            "raw_highlight_rows": tel_counts["raw_highlight_rows"],
+            "service_rollup_rows": tel_counts["service_rollup_rows"],
+            "highlight_windows": tel_counts["highlight_windows"],
+            "events": tel_counts["events"],
             "linked_experiments": len(selected["linked_experiments"]),
         }
         est_bytes = (
@@ -651,7 +791,7 @@ class FleetSnapshotExporter:
             + counts["events"] * 180
             + 8192
         )
-        filter_stats = {**selected["filter_stats"], "pruned_empty_rollups": tel["pruned_empty_rollups"]}
+        filter_stats = {**selected["filter_stats"], "pruned_empty_rollups": tel_counts["pruned_empty_rollups"]}
         return FleetExportPreview(
             source_cluster=scope.source_cluster,
             sensitivity_mode=scope.sensitivity_mode,
@@ -664,7 +804,7 @@ class FleetSnapshotExporter:
             estimated_archive_bytes=est_bytes,
             node_ids=tuple(sorted(selected["selected_nids"])),
             service_ids=tuple(sorted(str(s.get("service_id") or "") for s in selected["services"] if s.get("service_id"))),
-            warnings=tuple(tel["warnings"]),
+            warnings=tuple(tel_counts["warnings"]),
         )
 
     def select_entities_for_scope(
@@ -737,7 +877,7 @@ class FleetSnapshotExporter:
             has_embedded_exp = False
             if embedded_experiments_tar is not None and Path(embedded_experiments_tar).is_file():
                 entries.append(
-                    _add_bytes(tar, "embedded_experiments.tar.gz", Path(embedded_experiments_tar).read_bytes())
+                    _add_file_stream(tar, "embedded_experiments.tar.gz", Path(embedded_experiments_tar))
                 )
                 has_embedded_exp = True
 

@@ -2,7 +2,11 @@
 // Isolated read-only offline frozen cluster topology and pruned revision history view.
 
 async function loadOfflineTopologyView() {
-  const sid = state.offline && state.offline.activeSnapshotId;
+  let sid = state.offline && state.offline.activeSnapshotId;
+  if (!sid && state.connected && typeof loadOfflineSnapshots === "function") {
+    await loadOfflineSnapshots();
+    sid = state.offline && state.offline.activeSnapshotId;
+  }
   const host = $("offline-topology-content");
   if (!host) return;
   if (!sid) {

@@ -669,6 +669,23 @@ class SqliteExperimentRepo:
             ).fetchall()
         return [self._row_to_experiment(r) for r in rows]
 
+    def list_existing_experiment_ids(self, experiment_ids: Any) -> set[str]:
+        ids = sorted({str(eid).strip() for eid in (experiment_ids or ()) if str(eid).strip()})
+        if not ids:
+            return set()
+        found: set[str] = set()
+        chunk_size = 500
+        with self._connect() as conn:
+            for idx in range(0, len(ids), chunk_size):
+                chunk = ids[idx : idx + chunk_size]
+                ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT experiment_id FROM experiments WHERE experiment_id IN ({ph})",
+                    chunk,
+                ).fetchall()
+                found.update(str(r["experiment_id"]) for r in rows)
+        return found
+
     def get_latest_plan(self, experiment_id: str) -> ExperimentPlan | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -942,6 +959,29 @@ class SqliteExperimentRepo:
                 ).fetchall()
                 matched.update(str(r["run_id"]) for r in rows)
         return matched
+
+    def list_run_node_ids(self, run_ids: Any) -> dict[str, list[str]]:
+        ids = sorted({str(rid).strip() for rid in (run_ids or ()) if str(rid).strip()})
+        if not ids:
+            return {}
+        out: dict[str, list[str]] = {rid: [] for rid in ids}
+        chunk_size = 500
+        with self._connect() as conn:
+            for idx in range(0, len(ids), chunk_size):
+                chunk = ids[idx : idx + chunk_size]
+                run_ph = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"SELECT DISTINCT run_id, node_id FROM run_stages "
+                    f"WHERE run_id IN ({run_ph}) AND node_id != '' "
+                    "ORDER BY run_id ASC, node_id ASC",
+                    chunk,
+                ).fetchall()
+                for r in rows:
+                    rid = str(r["run_id"])
+                    nid = str(r["node_id"])
+                    if rid in out and nid:
+                        out[rid].append(nid)
+        return out
 
     def list_run_stages(self, run_id: str) -> list[RunStage]:
         with self._connect() as conn:

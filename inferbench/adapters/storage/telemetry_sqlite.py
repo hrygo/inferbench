@@ -936,6 +936,73 @@ class SqliteTelemetryStore:
         out.sort(key=lambda r: (int(r["ts_ns"]), str(r["node_id"])))
         return out
 
+    def count_raw_rows_in_windows(
+        self,
+        *,
+        node_ids: Iterable[str],
+        windows: Iterable[tuple[int, int]],
+        max_rows: int = 200_000,
+    ) -> int:
+        """Count raw 5s telemetry rows in highlight windows without fetching payloads or parsing cards_json."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        win_list = sorted((int(s), int(e)) for s, e in windows if int(e) >= int(s))
+        if not ids or not win_list:
+            return 0
+        merged: list[tuple[int, int]] = []
+        for s, e in win_list:
+            if not merged or s > merged[-1][1]:
+                merged.append((s, e))
+            else:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        cap = max(1, int(max_rows))
+        placeholders = ",".join("?" for _ in ids)
+        total = 0
+        with self._connect() as conn:
+            for start_ns, end_ns in merged:
+                row = conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM node_telemetry_raw "
+                    f"WHERE node_id IN ({placeholders}) AND ts_ns >= ? AND ts_ns <= ?",
+                    [*ids, start_ns, end_ns],
+                ).fetchone()
+                total += int(row["cnt"] or 0) if row is not None else 0
+                if total >= cap:
+                    return cap
+        return total
+
+    def query_event_timestamps_for_export(
+        self,
+        *,
+        node_ids: Iterable[str],
+        since_ts_ns: int,
+        until_ts_ns: int,
+        limit: int = 20_000,
+    ) -> tuple[int, list[tuple[int, str]]]:
+        """Lightweight count + high-severity event timestamps for preview without decoding detail_json."""
+        ids = [str(n).strip() for n in node_ids if str(n).strip()]
+        if not ids:
+            return 0, []
+        cap = max(1, int(limit))
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            cnt_row = conn.execute(
+                f"SELECT COUNT(*) AS cnt FROM observability_events "
+                f"WHERE (node_id IN ({placeholders}) OR node_id = '') "
+                "AND ts_ns >= ? AND ts_ns <= ?",
+                [*ids, int(since_ts_ns), int(until_ts_ns)],
+            ).fetchone()
+            total = min(cap, int(cnt_row["cnt"] or 0) if cnt_row is not None else 0)
+            if total == 0:
+                return 0, []
+            rows = conn.execute(
+                f"SELECT ts_ns, severity FROM observability_events "
+                f"WHERE (node_id IN ({placeholders}) OR node_id = '') "
+                "AND ts_ns >= ? AND ts_ns <= ? "
+                "AND LOWER(severity) IN ('warn', 'warning', 'critical', 'error') "
+                "ORDER BY ts_ns ASC LIMIT ?",
+                [*ids, int(since_ts_ns), int(until_ts_ns), cap],
+            ).fetchall()
+            return total, [(int(r["ts_ns"]), str(r["severity"] or "").lower()) for r in rows]
+
     def query_events_for_export(
         self,
         *,

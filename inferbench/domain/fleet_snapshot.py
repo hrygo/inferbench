@@ -230,6 +230,11 @@ class FleetExportScope:
             raise ValueError(
                 f"Invalid sensitivity_mode {self.sensitivity_mode!r}; expected one of: {sorted(SENSITIVITY_MODES)}"
             )
+        if self.sensitivity_mode == "redacted" and self.embed_linked_experiments_bundle:
+            raise ValueError(
+                "embed_linked_experiments_bundle cannot be enabled with sensitivity_mode='redacted' "
+                "because embedded experiment archives are not pseudonymized"
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {

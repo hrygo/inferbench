@@ -357,7 +357,9 @@ def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatc
     """Verify bounded gzip reader rejects oversized uncompressed payloads and CLI exposes --embed-linked-experiments."""
     import argparse
     import gzip
+
     import pytest
+
     from inferbench.adapters.export import fleet_snapshot_importer as imp_mod
     from inferbench.interfaces.cli.cmd_api_offline import _add_scope_args, _scope_payload
     from inferbench.ports.fleet_snapshot import FleetSnapshotValidationError
@@ -378,4 +380,220 @@ def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatc
     assert args.embed_linked_experiments is True
     payload = _scope_payload(args)
     assert payload["embed_linked_experiments_bundle"] is True
+
+
+def test_redacted_rejects_embedded_experiments_bundle(tmp_path: Path) -> None:
+    """Redacted fleet export must reject embed_linked_experiments_bundle=True in domain & API."""
+    import pytest
+
+    from inferbench.domain.fleet_snapshot import FleetExportScope
+
+    with pytest.raises(ValueError, match="redacted"):
+        FleetExportScope(
+            source_cluster="prod-redacted",
+            sensitivity_mode="redacted",
+            embed_linked_experiments_bundle=True,
+        )
+
+    svc = _make_svc(tmp_path / "prod")
+    _seed_prod_with_experiment(svc)
+    client = TestClient(create_control_fastapi_app(svc))
+    headers = {"X-Cluster-Token": "user-tok-alice-0002", "X-Actor": "human"}
+
+    prev_resp = client.post(
+        "/v1/fleet-exports/preview",
+        headers=headers,
+        json={
+            "source_cluster": "prod-redacted",
+            "window": "7d",
+            "sensitivity_mode": "redacted",
+            "embed_linked_experiments_bundle": True,
+        },
+    )
+    assert prev_resp.status_code == 400
+
+    exp_resp = client.post(
+        "/v1/fleet-exports?async=false",
+        headers=headers,
+        json={
+            "source_cluster": "prod-redacted",
+            "window": "7d",
+            "sensitivity_mode": "redacted",
+            "embed_linked_experiments_bundle": True,
+        },
+    )
+    assert exp_resp.status_code == 400
+
+
+def test_lightweight_preview_skips_raw_row_materialization_and_matches_export(tmp_path: Path, monkeypatch) -> None:
+    """preview() must use lightweight SQL counting without calling query_raw_rows_in_windows()."""
+    from inferbench.domain.models import TelemetrySample
+
+    svc = _make_svc(tmp_path / "prod")
+    _seed_prod_with_experiment(svc)
+    now_ns = int(datetime.now(timezone.utc).timestamp() * 1e9)
+    sample = TelemetrySample(
+        ts_ns=now_ns - 60_000_000_000,
+        node_id="n-combo-01",
+        vendor=Vendor.HYGON,
+        hbm_peak_pct=92.5,
+        card_util_avg_pct=75.0,
+        engine_kv_cache_usage_pct=85.0,
+        engine_queue_depth=4,
+        engine_running_requests=8,
+        engine_retracted_total=1,
+        card_temp_max_c=71.0,
+    )
+    svc.telemetry_store.insert_node_samples([(sample, {"node_id": "n-combo-01"})])
+    svc.telemetry_store.run_rollup_and_retention(now_ns=now_ns)
+
+    def _forbid_raw_query(*args, **kwargs):
+        raise AssertionError("preview() must not call query_raw_rows_in_windows()")
+
+    monkeypatch.setattr(svc.telemetry_store, "query_raw_rows_in_windows", _forbid_raw_query)
+
+    preview = svc.fleet_snapshots.preview_export(
+        {"source_cluster": "prod-light", "window": "7d", "embed_linked_experiments_bundle": False}
+    )
+    assert preview["counts"]["rollup_1m_rows"] == 1
+    assert preview["counts"]["highlight_windows"] >= 1
+    assert preview["counts"]["raw_highlight_rows"] == 1
+
+
+def test_offline_telemetry_sql_stride_downsampling_and_health_readiness(tmp_path: Path) -> None:
+    """Verify SQLite ROW_NUMBER() stride downsampling, health() origin breakdown, disk pruning, and upgrade_readiness()."""
+    import os
+    import sqlite3
+
+    svc = _make_svc(tmp_path / "prod")
+    exp_id, run_id = _seed_prod_with_experiment(svc)
+    client = TestClient(create_control_fastapi_app(svc))
+    headers = {"X-Cluster-Token": "user-tok-alice-0002", "X-Actor": "human"}
+
+    # Verify batch repo helpers
+    assert svc.repo.list_existing_experiment_ids([exp_id, "exp_nonexistent"]) == {exp_id}
+    assert svc.repo.list_run_node_ids([run_id, "run_nonexistent"]) == {run_id: ["n-combo-01"], "run_nonexistent": []}
+
+    # Verify health() exposes local vs imported experiment counts
+    health = svc.health()
+    assert health["experiment_count"] == 1
+    assert health["local_experiment_count"] == 1
+    assert health["imported_experiment_count"] == 0
+
+    # Verify upgrade_readiness() includes active running fleet exports
+    svc.fleet_snapshots._exports["fexp_running_test"] = {
+        "export_id": "fexp_running_test",
+        "status": "running",
+        "archive_path": "",
+    }
+    readiness = svc.upgrade_readiness()
+    assert "fexp_running_test" in readiness["active_exports"]
+    assert readiness["ready"] is False
+    svc.fleet_snapshots._exports.pop("fexp_running_test", None)
+
+    # Verify fleet_exports disk retention pruning keeps newest N files
+    for idx in range(5):
+        p = svc.fleet_snapshots.exports_dir / f"old_export_{idx}.tar.gz"
+        p.write_bytes(b"x")
+        os.utime(p, (1_700_000_000 + idx * 10, 1_700_000_000 + idx * 10))
+    with svc.fleet_snapshots._lock:
+        svc.fleet_snapshots._prune_export_files_on_disk_locked(keep_latest=2)
+    remaining = sorted(p.name for p in svc.fleet_snapshots.exports_dir.glob("*.tar.gz"))
+    assert remaining == ["old_export_3.tar.gz", "old_export_4.tar.gz"]
+
+    # Export a fleet snapshot, import it, and inject 500 rollup_1m rows to test SQL stride downsampling
+    flt = client.post(
+        "/v1/fleet-exports?async=false",
+        headers=headers,
+        json={"source_cluster": "prod-ds", "window": "7d", "embed_linked_experiments_bundle": False},
+    )
+    assert flt.status_code == 200
+    flt_bytes = client.get(f"/v1/fleet-exports/{flt.json()['export_id']}/download", headers=headers).content
+
+    target_svc = _make_svc(tmp_path / "target")
+    t_client = TestClient(create_control_fastapi_app(target_svc))
+    imp = t_client.post("/v1/offline/import?filename=flt.tar.gz", headers=headers, content=flt_bytes)
+    assert imp.status_code == 200
+    sid = imp.json()["snapshot"]["snapshot_id"]
+
+    mirror_db = tmp_path / "target" / "offline_snapshots" / sid / "mirror.db"
+    conn = sqlite3.connect(str(mirror_db))
+    try:
+        base_ns = 1_700_000_000_000_000_000
+        end_ns = base_ns + 499 * 60_000_000_000
+        rows = [
+            ("1m", "n-combo-01", base_ns + i * 60_000_000_000, 12, 50.0, 55.0, 40.0, 30.0, 1, 2.0, 0, 60.0)
+            for i in range(500)
+        ]
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO mirror_telemetry_rollup (
+                granularity, node_id, bucket_ts_ns, sample_count, hbm_peak_pct_avg, hbm_peak_pct_max,
+                card_util_avg_pct_avg, engine_kv_cache_usage_pct_max, engine_queue_depth_max,
+                engine_running_requests_avg, engine_retracted_delta, card_temp_max_c_max
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        svc_rows = [
+            ("1m", "svc-ds-01", base_ns + i * 60_000_000_000, 12, 50.0, 55.0, 40.0, 30.0, 1, 2.0, 0, 0.8)
+            for i in range(500)
+        ]
+        conn.executemany(
+            """
+            INSERT OR REPLACE INTO mirror_service_telemetry_rollup (
+                granularity, service_id, bucket_ts_ns, sample_count, hbm_peak_pct_avg, hbm_peak_pct_max,
+                card_util_avg_pct_avg, engine_kv_cache_usage_pct_max, engine_queue_depth_max,
+                engine_running_requests_avg, engine_retracted_delta, engine_cache_hit_rate_avg
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            svc_rows,
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    res_node = target_svc.fleet_snapshots.query_node_telemetry(
+        sid, "n-combo-01", granularity="1m", since_ts_ns=base_ns, until_ts_ns=end_ns, limit=50
+    )
+    assert res_node["total_points"] == 500
+    assert len(res_node["points"]) == 50
+    assert res_node["points"][0]["bucket_ts_ns"] == base_ns
+    assert res_node["points"][-1]["bucket_ts_ns"] == end_ns
+    assert "_ib_rn" not in res_node["points"][0]
+
+    res_svc = target_svc.fleet_snapshots.query_service_telemetry(
+        sid, "svc-ds-01", granularity="1m", since_ts_ns=base_ns, until_ts_ns=end_ns, limit=50
+    )
+    assert res_svc["total_points"] == 500
+    assert len(res_svc["points"]) == 50
+    assert res_svc["points"][0]["bucket_ts_ns"] == base_ns
+    assert res_svc["points"][-1]["bucket_ts_ns"] == end_ns
+    assert "_ib_rn" not in res_svc["points"][0]
+
+
+def test_pr157_frontend_hardening_contract() -> None:
+    """Verify PR 157 review fixes in frontend JS modules."""
+    fe_js = (WEB_UI_DIR / "app-fleet-export.js").read_text(encoding="utf-8")
+    assert "SVC_STATE.items" in fe_js
+    assert "_syncFleetExportSensitivityUi" in fe_js
+    assert "fleetExportState.pollTimer" in fe_js
+
+    snap_js = (WEB_UI_DIR / "app-offline-snapshots.js").read_text(encoding="utf-8")
+    assert "_offSnapshotsLoadPromise" in snap_js
+    assert "data-off-jump-imported-runs" in snap_js
+
+    nodes_js = (WEB_UI_DIR / "app-offline-nodes.js").read_text(encoding="utf-8")
+    assert "loadOfflineSnapshots" in nodes_js
+    assert "setOfflineActiveNodeId" in nodes_js
+
+    svc_js = (WEB_UI_DIR / "app-offline-services.js").read_text(encoding="utf-8")
+    assert "loadOfflineSnapshots" in svc_js
+
+    topo_js = (WEB_UI_DIR / "app-offline-topology.js").read_text(encoding="utf-8")
+    assert "loadOfflineSnapshots" in topo_js
+
+    runs_js = (WEB_UI_DIR / "app-runs.js").read_text(encoding="utf-8")
+    assert "setOfflineActiveNodeId" in runs_js
+
 

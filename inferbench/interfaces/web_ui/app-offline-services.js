@@ -5,7 +5,11 @@ let _offSvcActiveId = "";
 let _offSvcWindow = "all";
 
 async function loadOfflineServicesView() {
-  const sid = state.offline && state.offline.activeSnapshotId;
+  let sid = state.offline && state.offline.activeSnapshotId;
+  if (!sid && state.connected && typeof loadOfflineSnapshots === "function") {
+    await loadOfflineSnapshots();
+    sid = state.offline && state.offline.activeSnapshotId;
+  }
   const listEl = $("offline-services-table-body");
   const detailEl = $("offline-service-detail");
   if (!sid) {
