@@ -22,6 +22,13 @@ function _selectOfflineNodeRowDom(nodeId) {
   });
 }
 
+function _offTempPill(tempC) {
+  const n = Number(tempC);
+  if (!Number.isFinite(n)) return '<span class="off-temp-pill is-neutral">—</span>';
+  const tone = n >= 78 ? "is-danger" : (n >= 65 ? "is-warn" : "is-ok");
+  return '<span class="off-temp-pill ' + tone + '">' + Math.round(n) + '°C</span>';
+}
+
 async function loadOfflineNodesView() {
   const viewSeq = ++_offNodesViewSeq;
   let sid = state.offline && state.offline.activeSnapshotId;
@@ -38,8 +45,8 @@ async function loadOfflineNodesView() {
   const detailEl = $("offline-node-detail");
   if (!sid) {
     if (listEl) {
-      listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state"><span>请先在「离线镜像中心」导入或选择一个快照。</span>' +
-        '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往离线镜像中心</button></div></td></tr>';
+      listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state"><span>请先在「导入镜像」上传或选择一个快照。</span>' +
+        '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往导入镜像</button></div></td></tr>';
     }
     if (detailEl) detailEl.innerHTML = "";
     return;
@@ -49,7 +56,7 @@ async function loadOfflineNodesView() {
     if (viewSeq !== _offNodesViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const nodes = Array.isArray(resp.nodes) ? resp.nodes : [];
     if (!nodes.length) {
-      if (listEl) listEl.innerHTML = '<tr><td colspan="6">该快照不包含节点记录。</td></tr>';
+      if (listEl) listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state">该快照不包含节点记录。</div></td></tr>';
       if (detailEl) detailEl.innerHTML = "";
       return;
     }
@@ -59,22 +66,22 @@ async function loadOfflineNodesView() {
     if (listEl) {
       listEl.innerHTML = nodes.map((n) => {
         const active = n.node_id === _offNodeActiveId;
-        const hbm = n.runtime_summary && n.runtime_summary.hbm_peak_pct !== undefined && n.runtime_summary.hbm_peak_pct !== null ? n.runtime_summary.hbm_peak_pct + "%" : "—";
-        const util = n.runtime_summary && n.runtime_summary.card_util_avg_pct !== undefined && n.runtime_summary.card_util_avg_pct !== null ? n.runtime_summary.card_util_avg_pct + "%" : "—";
+        const hbm = n.runtime_summary && n.runtime_summary.hbm_peak_pct;
+        const util = n.runtime_summary && n.runtime_summary.card_util_avg_pct;
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-node-row="' + _offEsc(n.node_id) + '">' +
-          '<td><code>' + _offEsc(n.node_id) + '</code></td>' +
-          '<td><code>' + _offEsc(n.host_ip || "—") + '</code></td>' +
-          '<td>' + _offEsc(n.vendor || "") + ' · ' + _offEsc(n.card_count || 0) + '卡</td>' +
-          '<td>' + _offEsc(hbm) + '</td>' +
-          '<td>' + _offEsc(util) + '</td>' +
-          '<td>' + _offEsc(n.status || "") + '</td></tr>';
+          '<td><span class="off-code-chip">' + _offEsc(n.node_id) + '</span></td>' +
+          '<td><span class="off-mono-text">' + _offEsc(n.host_ip || "—") + '</span></td>' +
+          '<td>' + _offEsc(n.vendor || "—") + ' · <b>' + _offEsc(n.card_count || 0) + '</b> 卡</td>' +
+          '<td>' + _offPercentBar(hbm) + '</td>' +
+          '<td>' + _offPercentBar(util) + '</td>' +
+          '<td>' + _offStatusPill(n.status || "unknown") + '</td></tr>';
       }).join("");
     }
     _offNodeZoomRange = null;
     await loadOfflineNodeDetail(sid, _offNodeActiveId);
   } catch (err) {
     if (viewSeq !== _offNodesViewSeq) return;
-    if (detailEl) detailEl.innerHTML = '<div class="muted-note">加载离线节点失败：' + _offEsc(err.message || err) + '</div>';
+    if (detailEl) detailEl.innerHTML = '<div class="offline-preview-error">加载离线节点失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
 
@@ -102,13 +109,23 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
     const cards = Array.isArray(sample.cards) ? sample.cards : [];
     const windows = Array.isArray(obs.highlight_windows) ? obs.highlight_windows : [];
     const points = Array.isArray(tel.points) ? tel.points : [];
+    const events = Array.isArray(evResp.events) ? evResp.events : [];
     const isRaw = tel.granularity === "raw";
+
+    const hbmVals = cards.map((c) => Number(c.hbm_pct)).filter((v) => Number.isFinite(v));
+    const utilVals = cards.map((c) => Number(c.util_pct)).filter((v) => Number.isFinite(v));
+    const hbmPeak = hbmVals.length ? Math.max.apply(null, hbmVals).toFixed(1) + "%" : "—";
+    const utilAvg = utilVals.length ? (utilVals.reduce((a, b) => a + b, 0) / utilVals.length).toFixed(1) + "%" : "—";
+    const kvKey = isRaw ? "engine_kv_cache_usage_pct" : "engine_kv_cache_usage_pct_max";
+    const kvVals = points.map((p) => Number(p[kvKey])).filter((v) => Number.isFinite(v));
+    const kvPeak = kvVals.length ? Math.max.apply(null, kvVals).toFixed(1) + "%" : "—";
+
     const chartHtml = renderOfflineSvgChart(
       points,
       [
-        { key: isRaw ? "hbm_peak_pct" : "hbm_peak_pct_max", label: isRaw ? "HBM 峰值%" : "桶内 HBM 峰值%", color: "#f59e0b" },
-        { key: isRaw ? "card_util_avg_pct" : "card_util_avg_pct_avg", label: isRaw ? "卡利用率%" : "桶内卡利用率均值%", color: "#3b82f6" },
-        { key: isRaw ? "engine_kv_cache_usage_pct" : "engine_kv_cache_usage_pct_max", label: isRaw ? "KV Cache%" : "桶内 KV 峰值%", color: "#10b981" }
+        { key: isRaw ? "hbm_peak_pct" : "hbm_peak_pct_max", label: isRaw ? "HBM 峰值%" : "桶内 HBM 峰值%", color: "var(--warn-solid)" },
+        { key: isRaw ? "card_util_avg_pct" : "card_util_avg_pct_avg", label: isRaw ? "卡利用率%" : "桶内卡利用率均值%", color: "var(--accent)" },
+        { key: isRaw ? "engine_kv_cache_usage_pct" : "engine_kv_cache_usage_pct_max", label: isRaw ? "KV Cache%" : "桶内 KV 峰值%", color: "var(--success-solid)" }
       ],
       isRaw ? "ts_ns" : "bucket_ts_ns",
       { yMode: "percent", unit: "%" }
@@ -119,46 +136,76 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
           (customRange.label ? '（' + _offEsc(customRange.label) + '）' : '') +
         '</span><button class="btn btn--secondary btn--small" type="button" data-off-zoom-reset="1">退出切片 · 返回全窗口</button></div>'
       : "";
+
     const cardHtml = cards.length
-      ? '<div class="off-card-grid">' + cards.map((c) =>
-          '<div class="off-hw-card"><strong>Card ' + _offEsc(c.card_index) + '</strong>' +
-          '<span>HBM ' + _offEsc(c.hbm_pct === null || c.hbm_pct === undefined ? "—" : c.hbm_pct + "%") + '</span>' +
-          '<span>Util ' + _offEsc(c.util_pct === null || c.util_pct === undefined ? "—" : c.util_pct + "%") + '</span>' +
-          '<span>' + _offEsc(c.temp_c === null || c.temp_c === undefined ? "—" : c.temp_c + "°C") + '</span></div>'
-        ).join("") + '</div>'
-      : '<div class="muted-note">无末态单卡矩阵</div>';
+      ? '<div class="off-card-grid">' + cards.map((c) => {
+          const hp = Number.isFinite(Number(c.hbm_pct)) ? Number(c.hbm_pct) : null;
+          const up = Number.isFinite(Number(c.util_pct)) ? Number(c.util_pct) : null;
+          return '<div class="off-hw-card">' +
+            '<div class="off-hw-card-head"><strong>Card ' + _offEsc(c.card_index) + '</strong>' + _offTempPill(c.temp_c) + '</div>' +
+            '<div class="off-hw-gauge-body">' +
+              '<div class="off-hw-gauge-col">' + _offRadialGauge(hp, 46) + '<span>HBM</span></div>' +
+              '<div class="off-hw-util-col"><span>算力利用率</span>' + (up === null ? '<b>—</b>' : _offPercentBar(up)) + '</div>' +
+            '</div>' +
+          '</div>';
+        }).join("") + '</div>'
+      : '<div class="off-chart-empty">无末态单卡矩阵</div>';
+
     const winChips = windows.length
       ? '<div class="off-chip-bar">' + windows.map((w) => {
-          const reasonText = (w.reasons || []).join(",");
+          const reasonText = (w.reasons || []).join(", ");
           const scopeTag = w.scope === "node" ? "本节点" : "集群";
-          return '<button class="btn btn--ghost btn--small" type="button" data-off-zoom-s="' + _offEsc(w.start_ts_ns) +
-            '" data-off-zoom-e="' + _offEsc(w.end_ts_ns) + '" data-off-zoom-label="' + _offEsc(reasonText) + '">[' +
-            _offEsc(scopeTag) + '] ' + _offEsc(reasonText) + ' · ' +
-            _offEsc(_offFmtNs(w.start_ts_ns).slice(5, 16)) + '</button>';
+          return '<button class="off-anomaly-chip" type="button" data-off-zoom-s="' + _offEsc(w.start_ts_ns) +
+            '" data-off-zoom-e="' + _offEsc(w.end_ts_ns) + '" data-off-zoom-label="' + _offEsc(reasonText) + '">' +
+            '<b>' + _offEsc(scopeTag) + '</b> ' + _offEsc(reasonText) + ' · ' +
+            '<span>' + _offEsc(_offFmtNs(w.start_ts_ns).slice(5, 16)) + '</span></button>';
         }).join("") + '</div>'
-      : '<div class="muted-note">该节点无关联的高亮异常窗口</div>';
-    const events = Array.isArray(evResp.events) ? evResp.events : [];
+      : '<div class="off-chart-empty">该节点无关联的高亮异常窗口</div>';
+
     const evHtml = events.length
-      ? '<ul class="off-event-list">' + events.slice(0, 15).map((e) =>
-          '<li><span class="offline-badge">' + _offEsc(e.severity || "info") + '</span> ' +
-          _offEsc(_offFmtNs(e.ts_ns)) + ' · ' + _offEsc(e.title || e.event_type || "") + '</li>'
-        ).join("") + '</ul>' +
-        (events.length > 15 ? '<div class="muted-note">仅显示最新 15 / 共 ' + _offEsc(events.length) + ' 条事件</div>' : "")
-      : '<div class="muted-note">无告警事件</div>';
+      ? '<div class="off-event-timeline">' + events.slice(0, 15).map((e) =>
+          '<div class="off-event-row">' +
+            _offStatusPill(e.severity || "info") +
+            '<span class="off-event-title">' + _offEsc(e.title || e.event_type || "—") + '</span>' +
+            '<span class="off-event-time">' + _offEsc(_offFmtNs(e.ts_ns)) + '</span>' +
+          '</div>'
+        ).join("") + '</div>' +
+        (events.length > 15 ? '<div class="off-panel-note">仅显示最新 15 / 共 ' + _offEsc(events.length) + ' 条事件</div>' : "")
+      : '<div class="off-chart-empty">无告警事件</div>';
+
     detailEl.innerHTML =
-      '<div class="off-detail-head"><h3>节点 <code>' + _offEsc(nodeId) + '</code>（当前粒度：<code>' + _offEsc(tel.granularity) + '</code> · ' + _offEsc(tel.total_points || 0) + ' 点）</h3>' +
+      '<div class="off-detail-head">' +
+        '<div class="off-detail-title"><h4>节点详情</h4><span class="off-code-chip">' + _offEsc(nodeId) + '</span>' +
+        '<span class="off-status-pill off-status-pill--neutral">' + _offEsc(tel.granularity || "auto") + ' · ' + _offEsc(tel.total_points || 0) + ' 点</span></div>' +
         '<div class="filter-bar filter-bar--compact">' +
           ["all", "30d", "7d", "24h"].map((w) => '<button type="button" data-off-node-win="' + w + '" aria-pressed="' + (!isZoomed && w === _offNodeWindow ? "true" : "false") + '">' + (w === "all" ? "全快照" : w) + '</button>').join("") +
         '</div>' +
       '</div>' +
+      '<div class="off-kpi-grid">' +
+        '<div class="off-kpi-card"><span>末态 HBM 峰值</span><b>' + _offEsc(hbmPeak) + '</b></div>' +
+        '<div class="off-kpi-card"><span>末态卡利用率均值</span><b>' + _offEsc(utilAvg) + '</b></div>' +
+        '<div class="off-kpi-card"><span>窗口 KV Cache 峰值</span><b>' + _offEsc(kvPeak) + '</b></div>' +
+        '<div class="off-kpi-card"><span>加速卡 / 告警事件</span><b>' + _offEsc(cards.length) + ' / ' + _offEsc(events.length) + '</b></div>' +
+      '</div>' +
       zoomBanner +
-      '<h4>长期运行指标（锚定快照结束时刻）</h4>' + chartHtml +
-      '<h4>高价值异常切片（点击缩放至 5s raw 明细）</h4>' + winChips +
-      '<h4>末态单卡矩阵</h4>' + cardHtml +
-      '<h4>离线告警事件</h4>' + evHtml;
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>长期运行指标</h4><span class="off-panel-meta">锚定快照结束时刻 · 虚线为 85% 警戒线</span></div>' +
+        chartHtml +
+        (windows.length ? '<div class="off-sub-block"><span class="off-sub-label">异常切片快速缩放（5s raw）</span>' + winChips + '</div>' : '') +
+      '</div>' +
+      '<div class="off-two-col">' +
+        '<div class="off-panel-card">' +
+          '<div class="off-panel-card-head"><h4>末态单卡矩阵</h4><span class="off-panel-meta">' + _offEsc(cards.length) + ' 张加速卡</span></div>' +
+          cardHtml +
+        '</div>' +
+        '<div class="off-panel-card">' +
+          '<div class="off-panel-card-head"><h4>离线告警事件</h4><span class="off-panel-meta">共 ' + _offEsc(events.length) + ' 条</span></div>' +
+          evHtml +
+        '</div>' +
+      '</div>';
   } catch (err) {
     if (reqSeq !== _offNodeDetailSeq) return;
-    detailEl.innerHTML = '<div class="muted-note">加载节点详情失败：' + _offEsc(err.message || err) + '</div>';
+    detailEl.innerHTML = '<div class="offline-preview-error">加载节点详情失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
 
@@ -171,7 +218,7 @@ function wireOfflineNodesUi() {
       _offNodeActiveId = nid;
       _offNodeZoomRange = null;
       _selectOfflineNodeRowDom(nid);
-      void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId);
+      void loadOfflineNodeDetail(state.offline.activeSnapshotId, nid);
     };
     tbody.addEventListener("click", (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
@@ -180,41 +227,38 @@ function wireOfflineNodesUi() {
         if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
         return;
       }
-      const tr = target.closest("[data-off-node-row]");
+      const tr = target.closest("tr[data-off-node-row]");
       if (tr) activateRow(tr);
     });
     tbody.addEventListener("keydown", (ev) => {
       if (ev.key !== "Enter" && ev.key !== " ") return;
-      const tr = ev.target instanceof Element ? ev.target.closest("[data-off-node-row]") : null;
-      if (!tr) return;
-      ev.preventDefault();
-      activateRow(tr);
+      const tr = ev.target instanceof Element ? ev.target.closest("tr[data-off-node-row]") : null;
+      if (tr) { ev.preventDefault(); activateRow(tr); }
     });
   }
-  const detail = $("offline-node-detail");
-  if (detail) {
-    detail.addEventListener("click", (ev) => {
-      const t = ev.target instanceof Element ? ev.target : null;
-      if (!t) return;
-      if (t.closest("[data-off-zoom-reset]")) {
-        _offNodeGran = "auto";
-        void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId, null);
+  const detailEl = $("offline-node-detail");
+  if (detailEl) {
+    detailEl.addEventListener("click", (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const winBtn = target.closest("[data-off-node-win]");
+      if (winBtn) {
+        _offNodeWindow = winBtn.getAttribute("data-off-node-win") || "all";
+        _offNodeZoomRange = null;
+        void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId);
         return;
       }
-      const wBtn = t.closest("[data-off-node-win]");
-      if (wBtn) {
-        _offNodeWindow = wBtn.getAttribute("data-off-node-win") || "all";
-        _offNodeGran = "auto";
-        void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId, null);
-        return;
-      }
-      const zBtn = t.closest("[data-off-zoom-s]");
+      const zBtn = target.closest("[data-off-zoom-s]");
       if (zBtn) {
-        void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId, {
-          since: zBtn.getAttribute("data-off-zoom-s"),
-          until: zBtn.getAttribute("data-off-zoom-e"),
-          label: zBtn.getAttribute("data-off-zoom-label") || ""
-        });
+        const s = Number(zBtn.getAttribute("data-off-zoom-s") || 0);
+        const e = Number(zBtn.getAttribute("data-off-zoom-e") || 0);
+        const label = zBtn.getAttribute("data-off-zoom-label") || "";
+        if (s && e) void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId, { since: s, until: e, label });
+        return;
+      }
+      if (target.closest("[data-off-zoom-reset]")) {
+        _offNodeZoomRange = null;
+        void loadOfflineNodeDetail(state.offline.activeSnapshotId, _offNodeActiveId);
       }
     });
   }
