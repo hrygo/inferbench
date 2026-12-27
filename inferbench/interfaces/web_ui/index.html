@@ -9,8 +9,8 @@
   <title>InferBench</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261227r1" />
-  <link rel="stylesheet" href="./styles.css?v=20261227r1" />
+  <link rel="stylesheet" href="./tokens.css?v=20261227r2" />
+  <link rel="stylesheet" href="./styles.css?v=20261227r2" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -2106,10 +2106,10 @@
 
                 <div class="study-tab-pane" data-study-pane="events" hidden>
                   <div id="study-waivers-list" class="study-waivers-list"></div>
-                  <h3 class="study-subhead">实时事件流（study.*）</h3>
+                  <h3 class="study-subhead">实时事件流</h3>
                   <div id="study-events" class="study-events" aria-live="polite"></div>
                   <details class="study-spec-disclosure">
-                    <summary>查看原始 Study Spec / 状态 JSON</summary>
+                    <summary>查看原始配置与状态（JSON）</summary>
                     <pre id="study-raw-json" class="study-raw-json" translate="no"></pre>
                   </details>
                 </div>
@@ -2734,17 +2734,17 @@
             <div class="form-field">
               <label for="svc-policy-input">隔离策略</label>
               <select id="svc-policy-input">
-                <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
-                <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
+                <option value="exclusive_nodes">整机独占锁（默认）</option>
+                <option value="device_scoped">分卡细粒度锁（按需开启）</option>
               </select>
-              <p class="field-hint">仅当成员卡号具备权威归属（smi/device_mount）时生效，否则自动降级整机锁。</p>
+              <p class="field-hint">仅当成员卡号具备明确归属时生效，否则自动降级为整机独占锁。</p>
             </div>
             <div class="form-field" id="svc-status-field" hidden>
               <label for="svc-status-input">服务状态</label>
               <select id="svc-status-input">
-                <option value="active">active（启用）</option>
-                <option value="stale">stale（过期）</option>
-                <option value="archived">archived（已归档）</option>
+                <option value="active">启用中</option>
+                <option value="stale">已过期</option>
+                <option value="archived">已归档</option>
               </select>
             </div>
             <div class="form-field form-field--wide">
@@ -3071,10 +3071,10 @@
             <label class="study-field">
               <span>对照模式</span>
               <select id="sc-mode">
-                <option value="two_arm_ab">双臂 A/B 对照（two_arm_ab）</option>
-                <option value="multi_arm_matrix">多臂矩阵 A/B/N（multi_arm_matrix · ≥3 臂）</option>
-                <option value="ofat_orthogonal">OFAT 单因子正交（ofat_orthogonal）</option>
-                <option value="multi_track_tournament">多轨锦标赛（multi_track_tournament）</option>
+                <option value="two_arm_ab">双臂 A/B 对照</option>
+                <option value="multi_arm_matrix">多臂矩阵 A/B/N（≥3 臂）</option>
+                <option value="ofat_orthogonal">OFAT 单因子正交</option>
+                <option value="multi_track_tournament">多轨锦标赛</option>
               </select>
             </label>
             <label class="study-field">
