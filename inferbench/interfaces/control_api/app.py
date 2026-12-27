@@ -16,14 +16,12 @@ except ImportError:  # pragma: no cover
 from inferbench import __version__
 from inferbench.interfaces.control_api.routes_agent import build_agent_router
 from inferbench.interfaces.control_api.routes_experiments import build_experiments_router
-from inferbench.interfaces.control_api.routes_exports import build_exports_router
-from inferbench.interfaces.control_api.routes_fleet_exports import build_fleet_exports_router
+from inferbench.interfaces.control_api.routes_mirrors import build_mirrors_router
 from inferbench.interfaces.control_api.routes_nodes import (
     build_agent_package_download_router,
     build_nodes_router,
 )
 from inferbench.interfaces.control_api.routes_observability import build_observability_router
-from inferbench.interfaces.control_api.routes_offline_snapshots import build_offline_snapshots_router
 from inferbench.interfaces.control_api.routes_services import build_services_router
 from inferbench.interfaces.control_api.routes_studies import build_studies_router
 from inferbench.interfaces.control_api.routes_system import build_system_router
@@ -52,6 +50,7 @@ def create_control_fastapi_app(
     @asynccontextmanager
     async def _lifespan(_app: Any) -> Any:
         service.reconcile_platform_upgrade_on_startup()
+        service.recover_mirror_zombie_tasks()
         if service.auto_start_fleet_observer:
             service.fleet_observer.start()
         try:
@@ -239,9 +238,7 @@ def create_control_fastapi_app(
     )
     app.include_router(build_experiments_router(service, auth_dependencies=auth_deps))
     app.include_router(build_studies_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps))
-    app.include_router(build_exports_router(service, auth_dependencies=auth_deps))
-    app.include_router(build_fleet_exports_router(service, auth_dependencies=auth_deps))
-    app.include_router(build_offline_snapshots_router(service, auth_dependencies=auth_deps))
+    app.include_router(build_mirrors_router(service, auth_dependencies=auth_deps))
     app.include_router(
         build_users_router(service, auth_dependencies=auth_deps, admin_dependencies=admin_deps)
     )

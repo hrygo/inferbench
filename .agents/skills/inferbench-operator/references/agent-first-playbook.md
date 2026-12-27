@@ -7,7 +7,7 @@
 | 总览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `GET /v1/health`、`GET /v1/observability/overview`、`GET /v1/nodes`、`GET /v1/experiments`、`GET /v1/observability/events` |
 | 单次压测（`compose` · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `GET /v1/catalog/atoms`、`GET /v1/nodes/{id}/models`、`POST /v1/experiments/compose`、`POST /v1/experiments/plan`（另配 `inferbench init-spec`） |
 | A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个端点（完整映射见 `tool_contract.json`） |
-| 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `GET /v1/experiments`、`POST .../confirm\|abort`、`GET /v1/runs/{id}[/telemetry]`、`GET /v1/jobs/{id}[/wait]`、`POST /v1/exports` |
+| 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `GET /v1/experiments`、`POST .../confirm\|abort`、`GET /v1/runs/{id}[/telemetry]`、`GET /v1/jobs/{id}[/wait]`、`POST /v1/mirrors/export` |
 | 算力节点（`nodes` · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `GET /v1/nodes`、`POST .../ssh-test\|deploy-agent\|bootstrap-command`、`GET|POST /v1/nodes/agent-packages`、`DELETE /v1/nodes/{id}`、`GET /v1/nodes/upgrade-plan`、`POST /v1/nodes/upgrade-rollouts` |
 | 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `GET|POST /v1/services`、`GET|PATCH|DELETE /v1/services/{id}`、`POST /v1/services/sync` |
 | 集群拓扑（`topology` · 算力资源） | `inferbench-topology` | `GET /v1/topology/global`、`GET /v1/topology/changes`、`POST /v1/topology/refresh-all`、`GET /v1/nodes/{id}/topology`、`POST .../topology/refresh` |
@@ -21,7 +21,7 @@
 2. **远程/异构算力节点入网**（`inferbench-fleet`）：Control 安装完毕先确认 `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 均已有自动预置完整包（无需上传）→ `POST /v1/nodes/ssh-test` → `POST /v1/nodes/deploy-agent`（payload 传节点可达的 `control_url`，可选 `ssh_password` 放临时 `0600` JSON 文件并 `--data-binary @file`）→ 轮询 `GET /v1/nodes/deploy-agent/{deploy_id}`（`<= 95s`），直到 `installed=true`、`agent_verified=true`、`package_name=inferbench-agent-<target>-*` 且节点 `online`、节点本机 `doctor --strict` PASS。
 3. **拓扑与健康确认**（`inferbench-topology` + `inferbench-observability`）：`POST /v1/topology/refresh-all` → `GET /v1/topology/global` → `GET /v1/observability/overview`。
 4. **编排与人工确认**（`inferbench-loadgen` + `inferbench-operator`）：`POST /v1/experiments/compose`（`recipe_id: "quick_onboarding_check"`、`engine: "auto"`）→ 展示矩阵等待人工确认。
-5. **执行与导出**（`inferbench-operator`）：`POST /v1/experiments/{exp_id}/confirm`（带 `If-Match`、`Idempotency-Key`、`X-Actor`）→ `GET /v1/jobs/{job_id}/wait?max_wait=90` → `POST /v1/exports?async=true` → `GET /v1/exports/{export_id}/download`。
+5. **执行与导出**（`inferbench-operator`）：`POST /v1/experiments/{exp_id}/confirm`（带 `If-Match`、`Idempotency-Key`、`X-Actor`）→ `GET /v1/jobs/{job_id}/wait?max_wait=90` → `POST /v1/mirrors/export?async=true` → `GET /v1/mirrors/exports/{export_id}/download`。
 6. **离线入库与发布**（`inferbench-analysis`，本机或导出副本独立执行）：`inferbench analyze` → `warehouse ingest` → `warehouse analyze` → `warehouse publish` → `publication export --dry-run`。
 
 ### 剧本 B：线上异常排障（只读无侵入）

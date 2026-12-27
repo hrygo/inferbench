@@ -8,8 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inferbench import EXPORT_SCHEMA_VERSION
-from inferbench.adapters.export import ExportScope, HandbackV2Exporter, SecretLeakBlockedError
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope, SecretLeakBlockedError
 from inferbench.adapters.storage import (
     LeaseConflictError,
     LocalArtifactStore,
@@ -202,34 +201,34 @@ class TestStorageAndExport(unittest.TestCase):
             )
         )
 
-        exporter = HandbackV2Exporter(self.repo, self.artifacts)
+        exporter = MirrorExporter(self.repo, artifact_root=self.artifacts._root)
         # Strict mode blocks secret leak
         with self.assertRaises(SecretLeakBlockedError):
             exporter.export_to_tar(
-                ExportScope(experiment_ids=("exp_export",), auto_redact=False),
+                MirrorExportScope(mode="experiments", experiment_ids=("exp_export",), auto_redact=False),
                 output_dir=self.root / "exports_strict",
             )
 
         archive_path, manifest = exporter.export_to_tar(
-            ExportScope(experiment_ids=("exp_export",), node_ids=("node-4",), auto_redact=True),
+            MirrorExportScope(mode="experiments", experiment_ids=("exp_export",), node_ids=("node-4",), auto_redact=True),
             output_dir=self.root / "exports",
         )
         self.assertTrue(archive_path.is_file())
-        self.assertEqual(manifest.schema_version, EXPORT_SCHEMA_VERSION)
+        self.assertEqual(manifest["schema_version"], "inferbench.mirror.v2")
 
         with tarfile.open(archive_path, "r:gz") as tar:
             names = set(tar.getnames())
+            self.assertIn("header.json", names)
             self.assertIn("manifest.json", names)
             self.assertIn("experiments/exp_export/experiment.json", names)
             self.assertIn("experiments/exp_export/runs/run_export_1/run.json", names)
-            self.assertIn("handback_compat/handback_index.json", names)
-            self.assertIn("handback_compat/perf_run_export_1.json", names)
+            self.assertNotIn("handback_compat/handback_index.json", names)
             debug_bytes = tar.extractfile("experiments/exp_export/runs/run_export_1/debug.log").read()  # type: ignore[union-attr]
             self.assertNotIn(b"super_secret_token_123456", debug_bytes)
             self.assertIn(b"***REDACTED***", debug_bytes)
 
             m_obj = json.loads(tar.extractfile("manifest.json").read().decode("utf-8"))  # type: ignore[union-attr]
-            self.assertEqual(m_obj["compat_mode"], "tuning-ledger-v2")
+            self.assertEqual(m_obj["schema_version"], "inferbench.mirror.v2")
 
 
 if __name__ == "__main__":

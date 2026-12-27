@@ -25,6 +25,7 @@ from inferbench.domain.models import ActorKind, LoadGenEngine
 from inferbench.interfaces.cli.build_analysis_bundle import register_build_analysis_bundle_subparser
 from inferbench.interfaces.cli.cmd_atoms import register_atoms_subparsers
 from inferbench.interfaces.cli.cmd_kit import _cmd_build_kit
+from inferbench.interfaces.cli.cmd_mirror import register_mirror_subparsers
 from inferbench.interfaces.cli.cmd_setup import register_setup_subparser
 from inferbench.interfaces.cli.cmd_study import register_study_subparsers
 from inferbench.interfaces.cli.runtime_paths import default_component_dir, default_state_dir
@@ -83,18 +84,21 @@ def _cmd_serve_control(args: argparse.Namespace) -> int:
         print(str(exc), file=sys.stderr)
         return 2
     users_file_path = Path(token_file) if token_file else (Path(args.state_dir) / "users.json")
+    is_offline = bool(getattr(args, "offline", False))
     svc = ControlPlaneService(
         state_dir=Path(args.state_dir),
         cluster_token=args.cluster_token,
         user_tokens=user_tokens,
         users_file=users_file_path,
         admin_name=str(getattr(args, "admin_name", "admin") or "admin"),
-        auto_start_fleet_observer=True,
-        auto_start_study_gate_watcher=True,
+        runtime_mode="offline" if is_offline else "online",
+        auto_start_fleet_observer=not is_offline,
+        auto_start_study_gate_watcher=not is_offline,
         telemetry_sync_interval_sec=float(args.telemetry_sync_interval),
     )
     reconciled = svc.reconcile_orphaned_jobs()
     reconciled_exports = svc.reconcile_orphaned_exports()
+    svc.recover_mirror_zombie_tasks()
     recovered_arms = svc.recover_study_arm_executions()
     reconciled_upgrades = svc.reconcile_orphaned_upgrade_rollouts()
     if reconciled or reconciled_exports or recovered_arms or reconciled_upgrades:
@@ -218,11 +222,11 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
 def _cmd_export(args: argparse.Namespace) -> int:
     svc = ControlPlaneService(state_dir=Path(args.state_dir))
     payload = {
+        "mode": "experiments" if (args.experiment_id or []) else "recent_or_all",
         "experiment_ids": args.experiment_id or [],
         "node_ids": args.node_id or [],
-        "include_handback_compat": not args.no_compat,
     }
-    res = svc.create_export(payload, actor=ActorKind(args.actor))
+    res = svc.create_mirror_export(payload, actor=ActorKind(args.actor))
     _print_json(res)
     return 0
 
@@ -467,6 +471,12 @@ def build_parser() -> argparse.ArgumentParser:
         type=float,
         default=float(os.environ.get("INFERBENCH_TELEMETRY_SYNC_INTERVAL_SEC", "15.0")),
     )
+    p_ctrl.add_argument(
+        "--offline",
+        action="store_true",
+        default=os.environ.get("INFERBENCH_OFFLINE", "").strip().lower() in {"1", "true", "yes", "on"},
+        help="Start control plane in offline analysis workbench mode (disables active polling)",
+    )
     p_ctrl.set_defaults(func=_cmd_serve_control)
 
     p_agent = sub.add_parser("serve-agent", aliases=["agent"], help="Start compute-node inferbench-agent HTTP server")
@@ -683,6 +693,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     register_atoms_subparsers(sub)
     register_study_subparsers(sub)
+    register_mirror_subparsers(sub)
     register_setup_subparser(sub)
 
     return parser

@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TD
-    Start["会话开始"] --> TaskType{"仅分析本地已有的<br/>handback_v2 导出包?"}
+    Start["会话开始"] --> TaskType{"仅分析本地已有的<br/>离线镜像 / handback 分析包?"}
     TaskType -- 是: 纯离线任务 --> OfflineEnv["感知本地 inferbench/Python 环境<br/>无需连接控制面或 Token<br/>直接执行 loadgen / qa / analysis 闭环"]
     TaskType -- 否: 需访问控制面 --> DetectCLI["静默感知执行通道<br/>command -v inferbench 或 ./bin/inferbench<br/>无则自动走零 CLI 纯 Remote HTTP API"]
     DetectCLI --> CheckEnv{"INFERBENCH_CONTROL_URL 与<br/>INFERBENCH_TOKEN 已就绪?"}
@@ -35,7 +35,7 @@ flowchart TD
     2. **本机运维诊断（`doctor --strict` / `inferbench-service`）**：仅在控制面/节点宿主机可用；缺失时按架构引导 `inferbench-installer-<arch>-<ver>-<date>.tar.gz` 或 `inferbench-agent-<arch>-<ver>-<date>.tar.gz`。
     3. **服务端部署 / 节点纳管 / 打包（`install-*.sh` / `bootstrap-agent.sh` / `serve-*` / `build-*`）**：引导对应架构 canonical `.tar.gz` 或源码环境，转 `$inferbench-init` / `$inferbench-fleet`。
     4. **在线控制面操作永不需要本地 CLI**：`inferbench api` 包装层已移除；全部控制面操作一律通过 Remote HTTP API + 包内 `tool_contract.json` 调用（零安装、零版本漂移）。
-  - **纯离线快照分析场景**：用户已持有 `handback_v2_*.tar.gz` 且不涉及在线控制面操作时，跳过远程 Token 初始化，直接按上述第 1 类完成本地 CLI 发现与分析闭环。
+  - **纯离线快照分析场景**：用户已持有离线镜像 `.tar.gz` 或 `handback_v2_*.tar.gz` 且不涉及在线控制面操作时，跳过远程 Token 初始化，直接按上述第 1 类完成本地 CLI 发现与分析闭环。
 - **环境变量初始化（连接控制面时）**：缺失配置先尝试加载 `~/.config/inferbench/client.env`，仍缺失则加载 `inferbench-onboarding` 引导用户向管理员获取地址与个人 Token 并写入 `0600` 文件：
   ```bash
   mkdir -p ~/.config/inferbench
@@ -47,7 +47,7 @@ flowchart TD
   set -a; source ~/.config/inferbench/client.env; set +a
   ```
 - **自然角色识别（`GET /v1/me`）**：`curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/me"`，按 `role`（`admin` / `user`）与 `is_admin` 自动切换权限边界：
-  - **普通用户（`role == "user"`）**：具备**完整实验闭环能力**——集群与服务只读感知、单次/配方压测、多臂 A/B/N 对照实验（Study）、导出 `handback_v2` 与算力/服务/拓扑筛选包（`fleet_mirror` / `unified_bundle`）、统一智能导入（`POST /v1/offline/import`）与物理隔离离线镜像分析/对比、QA 故障分诊与口径核验、离线分析与证据仓入库发布；**仅不具备「用户/Token 管理」与「节点/平台管理」两类管理权限**（含节点纳管/部署/OTA/删除、服务注册变更、拓扑强制刷新、采样器启停、控制面安装/升级及干预他人实验）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
+  - **普通用户（`role == "user"`）**：具备**完整实验闭环能力**——集群与服务只读感知、单次/配方压测、多臂 A/B/N 对照实验（Study）、导出统一离线镜像 `inferbench.mirror.v2`（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` + `/v1/mirrors/import/commit`）与物理隔离离线镜像只读分析/双快照对比（`/v1/mirrors/batches/*`、`/v1/mirrors/compare`）、QA 故障分诊与口径核验、离线分析与证据仓入库发布；**仅不具备「用户/Token 管理」与「节点/平台管理」两类管理权限**（含节点纳管/部署/OTA/删除、服务注册变更、拓扑强制刷新、采样器启停、控制面安装/升级及干预他人实验）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
   - **管理员（`role == "admin"`）**：在普通用户完整实验闭环能力之上，叠加**用户/Token 管理**与**算力节点及控制面全生命周期治理**；管理员个人 Token（`is_admin == true`）与 `INFERBENCH_CLUSTER_TOKEN` 均可调用管理 API。
 
 ## 2. 场景化 Skills 组合编排图
@@ -76,10 +76,10 @@ flowchart LR
     Sense["inferbench-topology<br/>+ inferbench-observability<br/>实时核验节点/模型/HBM基线"] --> Choose{"实验形态"}
     Choose -- 单次/配方压测 --> Single["inferbench-operator<br/>+ inferbench-loadgen<br/>compose/plan -> 人工确认 -> run-e2e"]
     Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study -> preflight -> 门禁执行 -> 记分卡/采纳"]
-    Single --> Export["双轨脱敏导出<br/>POST /v1/exports (handback_v2)<br/>POST /v1/fleet-exports (fleet_mirror / unified_bundle)"]
+    Single --> Export["脱敏离线镜像导出<br/>POST /v1/mirrors/export (inferbench.mirror.v2)"]
     Study --> Export
     Export --> Post{"后续目标"}
-    Post -- 离线镜像入库与双快照对比 --> Mirror["inferbench-observability + topology<br/>POST /v1/offline/import -> 隔离镜像分析/对比"]
+    Post -- 离线镜像入库与双快照对比 --> Mirror["inferbench-observability + topology<br/>POST /v1/mirrors/import/stage + /commit -> 隔离镜像分析/对比"]
     Post -- 口径复核 / 失败归因 --> Diag["inferbench-loadgen (指标口径)<br/>+ inferbench-qa (ErrorEnvelope分诊)"]
     Post -- 判分 / 入仓 / 摘要发布 --> Analysis["inferbench-analysis<br/>Vault入仓 / 500题判分 / v2摘要"]
 ```
@@ -99,24 +99,24 @@ flowchart LR
 
 ## 3. 项目背景与运行时架构
 
-**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（112 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
+**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（111 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
 
 - **Control Plane（控制面）**：HTTP/SSE Control API、Web UI（含生产视图与物理隔离离线镜像视图）、SQLite WAL 存储、租约互斥与作业编排。
 - **Node Agent（节点执行面）**：心跳上报、硬件互连/NUMA/K8s 与推理服务（SGLang/vLLM/MindIE 等）拓扑发现、遥测采集，以及 `remote` / `local_agent` 多引擎发压。
-- **统一离线平台与证据仓（Offline Mirrors & Evidence Vault）**：支持筛选导出（`fleet_mirror` / `unified_bundle`）、统一智能导入（`POST /v1/offline/import`）、物理隔离只读 `mirror.db` 节点/服务/拓扑分析与双快照对比，以及 `handback_v2` 解包验签、不可变入仓、S0/5D/TP4 归因分析与 `≤ 16 KiB` 摘要发布。
+- **统一离线平台与证据仓（Offline Mirrors & Evidence Vault）**：支持统一离线镜像导出 `inferbench.mirror.v2`（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` + `/v1/mirrors/import/commit`）、物理隔离只读 `mirror.db` 节点/服务/拓扑/分实例指标分析与双快照对比，以及 `handback_v2` 解包验签、不可变入仓、S0/5D/TP4 归因分析与 `≤ 16 KiB` 摘要发布。
 
 ## 4. 技能路由速查表（11 Skills × 角色 × 闭环出口）
 
 | 意图 | 技能 | 适用角色 | 闭环出口 |
 |---|---|---|---|
 | 首次接入、`client.env`（`0600`）环境变量初始化、`/v1/me` 身份核验与 Skills 配置 | `inferbench-onboarding` | 非管理员 / 新用户 | `/v1/me` 返回身份并按角色进入后续技能 |
-| 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（完整实验闭环） | 实验完成或续接命令明确，产出可下载 `handback_v2` |
+| 主控编排、两阶段人工确认、`run-e2e` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（完整实验闭环） | 实验完成或续接命令明确，产出可下载 `inferbench.mirror.v2` 离线镜像 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/25 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
 | 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（完整实验闭环） | `study-validate` 通过的 DRAFT 或完整记分卡/采纳结论 |
-| 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及算力/服务/拓扑筛选导出、统一智能导入（`/v1/offline/import`）、隔离离线镜像查询与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
+| 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图及离线镜像只读服务/拓扑查询（强制刷新仅管理员） | `inferbench-topology` | 通用（刷新写操作仅管理员） | `topology-global` / `topology-changes` 或离线拓扑证据 |
 | 已有实验导出快照的事后并发、吞吐/延迟口径复核与运行失败归因 | `inferbench-loadgen`（指标口径）+ `inferbench-qa`（ErrorEnvelope/失败分诊）；需入库/判分时叠加 `inferbench-analysis` | 通用（完整实验闭环） | 脱敏证据表 + 口径复算与根因分层结论 |
-| `handback_v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布（算力镜像/组合包导入后转 `inferbench-observability`/`topology`） | `inferbench-analysis` | 通用（完整实验闭环） | `warehouse inspect` / `evidence verify` / `publication` 结论 |
+| `inferbench.mirror.v2` 解包、`quarantine/`/`vault/`、不可变修订、S0/5D/TP4 分析与 `≤ 16 KiB` v2 摘要发布（镜像导入/只读分析转 `inferbench-observability`/`topology`） | `inferbench-analysis` | 通用（完整实验闭环） | `warehouse inspect` / `evidence verify` / `publication` 结论 |
 | `ErrorEnvelope` 错误分诊与实验质量核验（通用）；发行包/异构部署验收（仅管理员） | `inferbench-qa` | 通用（部署验收仅管理员） | 分层归因结论或门禁验收证据 |
 | 用户与个人 Token 生命周期管理（创建、轮换、禁用/启用、删除与连同 Skills 包交付） | `inferbench-admin` | 仅管理员（用户管理） | 用户生效并产出可转交的接入地址、Token 与 zip 指引 |
 | 引导式零摩擦节点纳管、SSH 预检与一键部署、离线自举、免 SSH 批量 OTA 升级与维护、心跳/时钟漂移、S0 预检、租约与服务管理 | `inferbench-fleet` | 仅管理员（节点管理） | 目标节点 `online`、`agent_verified=true`、版本一致 |

@@ -72,7 +72,7 @@ class TestWave9ControlPersistence(unittest.TestCase):
             "inferbench.interfaces.control_api.schemas",
             "inferbench.interfaces.control_api.routes_nodes",
             "inferbench.interfaces.control_api.routes_experiments",
-            "inferbench.interfaces.control_api.routes_exports",
+            "inferbench.interfaces.control_api.routes_mirrors",
             "inferbench.interfaces.control_api.app",
         ):
             mod = importlib.import_module(mod_name)
@@ -149,7 +149,7 @@ class TestWave9ControlPersistence(unittest.TestCase):
             )
             waited = svc1.wait_job(job["job_id"], max_wait_sec=5.0)
             self.assertEqual(waited["status"], "completed")
-            exp_rec = svc1.create_export({"experiment_ids": [exp_id]}, actor=ActorKind.HUMAN)
+            exp_rec = svc1.create_mirror_export({"mode": "experiments", "experiment_ids": [exp_id]}, actor=ActorKind.HUMAN)
 
             # Simulate process restart with a brand new ControlPlaneService on same state_dir
             svc2 = ControlPlaneService(state_dir=state_dir)

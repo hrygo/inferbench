@@ -10,7 +10,7 @@ function _ensureOfflineTopologyDelegation(host) {
     const target = ev.target instanceof Element ? ev.target : null;
     if (!target) return;
     if (target.closest("[data-off-goto-center]")) {
-      if (typeof setView === "function") setView("offline-snapshots");
+      if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
       return;
     }
     const jumpBtn = target.closest("[data-off-jump-node]");
@@ -18,7 +18,7 @@ function _ensureOfflineTopologyDelegation(host) {
       const nid = jumpBtn.getAttribute("data-off-jump-node") || "";
       if (!nid) return;
       if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
-      if (typeof setView === "function") setView("offline-nodes");
+      if (typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
     }
   });
 }
@@ -41,14 +41,14 @@ async function loadOfflineTopologyView() {
   }
   try {
     const [topo, chgResp] = await Promise.all([
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/topology/global"),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/topology/changes?limit=100")
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/topology/global"),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/topology/changes?limit=100")
     ]);
     if (viewSeq !== _offTopoViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const clusters = Array.isArray(topo.clusters) ? topo.clusters : [];
     const instances = Array.isArray(topo.instances) ? topo.instances : [];
     const edges = Array.isArray(topo.edges) ? topo.edges : [];
-    const changes = Array.isArray(chgResp.events) ? chgResp.events : [];
+    const changes = Array.isArray(chgResp.events) ? chgResp.events : (Array.isArray(chgResp.changes) ? chgResp.changes : []);
     const prunedInst = Number(topo.filtered_instance_count || 0);
     const prunedCtr = Number(topo.pruned_noise_container_count || 0);
 

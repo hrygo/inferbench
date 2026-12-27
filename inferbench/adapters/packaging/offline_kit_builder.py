@@ -112,12 +112,6 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app-upgrade.js",
     "inferbench/interfaces/web_ui/app-users.js",
     "inferbench/interfaces/web_ui/app-workspace.js",
-    "inferbench/interfaces/web_ui/app-export.js",
-    "inferbench/interfaces/web_ui/app-fleet-export.js",
-    "inferbench/interfaces/web_ui/app-offline-snapshots.js",
-    "inferbench/interfaces/web_ui/app-offline-nodes.js",
-    "inferbench/interfaces/web_ui/app-offline-services.js",
-    "inferbench/interfaces/web_ui/app-offline-topology.js",
     "inferbench/interfaces/web_ui/styles.css",
     "inferbench/interfaces/web_ui/tokens.css",
     "inferbench/interfaces/web_ui/favicon.svg",
@@ -128,7 +122,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/adapters/storage/migrations/005_inference_service_routing_fields.sql",
     "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql",
     "inferbench/adapters/storage/migrations/007_upgrade_rollouts.sql",
-    "inferbench/adapters/storage/migrations/008_offline_fleet_snapshots.sql",
+    "inferbench/adapters/storage/migrations/008_mirror_batches_and_instance_metrics.sql",
     ".agents/skills/inferbench-operator/SKILL.md",
     ".agents/skills/inferbench-init/SKILL.md",
     ".agents/skills/inferbench-fleet/SKILL.md",
@@ -720,7 +714,7 @@ Archive: `{archive_filename}` (role: `control`, installer: `{installer_rel}`)
 
 This archive ships the complete, self-contained InferBench Control Plane including
 Web UI assets (`index.html`, `app.js`, `app-*.js`, `styles.css`, `tokens.css`, `favicon.svg`),
-SQLite migrations (`001_init.sql` through `007_upgrade_rollouts.sql`),
+SQLite migrations (`001_init.sql` through `008_mirror_batches_and_instance_metrics.sql`),
 `dsh_skills/tool_contract.json`, all 11 Agent Skills, root `AGENTS.md` and runtime guide
 `.agents/AGENTS.md` (its subset), `deploy/`,
 bundled Python 3.14 runtime (`runtime/`), dependencies (`pydeps/`), and portable
@@ -842,7 +836,7 @@ inferbench-service agent restart
 Archive: `{archive_filename}` (role: `all`, installer: `{installer_rel}`)
 
 This archive ships the complete InferBench platform (Control Plane + Node Agent +
-Web UI + migrations `001`–`007` + 11 Agent Skills + root `AGENTS.md` + runtime guide
+Web UI + migrations `001`–`008` + 11 Agent Skills + root `AGENTS.md` + runtime guide
 `.agents/AGENTS.md` (its subset) + bundled Python 3.14
 runtime + `pydeps/` + portable external loadgen toolchains).
 
@@ -1066,9 +1060,9 @@ curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent
 # Poll and export (see tool_contract.json for all endpoints):
 curl -fsS --max-time 95 -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/jobs/<JOB_ID>/wait?max_wait=90"
 curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \\
-  -d '{{"experiment_ids":["<EXP_ID>"]}}' "$INFERBENCH_CONTROL_URL/v1/exports?async=true"
+  -d '{{"experiment_ids":["<EXP_ID>"]}}' "$INFERBENCH_CONTROL_URL/v1/mirrors/export?async=true"
 curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -o handback.tar.gz \\
-  "$INFERBENCH_CONTROL_URL/v1/exports/<EXPORT_ID>/download"
+  "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<EXPORT_ID>/download"
 ```
 
 ## 4. Offline analysis (analysis workstation)

@@ -74,9 +74,31 @@ class TestCliAndSkills(unittest.TestCase):
                 "get_job",
                 "wait_job",
                 "create_export",
+                "list_mirrors",
                 "get_export",
                 "download_export",
                 "import_snapshot",
+                "commit_mirror_import",
+                "delete_mirror_stage",
+                "list_mirror_batches",
+                "get_mirror_batch",
+                "activate_mirror_batch",
+                "delete_mirror_batch",
+                "query_mirror_instance_metrics",
+                "query_mirror_instance_series",
+                "compare_mirror_batches",
+                "get_mirror_overview",
+                "list_mirror_nodes",
+                "get_mirror_node_observability",
+                "get_mirror_node_telemetry",
+                "list_mirror_services",
+                "get_mirror_service",
+                "get_mirror_service_telemetry",
+                "get_mirror_global_topology",
+                "get_mirror_node_topology",
+                "list_mirror_topology_changes",
+                "list_mirror_events",
+                "list_mirror_linked_experiments",
                 "create_study",
                 "aggregate_study",
                 "list_studies",
@@ -108,29 +130,6 @@ class TestCliAndSkills(unittest.TestCase):
                 "upload_installer_package",
                 "start_platform_upgrade",
                 "get_platform_upgrade_status",
-                "preview_fleet_export",
-                "create_fleet_export",
-                "get_fleet_export",
-                "download_fleet_export",
-                "offline_import_auto",
-                "import_offline_snapshot",
-                "list_offline_snapshots",
-                "compare_offline_snapshots",
-                "get_offline_snapshot",
-                "update_offline_snapshot",
-                "delete_offline_snapshot",
-                "get_offline_overview",
-                "list_offline_nodes",
-                "get_offline_node_observability",
-                "get_offline_node_telemetry",
-                "list_offline_services",
-                "get_offline_service",
-                "get_offline_service_telemetry",
-                "get_offline_global_topology",
-                "list_offline_topology_changes",
-                "get_offline_node_topology",
-                "list_offline_events",
-                "list_offline_linked_experiments",
             },
         )
         deploy_tool_names = {t["name"] for t in contract.get("node_deploy_tools", [])}
@@ -190,26 +189,6 @@ class TestCliAndSkills(unittest.TestCase):
             self.assertEqual(rc, 0)
             plan_out = json.loads(buf.getvalue())
             exp_id = plan_out["experiment"]["experiment_id"]
-            plan_id = plan_out["plan"]["plan_id"]
-
-            # Seed one completed run so PR #156's empty-filter export guard accepts this experiment.
-            from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
-            from inferbench.domain.models import ExperimentStatus, LoadGenEngine, LoadMode, Run
-
-            repo = SqliteExperimentRepo(state_dir / "inferbench.db")
-            repo.create_run(
-                Run(
-                    run_id="run_cli_test_01",
-                    experiment_id=exp_id,
-                    plan_id=plan_id,
-                    idempotency_key="idem-cli-test-01",
-                    load_mode=LoadMode.REMOTE,
-                    engine=LoadGenEngine.HTTPX,
-                    status=ExperimentStatus.COMPLETED,
-                    started_at="2026-12-26T00:00:00+00:00",
-                    ended_at="2026-12-26T00:01:00+00:00",
-                )
-            )
 
             buf = io.StringIO()
             with redirect_stdout(buf):

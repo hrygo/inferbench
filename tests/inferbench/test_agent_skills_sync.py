@@ -48,6 +48,9 @@ INTERNAL_OR_STREAM_ROUTES = {
     ("GET", "/v1/agent/skills/{name}"),
     ("GET", "/v1/agent/tool-contract"),
     ("GET", "/v1/agent/bundle"),
+    # Singular compatibility aliases for /v1/mirrors/exports/{export_id}*.
+    ("GET", "/v1/mirrors/export/{export_id}"),
+    ("GET", "/v1/mirrors/export/{export_id}/download"),
     # Design-doc compatibility alias for the /v1 rediscover tool.
     ("POST", "/api/v1/services/{service_id}/rediscover"),
     # Node enrollment handshake & binary package download routes (used by bootstrap/OTA agents).
@@ -84,9 +87,7 @@ def _control_api_routes() -> set[tuple[str, str]]:
         "app.py",
         "routes_nodes.py",
         "routes_experiments.py",
-        "routes_exports.py",
-        "routes_fleet_exports.py",
-        "routes_offline_snapshots.py",
+        "routes_mirrors.py",
         "routes_observability.py",
         "routes_topology.py",
         "routes_services.py",
@@ -116,7 +117,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn("INFERBENCH_TOKEN", text, name)
             self.assertIn("X-Cluster-Token", text, name)
         self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
-        self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
+        self.assertIn("/v1/mirrors/exports/<export_id>/download", _skill_text("inferbench-analysis"))
 
     def test_all_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}
@@ -361,9 +362,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 102)
+        self.assertEqual(len(contract["tools"]), 101)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
-        self.assertEqual(len(all_tools), 112)
+        self.assertEqual(len(all_tools), 111)
         self.assertNotIn("cli_wrapper", contract)
         self.assertEqual(_api_subcommand_names(), set())
 
@@ -487,37 +488,12 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(token, audit_text)
         self.assertIn("并发/吞吐/延迟性能归因", _skill_text("inferbench-analysis"))
 
-    def test_offline_platform_tools_have_parameter_schemas(self) -> None:
+    def test_offline_mirror_tools_have_parameter_schemas(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         tools_by_name = {t["name"]: t for t in contract["tools"]}
-        expected_input_schema_tools = (
-            "preview_fleet_export",
-            "create_fleet_export",
-            "update_offline_snapshot",
-        )
-        for name in expected_input_schema_tools:
+        for name in ("create_export", "import_snapshot", "get_mirror_node_telemetry", "get_mirror_service_telemetry", "list_mirror_topology_changes", "list_mirror_events", "list_mirror_linked_experiments", "compare_mirror_batches"):
             self.assertIn(name, tools_by_name, f"missing tool: {name}")
-            self.assertTrue(
-                tools_by_name[name].get("input_schema"),
-                f"{name} must declare input_schema for zero-CLI remote agents",
-            )
-        expected_query_param_tools = (
-            "create_fleet_export",
-            "import_offline_snapshot",
-            "offline_import_auto",
-            "compare_offline_snapshots",
-            "get_offline_node_telemetry",
-            "get_offline_service_telemetry",
-            "list_offline_topology_changes",
-            "list_offline_events",
-            "list_offline_linked_experiments",
-        )
-        for name in expected_query_param_tools:
-            self.assertIn(name, tools_by_name, f"missing tool: {name}")
-            self.assertTrue(
-                tools_by_name[name].get("query_params"),
-                f"{name} must declare query_params for zero-CLI remote agents",
-            )
+            self.assertTrue(tools_by_name[name].get("query_params") or tools_by_name[name].get("input_schema"), f"{name} must declare parameters for zero-CLI remote agents")
 
     def test_skills_have_no_escaping_relative_markdown_links(self) -> None:
         escaping_link_re = re.compile(r"\]\(\.\./[^)]+\)")
@@ -533,34 +509,25 @@ class TestAgentSkillsSync(unittest.TestCase):
             f"Skill docs must be self-contained for /v1/agent/skills/{{name}} and zip distribution: {violations}",
         )
 
-    def test_offline_platform_zero_cli_closed_loop_docs(self) -> None:
+    def test_offline_mirror_zero_cli_closed_loop_docs(self) -> None:
         obs_skill = _skill_text("inferbench-observability")
-        self.assertIn("/v1/offline/import", obs_skill)
+        self.assertIn("/v1/mirrors/import/stage", obs_skill)
         obs_ref = (
             SKILLS_ROOT
             / "inferbench-observability"
             / "references"
             / "offline-export-import-and-mirrors.md"
         ).read_text(encoding="utf-8")
-        for token in (
-            "--data-binary",
-            "/v1/offline/import",
-            "/v1/fleet-exports/preview",
-            "/v1/offline-snapshots/compare",
-            "application/octet-stream",
-        ):
+        for token in ("--data-binary", "/v1/mirrors/import/stage", "/v1/mirrors/import/commit", "/v1/mirrors/export", "/v1/mirrors/compare", "application/octet-stream", "/v1/mirrors/batches"):
             self.assertIn(token, obs_ref, f"missing zero-CLI token in offline-export-import-and-mirrors.md: {token}")
-
         remote_api_ref = (
             SKILLS_ROOT / "inferbench-operator" / "references" / "remote-agent-api.md"
         ).read_text(encoding="utf-8")
-        for token in ("--data-binary", "/v1/offline/import", "/v1/fleet-exports/preview"):
+        for token in ("--data-binary", "/v1/mirrors/import/stage", "/v1/mirrors/export"):
             self.assertIn(token, remote_api_ref, f"missing zero-CLI token in remote-agent-api.md: {token}")
-
         analysis_skill = _skill_text("inferbench-analysis")
         self.assertIn("--data-binary", analysis_skill)
-        self.assertIn("/v1/offline/import", analysis_skill)
-
+        self.assertIn("/v1/mirrors/import/stage", analysis_skill)
 
 if __name__ == "__main__":
     unittest.main()

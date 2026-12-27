@@ -9,9 +9,6 @@ function initRunsUi() {
   ui.expFilters = $("exp-filters");
   ui.expOriginFilters = $("exp-origin-filters");
   ui.exportStatus = $("export-status");
-  ui.btnImportSnapshot = $("btn-import-snapshot");
-  ui.snapshotImportFile = $("snapshot-import-file");
-  ui.btnExportAll = $("btn-export-all");
   ui.expsTbody = $("exps-tbody");
   ui.ledgerTable = document.querySelector(".ledger-table");
   ui.expEmpty = $("exp-empty");
@@ -238,11 +235,11 @@ function renderLedger() {
     if (actBox) {
       actBox.innerHTML = total
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
-        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入快照</button>';
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
       const rb = $("btn-reset-exp-filter");
       if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.originFilter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
       const ib = $("btn-empty-import-snapshot");
-      if (ib && ui.snapshotImportFile) ib.addEventListener("click", () => { ui.snapshotImportFile.click(); });
+      if (ib) ib.addEventListener("click", () => { if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" }); });
     }
   }
   if (!total) ui.ledgerCount.textContent = "暂无实验记录";
@@ -331,7 +328,7 @@ function renderDetail(data) {
   }
   btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">' + iconSvg("ic-clone", "ui-icon--xs") + '<span class="btn-label">复用配置新建</span></button>');
   if (latestRun) {
-    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
+    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验镜像</span></button>');
   }
   if (imported) {
     btns.push('<span class="detail-readonly-note">外部导入快照（离线只读分析，不可在本机直接启动）</span>');
@@ -427,15 +424,13 @@ function renderDetail(data) {
     const critText = summary.ignore_acceptance_criteria
       ? (summary.acceptance_criteria_mode === "custom" ? "自定义阈值 · 已忽略（不中断后续阶段）" : "标准阈值 · 已忽略（不中断后续阶段）")
       : "已启用本次自定义验收阈值";
-    lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' style="color:var(--warn);"' : "") + '>' + esc(critText) + '</strong></div>';
+    lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' class="is-warn"' : "") + '>' + esc(critText) + '</strong></div>';
   }
   renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
   if (ui.detailEnv) {
-    const linkedHtml = typeof renderLinkedOfflineMirrorBar === "function" ? renderLinkedOfflineMirrorBar(exp) : "";
-    const envHtml = (typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "") || "";
-    const combinedEnv = linkedHtml + envHtml;
-    ui.detailEnv.hidden = !combinedEnv;
-    renderDetailSlot(ui.detailEnv, combinedEnv);
+    const envHtml = typeof renderEnvironmentSnapshotPanel === "function" ? renderEnvironmentSnapshotPanel(data.environment_snapshot) : "";
+    ui.detailEnv.hidden = !envHtml;
+    renderDetailSlot(ui.detailEnv, envHtml);
   }
 
   if (typeof renderDetailObserve === "function") renderDetailObserve(expId, statusUp, latestRun, summary, stages, planStages, liveSnap);
@@ -714,31 +709,6 @@ function wireRunsEvents() {
     });
   });
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
-  if (ui.detailEnv) {
-    ui.detailEnv.addEventListener("click", async (ev) => {
-      const btn = ev.target instanceof Element ? ev.target.closest("[data-open-linked-mirror]") : null;
-      if (!btn) return;
-      const sid = btn.getAttribute("data-open-linked-mirror") || "";
-      const view = btn.getAttribute("data-linked-view") || "offline-nodes";
-      if (!sid) return;
-      if (ui.detailPanel && ui.detailPanel.open) ui.detailPanel.close();
-      const firstNode = view === "offline-nodes" && typeof resolveDetailFirstNodeId === "function" ? resolveDetailFirstNodeId(lastDetailData) : "";
-      if (firstNode && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(firstNode);
-      if (typeof openLinkedOfflineMirror === "function") await openLinkedOfflineMirror(sid, view, firstNode, typeof loadOfflineSnapshots === "function" ? loadOfflineSnapshots : null);
-    });
-  }
-  ui.btnExportAll.addEventListener("click", () => {
-    if (typeof openBatchExportDialog === "function") openBatchExportDialog();
-    else void handleExport(null, ui.exportStatus, ui.btnExportAll);
-  });
-  if (ui.btnImportSnapshot && ui.snapshotImportFile) {
-    ui.btnImportSnapshot.addEventListener("click", () => { ui.snapshotImportFile.click(); });
-    ui.snapshotImportFile.addEventListener("change", () => {
-      const file = ui.snapshotImportFile.files && ui.snapshotImportFile.files[0];
-      ui.snapshotImportFile.value = "";
-      if (file && typeof handleSnapshotImportFile === "function") void handleSnapshotImportFile(file, ui.exportStatus, ui.btnImportSnapshot);
-    });
-  }
   ui.expsTbody.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el || el.closest(".col-select, [data-select-exp]")) return;
@@ -774,7 +744,7 @@ function wireRunsEvents() {
     const cl = el.closest("[data-drawer-clone]");
     if (cl && lastDetailData) { cloneExperimentToCompose(lastDetailData); return; }
     const ex = el.closest("[data-drawer-export]");
-    if (ex) void handleExport([ex.getAttribute("data-drawer-export")], ui.detailExportStatus, ex);
+    if (ex) { const eid = ex.getAttribute("data-drawer-export") || ""; if (typeof navigateToOffline === "function") navigateToOffline({ tab: "export", mode: "experiments", exp_ids: eid }); }
   });
   ui.detailStages.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-stages-toggle-all]") : null;

@@ -70,7 +70,7 @@ _MIGRATION_004 = Path(__file__).resolve().parent / "migrations" / "004_inference
 _MIGRATION_005 = Path(__file__).resolve().parent / "migrations" / "005_inference_service_routing_fields.sql"
 _MIGRATION_006 = Path(__file__).resolve().parent / "migrations" / "006_multi_arm_studies.sql"
 _MIGRATION_007 = Path(__file__).resolve().parent / "migrations" / "007_upgrade_rollouts.sql"
-_MIGRATION_008 = Path(__file__).resolve().parent / "migrations" / "008_offline_fleet_snapshots.sql"
+_MIGRATION_008 = Path(__file__).resolve().parent / "migrations" / "008_mirror_batches_and_instance_metrics.sql"
 
 
 class SqliteExperimentRepo:
@@ -81,6 +81,10 @@ class SqliteExperimentRepo:
         self._db_path.parent.mkdir(parents=True, exist_ok=True)
         self._write_lock = threading.RLock()
         self._init_schema()
+
+    @property
+    def db_path(self) -> Path:
+        return self._db_path
 
     @property
     def write_lock(self) -> threading.RLock:
@@ -128,6 +132,8 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "nodes", "draining_rollout_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "studies", "origin", "TEXT NOT NULL DEFAULT 'local'")
+            self._ensure_column(conn, "studies", "mirror_batch_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -194,6 +200,31 @@ class SqliteExperimentRepo:
             conn.execute("DELETE FROM plan_targets WHERE node_id = ?", (node_id,))
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
+
+    def delete_imported_for_mirror_batch(self, batch_id: str) -> list[str]:
+        """Cascade-delete read-only imported experiments/runs linked to one deleted mirror batch."""
+        with self._write_lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT experiment_id, import_meta_json FROM experiments WHERE origin = 'imported'"
+            ).fetchall()
+            matched: list[str] = []
+            for row in rows:
+                try:
+                    meta = json.loads(row["import_meta_json"] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                if isinstance(meta, dict) and str(meta.get("mirror_batch_id") or "") == batch_id:
+                    matched.append(str(row["experiment_id"]))
+            for experiment_id in matched:
+                conn.execute(
+                    "DELETE FROM run_stages WHERE run_id IN (SELECT run_id FROM runs WHERE experiment_id = ?)",
+                    (experiment_id,),
+                )
+                conn.execute("DELETE FROM runs WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM plan_targets WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM experiment_plans WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM experiments WHERE experiment_id = ?", (experiment_id,))
+        return matched
 
     def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
         """Atomically reserve a node for draining by one rollout."""
@@ -669,23 +700,6 @@ class SqliteExperimentRepo:
             ).fetchall()
         return [self._row_to_experiment(r) for r in rows]
 
-    def list_existing_experiment_ids(self, experiment_ids: Any) -> set[str]:
-        ids = sorted({str(eid).strip() for eid in (experiment_ids or ()) if str(eid).strip()})
-        if not ids:
-            return set()
-        found: set[str] = set()
-        chunk_size = 500
-        with self._connect() as conn:
-            for idx in range(0, len(ids), chunk_size):
-                chunk = ids[idx : idx + chunk_size]
-                ph = ",".join("?" for _ in chunk)
-                rows = conn.execute(
-                    f"SELECT experiment_id FROM experiments WHERE experiment_id IN ({ph})",
-                    chunk,
-                ).fetchall()
-                found.update(str(r["experiment_id"]) for r in rows)
-        return found
-
     def get_latest_plan(self, experiment_id: str) -> ExperimentPlan | None:
         with self._connect() as conn:
             row = conn.execute(
@@ -959,29 +973,6 @@ class SqliteExperimentRepo:
                 ).fetchall()
                 matched.update(str(r["run_id"]) for r in rows)
         return matched
-
-    def list_run_node_ids(self, run_ids: Any) -> dict[str, list[str]]:
-        ids = sorted({str(rid).strip() for rid in (run_ids or ()) if str(rid).strip()})
-        if not ids:
-            return {}
-        out: dict[str, list[str]] = {rid: [] for rid in ids}
-        chunk_size = 500
-        with self._connect() as conn:
-            for idx in range(0, len(ids), chunk_size):
-                chunk = ids[idx : idx + chunk_size]
-                run_ph = ",".join("?" for _ in chunk)
-                rows = conn.execute(
-                    f"SELECT DISTINCT run_id, node_id FROM run_stages "
-                    f"WHERE run_id IN ({run_ph}) AND node_id != '' "
-                    "ORDER BY run_id ASC, node_id ASC",
-                    chunk,
-                ).fetchall()
-                for r in rows:
-                    rid = str(r["run_id"])
-                    nid = str(r["node_id"])
-                    if rid in out and nid:
-                        out[rid].append(nid)
-        return out
 
     def list_run_stages(self, run_id: str) -> list[RunStage]:
         with self._connect() as conn:

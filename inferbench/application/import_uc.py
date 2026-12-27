@@ -1,64 +1,82 @@
-"""ImportSnapshotBundleUseCase: wraps a BundleImporterPort with audit logging."""
+"""ImportMirrorBundleUseCase: wraps MirrorImporterPort with Upload-Once staging, commit, and audit logging."""
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
 
 from inferbench.domain.models import ActorKind, AuditEvent
 from inferbench.domain.protocol import generate_id
-from inferbench.ports.export import BundleImporterPort, SnapshotImportResult
+from inferbench.ports.export import (
+    MirrorImporterPort,
+    MirrorImportResult,
+    MirrorStageResult,
+)
 from inferbench.ports.storage import AuditRepoPort
 
 
-class ImportSnapshotBundleUseCase:
-    def __init__(self, repo: AuditRepoPort, importer: BundleImporterPort) -> None:
+def _coerce_actor(actor: ActorKind | str) -> ActorKind:
+    if isinstance(actor, ActorKind):
+        return actor
+    try:
+        return ActorKind(str(actor).strip().lower())
+    except ValueError:
+        return ActorKind.HUMAN
+
+
+class ImportMirrorBundleUseCase:
+    def __init__(self, repo: AuditRepoPort, importer: MirrorImporterPort) -> None:
         self._repo = repo
         self._importer = importer
 
-    def execute(
+    def stage_stream(
         self,
-        archive_path: Path,
+        chunks: Iterable[bytes],
+        *,
+        filename: str,
+    ) -> MirrorStageResult:
+        return self._importer.stage_stream(chunks, filename=filename)
+
+    def delete_stage(self, staged_token: str) -> None:
+        self._importer.delete_stage(staged_token)
+
+    def inspect_archive(self, archive_path: Path) -> MirrorStageResult:
+        return self._importer.inspect_archive(archive_path)
+
+    def commit_staged(
+        self,
+        staged_token: str,
         *,
         conflict_policy: str = "skip",
+        runtime_mode: str = "offline",
         actor: ActorKind | str = ActorKind.HUMAN,
-        source_filename: str = "",
-        extra_import_meta: Mapping[str, Any] | None = None,
-    ) -> SnapshotImportResult:
-        eff_actor = actor if isinstance(actor, ActorKind) else ActorKind.HUMAN
-        if isinstance(actor, str):
-            try:
-                eff_actor = ActorKind(actor.strip().lower())
-            except ValueError:
-                eff_actor = ActorKind.HUMAN
-        import_id = generate_id("impbundle")
-        eff_filename = source_filename or archive_path.name
-        result = self._importer.import_from_tar(
-            archive_path,
-            import_id=import_id,
+        imported_by: str = "human",
+    ) -> MirrorImportResult:
+        eff_actor = _coerce_actor(actor)
+        result = self._importer.commit_staged(
+            staged_token,
             conflict_policy=conflict_policy,
-            source_filename=eff_filename,
-            extra_import_meta=extra_import_meta,
+            runtime_mode=runtime_mode,
+            imported_by=imported_by,
         )
         self._repo.append_audit_event(
             AuditEvent(
                 event_id=generate_id("ev"),
                 ts=datetime.now(timezone.utc).isoformat(timespec="seconds"),
                 actor=eff_actor,
-                action="import_snapshot",
-                target_type="export",
-                target_id=import_id,
+                action="import_mirror",
+                target_type="mirror_batch",
+                target_id=result.batch_id,
                 detail={
-                    "filename": source_filename or archive_path.name,
                     "source_export_id": result.source_export_id,
+                    "archive_sha256": result.archive_sha256,
+                    "bundle_label": result.bundle_label,
                     "conflict_policy": result.conflict_policy,
-                    "imported_experiments": len(result.imported_experiments),
-                    "skipped_experiments": len(result.skipped_experiments),
-                    "imported_runs": len(result.imported_runs),
-                    "skipped_runs": len(result.skipped_runs),
-                    "restored_artifact_files": result.restored_artifact_files,
+                    "domains": list(result.domains),
+                    "counts": dict(result.counts),
+                    "restored_cluster_state": result.restored_cluster_state,
+                    "restored_metrics": result.restored_metrics,
                 },
             )
         )

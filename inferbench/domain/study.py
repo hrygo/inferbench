@@ -285,6 +285,8 @@ class Study:
     study_id: str
     name: str
     description: str = ""
+    origin: str = "local"
+    mirror_batch_id: str = ""
     topology_mode: StudyTopologyMode = StudyTopologyMode.TWO_ARM_AB
     status: StudyStatus = StudyStatus.DRAFT
     pending_gate_kind: PendingGateKind = PendingGateKind.NONE
@@ -328,6 +330,7 @@ class Study:
         d = dict(data)
         return cls(
             study_id=str(d["study_id"]), name=str(d.get("name", "")), description=str(d.get("description", "")),
+            origin=str(d.get("origin") or "local"), mirror_batch_id=str(d.get("mirror_batch_id") or ""),
             topology_mode=StudyTopologyMode(str(d.get("topology_mode", "two_arm_ab"))),
             status=StudyStatus(str(d.get("status", "DRAFT"))),
             pending_gate_kind=PendingGateKind(str(d.get("pending_gate_kind", "none"))),

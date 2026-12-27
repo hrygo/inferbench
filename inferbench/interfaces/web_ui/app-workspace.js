@@ -5,15 +5,12 @@ const VIEW_META = {
   overview: { title: "总览", subtitle: "实时态势与算力容量。" },
   compose: { title: "单次压测", subtitle: "编排单次基准压测、原子阶段与发压策略。" },
   studies: { title: "A/B/N 对照", subtitle: "多臂对照设计、门禁流转、记分卡与采纳闭环。" },
-  runs: { title: "实验记录", subtitle: "筛选复核草稿、遥测详情与快照导入导出。" },
+  runs: { title: "实验记录", subtitle: "筛选复核草稿、遥测详情与批量勾选导出。" },
   nodes: { title: "算力节点", subtitle: "节点状态、实时观测与 SSH/离线接入。" },
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
   topology: { title: "集群拓扑", subtitle: "跨节点引擎架构、PD/DP 分离与端点流向。" },
   activity: { title: "实时动态", subtitle: "状态变更事件流与控制面诊断。" },
-  "offline-snapshots": { title: "离线镜像中心", subtitle: "物理隔离 · 导入、切换、备注与双快照对比。" },
-  "offline-nodes": { title: "离线算力节点", subtitle: "只读离线快照 · 节点长期指标与异常 5s 切片。" },
-  "offline-services": { title: "离线推理服务", subtitle: "只读离线快照 · 服务级长期指标与关联实验。" },
-  "offline-topology": { title: "离线集群拓扑", subtitle: "只读离线快照 · 已过滤虚假实例的冻结拓扑。" }
+  offline: { title: "离线分析", subtitle: "打包导出全量运行快照、导入离线镜像包，并按批次复盘实验与分实例指标。" }
 };
 
 function initWorkspaceUi() {
@@ -44,8 +41,6 @@ function initWorkspaceUi() {
   ui.topbarViewCrumb = $("topbar-view-crumb");
   ui.btnHeaderPrimary = $("btn-header-primary");
   ui.btnOpenCreateStudy = $("btn-open-create-study");
-  ui.btnImportSnapshot = $("btn-import-snapshot");
-  ui.btnExportAll = $("btn-export-all");
   ui.btnOpenAddNode = $("btn-open-add-node");
   ui.btnSyncServices = $("btn-sync-services");
   ui.btnOpenAddService = $("btn-open-add-service");
@@ -91,7 +86,7 @@ function initWorkspaceUi() {
 }
 
 function resolveInitialView() {
-  const raw = String(window.location.hash || "").replace(/^#/, "");
+  const raw = String(window.location.hash || "").replace(/^#/, "").split("?")[0];
   return Object.prototype.hasOwnProperty.call(VIEW_META, raw) ? raw : "overview";
 }
 
@@ -99,14 +94,10 @@ function syncHeaderControls(target) {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   if (ui.btnHeaderPrimary) ui.btnHeaderPrimary.hidden = !(target === "overview" || target === "runs");
   if (ui.btnOpenCreateStudy) ui.btnOpenCreateStudy.hidden = target !== "studies" || !admin;
-  if (ui.btnImportSnapshot) ui.btnImportSnapshot.hidden = target !== "runs";
-  if (ui.btnExportAll) ui.btnExportAll.hidden = target !== "runs";
   if (ui.btnOpenAddNode) ui.btnOpenAddNode.hidden = target !== "nodes" || !admin;
   if (ui.btnSyncServices) ui.btnSyncServices.hidden = target !== "services" || !admin;
   if (ui.btnOpenAddService) ui.btnOpenAddService.hidden = target !== "services" || !admin;
   if (ui.btnRefreshTopology) ui.btnRefreshTopology.hidden = target !== "topology" || !admin;
-  const fleetExpBtn = $("btn-open-fleet-export");
-  if (fleetExpBtn) fleetExpBtn.hidden = !(target === "nodes" || target === "services" || target === "topology");
   if (ui.btnEventsPause) ui.btnEventsPause.hidden = target !== "activity";
   if (ui.btnEventsClear) ui.btnEventsClear.hidden = target !== "activity";
   if (ui.sseStatusPill) ui.sseStatusPill.hidden = target !== "activity";
@@ -122,9 +113,7 @@ function setView(viewName, options) {
   ui.viewPanels.forEach((p) => { p.hidden = p.getAttribute("data-view-panel") !== target; });
   const ph = document.querySelector(".page-header"); if (ph) ph.dataset.view = target;
   ui.navItems.forEach((item) => {
-    const itemTarget = item.getAttribute("data-view-target");
-    const active = itemTarget === target ||
-      (item.classList.contains("mobile-tab") && itemTarget === "offline-snapshots" && target.startsWith("offline-"));
+    const active = item.getAttribute("data-view-target") === target;
     item.classList.toggle("is-active", active);
     if (active) item.setAttribute("aria-current", "page");
     else item.removeAttribute("aria-current");
@@ -146,11 +135,7 @@ function setView(viewName, options) {
   if (target === "topology" && typeof loadGlobalTopology === "function") void loadGlobalTopology();
   if (target === "activity" && typeof clearActivityUnread === "function") clearActivityUnread();
   if (target === "studies" && typeof loadStudies === "function") void loadStudies();
-  if (typeof renderOfflineIsolationBanner === "function") renderOfflineIsolationBanner();
-  if (target === "offline-snapshots" && typeof loadOfflineSnapshots === "function") void loadOfflineSnapshots();
-  if (target === "offline-nodes" && typeof loadOfflineNodesView === "function") void loadOfflineNodesView();
-  if (target === "offline-services" && typeof loadOfflineServicesView === "function") void loadOfflineServicesView();
-  if (target === "offline-topology" && typeof loadOfflineTopologyView === "function") void loadOfflineTopologyView();
+  if (target === "offline" && typeof applyOfflineRouteParams === "function" && !opts.skipOfflineSync) applyOfflineRouteParams();
   if (!opts.skipHistory) {
     const nextUrl = window.location.pathname + window.location.search + (target === "overview" ? "" : "#" + target);
     window.history.replaceState(null, "", nextUrl);
@@ -162,10 +147,14 @@ function renderHealthFromState() {
   if (!state.connected) { setHealthIdle("未连接"); return; }
   const h = state.health || {};
   const isOk = String(h.status || "").toLowerCase() === "ok";
+  const isOffline = String(h.runtime_mode || "online").toLowerCase() === "offline";
   const nodeCount = h.node_count !== undefined ? h.node_count : state.nodes.length;
   const verLabel = h.version ? ("v" + h.version) : "v—";
   ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
-  ui.healthPillText.textContent = isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知"));
+  ui.healthPillText.textContent = isOffline
+    ? ("离线分析 · " + (h.active_mirror_batch ? (h.active_mirror_batch.bundle_label || h.active_mirror_batch.batch_id) : "待导入镜像"))
+    : (isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知")));
+  if (typeof renderMirrorBanner === "function") renderMirrorBanner();
   if (ui.btnOpenConnect) {
     setBtnLabel(ui.btnOpenConnect, "凭据");
     ui.btnOpenConnect.title = "更换访问令牌";
@@ -335,7 +324,23 @@ function renderOverview() {
   const admin = typeof isAdmin === "function" ? isAdmin() : true;
   const canCtrl = (exp) => (typeof canControlExperiment === "function" ? canControlExperiment(exp) : admin);
 
-  if (!nodes.length) {
+  const isOfflineMode = String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
+  const activeBatch = state.health && state.health.active_mirror_batch;
+  const overviewPanel = $("view-overview");
+  if (overviewPanel) overviewPanel.classList.toggle("is-offline-mode", isOfflineMode);
+  if (isOfflineMode) {
+    ui.overviewHero.setAttribute("data-mood", activeBatch ? "ready" : "empty");
+    ui.overviewHeroBadge.innerHTML = iconSvg("ic-package", "ui-icon--xs") + "<span>离线镜像分析</span>";
+    ui.overviewHeroTitle.textContent = activeBatch
+      ? ("当前镜像批次：" + (activeBatch.bundle_label || activeBatch.batch_id))
+      : "导入首份集群运行镜像包";
+    ui.overviewHeroSub.textContent = activeBatch
+      ? ("来源 " + (activeBatch.source_cluster_id || "未知集群") + " · 快照 " + formatDateTime(activeBatch.snapshot_at) + " · 共 " + exps.length + " 项实验与 " + nodes.length + " 台镜像节点。")
+      : "当前以离线分析模式运行，请上传导出的 .tar.gz 镜像包以恢复集群态势、实验记录与分实例指标。";
+    ui.overviewHeroActions.innerHTML =
+      '<button class="btn btn--primary" type="button" data-hero-action="offline-import">' + iconSvg("ic-upload", "ui-icon--xs") + '<span class="btn-label">导入新镜像</span></button>' +
+      '<button class="btn btn--secondary" type="button" data-hero-action="offline-history">' + iconSvg("ic-clock", "ui-icon--xs") + '<span class="btn-label">切换批次与指标</span></button>';
+  } else if (!nodes.length) {
     ui.overviewHero.setAttribute("data-mood", "empty");
     ui.overviewHeroBadge.innerHTML = iconSvg("ic-alert", "ui-icon--xs") + "<span>待接入</span>";
     ui.overviewHeroTitle.textContent = admin ? "接入首台算力节点" : "等待管理员接入算力节点";
@@ -389,13 +394,25 @@ function renderOverview() {
       '<button class="btn btn--secondary" type="button" data-view-target="studies">' + iconSvg("ic-nav-studies", "ui-icon--xs") + '<span class="btn-label">A/B/N 对照</span></button>';
   }
 
-  ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
-  ui.overviewCapacityFill.style.width = capPct + "%";
-  ui.overviewCapacityRing.style.setProperty("--ring", onlinePct + "%");
-  ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(Math.max(0, Math.min(1, onlinePct / 100))));
-  ui.overviewHeroPercent.textContent = onlinePct + "%";
-  if (ui.overviewHeroRingCaption) {
-    ui.overviewHeroRingCaption.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 节点在线") : "暂未接入节点";
+  if (isOfflineMode) {
+    const mirrorPct = activeBatch && nodes.length ? 100 : 0;
+    ui.overviewCapacityLabel.textContent = totalCards ? (totalCards + " 卡（镜像快照）") : "离线快照";
+    ui.overviewCapacityFill.style.width = mirrorPct + "%";
+    ui.overviewCapacityRing.style.setProperty("--ring", mirrorPct + "%");
+    ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(mirrorPct / 100));
+    ui.overviewHeroPercent.textContent = activeBatch ? (nodes.length + " 台") : "离线";
+    if (ui.overviewHeroRingCaption) {
+      ui.overviewHeroRingCaption.textContent = activeBatch ? (nodes.length + " 台镜像节点 · " + exps.length + " 项实验") : "等待导入镜像包";
+    }
+  } else {
+    ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
+    ui.overviewCapacityFill.style.width = capPct + "%";
+    ui.overviewCapacityRing.style.setProperty("--ring", onlinePct + "%");
+    ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(Math.max(0, Math.min(1, onlinePct / 100))));
+    ui.overviewHeroPercent.textContent = onlinePct + "%";
+    if (ui.overviewHeroRingCaption) {
+      ui.overviewHeroRingCaption.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 节点在线") : "暂未接入节点";
+    }
   }
 
   if (ui.navRunsBadge) {
@@ -565,20 +582,31 @@ async function attemptConnect(rawToken, auto) {
     ui.btnRefresh.disabled = false;
     ui.btnConnectBack.hidden = true;
     if (ui.connectProgressDot) ui.connectProgressDot.className = "connect-progress-dot is-ok";
-    const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, String(window.location.hash || "").replace(/^#/, ""));
-    if (!hasHash && !auto) {
-      const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
-      state.view = hasOnline || !(typeof isAdmin === "function" && isAdmin()) ? "overview" : "nodes";
+    const rawHashView = String(window.location.hash || "").replace(/^#/, "").split("?")[0];
+    const hasHash = Object.prototype.hasOwnProperty.call(VIEW_META, rawHashView);
+    const isOfflineMode = String((health && health.runtime_mode) || "online").toLowerCase() === "offline";
+    let offlineLandingTab = "";
+    if (!hasHash) {
+      if (isOfflineMode) {
+        state.view = "offline";
+        offlineLandingTab = health && health.active_mirror_batch ? "history" : "import";
+      } else if (!auto) {
+        const hasOnline = state.nodes.some((n) => String(n.status || "").toLowerCase() === "online");
+        state.view = hasOnline || !(typeof isAdmin === "function" && isAdmin()) ? "overview" : "nodes";
+      }
     }
     renderAll();
-    setView(state.view, { skipHistory: hasHash, preserveScroll: true });
+    if (offlineLandingTab && typeof navigateToOffline === "function") {
+      navigateToOffline({ tab: offlineLandingTab });
+    } else {
+      setView(state.view, { skipHistory: hasHash, preserveScroll: true });
+    }
     document.body.classList.remove("is-connect-view");
     ui.connectScreen.hidden = true;
     ui.mainContent.hidden = false;
     delete document.documentElement.dataset.boot;
     if (typeof loadServices === "function") void loadServices();
     if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
-    if (typeof loadOfflineSnapshots === "function") void loadOfflineSnapshots();
     void loadAtomCatalog();
     connectSSE();
     return true;
@@ -712,6 +740,8 @@ function wireWorkspaceEvents() {
     if (act === "add-ssh") openAddNodeDialog(null, "ssh");
     else if (act === "add-bootstrap") openAddNodeDialog(null, "bootstrap");
     else if (act === "view-drafts") { state.filter = "draft"; renderLedger(); setView("runs"); }
+    else if (act === "offline-import" && typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
+    else if (act === "offline-history" && typeof navigateToOffline === "function") navigateToOffline({ tab: "history" });
   });
 
   document.querySelectorAll(".readout-cell[data-kpi-target]").forEach((cell) => {

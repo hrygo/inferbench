@@ -49,7 +49,7 @@ async function loadOfflineServicesView() {
     return;
   }
   try {
-    const resp = await fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/services");
+    const resp = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/services");
     if (viewSeq !== _offServicesViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const svcs = Array.isArray(resp.services) ? resp.services : [];
     if (!svcs.length) {
@@ -86,9 +86,9 @@ async function loadOfflineServiceDetail(sid, serviceId) {
   const reqSeq = ++_offSvcDetailSeq;
   try {
     const [detail, tel, linked] = await Promise.all([
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId)),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId) + "/telemetry?window=" + encodeURIComponent(_offSvcWindow) + "&limit=360"),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/linked-experiments?service_id=" + encodeURIComponent(serviceId))
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId)),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/services/" + encodeURIComponent(serviceId) + "/telemetry?window=" + encodeURIComponent(_offSvcWindow) + "&limit=360"),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/linked-experiments?service_id=" + encodeURIComponent(serviceId))
     ]);
     if (reqSeq !== _offSvcDetailSeq) return;
     const svc = detail.service || {};
@@ -179,7 +179,7 @@ function wireOfflineServicesUi() {
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
       if (target.closest("[data-off-goto-center]")) {
-        if (typeof setView === "function") setView("offline-snapshots");
+        if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
         return;
       }
       const tr = target.closest("[data-off-svc-row]");
@@ -200,7 +200,8 @@ function wireOfflineServicesUi() {
       if (jumpNode) {
         const nid = jumpNode.getAttribute("data-off-jump-node") || "";
         if (nid && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
-        if (nid && typeof setView === "function") setView("offline-nodes");
+        if (nid && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
+        if (nid && typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
         return;
       }
       const openExp = ev.target instanceof Element ? ev.target.closest("[data-off-open-exp]") : null;

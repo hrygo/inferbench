@@ -19,6 +19,15 @@ from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_d
 from inferbench.domain.fleet_snapshot import ns_to_iso
 from inferbench.ports.fleet_snapshot import OfflineSnapshotNotFoundError
 
+INSTANCE_METRICS_SORT_WHITELIST: frozenset[str] = frozenset(
+    {
+        "hbm_pct_peak", "input_tok_s_avg", "output_tok_s_avg", "output_tok_s_peak",
+        "output_tok_s_per_gpu_avg", "spec_accept_rate", "ttft_p95_ms", "tpot_p95_ms",
+        "engine_ttft_win_avg_ms", "engine_tpot_win_avg_ms", "generation_tokens_total",
+        "kv_cache_pct_peak", "retracted_delta",
+    }
+)
+
 _NS_PER_SEC = 1_000_000_000
 _NS_PER_MIN = 60 * _NS_PER_SEC
 _NS_PER_15M = 15 * _NS_PER_MIN
@@ -54,6 +63,44 @@ CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
 CREATE INDEX idx_m_events_node_ts ON mirror_observability_events(node_id, ts_ns DESC);
 CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
 CREATE INDEX idx_m_topo_chg_node_ts ON mirror_topology_changes(node_id, ts DESC);
+CREATE TABLE mirror_instance_metrics_summary (
+    service_id TEXT NOT NULL DEFAULT '',
+    service_name TEXT NOT NULL DEFAULT '',
+    instance_id TEXT NOT NULL DEFAULT '',
+    node_id TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'unified',
+    model TEXT NOT NULL DEFAULT '',
+    engine TEXT NOT NULL DEFAULT '',
+    card_count INTEGER NOT NULL DEFAULT 0,
+    card_ownership TEXT NOT NULL DEFAULT 'node_fallback',
+    window_start_ns INTEGER NOT NULL DEFAULT 0,
+    window_end_ns INTEGER NOT NULL DEFAULT 0,
+    prompt_tokens_total INTEGER,
+    generation_tokens_total INTEGER,
+    cached_tokens_total INTEGER,
+    total_tokens_total INTEGER,
+    input_tok_s_avg REAL,
+    input_tok_s_peak REAL,
+    output_tok_s_avg REAL,
+    output_tok_s_peak REAL,
+    output_tok_s_per_gpu_avg REAL,
+    goodput_tok_s_per_gpu_avg REAL,
+    spec_accept_rate REAL,
+    hbm_used_gib_peak REAL,
+    hbm_pct_avg REAL,
+    hbm_pct_peak REAL,
+    kv_cache_pct_peak REAL,
+    ttft_p50_ms REAL,
+    ttft_p95_ms REAL,
+    tpot_p95_ms REAL,
+    engine_ttft_win_avg_ms REAL,
+    engine_tpot_win_avg_ms REAL,
+    engine_prefill_time_avg_ms REAL,
+    engine_decode_time_avg_ms REAL,
+    retracted_delta INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (service_id, instance_id, node_id, role)
+);
+CREATE INDEX idx_m_inst_metrics_service ON mirror_instance_metrics_summary(service_id, role);
 """
 
 _T = TypeVar("_T")
@@ -180,11 +227,21 @@ class SqliteOfflineSnapshotStore:
         return total, _downsample(rows, cap)
 
     def _row_to_meta(self, row: sqlite3.Row) -> dict[str, Any]:
+        keys = set(row.keys())
+        stats = _jloads(row["stats_json"], {})
+        sid = str(row["snapshot_id"])
+        display_name = str(row["display_name"])
+        captured_at = str(row["captured_at"])
         return {
-            "snapshot_id": str(row["snapshot_id"]),
-            "display_name": str(row["display_name"]),
+            "snapshot_id": sid,
+            "batch_id": sid,
+            "display_name": display_name,
+            "bundle_label": display_name,
             "source_cluster": str(row["source_cluster"]),
-            "captured_at": str(row["captured_at"]),
+            "source_cluster_id": str(row["source_cluster"]),
+            "captured_at": captured_at,
+            "source_generated_at": captured_at,
+            "snapshot_at": captured_at,
             "window_start_ns": int(row["window_start_ns"]),
             "window_end_ns": int(row["window_end_ns"]),
             "window_start": ns_to_iso(int(row["window_start_ns"])),
@@ -196,14 +253,25 @@ class SqliteOfflineSnapshotStore:
             "sensitivity_mode": str(row["sensitivity_mode"]),
             "contains_real_ips": bool(int(row["contains_real_ips"])),
             "filter_summary": _jloads(row["filter_summary_json"], {}),
-            "stats": _jloads(row["stats_json"], {}),
+            "stats": stats,
+            "summary": stats,
+            "counts": stats,
             "archive_sha256": str(row["archive_sha256"]),
             "source_filename": str(row["source_filename"]),
+            "filename": str(row["source_filename"]),
             "db_relpath": str(row["db_relpath"]),
+            "artifact_dir": str((self._state_dir / str(row["db_relpath"])).resolve().parent),
             "size_bytes": int(row["size_bytes"]),
             "imported_by": str(row["imported_by"]),
             "imported_at": str(row["imported_at"]),
             "notes": str(row["notes"]),
+            "schema_version": str(row["schema_version"]) if "schema_version" in keys else "inferbench.mirror.v2",
+            "profile": str(row["profile"]) if "profile" in keys else "standard",
+            "source_export_id": str(row["source_export_id"]) if "source_export_id" in keys else "",
+            "domains": _jloads(row["domains_json"], []) if "domains_json" in keys else [],
+            "warnings": _jloads(row["warnings_json"], []) if "warnings_json" in keys else [],
+            "is_active": bool(int(row["is_active"])) if "is_active" in keys else False,
+            "owner": str(row["role_owner"]) if "role_owner" in keys else str(row["imported_by"]),
             "data_scope": "offline_snapshot",
             "readonly": True,
         }
@@ -242,6 +310,125 @@ class SqliteOfflineSnapshotStore:
                 (archive_sha256,),
             ).fetchone()
             return self._row_to_meta(row) if row is not None else None
+
+    def get_active_snapshot(self) -> dict[str, Any] | None:
+        with self._catalog_conn() as conn:
+            row = conn.execute("SELECT * FROM offline_snapshots WHERE is_active = 1 LIMIT 1").fetchone()
+            return self._row_to_meta(row) if row is not None else None
+
+    def snapshot_dir(self, snapshot_id: str) -> Path:
+        meta = self.get_snapshot(snapshot_id)
+        return (self._state_dir / str(meta["db_relpath"])).resolve().parent
+
+    def set_active_snapshot(self, snapshot_id: str) -> dict[str, Any]:
+        self.get_snapshot(snapshot_id)
+        with self._lock, self._catalog_conn(write=True) as conn:
+            conn.execute("UPDATE offline_snapshots SET is_active = 0 WHERE is_active = 1")
+            conn.execute("UPDATE offline_snapshots SET is_active = 1 WHERE snapshot_id = ?", (snapshot_id,))
+            self._meta_cache.pop(snapshot_id, None)
+        return self.get_snapshot(snapshot_id)
+
+    def query_instance_metrics(
+        self,
+        snapshot_id: str,
+        *,
+        service_id: str | None = None,
+        node_id: str | None = None,
+        role: str | None = None,
+        q: str | None = None,
+        sort: str = "hbm_pct_peak:desc",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        if page_size < 1 or page_size > 200:
+            raise ValueError("page_size must be between 1 and 200")
+        safe_page = max(1, int(page))
+        sort_raw = str(sort or "hbm_pct_peak:desc").strip()
+        col, direction = sort_raw.split(":", 1) if ":" in sort_raw else (sort_raw, "desc")
+        col = col.strip()
+        direction = direction.strip().lower()
+        if col not in INSTANCE_METRICS_SORT_WHITELIST or direction not in ("asc", "desc"):
+            raise ValueError(f"Invalid sort specification: {sort_raw}")
+        order_sql = f"{col} {'ASC' if direction == 'asc' else 'DESC'} NULLS LAST, instance_id ASC"
+        clauses = ["1 = 1"]
+        params: list[Any] = []
+        if service_id:
+            clauses.append("service_id = ?")
+            params.append(service_id)
+        if node_id:
+            clauses.append("node_id = ?")
+            params.append(node_id)
+        if role:
+            clauses.append("role = ?")
+            params.append(role)
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            clauses.append("(service_name LIKE ? OR instance_id LIKE ? OR node_id LIKE ? OR model LIKE ?)")
+            params.extend([like, like, like, like])
+        where = " AND ".join(clauses)
+        offset = (safe_page - 1) * page_size
+        with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            total = int(
+                conn.execute(
+                    f"SELECT COUNT(*) AS cnt FROM mirror_instance_metrics_summary WHERE {where}",
+                    tuple(params),
+                ).fetchone()["cnt"]
+            )
+            rows = conn.execute(
+                f"SELECT * FROM mirror_instance_metrics_summary WHERE {where} "
+                f"ORDER BY {order_sql} LIMIT ? OFFSET ?",
+                (*params, page_size, offset),
+            ).fetchall()
+        return {
+            "batch_id": snapshot_id,
+            "page": safe_page,
+            "page_size": page_size,
+            "total": total,
+            "sort": f"{col}:{direction}",
+            "items": [dict(r) for r in rows],
+        }
+
+    def query_instance_series(
+        self,
+        snapshot_id: str,
+        instance_id: str,
+        *,
+        service_id: str | None = None,
+        node_id: str | None = None,
+        role: str | None = None,
+        from_ns: int | None = None,
+        to_ns: int | None = None,
+        max_points: int = 300,
+    ) -> dict[str, Any]:
+        from inferbench.adapters.export.cluster_metrics_io import query_series_from_wide_gz
+
+        meta = self.get_snapshot(snapshot_id)
+        db_path = (self._state_dir / str(meta["db_relpath"])).resolve()
+        snap_dir = db_path.parent
+        candidates = [
+            snap_dir / "metrics" / "instance_metrics_wide.jsonl.gz",
+            snap_dir / "instance_metrics_wide.jsonl.gz",
+        ]
+        wide_gz = next((p for p in candidates if p.is_file()), candidates[0])
+        points = query_series_from_wide_gz(
+            wide_gz,
+            instance_id=instance_id,
+            service_id=service_id,
+            node_id=node_id,
+            role=role,
+            from_ns=from_ns,
+            to_ns=to_ns,
+            max_points=max_points,
+        )
+        return {
+            "batch_id": snapshot_id,
+            "instance_id": instance_id,
+            "service_id": service_id,
+            "node_id": node_id,
+            "role": role,
+            "count": len(points),
+            "points": points,
+        }
 
     def update_snapshot_meta(
         self,
@@ -296,6 +483,8 @@ class SqliteOfflineSnapshotStore:
         events: Sequence[Mapping[str, Any]],
         linked_experiments: Sequence[Mapping[str, Any]],
         analysis_summary: Mapping[str, Any],
+        instance_metrics_rows: Sequence[Mapping[str, Any]] = (),
+        make_active: bool = False,
         display_name_override: str = "",
         source_cluster_override: str = "",
         notes: str = "",
@@ -488,6 +677,39 @@ class SqliteOfflineSnapshotStore:
                         for idx, x in enumerate(linked_experiments)
                     ],
                 )
+                if instance_metrics_rows:
+                    conn.executemany(
+                        """INSERT OR REPLACE INTO mirror_instance_metrics_summary (
+                            service_id, service_name, instance_id, node_id, role, model, engine,
+                            card_count, card_ownership, window_start_ns, window_end_ns,
+                            prompt_tokens_total, generation_tokens_total, cached_tokens_total, total_tokens_total,
+                            input_tok_s_avg, input_tok_s_peak, output_tok_s_avg, output_tok_s_peak,
+                            output_tok_s_per_gpu_avg, goodput_tok_s_per_gpu_avg, spec_accept_rate,
+                            hbm_used_gib_peak, hbm_pct_avg, hbm_pct_peak, kv_cache_pct_peak,
+                            ttft_p50_ms, ttft_p95_ms, tpot_p95_ms, engine_ttft_win_avg_ms, engine_tpot_win_avg_ms,
+                            engine_prefill_time_avg_ms, engine_decode_time_avg_ms, retracted_delta
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        [
+                            (
+                                str(r.get("service_id", "")), str(r.get("service_name", "")),
+                                str(r.get("instance_id", "")), str(r.get("node_id", "")),
+                                str(r.get("role") or "unified"), str(r.get("model", "")), str(r.get("engine", "")),
+                                int(r.get("card_count") or 0), str(r.get("card_ownership") or "node_fallback"),
+                                int(r.get("window_start_ns") or 0), int(r.get("window_end_ns") or 0),
+                                r.get("prompt_tokens_total"), r.get("generation_tokens_total"),
+                                r.get("cached_tokens_total"), r.get("total_tokens_total"),
+                                r.get("input_tok_s_avg"), r.get("input_tok_s_peak"), r.get("output_tok_s_avg"),
+                                r.get("output_tok_s_peak"), r.get("output_tok_s_per_gpu_avg"),
+                                r.get("goodput_tok_s_per_gpu_avg"), r.get("spec_accept_rate"),
+                                r.get("hbm_used_gib_peak"), r.get("hbm_pct_avg"), r.get("hbm_pct_peak"),
+                                r.get("kv_cache_pct_peak"), r.get("ttft_p50_ms"), r.get("ttft_p95_ms"),
+                                r.get("tpot_p95_ms"), r.get("engine_ttft_win_avg_ms"), r.get("engine_tpot_win_avg_ms"),
+                                r.get("engine_prefill_time_avg_ms"), r.get("engine_decode_time_avg_ms"),
+                                int(r.get("retracted_delta") or 0),
+                            )
+                            for r in instance_metrics_rows
+                        ],
+                    )
         except Exception:
             conn.close()
             shutil.rmtree(snap_dir, ignore_errors=True)
@@ -511,14 +733,17 @@ class SqliteOfflineSnapshotStore:
             "summary": dict(analysis_summary),
         }
         with self._lock, self._catalog_conn(write=True) as cconn:
+            if make_active:
+                cconn.execute("UPDATE offline_snapshots SET is_active = 0 WHERE is_active = 1")
             cconn.execute(
                 """INSERT INTO offline_snapshots (
                     snapshot_id, display_name, source_cluster, captured_at,
                     window_start_ns, window_end_ns, data_min_ts_ns, data_max_ts_ns,
                     sensitivity_mode, contains_real_ips, filter_summary_json, stats_json,
                     archive_sha256, source_filename, db_relpath, size_bytes,
-                    imported_by, imported_at, notes
-                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    imported_by, imported_at, notes,
+                    schema_version, profile, source_export_id, domains_json, warnings_json, is_active, role_owner
+                ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                 (
                     snapshot_id, display_name, source_cluster, str(manifest.get("generated_at") or ""),
                     int(manifest.get("window_start_ns") or 0), int(manifest.get("window_end_ns") or 0),
@@ -528,6 +753,13 @@ class SqliteOfflineSnapshotStore:
                     _jdumps(manifest.get("filter_stats") or {}),
                     _jdumps(stats), archive_sha256, source_filename, db_relpath, size_bytes,
                     imported_by, now_iso, notes,
+                    str(manifest.get("schema_version") or "inferbench.mirror.v2"),
+                    str(manifest.get("profile") or "standard"),
+                    str(manifest.get("source_export_id") or manifest.get("export_id") or ""),
+                    _jdumps(manifest.get("domains") or []),
+                    _jdumps(manifest.get("warnings") or []),
+                    1 if make_active else 0,
+                    str(imported_by or ""),
                 ),
             )
         return self.get_snapshot(snapshot_id)

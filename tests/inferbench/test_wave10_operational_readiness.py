@@ -252,7 +252,7 @@ class TestWave10OperationalReadiness(unittest.TestCase):
                 qs = qs_member.read().decode("utf-8")
                 self.assertIn("--archive handback.tar.gz --output-dir", qs)
                 self.assertIn("/v1/experiments/plan", qs)
-                self.assertIn("/v1/exports?async=true", qs)
+                self.assertIn("/v1/mirrors/export?async=true", qs)
                 self.assertNotIn("inferbench api ", qs)
                 self.assertNotIn("--bundle", qs)
                 self.assertNotIn("--experiment-ids", qs)

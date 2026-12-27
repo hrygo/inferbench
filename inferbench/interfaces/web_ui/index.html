@@ -9,8 +9,8 @@
   <title>InferBench</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261224r12" />
-  <link rel="stylesheet" href="./styles.css?v=20261226r1" />
+  <link rel="stylesheet" href="./tokens.css?v=20261227r3" />
+  <link rel="stylesheet" href="./styles.css?v=20261227r3" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -804,24 +804,9 @@
           <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
           <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
         </button>
-        <div class="nav-offline-divider" aria-hidden="true"></div>
-        <span class="nav-group-label nav-group-label--offline" aria-hidden="true">离线分析（只读隔离）</span>
-        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-snapshots" title="离线镜像中心">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-          <span>离线镜像中心</span>
-          <span class="nav-badge nav-badge--quiet" id="nav-offline-badge" hidden>0</span>
-        </button>
-        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-nodes" title="离线算力节点">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
-          <span>离线算力节点</span>
-        </button>
-        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-services" title="离线推理服务">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg>
-          <span>离线推理服务</span>
-        </button>
-        <button class="nav-item nav-item--offline" type="button" data-view-target="offline-topology" title="离线集群拓扑">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
-          <span>离线集群拓扑</span>
+        <button class="nav-item" type="button" data-view-target="offline" title="离线分析">
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-package"></use></svg>
+          <span>离线分析</span>
         </button>
       </nav>
 
@@ -1001,6 +986,23 @@
               <circle cx="364" cy="14" r="7" fill="none" stroke="currentColor" stroke-width="0.9" stroke-opacity="0.22" />
             </g>
           </svg>
+          <!-- 9. offline: mirror archive package + bidirectional time-slice timeline -->
+          <svg class="header-motif" data-header-art="offline" viewBox="0 0 640 76" preserveAspectRatio="xMidYMid meet" focusable="false">
+            <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" vector-effect="non-scaling-stroke">
+              <path d="M56 38 H448" stroke-width="1.1" stroke-opacity="0.18" stroke-dasharray="3 5" />
+              <path d="M96 38 C164 16 244 16 312 38 C364 54 406 54 448 38" stroke-width="1.3" stroke-opacity="0.26" />
+              <polygon points="516,12 560,26 516,40 472,26" fill="currentColor" fill-opacity="0.06" stroke-width="1.15" stroke-opacity="0.28" />
+              <path d="M472 26 V52 L516 66 L560 52 V26 M516 40 V66" stroke-width="1.1" stroke-opacity="0.24" />
+              <path d="M494 19 L538 33" stroke-width="0.95" stroke-opacity="0.18" />
+            </g>
+            <g fill="currentColor">
+              <circle cx="96" cy="38" r="2.6" fill-opacity="0.28" />
+              <circle cx="204" cy="22" r="2.4" fill-opacity="0.24" />
+              <circle cx="312" cy="38" r="3" fill-opacity="0.34" />
+              <circle cx="312" cy="38" r="6.5" fill="none" stroke="currentColor" stroke-width="0.85" stroke-opacity="0.18" />
+              <circle cx="448" cy="38" r="2.6" fill-opacity="0.30" />
+            </g>
+          </svg>
         </div>
         <div class="page-header-copy">
           <div class="page-title-row">
@@ -1010,19 +1012,6 @@
           <p id="page-subtitle">实时态势与算力容量。</p>
         </div>
         <div class="page-header-actions" id="page-header-actions">
-          <button class="btn btn--secondary btn--small" id="btn-import-snapshot" type="button" hidden>
-            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-upload"></use></svg>
-            <span class="btn-label">导入快照</span>
-          </button>
-          <input id="snapshot-import-file" type="file" accept=".tar.gz,.tgz" hidden />
-          <button class="btn btn--secondary btn--small" id="btn-open-fleet-export" type="button" hidden>
-            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-            <span class="btn-label">导出离线分析包</span>
-          </button>
-          <button class="btn btn--secondary btn--small" id="btn-export-all" type="button" hidden>
-            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg>
-            <span class="btn-label">导出快照</span>
-          </button>
           <button class="btn btn--secondary btn--small" id="btn-events-pause" type="button" aria-pressed="false" hidden>
             <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-pause"></use></svg>
             <span class="btn-label">暂停</span>
@@ -1057,6 +1046,21 @@
           </button>
         </div>
       </header>
+
+      <!-- Sticky Mirror Context Banner (B-machine offline mode / active mirror batch) -->
+      <div id="mirror-context-banner" class="mirror-context-banner" role="region" aria-label="离线镜像上下文" hidden>
+        <div class="mirror-banner-info">
+          <strong id="mirror-banner-title">离线镜像上下文</strong>
+          <span id="mirror-banner-meta"></span>
+        </div>
+        <div class="mirror-banner-controls">
+          <label class="mirror-banner-select-wrap">
+            <span>时间切片</span>
+            <select id="mirror-banner-batch-select" aria-label="切换活跃镜像批次"></select>
+          </label>
+          <button class="btn btn--secondary btn--small" id="btn-mirror-banner-import" type="button">导入新镜像</button>
+        </div>
+      </div>
 
       <!-- View 1: Overview Command Center -->
       <section id="view-overview" class="app-view" data-view-panel="overview">
@@ -1839,8 +1843,7 @@
           <div id="runs-batch-bar" class="runs-batch-bar" hidden>
             <span class="runs-batch-summary">已勾选 <strong id="runs-batch-count">0</strong> 个实验</span>
             <div class="runs-batch-actions">
-              <button class="btn btn--primary btn--small" id="btn-batch-export-selected" type="button">导出已选快照</button>
-              <button class="btn btn--secondary btn--small" id="btn-batch-export-modal" type="button">更多导出策略…</button>
+              <button class="btn btn--primary btn--small" id="btn-batch-export-selected" type="button">导出已选镜像</button>
               <button class="btn btn--ghost btn--small" id="btn-batch-clear" type="button">清空勾选</button>
             </div>
           </div>
@@ -2103,10 +2106,10 @@
 
                 <div class="study-tab-pane" data-study-pane="events" hidden>
                   <div id="study-waivers-list" class="study-waivers-list"></div>
-                  <h3 class="study-subhead">实时事件流（study.*）</h3>
+                  <h3 class="study-subhead">实时事件流</h3>
                   <div id="study-events" class="study-events" aria-live="polite"></div>
                   <details class="study-spec-disclosure">
-                    <summary>查看原始 Study Spec / 状态 JSON</summary>
+                    <summary>查看原始配置与状态（JSON）</summary>
                     <pre id="study-raw-json" class="study-raw-json" translate="no"></pre>
                   </details>
                 </div>
@@ -2156,99 +2159,223 @@
           </aside>
         </div>
       </section>
-    <div id="offline-isolation-banner" class="offline-isolation-banner" role="region" aria-label="离线隔离提示" hidden>
-      <div class="offline-banner-top">
-        <div class="offline-banner-left">
-          <span class="offline-banner-pill">离线导入数据 · 与生产物理隔离 · 只读</span>
-          <span id="offline-banner-ip-badge" class="offline-badge">无活跃镜像</span>
-          <span id="offline-banner-meta" class="offline-banner-meta">请先在「离线镜像中心」导入 .tar.gz 快照包</span>
-        </div>
-        <div class="offline-banner-right">
-          <label class="sr-only" for="offline-banner-select">切换离线镜像</label>
-          <select id="offline-banner-select" class="offline-banner-select"></select>
-        </div>
-      </div>
-      <nav class="offline-banner-tabs" aria-label="离线子视图切换">
-        <button type="button" class="offline-tab-btn" data-view-target="offline-snapshots">镜像中心</button>
-        <button type="button" class="offline-tab-btn" data-view-target="offline-nodes">算力节点</button>
-        <button type="button" class="offline-tab-btn" data-view-target="offline-services">推理服务</button>
-        <button type="button" class="offline-tab-btn" data-view-target="offline-topology">集群拓扑</button>
-      </nav>
-    </div>
 
-    <section id="view-offline-snapshots" class="app-view" data-view-panel="offline-snapshots" hidden>
-      <div class="panel offline-panel">
-        <h3>统一智能导入（自动识别实验快照 / 算力镜像 / 组合包）</h3>
-        <div class="offline-import-bar">
-          <input id="offline-import-name" type="text" class="input" placeholder="自定义镜像名称（可选）" />
-          <input id="offline-import-notes" type="text" class="input" placeholder="备注（可选）" />
-          <label class="fe-check-inline" title="默认按 SHA-256 跳过重复镜像；勾选后允许保留带独立名称/备注的副本">
-            <input id="offline-import-allow-dup" type="checkbox" />
-            <span>允许重复导入</span>
-          </label>
-          <input id="offline-import-file" type="file" accept=".tar.gz,.tgz" hidden />
-          <button id="btn-offline-import-trigger" class="btn btn--primary btn--small" type="button">选择并导入 .tar.gz</button>
+      <!-- View 9: Unified Offline Analysis & Mirror Export/Import -->
+      <section id="view-offline" class="app-view" data-view-panel="offline" hidden>
+        <div class="offline-subtabs" role="tablist" aria-label="离线分析子工作区">
+          <button class="offline-subtab is-active" type="button" role="tab" aria-selected="true" data-offline-tab="export">导出镜像</button>
+          <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="import">导入镜像</button>
+          <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="history">批次历史与只读分析</button>
         </div>
-        <div id="offline-import-progress" class="offline-import-progress" hidden>
-          <div class="offline-import-progress-bar"><span id="offline-import-progress-fill"></span></div>
-          <span id="offline-import-progress-label" class="muted-note">0%</span>
+
+        <!-- Sub-tab 1: Export -->
+        <div class="offline-pane" data-offline-pane="export">
+          <div class="offline-mode-grid" role="group" aria-label="镜像导出场景">
+            <button class="offline-mode-card is-selected" type="button" data-mirror-mode="recent_or_all" aria-pressed="true">
+              <strong>最近 / 全量实验</strong>
+              <span>按时间窗打包实验、集群态势与分实例时序指标</span>
+            </button>
+            <button class="offline-mode-card" type="button" data-mirror-mode="studies" aria-pressed="false">
+              <strong>A/B/N 对照专题</strong>
+              <span>按对照实验自动带出所有对照臂、记分卡与基线</span>
+            </button>
+            <button class="offline-mode-card" type="button" data-mirror-mode="experiments" aria-pressed="false">
+              <strong>指定实验勾选</strong>
+              <span>自由勾选实验记录或承接实验台账批量已选项</span>
+            </button>
+            <button class="offline-mode-card" type="button" data-mirror-mode="cluster_metrics_only" aria-pressed="false">
+              <strong>仅集群态势与指标</strong>
+              <span>只导出拓扑、节点/服务与分实例指标，不含实验记录</span>
+            </button>
+          </div>
+
+          <div class="offline-scope-panel">
+            <div class="offline-scope-common">
+              <label id="offline-scope-recent" class="offline-field-inline"><span>实验时间窗</span>
+                <select id="offline-opt-recent-days">
+                  <option value="7" selected>最近 7 天</option>
+                  <option value="30">最近 30 天</option>
+                  <option value="all">全部历史</option>
+                </select>
+              </label>
+              <label class="offline-field-inline offline-field-inline--grow"><span>镜像标签（可选）</span>
+                <input id="offline-opt-label" type="text" placeholder="如：周报归档 / 调优前基线" />
+              </label>
+            </div>
+            <div id="offline-scope-experiments" class="offline-scope-box" hidden>
+              <input id="offline-exp-search" type="search" placeholder="搜索实验名称或 ID…" />
+              <div id="offline-exp-picker" class="offline-pick-list"></div>
+            </div>
+            <div id="offline-scope-studies" class="offline-scope-box" hidden>
+              <div id="offline-study-picker" class="offline-pick-list"></div>
+            </div>
+          </div>
+
+          <div class="offline-capsules" aria-label="默认导出约定">
+            <button class="offline-capsule" id="offline-cap-cluster" type="button" data-cap-jump="offline-opt-cluster">实时态势: 开</button>
+            <button class="offline-capsule" id="offline-cap-metrics" type="button" data-cap-jump="offline-opt-granularity">指标: 自动</button>
+            <button class="offline-capsule" id="offline-cap-redact" type="button" data-cap-jump="offline-opt-redact">脱敏: 开</button>
+            <button class="offline-capsule" id="offline-cap-profile" type="button" data-cap-jump="offline-opt-profile">规格: 标准</button>
+          </div>
+
+          <div class="offline-cta-bar">
+            <button class="btn btn--primary" id="btn-offline-export-now" type="button">立即打包导出</button>
+            <button class="btn btn--secondary" id="btn-offline-export-preview" type="button">预估导出内容与体积</button>
+            <span id="offline-export-status" class="inline-feedback" role="status" aria-live="polite"></span>
+          </div>
+          <div id="offline-export-preview" class="offline-preview-box" hidden></div>
+
+          <details id="offline-export-advanced" class="offline-advanced">
+            <summary>高级选项（镜像规格、指标时间窗与安全脱敏）</summary>
+            <div class="offline-advanced-grid">
+              <label class="offline-check"><input id="offline-opt-cluster" type="checkbox" checked /><span>包含实时集群态势与拓扑</span></label>
+              <label class="offline-check"><input id="offline-opt-metrics" type="checkbox" checked /><span>包含分实例时序指标</span></label>
+              <label class="offline-check"><input id="offline-opt-redact" type="checkbox" checked /><span>启用敏感信息自动脱敏</span></label>
+              <label><span>敏感度模式</span>
+                <select id="offline-opt-sensitivity">
+                  <option value="internal_raw" selected>内部原始（保留节点 IP，剥离凭据）</option>
+                  <option value="redacted">脱敏（IP/主机名确定性匿名化）</option>
+                </select>
+              </label>
+              <label class="offline-check"><input id="offline-opt-offline-nodes" type="checkbox" /><span>包含离线节点</span></label>
+              <label class="offline-check"><input id="offline-opt-stale-services" type="checkbox" /><span>包含 stale/archived 服务</span></label>
+              <label><span>指标时间窗</span>
+                <select id="offline-opt-window">
+                  <option value="24h" selected>24 小时</option>
+                  <option value="7d">7 天</option>
+                  <option value="30d">30 天</option>
+                </select>
+              </label>
+              <label><span>指标降采样粒度</span>
+                <select id="offline-opt-granularity">
+                  <option value="auto" selected>自动推荐</option>
+                  <option value="raw">原始采样点</option>
+                  <option value="rollup">降采样聚合</option>
+                </select>
+              </label>
+              <label><span>镜像包规格</span>
+                <select id="offline-opt-profile">
+                  <option value="standard" selected>标准档（推荐）</option>
+                  <option value="lightweight">精简档</option>
+                </select>
+              </label>
+            </div>
+          </details>
         </div>
-        <div id="offline-import-status" class="muted-note">自动识别 <code>inferbench.export.v1</code>（导入实验记录）、<code>inferbench.fleet_snapshot.v1</code>（落入只读 <code>mirror.db</code>）或单文件组合包（双向自动关联）。</div>
-        <div id="offline-import-actions" class="off-chip-bar" hidden></div>
-      </div>
-      <div class="panel offline-panel">
-        <h3>当前镜像总览 KPIs</h3>
-        <div id="offline-active-kpis"></div>
-      </div>
-      <div class="panel offline-panel">
-        <h3>已导入的离线镜像</h3>
-        <div id="offline-snapshot-list" class="offline-snapshot-list"></div>
-      </div>
-      <div class="panel offline-panel">
-        <h3>双快照对比（Diff）</h3>
-        <div class="offline-diff-bar">
-          <select id="offline-diff-left" class="input"></select>
-          <span>vs</span>
-          <select id="offline-diff-right" class="input"></select>
-          <button id="btn-offline-diff-run" class="btn btn--secondary btn--small" type="button">执行对比</button>
+
+        <!-- Sub-tab 2: Import (Upload-Once) -->
+        <div class="offline-pane" data-offline-pane="import" hidden>
+          <div id="offline-import-dropzone" class="offline-dropzone">
+            <strong>拖拽或选择导出的集群镜像包 (.tar.gz)</strong>
+            <p>上传后将自动校验文件完整性与重复包，确认包含的实验与指标摘要后再正式导入。</p>
+            <button class="btn btn--primary" id="btn-offline-pick-file" type="button">选择镜像文件 (.tar.gz)</button>
+            <input id="offline-import-file" type="file" accept=".tar.gz,.tgz" hidden />
+            <p id="offline-import-status" class="inline-feedback" role="status" aria-live="polite"></p>
+          </div>
+          <div id="offline-stage-card" class="offline-stage-card" hidden></div>
         </div>
-        <div id="offline-diff-result"></div>
-      </div>
-    </section>
 
-    <section id="view-offline-nodes" class="app-view" data-view-panel="offline-nodes" hidden>
-      <div class="panel offline-panel">
-        <h3>离线算力节点清单</h3>
-        <table class="data-table">
-          <thead><tr><th>节点</th><th>IP</th><th>厂商/卡数</th><th>末态 HBM</th><th>末态 Util</th><th>状态</th></tr></thead>
-          <tbody id="offline-nodes-table-body"></tbody>
-        </table>
-      </div>
-      <div class="panel offline-panel" id="offline-node-detail"></div>
-    </section>
+        <!-- Sub-tab 3: History & Readonly Analysis -->
+        <div class="offline-pane" data-offline-pane="history" hidden>
+          <div class="offline-section-card">
+            <h3>已导入镜像批次（时间切片）</h3>
+            <div id="offline-batches-list" class="offline-batches-list"></div>
+          </div>
 
-    <section id="view-offline-services" class="app-view" data-view-panel="offline-services" hidden>
-      <div class="panel offline-panel">
-        <h3>离线推理服务清单（已过滤 stale/archived）</h3>
-        <table class="data-table">
-          <thead><tr><th>服务</th><th>模型</th><th>架构/DP</th><th>末态 HBM</th><th>KV Cache</th><th>状态</th></tr></thead>
-          <tbody id="offline-services-table-body"></tbody>
-        </table>
-      </div>
-      <div class="panel offline-panel" id="offline-service-detail"></div>
-    </section>
-
-    <section id="view-offline-topology" class="app-view" data-view-panel="offline-topology" hidden>
-      <div class="panel offline-panel" id="offline-topology-content"></div>
-    </section>
+          <div class="offline-detail-tabs" role="tablist" aria-label="镜像批次只读分析">
+            <button class="offline-detail-tab is-active" type="button" role="tab" aria-selected="true" data-offline-detail-tab="metrics">分实例指标</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="nodes">只读节点</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="services">只读服务</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="topology">集群拓扑</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="compare">快照对比</button>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="metrics">
+<div class="offline-section-card">
+            <div class="offline-metrics-toolbar">
+              <h3>分实例性能指标宽表</h3>
+              <div class="offline-metrics-filters">
+                <input id="offline-metrics-q" type="search" placeholder="按实例 / 服务 / 节点筛选…" />
+                <select id="offline-metrics-sort" aria-label="排序指标">
+                  <option value="output_tok_s_avg" selected>按平均输出吞吐排序</option>
+                  <option value="ttft_p99_ms_p95">按 TTFT P99 排序</option>
+                  <option value="kv_cache_pct_max">按 KV Cache 峰值排序</option>
+                  <option value="running_reqs_max">按并发峰值排序</option>
+                </select>
+              </div>
+            </div>
+            <div class="ledger-table-wrap">
+              <table class="ledger-table offline-metrics-table">
+                <thead>
+                  <tr>
+                    <th>曲线</th>
+                    <th>实例 / 服务</th>
+                    <th>节点 · 角色</th>
+                    <th>输出吞吐 (tok/s)</th>
+                    <th>TTFT P99 (ms)</th>
+                    <th>KV Cache 峰值</th>
+                    <th>运行 / 排队峰值</th>
+                  </tr>
+                </thead>
+                <tbody id="offline-instance-tbody"></tbody>
+              </table>
+            </div>
+            <div class="offline-metrics-pager">
+              <span id="offline-metrics-pager-info">0 条记录</span>
+              <div>
+                <button class="btn btn--ghost btn--small" id="btn-offline-metrics-prev" type="button" disabled>上一页</button>
+                <button class="btn btn--ghost btn--small" id="btn-offline-metrics-next" type="button" disabled>下一页</button>
+              </div>
+            </div>
+          </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="nodes" hidden>
+            <div class="offline-section-card">
+              <h3>离线算力节点（只读）</h3>
+              <div class="ledger-table-wrap">
+                <table class="ledger-table">
+                  <thead><tr><th>节点</th><th>IP</th><th>厂商/卡数</th><th>末态 HBM</th><th>末态 Util</th><th>状态</th></tr></thead>
+                  <tbody id="offline-nodes-table-body"></tbody>
+                </table>
+              </div>
+              <div id="offline-node-detail"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="services" hidden>
+            <div class="offline-section-card">
+              <h3>离线推理服务（只读）</h3>
+              <div class="ledger-table-wrap">
+                <table class="ledger-table">
+                  <thead><tr><th>服务</th><th>模型</th><th>架构/DP</th><th>末态 HBM</th><th>KV Cache</th><th>状态</th></tr></thead>
+                  <tbody id="offline-services-table-body"></tbody>
+                </table>
+              </div>
+              <div id="offline-service-detail"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="topology" hidden>
+            <div class="offline-section-card">
+              <h3>离线集群拓扑（只读）</h3>
+              <div id="offline-topology-content"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="compare" hidden>
+            <div class="offline-section-card">
+              <h3>双快照对比</h3>
+              <div class="offline-scope-common">
+                <label class="offline-field-inline"><span>左侧批次</span><select id="offline-compare-left"></select></label>
+                <label class="offline-field-inline"><span>右侧批次</span><select id="offline-compare-right"></select></label>
+                <button class="btn btn--primary btn--small" id="btn-offline-compare-run" type="button">开始对比</button>
+              </div>
+              <div id="offline-compare-result"></div>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
 
     <nav class="mobile-tabbar" aria-label="移动端导航">
       <button class="mobile-tab is-active" type="button" data-view-target="overview" aria-current="page">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg><span>总览</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="compose">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg><span>压测</span>
       </button>
       <button class="mobile-tab" type="button" data-view-target="studies">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg><span>对照</span>
@@ -2259,111 +2386,11 @@
       <button class="mobile-tab" type="button" data-view-target="nodes">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg><span>节点</span>
       </button>
-      <button class="mobile-tab" type="button" data-view-target="services">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg><span>服务</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="topology">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg><span>拓扑</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="offline-snapshots">
+      <button class="mobile-tab" type="button" data-view-target="offline">
         <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-download"></use></svg><span>离线</span>
-      </button>
-      <button class="mobile-tab" type="button" data-view-target="activity">
-        <svg class="ui-icon ui-icon--md" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg><span>动态</span>
       </button>
     </nav>
   </main>
-
-  <dialog id="fleet-export-dialog" class="action-dialog modal--lg" closedby="any" aria-labelledby="fleet-export-title">
-    <div class="modal-shell">
-      <header class="modal-header">
-        <div class="modal-head-main">
-          <span class="modal-emblem" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-download"></use></svg></span>
-          <div class="modal-head-copy">
-            <h2 id="fleet-export-title">导出算力/服务/拓扑离线分析包</h2>
-            <p class="modal-sub">基于已筛选的有效节点、推理服务与合规拓扑，支持保留真实 IP（强制剥离凭据）或组合导出关联实验。</p>
-          </div>
-        </div>
-        <button id="btn-fleet-export-close" class="dialog-close-btn" type="button" aria-label="关闭导出弹窗">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
-        </button>
-      </header>
-      <div class="modal-body fe-body">
-        <div class="fe-form-grid">
-          <label>来源集群标识<input id="fleet-export-cluster" class="input" type="text" value="production" /></label>
-          <label>镜像显示名<input id="fleet-export-name" class="input" type="text" placeholder="可选，默认集群+日期" /></label>
-          <label>长期指标时间窗<select id="fleet-export-window" class="input"><option value="24h">最近 24h</option><option value="7d">最近 7d</option><option value="30d" selected>最近 30d</option><option value="90d">最近 90d</option></select></label>
-          <label>遥测剪枝档位<select id="fleet-export-preset" class="input"><option value="high_value" selected>high_value（推荐：15m全量 + 7d 1m + 异常5s）</option><option value="long_term_summary">long_term_summary（仅 15m 趋势）</option><option value="full_window">full_window（全量，raw 上限7d）</option></select></label>
-          <label>敏感度模式<select id="fleet-export-sensitivity" class="input"><option value="internal_raw" selected>internal_raw（保留真实 IP，强剥离凭据）</option><option value="redacted">redacted（匿名映射至 RFC 5737）</option></select></label>
-          <label>HBM 高价值阈值(%)<input id="fleet-export-thr-hbm" class="input" type="number" value="85" min="1" max="100" /></label>
-          <label>KV 高价值阈值(%)<input id="fleet-export-thr-kv" class="input" type="number" value="80" min="1" max="100" /></label>
-        </div>
-        <div class="fe-check-row">
-          <label><input id="fleet-export-inc-offline" type="checkbox" /> 包含离线/无活跃节点</label>
-          <label><input id="fleet-export-inc-stale" type="checkbox" /> 包含 stale/archived 服务</label>
-          <label><input id="fleet-export-inc-exps" type="checkbox" checked /> 附带关联实验摘要</label>
-          <label><input id="fleet-export-embed-exps" type="checkbox" /> 一并内嵌关联实验完整包（单文件组合包）</label>
-        </div>
-        <div class="fe-select-cols">
-          <div><h4>勾选节点（默认仅有效活跃节点）</h4><div id="fleet-export-node-list" class="fe-check-list"></div></div>
-          <div><h4>勾选推理服务（默认仅有效服务）</h4><div id="fleet-export-service-list" class="fe-check-list"></div></div>
-        </div>
-        <div id="fleet-export-preview-box"></div>
-        <div id="fleet-export-status" class="muted-note"></div>
-      </div>
-      <footer class="modal-footer fe-actions">
-        <button id="btn-fleet-export-preview" class="btn btn--secondary" type="button">预估范围与体积</button>
-        <button id="btn-fleet-export-submit" class="btn btn--primary" type="button">生成并下载离线包</button>
-        <a id="fleet-export-download-link" hidden>下载</a>
-      </footer>
-    </div>
-  </dialog>
-
-  <dialog id="offline-snapshot-edit-dialog" class="action-dialog modal--sm" closedby="any" aria-labelledby="offline-snap-edit-title">
-    <div class="modal-shell">
-      <header class="modal-header">
-        <div class="modal-head-main">
-          <div class="modal-head-copy">
-            <h2 id="offline-snap-edit-title">编辑离线镜像信息</h2>
-            <p class="modal-sub">修改镜像显示名称与备注（仅更新离线目录元数据，不改动镜像只读数据）。</p>
-          </div>
-        </div>
-        <button id="btn-offline-edit-close" class="dialog-close-btn" type="button" aria-label="关闭编辑弹窗">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
-        </button>
-      </header>
-      <div class="modal-body fe-body">
-        <div class="fe-form-grid">
-          <label>镜像显示名称<input id="offline-edit-display-name" class="input" type="text" placeholder="镜像显示名称" /></label>
-          <label>备注<input id="offline-edit-notes" class="input" type="text" placeholder="添加分析备注（可选）" /></label>
-        </div>
-      </div>
-      <footer class="modal-footer fe-actions">
-        <button id="btn-offline-edit-cancel" class="btn btn--secondary" type="button">取消</button>
-        <button id="btn-offline-edit-save" class="btn btn--primary" type="button">保存</button>
-      </footer>
-    </div>
-  </dialog>
-
-  <dialog id="offline-snapshot-delete-dialog" class="action-dialog modal--sm" data-tone="danger" closedby="any" aria-labelledby="offline-snap-del-title">
-    <div class="modal-shell">
-      <header class="modal-header">
-        <div class="modal-head-main">
-          <div class="modal-head-copy">
-            <h2 id="offline-snap-del-title">删除离线镜像</h2>
-            <p class="modal-sub" id="offline-delete-desc">确认彻底删除该离线镜像目录及其只读 mirror.db？不会影响任何生产节点与服务。</p>
-          </div>
-        </div>
-        <button id="btn-offline-del-close" class="dialog-close-btn" type="button" aria-label="关闭删除确认弹窗">
-          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
-        </button>
-      </header>
-      <footer class="modal-footer fe-actions">
-        <button id="btn-offline-del-cancel" class="btn btn--secondary" type="button">取消</button>
-        <button id="btn-offline-del-confirm" class="btn btn--danger" type="button">确认删除</button>
-      </footer>
-    </div>
-  </dialog>
 
   <!-- Dialog 1: Experiment Detail Drawer -->
   <dialog id="exp-detail-panel" class="detail-dialog" closedby="any" aria-labelledby="exp-detail-title">
@@ -2764,17 +2791,17 @@
             <div class="form-field">
               <label for="svc-policy-input">隔离策略</label>
               <select id="svc-policy-input">
-                <option value="exclusive_nodes">exclusive_nodes（整机锁，默认）</option>
-                <option value="device_scoped">device_scoped（分卡锁，opt-in）</option>
+                <option value="exclusive_nodes">整机独占锁（默认）</option>
+                <option value="device_scoped">分卡细粒度锁（按需开启）</option>
               </select>
-              <p class="field-hint">仅当成员卡号具备权威归属（smi/device_mount）时生效，否则自动降级整机锁。</p>
+              <p class="field-hint">仅当成员卡号具备明确归属时生效，否则自动降级为整机独占锁。</p>
             </div>
             <div class="form-field" id="svc-status-field" hidden>
               <label for="svc-status-input">服务状态</label>
               <select id="svc-status-input">
-                <option value="active">active（启用）</option>
-                <option value="stale">stale（过期）</option>
-                <option value="archived">archived（已归档）</option>
+                <option value="active">启用中</option>
+                <option value="stale">已过期</option>
+                <option value="archived">已归档</option>
               </select>
             </div>
             <div class="form-field form-field--wide">
@@ -3076,7 +3103,7 @@
           <p class="modal-sub">填写基准组与实验组配置，或直接粘贴 YAML / JSON 方案自动校验创建。</p>
         </div>
         <button class="btn btn--ghost btn--small" type="button" data-close-dialog="create-study-dialog" aria-label="关闭">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
       </div>
       <div class="study-create-mode-bar" role="tablist" aria-label="创建方式">
@@ -3101,10 +3128,10 @@
             <label class="study-field">
               <span>对照模式</span>
               <select id="sc-mode">
-                <option value="two_arm_ab">双臂 A/B 对照（two_arm_ab）</option>
-                <option value="multi_arm_matrix">多臂矩阵 A/B/N（multi_arm_matrix · ≥3 臂）</option>
-                <option value="ofat_orthogonal">OFAT 单因子正交（ofat_orthogonal）</option>
-                <option value="multi_track_tournament">多轨锦标赛（multi_track_tournament）</option>
+                <option value="two_arm_ab">双臂 A/B 对照</option>
+                <option value="multi_arm_matrix">多臂矩阵 A/B/N（≥3 臂）</option>
+                <option value="ofat_orthogonal">OFAT 单因子正交</option>
+                <option value="multi_track_tournament">多轨锦标赛</option>
               </select>
             </label>
             <label class="study-field">
@@ -3119,12 +3146,12 @@
           <div class="study-field study-field--block">
             <span>评测原子阶段（Atoms）</span>
             <div class="study-atom-chips" id="sc-atoms">
-              <button type="button" class="study-chip is-selected" data-atom="prefill">prefill</button>
-              <button type="button" class="study-chip is-selected" data-atom="decode">decode</button>
-              <button type="button" class="study-chip" data-atom="concurrency">concurrency</button>
-              <button type="button" class="study-chip" data-atom="long_context">long_context</button>
-              <button type="button" class="study-chip" data-atom="throughput">throughput</button>
-              <button type="button" class="study-chip" data-atom="latency">latency</button>
+              <button type="button" class="study-chip is-selected" data-atom="prefill">Prefill</button>
+              <button type="button" class="study-chip is-selected" data-atom="decode">Decode</button>
+              <button type="button" class="study-chip" data-atom="concurrency">并发 (Concurrency)</button>
+              <button type="button" class="study-chip" data-atom="long_context">长上下文 (Long Context)</button>
+              <button type="button" class="study-chip" data-atom="throughput">吞吐 (Throughput)</button>
+              <button type="button" class="study-chip" data-atom="latency">延迟 (Latency)</button>
             </div>
           </div>
           <div class="study-arms-section">
@@ -3159,7 +3186,7 @@
           <p class="modal-sub" id="study-action-desc"></p>
         </div>
         <button class="btn btn--ghost btn--small" type="button" data-close-dialog="study-action-dialog" aria-label="关闭">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
       </div>
       <div class="modal-body" id="study-action-fields"></div>
@@ -3179,7 +3206,7 @@
           <p class="modal-sub">通过控制面内部 HTTPS/HTTP 通道直接分发并校验安装包，全程无需 SSH。</p>
         </div>
         <button class="btn btn--ghost btn--small" type="button" id="btn-upgrade-confirm-cancel" aria-label="关闭">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-x"></use></svg>
+          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
       </div>
       <div class="modal-body" id="upgrade-confirm-body"></div>
@@ -3233,11 +3260,11 @@
               <input id="pu-installer-file" type="file" accept=".tar.gz,.gz" hidden />
             </div>
           </div>
-          <div id="pu-upload-progress-wrap" hidden style="margin-bottom:8px;">
-            <div style="height:6px;background:var(--border,#e2e8f0);border-radius:4px;overflow:hidden;">
-              <div id="pu-upload-progress-bar" style="height:100%;width:0%;background:var(--accent,#2563eb);transition:width 150ms;"></div>
+          <div id="pu-upload-progress-wrap" class="pu-progress-wrap" hidden>
+            <div class="pu-progress-track">
+              <div id="pu-upload-progress-bar" class="pu-progress-fill"></div>
             </div>
-            <div id="pu-upload-progress-text" class="muted" style="font-size:11px;margin-top:4px;"></div>
+            <div id="pu-upload-progress-text" class="muted pu-progress-text"></div>
           </div>
           <div id="pu-packages-list"></div>
         </div>
@@ -3266,8 +3293,8 @@
             <div class="form-field col-2">
               <label for="pu-opt-busy-policy">节点忙碌策略</label>
               <select id="pu-opt-busy-policy">
-                <option value="drain_wait" selected>排空等待 (drain_wait)</option>
-                <option value="skip">跳过忙碌节点 (skip)</option>
+                <option value="drain_wait" selected>排空等待（待当前任务完成）</option>
+                <option value="skip">跳过忙碌节点</option>
               </select>
             </div>
             <div class="form-field col-6">
@@ -3284,8 +3311,8 @@
             <span class="deploy-panel-title">3. 升级状态</span>
             <span id="pu-status-phase" class="badge">空闲</span>
           </div>
-          <p id="pu-status-message" style="font-size:13px;margin:4px 0;">尚未执行平台升级</p>
-          <p id="pu-status-meta" class="muted" style="font-size:11px;margin:2px 0;"></p>
+          <p id="pu-status-message" class="pu-status-msg">尚未执行平台升级</p>
+          <p id="pu-status-meta" class="muted pu-status-meta"></p>
           <p id="pu-status-error" class="form-error" role="alert" hidden></p>
           <div style="margin-top:8px;">
             <button class="btn btn--secondary btn--small" id="btn-pu-open-rollout" type="button" hidden>查看关联 Agent OTA 进度</button>
@@ -3295,112 +3322,6 @@
       <footer class="modal-footer">
         <div class="modal-footer-actions">
           <button class="btn btn--primary btn--small" id="btn-pu-start" type="button" disabled>开始平台原地升级</button>
-        </div>
-      </footer>
-    </div>
-  </dialog>
-
-  <dialog id="batch-export-dialog" class="action-dialog modal--lg batch-export-dialog" closedby="any" aria-labelledby="batch-export-title">
-    <div class="modal-shell">
-      <header class="modal-header">
-        <div class="modal-head-main">
-          <span class="modal-emblem" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-download"></use></svg></span>
-          <div class="modal-head-copy">
-            <h2 id="batch-export-title">批量选择实验导出快照</h2>
-            <p class="modal-head-sub">支持按时间与多维条件组合筛选、勾选重点实验或按 A/B/N 对照实验导出脱敏快照包。</p>
-          </div>
-        </div>
-        <button class="btn btn--ghost btn--small" id="btn-close-batch-export" type="button" aria-label="关闭批量导出弹窗">关闭</button>
-      </header>
-
-      <div class="modal-tabs-bar">
-        <div class="batch-export-tabs" role="tablist" aria-label="批量导出选择策略">
-          <button id="batch-tab-filter" class="batch-tab-btn is-active" type="button" role="tab" data-batch-tab="filter" aria-controls="batch-pane-filter" aria-selected="true" tabindex="0">按时间与条件筛选</button>
-          <button id="batch-tab-selected" class="batch-tab-btn" type="button" role="tab" data-batch-tab="selected" aria-controls="batch-pane-selected" aria-selected="false" tabindex="-1">重点 / 勾选实验</button>
-          <button id="batch-tab-studies" class="batch-tab-btn" type="button" role="tab" data-batch-tab="studies" aria-controls="batch-pane-studies" aria-selected="false" tabindex="-1">A/B/N 对照实验</button>
-        </div>
-      </div>
-
-      <div class="modal-body modal-body--compact batch-export-body">
-        <p class="batch-strategy-note">以上 3 个策略标签页互斥，导出仅按当前激活标签页的条件生效；「按时间与条件筛选」内支持时间范围与来源/状态/节点自由组合。</p>
-
-        <section id="batch-pane-filter" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-filter" data-batch-pane="filter">
-          <div class="form-field">
-            <span class="field-label">运行时间范围（按运行开始时间）</span>
-            <div class="batch-time-presets" role="group" aria-label="快捷时间范围">
-              <button class="btn btn--secondary btn--small" type="button" data-time-preset="1" aria-pressed="false">最近 24 小时</button>
-              <button class="btn btn--secondary btn--small is-active" type="button" data-time-preset="7" aria-pressed="true">最近一周（7 天）</button>
-              <button class="btn btn--secondary btn--small" type="button" data-time-preset="30" aria-pressed="false">最近 30 天</button>
-              <button class="btn btn--secondary btn--small" type="button" data-time-preset="all" aria-pressed="false">全部时间</button>
-              <button class="btn btn--secondary btn--small" type="button" data-time-preset="custom" aria-pressed="false">自定义起止时间</button>
-            </div>
-          </div>
-          <div id="batch-time-custom" class="batch-time-custom" hidden>
-            <label class="form-field"><span>开始时间（本地时间）</span><input id="batch-time-since" type="datetime-local" /></label>
-            <label class="form-field"><span>结束时间（本地时间）</span><input id="batch-time-until" type="datetime-local" /></label>
-            <div class="batch-time-custom-foot">
-              <span id="batch-tz-hint" class="field-hint">本地时间将自动转换为 UTC 提交。</span>
-              <button class="btn btn--ghost btn--small" id="btn-batch-fill-7d" type="button">填入最近 7 天</button>
-            </div>
-          </div>
-          <div class="batch-filter-grid">
-            <label class="form-field"><span>实验来源</span>
-              <select id="batch-filter-origin">
-                <option value="all">全部来源（本机 + 导入）</option>
-                <option value="local">仅本机实验</option>
-                <option value="imported">仅外部导入快照</option>
-              </select>
-            </label>
-            <div class="form-field"><span class="field-label">实验状态（不选表示全部）</span>
-              <div class="batch-chip-group">
-                <label class="batch-chip-check"><input type="checkbox" data-batch-status="COMPLETED" /><span>已完成</span></label>
-                <label class="batch-chip-check"><input type="checkbox" data-batch-status="FAILED" /><span>失败</span></label>
-                <label class="batch-chip-check"><input type="checkbox" data-batch-status="ABORTED" /><span>已中止</span></label>
-                <label class="batch-chip-check"><input type="checkbox" data-batch-status="RUNNING" /><span>运行中</span></label>
-              </div>
-            </div>
-            <div class="form-field batch-filter-span"><span class="field-label">计算节点（不选表示全部）</span>
-              <div id="batch-filter-nodes" class="batch-chip-group"></div>
-            </div>
-            <label class="batch-inline-check batch-filter-span">
-              <input id="batch-filter-arms" type="checkbox" checked />
-              <span>包含 A/B/N 对照实验关联的对照臂实验</span>
-            </label>
-          </div>
-        </section>
-
-        <section id="batch-pane-selected" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-selected" data-batch-pane="selected" hidden>
-          <div class="batch-pane-toolbar">
-            <input id="batch-exp-search" type="search" aria-label="按实验名称、ID 或节点搜索" placeholder="按实验名称、ID 或节点搜索…" />
-            <div class="batch-pane-quick">
-              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="ledger">同步台账已选</button>
-              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="completed">全选已完成</button>
-              <button class="btn btn--ghost btn--small" type="button" data-batch-exp-quick="clear">清空</button>
-            </div>
-          </div>
-          <div id="batch-exp-list" class="batch-check-list"></div>
-        </section>
-
-        <section id="batch-pane-studies" class="batch-pane" role="tabpanel" aria-labelledby="batch-tab-studies" data-batch-pane="studies" hidden>
-          <div class="batch-pane-toolbar">
-            <input id="batch-study-search" type="search" aria-label="按对照实验名称或 ID 搜索" placeholder="按对照实验名称或 ID 搜索…" />
-          </div>
-          <p class="batch-pane-hint">选中一个或多个已运行的 A/B/N 对照实验后，将自动打包其关联的全部对照臂实验与运行记录。</p>
-          <div id="batch-study-list" class="batch-check-list"></div>
-        </section>
-
-        <label class="batch-inline-check batch-compat-opt">
-          <input id="batch-opt-compat" type="checkbox" checked />
-          <span>同时生成离线分析兼容包（handback_v2）</span>
-        </label>
-
-        <div id="batch-export-preview" class="batch-export-preview" role="status" aria-live="polite"></div>
-      </div>
-      <footer class="modal-footer">
-        <span class="modal-foot-hint" id="batch-export-foot-hint">实时预览不写入磁盘</span>
-        <div class="modal-foot-actions">
-          <button class="btn btn--ghost" id="btn-cancel-batch-export" type="button">取消</button>
-          <button class="btn btn--primary" id="btn-batch-export-submit" type="button" disabled>生成并导出快照</button>
         </div>
       </footer>
     </div>
@@ -3419,7 +3340,12 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261226r1"></script>
   <script src="./app-runs.js?v=20261226r1"></script>
-  <script src="./app-export.js?v=20261226r1"></script>
+  <script src="./app-offline.js?v=20261227r1"></script>
+  <script src="./app-offline-metrics.js?v=20261227r1"></script>
+  <script src="./app-offline-readonly.js?v=20261227r1"></script>
+  <script src="./app-offline-nodes.js?v=20261227r1"></script>
+  <script src="./app-offline-services.js?v=20261227r1"></script>
+  <script src="./app-offline-topology.js?v=20261227r1"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>
@@ -3429,13 +3355,8 @@
   <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261226r2"></script>
+  <script src="./app-workspace.js?v=20261225r1"></script>
   <script src="./app-studies.js?v=20261226r1"></script>
-  <script src="./app-fleet-export.js?v=20261226r2"></script>
-  <script src="./app-offline-snapshots.js?v=20261226r2"></script>
-  <script src="./app-offline-nodes.js?v=20261226r2"></script>
-  <script src="./app-offline-services.js?v=20261226r2"></script>
-  <script src="./app-offline-topology.js?v=20261226r2"></script>
-  <script src="./app.js?v=20261226r2"></script>
+  <script src="./app.js?v=20261225r2"></script>
 </body>
 </html>

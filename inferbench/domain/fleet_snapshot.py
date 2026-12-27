@@ -11,7 +11,6 @@ from typing import Any
 
 from inferbench.domain.policies import FORBIDDEN_TRACE_BODY_KEYS, redact_text
 
-FLEET_SNAPSHOT_SCHEMA_VERSION = "inferbench.fleet_snapshot.v1"
 SENSITIVITY_MODES = frozenset({"internal_raw", "redacted"})
 TELEMETRY_PRESETS = frozenset({"high_value", "long_term_summary", "full_window"})
 CONFLICT_POLICIES = frozenset({"skip", "error", "allow_duplicate"})

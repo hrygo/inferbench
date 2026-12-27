@@ -45,7 +45,7 @@ async function loadOfflineNodesView() {
     return;
   }
   try {
-    const resp = await fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/nodes");
+    const resp = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/nodes");
     if (viewSeq !== _offNodesViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const nodes = Array.isArray(resp.nodes) ? resp.nodes : [];
     if (!nodes.length) {
@@ -92,9 +92,9 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
   }
   try {
     const [obs, tel, evResp] = await Promise.all([
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/nodes/" + encodeURIComponent(nodeId) + "/observability"),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/nodes/" + encodeURIComponent(nodeId) + "/telemetry?" + params.toString()),
-      fetchJson("/v1/offline-snapshots/" + encodeURIComponent(sid) + "/events?node_id=" + encodeURIComponent(nodeId) + "&limit=50")
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/nodes/" + encodeURIComponent(nodeId) + "/observability"),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/nodes/" + encodeURIComponent(nodeId) + "/telemetry?" + params.toString()),
+      fetchJson("/v1/mirrors/batches/" + encodeURIComponent(sid) + "/events?node_id=" + encodeURIComponent(nodeId) + "&limit=50")
     ]);
     if (reqSeq !== _offNodeDetailSeq) return;
     const rt = obs.runtime || {};
@@ -177,7 +177,7 @@ function wireOfflineNodesUi() {
       const target = ev.target instanceof Element ? ev.target : null;
       if (!target) return;
       if (target.closest("[data-off-goto-center]")) {
-        if (typeof setView === "function") setView("offline-snapshots");
+        if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
         return;
       }
       const tr = target.closest("[data-off-node-row]");

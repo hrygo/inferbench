@@ -510,8 +510,7 @@ function showToast(message, tone) {
   if (!ui.toastRegion) return;
   while (ui.toastRegion.children.length >= 2) ui.toastRegion.firstElementChild.remove();
   const toast = document.createElement("div");
-  const isOk = tone === "ok" || tone === "success";
-  toast.className = "toast" + (tone === "error" ? " toast--error" : (isOk ? " toast--ok" : ""));
+  toast.className = "toast" + (tone === "error" ? " toast--error" : (tone === "ok" ? " toast--ok" : ""));
   toast.textContent = message;
   toast.addEventListener("click", () => toast.remove());
   ui.toastRegion.appendChild(toast);

@@ -23,7 +23,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 | `remote`/`local_agent` × 四引擎选型、24 Profile / 25 原子 / 8 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
 | 已有实验导出快照的事后诊断：逐请求 trace 并发/吞吐/延迟口径复核、warmup/intensity/goodput 核对与 ErrorEnvelope/外部引擎失败归因 | `$inferbench-loadgen`（指标口径）+ `$inferbench-qa`（失败分诊）；需入库/判分时加 `$inferbench-analysis` | 先复算 trace 口径与失败分层，输出脱敏证据表（客户端 in-flight/请求错误 + 服务端 running/queue）与口径复算结果 |
 | 多臂 A/B/N 对照实验（Study）：从实验想法或完整实验方案 Markdown 交互式追问并创建 Study、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `$inferbench-study` | 通过 `study-validate` 的 DRAFT Study 或完整记分卡/采纳结论 |
-| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件，以及算力/服务/拓扑筛选导出（`fleet_mirror`/`unified_bundle`）、统一智能导入（`/v1/offline/import`）、隔离离线镜像查询与双快照对比 | `$inferbench-observability` | 实时指标/事件核对结论或隔离离线镜像分析/对比报告 |
+| 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比 | `$inferbench-observability` | 实时指标/事件核对结论或隔离离线镜像分析/对比报告 |
 | 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件，以及离线镜像只读服务/拓扑查询 | `$inferbench-topology` | `topology-global` / `topology-changes` 或离线拓扑证据 |
 | 8 资产发行物完整性、回归门禁、canonical `build-kit --artifact-profile agent` 与 `installer` 两阶段构建、内嵌 Agent 原始字节一致与双方向异构交付验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `$inferbench-qa` | 门禁日志 + `SHA256SUMS` / manifest / `verify_cross_arch_agent_delivery.sh` / QEMU 容器 E2E 证据 |
 | `handback_v2` 解包、Vault/Warehouse 入库、S0/500 题智能判分/TP4 分析与 `tuning-evidence-publication/v2` 发布 | `$inferbench-analysis` | `warehouse inspect` / `evidence verify` / `publication export --dry-run` |
@@ -77,11 +77,11 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
   curl -fsS --max-time 95 -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
     "$INFERBENCH_CONTROL_URL/v1/jobs/<job_id>/wait?max_wait=90"
   curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \
-    -d '{"experiment_ids":["<exp_id>"]}' "$INFERBENCH_CONTROL_URL/v1/exports?async=true"
+    -d '{"mode":"experiments","experiment_ids":["<exp_id>"]}' "$INFERBENCH_CONTROL_URL/v1/mirrors/export?async=true"
   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
-    "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"
+    "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"
   ```
-- **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、异步导出查询、快照导入 `POST /v1/offline/import`）均见包内 `tool_contract.json`。
+- **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、镜像导出查询、Upload-Once 导入 `POST /v1/mirrors/import/stage` + `/import/commit`）均见包内 `tool_contract.json`。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
@@ -89,7 +89,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 - **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
 - **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；控制面 HTTP API 对等提供全部 21 个 `/v1/studies` 工具（详见 `tool_contract.json`，写操作带 `X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
-- **算力/服务/拓扑离线镜像导出与导入闭环**：导出筛选包/单文件组合包（`POST /v1/fleet-exports/preview` / `POST /v1/fleet-exports`）、统一智能导入（`POST /v1/offline/import`）与双快照对比路由 `$inferbench-observability`；查询离线镜像内关联实验使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments[?service_id=<svc_id>]`，该数据物理隔离于生产运行态表。
+- **统一离线镜像导出与导入闭环**：导出 `inferbench.mirror.v2` 镜像（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` → `/v1/mirrors/import/commit`）、只读分析与双快照对比（`/v1/mirrors/batches/*`、`/v1/mirrors/compare`）统一路由 `$inferbench-observability` 与 `$inferbench-topology`；集群态势/遥测存于隔离只读 `mirror.db`，导入实验 `origin=imported` 只读。
 
 ## 3. 体系级强制红线
 
