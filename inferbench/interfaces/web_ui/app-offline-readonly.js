@@ -12,8 +12,14 @@ function _offEsc(val) {
   return String(val === undefined || val === null ? "" : val)
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
+function _offNum(val) {
+  if (val === null || val === undefined || typeof val === "boolean") return NaN;
+  if (typeof val === "string" && val.trim() === "") return NaN;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : NaN;
+}
 function _offFmtNs(ns) {
-  const v = Number(ns || 0);
+  const v = _offNum(ns);
   if (!Number.isFinite(v) || v <= 0) return "—";
   const d = new Date(v / 1e6);
   if (Number.isNaN(d.getTime())) return "—";
@@ -27,14 +33,13 @@ function _offFmtIso(iso) {
   return _offFmtNs(ms * 1e6);
 }
 function _offFmtBytes(bytes) {
-  const n = Number(bytes || 0);
+  const n = _offNum(bytes);
   if (!Number.isFinite(n) || n <= 0) return "0 B";
   if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
   return (n / (1024 * 1024)).toFixed(2) + " MiB";
 }
 function _offFmtNum(val, suffix, digits) {
-  if (val === null || val === undefined || val === "") return "—";
-  const n = Number(val);
+  const n = _offNum(val);
   if (!Number.isFinite(n)) return "—";
   const dec = typeof digits === "number" ? digits : 2;
   const text = Number.isInteger(n) && dec === 0 ? String(n) : n.toFixed(dec).replace(/\.?0+$/, "");
@@ -51,7 +56,7 @@ function _offStatusPill(status) {
   return '<span class="off-status-pill off-status-pill--' + tone + '"><i class="off-status-dot"></i>' + _offEsc(raw) + '</span>';
 }
 function _offPercentBar(pct) {
-  const n = Number(pct);
+  const n = _offNum(pct);
   if (!Number.isFinite(n)) return "—";
   const clamped = Math.max(0, Math.min(100, n));
   const tone = clamped >= 85 ? "is-danger" : (clamped >= 70 ? "is-warn" : "is-ok");
@@ -64,7 +69,7 @@ function _offRadialGauge(pct, size) {
   const s = size || 44;
   const r = (s - 8) / 2;
   const c = 2 * Math.PI * r;
-  const n = Number(pct);
+  const n = _offNum(pct);
   const valid = Number.isFinite(n);
   const clamped = valid ? Math.max(0, Math.min(100, n)) : 0;
   const offset = c * (1 - clamped / 100);
@@ -86,7 +91,10 @@ function renderOfflineSvgChart(points, seriesDefs, timeKey, options) {
   const isCountMode = opts.yMode === "count" || (opts.yMode !== "percent" && seriesDefs.every((sd) => Boolean(sd.autoScale)));
   const unit = opts.unit !== undefined ? String(opts.unit) : (isCountMode ? "" : "%");
   const w = 720, h = 204, padL = 50, padR = 18, padT = 16, padB = 30;
-  const xs = points.map((p) => Number(p[timeKey] || p.bucket_ts_ns || p.ts_ns || 0));
+  const xs = points.map((p) => {
+    const t = _offNum(p && (p[timeKey] !== undefined ? p[timeKey] : (p.bucket_ts_ns !== undefined ? p.bucket_ts_ns : p.ts_ns)));
+    return Number.isFinite(t) ? t : 0;
+  });
   const minX = Math.min.apply(null, xs), maxX = Math.max.apply(null, xs);
   const spanX = Math.max(1, maxX - minX);
   let maxY = isCountMode ? 1 : 100;
@@ -94,7 +102,7 @@ function renderOfflineSvgChart(points, seriesDefs, timeKey, options) {
   const seriesStats = seriesDefs.map((sd) => {
     const vals = [];
     points.forEach((p) => {
-      const v = Number(p[sd.key]);
+      const v = _offNum(p && p[sd.key]);
       if (Number.isFinite(v)) {
         vals.push(v);
         if (v > observedMax) observedMax = v;
@@ -125,10 +133,10 @@ function renderOfflineSvgChart(points, seriesDefs, timeKey, options) {
     const segs = [];
     let firstX = null, lastX = null, lastY = null;
     points.forEach((p, pIdx) => {
-      const val = p[sd.key];
-      if (val === null || val === undefined || !Number.isFinite(Number(val))) return;
+      const nVal = _offNum(p && p[sd.key]);
+      if (!Number.isFinite(nVal)) return;
       const xStr = sx(xs[pIdx]).toFixed(1);
-      const yStr = sy(Number(val)).toFixed(1);
+      const yStr = sy(nVal).toFixed(1);
       if (firstX === null) firstX = xStr;
       lastX = xStr;
       lastY = yStr;
@@ -178,11 +186,13 @@ function renderOfflineSvgChart(points, seriesDefs, timeKey, options) {
     return '<span class="off-legend-item"><i style="background:' + sd.color + '"></i><span>' + _offEsc(sd.label) + '</span>' + statStr + '</span>';
   }).join("");
 
-  Object.keys(_offChartRegistry).forEach((oldId) => {
-    if (!document.querySelector('.off-chart-wrap[data-off-chart-id="' + oldId + '"]')) {
-      delete _offChartRegistry[oldId];
-    }
-  });
+  if (typeof document !== "undefined" && document.querySelector) {
+    Object.keys(_offChartRegistry).forEach((oldId) => {
+      if (!document.querySelector('.off-chart-wrap[data-off-chart-id="' + oldId + '"]')) {
+        delete _offChartRegistry[oldId];
+      }
+    });
+  }
   _offChartRegistry[chartId] = { points, seriesDefs, xs, minX, spanX, maxY, padL, padR, w, h, padT, padB, unit };
 
   return '<div class="off-chart-wrap" data-off-chart-id="' + chartId + '">' +
@@ -231,7 +241,7 @@ function _handleOfflineChartHover(ev) {
   wrap.querySelectorAll(".off-chart-snap-dot").forEach((dot) => {
     const idx = Number(dot.getAttribute("data-series-idx") || 0);
     const sd = meta.seriesDefs[idx];
-    const v = sd ? Number(pt[sd.key]) : NaN;
+    const v = sd ? _offNum(pt && pt[sd.key]) : NaN;
     if (Number.isFinite(v)) {
       dot.setAttribute("cx", snapX.toFixed(1));
       dot.setAttribute("cy", sy(v).toFixed(1));
@@ -385,7 +395,7 @@ function _offRenderDiffRowsTable(rows) {
 }
 function _offFormatDelta(delta) {
   if (delta === undefined || delta === null || delta === "") return '<span class="off-delta-pill is-neutral">—</span>';
-  const n = Number(delta);
+  const n = _offNum(delta);
   if (Number.isFinite(n)) {
     if (n > 0) return '<span class="off-delta-pill is-up">+' + _offEsc(n) + '</span>';
     if (n < 0) return '<span class="off-delta-pill is-down">' + _offEsc(n) + '</span>';
@@ -394,8 +404,8 @@ function _offFormatDelta(delta) {
   return '<span class="off-delta-pill is-neutral">' + _offEsc(String(delta)) + '</span>';
 }
 function _offFormatDeltaPct(left, right) {
-  const l = Number(left);
-  const r = Number(right);
+  const l = _offNum(left);
+  const r = _offNum(right);
   if (!Number.isFinite(l) || !Number.isFinite(r) || l === 0) return "—";
   const pct = ((r - l) / Math.abs(l)) * 100;
   if (Math.abs(pct) < 0.05) return "0.0%";
@@ -422,7 +432,7 @@ function _renderMirrorDiffHtml(data) {
       const lv = row.left !== undefined ? row.left : row.left_value;
       const rv = row.right !== undefined ? row.right : row.right_value;
       const delta = row.delta !== undefined ? row.delta : row.diff;
-      const lNum = Number(lv), rNum = Number(rv);
+      const lNum = _offNum(lv), rNum = _offNum(rv);
       const maxBar = Math.max(1, Number.isFinite(lNum) ? Math.abs(lNum) : 0, Number.isFinite(rNum) ? Math.abs(rNum) : 0);
       const lPct = Number.isFinite(lNum) ? Math.min(100, (Math.abs(lNum) / maxBar) * 100) : 0;
       const rPct = Number.isFinite(rNum) ? Math.min(100, (Math.abs(rNum) / maxBar) * 100) : 0;
@@ -433,8 +443,8 @@ function _renderMirrorDiffHtml(data) {
           _offFormatDelta(delta) +
         '</div>' +
         '<div class="off-diff-bars">' +
-          '<div class="off-diff-bar-row"><span>A</span><div class="off-diff-track"><i class="is-base" style="width:' + lPct.toFixed(1) + '%"></i></div><b>' + _offEsc(lv === undefined ? "—" : lv) + '</b></div>' +
-          '<div class="off-diff-bar-row"><span>B</span><div class="off-diff-track"><i class="is-target" style="width:' + rPct.toFixed(1) + '%"></i></div><b>' + _offEsc(rv === undefined ? "—" : rv) + '</b></div>' +
+          '<div class="off-diff-bar-row"><span>A</span><div class="off-diff-track"><i class="is-base" style="width:' + lPct.toFixed(1) + '%"></i></div><b>' + _offEsc(lv === undefined || lv === null ? "—" : lv) + '</b></div>' +
+          '<div class="off-diff-bar-row"><span>B</span><div class="off-diff-track"><i class="is-target" style="width:' + rPct.toFixed(1) + '%"></i></div><b>' + _offEsc(rv === undefined || rv === null ? "—" : rv) + '</b></div>' +
         '</div>' +
       '</div>';
     }).join("");
@@ -447,7 +457,7 @@ function _renderMirrorDiffHtml(data) {
       const delta = row.delta !== undefined ? row.delta : row.diff;
       const label = _OFF_DIFF_LABELS[k] || k;
       const pctText = _offFormatDeltaPct(left, right);
-      return '<tr><td><strong>' + _offEsc(label) + '</strong></td><td>' + _offEsc(left === undefined ? "—" : left) + '</td><td>' + _offEsc(right === undefined ? "—" : right) + '</td><td>' + _offFormatDelta(delta) + '</td><td class="off-mono-text">' + _offEsc(pctText) + '</td></tr>';
+      return '<tr><td><strong>' + _offEsc(label) + '</strong></td><td>' + _offEsc(left === undefined || left === null ? "—" : left) + '</td><td>' + _offEsc(right === undefined || right === null ? "—" : right) + '</td><td>' + _offFormatDelta(delta) + '</td><td class="off-mono-text">' + _offEsc(pctText) + '</td></tr>';
     }).join("");
     parts.push(
       '<div class="off-panel-card">' +

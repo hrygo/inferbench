@@ -156,12 +156,13 @@ async function loadOfflineServiceDetail(sid, serviceId) {
         (exps.length > 20 ? '<div class="off-panel-note">仅显示前 20 / 共 ' + _offEsc(exps.length) + ' 条关联实验</div>' : "")
       : '<div class="off-chart-empty">当前时间窗无关联实验记录</div>';
 
-    const hitRate = tsnap.engine_cache_hit_rate !== null && tsnap.engine_cache_hit_rate !== undefined
-      ? (Number(tsnap.engine_cache_hit_rate) * 100).toFixed(1) + "%"
-      : "—";
-    const hbmVal = tsnap.hbm_peak_pct !== null && tsnap.hbm_peak_pct !== undefined ? Number(tsnap.hbm_peak_pct).toFixed(1) + "%" : "—";
-    const kvVal = tsnap.engine_kv_cache_usage_pct !== null && tsnap.engine_kv_cache_usage_pct !== undefined ? Number(tsnap.engine_kv_cache_usage_pct).toFixed(1) + "%" : "—";
-    const retractedNum = Number(tsnap.engine_retracted_total);
+    const hitRateNum = _offNum(tsnap.engine_cache_hit_rate);
+    const hitRate = Number.isFinite(hitRateNum) ? (hitRateNum * 100).toFixed(1) + "%" : "—";
+    const hbmNum = _offNum(tsnap.hbm_peak_pct);
+    const hbmVal = Number.isFinite(hbmNum) ? hbmNum.toFixed(1) + "%" : "—";
+    const kvNum = _offNum(tsnap.engine_kv_cache_usage_pct);
+    const kvVal = Number.isFinite(kvNum) ? kvNum.toFixed(1) + "%" : "—";
+    const retractedNum = _offNum(tsnap.engine_retracted_total);
     const retractedVal = Number.isFinite(retractedNum) ? String(retractedNum) : "—";
     const retractedCls = Number.isFinite(retractedNum) && retractedNum > 0 ? " is-danger-val" : "";
     const entryUrls = (svc.entry_urls || svc.effective_entry_urls || []).join(", ") || "—";

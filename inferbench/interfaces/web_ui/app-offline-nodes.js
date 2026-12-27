@@ -23,7 +23,7 @@ function _selectOfflineNodeRowDom(nodeId) {
 }
 
 function _offTempPill(tempC) {
-  const n = Number(tempC);
+  const n = _offNum(tempC);
   if (!Number.isFinite(n)) return '<span class="off-temp-pill is-neutral">—</span>';
   const tone = n >= 78 ? "is-danger" : (n >= 65 ? "is-warn" : "is-ok");
   return '<span class="off-temp-pill ' + tone + '">' + Math.round(n) + '°C</span>';
@@ -112,12 +112,12 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
     const events = Array.isArray(evResp.events) ? evResp.events : [];
     const isRaw = tel.granularity === "raw";
 
-    const hbmVals = cards.map((c) => Number(c.hbm_pct)).filter((v) => Number.isFinite(v));
-    const utilVals = cards.map((c) => Number(c.util_pct)).filter((v) => Number.isFinite(v));
+    const hbmVals = cards.map((c) => _offNum(c && c.hbm_pct)).filter((v) => Number.isFinite(v));
+    const utilVals = cards.map((c) => _offNum(c && c.util_pct)).filter((v) => Number.isFinite(v));
     const hbmPeak = hbmVals.length ? Math.max.apply(null, hbmVals).toFixed(1) + "%" : "—";
     const utilAvg = utilVals.length ? (utilVals.reduce((a, b) => a + b, 0) / utilVals.length).toFixed(1) + "%" : "—";
     const kvKey = isRaw ? "engine_kv_cache_usage_pct" : "engine_kv_cache_usage_pct_max";
-    const kvVals = points.map((p) => Number(p[kvKey])).filter((v) => Number.isFinite(v));
+    const kvVals = points.map((p) => _offNum(p && p[kvKey])).filter((v) => Number.isFinite(v));
     const kvPeak = kvVals.length ? Math.max.apply(null, kvVals).toFixed(1) + "%" : "—";
 
     const chartHtml = renderOfflineSvgChart(
@@ -139,13 +139,13 @@ async function loadOfflineNodeDetail(sid, nodeId, customRange) {
 
     const cardHtml = cards.length
       ? '<div class="off-card-grid">' + cards.map((c) => {
-          const hp = Number.isFinite(Number(c.hbm_pct)) ? Number(c.hbm_pct) : null;
-          const up = Number.isFinite(Number(c.util_pct)) ? Number(c.util_pct) : null;
+          const hp = _offNum(c && c.hbm_pct);
+          const up = _offNum(c && c.util_pct);
           return '<div class="off-hw-card">' +
             '<div class="off-hw-card-head"><strong>Card ' + _offEsc(c.card_index) + '</strong>' + _offTempPill(c.temp_c) + '</div>' +
             '<div class="off-hw-gauge-body">' +
-              '<div class="off-hw-gauge-col">' + _offRadialGauge(hp, 46) + '<span>HBM</span></div>' +
-              '<div class="off-hw-util-col"><span>算力利用率</span>' + (up === null ? '<b>—</b>' : _offPercentBar(up)) + '</div>' +
+              '<div class="off-hw-gauge-col">' + _offRadialGauge(Number.isFinite(hp) ? hp : null, 46) + '<span>HBM</span></div>' +
+              '<div class="off-hw-util-col"><span>算力利用率</span>' + (Number.isFinite(up) ? _offPercentBar(up) : '<b>—</b>') + '</div>' +
             '</div>' +
           '</div>';
         }).join("") + '</div>'

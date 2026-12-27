@@ -2,34 +2,40 @@
 // Offline mirror instance metrics table and lazy series rendering.
 let _offSparkSeq = 0;
 
-function _fmtMetricVal(v, d) {
-  return v === null || v === undefined || !Number.isFinite(Number(v)) ? "—" : Number(v).toFixed(d);
+function _metricsNum(v) {
+  if (typeof _offNum === "function") return _offNum(v);
+  if (v === null || v === undefined || typeof v === "boolean") return NaN;
+  if (typeof v === "string" && v.trim() === "") return NaN;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : NaN;
 }
 function buildSparklineSvg(points, field, color) {
-  const vals = (points || []).map((p) => Number(p[field])).filter((v) => Number.isFinite(v));
+  const vals = (points || []).map((p) => _metricsNum(p && p[field])).filter((v) => Number.isFinite(v));
   if (vals.length < 2) return "";
   const min = Math.min.apply(null, vals);
   const max = Math.max.apply(null, vals);
   const avg = vals.reduce((a, b) => a + b, 0) / vals.length;
-  const span = max - min || 1;
+  const isFlat = max === min;
+  const span = isFlat ? 1 : (max - min);
   const w = 260;
   const h = 60;
   const padX = 5;
   const padY = 7;
+  const toY = (v) => (isFlat ? h / 2 : h - padY - ((v - min) / span) * (h - padY * 2));
   let maxIdx = 0;
   const pts = vals.map((v, idx) => {
     if (v > vals[maxIdx]) maxIdx = idx;
     const x = (idx / (vals.length - 1)) * (w - padX * 2) + padX;
-    const y = h - padY - ((v - min) / span) * (h - padY * 2);
+    const y = toY(v);
     return { x, y, str: x.toFixed(1) + "," + y.toFixed(1) };
   });
-  const avgY = h - padY - ((avg - min) / span) * (h - padY * 2);
+  const avgY = toY(avg);
   const line = pts.map((p) => p.str).join(" ");
   const area = padX + "," + (h - padY) + " " + line + " " + (w - padX) + "," + (h - padY);
   const gid = "off_sp_" + (++_offSparkSeq);
   const peakPt = pts[maxIdx];
   const lastPt = pts[pts.length - 1];
-  return '<svg class="offline-sparkline" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" aria-hidden="true">' +
+  return '<svg class="offline-sparkline" viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="xMidYMid meet" aria-hidden="true">' +
     '<defs><linearGradient id="' + gid + '" x1="0" y1="0" x2="0" y2="1">' +
       '<stop offset="0%" stop-color="' + color + '" stop-opacity="0.22" />' +
       '<stop offset="100%" stop-color="' + color + '" stop-opacity="0.0" />' +
@@ -42,7 +48,7 @@ function buildSparklineSvg(points, field, color) {
   '</svg>';
 }
 function _buildSparklineCard(points, field, label, unit, color) {
-  const vals = (points || []).map((p) => Number(p[field])).filter((v) => Number.isFinite(v));
+  const vals = (points || []).map((p) => _metricsNum(p && p[field])).filter((v) => Number.isFinite(v));
   if (vals.length < 2) {
     return '<div class="offline-series-card">' +
       '<div class="offline-series-head"><span class="offline-series-label">' + esc(label) + '</span><b>—</b></div>' +
@@ -67,41 +73,33 @@ function _buildSparklineCard(points, field, label, unit, color) {
     '</div>' +
   '</div>';
 }
-function _buildMicroBar(pct) {
-  const n = Number(pct);
-  if (!Number.isFinite(n)) return '<span>—</span>';
-  const clamped = Math.max(0, Math.min(100, n));
-  const tone = clamped >= 85 ? "is-danger" : (clamped >= 70 ? "is-warn" : "is-ok");
-  return '<div class="off-micro-meter">' +
-    '<span class="off-micro-val">' + clamped.toFixed(1) + '%</span>' +
-    '<span class="off-micro-track off-micro-track--thresh"><i class="off-micro-fill ' + tone + '" style="width:' + clamped.toFixed(1) + '%"></i></span>' +
-  '</div>';
-}
 function _buildThroughputCell(val, maxVal) {
-  const n = Number(val);
+  const n = _metricsNum(val);
   if (!Number.isFinite(n)) return '<span>—</span>';
-  const ratio = maxVal > 0 ? Math.max(4, Math.min(100, (n / maxVal) * 100)) : 0;
+  const ratio = maxVal > 0 && n > 0 ? Math.max(4, Math.min(100, (n / maxVal) * 100)) : 0;
   return '<div class="off-micro-meter">' +
     '<span class="off-micro-val">' + n.toFixed(1) + '</span>' +
     '<span class="off-micro-track"><i class="off-micro-fill is-accent" style="width:' + ratio.toFixed(1) + '%"></i></span>' +
   '</div>';
 }
 function _buildLatencyCell(val) {
-  const n = Number(val);
+  const n = _metricsNum(val);
   if (!Number.isFinite(n)) return '<span>—</span>';
   const tone = n >= 800 ? "danger" : (n >= 200 ? "warn" : "ok");
   return '<span class="off-latency-val off-latency--' + tone + '"><i class="off-status-dot"></i>' + n.toFixed(1) + '</span>';
 }
 function _buildQueueRatioCell(runVal, waitVal) {
-  const r = Number(runVal);
-  const w = Number(waitVal);
+  const r = _metricsNum(runVal);
+  const w = _metricsNum(waitVal);
   const rValid = Number.isFinite(r);
   const wValid = Number.isFinite(w);
   const rText = rValid ? r.toFixed(0) : "—";
   const wText = wValid ? w.toFixed(0) : "—";
-  const total = (rValid ? r : 0) + (wValid ? w : 0);
-  const rPct = total > 0 ? ((rValid ? r : 0) / total) * 100 : 0;
-  const wPct = total > 0 ? ((wValid ? w : 0) / total) * 100 : 0;
+  const rSafe = rValid ? Math.max(0, r) : 0;
+  const wSafe = wValid ? Math.max(0, w) : 0;
+  const total = rSafe + wSafe;
+  const rPct = total > 0 ? (rSafe / total) * 100 : 0;
+  const wPct = total > 0 ? (wSafe / total) * 100 : 0;
   const waitCls = wValid && w > 0 ? " is-waiting" : "";
   return '<div class="off-micro-meter">' +
     '<span class="off-pair-val"><b>' + rText + '</b><span class="off-pair-sep">/</span><span class="off-pair-wait' + waitCls + '">' + wText + '</span></span>' +
@@ -126,9 +124,13 @@ function renderInstanceMetricsTable() {
     return;
   }
   const maxTokS = m.items.reduce((acc, r) => {
-    const v = Number(r.output_tok_s_avg);
+    const v = _metricsNum(r && r.output_tok_s_avg);
     return Number.isFinite(v) && v > acc ? v : acc;
   }, 0);
+  const kvBarFn = typeof _offPercentBar === "function" ? _offPercentBar : (v) => {
+    const n = _metricsNum(v);
+    return Number.isFinite(n) ? n.toFixed(1) + "%" : "—";
+  };
   tbody.innerHTML = m.items.map((row) => {
     const key = [row.service_id || "", row.instance_id || "", row.node_id || "", row.role || ""].join("|");
     const isExp = Boolean(m.expanded[key]);
@@ -153,7 +155,7 @@ function renderInstanceMetricsTable() {
       '<td><div class="off-chip-inline"><span class="off-code-chip">' + esc(row.node_id || "—") + '</span><span class="off-status-pill off-status-pill--neutral">' + esc(row.role || "unified") + '</span></div></td>' +
       '<td>' + _buildThroughputCell(row.output_tok_s_avg, maxTokS) + '</td>' +
       '<td>' + _buildLatencyCell(row.ttft_p99_ms_p95) + '</td>' +
-      '<td>' + _buildMicroBar(row.kv_cache_pct_max) + '</td>' +
+      '<td>' + kvBarFn(row.kv_cache_pct_max) + '</td>' +
       '<td>' + _buildQueueRatioCell(row.running_reqs_max, row.waiting_reqs_max) + '</td>' +
     '</tr>' + detailRow;
   }).join("");
@@ -166,18 +168,25 @@ async function toggleInstanceSeries(btn) {
   const m = offlineState.metrics;
   const key = btn.getAttribute("data-expand-instance") || "";
   if (!key) return;
+  const reqBatchId = m.batchId;
+  if (!m.expanded[key] && !reqBatchId) return;
   m.expanded[key] = !m.expanded[key];
   renderInstanceMetricsTable();
-  if (!m.expanded[key] || m.seriesCache[key]) return;
+  if (!m.expanded[key] || m.seriesCache[key] || !reqBatchId) return;
+  if (!m._seriesReqSeq) m._seriesReqSeq = {};
+  const reqSeq = (m._seriesReqSeq[key] || 0) + 1;
+  m._seriesReqSeq[key] = reqSeq;
   const instId = btn.getAttribute("data-inst-id") || "";
   const qs = new URLSearchParams({ max_points: "300" });
   if (btn.getAttribute("data-svc-id")) qs.set("service_id", btn.getAttribute("data-svc-id"));
   if (btn.getAttribute("data-node-id")) qs.set("node_id", btn.getAttribute("data-node-id"));
   if (btn.getAttribute("data-role")) qs.set("role", btn.getAttribute("data-role"));
   try {
-    const data = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(m.batchId) + "/metrics/instances/" + encodeURIComponent(instId) + "/series?" + qs.toString());
+    const data = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(reqBatchId) + "/metrics/instances/" + encodeURIComponent(instId) + "/series?" + qs.toString());
+    if (m.batchId !== reqBatchId || m._seriesReqSeq[key] !== reqSeq) return;
     m.seriesCache[key] = { points: Array.isArray(data.points) ? data.points : [] };
   } catch (err) {
+    if (m.batchId !== reqBatchId || m._seriesReqSeq[key] !== reqSeq) return;
     m.seriesCache[key] = { error: friendlyError(err), points: [] };
   }
   renderInstanceMetricsTable();

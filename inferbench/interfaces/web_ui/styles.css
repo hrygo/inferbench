@@ -7430,7 +7430,7 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
 }
 .off-link-btn:hover { background: var(--accent-soft-hover); }
 .off-status-pill {
-  display: inline-flex; align-items: center;
+  display: inline-flex; align-items: center; gap: var(--space-1-5);
   padding: 2px var(--space-2); border-radius: var(--radius-pill);
   font-size: var(--text-2xs); font-weight: var(--weight-semibold);
   white-space: nowrap; border: 1px solid transparent;
@@ -7476,10 +7476,6 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
   border-bottom: 1px solid var(--border-default);
 }
 .off-hw-card-head strong { font-size: var(--text-xs); color: var(--ink-primary); }
-.off-hw-metric {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
-  font-size: var(--text-2xs); color: var(--ink-tertiary);
-}
 .off-anomaly-chip {
   display: inline-flex; align-items: center; gap: 6px;
   padding: var(--space-1) var(--space-2-5); border-radius: var(--radius-pill);
@@ -7613,15 +7609,9 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
   flex-shrink: 0;
   background: currentColor;
 }
-.off-status-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1-5);
-}
-
 /* Micro data-bars, 85% threshold notch, split queue bars & latency SLA */
 .off-micro-fill.is-accent { background: var(--accent); }
-.off-micro-track--thresh { position: relative; }
+.off-micro-track--thresh { position: relative; overflow: visible; }
 .off-micro-track--thresh::after {
   content: "";
   position: absolute;
@@ -7824,6 +7814,7 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
   border: 1px solid var(--border-default);
   display: block;
 }
+.off-topo-edge { pointer-events: none; }
 .off-topo-node-group { cursor: pointer; }
 .off-topo-node-bg {
   fill: var(--surface-card);
@@ -7950,8 +7941,4 @@ tr[data-off-node-row].is-selected, tr[data-off-svc-row].is-selected {
   background: var(--surface-subtle);
   border: 1px solid var(--border-default);
 }
-.off-numeric-table th:not(:first-child),
-.off-numeric-table td:not(:first-child) {
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
+

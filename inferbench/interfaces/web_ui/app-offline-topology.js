@@ -2,23 +2,56 @@
 // Isolated read-only offline frozen cluster topology and pruned revision history view.
 
 let _offTopoViewSeq = 0;
+let _offTopoSvgSeq = 0;
+
+function _offTopoTrunc(str, maxLen) {
+  const s = String(str === undefined || str === null ? "" : str);
+  return s.length > maxLen ? s.slice(0, Math.max(1, maxLen - 1)) + "…" : s;
+}
+
+function _offTopoBoxAnchor(fromBox, toBox) {
+  const dx = toBox.x - fromBox.x;
+  const dy = toBox.y - fromBox.y;
+  const hw = (fromBox.right - fromBox.left) / 2;
+  const hh = (fromBox.bottom - fromBox.top) / 2;
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return { x: fromBox.x, y: fromBox.y };
+  const scaleX = Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Infinity;
+  const scaleY = Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Infinity;
+  const t = Math.min(1, scaleX, scaleY);
+  return { x: fromBox.x + dx * t, y: fromBox.y + dy * t };
+}
 
 function _ensureOfflineTopologyDelegation(host) {
   if (!host || host.dataset.offTopoWired) return;
   host.dataset.offTopoWired = "1";
-  host.addEventListener("click", (ev) => {
-    const target = ev.target instanceof Element ? ev.target : null;
-    if (!target) return;
+  const handleAction = (target) => {
+    if (!target) return false;
     if (target.closest("[data-off-goto-center]")) {
       if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
-      return;
+      return true;
     }
     const jumpBtn = target.closest("[data-off-jump-node]");
     if (jumpBtn) {
       const nid = jumpBtn.getAttribute("data-off-jump-node") || "";
-      if (!nid) return;
+      if (!nid) return false;
       if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
       if (typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
+      return true;
+    }
+    return false;
+  };
+  host.addEventListener("click", (ev) => {
+    handleAction(ev.target instanceof Element ? ev.target : null);
+  });
+  host.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+    if (target.closest("button, a, input, select, textarea")) return;
+    const interactive = target.closest("[data-off-jump-node], [data-off-goto-center]");
+    if (interactive && interactive.tagName !== "BUTTON") {
+      ev.preventDefault();
+      handleAction(interactive);
     }
   });
 }
@@ -81,35 +114,44 @@ function _buildTopologyDiagramSvg(instances, edges) {
     nodeBoxes.push(box);
   });
 
+  const seq = ++_offTopoSvgSeq;
+  const markerVerifiedId = "off-topo-arrow-v-" + seq;
+  const markerInferredId = "off-topo-arrow-i-" + seq;
+
   const edgePaths = edges.map((e) => {
     const src = positions.get(String(e.source_id || ""));
     const dst = positions.get(String(e.target_id || ""));
     if (!src || !dst || src === dst) return "";
-    const dx = dst.x - src.x;
-    const dy = dst.y - src.y;
-    const cx1 = src.x + dx * 0.35;
-    const cy1 = src.y + (Math.abs(dy) < 10 ? -24 : dy * 0.15);
-    const cx2 = dst.x - dx * 0.35;
-    const cy2 = dst.y + (Math.abs(dy) < 10 ? -24 : -dy * 0.15);
-    const dash = e.verified ? "" : ' stroke-dasharray="5,4"';
-    const stroke = e.verified ? "var(--accent)" : "var(--ink-tertiary)";
-    return '<path d="M' + src.x.toFixed(1) + ',' + src.y.toFixed(1) + ' C' + cx1.toFixed(1) + ',' + cy1.toFixed(1) + ' ' + cx2.toFixed(1) + ',' + cy2.toFixed(1) + ' ' + dst.x.toFixed(1) + ',' + dst.y.toFixed(1) +
-      '" fill="none" stroke="' + stroke + '" stroke-width="1.8" stroke-opacity="0.72"' + dash + ' marker-end="url(#off-topo-arrow)" />';
+    const p1 = _offTopoBoxAnchor(src, dst);
+    const p2 = _offTopoBoxAnchor(dst, src);
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const cx1 = p1.x + dx * 0.35;
+    const cy1 = p1.y + (Math.abs(dy) < 12 ? -20 : dy * 0.15);
+    const cx2 = p2.x - dx * 0.35;
+    const cy2 = p2.y + (Math.abs(dy) < 12 ? -20 : -dy * 0.15);
+    const isVerified = Boolean(e.verified);
+    const dash = isVerified ? "" : ' stroke-dasharray="5,4"';
+    const stroke = isVerified ? "var(--accent)" : "var(--ink-tertiary)";
+    const markerId = isVerified ? markerVerifiedId : markerInferredId;
+    return '<path class="off-topo-edge" d="M' + p1.x.toFixed(1) + ',' + p1.y.toFixed(1) + ' C' + cx1.toFixed(1) + ',' + cy1.toFixed(1) + ' ' + cx2.toFixed(1) + ',' + cy2.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1) +
+      '" fill="none" stroke="' + stroke + '" stroke-width="1.8" stroke-opacity="0.78"' + dash + ' marker-end="url(#' + markerId + ')" />';
   }).join("");
 
   const nodesSvg = nodeBoxes.map((b) => {
-    const instSvg = b.items.map((it) =>
-      '<g class="off-topo-inst">' +
+    const instSvg = b.items.map((it) => {
+      const fullTitle = it.engine + " · " + it.parStr;
+      return '<g class="off-topo-inst">' +
         '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="7" class="off-topo-inst-bg" />' +
         '<rect x="' + it.x + '" y="' + it.y + '" width="4" height="' + it.h + '" rx="2" fill="' + it.roleTone + '" />' +
-        '<text x="' + (it.x + 12) + '" y="' + (it.y + 17) + '" class="off-topo-inst-title">' + _offEsc(it.engine) + ' · ' + _offEsc(it.parStr) + '</text>' +
-        '<text x="' + (it.x + 12) + '" y="' + (it.y + 33) + '" class="off-topo-inst-sub">' + _offEsc(it.role) + '</text>' +
-      '</g>'
-    ).join("");
-    return '<g class="off-topo-node-group" data-off-jump-node="' + _offEsc(b.nodeId) + '" role="button" tabindex="0">' +
+        '<text x="' + (it.x + 12) + '" y="' + (it.y + 17) + '" class="off-topo-inst-title"><title>' + _offEsc(fullTitle) + '</title>' + _offEsc(_offTopoTrunc(fullTitle, 24)) + '</text>' +
+        '<text x="' + (it.x + 12) + '" y="' + (it.y + 33) + '" class="off-topo-inst-sub"><title>' + _offEsc(it.role) + '</title>' + _offEsc(_offTopoTrunc(it.role, 26)) + '</text>' +
+      '</g>';
+    }).join("");
+    return '<g class="off-topo-node-group" data-off-jump-node="' + _offEsc(b.nodeId) + '" role="button" tabindex="0" aria-label="查看节点 ' + _offEsc(b.nodeId) + '">' +
       '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10" class="off-topo-node-bg" />' +
-      '<text x="' + (b.x + 12) + '" y="' + (b.y + 19) + '" class="off-topo-node-title">' + _offEsc(b.nodeId) + '</text>' +
-      '<text x="' + (b.x + 12) + '" y="' + (b.y + 33) + '" class="off-topo-node-ip">' + _offEsc(b.ip || "—") + '</text>' +
+      '<text x="' + (b.x + 12) + '" y="' + (b.y + 19) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, 24)) + '</text>' +
+      '<text x="' + (b.x + 12) + '" y="' + (b.y + 33) + '" class="off-topo-node-ip"><title>' + _offEsc(b.ip || "—") + '</title>' + _offEsc(_offTopoTrunc(b.ip || "—", 28)) + '</text>' +
       instSvg +
     '</g>';
   }).join("");
@@ -119,13 +161,17 @@ function _buildTopologyDiagramSvg(instances, edges) {
       '<span><i style="background:var(--accent)"></i>Prefill / 主路径</span>' +
       '<span><i style="background:var(--success-solid)"></i>Decode</span>' +
       '<span><i style="background:var(--warn-solid)"></i>Unified / Router</span>' +
-      '<span class="off-topo-legend-hint">点击任意节点卡片可跳转节点详情</span>' +
+      '<span class="off-topo-legend-hint">点击或回车选中节点卡片可跳转节点详情</span>' +
     '</div>' +
     '<svg viewBox="0 0 ' + svgW + ' ' + svgH + '" class="off-topo-svg" role="img" aria-label="离线集群冻结拓扑图">' +
-      '<defs><marker id="off-topo-arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
-        '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" /></marker></defs>' +
-      edgePaths +
+      '<defs>' +
+        '<marker id="' + markerVerifiedId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" /></marker>' +
+        '<marker id="' + markerInferredId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-tertiary)" /></marker>' +
+      '</defs>' +
       nodesSvg +
+      edgePaths +
     '</svg>' +
   '</div>';
 }
