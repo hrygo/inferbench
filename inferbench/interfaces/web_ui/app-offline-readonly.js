@@ -519,3 +519,44 @@ function wireOfflineReadonlyUi() {
   if (typeof wireOfflineNodesUi === "function") wireOfflineNodesUi();
   if (typeof wireOfflineServicesUi === "function") wireOfflineServicesUi();
 }
+
+function renderOfflineBatchesList() {
+  const listEl = $("offline-batches-list");
+  if (!listEl) return;
+  const active = getActiveMirrorBatch();
+  const activeId = active ? active.batch_id : "";
+  if (!offlineState.batches.length) {
+    listEl.innerHTML = '<p class="empty-note">暂无已导入的离线镜像批次。请前往「导入镜像」上传 .tar.gz 包。</p>';
+    return;
+  }
+  listEl.innerHTML = offlineState.batches.map((b) => {
+    const isAct = b.batch_id === activeId || Boolean(b.is_active);
+    return '<div class="offline-batch-row' + (isAct ? ' is-active' : '') + '">' +
+      '<div class="offline-batch-main">' +
+        '<strong>' + esc(b.bundle_label || b.batch_id) + (isAct ? ' <span class="badge badge--ok">当前活跃</span>' : '') + '</strong>' +
+        '<span>批次 ' + esc(b.batch_id) + ' · 来源 ' + esc(b.source_cluster_id || "—") + ' · 快照 ' + esc(formatDateTime(b.snapshot_at)) + '</span>' +
+      '</div>' +
+      '<div class="offline-batch-actions">' +
+        (offlineState.pendingDeleteBatchId === b.batch_id
+          ? '<span class="offline-delete-confirm-note">确认删除该批次及其关联记录？</span>' +
+            '<button class="btn btn--danger btn--small" type="button" data-confirm-delete-batch="' + esc(b.batch_id) + '">确认删除</button>' +
+            '<button class="btn btn--ghost btn--small" type="button" data-cancel-delete-batch="1">取消</button>'
+          : (isAct ? '' : '<button class="btn btn--secondary btn--small" type="button" data-activate-batch="' + esc(b.batch_id) + '">切换查看</button>') +
+            '<button class="btn btn--ghost btn--small" type="button" data-delete-batch="' + esc(b.batch_id) + '">删除</button>') +
+      '</div>' +
+    '</div>';
+  }).join("");
+}
+
+async function deleteMirrorBatchById(batchId) {
+  if (!batchId) return;
+  offlineState.pendingDeleteBatchId = "";
+  try {
+    await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
+    showToast("已删除镜像批次：" + batchId, "ok");
+    if (typeof refreshAll === "function") await refreshAll();
+    await loadOfflineHistory();
+  } catch (err) {
+    showToast("删除批次失败：" + friendlyError(err), "error");
+  }
+}
