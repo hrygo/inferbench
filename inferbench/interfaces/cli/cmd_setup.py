@@ -13,10 +13,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from inferbench.interfaces.cli.control_client import (
+from inferbench.interfaces.cli.client_env import (
     DEFAULT_USER_CLIENT_ENV_PATH,
     ControlApiError,
-    ControlPlaneHttpClient,
+    MinimalControlClient,
     load_client_env,
 )
 
@@ -79,8 +79,8 @@ def _clear_symlink_chain(skills_root: Path, rel: Path) -> None:
             cur.unlink()
 
 
-def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) -> dict[str, Any]:
-    """Download `/v1/agent/bundle` and safely extract `AGENTS.md` + `inferbench-*` skills."""
+def sync_remote_skills_bundle(client: MinimalControlClient, skills_dir: Path) -> dict[str, Any]:
+    """Download `/v1/agent/bundle` and safely extract `AGENTS.md`, contract, manifest, and `inferbench-*` skills."""
     raw = client.fetch_agent_bundle_bytes()
     skills_root = skills_dir.expanduser().resolve()
     skills_root.mkdir(parents=True, exist_ok=True)
@@ -96,16 +96,16 @@ def sync_remote_skills_bundle(client: ControlPlaneHttpClient, skills_dir: Path) 
             rel = Path(info.filename)
             if rel.is_absolute() or ".." in rel.parts:
                 raise ValueError(f"Unsafe path in remote skills bundle: {info.filename}")
-            if rel.as_posix() == "AGENTS.md":
-                # Mirror the documented `unzip -d .agents/skills` layout: the user then
-                # moves AGENTS.md to the working-directory root (PR #42 onboarding flow).
-                _clear_symlink_chain(skills_root, Path("AGENTS.md"))
-                dest = (skills_root / "AGENTS.md").resolve()
+            if rel.as_posix() in {"AGENTS.md", "tool_contract.json", "manifest.json"}:
+                name = rel.as_posix()
+                _clear_symlink_chain(skills_root, Path(name))
+                dest = (skills_root / name).resolve()
                 if not dest.is_relative_to(skills_root):
-                    raise ValueError(f"Unsafe AGENTS.md target: {info.filename}")
+                    raise ValueError(f"Unsafe bundle target: {info.filename}")
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(archive.read(info))
-                agents_md_target = dest
+                if name == "AGENTS.md":
+                    agents_md_target = dest
                 continue
             if not rel.parts or not rel.parts[0].startswith("inferbench-"):
                 continue
@@ -141,7 +141,7 @@ def cmd_setup(args: argparse.Namespace) -> int:
         sync_enabled = not bool(getattr(args, "no_sync_skills", False))
         target = Path(args.output).expanduser() if args.output else DEFAULT_USER_CLIENT_ENV_PATH
 
-        client = ControlPlaneHttpClient(
+        client = MinimalControlClient(
             base_url=control_url,
             cluster_token=token,
             actor="human",

@@ -182,8 +182,8 @@ class TestAgentSkillsSync(unittest.TestCase):
             "ofat_orthogonal",
             "multi_track_tournament",
             "/v1/studies",
-            "study-create",
-            "study-validate",
+            "inferbench study create",
+            "/validate",
             "interactive-intake-protocol.md",
             "study-spec-schema-and-examples.md",
         ):
@@ -196,7 +196,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "inferbench-service",
             "dsh-client.env",
             "每个远程算力节点",
-            "--target-control-url",
+            "control_url",
         ):
             self.assertIn(token, init_skill)
 
@@ -207,10 +207,9 @@ class TestAgentSkillsSync(unittest.TestCase):
             "/v1/nodes/deploy-agent",
             "agent_verified",
             "DELETE /v1/nodes/{node_id}",
-            "INFERBENCH_SSH_PASSWORD",
-            "ssh-password-file",
+            "ssh_password",
             "deploy-agent",
-            "--target-control-url",
+            "control_url",
         ):
             self.assertIn(token, fleet)
 
@@ -223,11 +222,24 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(token, loadgen)
 
         obs = _skill_text("inferbench-observability")
-        for token in ("obs-overview", "node-obs", "node-telemetry", "run-telemetry", "sampler-start", "sampler-stop"):
+        for token in (
+            "/v1/observability/overview",
+            "/v1/nodes/{node_id}/observability",
+            "/v1/nodes/{node_id}/telemetry",
+            "/v1/runs/{run_id}/telemetry",
+            "/v1/nodes/{node_id}/telemetry/sampler/start",
+            "/v1/nodes/{node_id}/telemetry/sampler/stop",
+        ):
             self.assertIn(token, obs)
 
         topo = _skill_text("inferbench-topology")
-        for token in ("topology-global", "topology-changes", "topology-refresh-all", "node-topology", "node-topology-refresh"):
+        for token in (
+            "/v1/topology/global",
+            "/v1/topology/changes",
+            "/v1/topology/refresh-all",
+            "/v1/nodes/{node_id}/topology",
+            "/v1/nodes/{node_id}/topology/refresh",
+        ):
             self.assertIn(token, topo)
 
         analysis = _skill_text("inferbench-analysis")
@@ -304,7 +316,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "--dsh-group",
             "verify-installer-k8s.sh",
             "deploy-agent",
-            "--target-control-url",
+            "control_url",
             "每个远程算力节点",
             "bootstrap",
             "升级",
@@ -326,7 +338,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             "macOS",
             "installation-scenario-matrix.md",
             "inferbench-fleet",
-            "--target-control-url",
+            "control_url",
             "每个远程节点",
         ):
             self.assertIn(token, operator, token)
@@ -352,6 +364,8 @@ class TestAgentSkillsSync(unittest.TestCase):
         self.assertEqual(len(contract["tools"]), 102)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
         self.assertEqual(len(all_tools), 112)
+        self.assertNotIn("cli_wrapper", contract)
+        self.assertEqual(_api_subcommand_names(), set())
 
         contract_routes = {(t["method"].upper(), t["path"]) for t in all_tools}
         expected_routes = _control_api_routes() - INTERNAL_OR_STREAM_ROUTES
@@ -362,10 +376,9 @@ class TestAgentSkillsSync(unittest.TestCase):
             f"Extra in contract: {sorted(contract_routes - expected_routes)}",
         )
 
-        api_cmds = _api_subcommand_names()
         for tool in all_tools:
             self.assertIn(tool["skill"], SKILL_NAMES, tool["name"])
-            self.assertIn(tool["cli_subcommand"], api_cmds, f"{tool['name']} -> {tool['cli_subcommand']}")
+            self.assertNotIn("cli_subcommand", tool, tool["name"])
 
     def test_overview_and_readme_counts_and_svg_assets(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))

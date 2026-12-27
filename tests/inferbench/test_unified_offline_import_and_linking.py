@@ -354,14 +354,12 @@ def test_offline_snapshot_rbac_linked_experiments_filter_and_schema_indexes(tmp_
 
 
 def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatch) -> None:
-    """Verify bounded gzip reader rejects oversized uncompressed payloads and CLI exposes --embed-linked-experiments."""
-    import argparse
+    """Verify bounded gzip reader rejects oversized uncompressed payloads."""
     import gzip
 
     import pytest
 
     from inferbench.adapters.export import fleet_snapshot_importer as imp_mod
-    from inferbench.interfaces.cli.cmd_api_offline import _add_scope_args, _scope_payload
     from inferbench.ports.fleet_snapshot import FleetSnapshotValidationError
 
     # 1. Gzip bomb guard triggers when decompressed bytes exceed MAX_DECOMPRESSED_TELEMETRY_BYTES.
@@ -379,14 +377,6 @@ def test_streaming_gzip_bomb_guard_and_cli_embed_flag(tmp_path: Path, monkeypatc
         fh.write(b'{"k":"' + b"x" * 5000 + b'"}\n')
     with pytest.raises(FleetSnapshotValidationError):
         list(imp_mod._iter_jsonl_gz_file(one_line_gz))
-
-    # 2. CLI scope parser supports --embed-linked-experiments and maps it into scope payload.
-    parser = argparse.ArgumentParser()
-    _add_scope_args(parser)
-    args = parser.parse_args(["--source-cluster", "c1", "--embed-linked-experiments"])
-    assert args.embed_linked_experiments is True
-    payload = _scope_payload(args)
-    assert payload["embed_linked_experiments_bundle"] is True
 
 
 def test_redacted_rejects_embedded_experiments_bundle(tmp_path: Path) -> None:

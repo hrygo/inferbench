@@ -60,39 +60,19 @@ curl -fsS -X DELETE -H "$AUTH" -H "X-Actor: dsh_agent" \
 
 > **浏览器短期下载票据**：Web UI 下载场景先 `POST /v1/fleet-exports/{export_id}/download-ticket` 获取一次性票据，再访问 `GET /v1/fleet-exports/{export_id}/stream?ticket=<ticket>`；远程 Agent 直接调用 `GET /v1/fleet-exports/{export_id}/download` 即可。
 
-## 2. 本机 CLI 等价命令（可选快捷方式）
+## 2. 端点与契约速查（HTTP API 单真源）
 
-```bash
-# 1) 预估并导出
-inferbench api fleet-export-preview \
-  --source-cluster prod-a --display-name "Prod A W52" \
-  --window 30d --telemetry-preset high_value --focus-1m-days 7 \
-  --sensitivity-mode internal_raw --hbm-threshold 85 --kv-threshold 80 \
-  --embed-linked-experiments
-inferbench api fleet-export-create \
-  --source-cluster prod-a --display-name "Prod A W52" \
-  --window 30d --telemetry-preset high_value \
-  --sensitivity-mode internal_raw --hbm-threshold 85 --kv-threshold 80 \
-  --embed-linked-experiments
-inferbench api fleet-export-status --export-id <export_id>
-inferbench api fleet-export-download --export-id <export_id> --output ./fleet_mirror.tar.gz
+> `inferbench api` CLI 包装层已移除；全部离线镜像导出、统一智能导入与隔离只读分析均直接使用第 1 节 HTTP 端点，完整 schema 见包内 `tool_contract.json`。
 
-# 2) 统一智能导入
-inferbench api offline-import --file ./fleet_mirror.tar.gz --conflict-policy skip
-
-# 3) 隔离只读分析与双快照对比
-inferbench api offline-snapshots
-inferbench api offline-overview --snapshot-id <sid>
-inferbench api offline-nodes --snapshot-id <sid>
-inferbench api offline-node-telemetry --snapshot-id <sid> --node-id <nid> --window all --granularity auto --limit 360
-inferbench api offline-services --snapshot-id <sid>
-inferbench api offline-service-telemetry --snapshot-id <sid> --service-id <svc_id> --window all --granularity auto
-inferbench api offline-topology-global --snapshot-id <sid>
-inferbench api offline-topology-changes --snapshot-id <sid> --limit 50
-inferbench api offline-events --snapshot-id <sid> --severity warn --limit 100
-inferbench api offline-linked-experiments --snapshot-id <sid> --service-id <svc_id>
-inferbench api offline-snapshot-compare --left <sid_left> --right <sid_right>
-```
+| 阶段 | HTTP 端点 |
+|---|---|
+| 预估 / 导出 | `POST /v1/fleet-exports/preview` · `POST /v1/fleet-exports?async=true` |
+| 状态 / 下载 | `GET /v1/fleet-exports/{export_id}` · `GET /v1/fleet-exports/{export_id}/download` |
+| 统一智能导入 | `POST /v1/offline/import?conflict_policy=skip\|error\|allow_duplicate` |
+| 镜像列表 / 总览 / 节点 | `GET /v1/offline-snapshots` · `GET .../overview` · `GET .../nodes` |
+| 节点 / 服务遥测 | `GET .../nodes/{node_id}/telemetry?window=all&granularity=auto` · `GET .../services/{service_id}/telemetry?window=all&granularity=auto` |
+| 服务 / 拓扑 / 事件 | `GET .../services` · `GET .../topology/global` · `GET .../topology/changes` · `GET .../events` |
+| 关联实验 / 双快照对比 | `GET .../linked-experiments[?service_id=<svc_id>]` · `GET /v1/offline-snapshots/compare?left=<sid_left>&right=<sid_right>` |
 
 ## 3. 导出参数与作用域说明
 

@@ -1,20 +1,16 @@
-"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, `inferbench api` HTTP client, and full skill bundling."""
+"""Tests for DSH Web Agent closed-loop fixes: S0 preflight export, HTTP client, and full skill bundling."""
 
 from __future__ import annotations
 
 import hashlib
 import io
-import json
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.domain.models import ActorKind
-from inferbench.interfaces.cli.main import main as cli_main
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
@@ -64,77 +60,11 @@ class TestDshClosedLoop(unittest.TestCase):
             self.assertIn(f"preflight/{pf['filename']}", names)
             self.assertIn(f"handback_compat/{pf['filename']}", names)
 
-    def test_cli_api_http_client_headers_and_download(self) -> None:
-        seen_requests: list[tuple[str, str, dict[str, str]]] = []
+    def test_cli_api_subcommand_removed(self) -> None:
+        from inferbench.interfaces.cli.main import build_parser
 
-        def _fake_urlopen(req: object, timeout: float = 30.0) -> _FakeUrlResponse:
-            method = req.get_method()
-            url = req.full_url
-            headers = {k.lower(): v for k, v in req.header_items()}
-            seen_requests.append((method, url, headers))
-            if url.endswith("/v1/health"):
-                return _FakeUrlResponse(json.dumps({"status": "ok"}).encode("utf-8"))
-            if url.endswith("/v1/nodes/node-4/preflight"):
-                return _FakeUrlResponse(json.dumps({"node_id": "node-4", "filename": "node-4_raw.tar.gz"}).encode("utf-8"))
-            if url.endswith("/v1/exports/exp_1/download"):
-                return _FakeUrlResponse(b"fake-tar-gz-bytes")
-            return _FakeUrlResponse(b"{}")
-
-        with tempfile.TemporaryDirectory() as td, patch("urllib.request.OpenerDirector.open", side_effect=_fake_urlopen):
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "health",
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out.getvalue())["status"], "ok")
-
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "preflight",
-                        "--node-id",
-                        "node-4",
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out.getvalue())["node_id"], "node-4")
-
-            dl_target = Path(td) / "handback" / "export.tar.gz"
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "download-export",
-                        "--export-id",
-                        "exp_1",
-                        "--output",
-                        str(dl_target),
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(dl_target.read_bytes(), b"fake-tar-gz-bytes")
-
-        self.assertEqual(seen_requests[0][2]["x-cluster-token"], "tok-123")
-        self.assertEqual(seen_requests[0][2]["x-actor"], "dsh_agent")
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["api", "health"])
 
     def test_offline_kit_bundles_exact_agent_skills_snapshot(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]

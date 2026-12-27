@@ -76,9 +76,9 @@ sudo bash deploy/install-inferbench.sh \
   --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz --mode all --dsh-group <GROUP>
 ```
 
-独立完整 Agent：`inferbench-agent-<arch>-<version>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<version>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。Control 的 canonical installer 安装后自动把本机与内嵌另一架构的完整 Agent 归档预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；`inferbench api agent-packages --arch aarch64` 与 `--arch x86_64` 应同时可列出完整包，异构部署直接由 `deploy-agent` 自动选择。Release 不发布独立 control 或 legacy 角色包；`deploy/install-control.sh` 与本地 `build-kit` 旧路径仅保留开发兼容。
+独立完整 Agent：`inferbench-agent-<arch>-<version>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<version>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。Control 的 canonical installer 安装后自动把本机与内嵌另一架构的完整 Agent 归档预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；`GET /v1/nodes/agent-packages?arch=aarch64` 与 `?arch=x86_64` 应同时可列出完整包，异构部署直接由 `POST /v1/nodes/deploy-agent` 自动选择。Release 不发布独立 control 或 legacy 角色包；`deploy/install-control.sh` 与本地 `build-kit` 旧路径仅保留开发兼容。
 
-Web UI 或 `inferbench api bootstrap` 生成的自举命令带 `--token-stdin`：在目标节点提示处粘贴控制面 `/etc/inferbench/control.env` 的 `INFERBENCH_CLUSTER_TOKEN` 即可（`read -rsp` 不回显、仅经 stdin），无需手工创建 token 文件；自动化脚本可管道输入，或继续用 `--token-file <PATH>`（600 文件）。
+Web UI 或 `POST /v1/nodes/bootstrap-command` 生成的自举命令带 `--token-stdin`：在目标节点提示处粘贴控制面 `/etc/inferbench/control.env` 的 `INFERBENCH_CLUSTER_TOKEN` 即可（`read -rsp` 不回显、仅经 stdin），无需手工创建 token 文件；自动化脚本可管道输入，或继续用 `--token-file <PATH>`（600 文件）。
 
 非 root 注意：统一安装器检测到非 root 时会自动开启 `--allow-non-root` 并要求可写 `--install-root`；直接调用 `install-control.sh` / `bootstrap-agent.sh` 时必须显式传 `--allow-non-root`。在容器/K8s 无 systemd 环境中使用 `--service-manager process`，镜像构建期静态铺包用 `--service-manager none`。
 
@@ -139,7 +139,7 @@ cd "$HOME/inferbench-analysis"
 ./bin/inferbench warehouse migrate --db ./var/inferbench_warehouse.db
 ```
 
-- 仅用于离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；包内只有 `inferbench-analysis` + `inferbench-qa` 两个 Skills，不写系统目录、不注册 launchd/systemd。
+- 仅用于离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；包内携带 `inferbench-analysis`、`inferbench-loadgen`、`inferbench-observability`、`inferbench-qa`、`inferbench-topology` 5 个 Skills 与运行时 `.agents/AGENTS.md`，不写系统目录、不注册 launchd/systemd。
 - **不要对此包执行 `inferbench doctor --strict` 6/6 门禁**；验收以 `./bin/inferbench --version` 与 `analyze` / `warehouse` 冒烟为准。
 - 本机 K8s 仿真需先 `export PATH="$PWD/runtime/bin:$PATH"` 并确认 `kubectl` 当前 context；脚本操作当前集群，完整命令见 `$inferbench-analysis` 与 `docs/deployment.md`。
 
@@ -147,19 +147,23 @@ cd "$HOME/inferbench-analysis"
 
 ```bash
 # 控制面侧：canonical installer 安装后已自动预置两个架构的完整 Agent（无需上传）
-inferbench api agent-packages --arch x86_64
-inferbench api agent-packages --arch aarch64
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages?arch=x86_64"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages?arch=aarch64"
 # 仅替换/轮换种子包时才显式上传对应架构的完整独立 Agent（.tar.gz，<= 512 MiB）
-inferbench api upload-agent-package --file ./inferbench-agent-aarch64-<version>-<date>.tar.gz
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Filename: inferbench-agent-aarch64-<version>-<date>.tar.gz" \
+  --data-binary @./inferbench-agent-aarch64-<version>-<date>.tar.gz \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages/upload"
 
 # 无 SSH 直连：生成单行自举命令，在目标节点执行
-inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 \
-  --kit-tar inferbench-installer-x86_64-<version>-<date>.tar.gz --node-id <ID> --host-ip <IP>
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d '{"control_url":"http://<CONTROL_IP>:8800","kit_tar":"inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<ID>","host_ip":"<IP>"}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/bootstrap-command"
 ```
 
-SSH 预检、`deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait`、密码来源（`INFERBENCH_SSH_PASSWORD` / `--ssh-password-file` / stdin）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `inferbench api nodes` 与 `inferbench doctor --strict` 验收。
+SSH 预检、`deploy-agent`（必传节点可达的 `control_url`）与租约保护统一由 `$inferbench-fleet` 负责；安装完成后回到本技能用 `GET /v1/nodes` 与宿主机 `inferbench doctor --strict` 验收。
 
-上传安装包、生成自举命令、SSH 预检/部署与删除节点属于管理操作，需管理员 Token（`INFERBENCH_CLUSTER_TOKEN`；CLI 调用时用 `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api ...` 或 `--token-file <600文件>`，不要把 Token 写在命令行）；只读 `nodes` / `agent-packages` 可用个人 Token。
+上传安装包、生成自举命令、SSH 预检/部署与删除节点属于管理操作，需管理员 Token（`is_admin=true` 的 `INFERBENCH_TOKEN` 或 `INFERBENCH_CLUSTER_TOKEN`）；只读 `GET /v1/nodes` 与 `GET /v1/nodes/agent-packages` 可用个人 Token。
 
 ## 2. 客户端环境自动加载与权限
 
@@ -187,46 +191,31 @@ inferbench-service control restart
 
 ### 3.1 存量原地升级（v1.6.0+）
 
-- **配置继承**：参数优先级为 CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值。未显式传入的端口、Token、`state-dir`、`agent-packages-dir`、`advertised-control-url`（完整保留原 `http`/`https` scheme）、`node-id`、`host-ip`、`vendor`、`agent-port`、`work-dir`、`is-control-host`、`node-roles`、`install-root`、`env-dir`、`service-manager` 均继承既有实例；管理员自定义的其他 `INFERBENCH_*` 键原样保留。未显式指定 `--mode` 时按既有 `control.env` / `agent.env` 自动推导（两者皆存在 → `all`，仅 `control.env` → `control`，仅 `agent.env` → `agent`）；存量纯 `agent` 升级可省略 `--control-url` 与 token（自动从 `agent.env` 回填）。`bootstrap-agent.sh` 持久化 `INFERBENCH_INSTALL_ROOT` / `INFERBENCH_ENV_DIR` / `INFERBENCH_SERVICE_MANAGER`，自定义 `--env-dir` 由 unit 模板 `EnvironmentFile=-__ENV_FILE__` 支持。
+配置优先级为 CLI 显式参数 > 既有 `control.env` / `agent.env` / `*.manager` / `dsh-client.env` > 默认值（未指定 `--mode` 自动推导，保留自定义 `INFERBENCH_*` 键与原 `http`/`https` scheme；存量纯 `agent` 升级可省略 `--control-url` 与 token）。
 
 ```bash
-# 方式 1：远程 HTTP / CLI 原地升级（管理员个人 Token 或 INFERBENCH_CLUSTER_TOKEN，无需 SSH 登录宿主机）
-# 本地 CLI 等价子命令：installer-packages / upload-installer-package / upgrade-readiness / platform-upgrade / platform-upgrade-status
-inferbench api installer-packages
-# inferbench api upload-installer-package --file ./inferbench-installer-x86_64-<version>-<date>.tar.gz
-inferbench api upgrade-readiness
-# 确认无在途阻塞并获人工确认后发起原地升级并轮询状态：
-inferbench api platform-upgrade --package-filename inferbench-installer-x86_64-<version>-<date>.tar.gz
-inferbench api platform-upgrade-status
-
-# 纯远程 HTTP（零 CLI 等价）：
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
-curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+# 远程 HTTP 原地升级（获人工确认且 upgrade-readiness 无阻塞后执行）
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/installer-packages"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/upgrade-readiness"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
   -d '{"package_filename":"inferbench-installer-x86_64-<version>-<date>.tar.gz"}' \
   "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade/status"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/system/platform-upgrade/status"
 
-# 方式 2：宿主机本地安装器入口（自动识别原 mode、端口、state-dir、协议与 token）
+# 宿主机本地安装器入口（自动识别原 mode、端口、state-dir 与 token）
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz
-
-# 独立 Agent 手动存量升级（通常由控制面批量 OTA 完成）
-sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<version>-<date>.tar.gz
 ```
 
-- **控制面五步安全切换**：① 双目录 `df` 预检 + `GET /v1/system/upgrade-readiness` 在途门禁（有在途实验/升级批次/部署/导出或探测失败默认退出码 3；确认可中断才追加 `--force-restart-running`，门禁使用旧端口与旧 Token 不受本次 CLI 覆盖影响）；② 置 `ROLLBACK_ARMED=1` 并停旧控制面（验证原始 PID 已退出或为 zombie 且 systemd unit 非 active）；③ 在 `<state-dir>/backups/pre-upgrade-<old_version>-<ts>/`（`0700`，`umask 077`）静态快照 `inferbench.db`/`telemetry.db`（`sqlite3.Connection.backup()`）、`users.json`、`control.env`、`dsh-client.env`、unit、`bin/*`、`run/*` 与存在的 `agent.env`；④ 原子切换 `current` 并启动新控制面；⑤ 60s 版本看门狗（HTTP 200、`status=="ok"`、`version==inferbench_version`）通过后清除回滚武装并写入/延迟写入 Agent 种子库。
-- **自动回滚**：按 `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段；恢复 SQLite 与全部配置快照、清理 `-wal`/`-shm`、必要时切回旧 `current`、`systemctl reset-failed` 防 `start-limit-hit` 后重启旧服务。`EXIT` trap 不再删除备份目录；旧 release 清理（默认保留最新 2 个版本）始终豁免 `current` 与 `PREV_TARGET`。
-- **All-in-One handoff**：`install-inferbench.sh` 在 `<state-dir>/backups/` 写 `0600` handoff 文件，调用 `install-control.sh --defer-finalize --handoff-file <path>` 暂缓种子库写入与轮转；`bootstrap-agent.sh --co-located-with-control` 复用已切换的 `current`（跳过 release 解压发布、`current` 切换、旧 release 清理并禁用自身独立回滚分支）；本机 Agent `online` 验收通过后 `install-control.sh --finalize-handoff <path>` 收尾；任一失败或中断由统一入口 `install-control.sh --rollback-handoff <path>` 恢复旧控制面、旧 Agent、配置与快照（含存在时的 `agent.env`）。
-- **升级后引导**：成功后自动查询 `/v1/nodes/upgrade-plan` 并在终端打印可升级节点汇总与批量 OTA 命令提示；接着按 `$inferbench-fleet` 的 `upgrade-plan → 人工确认 → upgrade-agents → get-upgrade-rollout --wait → 按需 retry-failed` 完成在线 Agent 批量 OTA。同宿 Agent 随控制面升级（不可独立 OTA），离线节点待上线后重试或走单机 SSH 部署。
+五步安全切换（`df` + 在途门禁 → 停旧进程 → `0700` SQLite/配置静态快照 → 原子切 `current` → 60s 版本看门狗）、分阶段自动回滚、All-in-One handoff 及零 CLI 纯 `curl` 命令见 [references/installer-and-env-matrix.md](references/installer-and-env-matrix.md)。升级成功后按 `$inferbench-fleet` 的 `upgrade-plan → 人工确认 → upgrade-agents` 完成在线 Agent 批量 OTA（同宿 Agent 随控制面同步升级）。
 
 ## 4. 按安装形态的验收门禁
 
 | 安装形态 | 必过验收 |
 |---|---|
-| Linux canonical installer 完整安装（`all`） | `inferbench doctor --strict` 6/6 PASS → `inferbench api health` → `inferbench api nodes` → `inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 均列出完整种子包 |
-| Linux 仅控制面（`control`） | `inferbench doctor --strict`（`control_plane=PASS`）→ `inferbench api health` |
-| 独立 Agent（`agent` / `deploy-agent`） | 安装器确认 `/v1/nodes` 注册；节点本机 `inferbench doctor --strict`（`dsh-client.env` 自动生成）与 `inferbench-service agent status`；控制面 `inferbench api nodes` 为 `online` |
+| Linux canonical installer 完整安装（`all`） | `inferbench doctor --strict` 6/6 PASS → `GET /v1/health` → `GET /v1/nodes` → `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 均列出完整种子包 |
+| Linux 仅控制面（`control`） | `inferbench doctor --strict`（`control_plane=PASS`）→ `GET /v1/health` |
+| 独立 Agent（`agent` / `deploy-agent`） | 安装器确认 `/v1/nodes` 注册；节点本机 `inferbench doctor --strict`（`dsh-client.env` 自动生成）与 `inferbench-service agent status`；控制面 `GET /v1/nodes` 为 `online` |
 | 容器 / K8s Pod（`process`） | `inferbench-service control/agent status` → `inferbench doctor`（最小验收镜像允许 `external_toolchains=WARN`） |
 | 静态铺包（`none`） | `current` 软链、`current/.agents/skills/`、`dsh-client.env`（640）、`control.env`/`agent.env`（600）齐全 |
 | wheel / sdist | `inferbench --version` → `python -c "import inferbench"` → `inferbench doctor`（非 strict；未配置 Skills/工具链时接受 WARN） |
@@ -235,14 +224,14 @@ sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-aarch64-<versio
 
 `inferbench doctor --strict` 的六项为：`python_runtime`、`core_dependencies`、`client_env`、`skills_and_contract`、`external_toolchains`、`control_plane`；任一 WARN 返回非零。
 
-存量升级验收：重跑新版本 canonical 安装器后，既有 `control.env` / `agent.env` / `dsh-client.env` / `users.json` / SQLite 数据与自定义 `INFERBENCH_*` 键保持不变；`inferbench api health` 返回目标 `version`；`inferbench api nodes` 全部 `online`；`/v1/nodes/upgrade-plan` 中不再有可升级（`eligible`）节点或仅剩明确待处理项；备份快照位于 `<state-dir>/backups/pre-upgrade-*` 且目录权限 `0700`。
+存量升级验收：重跑新版本 canonical 安装器后，既有 `control.env` / `agent.env` / `dsh-client.env` / `users.json` / SQLite 数据与自定义 `INFERBENCH_*` 键保持不变；`GET /v1/health` 返回目标 `version`；`GET /v1/nodes` 全部 `online`；`/v1/nodes/upgrade-plan` 中不再有可升级（`eligible`）节点或仅剩明确待处理项；备份快照位于 `<state-dir>/backups/pre-upgrade-*` 且目录权限 `0700`。
 
 远程使用者无需本地 CLI：用个人 Token 调 `GET /v1/health` 与 `GET /v1/nodes` 即可确认控制面与节点状态。
 
 ## 5. 强制红线
 
 - 严禁在命令行或日志回显真实 `INFERBENCH_CLUSTER_TOKEN`；CLI 传递 Token 优先使用 `INFERBENCH_TOKEN` 环境变量或 `--token-file`（权限 `600`）。
-- 控制面运行期间禁止直接打开 `state_dir/inferbench.db` 或 `telemetry.db` 写入；所有操作走 `inferbench api` 或 `inferbench-service`。
+- 控制面运行期间禁止直接打开 `state_dir/inferbench.db` 或 `telemetry.db` 写入；所有操作走 Control HTTP API 或 `inferbench-service`。
 - 生产只分发 canonical 的两架构 installer 与两个完整 Agent（各架构各一份）；禁止把 `--source-only`、本地 legacy kit、control 归档或 `.run` 当作 Release 资产。`build-kit --emit-run` 仅用于本地开发兼容验证，Release 流程不构建也不发布 `.run`。
 - 运行 `deploy/k8s/verify-*.sh` 前必须确认当前 `kubectl` context 归属；脚本会修改当前集群的 `inferbench-lab` / 唯一验收 namespace。
 - 不得把 macOS 分析包当作控制面安装包，也不得在 macOS 上安装 systemd/launchd 控制面服务。

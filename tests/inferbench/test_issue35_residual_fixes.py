@@ -16,8 +16,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from inferbench.interfaces.cli.client_env import ControlApiError
 from inferbench.interfaces.cli.cmd_setup import cmd_setup, sync_remote_skills_bundle
-from inferbench.interfaces.cli.control_client import ControlApiError
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.auth import TokenAuthenticator
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -186,7 +186,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
         output=str(env_out),
     )
     with (
-        patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _FakeClient),
+        patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _FakeClient),
         patch("pathlib.Path.home", return_value=fake_home),
     ):
         assert cmd_setup(args) == 0
@@ -201,7 +201,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
     assert f"INFERBENCH_SKILLS_DIR={fake_home / '.agents' / 'skills'}" in env_out.read_text(encoding="utf-8")
 
     args_skip = argparse.Namespace(**{**vars(args), "no_sync_skills": True, "output": str(tmp_path / "skip.env")})
-    with patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _FakeClient):
+    with patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _FakeClient):
         assert cmd_setup(args_skip) == 0
     assert json.loads(capsys.readouterr().out)["skills_sync"] == {"synced": False, "skipped": True}
 
@@ -211,7 +211,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
 
     args_404 = argparse.Namespace(**{**vars(args), "output": str(tmp_path / "fallback.env")})
     with (
-        patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _MissingSkillsClient),
+        patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _MissingSkillsClient),
         patch("pathlib.Path.home", return_value=tmp_path / "home404"),
     ):
         assert cmd_setup(args_404) == 0

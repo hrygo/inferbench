@@ -1,13 +1,13 @@
 ---
 name: inferbench-study
-description: InferBench 多臂 A/B/N 对照实验（Study）交互式设计与全生命周期编排技能。当用户提出一个模糊的对比实验想法，或提供一份完整/半完整的实验方案 Markdown 文档，需要通过多轮精准追问补齐缺口、核验实时拓扑与服务、执行静态/OFAT/引擎规则预检并最终完成 Study 创建（`POST /v1/studies`、`inferbench study create`、`inferbench api study-create`），以及后续预检、门禁恢复、记分卡评估、Finals 决赛与两阶段发布/回滚时使用；单实验规划转 `$inferbench-loadgen`，节点纳管转 `$inferbench-fleet`，离线归档入仓转 `$inferbench-analysis`。
+description: InferBench 多臂 A/B/N 对照实验（Study）交互式设计与全生命周期编排技能。当用户提出一个模糊的对比实验想法，或提供一份完整/半完整的实验方案 Markdown 文档，需要通过多轮精准追问补齐缺口、核验实时拓扑与服务、执行静态/OFAT/引擎规则预检并最终完成 Study 创建（`POST /v1/studies` 或本地 `inferbench study create`），以及后续预检、门禁恢复、记分卡评估、Finals 决赛与两阶段发布/回滚时使用；单实验规划转 `$inferbench-loadgen`，节点纳管转 `$inferbench-fleet`，离线归档入仓转 `$inferbench-analysis`。
 ---
 
 # InferBench 多臂 A/B/N Study 交互式创建与编排
 
 本技能将用户的**实验想法**或**完整实验方案 Markdown** 转化为通过静态校验的规范 Study Spec，并在集群控制面完成 Study 创建（`DRAFT`），随后衔接预检、门禁执行、多臂记分卡、Finals 与两阶段采纳/回滚闭环。
 
-> **远程执行（HTTP-First，无需本机 CLI）**：只需控制面地址 `INFERBENCH_CONTROL_URL` 与使用者个人 Token `INFERBENCH_TOKEN`。请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现全部技能与 `/v1/agent/tool-contract`。本机已装 CLI 时，可使用 `inferbench api study-*`（远程 HTTP）或 `inferbench study ...`（本地控制面）。
+> **远程执行（HTTP API 单真源，无需本机 CLI）**：只需控制面地址 `INFERBENCH_CONTROL_URL` 与使用者个人 Token `INFERBENCH_TOKEN`。请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；先查包内 `tool_contract.json`（或 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 与 `/v1/agent/tool-contract`）。若在控制面宿主机本地操作状态目录，可用 `inferbench study ...`。
 
 ## 1. 入口判定：三种输入模式
 
@@ -28,15 +28,9 @@ description: InferBench 多臂 A/B/N 对照实验（Study）交互式设计与�
 在追问前先静默或显式查询集群实时状态，让追问带**真实可选项**而非开放式填空：
 
 ```bash
-# 远程 HTTP（任意 Agent 首选）
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/services"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
-
-# 本机 CLI 等价命令
-inferbench api nodes
-inferbench api services
-inferbench api atoms
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/services"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
 ```
 
 - 核验目标 `service_id`、在线 `node_id`、实际部署模型与引擎（`sglang` / `vllm` / `mindie`）。
@@ -94,23 +88,20 @@ inferbench api atoms
 创建 Study 仅持久化为 `DRAFT` 草稿，**绝不触发实际压测**。推荐创建时直接带 `validate=true`：
 
 ```bash
-# 方式 1：远程 HTTP（任意 Agent 首选）
-curl -sS -X POST \
+# 方式 1：远程 HTTP API（单真源）
+curl -fsS -X POST \
   -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
   -H "X-Actor: dsh_agent" \
   -H "Content-Type: application/json" \
-  -d @study_spec.json \
+  --data-binary @study_spec.json \
   "$INFERBENCH_CONTROL_URL/v1/studies?validate=true"
 
-# 方式 2：本机 CLI 调用远程控制面
-inferbench api study-create --spec-file study.yaml --validate
-
-# 方式 3：本机直接操作控制面状态目录
+# 方式 2：控制面宿主机直接操作本地状态目录
 inferbench study create -f study.yaml --validate
 ```
 
-- 创建成功后返回 `study_id`、`resource_version`、`suite_checksum` 与完整树结构；可补充调用 `POST /v1/studies/{study_id}/validate`（`inferbench api study-validate --study-id <id>`）复核 `errors` / `warnings`。
-- 若用户需微调草稿，使用带乐观锁的 `PATCH /v1/studies/{study_id}`（`If-Match: <resource_version>`，`inferbench api study-update`），不要重复创建垃圾草稿。
+- 创建成功后返回 `study_id`、`resource_version`、`suite_checksum` 与完整树结构；可补充调用 `POST /v1/studies/{study_id}/validate` 复核 `errors` / `warnings`。
+- 若用户需微调草稿，使用带乐观锁的 `PATCH /v1/studies/{study_id}`（`If-Match: <resource_version>`），不要重复创建垃圾草稿。
 
 ## 3. 创建后的执行与评估衔接（硬门禁不越权）
 

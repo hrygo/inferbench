@@ -2,39 +2,39 @@
 
 ## 1. Web UI 8 视图 ↔ Agent Skills & CLI 100% 并行矩阵
 
-| Web UI 视图（分组） | 主责 Skills | 等价 `inferbench api` 命令 |
+| Web UI 视图（分组） | 主责 Skills | 代表性 HTTP API 路由 |
 |---|---|---|
-| 总览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `health`、`obs-overview`、`nodes`、`experiments`、`obs-events` |
-| 单次压测（`compose` · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `atoms`、`models`、`compose`、`plan`（另配 `inferbench init-spec`） |
-| A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `study-create`、`studies`、`study`、`study-validate`、`study-preflight`、`study-confirm`、`study-resume`、`study-retry-arm`、`study-skip-arm`、`study-waiver`、`study-scorecard`、`study-select-winner`、`study-finals`、`study-s4`、`study-promote`、`study-rollback`、`study-abort` |
-| 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `experiments`、`get-experiment`、`confirm`、`abort`、`run`、`run-telemetry`、`job`、`wait`、`run-e2e`、`export`、`get-export`、`download-export` |
-| 算力节点（`nodes` · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `nodes`、`register-node`、`models`、`preflight`、`bootstrap`、`agent-packages`、`upload-agent-package`、`ssh-test`、`deploy-agent`、`deploy-status`、`delete-node`、`node-obs`、`node-telemetry`、`node-processes`、`sampler-start`、`sampler-stop` |
-| 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `services`、`service`、`register-service`、`update-service`、`delete-service`、`sync-services` |
-| 集群拓扑（`topology` · 算力资源） | `inferbench-topology` | `topology-global`、`topology-changes`、`topology-refresh-all`、`node-topology`、`node-topology-refresh` |
-| 实时动态（`activity` · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `obs-events`、`topology-changes`、`job` |
+| 总览（`overview`） | `inferbench-operator` / `inferbench-observability` / `inferbench-init` | `GET /v1/health`、`GET /v1/observability/overview`、`GET /v1/nodes`、`GET /v1/experiments`、`GET /v1/observability/events` |
+| 单次压测（`compose` · 实验评测） | `inferbench-loadgen` / `inferbench-operator` | `GET /v1/catalog/atoms`、`GET /v1/nodes/{id}/models`、`POST /v1/experiments/compose`、`POST /v1/experiments/plan`（另配 `inferbench init-spec`） |
+| A/B/N 对照（`studies` · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个端点（完整映射见 `tool_contract.json`） |
+| 实验记录（`runs` · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `GET /v1/experiments`、`POST .../confirm\|abort`、`GET /v1/runs/{id}[/telemetry]`、`GET /v1/jobs/{id}[/wait]`、`POST /v1/exports` |
+| 算力节点（`nodes` · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `GET /v1/nodes`、`POST .../ssh-test\|deploy-agent\|bootstrap-command`、`GET|POST /v1/nodes/agent-packages`、`DELETE /v1/nodes/{id}`、`GET /v1/nodes/upgrade-plan`、`POST /v1/nodes/upgrade-rollouts` |
+| 推理服务（`services` · 算力资源） | `inferbench-topology` / `inferbench-operator` | `GET|POST /v1/services`、`GET|PATCH|DELETE /v1/services/{id}`、`POST /v1/services/sync` |
+| 集群拓扑（`topology` · 算力资源） | `inferbench-topology` | `GET /v1/topology/global`、`GET /v1/topology/changes`、`POST /v1/topology/refresh-all`、`GET /v1/nodes/{id}/topology`、`POST .../topology/refresh` |
+| 实时动态（`activity` · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `GET /v1/observability/events`、`GET /v1/topology/changes`、`GET /v1/jobs/{id}` |
 
 ## 2. 全链路无 UI 剧本（Day-0 → 压测 → 离线分析与归档）
 
 ### 剧本 A：新集群冷启动到首轮验收
 
 1. **Day-0 初始化**（`inferbench-init`）：解压 `inferbench-installer-<arch>-<version>-<date>.tar.gz` 后执行 `sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-<arch>-<version>-<date>.tar.gz --mode all --advertise-host <CONTROL_IP>` → `inferbench doctor --strict`（6/6 PASS）。`--mode all` 只纳管控面本机 Agent，不代表远程算力节点已入网。
-2. **远程/异构算力节点入网**（`inferbench-fleet`）：Control 安装完毕先确认 `inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 均已有自动预置完整包（无需上传）→ 按目标架构设置 `INFERBENCH_SSH_PASSWORD` → `inferbench api ssh-test` → `inferbench api deploy-agent --arch <target> --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait --max-wait 90`，直到 `deploy-status` 返回 `installed=true`、`agent_verified=true`、`package_name=inferbench-agent-<target>-*` 且节点 `online`、节点本机 `doctor --strict` PASS。
-3. **拓扑与健康确认**（`inferbench-topology` + `inferbench-observability`）：`inferbench api topology-refresh-all` → `inferbench api topology-global` → `inferbench api obs-overview`。
-4. **编排与人工确认**（`inferbench-loadgen` + `inferbench-operator`）：`inferbench api compose --recipe quick_onboarding_check --node-id <id> --model <m> --engine auto` → 展示矩阵等待人工确认。
-5. **执行与导出**（`inferbench-operator`）：`inferbench api run-e2e --experiment-id <exp> --expected-version 1 --idempotency-key run-001 --preflight-node <id> --output-dir var/handback --total-timeout 90`。
+2. **远程/异构算力节点入网**（`inferbench-fleet`）：Control 安装完毕先确认 `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 均已有自动预置完整包（无需上传）→ `POST /v1/nodes/ssh-test` → `POST /v1/nodes/deploy-agent`（payload 传节点可达的 `control_url`，可选 `ssh_password` 放临时 `0600` JSON 文件并 `--data-binary @file`）→ 轮询 `GET /v1/nodes/deploy-agent/{deploy_id}`（`<= 95s`），直到 `installed=true`、`agent_verified=true`、`package_name=inferbench-agent-<target>-*` 且节点 `online`、节点本机 `doctor --strict` PASS。
+3. **拓扑与健康确认**（`inferbench-topology` + `inferbench-observability`）：`POST /v1/topology/refresh-all` → `GET /v1/topology/global` → `GET /v1/observability/overview`。
+4. **编排与人工确认**（`inferbench-loadgen` + `inferbench-operator`）：`POST /v1/experiments/compose`（`recipe_id: "quick_onboarding_check"`、`engine: "auto"`）→ 展示矩阵等待人工确认。
+5. **执行与导出**（`inferbench-operator`）：`POST /v1/experiments/{exp_id}/confirm`（带 `If-Match`、`Idempotency-Key`、`X-Actor`）→ `GET /v1/jobs/{job_id}/wait?max_wait=90` → `POST /v1/exports?async=true` → `GET /v1/exports/{export_id}/download`。
 6. **离线入库与发布**（`inferbench-analysis`，本机或导出副本独立执行）：`inferbench analyze` → `warehouse ingest` → `warehouse analyze` → `warehouse publish` → `publication export --dry-run`。
 
 ### 剧本 B：线上异常排障（只读无侵入）
 
-1. `inferbench api obs-events --severity critical --limit 50`
-2. `inferbench api node-obs --node-id <id>` 与 `inferbench api node-telemetry --node-id <id> --window 1h`
-3. `inferbench api node-processes --node-id <id>` 核对脱敏运行参数
-4. `inferbench api topology-changes --node-id <id> --limit 20` 核对服务是否发生重启或角色漂移
-5. 如涉及正在进行的压测：`inferbench api run-telemetry --run-id <run_id> --pad-sec 60`，必要时由人工决定是否 `abort`。
+1. `GET /v1/observability/events?severity=critical&limit=50`
+2. `GET /v1/nodes/{id}/observability` 与 `GET /v1/nodes/{id}/telemetry?window=1h`
+3. `GET /v1/nodes/{id}/processes` 核对脱敏运行参数
+4. `GET /v1/topology/changes?node_id={id}&limit=20` 核对服务是否发生重启或角色漂移
+5. 如涉及正在进行的压测：`GET /v1/runs/{run_id}/telemetry?pad_sec=60`，必要时由人工决定是否调用 `POST /v1/experiments/{exp_id}/abort`。
 
 ### 剧本 C：长时任务网关安全续接
 
-当 `run-e2e` 在 `--total-timeout 90` 到期时返回 JSON 含 `"status": "in_progress"` 与 `"resume_cmd"`，直接复制执行 `resume_cmd` 即可继续轮询至终态并自动触发异步导出与下载。禁止重新调用 `confirm`。
+当单回合 `GET /v1/jobs/{job_id}/wait?max_wait=90` 到期仍未到达终态时，下一回合继续轮询同一 `job_id` 直至完成再触发导出与下载。禁止重新调用 `confirm`。
 
 ### 剧本 D：发行包选择与首次安装（先判场景）
 
@@ -54,18 +54,18 @@
 
 ### 剧本 E：Linux 升级、自动回滚与清理
 
-1. **升级前基线**：`inferbench api health` → `inferbench api nodes` → 记录当前 `inferbench doctor --strict` 结果。
-2. **原地升级**（`$inferbench-init`）：用新版与主机架构匹配的 canonical installer 或完整独立 Agent，保持同一 `--install-root`（与 `--env-dir`、`--state-dir`、`--work-dir`）重跑对应 `--mode`，并复核两架构种子 `agent-packages`。
-3. **升级后验收**：安装器 60s 健康检查与注册校验后，再跑 `inferbench doctor --strict`、`inferbench api health`、`inferbench api nodes`。
+1. **升级前基线**：`GET /v1/health` → `GET /v1/nodes` → 记录当前 `inferbench doctor --strict` 结果。
+2. **原地升级**（`$inferbench-init`）：用新版与主机架构匹配的 canonical installer 或完整独立 Agent，保持同一 `--install-root`（与 `--env-dir`、`--state-dir`、`--work-dir`）重跑对应 `--mode`，并复核两架构种子 `GET /v1/nodes/agent-packages`。
+3. **升级后验收**：安装器 60s 健康检查与注册校验后，再跑 `inferbench doctor --strict`、`GET /v1/health`、`GET /v1/nodes`。
 4. **失败自动回滚**：健康检查失败会恢复旧 release、`control.env`/`agent.env`、`dsh-client.env`、unit/manager 元数据并重启旧服务；用 `inferbench-service <control|agent> status` 与 `logs 100` 定位。
 5. **清理（需人工确认）**：停服务 → 若用 systemd 则 `systemctl disable --now inferbench-control.service inferbench-agent.service` → 确认无保留数据后再删除 `<install-root>` / `<env-dir>`；`/var/lib/inferbench` 等状态目录未经确认不得删除。
 
 ### 剧本 F：批量纳管与无 SSH 自举
 
-1. **验证自动预置的完整 Agent**（`$inferbench-fleet`）：`inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 都应列出 Control 安装自动预置的完整 Agent，不先调用 upload。仅在替换/轮换种子时可 `inferbench api upload-agent-package --file <inferbench-agent-<arch>-*.tar.gz>`（<= 512 MiB，完整独立包）。
-2. **SSH 纳管**：设置 `INFERBENCH_SSH_PASSWORD` 或 `--ssh-password-file`（权限 `600`）→ `inferbench api ssh-test ...` → `inferbench api deploy-agent --node-id <ID> --host-ip <IP> --ssh-user root --arch <arch> --vendor <hygon|ascend> --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait --max-wait 90` → `deploy-status` 核对 `installed=true` 与 `agent_verified=true`。每个远程节点重复一次。
-3. **无 SSH 自举**：`inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <包> --node-id <ID> --host-ip <IP>`，在目标机执行返回命令。
-4. **验收闭环**（`$inferbench-init`）：`inferbench api nodes` 确认目标节点 `status == "online"`；节点本机 `inferbench-service agent status`。
+1. **验证自动预置的完整 Agent**（`$inferbench-fleet`）：`GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 都应列出 Control 安装自动预置的完整 Agent，不先调用 upload。仅在替换/轮换种子时可 `POST /v1/nodes/agent-packages/upload`（`X-Filename: inferbench-agent-<arch>-*.tar.gz`，<= 512 MiB，完整独立包）。
+2. **SSH 纳管**：`POST /v1/nodes/ssh-test` → `POST /v1/nodes/deploy-agent`（payload 含 `node_id`、`host_ip`、`ssh_user`、`arch`、`vendor`、节点可达的 `control_url`，可选 `ssh_password` 放临时 `0600` 文件）→ 轮询 `GET /v1/nodes/deploy-agent/{deploy_id}`（`<= 95s`）核对 `installed=true` 与 `agent_verified=true`。每个远程节点重复一次。
+3. **无 SSH 自举**：`POST /v1/nodes/bootstrap-command`（JSON body 含 `control_url`、`kit_tar`、`node_id`、`host_ip`），在目标机执行返回命令。
+4. **验收闭环**（`$inferbench-init`）：`GET /v1/nodes` 确认目标节点 `status == "online"`；节点本机 `inferbench-service agent status`。
 
 ### 剧本 G：Apple Silicon macOS 离线分析工作站初始化
 

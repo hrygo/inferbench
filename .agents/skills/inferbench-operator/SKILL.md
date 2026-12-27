@@ -5,7 +5,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 # InferBench 主控编排（Agent-First 入口）
 
-`inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有执行面动作均通过 Control Plane HTTP API 发起；本机已安装 CLI 时可用 `inferbench api ...` 作为等价快捷方式（自动加载 `/etc/inferbench/dsh-client.env`，优先级：显式 `--token-file` → 进程环境变量 → env 文件；管理员 `INFERBENCH_CLUSTER_TOKEN` 仅从进程环境读取）。
+`inferbench-operator` 是 InferBench 脱离 Web UI 的统一操作入口。所有控制面动作均通过 Control Plane HTTP API 发起（`inferbench api` 包装层已移除，零安装、零漂移）；仅本机 `doctor` / `setup` 自动加载 `/etc/inferbench/dsh-client.env`（优先级：进程环境变量 → env 文件；管理员 `INFERBENCH_CLUSTER_TOKEN` 仅从进程环境读取）。
 
 > **远程执行（任意 Agent，无需本机 CLI）**：只需 Control Plane 地址 `INFERBENCH_CONTROL_URL` 和**使用者自己的个人 Token** `INFERBENCH_TOKEN`。HTTP 请求带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`；控制面按 Token 解析显示名，归属实验创建人、规划占用与租约。先 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现 skills 与契约，完整工具见 `/v1/agent/tool-contract` 或 `/openapi.json`。`INFERBENCH_CLUSTER_TOKEN` 仅用于管理员与 Control Plane → Node Agent 服务认证，普通使用者不要使用。
 
@@ -17,8 +17,8 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 |---|---|---|
 | 新用户/非管理员首次零 CLI 接入：`inferbench-agent-skills.zip` 解压、`client.env`（`0600`）环境变量配置与 `GET /v1/me` 角色核验 | `$inferbench-onboarding` | `GET /v1/me` 返回身份与角色并按角色进入对应业务技能 |
 | 管理员用户与个人 Token 生命周期管理：创建/轮换/禁用/启用/删除用户，并将地址、个人 Token 与 `/v1/agent/bundle` 一并交付 | `$inferbench-admin` | 用户状态生效，交付清单可直接在对方环境走通 `$inferbench-onboarding` |
-| Day-0 选包与安装、控制面原地升级与回滚：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、`/v1/system/platform-upgrade`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health` + 两架构种子 `agent-packages` 均非空；非完整形态按技能内验收表执行 |
-| 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `deploy-status.package_name` 匹配目标架构且 `agent_verified=true`；`inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
+| Day-0 选包与安装、控制面原地升级与回滚：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、`/v1/system/platform-upgrade`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `GET /v1/health` + 两架构种子 `GET /v1/nodes/agent-packages` 均非空；非完整形态按技能内验收表执行 |
+| 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `package_name` 匹配目标架构且 `agent_verified=true`；`GET /v1/nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile / 25 原子 / 8 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
 | 已有实验导出快照的事后诊断：逐请求 trace 并发/吞吐/延迟口径复核、warmup/intensity/goodput 核对与 ErrorEnvelope/外部引擎失败归因 | `$inferbench-loadgen`（指标口径）+ `$inferbench-qa`（失败分诊）；需入库/判分时加 `$inferbench-analysis` | 先复算 trace 口径与失败分层，输出脱敏证据表（客户端 in-flight/请求错误 + 服务端 running/queue）与口径复算结果 |
@@ -33,7 +33,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 - **Linux 裸机/VM 生产** → `$inferbench-init` 路径 A：`inferbench-installer-<arch>-<version>-<date>.tar.gz`（内嵌另一架构完整 Agent；解压后执行 `deploy/install-inferbench.sh --kit-tar <archive>`，支持 `all`/`control`/`agent`）。气隙独立节点可用路径 B 的完整 `inferbench-agent-<arch>-<version>-<date>.tar.gz`。
 - **Python 集成 / CI / 自定义镜像** → `$inferbench-init` 路径 C：wheel/sdist 仅提供 Python 包与 extras（`control`/`agent`/`analysis`/`dev`），不含自带运行时、工具链与 11 个 Skills；不要承诺 `doctor --strict` 6/6。
 - **容器 / K8s / 非 root** → `$inferbench-init` 路径 A（`--service-manager process` / `none`、`--install-root`、`--allow-non-root`）；跨 Pod 验收转 `$inferbench-qa` 的 `verify-installer-k8s.sh`。
-- **独立/批量/异构算力节点** → Control installer 安装后已自动预置 x86_64 与 aarch64 两个完整 Agent 包；每个远程节点按架构通过 `deploy-agent --arch <target>` 逐个纳管，**普通路径无需上传**；若种子缺失，先修 Control 安装，不要用 upload 掩盖失败。安装包选择/手工加入路由 `$inferbench-init`，SSH 预检/部署/替换种子与租约治理路由 `$inferbench-fleet`；跨节点 `deploy-agent` 必须传 `--target-control-url http://<CONTROL_REACHABLE_IP>:8800`；完整 Agent `.tar.gz` 自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用。
+- **独立/批量/异构算力节点** → Control installer 安装后已自动预置 x86_64 与 aarch64 两个完整 Agent 包；每个远程节点按架构通过 `deploy-agent`（`arch: <target>`）逐个纳管，**普通路径无需上传**；若种子缺失，先修 Control 安装，不要用 upload 掩盖失败。安装包选择/手工加入路由 `$inferbench-init`，SSH 预检/部署/替换种子与租约治理路由 `$inferbench-fleet`；跨节点 `deploy-agent` 必须传 `control_url: "http://<CONTROL_REACHABLE_IP>:8800"`；完整 Agent `.tar.gz` 自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 调用。
 - **Apple Silicon macOS** → `$inferbench-init` 路径 E 初始化 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，分析与证据仓转 `$inferbench-analysis`；不存在原生 macOS 控制面、Linux installer/Agent 或 launchd/systemd。
 - **完整矩阵**：`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`（官方发行物清单 × 环境 × 角色 × 验收 × 回滚）。
 
@@ -41,41 +41,26 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 ### 阶段一：确认前（体检 → 拓扑核验 → 组合规划）
 
-1. **环境就绪体检**（未初始化、需要升级/回滚或不确定安装包选择时先转 `$inferbench-init`；批量纳管/租约问题转 `$inferbench-fleet`）：
+1. **环境就绪体检**（宿主机本地可附加 `inferbench doctor --strict`；未初始化/升级转 `$inferbench-init`，节点纳管转 `$inferbench-fleet`）：
    ```bash
-   # 本机已安装 CLI（可选）：
-   inferbench doctor --strict
-   inferbench api health
-   inferbench api nodes
-
-   # 任意 Agent 直接走远程 HTTP（个人 Token）：
-   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/health"
-   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/health"
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
    ```
-   核验每个目标节点 `status == "online"`、`arch` 与预期一致、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的节点先交 `$inferbench-fleet`（`inferbench api deploy-agent --target-control-url http://<CONTROL_REACHABLE_IP>:8800 --wait` 或 `inferbench api bootstrap`）；每个远程节点必须逐个完成安装。
+   核验每个目标节点 `status == "online"`、`arch` 与预期一致、`clock_skew_ms < 100`、`capabilities.external_runners` 与 `listening_ports`。尚未纳管的远程节点先交 `$inferbench-fleet`（`POST /v1/nodes/deploy-agent`，必传节点可达的 `control_url`）。
 2. **实时拓扑与模型探活**（严禁靠静态角色假设）：
    ```bash
-   inferbench api topology-global
-   inferbench api models --node-id <node_id>
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<node_id>/models"
    ```
-3. **复用优先规划**（25 个内置原子实验 / 11 大类 / 8 套场景配方 / 5 套 `init-spec` 预设）：
+3. **复用优先规划**（25 个内置原子实验 / 11 大类 / 8 套场景配方 / 5 套预设）：
    ```bash
-   # 本机 CLI（可选）：
-   inferbench api atoms
-   inferbench api compose --recipe coding_agent_full_suite --node-id <node_id> --model <model> --engine auto
-   # 或预览不落库：追加 --preview-only
-   # 或使用预设模板（ab | s1_acceptance | intel | tp_quality_probe | long_context）：
-   inferbench init-spec --preset s1_acceptance --node-id <node_id> --model <model> --output plan.json
-   inferbench api plan --spec-json plan.json
-
-   # 任意 Agent 远程 HTTP 等价写法（预览不落库）：
-   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
-   curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+   curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
+   curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
      -H "Content-Type: application/json" \
      -d '{"node_id":"<node_id>","recipe_id":"coding_agent_full_suite","model":"<model>","engine":"auto","create_draft":false}' \
      "$INFERBENCH_CONTROL_URL/v1/experiments/compose"
-   curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
-     -H "Content-Type: application/json" -d @plan.json \
+   curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+     -H "Content-Type: application/json" --data-binary @plan.json \
      "$INFERBENCH_CONTROL_URL/v1/experiments/plan"
    ```
    规划会以共享模式登记目标节点占用，其他用户仍可继续规划同一节点；确认执行时控制面一次性独占计划内全部节点，忙时返回带占用者显示名的冲突并保留草稿。
@@ -84,40 +69,27 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
 
 ### 阶段二：确认后（无人值守闭环 → 观测 → 异步导出）
 
-- **交互式回合（网关安全窗口 ≤90s）**：使用 `--total-timeout 90`；若返回 `status: "in_progress"`，按输出的 `resume_cmd` 续接，无需二次确认。无人值守后台任务可设 `--total-timeout 3600`：
+- **交互式回合（网关安全窗口 ≤90s，HTTP API 单真源）**：
   ```bash
-  # 本机 CLI（可选）：
-  inferbench api run-e2e \
-    --experiment-id <exp_id> \
-    --expected-version <ver> \
-    --idempotency-key <key> \
-    --preflight-node <node_id> \
-    --output-dir var/handback \
-    --total-timeout 90
-
-  # 续接示例：
-  inferbench api run-e2e --experiment-id <exp_id> --resume-job-id <job_id> --output-dir var/handback --total-timeout 90
-
-  # 任意 Agent 远程 HTTP 闭环（确认后执行）：
-  curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
     -H "If-Match: <resource_version>" -H "Idempotency-Key: <unique-key>" \
     "$INFERBENCH_CONTROL_URL/v1/experiments/<exp_id>/confirm"
-  curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
+  curl -fsS --max-time 95 -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
     "$INFERBENCH_CONTROL_URL/v1/jobs/<job_id>/wait?max_wait=90"
-  curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \
+  curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \
     -d '{"experiment_ids":["<exp_id>"]}' "$INFERBENCH_CONTROL_URL/v1/exports?async=true"
-  curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
+  curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
     "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"
   ```
-- **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`run-environment --run-id <id>`、`export --async`、`get-export`、`download-export`、`import-snapshot --file <path>`（支持将导出的 `handback_v2` 快照重新导入任意控制面离线分析）。
+- **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、异步导出查询、快照导入 `POST /v1/offline/import`）均见包内 `tool_contract.json`。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
-- **交互式设计与声明式创建**：用户给出实验想法或完整 Markdown 方案时路由至 `$inferbench-study` 完成多轮追问与创建；CLI 等价入口为 `inferbench study create -f <study.yaml> --validate`、`inferbench study aggregate --control run:A0 --arm run:B0 --out report.html`；列出/查看用 `inferbench study list` / `show --study <id>`（远程等价 `inferbench api studies` / `study --study-id <id>`）。
+- **交互式设计与声明式创建**：用户给出实验想法或完整 Markdown 方案时路由至 `$inferbench-study` 完成多轮追问与创建；本地 CLI 等价入口为 `inferbench study create -f <study.yaml> --validate`、`inferbench study aggregate --control run:A0 --arm run:B0 --out report.html`；列出/查看用 `inferbench study list` / `show --study <id>`（远程统一走 `GET /v1/studies` / `GET /v1/studies/{study_id}`）。
 - **Preflight 与执行门禁**：`inferbench study preflight --study <id> --arm <ref> [--dry-run]`；`inferbench study run --study <id> --switch-mode manual_gate` 进入 `WAITING_GATE` 时使用打印的 `gate_token` 调用 `inferbench study resume --study <id> --arm <ref> --token <token>`；也支持 `retry-arm` / `skip-arm` / `abort` / `waiver add|list`。
-- **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；HTTP 对等入口为 `inferbench api study-create|study-aggregate|study-validate|study-preflight|study-confirm|study-resume|study-scorecard|study-select-winner|study-finals|study-s4|study-promote|study-rollback` 等 21 个 Study 动作（`X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
+- **评分与采纳**：`inferbench study scorecard --study <id> --format html --out <file>`、`select-winner`、`finals --confirm`、`s4`、`promote --phase seal|publish|all --winner <ref> --rollback-baseline <ref>`、`rollback --reason <reason>`；控制面 HTTP API 对等提供全部 21 个 `/v1/studies` 工具（详见 `tool_contract.json`，写操作带 `X-Actor` + `If-Match` 乐观锁；确认/恢复/重试/晋级带 `Idempotency-Key`）。
 - **离线分析交接**：可在本机直接转 `$inferbench-analysis` 分析，或导出 `var/handback/*.tar.gz` 离线原始待分析包副本交由他人独立离线分析、入库与 v2 摘要发布。
-- **算力/服务/拓扑离线镜像导出与导入闭环**：导出筛选包/单文件组合包（`fleet-export-preview` / `fleet-export-create`）、统一智能导入（`offline-import`）与双快照对比路由 `$inferbench-observability`；查询离线镜像内关联实验使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments[?service_id=<svc_id>]`（CLI：`inferbench api offline-linked-experiments --snapshot-id <sid> [--service-id <svc_id>]`），该数据物理隔离于生产运行态表。
+- **算力/服务/拓扑离线镜像导出与导入闭环**：导出筛选包/单文件组合包（`POST /v1/fleet-exports/preview` / `POST /v1/fleet-exports`）、统一智能导入（`POST /v1/offline/import`）与双快照对比路由 `$inferbench-observability`；查询离线镜像内关联实验使用 `GET /v1/offline-snapshots/{snapshot_id}/linked-experiments[?service_id=<svc_id>]`，该数据物理隔离于生产运行态表。
 
 ## 3. 体系级强制红线
 
