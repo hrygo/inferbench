@@ -48,9 +48,15 @@ function initWorkspaceUi() {
   ui.btnEventsPause = $("btn-events-pause");
   ui.btnEventsClear = $("btn-events-clear");
   ui.sseStatusPill = $("sse-status-pill");
+  ui.sidebarNav = $("sidebar-nav");
   ui.navStudiesBadge = $("nav-studies-badge");
   ui.navRunsBadge = $("nav-runs-badge");
   ui.navNodesBadge = $("nav-nodes-badge");
+  ui.navOfflinePill = $("nav-offline-pill");
+  ui.sidebarRuntimeCard = $("sidebar-runtime-card");
+  ui.sidebarRuntimeTitle = $("sidebar-runtime-title");
+  ui.sidebarRuntimeSub = $("sidebar-runtime-sub");
+  ui.sidebarTooltip = $("sidebar-tooltip");
   ui.btnSidebarToggle = $("btn-sidebar-toggle");
   ui.brandVersion = $("brand-version");
   ui.lastUpdated = $("last-updated");
@@ -143,17 +149,41 @@ function setView(viewName, options) {
   if (!opts.preserveScroll) window.scrollTo({ top: 0, behavior: "auto" });
 }
 
+function syncSidebarRuntime(mode, title, sub) {
+  document.documentElement.dataset.runtimeMode = mode === "offline" ? "offline" : "online";
+  if (ui.navOfflinePill) ui.navOfflinePill.hidden = mode !== "offline";
+  if (!ui.sidebarRuntimeCard) return;
+  ui.sidebarRuntimeCard.hidden = !state.connected && mode === "idle";
+  ui.sidebarRuntimeCard.dataset.mode = mode;
+  if (ui.sidebarRuntimeTitle) ui.sidebarRuntimeTitle.textContent = title;
+  if (ui.sidebarRuntimeSub) ui.sidebarRuntimeSub.textContent = sub;
+  ui.sidebarRuntimeCard.setAttribute("data-tooltip", title + (sub ? " · " + sub : ""));
+}
+
 function renderHealthFromState() {
   if (!state.connected) { setHealthIdle("未连接"); return; }
   const h = state.health || {};
   const isOk = String(h.status || "").toLowerCase() === "ok";
   const isOffline = String(h.runtime_mode || "online").toLowerCase() === "offline";
   const nodeCount = h.node_count !== undefined ? h.node_count : state.nodes.length;
+  const onlineNodes = state.nodes.length
+    ? state.nodes.filter((n) => String(n.status || "").toLowerCase() === "online").length
+    : nodeCount;
   const verLabel = h.version ? ("v" + h.version) : "v—";
+  const mirrorLabel = h.active_mirror_batch
+    ? (h.active_mirror_batch.bundle_label || h.active_mirror_batch.batch_id)
+    : "待导入镜像";
   ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
   ui.healthPillText.textContent = isOffline
-    ? ("离线分析 · " + (h.active_mirror_batch ? (h.active_mirror_batch.bundle_label || h.active_mirror_batch.batch_id) : "待导入镜像"))
+    ? ("离线分析 · " + mirrorLabel)
     : (isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知")));
+  if (isOffline) {
+    syncSidebarRuntime("offline", "离线镜像模式", mirrorLabel);
+  } else if (isOk) {
+    syncSidebarRuntime("online", "在线集群", nodeCount ? (onlineNodes + " / " + nodeCount + " 节点在线") : "控制面就绪");
+  } else {
+    syncSidebarRuntime("degraded", "控制面降级", String(h.status || "状态异常"));
+  }
   if (typeof renderMirrorBanner === "function") renderMirrorBanner();
   if (ui.btnOpenConnect) {
     setBtnLabel(ui.btnOpenConnect, "凭据");
@@ -179,6 +209,7 @@ function renderHealthFromState() {
 function setHealthIdle(text) {
   ui.healthPill.className = "status-pill status-pill--idle";
   ui.healthPillText.textContent = text;
+  syncSidebarRuntime("idle", text, "等待接入控制面");
   if (ui.btnOpenConnect) {
     setBtnLabel(ui.btnOpenConnect, "连接");
     ui.btnOpenConnect.title = "连接控制面";
@@ -198,6 +229,7 @@ function setHealthFailure(message) {
   ui.healthPill.className = "status-pill status-pill--fail";
   ui.healthPillText.textContent = "连接异常";
   ui.healthPill.title = message;
+  syncSidebarRuntime("degraded", "连接异常", message || "控制面不可达");
 
   ui.diagnosticsStatus.textContent = "连接异常";
 }
@@ -697,6 +729,35 @@ function wireWorkspaceEvents() {
   ui.btnConnectBack.addEventListener("click", () => { document.body.classList.remove("is-connect-view"); ui.connectScreen.hidden = true; ui.mainContent.hidden = false; setView(state.view, { skipHistory: true }); });
   ui.btnRefresh.addEventListener("click", () => { void handleManualRefresh(); });
   ui.healthPill.addEventListener("click", () => { if (state.connected) setView("activity"); else openConnectScreen(); });
+  const hideSidebarTooltip = () => {
+    if (!ui.sidebarTooltip) return;
+    ui.sidebarTooltip.classList.remove("is-visible");
+    ui.sidebarTooltip.hidden = true;
+  };
+  const showSidebarTooltip = (el) => {
+    if (!ui.sidebarTooltip || document.documentElement.dataset.sidebar !== "collapsed") return;
+    const text = el.getAttribute("data-tooltip");
+    if (!text) return;
+    const badge = el.querySelector(".nav-badge:not([hidden])");
+    const meta = badge && badge.textContent ? badge.textContent.trim() : "";
+    ui.sidebarTooltip.textContent = "";
+    const labelNode = document.createElement("span");
+    labelNode.textContent = text;
+    ui.sidebarTooltip.appendChild(labelNode);
+    if (meta) {
+      const metaNode = document.createElement("span");
+      metaNode.className = "sidebar-tooltip-meta";
+      metaNode.textContent = meta;
+      ui.sidebarTooltip.appendChild(metaNode);
+    }
+    const rect = el.getBoundingClientRect();
+    ui.sidebarTooltip.style.top = Math.round(rect.top + rect.height / 2) + "px";
+    ui.sidebarTooltip.hidden = false;
+    window.requestAnimationFrame(() => {
+      if (ui.sidebarTooltip && !ui.sidebarTooltip.hidden) ui.sidebarTooltip.classList.add("is-visible");
+    });
+  };
+
   if (ui.btnSidebarToggle) {
     const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent || "");
     const shortcutHint = isMac ? "⌘B" : "Ctrl+B";
@@ -706,6 +767,7 @@ function wireWorkspaceEvents() {
       const label = collapsed ? "展开左侧菜单" : "收起左侧菜单";
       ui.btnSidebarToggle.setAttribute("aria-label", label);
       ui.btnSidebarToggle.title = label + " (" + shortcutHint + ")";
+      if (!collapsed) hideSidebarTooltip();
     };
     const toggleSidebar = () => {
       const next = document.documentElement.dataset.sidebar !== "collapsed";
@@ -723,6 +785,48 @@ function wireWorkspaceEvents() {
       if (!state.connected) return;
       ev.preventDefault();
       toggleSidebar();
+    });
+  }
+
+  if (ui.sidebarRuntimeCard) {
+    ui.sidebarRuntimeCard.addEventListener("click", () => {
+      if (!state.connected) { openConnectScreen(); return; }
+      const mode = ui.sidebarRuntimeCard.dataset.mode;
+      setView(mode === "offline" ? "offline" : "activity");
+    });
+  }
+
+  const sidebarRoot = document.querySelector(".sidebar");
+  if (sidebarRoot) {
+    sidebarRoot.addEventListener("mouseover", (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest("[data-tooltip]") : null;
+      if (target) showSidebarTooltip(target);
+      else hideSidebarTooltip();
+    });
+    sidebarRoot.addEventListener("mouseleave", hideSidebarTooltip);
+    sidebarRoot.addEventListener("focusin", (ev) => {
+      const target = ev.target instanceof Element ? ev.target.closest("[data-tooltip]") : null;
+      if (target) showSidebarTooltip(target);
+    });
+    sidebarRoot.addEventListener("focusout", hideSidebarTooltip);
+    const sidebarScroll = sidebarRoot.querySelector(".sidebar-scroll");
+    if (sidebarScroll) sidebarScroll.addEventListener("scroll", hideSidebarTooltip, { passive: true });
+  }
+
+  if (ui.sidebarNav) {
+    ui.sidebarNav.addEventListener("keydown", (ev) => {
+      if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(ev.key)) return;
+      const items = Array.from(ui.sidebarNav.querySelectorAll(".nav-item:not([hidden])"));
+      if (!items.length) return;
+      const idx = items.indexOf(document.activeElement);
+      if (idx === -1) return;
+      ev.preventDefault();
+      let nextIdx = idx;
+      if (ev.key === "ArrowDown") nextIdx = (idx + 1) % items.length;
+      else if (ev.key === "ArrowUp") nextIdx = (idx - 1 + items.length) % items.length;
+      else if (ev.key === "Home") nextIdx = 0;
+      else if (ev.key === "End") nextIdx = items.length - 1;
+      items[nextIdx].focus();
     });
   }
 

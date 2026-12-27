@@ -9,8 +9,8 @@
   <title>InferBench</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261227r3" />
-  <link rel="stylesheet" href="./styles.css?v=20261227r3" />
+  <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
+  <link rel="stylesheet" href="./styles.css?v=20261227r4" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -761,57 +761,86 @@
 
   <main id="main-content" class="app-shell" hidden>
     <aside class="sidebar" aria-label="主导航">
-      <nav class="sidebar-nav">
-        <button class="nav-item is-active" type="button" data-view-target="overview" aria-current="page" title="总览">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-overview"></use></svg>
-          <span>总览</span>
-        </button>
-        <span class="nav-group-label" aria-hidden="true">实验评测</span>
-        <button class="nav-item" type="button" data-view-target="compose" title="单次压测">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-compose"></use></svg>
-          <span>单次压测</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="studies" title="A/B/N 对照">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-studies"></use></svg>
-          <span>A/B/N 对照</span>
-          <span class="nav-badge nav-badge--accent" id="nav-studies-badge" hidden>0</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="runs" title="实验记录">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-runs"></use></svg>
-          <span>实验记录</span>
-          <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
-        </button>
-        <span class="nav-group-label" aria-hidden="true">算力资源</span>
-        <button class="nav-item" type="button" data-view-target="nodes" title="算力节点">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-nodes"></use></svg>
-          <span>算力节点</span>
-          <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="services" title="推理服务">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-services"></use></svg>
-          <span>推理服务</span>
-          <span class="nav-badge nav-badge--quiet" id="nav-services-badge" hidden>0</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="topology" title="集群拓扑">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
-          <span>集群拓扑</span>
-          <span class="nav-badge nav-badge--quiet" id="nav-topology-badge" hidden>0</span>
-        </button>
-        <span class="nav-group-label" aria-hidden="true">观测审计</span>
-        <button class="nav-item" type="button" data-view-target="activity" title="实时动态">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-nav-activity"></use></svg>
-          <span>实时动态</span>
-          <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
-          <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
-        </button>
-        <button class="nav-item" type="button" data-view-target="offline" title="离线分析">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-package"></use></svg>
-          <span>离线分析</span>
-        </button>
-      </nav>
+      <div class="sidebar-scroll">
+        <nav class="sidebar-nav" id="sidebar-nav" aria-label="工作区导航">
+          <div class="nav-section nav-section--primary">
+            <button class="nav-item is-active" type="button" data-view-target="overview" data-tooltip="总览" aria-current="page">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-overview"></use></svg></span>
+              <span class="nav-item-label">总览</span>
+            </button>
+          </div>
+
+          <div class="nav-section" role="group" aria-labelledby="nav-group-bench">
+            <div class="nav-group-header" id="nav-group-bench" aria-hidden="true">
+              <span class="nav-group-label">实验评测</span>
+            </div>
+            <button class="nav-item" type="button" data-view-target="compose" data-tooltip="单次压测">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-compose"></use></svg></span>
+              <span class="nav-item-label">单次压测</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="studies" data-tooltip="A/B/N 对照">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-studies"></use></svg></span>
+              <span class="nav-item-label">A/B/N 对照</span>
+              <span class="nav-badge nav-badge--accent" id="nav-studies-badge" hidden>0</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="runs" data-tooltip="实验记录">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-runs"></use></svg></span>
+              <span class="nav-item-label">实验记录</span>
+              <span class="nav-badge" id="nav-runs-badge" hidden>0</span>
+            </button>
+          </div>
+
+          <div class="nav-section" role="group" aria-labelledby="nav-group-infra">
+            <div class="nav-group-header" id="nav-group-infra" aria-hidden="true">
+              <span class="nav-group-label">算力资源</span>
+            </div>
+            <button class="nav-item" type="button" data-view-target="nodes" data-tooltip="算力节点">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-nodes"></use></svg></span>
+              <span class="nav-item-label">算力节点</span>
+              <span class="nav-badge nav-badge--quiet" id="nav-nodes-badge" hidden>0</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="services" data-tooltip="推理服务">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-services"></use></svg></span>
+              <span class="nav-item-label">推理服务</span>
+              <span class="nav-badge nav-badge--quiet" id="nav-services-badge" hidden>0</span>
+            </button>
+            <button class="nav-item" type="button" data-view-target="topology" data-tooltip="集群拓扑">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-topology"></use></svg></span>
+              <span class="nav-item-label">集群拓扑</span>
+              <span class="nav-badge nav-badge--quiet" id="nav-topology-badge" hidden>0</span>
+            </button>
+          </div>
+
+          <div class="nav-section" role="group" aria-labelledby="nav-group-observe">
+            <div class="nav-group-header" id="nav-group-observe" aria-hidden="true">
+              <span class="nav-group-label">观测与离线</span>
+            </div>
+            <button class="nav-item" type="button" data-view-target="activity" data-tooltip="实时动态">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-activity"></use></svg></span>
+              <span class="nav-item-label">实时动态</span>
+              <span class="nav-sse-dot" id="nav-sse-dot" aria-hidden="true" hidden></span>
+              <span class="nav-badge nav-badge--accent" id="nav-activity-badge" hidden>0</span>
+            </button>
+            <button class="nav-item nav-item--mirror" type="button" data-view-target="offline" data-tooltip="离线分析">
+              <span class="nav-item-icon" aria-hidden="true"><svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-package"></use></svg></span>
+              <span class="nav-item-label">离线分析</span>
+              <span class="nav-badge nav-badge--warn" id="nav-offline-pill" hidden>镜像</span>
+            </button>
+          </div>
+        </nav>
+      </div>
 
       <div class="sidebar-footer">
-        <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" hidden title="账号、远程接入与用户管理">
+        <button class="sidebar-runtime-card" id="sidebar-runtime-card" type="button" data-mode="idle" data-tooltip="控制面状态" hidden>
+          <span class="sidebar-runtime-icon" aria-hidden="true"><span class="sidebar-runtime-dot" id="sidebar-runtime-dot"></span></span>
+          <span class="sidebar-runtime-body">
+            <strong class="sidebar-runtime-title" id="sidebar-runtime-title">未连接</strong>
+            <span class="sidebar-runtime-sub" id="sidebar-runtime-sub">等待接入控制面</span>
+          </span>
+          <svg class="ui-icon ui-icon--xs sidebar-runtime-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+        </button>
+
+        <button class="sidebar-account-card" id="btn-open-users" type="button" data-role="user" data-tooltip="账号与远程接入" hidden>
           <span class="sidebar-account-avatar" id="sidebar-user-avatar" aria-hidden="true"></span>
           <span class="sidebar-account-body" id="sidebar-user">
             <span class="sidebar-account-top">
@@ -826,6 +855,7 @@
           <svg class="ui-icon ui-icon--xs sidebar-account-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
         </button>
       </div>
+      <div class="sidebar-tooltip" id="sidebar-tooltip" role="tooltip" hidden></div>
     </aside>
 
     <div class="content-area">
@@ -3355,7 +3385,7 @@
   <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261225r1"></script>
+  <script src="./app-workspace.js?v=20261227r4"></script>
   <script src="./app-studies.js?v=20261226r1"></script>
   <script src="./app.js?v=20261225r2"></script>
 </body>
