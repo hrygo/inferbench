@@ -127,9 +127,15 @@ def _delete_study_cascade(conn: sqlite3.Connection, study_id: str) -> None:
     conn.execute("DELETE FROM study_tracks WHERE study_id = ?", (study_id,))
     conn.execute("DELETE FROM studies WHERE study_id = ?", (study_id,))
 
-def _insert_study_bundle(conn: sqlite3.Connection, bundle: Mapping[str, Any]) -> None:
+def _insert_study_bundle(conn: sqlite3.Connection, bundle: Mapping[str, Any], batch_id: str = "") -> None:
+    study_rows = []
+    if bundle.get("study"):
+        study_row = dict(bundle["study"])
+        study_row["origin"] = "imported"
+        study_row["mirror_batch_id"] = batch_id
+        study_rows = [study_row]
     for table, rows in (
-        ("studies", [bundle["study"]] if bundle.get("study") else []),
+        ("studies", study_rows),
         ("study_tracks", bundle.get("tracks") or []),
         ("study_waves", bundle.get("waves") or []),
         ("study_arms", bundle.get("arms") or []),
@@ -148,50 +154,6 @@ def _insert_study_bundle(conn: sqlite3.Connection, bundle: Mapping[str, Any]) ->
                 f"INSERT OR REPLACE INTO {table} ({', '.join(cols)}) VALUES ({ph})",
                 tuple(row[c] for c in cols),
             )
-
-def _restore_cluster_state(conn: sqlite3.Connection, cs: Mapping[str, Any]) -> None:
-    tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-    if "nodes" in tables:
-        valid = {str(r["name"]) for r in conn.execute("PRAGMA table_info(nodes)").fetchall()}
-        for node in cs.get("nodes") or ():
-            cols = [k for k in node.keys() if k in valid]
-            if cols:
-                ph = ",".join("?" for _ in cols)
-                conn.execute(
-                    f"INSERT OR REPLACE INTO nodes ({', '.join(cols)}) VALUES ({ph})",
-                    tuple(node[c] for c in cols),
-                )
-    if "inference_services" in tables:
-        valid_svc = {str(r["name"]) for r in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
-        valid_mem = {str(r["name"]) for r in conn.execute("PRAGMA table_info(inference_service_members)").fetchall()}
-        for svc in cs.get("services") or ():
-            members = svc.get("members") or ()
-            cols = [k for k in svc.keys() if k in valid_svc]
-            if cols:
-                ph = ",".join("?" for _ in cols)
-                conn.execute(
-                    f"INSERT OR REPLACE INTO inference_services ({', '.join(cols)}) VALUES ({ph})",
-                    tuple(svc[c] for c in cols),
-                )
-            for m in members:
-                mcols = [k for k in m.keys() if k in valid_mem]
-                if mcols:
-                    ph = ",".join("?" for _ in mcols)
-                    conn.execute(
-                        f"INSERT OR REPLACE INTO inference_service_members ({', '.join(mcols)}) VALUES ({ph})",
-                        tuple(m[c] for c in mcols),
-                    )
-    if "node_topology_snapshots" in tables:
-        valid_top = {str(r["name"]) for r in conn.execute("PRAGMA table_info(node_topology_snapshots)").fetchall()}
-        for top in cs.get("node_topologies") or ():
-            cols = [k for k in top.keys() if k in valid_top]
-            if cols:
-                ph = ",".join("?" for _ in cols)
-                conn.execute(
-                    f"INSERT OR REPLACE INTO node_topology_snapshots ({', '.join(cols)}) VALUES ({ph})",
-                    tuple(top[c] for c in cols),
-                )
-
 
 def _dict_to_import_result(data: Mapping[str, Any]) -> MirrorImportResult:
     return MirrorImportResult(

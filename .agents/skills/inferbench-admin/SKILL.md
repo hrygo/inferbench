@@ -1,6 +1,6 @@
 ---
 name: inferbench-admin
-description: Manage InferBench Control Plane users, roles, personal tokens, rotation, disabling/enabling, and deletion via HTTP API or `inferbench api` CLI.
+description: Manage InferBench Control Plane users, roles, personal tokens, rotation, disabling/enabling, and deletion via HTTP API.
 ---
 
 # InferBench Admin
@@ -13,16 +13,16 @@ Always authenticate over HTTP with your personal admin token (`INFERBENCH_TOKEN`
 
 - Header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
 - Discovery: `GET /v1/agent/manifest`, `GET /v1/agent/agents-md` and `GET /v1/agent/tool-contract`
-- Identity check: `GET /v1/me` (`inferbench api me`)
+- Identity check: `GET /v1/me`
 
-## Core Commands
+## Core HTTP Endpoints
 
-- List users: `inferbench api users` (`GET /v1/users`)
-- Create user: `inferbench api create-user --name <name> [--note <note>] [--delivery inline|file]` (`POST /v1/users`)
-- Rotate token: `inferbench api rotate-user-token --user-id <id>` (`POST /v1/users/{user_id}/rotate-token`)
-- Disable user: `inferbench api disable-user --user-id <id>` (`POST /v1/users/{user_id}/disable`)
-- Enable user: `inferbench api enable-user --user-id <id>` (`POST /v1/users/{user_id}/enable`)
-- Delete user: `inferbench api delete-user --user-id <id>` (`DELETE /v1/users/{user_id}`)
+- List users: `GET /v1/users`
+- Create user: `POST /v1/users` (body: `{"name":"<name>","note":"<note>","delivery":"inline|file"}`)
+- Rotate token: `POST /v1/users/{user_id}/rotate-token`
+- Disable user: `POST /v1/users/{user_id}/disable`
+- Enable user: `POST /v1/users/{user_id}/enable`
+- Delete user: `DELETE /v1/users/{user_id}`
 
 ## Handoff Loop (Delivering Access to Non-Admin Users)
 

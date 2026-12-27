@@ -42,7 +42,7 @@ pytest -q tests/inferbench/test_inplace_upgrade_and_ota.py \
 
 ## 2. 核心专项回归清单
 
-- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、78 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
+- `tests/inferbench/test_agent_skills_sync.py`：11 个 Skill 的 frontmatter / `openai.yaml` / `references/`、112 工具与 Control API 路由全量对齐、CLI 子命令存在性、README/总览计数与 SVG 资产存在性。
 - `tests/inferbench/test_agent_remote_api.py`：`/v1/agent/manifest`、skills、`tool-contract`、bundle 远程分发，`Authorization: Bearer` 个人 Token 认证，以及 `INFERBENCH_TOKEN` 优先级。
 - `tests/inferbench/test_doctor_readiness_contract.py`：`inferbench doctor --strict` 6 项就绪检查语义与实时探测契约。
 - `tests/inferbench/test_ssh_node_deployer.py`：安装包上传、SSH 预检、root 自动安装 / 非 root 仅 push 与节点删除租约保护。
@@ -53,7 +53,7 @@ pytest -q tests/inferbench/test_inplace_upgrade_and_ota.py \
 - `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：legacy `--emit-run` 本地兼容自解压包装与既有开箱安装回归；canonical Release 不走此路径。
 - `tests/inferbench/test_inplace_upgrade_and_ota.py`：存量原地升级与免 SSH 批量 OTA 专项回归——配置继承（自定义端口/目录/HTTPS/mode/纯 `agent` 零参数）、`GET /v1/system/upgrade-readiness` 双 Token 门禁与 `403/409/422/507` 错误映射、停服原始 PID 校验（含 manager 删 PID 文件后仍存活/僵尸放行）、静态备份 `0700` 与 SQLite + `users.json` + 全量配置快照、`ROLLBACK_ARMED` / `BACKUP_COMPLETE` / `CURRENT_SWITCHED` 分阶段回滚与 `systemctl reset-failed`、All-in-One handoff 协同回滚、`cluster_token_dependency` 拒绝个人 Token、Agent `/v1/self-upgrade` 契约/幂等/锁序/启动对账、`PACKAGE_INTEGRITY_FAILED` 与 `follow_redirects=False`、金丝雀 `skipped` 顺延与失败即刻熔断、`failure_threshold` 不覆盖 `cancelling`、CAS 排空锁与终态释放、`retry-failed` 轮换 `upgrade_id`、重启全中间态收敛。
 - `tests/inferbench/test_clean_architecture_boundaries.py`：分层依赖方向 + 受控模块 800 LOC 门禁；`agent_upgrade.py` / `agent_upgrade_runtime.py` / `agent_upgrade_support.py`、`self_upgrade.py` / `self_upgrade_runner.py` / `self_upgrade_support.py`、`cmd_api_upgrade.py` 与**全部** `inferbench/interfaces/web_ui/app*.js` 均纳入检查（新拆模块与 `app-upgrade.js`、`app-node-cards.js`、`app-compose-helpers.js` 不例外）。
-- `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
+- `tests/inferbench/test_engine_capability_matrix.py`：25 原子 × 4 引擎（100 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
 - `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
 ## 3. 全量离线发行包构建与完整性终检

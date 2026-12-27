@@ -2165,7 +2165,7 @@
         <div class="offline-subtabs" role="tablist" aria-label="离线分析子工作区">
           <button class="offline-subtab is-active" type="button" role="tab" aria-selected="true" data-offline-tab="export">导出镜像</button>
           <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="import">导入镜像</button>
-          <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="history">批次历史与分实例指标</button>
+          <button class="offline-subtab" type="button" role="tab" aria-selected="false" data-offline-tab="history">批次历史与只读分析</button>
         </div>
 
         <!-- Sub-tab 1: Export -->
@@ -2231,6 +2231,14 @@
               <label class="offline-check"><input id="offline-opt-cluster" type="checkbox" checked /><span>包含实时集群态势与拓扑</span></label>
               <label class="offline-check"><input id="offline-opt-metrics" type="checkbox" checked /><span>包含分实例时序指标</span></label>
               <label class="offline-check"><input id="offline-opt-redact" type="checkbox" checked /><span>启用敏感信息自动脱敏</span></label>
+              <label><span>敏感度模式</span>
+                <select id="offline-opt-sensitivity">
+                  <option value="internal_raw" selected>内部原始（保留节点 IP，剥离凭据）</option>
+                  <option value="redacted">脱敏（IP/主机名确定性匿名化）</option>
+                </select>
+              </label>
+              <label class="offline-check"><input id="offline-opt-offline-nodes" type="checkbox" /><span>包含离线节点</span></label>
+              <label class="offline-check"><input id="offline-opt-stale-services" type="checkbox" /><span>包含 stale/archived 服务</span></label>
               <label><span>指标时间窗</span>
                 <select id="offline-opt-window">
                   <option value="24h" selected>24 小时</option>
@@ -2242,15 +2250,13 @@
                 <select id="offline-opt-granularity">
                   <option value="auto" selected>自动推荐</option>
                   <option value="raw">原始采样点</option>
-                  <option value="1m">1 分钟聚合</option>
-                  <option value="5m">5 分钟聚合</option>
+                  <option value="rollup">降采样聚合</option>
                 </select>
               </label>
               <label><span>镜像包规格</span>
                 <select id="offline-opt-profile">
                   <option value="standard" selected>标准档（推荐）</option>
-                  <option value="lite">精简档</option>
-                  <option value="full">完整归档</option>
+                  <option value="lightweight">精简档</option>
                 </select>
               </label>
             </div>
@@ -2269,13 +2275,22 @@
           <div id="offline-stage-card" class="offline-stage-card" hidden></div>
         </div>
 
-        <!-- Sub-tab 3: History & Instance Metrics -->
+        <!-- Sub-tab 3: History & Readonly Analysis -->
         <div class="offline-pane" data-offline-pane="history" hidden>
           <div class="offline-section-card">
             <h3>已导入镜像批次（时间切片）</h3>
             <div id="offline-batches-list" class="offline-batches-list"></div>
           </div>
-          <div class="offline-section-card">
+
+          <div class="offline-detail-tabs" role="tablist" aria-label="镜像批次只读分析">
+            <button class="offline-detail-tab is-active" type="button" role="tab" aria-selected="true" data-offline-detail-tab="metrics">分实例指标</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="nodes">只读节点</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="services">只读服务</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="topology">集群拓扑</button>
+            <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="compare">快照对比</button>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="metrics">
+<div class="offline-section-card">
             <div class="offline-metrics-toolbar">
               <h3>分实例性能指标宽表</h3>
               <div class="offline-metrics-filters">
@@ -2310,6 +2325,48 @@
                 <button class="btn btn--ghost btn--small" id="btn-offline-metrics-prev" type="button" disabled>上一页</button>
                 <button class="btn btn--ghost btn--small" id="btn-offline-metrics-next" type="button" disabled>下一页</button>
               </div>
+            </div>
+          </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="nodes" hidden>
+            <div class="offline-section-card">
+              <h3>离线算力节点（只读）</h3>
+              <div class="ledger-table-wrap">
+                <table class="ledger-table">
+                  <thead><tr><th>节点</th><th>IP</th><th>厂商/卡数</th><th>末态 HBM</th><th>末态 Util</th><th>状态</th></tr></thead>
+                  <tbody id="offline-nodes-table-body"></tbody>
+                </table>
+              </div>
+              <div id="offline-node-detail"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="services" hidden>
+            <div class="offline-section-card">
+              <h3>离线推理服务（只读）</h3>
+              <div class="ledger-table-wrap">
+                <table class="ledger-table">
+                  <thead><tr><th>服务</th><th>模型</th><th>架构/DP</th><th>末态 HBM</th><th>KV Cache</th><th>状态</th></tr></thead>
+                  <tbody id="offline-services-table-body"></tbody>
+                </table>
+              </div>
+              <div id="offline-service-detail"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="topology" hidden>
+            <div class="offline-section-card">
+              <h3>离线集群拓扑（只读）</h3>
+              <div id="offline-topology-content"></div>
+            </div>
+          </div>
+          <div class="offline-detail-pane" data-offline-detail-pane="compare" hidden>
+            <div class="offline-section-card">
+              <h3>双快照对比</h3>
+              <div class="offline-scope-common">
+                <label class="offline-field-inline"><span>左侧批次</span><select id="offline-compare-left"></select></label>
+                <label class="offline-field-inline"><span>右侧批次</span><select id="offline-compare-right"></select></label>
+                <button class="btn btn--primary btn--small" id="btn-offline-compare-run" type="button">开始对比</button>
+              </div>
+              <div id="offline-compare-result"></div>
             </div>
           </div>
         </div>
@@ -3284,6 +3341,11 @@
   <script src="./app-runs-helpers.js?v=20261226r1"></script>
   <script src="./app-runs.js?v=20261226r1"></script>
   <script src="./app-offline.js?v=20261227r1"></script>
+  <script src="./app-offline-metrics.js?v=20261227r1"></script>
+  <script src="./app-offline-readonly.js?v=20261227r1"></script>
+  <script src="./app-offline-nodes.js?v=20261227r1"></script>
+  <script src="./app-offline-services.js?v=20261227r1"></script>
+  <script src="./app-offline-topology.js?v=20261227r1"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>

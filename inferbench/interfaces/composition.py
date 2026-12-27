@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import TYPE_CHECKING, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from inferbench.ports.storage import (
     ExperimentRepoPort,
@@ -16,7 +16,8 @@ from inferbench.ports.storage import (
 from inferbench.ports.transport import NodeLifecycleTransportPort, NodeTelemetryTransportPort
 
 if TYPE_CHECKING:
-    from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
+    from inferbench.adapters.storage.mirror_stage_repo import SqliteMirrorStageRepo
+    from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnapshotStore
     from inferbench.application.analysis_uc import AnalyzeBundleUseCase
     from inferbench.application.export_uc import ExportMirrorBundleUseCase
     from inferbench.application.fleet_observer import FleetObservabilityService
@@ -61,6 +62,7 @@ def build_export_mirror_use_case(
     *,
     artifact_root: Path,
     telemetry_db_path: Path | None = None,
+    service_repo: Any | None = None,
 ) -> ExportMirrorBundleUseCase:
     """Wire MirrorExporter into ExportMirrorBundleUseCase."""
     from inferbench.adapters.export.mirror_exporter import MirrorExporter
@@ -70,13 +72,15 @@ def build_export_mirror_use_case(
         repo,
         artifact_root=artifact_root,
         telemetry_db_path=telemetry_db_path,
+        service_repo=service_repo,
     )
     return ExportMirrorBundleUseCase(repo, exporter)
 
 
 def build_import_mirror_use_case(
     repo: ExperimentRepoPort,
-    mirror_repo: SqliteMirrorRepo,
+    mirror_repo: SqliteMirrorStageRepo,
+    mirror_store: SqliteOfflineSnapshotStore,
     *,
     artifact_root: Path,
     telemetry_db_path: Path | None = None,
@@ -88,8 +92,8 @@ def build_import_mirror_use_case(
     importer = MirrorImporter(
         repo,
         mirror_repo,
+        mirror_store,
         artifact_root=artifact_root,
-        telemetry_db_path=telemetry_db_path,
     )
     return ImportMirrorBundleUseCase(repo, importer)
 

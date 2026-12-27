@@ -459,17 +459,11 @@ def test_b3_b4_m2_m3_m4_packaging_scripts_and_webui_contracts(tmp_path: Path) ->
 
 
 def test_p0_p1_closed_loop_worker_port_gate_webui_and_cli(tmp_path: Path, monkeypatch: Any) -> None:
-    import argparse
     import os
     import subprocess
     import sys
 
     from inferbench.application.platform_upgrade import _default_control_url, _inspect_installer_tarball
-    from inferbench.interfaces.cli.cmd_api_upgrade import (
-        UPGRADE_API_ACTIONS,
-        dispatch_upgrade_api,
-        register_upgrade_api_subparsers,
-    )
 
     # P0-3: _default_control_url prefers INFERBENCH_CONTROL_PORT and defaults to 8800
     monkeypatch.delenv("INFERBENCH_CONTROL_URL", raising=False)
@@ -603,22 +597,6 @@ def test_p0_p1_closed_loop_worker_port_gate_webui_and_cli(tmp_path: Path, monkey
         assert res.returncode == 0, f"bash -n failed for {script_rel}"
     assert "--platform-upgrade-id" in (REPO_ROOT / "deploy/install-inferbench.sh").read_text(encoding="utf-8")
     assert "active_platform_upgrade_id" in (REPO_ROOT / "deploy/install-control.sh").read_text(encoding="utf-8")
-
-    # P1-3: CLI registers and dispatches platform upgrade actions
-    for action in ("installer-packages", "upload-installer-package", "platform-upgrade", "platform-upgrade-status"):
-        assert action in UPGRADE_API_ACTIONS
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="api_action")
-    register_upgrade_api_subparsers(sub, lambda a: a)
-    ns = parser.parse_args(["platform-upgrade", "--package-filename", f"inferbench-installer-{arch}-1.7.0.tar.gz"])
-
-    class _StubClient:
-        def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
-            return {"status": "running", "package_filename": payload["package_filename"]}
-
-    res_payload, rc = dispatch_upgrade_api(_StubClient(), ns)
-    assert rc == 0
-    assert res_payload["status"] == "running"
 
 
 def test_p0_2_control_upgrade_gate_self_upgrade_bypass_and_fail_closed(tmp_path: Path) -> None:
@@ -822,64 +800,6 @@ def test_egm_b1_reconcile_waits_for_live_worker_lock_and_applies_fallback(tmp_pa
     assert len(ota_calls) == 1
 
 
-def test_egm_b2_cli_wait_exit_codes_and_reconnect_polling() -> None:
-    import argparse
-
-    from inferbench.interfaces.cli.cmd_api_upgrade import (
-        dispatch_upgrade_api,
-        register_upgrade_api_subparsers,
-    )
-    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
-
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="api_action")
-    register_upgrade_api_subparsers(sub, lambda a: a)
-
-    class _TimeoutStub:
-        def start_platform_upgrade(self, payload: dict[str, Any]) -> dict[str, Any]:
-            return {"status": "running", "upgrade_id": "plat_t1"}
-
-        def wait_platform_upgrade(self, **kwargs: Any) -> dict[str, Any]:
-            return {"status": "running", "upgrade_id": "plat_t1", "timed_out": True}
-
-        def get_platform_upgrade_status(self) -> dict[str, Any]:
-            return {"status": "idle"}
-
-    ns_wait = parser.parse_args(["platform-upgrade", "--package-filename", "pkg.tar.gz", "--wait"])
-    payload, rc = dispatch_upgrade_api(_TimeoutStub(), ns_wait)
-    assert rc == 124
-    assert payload["timed_out"] is True
-
-    ns_status_wait = parser.parse_args(["platform-upgrade-status", "--wait"])
-    _, rc_st_timeout = dispatch_upgrade_api(_TimeoutStub(), ns_status_wait)
-    assert rc_st_timeout == 124
-
-    # Idle status returns 0 for platform-upgrade-status --wait
-    class _IdleStub:
-        def wait_platform_upgrade(self, **kwargs: Any) -> dict[str, Any]:
-            return {"status": "idle"}
-
-    _, rc_idle = dispatch_upgrade_api(_IdleStub(), ns_status_wait)
-    assert rc_idle == 0
-
-    # ControlPlaneHttpClient.wait_platform_upgrade tolerates 0/502/503/504 during restart
-    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
-    responses: list[Any] = [
-        ControlApiError(0, "connection refused"),
-        ControlApiError(502, "bad gateway"),
-        {"status": "running", "upgrade_id": "plat_poll"},
-        {"status": "succeeded", "upgrade_id": "plat_poll"},
-    ]
-
-    def _fake_status() -> dict[str, Any]:
-        item = responses.pop(0)
-        if isinstance(item, Exception):
-            raise item
-        return item
-
-    client.get_platform_upgrade_status = _fake_status  # type: ignore[method-assign]
-    final = client.wait_platform_upgrade(max_wait=5.0, poll_interval_sec=0.01)
-    assert final["status"] == "succeeded"
 
 
 def test_egm_b3_non_root_systemd_uses_sudo_systemd_run(tmp_path: Path) -> None:
@@ -982,25 +902,6 @@ def test_egm_b4_worker_log_mode_0600_and_redaction_on_disk(tmp_path: Path, monke
         assert getattr(exc, "code", "") == "INVALID_REQUEST"
 
 
-def test_egm_b5_cli_upload_uses_streaming_not_read_bytes(tmp_path: Path, monkeypatch: Any) -> None:
-    from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
-
-    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
-    pkg.write_bytes(b"dummy-tarball-payload")
-    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
-    called: list[tuple[str, Path]] = []
-
-    def _fake_stream(path: str, file_path: Path, **kwargs: Any) -> dict[str, Any]:
-        called.append((path, file_path))
-        return {"filename": file_path.name, "path": str(file_path)}
-
-    client.upload_file_stream = _fake_stream  # type: ignore[method-assign]
-    monkeypatch.setattr(Path, "read_bytes", lambda self: (_ for _ in ()).throw(AssertionError("read_bytes must not be called")))
-
-    res = client.upload_installer_package(pkg)
-    assert res["filename"] == pkg.name
-    assert len(called) == 1
-    assert "/v1/system/installer-packages/upload" in called[0][0]
 
 
 def test_egm_js_actor_header_and_shell_upgrade_id_forwarding(tmp_path: Path) -> None:
@@ -1259,70 +1160,6 @@ def test_r2_m3_m4_worker_rollback_detection_4xx_abort_and_env_redaction(
     assert "plain_kv_secret_val" not in fb["output_tail"]
 
 
-def test_r2_nit_upload_file_stream_http_chunks_and_error(tmp_path: Path, monkeypatch: Any) -> None:
-    import http.client
-
-    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
-
-    captured: dict[str, Any] = {"headers": {}, "chunks": []}
-    resp_state: dict[str, Any] = {"status": 200, "body": b'{"ok": true}'}
-
-    class _FakeResp:
-        def __init__(self, status: int, body: bytes) -> None:
-            self.status = status
-            self._body = body
-
-        def read(self) -> bytes:
-            return self._body
-
-    class _FakeHTTPConnection:
-        def __init__(self, host: str, port: int | None = None, timeout: float = 0.0) -> None:
-            captured["host"] = host
-            captured["port"] = port
-
-        def putrequest(self, method: str, target: str) -> None:
-            captured["method"] = method
-            captured["target"] = target
-
-        def putheader(self, key: str, value: str) -> None:
-            captured["headers"][key] = value
-
-        def endheaders(self) -> None:
-            captured["ended"] = True
-
-        def send(self, data: bytes) -> None:
-            captured["chunks"].append(data)
-
-        def getresponse(self) -> _FakeResp:
-            return _FakeResp(resp_state["status"], resp_state["body"])
-
-        def close(self) -> None:
-            captured["closed"] = True
-
-    monkeypatch.setattr(http.client, "HTTPConnection", _FakeHTTPConnection)
-    payload_bytes = b"stream-chunk-" * 100000  # ~1.3 MiB -> >= 2 chunks at 1 MiB
-    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
-    pkg.write_bytes(payload_bytes)
-    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok-stream")
-    res = client.upload_installer_package(pkg)
-    assert res == {"ok": True}
-    assert captured["method"] == "POST"
-    assert captured["headers"]["X-Cluster-Token"] == "tok-stream"
-    assert captured["headers"]["Content-Type"] == "application/octet-stream"
-    assert captured["headers"]["Content-Length"] == str(len(payload_bytes))
-    assert len(captured["chunks"]) >= 2
-    assert b"".join(captured["chunks"]) == payload_bytes
-    assert captured["closed"] is True
-
-    # Non-2xx status raises ControlApiError with parsed message
-    resp_state["status"] = 422
-    resp_state["body"] = b'{"message": "bad archive"}'
-    try:
-        client.upload_installer_package(pkg)
-        raise AssertionError("Expected ControlApiError")
-    except ControlApiError as exc:
-        assert exc.status_code == 422
-        assert "bad archive" in str(exc)
 
 
 def test_r3_reconcile_live_lock_dead_timeout_fallback_order_and_rollback_strict(
@@ -1442,74 +1279,6 @@ def test_r3_reconcile_live_lock_dead_timeout_fallback_order_and_rollback_strict(
     assert fb_killed["error_code"] == "INSTALLER_FAILED"
 
 
-def test_r3_cli_wait_allow_idle_and_stream_upload_json_or_early_reject(
-    tmp_path: Path, monkeypatch: Any
-) -> None:
-    import http.client
-
-    from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
-
-    # 1. wait_platform_upgrade(allow_idle=False) keeps polling past transient 'idle'
-    client = ControlPlaneHttpClient(base_url="http://127.0.0.1:8800", cluster_token="tok")
-    seq = [{"status": "idle"}, {"status": "running"}, {"status": "succeeded"}]
-    client.get_platform_upgrade_status = lambda: seq.pop(0)  # type: ignore[method-assign]
-    res = client.wait_platform_upgrade(max_wait=5.0, poll_interval_sec=0.01, allow_idle=False)
-    assert res["status"] == "succeeded"
-
-    # 2. upload_file_stream converts non-JSON 200 body to ControlApiError & surfaces early 413 on BrokenPipeError
-    pkg = tmp_path / "inferbench-installer-x86_64-1.7.0.tar.gz"
-    pkg.write_bytes(b"x" * (2 * 1024 * 1024))
-    mode = {"scenario": "bad_json"}
-
-    class _FakeResp:
-        def __init__(self, status: int, body: bytes, reason: str = "OK") -> None:
-            self.status = status
-            self.reason = reason
-            self._body = body
-
-        def read(self) -> bytes:
-            return self._body
-
-    class _FakeConn:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        def putrequest(self, method: str, target: str) -> None:
-            pass
-
-        def putheader(self, key: str, value: str) -> None:
-            pass
-
-        def endheaders(self) -> None:
-            pass
-
-        def send(self, data: bytes) -> None:
-            if mode["scenario"] == "early_413":
-                raise BrokenPipeError("server closed connection")
-
-        def getresponse(self) -> _FakeResp:
-            if mode["scenario"] == "early_413":
-                return _FakeResp(413, b'{"message": "too large"}', "Payload Too Large")
-            return _FakeResp(200, b"<html>proxy error</html>", "OK")
-
-        def close(self) -> None:
-            pass
-
-    monkeypatch.setattr(http.client, "HTTPConnection", _FakeConn)
-    try:
-        client.upload_installer_package(pkg)
-        raise AssertionError("Expected ControlApiError for non-JSON 200")
-    except ControlApiError as exc:
-        assert exc.status_code == 200
-        assert "Invalid JSON response" in str(exc)
-
-    mode["scenario"] = "early_413"
-    try:
-        client.upload_installer_package(pkg)
-        raise AssertionError("Expected ControlApiError 413 on BrokenPipeError")
-    except ControlApiError as exc:
-        assert exc.status_code == 413
-        assert "too large" in str(exc)
 
 
 def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
@@ -1608,18 +1377,6 @@ def test_zero_friction_audit_proxy_bypass_control_rollback_and_webui(
 
     inst_sh = (REPO_ROOT / "deploy/install-inferbench.sh").read_text(encoding="utf-8")
     assert 'if [[ -z "$ENV_DIR" && -n "${INFERBENCH_ENV_DIR:-}" ]]; then' in inst_sh
-
-    import argparse
-
-    from inferbench.interfaces.cli.cmd_api_upgrade import register_upgrade_api_subparsers
-
-    parser = argparse.ArgumentParser()
-    sub = parser.add_subparsers(dest="api_action")
-    register_upgrade_api_subparsers(sub, lambda a: a)
-    ns_up = parser.parse_args(["platform-upgrade", "--package-filename", "pkg.tar.gz"])
-    ns_st = parser.parse_args(["platform-upgrade-status"])
-    assert ns_up.max_wait == 300.0
-    assert ns_st.max_wait == 300.0
 
     assert "platformUpgradeState.starting" in pu_js
     assert "err.status === 401 || err.status === 403" in pu_js

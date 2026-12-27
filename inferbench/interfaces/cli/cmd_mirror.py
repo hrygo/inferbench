@@ -86,9 +86,6 @@ def _cmd_mirror_import(args: argparse.Namespace) -> int:
     result = svc.commit_mirror_staged(
         staged.staged_token,
         conflict_policy=args.conflict_policy,
-        restore_cluster_state=not args.no_cluster_state,
-        restore_metrics=not args.no_metrics,
-        auto_analyze=not args.no_auto_analyze,
         actor=ActorKind(args.actor),
     )
     _print_json(result)
@@ -139,9 +136,6 @@ def register_mirror_subparsers(sub: Any) -> None:
     p_imp.add_argument("archive", help="Path to mirror .tar.gz archive")
     p_imp.add_argument("--state-dir", default=default_state_dir())
     p_imp.add_argument("--conflict-policy", choices=["skip", "overwrite", "error"], default="skip")
-    p_imp.add_argument("--no-cluster-state", action="store_true")
-    p_imp.add_argument("--no-metrics", action="store_true")
-    p_imp.add_argument("--no-auto-analyze", action="store_true")
     p_imp.add_argument("--actor", choices=["human", "dsh_agent", "scheduler"], default="human")
     p_imp.set_defaults(func=_cmd_mirror_import)
 

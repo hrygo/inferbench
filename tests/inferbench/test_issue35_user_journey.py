@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 
 from inferbench.adapters.transport.ssh_deployer import SshAgentDeployer
 from inferbench.interfaces.agent_api.registrar import ControlPlaneRegistrar
-from inferbench.interfaces.cli.control_client import load_client_env
+from inferbench.interfaces.cli.client_env import load_client_env
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.auth import (
     Principal,
@@ -142,7 +142,7 @@ def test_load_client_env_user_overlay(tmp_path: Path) -> None:
 
     with (
         patch.dict(os.environ, {}, clear=True),
-        patch("inferbench.interfaces.cli.control_client.DEFAULT_CLIENT_ENV_PATH", sys_env),
+        patch("inferbench.interfaces.cli.client_env.DEFAULT_CLIENT_ENV_PATH", sys_env),
         patch("pathlib.Path.home", return_value=fake_home),
     ):
         loaded = load_client_env()

@@ -26,10 +26,9 @@ from inferbench.adapters.export.mirror_import_db import (
     _iso,
     _normalize_member_path,
     _parse_iso,
-    _restore_cluster_state,
     _utc_now,
 )
-from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
+from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnapshotStore
 from inferbench.ports.export import (
     MirrorArchiveTooLargeError,
     MirrorConflictError,
@@ -63,10 +62,10 @@ class MirrorImporter:
     def __init__(
         self,
         repo: Any,
-        mirror_repo: SqliteMirrorRepo,
+        mirror_repo: Any,
+        mirror_store: SqliteOfflineSnapshotStore,
         *,
         artifact_root: Path,
-        telemetry_db_path: Path | None = None,
         max_compressed_bytes: int = MAX_ARCHIVE_COMPRESSED_BYTES,
         max_entries: int = MAX_ARCHIVE_ENTRIES,
         max_uncompressed_bytes: int = MAX_ARCHIVE_UNCOMPRESSED_BYTES,
@@ -76,10 +75,10 @@ class MirrorImporter:
         self._repo = repo
         self._control_db_path = Path(getattr(repo, "db_path", getattr(repo, "_db_path", "")))
         self._mirror_repo = mirror_repo
+        self._mirror_store = mirror_store
         self._artifact_root = Path(artifact_root)
         self._staging_dir = self._artifact_root / ".staging"
         self._mirrors_dir = self._artifact_root / "_mirrors"
-        self._telemetry_db_path = Path(telemetry_db_path) if telemetry_db_path else None
         self._max_compressed_bytes = int(max_compressed_bytes)
         self._max_entries = int(max_entries)
         self._max_uncompressed_bytes = int(max_uncompressed_bytes)
@@ -295,7 +294,7 @@ class MirrorImporter:
             archive_sha256 = hasher.hexdigest()
 
             # Duplicate short-circuit BEFORE full scan
-            dup = self._mirror_repo.get_batch_by_sha256(archive_sha256)
+            dup = self._mirror_store.find_by_archive_sha256(archive_sha256)
             if dup is not None:
                 return MirrorStageResult(
                     status="duplicate",
@@ -363,7 +362,7 @@ class MirrorImporter:
                 h.update(buf)
         sha = h.hexdigest()
         header_obj, _manifest = self._scan_and_verify_archive(path, size)
-        dup = self._mirror_repo.get_batch_by_sha256(sha)
+        dup = self._mirror_store.find_by_archive_sha256(sha)
         return MirrorStageResult(
             status="duplicate" if dup else "valid",
             archive_sha256=sha,
@@ -403,13 +402,11 @@ class MirrorImporter:
         staged_token: str,
         *,
         conflict_policy: str = "skip",
-        restore_cluster_state: bool = True,
-        restore_metrics: bool = True,
-        auto_analyze: bool = True,
         runtime_mode: str = "offline",
+        imported_by: str = "human",
         _inject_db_error: Exception | None = None,
     ) -> MirrorImportResult:
-        """Four-step crash-safe atomic commit of a staged mirror archive."""
+        """Two-phase commit: isolated mirror.db + read-only ledger import + stage state."""
         policy = str(conflict_policy or "skip").strip().lower()
         if policy not in _VALID_CONFLICT_POLICIES:
             raise MirrorValidationError(f"Invalid conflict_policy: {conflict_policy!r}")
@@ -442,41 +439,32 @@ class MirrorImporter:
                 self._mirror_repo.update_stage_status(staged_token, status="expired", file_path="")
                 raise MirrorStageGoneError(f"Staged archive file missing on disk: {staged_token}")
 
-            # Transition to committing
             self._mirror_repo.update_stage_status(staged_token, status="committing")
-
             batch_id = f"MB-{uuid.uuid4().hex[:10].upper()}"
             tmp_extract_dir = self._mirrors_dir / f".tmp-{batch_id}"
-            final_batch_dir = self._mirrors_dir / batch_id
             committed = False
-
             try:
-                # Step 1: Extract to .tmp-<batch_id>/ and atomic os.replace -> <batch_id>/ (keep staged_file intact!)
                 tmp_extract_dir.mkdir(parents=True, exist_ok=True)
                 self._extract_verified_archive(staged_file, tmp_extract_dir)
-                os.replace(tmp_extract_dir, final_batch_dir)
-
-                # Step 2: Single SQLite transaction writes mirror_batches + domain tables + stage committed
-                result = self._commit_db_transaction(
+                result = self._commit_mirror(
                     batch_id=batch_id,
                     staged_token=staged_token,
                     archive_sha256=stage["archive_sha256"],
                     filename=stage["filename"],
-                    final_batch_dir=final_batch_dir,
+                    extract_dir=tmp_extract_dir,
                     conflict_policy=policy,
-                    restore_cluster_state=restore_cluster_state,
-                    restore_metrics=restore_metrics,
                     runtime_mode=runtime_mode,
+                    imported_by=imported_by,
                     _inject_db_error=_inject_db_error,
                 )
                 committed = True
             except Exception:
-                # Step 3: Cleanup extracted dirs, keep staged_file intact for retry (unless TTL passed)
-                for d in (tmp_extract_dir, final_batch_dir):
-                    if d.exists():
-                        shutil.rmtree(d, ignore_errors=True)
+                if tmp_extract_dir.exists():
+                    shutil.rmtree(tmp_extract_dir, ignore_errors=True)
                 raise
             finally:
+                if tmp_extract_dir.exists():
+                    shutil.rmtree(tmp_extract_dir, ignore_errors=True)
                 if not committed:
                     now_after = _utc_now()
                     if exp_dt is None or exp_dt <= now_after:
@@ -489,22 +477,18 @@ class MirrorImporter:
                     else:
                         self._mirror_repo.update_stage_status(staged_token, status="staged")
 
-            # Step 4: After DB commit succeeds, best-effort delete staged .tar.gz
             if staged_file.exists():
                 try:
                     staged_file.unlink()
                 except OSError:
                     pass
-
             return result
 
     def _extract_verified_archive(self, staged_file: Path, dest_dir: Path) -> None:
         base = dest_dir.resolve()
         with tarfile.open(staged_file, mode="r:*") as tar:
             for member in tar:
-                if member.isdir():
-                    continue
-                if not member.isfile():
+                if member.isdir() or not member.isfile():
                     continue
                 rel = _normalize_member_path(member.name)
                 target = (base / rel).resolve()
@@ -517,27 +501,41 @@ class MirrorImporter:
                 with target.open("wb") as out:
                     shutil.copyfileobj(src, out, length=_STREAM_CHUNK)
 
-    def _commit_db_transaction(
+    @staticmethod
+    def _iter_jsonl_gz(path: Path) -> Iterable[dict[str, Any]]:
+        if not path.is_file():
+            return iter(())
+        def _gen() -> Iterable[dict[str, Any]]:
+            with gzip.open(path, "rt", encoding="utf-8") as fh:
+                for line in fh:
+                    if line.strip():
+                        obj = json.loads(line)
+                        if isinstance(obj, dict):
+                            yield obj
+        return _gen()
+
+    def _commit_mirror(
         self,
         *,
         batch_id: str,
         staged_token: str,
         archive_sha256: str,
         filename: str,
-        final_batch_dir: Path,
+        extract_dir: Path,
         conflict_policy: str,
-        restore_cluster_state: bool,
-        restore_metrics: bool,
         runtime_mode: str,
+        imported_by: str,
         _inject_db_error: Exception | None = None,
     ) -> MirrorImportResult:
-        header = json.loads((final_batch_dir / "header.json").read_text(encoding="utf-8"))
-        imported_at = _iso(_utc_now())
-        idempotency_expires = _iso(_utc_now() + timedelta(seconds=COMMIT_IDEMPOTENCY_TTL_SEC))
+        header = json.loads((extract_dir / "header.json").read_text(encoding="utf-8"))
         domains = tuple(header.get("domains") or ())
+        scope_doc = header.get("scope") if isinstance(header.get("scope"), Mapping) else {}
+        source_meta = header.get("source_meta") if isinstance(header.get("source_meta"), Mapping) else {}
+        sensitivity_mode = str(scope_doc.get("sensitivity_mode") or "internal_raw")
+        since_ns = int(source_meta.get("metrics_since_ns") or 0)
+        until_ns = int(source_meta.get("metrics_until_ns") or 0)
 
-        # Read cluster_state JSONs if present
-        cs_dir = final_batch_dir / "cluster_state"
+        cs_dir = extract_dir / "cluster_state"
         cluster_state_payload: dict[str, Any] = {}
         if cs_dir.is_dir():
             for fname, key in (
@@ -552,220 +550,231 @@ class MirrorImporter:
                 if fp.is_file():
                     cluster_state_payload[key] = json.loads(fp.read_text(encoding="utf-8"))
 
-        # Read instance metrics summary CSV if present
-        summary_csv_path = final_batch_dir / "metrics" / "instance_metrics_summary.csv"
+        summary_csv_path = extract_dir / "metrics" / "instance_metrics_summary.csv"
         summary_rows = read_summary_csv(summary_csv_path.read_bytes()) if summary_csv_path.is_file() else []
+        raw_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_raw.jsonl.gz")
+        rollup_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "node_telemetry_rollup.jsonl.gz")
+        event_iter = self._iter_jsonl_gz(extract_dir / "metrics" / "observability_events.jsonl.gz")
 
+        # Build read-only linked experiments list for the isolated mirror.
+        linked_experiments: list[dict[str, Any]] = []
+        for exp_json in sorted(extract_dir.glob("experiments/*/experiment.json")):
+            try:
+                exp_payload = json.loads(exp_json.read_text(encoding="utf-8"))
+                exp_d = exp_payload.get("experiment") or exp_payload
+                eid = str(exp_d.get("experiment_id") or "")
+            except (OSError, ValueError):
+                continue
+            if not eid:
+                continue
+            runs_dir = exp_json.parent / "runs"
+            if runs_dir.is_dir():
+                for run_json in sorted(runs_dir.glob("*/run.json")):
+                    try:
+                        rpayload = json.loads(run_json.read_text(encoding="utf-8"))
+                        run_d = rpayload.get("run") or rpayload
+                        rid = str(run_d.get("run_id") or "")
+                        stage_nodes = sorted({str(s.get("node_id") or "") for s in (rpayload.get("stages") or []) if isinstance(s, Mapping) and s.get("node_id")})
+                    except (OSError, ValueError):
+                        continue
+                    if rid:
+                        linked_experiments.append({"experiment_id": eid, "run_id": rid, "node_ids": stage_nodes})
+            else:
+                linked_experiments.append({"experiment_id": eid, "run_id": "", "node_ids": []})
+
+        activate_batch = (str(runtime_mode or "").strip().lower() == "offline") or (self._mirror_store.get_active_snapshot() is None)
+        manifest = {
+            "schema_version": str(header.get("schema_version") or MIRROR_SCHEMA_VERSION),
+            "profile": str(header.get("profile") or "standard"),
+            "generated_at": str(header.get("generated_at") or ""),
+            "source_cluster": str(scope_doc.get("source_cluster") or header.get("source_cluster") or "production"),
+            "display_name": str(header.get("bundle_label") or filename),
+            "export_id": str(header.get("export_id") or ""),
+            "source_export_id": str(header.get("export_id") or ""),
+            "domains": list(domains),
+            "counts": dict(header.get("counts") or {}),
+            "warnings": [],
+            "sensitivity_mode": sensitivity_mode,
+            "contains_real_ips": sensitivity_mode != "redacted",
+            "window_start_ns": since_ns,
+            "window_end_ns": until_ns,
+            "data_min_ts_ns": since_ns,
+            "data_max_ts_ns": until_ns,
+            "filter_stats": {},
+        }
+
+        # 1) Build catalog + isolated read-only mirror.db (never touches production tables).
+        try:
+            self._mirror_store.create_snapshot_from_parsed(
+                snapshot_id=batch_id,
+                manifest=manifest,
+                archive_sha256=archive_sha256,
+                source_filename=filename,
+                imported_by=imported_by,
+                nodes=cluster_state_payload.get("nodes") or [],
+                runtime_snapshots=cluster_state_payload.get("node_runtime_snapshots") or [],
+                services=cluster_state_payload.get("services") or [],
+                service_snapshots=[],
+                node_topologies=cluster_state_payload.get("node_topologies") or [],
+                topology_revisions=[],
+                topology_changes=cluster_state_payload.get("topology_changes") or [],
+                global_topology=cluster_state_payload.get("global_topology") or {},
+                rollup_rows=rollup_iter,
+                raw_rows=raw_iter,
+                service_rollup_rows=[],
+                highlight_windows=[],
+                events=list(event_iter),
+                linked_experiments=linked_experiments,
+                analysis_summary={"counts": dict(header.get("counts") or {})},
+                instance_metrics_rows=summary_rows,
+                make_active=activate_batch,
+            )
+        except Exception:
+            raise
+        snapshot_dir = self._mirror_store.snapshot_dir(batch_id)
+
+        def _rollback_snapshot() -> None:
+            try:
+                self._mirror_store.delete_snapshot(batch_id)
+            except Exception:
+                pass
+
+        result: MirrorImportResult | None = None
         imported_exps: list[str] = []
         skipped_exps: list[str] = []
         imported_runs: list[str] = []
         skipped_runs: list[str] = []
         imported_studies: list[str] = []
         skipped_studies: list[str] = []
-        warnings: list[str] = []
-
-        # In online mode, default to NOT overwriting real cluster state unless explicitly requested
-        eff_restore_cluster = bool(restore_cluster_state) and bool(cluster_state_payload)
-        activate_batch = (runtime_mode == "offline") or (self._mirror_repo.get_active_batch() is None)
-
-        conn = sqlite3.connect(str(self._control_db_path), timeout=30.0)
-        conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA foreign_keys = ON;")
         try:
-            conn.execute("BEGIN IMMEDIATE")
+            # 2) Move extracted artifacts into the snapshot dir (kept alongside read-only mirror.db).
+            for child in list(extract_dir.iterdir()):
+                dest = snapshot_dir / child.name
+                if dest.exists():
+                    if dest.is_dir():
+                        shutil.rmtree(dest, ignore_errors=True)
+                    else:
+                        dest.unlink(missing_ok=True)
+                shutil.move(str(child), str(dest))
+            extract_dir.mkdir(parents=True, exist_ok=True)
 
-            # 1. Experiments & Runs
-            exp_root = final_batch_dir / "experiments"
-            if exp_root.is_dir():
-                for exp_json in sorted(exp_root.glob("*/experiment.json")):
-                    payload = json.loads(exp_json.read_text(encoding="utf-8"))
-                    exp = payload.get("experiment") or payload
-                    plan = payload.get("plan")
-                    eid = str(exp["experiment_id"])
-                    exists = conn.execute("SELECT 1 FROM experiments WHERE experiment_id = ?", (eid,)).fetchone()
-                    if exists:
-                        if conflict_policy == "error":
-                            raise MirrorConflictError(f"Experiment already exists: {eid}")
-                        if conflict_policy == "skip":
-                            skipped_exps.append(eid)
+            imported_at = _iso(_utc_now())
+            idempotency_expires = _iso(_utc_now() + timedelta(seconds=COMMIT_IDEMPOTENCY_TTL_SEC))
+            conn = sqlite3.connect(str(self._control_db_path), timeout=30.0)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys = ON;")
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                exp_root = snapshot_dir / "experiments"
+                if exp_root.is_dir():
+                    for exp_json in sorted(exp_root.glob("*/experiment.json")):
+                        payload = json.loads(exp_json.read_text(encoding="utf-8"))
+                        exp = payload.get("experiment") or payload
+                        plan = payload.get("plan")
+                        eid = str(exp["experiment_id"])
+                        exists = conn.execute("SELECT 1 FROM experiments WHERE experiment_id = ?", (eid,)).fetchone()
+                        if exists:
+                            if conflict_policy == "error":
+                                raise MirrorConflictError(f"Experiment already exists: {eid}")
+                            if conflict_policy == "skip":
+                                skipped_exps.append(eid)
+                            else:
+                                conn.execute("DELETE FROM experiment_plans WHERE experiment_id = ?", (eid,))
+                                conn.execute("DELETE FROM experiments WHERE experiment_id = ?", (eid,))
+                                _insert_experiment_and_plan(conn, exp, plan, batch_id)
+                                imported_exps.append(eid)
                         else:
-                            conn.execute("DELETE FROM experiment_plans WHERE experiment_id = ?", (eid,))
-                            conn.execute("DELETE FROM experiments WHERE experiment_id = ?", (eid,))
                             _insert_experiment_and_plan(conn, exp, plan, batch_id)
                             imported_exps.append(eid)
-                    else:
-                        _insert_experiment_and_plan(conn, exp, plan, batch_id)
-                        imported_exps.append(eid)
-
-                    # Runs under this experiment
-                    runs_dir = exp_json.parent / "runs"
-                    if runs_dir.is_dir():
-                        for run_json in sorted(runs_dir.glob("*/run.json")):
-                            rpayload = json.loads(run_json.read_text(encoding="utf-8"))
-                            run_d = rpayload.get("run") or rpayload
-                            stages = rpayload.get("stages") or []
-                            rid = str(run_d["run_id"])
-                            rexists = conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (rid,)).fetchone()
-                            if rexists:
-                                if conflict_policy == "error":
-                                    raise MirrorConflictError(f"Run already exists: {rid}")
-                                if conflict_policy == "skip":
-                                    skipped_runs.append(rid)
-                                    continue
-                                conn.execute("DELETE FROM run_stages WHERE run_id = ?", (rid,))
-                                conn.execute("DELETE FROM runs WHERE run_id = ?", (rid,))
-                            _insert_run_and_stages(conn, run_d, stages, str(run_json.parent))
-                            imported_runs.append(rid)
-
-            # 2. Studies
-            studies_root = final_batch_dir / "studies"
-            if studies_root.is_dir():
-                for sb_path in sorted(studies_root.glob("*/study_bundle.json")):
-                    sb = json.loads(sb_path.read_text(encoding="utf-8"))
-                    study = sb.get("study") or {}
-                    sid = str(study.get("study_id") or "")
-                    if not sid:
-                        continue
-                    sexists = conn.execute("SELECT 1 FROM studies WHERE study_id = ?", (sid,)).fetchone()
-                    if sexists:
-                        if conflict_policy == "error":
-                            raise MirrorConflictError(f"Study already exists: {sid}")
-                        if conflict_policy == "skip":
-                            skipped_studies.append(sid)
+                        runs_dir = exp_json.parent / "runs"
+                        if runs_dir.is_dir():
+                            for run_json in sorted(runs_dir.glob("*/run.json")):
+                                rpayload = json.loads(run_json.read_text(encoding="utf-8"))
+                                run_d = rpayload.get("run") or rpayload
+                                stages = rpayload.get("stages") or []
+                                rid = str(run_d["run_id"])
+                                rexists = conn.execute("SELECT 1 FROM runs WHERE run_id = ?", (rid,)).fetchone()
+                                if rexists:
+                                    if conflict_policy == "error":
+                                        raise MirrorConflictError(f"Run already exists: {rid}")
+                                    if conflict_policy == "skip":
+                                        skipped_runs.append(rid)
+                                        continue
+                                    conn.execute("DELETE FROM run_stages WHERE run_id = ?", (rid,))
+                                    conn.execute("DELETE FROM runs WHERE run_id = ?", (rid,))
+                                _insert_run_and_stages(conn, run_d, stages, str(run_json.parent))
+                                imported_runs.append(rid)
+                studies_root = snapshot_dir / "studies"
+                if studies_root.is_dir():
+                    for sb_path in sorted(studies_root.glob("*/study_bundle.json")):
+                        sb = json.loads(sb_path.read_text(encoding="utf-8"))
+                        study = sb.get("study") or {}
+                        sid = str(study.get("study_id") or "")
+                        if not sid:
                             continue
-                        _delete_study_cascade(conn, sid)
-                    _insert_study_bundle(conn, sb)
-                    imported_studies.append(sid)
-
-            # 3. Cluster state restoration (when enabled)
-            if eff_restore_cluster:
-                _restore_cluster_state(conn, cluster_state_payload)
-
-            # 4. Insert mirror_batches & mirror_instance_metrics_summary
-            counts = {
-                **dict(header.get("counts") or {}),
-                "imported_experiments": len(imported_exps),
-                "skipped_experiments": len(skipped_exps),
-                "imported_runs": len(imported_runs),
-                "skipped_runs": len(skipped_runs),
-                "imported_studies": len(imported_studies),
-                "skipped_studies": len(skipped_studies),
-                "instance_metrics_rows": len(summary_rows),
-            }
-            self._mirror_repo.insert_batch(
-                conn,
-                {
-                    "batch_id": batch_id,
-                    "source_export_id": str(header.get("export_id") or ""),
-                    "archive_sha256": archive_sha256,
-                    "filename": filename,
-                    "bundle_label": str(header.get("bundle_label") or filename),
-                    "schema_version": str(header.get("schema_version") or MIRROR_SCHEMA_VERSION),
-                    "profile": str(header.get("profile") or "standard"),
-                    "artifact_dir": str(final_batch_dir),
-                    "source_generated_at": str(header.get("generated_at") or ""),
-                    "imported_at": imported_at,
-                    "domains": list(domains),
-                    "summary": counts,
-                    "cluster_state": cluster_state_payload,
-                    "analysis_summary": {},
-                    "warnings": warnings,
-                },
-                activate=activate_batch,
-            )
-            if summary_rows:
-                self._mirror_repo.insert_instance_metrics(conn, batch_id, summary_rows)
-
-            if _inject_db_error is not None:
-                raise _inject_db_error
-
-            result = MirrorImportResult(
-                batch_id=batch_id,
-                source_export_id=str(header.get("export_id") or ""),
-                archive_sha256=archive_sha256,
-                schema_version=str(header.get("schema_version") or MIRROR_SCHEMA_VERSION),
-                profile=str(header.get("profile") or "standard"),
-                bundle_label=str(header.get("bundle_label") or filename),
-                source_generated_at=str(header.get("generated_at") or ""),
-                imported_at=imported_at,
-                conflict_policy=conflict_policy,
-                is_active=activate_batch,
-                artifact_dir=str(final_batch_dir),
-                domains=domains,
-                counts=counts,
-                imported_experiments=tuple(imported_exps),
-                skipped_experiments=tuple(skipped_exps),
-                imported_runs=tuple(imported_runs),
-                skipped_runs=tuple(skipped_runs),
-                imported_studies=tuple(imported_studies),
-                skipped_studies=tuple(skipped_studies),
-                restored_cluster_state=eff_restore_cluster,
-                restored_metrics=bool(restore_metrics),
-                analysis_summary={},
-                warnings=tuple(warnings),
-            )
-
-            # Update mirror_import_stages inside the same transaction: committed + 24h TTL + file_path=''
-            self._mirror_repo.update_stage_status(
-                staged_token,
-                status="committed",
-                expires_at=idempotency_expires,
-                file_path="",
-                result=result.to_dict(),
-                conn=conn,
-            )
-            conn.commit()
-        except Exception:
-            conn.rollback()
-            raise
-        finally:
-            conn.close()
-
-        # Restore telemetry DB (best-effort separate WAL DB when restore_metrics=True)
-        if restore_metrics and self._telemetry_db_path:
-            self._restore_telemetry_db(final_batch_dir, cluster_state_payload)
-
-        return result
-
-    def _restore_telemetry_db(self, batch_dir: Path, cs: Mapping[str, Any]) -> None:
-        if not self._telemetry_db_path or not self._telemetry_db_path.is_file():
-            return
-        tconn = sqlite3.connect(str(self._telemetry_db_path), timeout=30.0)
-        tconn.row_factory = sqlite3.Row
-        try:
-            tables = {str(r["name"]) for r in tconn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
-            with tconn:
-                if "node_runtime_snapshot" in tables:
-                    valid = {str(r["name"]) for r in tconn.execute("PRAGMA table_info(node_runtime_snapshot)").fetchall()}
-                    for snap in cs.get("node_runtime_snapshots") or ():
-                        cols = [k for k in snap.keys() if k in valid]
-                        if cols:
-                            ph = ",".join("?" for _ in cols)
-                            tconn.execute(
-                                f"INSERT OR REPLACE INTO node_runtime_snapshot ({', '.join(cols)}) VALUES ({ph})",
-                                tuple(snap[c] for c in cols),
-                            )
-                for fname, table in (
-                    ("node_telemetry_raw.jsonl.gz", "node_telemetry_raw"),
-                    ("node_telemetry_rollup.jsonl.gz", "node_telemetry_rollup"),
-                    ("run_progress_samples.jsonl.gz", "run_progress_samples"),
-                    ("observability_events.jsonl.gz", "observability_events"),
-                ):
-                    fp = batch_dir / "metrics" / fname
-                    if not fp.is_file() or table not in tables:
-                        continue
-                    valid = {str(r["name"]) for r in tconn.execute(f"PRAGMA table_info({table})").fetchall()}
-                    with gzip.open(fp, "rt", encoding="utf-8") as fh:
-                        for line in fh:
-                            if not line.strip():
+                        sexists = conn.execute("SELECT 1 FROM studies WHERE study_id = ?", (sid,)).fetchone()
+                        if sexists:
+                            if conflict_policy == "error":
+                                raise MirrorConflictError(f"Study already exists: {sid}")
+                            if conflict_policy == "skip":
+                                skipped_studies.append(sid)
                                 continue
-                            row = json.loads(line)
-                            cols = [k for k in row.keys() if k in valid]
-                            if cols:
-                                ph = ",".join("?" for _ in cols)
-                                tconn.execute(
-                                    f"INSERT OR IGNORE INTO {table} ({', '.join(cols)}) VALUES ({ph})",
-                                    tuple(row[c] for c in cols),
-                                )
-        finally:
-            tconn.close()
+                            _delete_study_cascade(conn, sid)
+                        _insert_study_bundle(conn, sb, batch_id)
+                        imported_studies.append(sid)
+                counts = {
+                    **dict(header.get("counts") or {}),
+                    "imported_experiments": len(imported_exps),
+                    "skipped_experiments": len(skipped_exps),
+                    "imported_runs": len(imported_runs),
+                    "skipped_runs": len(skipped_runs),
+                    "imported_studies": len(imported_studies),
+                    "skipped_studies": len(skipped_studies),
+                    "instance_metrics_rows": len(summary_rows),
+                }
+                result = MirrorImportResult(
+                    batch_id=batch_id,
+                    source_export_id=str(header.get("export_id") or ""),
+                    archive_sha256=archive_sha256,
+                    schema_version=str(header.get("schema_version") or MIRROR_SCHEMA_VERSION),
+                    profile=str(header.get("profile") or "standard"),
+                    bundle_label=str(header.get("bundle_label") or filename),
+                    source_generated_at=str(header.get("generated_at") or ""),
+                    imported_at=imported_at,
+                    conflict_policy=conflict_policy,
+                    is_active=activate_batch,
+                    artifact_dir=str(snapshot_dir),
+                    domains=domains,
+                    counts=counts,
+                    imported_experiments=tuple(imported_exps),
+                    skipped_experiments=tuple(skipped_exps),
+                    imported_runs=tuple(imported_runs),
+                    skipped_runs=tuple(skipped_runs),
+                    imported_studies=tuple(imported_studies),
+                    skipped_studies=tuple(skipped_studies),
+                    restored_cluster_state=bool(cluster_state_payload),
+                    restored_metrics=bool(summary_rows),
+                    analysis_summary={},
+                    warnings=tuple(),
+                )
+                self._mirror_repo.update_stage_status(
+                    staged_token,
+                    status="committed",
+                    expires_at=idempotency_expires,
+                    file_path="",
+                    result=result.to_dict(),
+                    conn=conn,
+                )
+                if _inject_db_error is not None:
+                    raise _inject_db_error
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                _rollback_snapshot()
+                raise
+            finally:
+                conn.close()
+            return result
+        except Exception:
+            _rollback_snapshot()
+            raise

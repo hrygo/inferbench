@@ -66,7 +66,7 @@ INFERBENCH_INSTALLER_ARCHIVE="$PWD/release-assets/inferbench-installer-aarch64-<
   bash deploy/k8s/verify-installer-k8s.sh
 ```
 
-`.github/scripts/verify_installer_docker.sh` 在独立 Docker 网络创建 3 个 Ubuntu 24.04 容器：控制面容器安装 canonical x86_64 installer 后，先断言控制面 auto-seeded 的两架构完整包存在于目录并同时被 `inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 列出（此时尚未上传任何包），再验证 all-in-one、SSH `ssh-test`/`deploy-agent` 和独立完整 Agent 容器加入。脚本最终断言 3 节点全 `online`、各自架构正确、每台容器 `doctor --strict` 与 service 状态通过；只在自建 Docker 资源内运行，不读写 kubeconfig。
+`.github/scripts/verify_installer_docker.sh` 在独立 Docker 网络创建 3 个 Ubuntu 24.04 容器：控制面容器安装 canonical x86_64 installer 后，先断言控制面 auto-seeded 的两架构完整包存在于目录并同时被 `GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 列出（此时尚未上传任何包），再验证 all-in-one、SSH `ssh-test`/`deploy-agent` 和独立完整 Agent 容器加入。脚本最终断言 3 节点全 `online`、各自架构正确、每台容器 `doctor --strict` 与 service 状态通过；只在自建 Docker 资源内运行，不读写 kubeconfig。
 
 `deploy/k8s/verify-installer-k8s.sh` 以 `INFERBENCH_INSTALLER_ARCHIVE` 接收 canonical installer，同目录存在 `SHA256SUMS` 时先核对摘要，构建镜像时再校验完整 SHA-256；在自建隔离 namespace 中验证独立 control+agent 与 all-in-one 两种拓扑，canonical 模式要求 `doctor --strict` 6/6 `PASS` 且两架构 Agent 种子哈希与安装包内嵌字节一致（legacy `.run` 用 `INFERBENCH_RUN_INSTALLER` 兼容）。脚本退出时清理自身 namespace/镜像/临时目录，运行前必须确认 kube context 归属。
 

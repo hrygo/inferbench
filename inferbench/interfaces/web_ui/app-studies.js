@@ -230,7 +230,7 @@ function renderStudyCtaBar(study) {
   const admin = studyCanMutate();
   const st = String(study.status || "DRAFT").toUpperCase();
   const b = (cls, attr, val, txt) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '">' + txt + '</button>';
-  const expBtnHtml = st === "DRAFT" ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出快照</button>' : b("secondary", "data-study-export", "1", "导出快照");
+  const expBtnHtml = st === "DRAFT" ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出对照镜像</button>' : b("secondary", "data-study-export", "1", "导出对照镜像");
   const btns = [];
   if (!admin) {
     btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml);
@@ -752,7 +752,7 @@ function wireStudiesEvents() {
       return;
     }
     const expBtn = e.target.closest("[data-study-export]");
-    if (expBtn && studyUi.current && typeof handleExport === "function") { void handleExport({ mode: "studies", study_ids: [studyUi.current] }, $("study-export-status") || $("study-message"), expBtn); return; }
+    if (expBtn && studyUi.current && typeof navigateToOffline === "function") { navigateToOffline({ tab: "export", mode: "studies", study_ids: studyUi.current }); return; }
     const direct = e.target.closest("[data-study-direct]");
     if (direct) { direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
     const modalBtn = e.target.closest("[data-study-modal]");

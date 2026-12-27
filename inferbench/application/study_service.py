@@ -302,6 +302,10 @@ class StudyService:
 
     def patch(self, study_id: str, updates: Mapping[str, Any], *, expected_version: int) -> dict[str, Any]:
         bundle = self.repo.get_study(study_id)
+        if str(bundle.study.origin or "local") == "imported":
+            raise ValueError(
+                f"Imported study {study_id} is read-only for offline analysis and cannot be modified"
+            )
         if bundle.study.status not in (StudyStatus.DRAFT, StudyStatus.WAITING_GATE):
             raise ValueError("only DRAFT or WAITING_GATE studies can be patched")
         allowed = {

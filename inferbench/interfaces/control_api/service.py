@@ -20,14 +20,14 @@ from inferbench.adapters.analysis.comparability_guard import compute_hardware_cl
 from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 from inferbench.adapters.collectors.arm_preflight import ArmPreflight
 from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
-from inferbench.adapters.export.cluster_metrics_mirror import query_series_from_wide_gz
 from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
 from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
 from inferbench.adapters.loadgen.profiles import BUILTIN_PROFILES, DEPRECATED_PROFILE_ALIASES
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
-from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
+from inferbench.adapters.storage.mirror_stage_repo import SqliteMirrorStageRepo
+from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnapshotStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
 from inferbench.adapters.storage.study_revision_store import SqliteStudyRevisionStore
@@ -195,15 +195,21 @@ class ControlPlaneService:
             known_profiles=frozenset(BUILTIN_PROFILES) | frozenset(DEPRECATED_PROFILE_ALIASES),
             deprecated_profile_aliases=DEPRECATED_PROFILE_ALIASES,
         )
-        self.mirror_repo = SqliteMirrorRepo(self.db_path)
+        self.mirror_repo = SqliteMirrorStageRepo(self.db_path, write_lock=self.repo.write_lock)
+        self.mirror_store = SqliteOfflineSnapshotStore(
+            catalog_db_path=self.db_path,
+            state_dir=self.state_dir,
+        )
         self.mirror_exporter = build_export_mirror_use_case(
             self.repo,
             artifact_root=self.artifacts_dir,
             telemetry_db_path=self.telemetry_db_path,
+            service_repo=self.service_repo,
         )
         self.mirror_importer = build_import_mirror_use_case(
             self.repo,
             self.mirror_repo,
+            self.mirror_store,
             artifact_root=self.artifacts_dir,
             telemetry_db_path=self.telemetry_db_path,
         )
@@ -719,7 +725,7 @@ class ControlPlaneService:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
-        active_batch = self.mirror_repo.get_active_batch()
+        active_batch = self.mirror_store.get_active_snapshot()
         info: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
@@ -2650,6 +2656,10 @@ class ControlPlaneService:
         exp = self.repo.get_experiment(experiment_id)
         if exp is None:
             raise KeyError(f"Experiment not found: {experiment_id}")
+        if str(exp.origin or "local") == "imported":
+            raise ValueError(
+                f"Imported experiment {experiment_id} is read-only for offline analysis and cannot be aborted"
+            )
         self._require_experiment_control(exp, principal, action="abort")
         if exp.status == ExperimentStatus.ABORTED:
             return exp.to_dict()
@@ -2790,6 +2800,10 @@ class ControlPlaneService:
                 return None
             return int(v)
 
+        sensitivity_mode = str(payload.get("sensitivity_mode") or "internal_raw").strip().lower()
+        if sensitivity_mode not in ("internal_raw", "redacted"):
+            raise MirrorValidationError(f"Unsupported sensitivity_mode: {sensitivity_mode!r}")
+
         return MirrorExportScope(
             mode=mode,
             profile=profile,
@@ -2814,6 +2828,9 @@ class ControlPlaneService:
             include_instance_wide_table=bool(payload.get("include_instance_wide_table", True)),
             auto_redact=bool(payload.get("auto_redact", True)),
             max_rate_gap_sec=float(payload.get("max_rate_gap_sec") or 120.0),
+            sensitivity_mode=sensitivity_mode,
+            include_offline_nodes=bool(payload.get("include_offline_nodes", False)),
+            include_stale_services=bool(payload.get("include_stale_services", False)),
         )
 
     def preview_mirror_export(self, payload: Mapping[str, Any]) -> dict[str, Any]:
@@ -2998,19 +3015,14 @@ class ControlPlaneService:
         staged_token: str,
         *,
         conflict_policy: str = "skip",
-        restore_cluster_state: bool = True,
-        restore_metrics: bool = True,
-        auto_analyze: bool = True,
         actor: ActorKind = ActorKind.HUMAN,
+        imported_by: str = "human",
     ) -> dict[str, Any]:
         result = self.mirror_importer.commit_staged(
             staged_token,
             conflict_policy=conflict_policy,
-            restore_cluster_state=restore_cluster_state,
-            restore_metrics=restore_metrics,
-            auto_analyze=auto_analyze,
             runtime_mode=self.runtime_mode,
-            actor=actor,
+            imported_by=imported_by or actor.value,
         )
         payload = result.to_dict()
         self._publish_event(
@@ -3067,7 +3079,7 @@ class ControlPlaneService:
                     }
                 )
         if eff_kind in ("all", "import"):
-            for batch in self.mirror_repo.list_batches(limit=cap, offset=0):
+            for batch in self.mirror_store.list_snapshots()[:cap]:
                 bid = str(batch.get("batch_id") or "")
                 items.append(
                     {
@@ -3088,13 +3100,13 @@ class ControlPlaneService:
                         "sha256": str(batch.get("archive_sha256") or ""),
                         "download_url": "",
                         "domains": list(batch.get("domains") or ()),
-                        "counts": dict((batch.get("summary") or {}).get("counts") or {}),
+                        "counts": dict(batch.get("counts") or batch.get("summary") or {}),
                         "is_active": bool(batch.get("is_active")),
                     }
                 )
         items.sort(key=lambda r: str(r.get("updated_at") or r.get("started_at") or ""), reverse=True)
         sliced = items[:cap]
-        active = self.mirror_repo.get_active_batch()
+        active = self.mirror_store.get_active_snapshot()
         return {
             "items": sliced,
             "count": len(sliced),
@@ -3102,8 +3114,11 @@ class ControlPlaneService:
         }
 
     def list_mirror_batches(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
-        batches = self.mirror_repo.list_batches(limit=limit, offset=offset)
-        active = self.mirror_repo.get_active_batch()
+        cap = max(1, min(200, int(limit)))
+        start = max(0, int(offset))
+        all_batches = self.mirror_store.list_snapshots()
+        batches = all_batches[start : start + cap]
+        active = self.mirror_store.get_active_snapshot()
         return {
             "items": batches,
             "batches": batches,
@@ -3112,30 +3127,18 @@ class ControlPlaneService:
         }
 
     def get_mirror_batch(self, batch_id: str) -> dict[str, Any]:
-        batch = self.mirror_repo.get_batch(batch_id)
-        if batch is None:
-            raise KeyError(f"Mirror batch not found: {batch_id}")
-        return batch
+        return self.mirror_store.get_snapshot(batch_id)
 
     def activate_mirror_batch(self, batch_id: str) -> dict[str, Any]:
-        batch = self.mirror_repo.activate_batch(batch_id)
+        batch = self.mirror_store.set_active_snapshot(batch_id)
         self._publish_event({"type": "mirror_batch_activated", "batch_id": batch_id})
         return batch
 
     def delete_mirror_batch(self, batch_id: str) -> dict[str, Any]:
-        import shutil
-
-        batch = self.mirror_repo.delete_batch(batch_id)
-        art_dir = str(batch.get("artifact_dir") or "").strip()
-        if art_dir:
-            try:
-                target = Path(art_dir).resolve()
-                mirrors_root = (self.artifacts_dir / "_mirrors").resolve()
-                alt_root = (self.artifacts_dir / "mirrors").resolve()
-                if (target.is_relative_to(mirrors_root) or target.is_relative_to(alt_root)) and target.is_dir():
-                    shutil.rmtree(target, ignore_errors=True)
-            except OSError:
-                pass
+        self.mirror_store.get_snapshot(batch_id)
+        self.repo.delete_imported_for_mirror_batch(batch_id)
+        self.study_repo.delete_imported_for_mirror_batch(batch_id)
+        self.mirror_store.delete_snapshot(batch_id)
         self._publish_event({"type": "mirror_batch_deleted", "batch_id": batch_id})
         return {"deleted": True, "batch_id": batch_id}
 
@@ -3153,13 +3156,12 @@ class ControlPlaneService:
         page: int = 1,
         page_size: int = 50,
     ) -> dict[str, Any]:
-        if self.mirror_repo.get_batch(batch_id) is None:
-            raise KeyError(f"Mirror batch not found: {batch_id}")
+        self.mirror_store.get_snapshot(batch_id)
         if sort:
             sort_spec = str(sort).strip()
         else:
             sort_spec = f"{sort_by}:{sort_dir}" if ":" not in str(sort_by or "") else str(sort_by)
-        return self.mirror_repo.query_instance_metrics(
+        return self.mirror_store.query_instance_metrics(
             batch_id,
             service_id=service_id,
             node_id=node_id,
@@ -3182,14 +3184,9 @@ class ControlPlaneService:
         to_ns: int | None = None,
         max_points: int = 300,
     ) -> dict[str, Any]:
-        batch = self.mirror_repo.get_batch(batch_id)
-        if batch is None:
-            raise KeyError(f"Mirror batch not found: {batch_id}")
-        art_dir = Path(str(batch.get("artifact_dir") or ""))
-        wide_gz = art_dir / "metrics" / "instance_metrics_wide.jsonl.gz"
-        points = query_series_from_wide_gz(
-            wide_gz,
-            instance_id=instance_id,
+        return self.mirror_store.query_instance_series(
+            batch_id,
+            instance_id,
             service_id=service_id,
             node_id=node_id,
             role=role,
@@ -3197,12 +3194,49 @@ class ControlPlaneService:
             to_ns=to_ns,
             max_points=max_points,
         )
-        return {
-            "batch_id": batch_id,
-            "instance_id": instance_id,
-            "service_id": service_id,
-            "node_id": node_id,
-            "role": role,
-            "count": len(points),
-            "points": points,
-        }
+
+    # --- Read-only isolated mirror queries (single /v1/mirrors namespace) ---
+
+    def mirror_overview(self, batch_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_overview(batch_id)
+
+    def mirror_nodes(self, batch_id: str) -> list[dict[str, Any]]:
+        return self.mirror_store.list_nodes(batch_id)
+
+    def mirror_node_observability(self, batch_id: str, node_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_node_observability(batch_id, node_id)
+
+    def mirror_node_telemetry(self, batch_id: str, node_id: str, **kwargs: Any) -> dict[str, Any]:
+        return self.mirror_store.query_node_telemetry(batch_id, node_id, **kwargs)
+
+    def mirror_services(self, batch_id: str) -> list[dict[str, Any]]:
+        return self.mirror_store.list_services(batch_id)
+
+    def mirror_service(self, batch_id: str, service_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_service(batch_id, service_id)
+
+    def mirror_service_telemetry(self, batch_id: str, service_id: str, **kwargs: Any) -> dict[str, Any]:
+        return self.mirror_store.query_service_telemetry(batch_id, service_id, **kwargs)
+
+    def mirror_global_topology(self, batch_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_global_topology(batch_id)
+
+    def mirror_node_topology(self, batch_id: str, node_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_node_topology(batch_id, node_id)
+
+    def mirror_topology_changes(self, batch_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.mirror_store.list_topology_changes(batch_id, **kwargs)
+
+    def mirror_events(self, batch_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.mirror_store.list_events(batch_id, **kwargs)
+
+    def mirror_linked_experiments(self, batch_id: str, **kwargs: Any) -> list[dict[str, Any]]:
+        return self.mirror_store.list_linked_experiments(batch_id, **kwargs)
+
+    def compare_mirror_batches(self, left_id: str, right_id: str) -> dict[str, Any]:
+        return self.mirror_store.compare_snapshots(left_id, right_id)
+
+    def update_mirror_batch(
+        self, batch_id: str, *, display_name: str | None = None, notes: str | None = None
+    ) -> dict[str, Any]:
+        return self.mirror_store.update_snapshot_meta(batch_id, display_name=display_name, notes=notes)

@@ -328,7 +328,7 @@ function renderDetail(data) {
   }
   btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-clone="1">' + iconSvg("ic-clone", "ui-icon--xs") + '<span class="btn-label">复用配置新建</span></button>');
   if (latestRun) {
-    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验快照</span></button>');
+    btns.push('<button class="btn btn--secondary btn--small" type="button" data-drawer-export="' + esc(expId) + '">' + iconSvg("ic-download", "ui-icon--xs") + '<span class="btn-label">导出本实验镜像</span></button>');
   }
   if (imported) {
     btns.push('<span class="detail-readonly-note">外部导入快照（离线只读分析，不可在本机直接启动）</span>');
@@ -744,7 +744,7 @@ function wireRunsEvents() {
     const cl = el.closest("[data-drawer-clone]");
     if (cl && lastDetailData) { cloneExperimentToCompose(lastDetailData); return; }
     const ex = el.closest("[data-drawer-export]");
-    if (ex) void handleExport([ex.getAttribute("data-drawer-export")], ui.detailExportStatus, ex);
+    if (ex) { const eid = ex.getAttribute("data-drawer-export") || ""; if (typeof navigateToOffline === "function") navigateToOffline({ tab: "export", mode: "experiments", exp_ids: eid }); }
   });
   ui.detailStages.addEventListener("click", (ev) => {
     const btn = ev.target instanceof Element ? ev.target.closest("[data-stages-toggle-all]") : null;

@@ -185,14 +185,14 @@ if BaseModel is not None:
         metrics_granularity: str = "auto"
         include_instance_wide_table: bool = True
         auto_redact: bool = True
+        sensitivity_mode: str = "internal_raw"
+        include_offline_nodes: bool = False
+        include_stale_services: bool = False
         dry_run: bool = False
 
     class MirrorImportCommitRequest(BaseModel):
         staged_token: str
         conflict_policy: str = "skip"
-        restore_cluster_state: bool = True
-        restore_metrics: bool = True
-        auto_analyze: bool = True
 
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]

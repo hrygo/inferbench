@@ -46,8 +46,12 @@ ANALYSIS_BUNDLE_ALLOWLIST: tuple[str, ...] = (
     "docs/architecture/inference-optimization/intel-baseline.json",
     "docs/architecture/inference-optimization/intel-baseline-cases.csv",
     "docs/architecture/inference-optimization/specs/1221",
+    ".agents/AGENTS.md",
     ".agents/skills/inferbench-analysis",
+    ".agents/skills/inferbench-loadgen",
+    ".agents/skills/inferbench-observability",
     ".agents/skills/inferbench-qa",
+    ".agents/skills/inferbench-topology",
 )
 
 _LAUNCHER = """#!/usr/bin/env bash
@@ -381,8 +385,12 @@ launchd/systemd integration.
             "bin/inferbench",
             "runtime/bin/python3",
             "deploy/k8s/verify-k8s.sh",
+            ".agents/AGENTS.md",
             ".agents/skills/inferbench-analysis/SKILL.md",
+            ".agents/skills/inferbench-loadgen/SKILL.md",
+            ".agents/skills/inferbench-observability/SKILL.md",
             ".agents/skills/inferbench-qa/SKILL.md",
+            ".agents/skills/inferbench-topology/SKILL.md",
             "inferbench/adapters/ledger/publication_bridge.py",
             "inferbench/interfaces/cli/cmd_evidence.py",
         }

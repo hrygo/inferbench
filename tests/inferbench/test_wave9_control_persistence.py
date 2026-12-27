@@ -154,7 +154,7 @@ class TestWave9ControlPersistence(unittest.TestCase):
             # Simulate process restart with a brand new ControlPlaneService on same state_dir
             svc2 = ControlPlaneService(state_dir=state_dir)
             reloaded_job = svc2.get_job(job["job_id"])
-            reloaded_export = svc2.get_mirror_export(exp_rec["export_id"])
+            reloaded_export = svc2.get_export(exp_rec["export_id"])
             self.assertEqual(reloaded_job["experiment_id"], exp_id)
             self.assertEqual(reloaded_export["filename"], exp_rec["filename"])
 

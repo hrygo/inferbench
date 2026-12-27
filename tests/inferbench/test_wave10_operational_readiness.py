@@ -5,7 +5,6 @@ from __future__ import annotations
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Any
 
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
@@ -42,7 +41,7 @@ class TestWave10OperationalReadiness(unittest.TestCase):
         import tarfile
 
         from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
-        from inferbench.interfaces.cli.control_client import ControlPlaneHttpClient
+        from inferbench.interfaces.cli.client_env import MinimalControlClient
         from inferbench.interfaces.cli.main import main as cli_main
 
         repo_root = Path(__file__).resolve().parents[2]
@@ -58,7 +57,7 @@ class TestWave10OperationalReadiness(unittest.TestCase):
             old_url = os.environ.pop("INFERBENCH_CONTROL_URL", None)
             old_tok = os.environ.pop("INFERBENCH_CLUSTER_TOKEN", None)
             try:
-                client = ControlPlaneHttpClient(env_file=env_file)
+                client = MinimalControlClient(env_file=env_file)
                 self.assertEqual(client.base_url, f"http://{ctrl_host}:8800")
                 self.assertEqual(client.cluster_token, "tok_auto_99")
             finally:
@@ -134,7 +133,6 @@ class TestWave10OperationalReadiness(unittest.TestCase):
         from inferbench.application.fleet import FleetService
         from inferbench.application.presets import PRESET_NAMES, build_preset_spec
         from inferbench.domain.models import NodeStatus
-        from inferbench.interfaces.cli.control_client import ControlApiError, ControlPlaneHttpClient
         from inferbench.interfaces.cli.main import main as cli_main
 
         repo_root = Path(__file__).resolve().parents[2]
@@ -187,71 +185,13 @@ class TestWave10OperationalReadiness(unittest.TestCase):
             self.assertEqual(rc, 0)
             self.assertEqual(len(json.loads(spec_out.read_text(encoding="utf-8"))["stages"]), 3)
 
-            # 3. Unattended run_e2e_unattended loop (preflight -> confirm -> chunked wait + transient 502 retry -> export -> download)
-            class _FakeUnattendedClient(ControlPlaneHttpClient):
-                def __init__(self) -> None:
-                    ctrl_host = "203.0.113.230"
-                    self.base_url = f"http://{ctrl_host}:8800"
-                    self.cluster_token = "tok"
-                    self.actor = "dsh_agent"
-                    self.timeout_sec = 30.0
-                    self.wait_calls = 0
-                    self.export_polls = 0
-
-                def collect_preflight(self, node_id: str) -> dict[str, Any]:
-                    return {"node_id": node_id, "archive": f"s0_{node_id}_raw.tar.gz"}
-
-                def confirm_experiment(self, experiment_id: str, *, expected_version: int, idempotency_key: str) -> dict[str, Any]:
-                    return {"experiment_id": experiment_id, "job_id": "job_auto_1", "status": "running"}
-
-                def wait_job(self, job_id: str, *, max_wait: float = 90.0) -> dict[str, Any]:
-                    self.wait_calls += 1
-                    if self.wait_calls == 1:
-                        return {"job_id": job_id, "status": "running"}
-                    if self.wait_calls == 2:
-                        raise ControlApiError(502, "transient gateway blip")
-                    return {"job_id": job_id, "run_id": "run_auto_1", "status": "completed"}
-
-                def get_run(self, run_id: str) -> dict[str, Any]:
-                    return {"run": {"run_id": run_id, "summary": {"overall_verdict": "PASS"}}}
-
-                def create_export(self, payload: dict[str, Any], *, async_mode: bool = False) -> dict[str, Any]:
-                    return {"export_id": "exp_pkg_1", "status": "running", "filename": "handback_auto.tar.gz"}
-
-                def get_export(self, export_id: str) -> dict[str, Any]:
-                    self.export_polls += 1
-                    return {"export_id": export_id, "status": "completed", "filename": "handback_auto.tar.gz"}
-
-                def download_export(self, export_id: str, output_path: Path) -> Path:
-                    output_path.parent.mkdir(parents=True, exist_ok=True)
-                    output_path.write_bytes(b"fake-tar-gz")
-                    return output_path
-
-            fake = _FakeUnattendedClient()
-            res = fake.run_e2e_unattended(
-                experiment_id="exp_auto_1",
-                expected_version=1,
-                idempotency_key="idem_auto_1",
-                preflight_nodes=("node-4",),
-                output_dir=root / "handback",
-                chunk_wait_sec=10.0,
-                export_poll_interval_sec=0.05,
-            )
-            self.assertEqual(res["status"], "completed")
-            self.assertEqual(res["overall_verdict"], "PASS")
-            self.assertEqual(fake.wait_calls, 3)
-            self.assertTrue(Path(res["bundle_path"]).is_file())
-            self.assertIn("analyze --archive", res["offline_analyze_cmd"])
-            self.assertNotIn("--ingest-ledger", res["offline_analyze_cmd"])
-
-            # 4. Agent Skills & tool_contract.json closed-loop alignment
+            # 3. Agent Skills & tool_contract.json HTTP-first closed-loop alignment
             contract = json.loads((repo_root / "inferbench" / "interfaces" / "dsh_skills" / "tool_contract.json").read_text(encoding="utf-8"))
             self.assertEqual(contract.get("client_env_autoload"), "/etc/inferbench/dsh-client.env")
-            self.assertTrue(any("run-e2e" in h for h in contract.get("cli_ootb_helpers", [])))
+            self.assertNotIn("cli_wrapper", contract)
             op_skill = (repo_root / ".agents" / "skills" / "inferbench-operator" / "SKILL.md").read_text(encoding="utf-8")
             self.assertIn("inferbench doctor", op_skill)
-            self.assertIn("inferbench init-spec", op_skill)
-            self.assertIn("inferbench api run-e2e", op_skill)
+            self.assertIn("/v1/experiments/<exp_id>/confirm", op_skill)
 
     def test_audit_regressions_job_status_presets_stale_plan_and_quickstart_flags(self) -> None:
         import tarfile
@@ -311,8 +251,9 @@ class TestWave10OperationalReadiness(unittest.TestCase):
                 assert qs_member is not None
                 qs = qs_member.read().decode("utf-8")
                 self.assertIn("--archive handback.tar.gz --output-dir", qs)
-                self.assertIn("--experiment-id <EXP_ID>", qs)
-                self.assertIn("inferbench api run-e2e", qs)
+                self.assertIn("/v1/experiments/plan", qs)
+                self.assertIn("/v1/mirrors/export?async=true", qs)
+                self.assertNotIn("inferbench api ", qs)
                 self.assertNotIn("--bundle", qs)
                 self.assertNotIn("--experiment-ids", qs)
 

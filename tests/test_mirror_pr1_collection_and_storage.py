@@ -14,7 +14,8 @@ from inferbench.adapters.collectors.engine_prom import (
     parse_prometheus_text,
 )
 from inferbench.adapters.collectors.telemetry_assembly import build_telemetry_sample
-from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
+from inferbench.adapters.storage.mirror_stage_repo import SqliteMirrorStageRepo
+from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnapshotStore
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.adapters.storage.telemetry_sqlite import SqliteTelemetryStore
 from inferbench.domain.models import CardTelemetry, Vendor
@@ -117,44 +118,28 @@ def test_u01_aggregate_preserves_per_endpoint_and_telemetry_store_roundtrip(tmp_
 def test_migration_008_single_active_index_and_zombie_recovery(tmp_path: Path) -> None:
     db_path = tmp_path / "control.db"
     exp_repo = SqliteExperimentRepo(db_path)
-    mirror_repo = SqliteMirrorRepo(db_path, write_lock=exp_repo.write_lock)
+    stage_repo = SqliteMirrorStageRepo(db_path, write_lock=exp_repo.write_lock)
+    store = SqliteOfflineSnapshotStore(catalog_db_path=db_path, state_dir=tmp_path)
 
     now = datetime.now(timezone.utc)
     now_iso = now.isoformat(timespec="seconds")
 
-    # Insert two batches; activating second must switch cleanly, and direct double-active fails
-    with mirror_repo._connect() as conn:
-        mirror_repo.insert_batch(
-            conn,
-            {"batch_id": "b1", "archive_sha256": "sha1", "imported_at": now_iso},
-            activate=True,
+    # Partial unique index enforces at most one active offline mirror batch.
+    with exp_repo._connect() as conn:
+        conn.execute(
+            "INSERT INTO offline_snapshots (snapshot_id, display_name, archive_sha256, db_relpath, imported_at, is_active) "
+            "VALUES ('b1', 'b1', 'sha1', 'offline_snapshots/b1/mirror.db', ?, 1)", (now_iso,)
         )
-        mirror_repo.insert_batch(
-            conn,
-            {"batch_id": "b2", "archive_sha256": "sha2", "imported_at": now_iso},
-            activate=False,
+        conn.execute(
+            "INSERT INTO offline_snapshots (snapshot_id, display_name, archive_sha256, db_relpath, imported_at, is_active) "
+            "VALUES ('b2', 'b2', 'sha2', 'offline_snapshots/b2/mirror.db', ?, 0)", (now_iso,)
         )
         with pytest.raises(sqlite3.IntegrityError):
-            conn.execute("UPDATE mirror_batches SET is_active = 1 WHERE batch_id = 'b2'")
+            conn.execute("UPDATE offline_snapshots SET is_active = 1 WHERE snapshot_id = 'b2'")
 
-    switched = mirror_repo.activate_batch("b2")
-    assert switched["is_active"] is True
-    assert mirror_repo.get_batch("b1")["is_active"] is False
-
-    # Verify default card_ownership = 'node_fallback' and sort whitelist validation
-    with mirror_repo._connect() as conn:
-        conn.execute(
-            "INSERT INTO mirror_instance_metrics_summary (batch_id, service_id, instance_id, node_id, role) "
-            "VALUES ('b2', 'svc-1', 'inst-1', 'node-1', 'decode')"
-        )
-    page = mirror_repo.query_instance_metrics("b2", page=1, page_size=50, sort="hbm_pct_peak:desc")
-    assert page["total"] == 1
-    assert page["items"][0]["card_ownership"] == "node_fallback"
-
-    with pytest.raises(ValueError):
-        mirror_repo.query_instance_metrics("b2", page_size=201)
-    with pytest.raises(ValueError):
-        mirror_repo.query_instance_metrics("b2", sort="invalid_col:desc")
+    store.set_active_snapshot("b2")
+    assert store.get_snapshot("b2")["is_active"] is True
+    assert store.get_snapshot("b1")["is_active"] is False
 
     # Startup zombie recovery: control_exports 'running' + mirror_import_stages 'committing' + orphan file
     exp_repo.upsert_export("exp-zombie", {"export_id": "exp-zombie", "status": "running"}, updated_at=now_iso)
@@ -166,27 +151,20 @@ def test_migration_008_single_active_index_and_zombie_recovery(tmp_path: Path) -
     for f in (valid_file, expired_file, orphan_file):
         f.write_bytes(b"stub")
 
-    mirror_repo.create_stage(
-        staged_token="tok-valid",
-        archive_sha256="s1",
-        filename="a.tar.gz",
-        file_path=str(valid_file),
-        size_bytes=4,
+    stage_repo.create_stage(
+        staged_token="tok-valid", archive_sha256="s1", filename="a.tar.gz",
+        file_path=str(valid_file), size_bytes=4,
         expires_at=(now + timedelta(minutes=20)).isoformat(timespec="seconds"),
     )
-    mirror_repo.update_stage_status("tok-valid", status="committing")
-
-    mirror_repo.create_stage(
-        staged_token="tok-expired",
-        archive_sha256="s2",
-        filename="b.tar.gz",
-        file_path=str(expired_file),
-        size_bytes=4,
+    stage_repo.update_stage_status("tok-valid", status="committing")
+    stage_repo.create_stage(
+        staged_token="tok-expired", archive_sha256="s2", filename="b.tar.gz",
+        file_path=str(expired_file), size_bytes=4,
         expires_at=(now - timedelta(minutes=5)).isoformat(timespec="seconds"),
     )
-    mirror_repo.update_stage_status("tok-expired", status="committing")
+    stage_repo.update_stage_status("tok-expired", status="committing")
 
-    stats = mirror_repo.recover_zombie_tasks(staging_dir=staging_dir, now_iso=now_iso)
+    stats = stage_repo.recover_zombie_tasks(staging_dir=staging_dir, now_iso=now_iso)
     assert stats["reconciled_exports"] == 1
     assert stats["reverted_stages"] == 1
     assert stats["expired_stages"] == 1
@@ -195,8 +173,8 @@ def test_migration_008_single_active_index_and_zombie_recovery(tmp_path: Path) -
     exp_rec = exp_repo.get_export("exp-zombie")
     assert exp_rec["status"] == "failed"
     assert exp_rec["error_code"] == "SERVER_RESTARTED"
-    assert mirror_repo.get_stage("tok-valid")["status"] == "staged"
+    assert stage_repo.get_stage("tok-valid")["status"] == "staged"
     assert valid_file.exists()
-    assert mirror_repo.get_stage("tok-expired")["status"] == "expired"
+    assert stage_repo.get_stage("tok-expired")["status"] == "expired"
     assert not expired_file.exists()
     assert not orphan_file.exists()

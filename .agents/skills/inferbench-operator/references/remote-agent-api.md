@@ -66,14 +66,25 @@ curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
 # 4) 防黑洞等待（单次 <=95s；单回合累计轮询 <=100s）
 curl -sS -H "$AUTH" "$BASE/v1/jobs/<job_id>/wait?max_wait=90"
 
-# 5) 异步导出并下载 inferbench.mirror.v2 脱敏镜像包
-curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
-  -d '{"experiment_ids":["<exp_id>"]}' "$BASE/v1/mirrors/export?async=true"
+# 5) 异步导出并下载统一离线镜像（inferbench.mirror.v2）
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" -H "Content-Type: application/json" \
+  -d '{"mode":"experiments","experiment_ids":["<exp_id>"]}' "$BASE/v1/mirrors/export?async=true"
 curl -sS -H "$AUTH" "$BASE/v1/mirrors/exports/<export_id>"
 curl -sS -H "$AUTH" -OJ "$BASE/v1/mirrors/exports/<export_id>/download"
+
+# 6) Upload-Once 暂存导入（单次上传原始字节流，必须 --data-binary）→ 提交 → 隔离只读分析与对比
+curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/octet-stream" \
+  --data-binary @./mirror.tar.gz \
+  "$BASE/v1/mirrors/import/stage?filename=mirror.tar.gz"
+curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
+  -d '{"staged_token":"<staged_token>","conflict_policy":"skip"}' \
+  "$BASE/v1/mirrors/import/commit"
+curl -sS -H "$AUTH" "$BASE/v1/mirrors/batches/<batch_id>/overview"
+curl -sS -H "$AUTH" "$BASE/v1/mirrors/compare?left=<batch_left>&right=<batch_right>"
 ```
 
-异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。
+异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）；离线镜像批次激活/删除（`POST .../activate`、`DELETE /v1/mirrors/batches/<batch_id>`）仅限导入者或管理员。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。
 
 ## 4. 冲突与错误语义
 
@@ -87,4 +98,4 @@ curl -sS -H "$AUTH" -OJ "$BASE/v1/mirrors/exports/<export_id>/download"
 
 - 远程访问请走 HTTPS 反向代理或受信内网/VPN；不要在聊天、URL、日志中暴露 Token 或 SSH 密码（SSE 只用短期票据）。
 - `/v1/nodes/ssh-test` 与 `/v1/nodes/deploy-agent` 的 `ssh_password` 位于请求体；明文 HTTP 仅限受信本机/内网使用。
-- 本地已安装 CLI 时，`inferbench api ...` 仍是等价快捷方式（优先级：`--token-file` / `--cluster-token`（兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量））。共享 `dsh-client.env` 不再包含管理员 Token；管理员调用建议 `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api ...` 或 `--token-file`。
+- 所有控制面操作统一通过 Remote HTTP API + 包内 `tool_contract.json` 发起（`inferbench api` CLI 包装层已移除）。共享 `dsh-client.env` 不再包含管理员 Token；管理员操作仅使用管理员个人 Token（`is_admin=true`）或进程环境 `INFERBENCH_CLUSTER_TOKEN`。

@@ -88,7 +88,7 @@ class TestWave6Hardening(unittest.TestCase):
             import time
 
             for _ in range(50):
-                cur = svc.get_mirror_export(exp_job["export_id"])
+                cur = svc.get_export(exp_job["export_id"])
                 if cur["status"] in ("completed", "failed"):
                     break
                 time.sleep(0.05)

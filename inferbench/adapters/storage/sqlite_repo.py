@@ -132,6 +132,8 @@ class SqliteExperimentRepo:
             self._ensure_column(conn, "leases", "experiment_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "control_jobs", "study_id", "TEXT NOT NULL DEFAULT ''")
             self._ensure_column(conn, "nodes", "draining_rollout_id", "TEXT NOT NULL DEFAULT ''")
+            self._ensure_column(conn, "studies", "origin", "TEXT NOT NULL DEFAULT 'local'")
+            self._ensure_column(conn, "studies", "mirror_batch_id", "TEXT NOT NULL DEFAULT ''")
 
     @staticmethod
     def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
@@ -198,6 +200,31 @@ class SqliteExperimentRepo:
             conn.execute("DELETE FROM plan_targets WHERE node_id = ?", (node_id,))
             cur = conn.execute("DELETE FROM nodes WHERE node_id = ?", (node_id,))
             return cur.rowcount > 0
+
+    def delete_imported_for_mirror_batch(self, batch_id: str) -> list[str]:
+        """Cascade-delete read-only imported experiments/runs linked to one deleted mirror batch."""
+        with self._write_lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT experiment_id, import_meta_json FROM experiments WHERE origin = 'imported'"
+            ).fetchall()
+            matched: list[str] = []
+            for row in rows:
+                try:
+                    meta = json.loads(row["import_meta_json"] or "{}")
+                except (TypeError, ValueError):
+                    meta = {}
+                if isinstance(meta, dict) and str(meta.get("mirror_batch_id") or "") == batch_id:
+                    matched.append(str(row["experiment_id"]))
+            for experiment_id in matched:
+                conn.execute(
+                    "DELETE FROM run_stages WHERE run_id IN (SELECT run_id FROM runs WHERE experiment_id = ?)",
+                    (experiment_id,),
+                )
+                conn.execute("DELETE FROM runs WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM plan_targets WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM experiment_plans WHERE experiment_id = ?", (experiment_id,))
+                conn.execute("DELETE FROM experiments WHERE experiment_id = ?", (experiment_id,))
+        return matched
 
     def acquire_node_draining_rollout(self, node_id: str, rollout_id: str) -> bool:
         """Atomically reserve a node for draining by one rollout."""

@@ -81,6 +81,8 @@ def test_e03_sticky_banner_instance_metrics_pagination_mobile_tabbar_and_clean_r
     series expand, mobile tabbar <= 5 tabs, and zero standalone import/export buttons on runs top bar."""
     html = _read_ui("index.html")
     offline_js = _read_ui("app-offline.js")
+    metrics_js = _read_ui("app-offline-metrics.js")
+    readonly_js = _read_ui("app-offline-readonly.js")
 
     # 1. Sticky Mirror Banner + batch switcher
     assert 'id="mirror-context-banner"' in html
@@ -93,9 +95,13 @@ def test_e03_sticky_banner_instance_metrics_pagination_mobile_tabbar_and_clean_r
     assert 'id="btn-offline-metrics-prev"' in html
     assert 'id="btn-offline-metrics-next"' in html
     assert '/metrics/instances?' in offline_js
-    assert '/series?' in offline_js
-    assert 'buildSparklineSvg' in offline_js
-    assert 'data-expand-instance' in offline_js
+    assert '/series?' in metrics_js
+    assert 'buildSparklineSvg' in metrics_js
+    assert 'data-expand-instance' in metrics_js
+    # Centralized read-only views live inside the single #offline workspace.
+    for token in ('data-offline-detail-tab="nodes"', 'data-offline-detail-tab="services"', 'data-offline-detail-tab="topology"', 'data-offline-detail-tab="compare"', 'id="offline-nodes-table-body"', 'id="offline-services-table-body"', 'id="offline-topology-content"', 'id="offline-compare-result"'):
+        assert token in html, token
+    assert 'wireOfflineReadonlyUi' in readonly_js
 
     # 3. Mobile tabbar has <= 5 tabs and includes offline
     m = re.search(r'<nav class="mobile-tabbar"[^>]*>(.*?)</nav>', html, re.S)

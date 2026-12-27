@@ -9,7 +9,7 @@ inferbench/
   domain/         纯领域：模型、策略、协议、计算器（不依赖框架与 I/O）
   ports/          结构性 Protocol：storage / transport / collector / loadgen / runner / analysis / export
   application/    用例：FleetService、PlanExperimentUseCase、AutonomousRunUseCase、AnalyzeBundleUseCase、原子实验目录
-  adapters/       实现：控制/证据 SQLite、HTTP transport、Hygon/Ascend 采集器、httpx 与外部引擎、handback 导出、证据 Vault/Warehouse、分析、离线包、v2 发布桥
+  adapters/       实现：控制/证据 SQLite、隔离镜像库、HTTP transport、Hygon/Ascend 采集器、httpx 与外部引擎、统一离线镜像导出/导入、证据 Vault/Warehouse、分析、离线包、v2 发布桥
   interfaces/     CLI、Control API（HTTP/SSE）、Node Agent API、Web UI、Agent 工具契约
 ```
 
@@ -21,8 +21,8 @@ inferbench/
 2. **规划**：`POST /v1/experiments/plan` 校验 `ExperimentSpec`（stage、profile、engine、load_mode、target_urls、concurrency 等），冻结为不可变 `ExperimentPlan`（带 SHA-256 checksum），创建 `DRAFT` 实验与 `resource_version`。
 3. **人工确认**：`POST /v1/experiments/{id}/confirm` 必须携带 `If-Match`（对应 `resource_version`）与 `Idempotency-Key`，并带 `X-Actor` 作者。确认动作将实验推进为 `CONFIRMED`/`RUNNING`，提交后台 job；同一幂等键重放不会重复执行。
 4. **无人值守执行**：`AutonomousRunUseCase` 按阶段推进：获取独占租约 → 预检 → 发压 → 采样遥测 → 归一化 → 门禁判定 → 重试/熔断/终止。租约到期由看门狗回收并释放遗留进程组。
-5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
-6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并支持导出脱敏分析包（`handback_v2`）交由他人独立分析。`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
+5. **导出与离线镜像**：`POST /v1/mirrors/export` 以单一 `inferbench.mirror.v2` 格式流式导出集群态势、遥测、分实例指标、实验/Study 与预检证据；`/v1/mirrors/import/stage` + `/commit` 以 Upload-Once 原子导入到每批次独立的只读 `mirror.db`，不写入生产节点/服务/拓扑/遥测表；导入的实验与 Study 以只读 `origin=imported` 记录关联批次。
+6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并对 `inferbench.mirror.v2` 归档提供只读分析、双批次对比与证据入库；`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
 7. **多臂 Study**：`/v1/studies` 与 `inferbench study ...` 支持声明式 Track/Wave/Arm 规格、静态校验、逐臂 Gate-0 Preflight、`WAITING_GATE` 的 `gate_token` 握手与 `auto_resume_if_idle` 稳定指纹轮询、S4 摸顶验证、三态可比性/豁免、Ghost Pareto Overlay、Finals 与两阶段幂等 `seal → publish` / `rollback`。Study 状态机、租约释放、审计与 `study_arm_runs` 持久化由 `application/study_*.py` 与 `adapters/storage/study_sqlite_repo.py` 协作，`routes_studies.py` 负责 HTTP 契约。
 
 **远程 Agent 接入**：Control Plane 通过 `GET /v1/agent/manifest`、`GET /v1/agent/agents-md`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract` 与 `GET /v1/agent/bundle` 分发 Agent Skills 与工具契约。任意具备 HTTP 能力的 Agent 只需 Control Plane 地址与使用者自己的个人 Token（`INFERBENCH_TOKEN`，请求头 `X-Cluster-Token` 或 `Authorization: Bearer`）即可执行，无需本机安装 `inferbench` CLI；控制面按 Token 解析显示名并归属实验创建人、规划占用与租约。管理员与 Control Plane → Node Agent 服务认证继续使用 `INFERBENCH_CLUSTER_TOKEN`。
@@ -149,7 +149,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 离线分析与契约
 
-- `BundleIngestor` 解包 `handback_v2`，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
+- `BundleIngestor` 解包 `inferbench.mirror.v2` 与兼容的旧 `handback_v2` 归档，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
 - `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`（v2.4）：对内置统一 500 题智能题库按 8 个语义维度判分，`intel_score` 为 `round(pass_rate × 100, 2)` 的 0–100 百分制总分（无有效样本时为 `null`），区分 `passed_count` 与 `http_ok_count` 并输出 `coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`、含 `total`/`passed`/`pass_rate` 的 `dimensions`、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`，并对代码题执行固定随机种子的隔离隐藏测试；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
 - `LocalEvidenceVault` 把原始归档与净化内容物理分离：原始字节只进 `quarantine/`，白名单解析、秘密扫描与脱敏后的对象按 SHA-256 进 `vault/`，并提供清单校验。隔离对象不能作为周报或发布引用。
 - `SqliteEvidenceWarehouse` 使用 WAL、外键与 schema 版本，保存摄入批次、逐轮文件身份、原始观测、派生分析、质量结果和不可变修订；同一基名位于不同轮次时不会被折叠。

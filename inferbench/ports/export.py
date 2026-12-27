@@ -72,6 +72,9 @@ class MirrorExportScope:
     include_instance_wide_table: bool = True
     auto_redact: bool = True
     max_rate_gap_sec: float = 120.0
+    sensitivity_mode: str = "internal_raw"  # internal_raw | redacted
+    include_offline_nodes: bool = False
+    include_stale_services: bool = False
 
     def effective_domains(self) -> tuple[str, ...]:
         domains: list[str] = []
@@ -110,6 +113,9 @@ class MirrorExportScope:
             "metrics_granularity": self.metrics_granularity,
             "include_instance_wide_table": self.include_instance_wide_table,
             "auto_redact": self.auto_redact,
+            "sensitivity_mode": self.sensitivity_mode,
+            "include_offline_nodes": self.include_offline_nodes,
+            "include_stale_services": self.include_stale_services,
         }
 
 
@@ -257,10 +263,8 @@ class MirrorImporterPort(Protocol):
         staged_token: str,
         *,
         conflict_policy: str = "skip",
-        restore_cluster_state: bool = True,
-        restore_metrics: bool = True,
-        auto_analyze: bool = True,
         runtime_mode: str = "offline",
+        imported_by: str = "human",
     ) -> MirrorImportResult: ...
 
     def delete_stage(self, staged_token: str) -> None: ...

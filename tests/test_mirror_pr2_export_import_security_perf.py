@@ -30,7 +30,8 @@ from inferbench.adapters.export.cluster_metrics_mirror import (
 from inferbench.adapters.export.mirror_exporter import MirrorExporter
 from inferbench.adapters.export.mirror_importer import MirrorImporter
 from inferbench.adapters.storage.evidence_vault import LocalEvidenceVault
-from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
+from inferbench.adapters.storage.mirror_stage_repo import SqliteMirrorStageRepo
+from inferbench.adapters.storage.offline_snapshot_store import SqliteOfflineSnapshotStore
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.adapters.storage.telemetry_sqlite import SqliteTelemetryStore
 from inferbench.adapters.storage.warehouse_sqlite import SqliteEvidenceWarehouse
@@ -71,7 +72,7 @@ def _seed_online_env(tmp_path: Path, *, telemetry_rows: int = 12, include_secret
     artifacts_dir = tmp_path / "online_artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     repo = SqliteExperimentRepo(db_path)
-    mirror_repo = SqliteMirrorRepo(db_path)
+    mirror_repo = SqliteMirrorStageRepo(db_path, write_lock=repo.write_lock)
     telemetry_store = SqliteTelemetryStore(telemetry_db_path)
 
     now = datetime.now(timezone.utc)
@@ -192,20 +193,30 @@ def _seed_online_env(tmp_path: Path, *, telemetry_rows: int = 12, include_secret
 def _build_offline_importer(tmp_path: Path, **kwargs):
     tmp_path.mkdir(parents=True, exist_ok=True)
     db_path = tmp_path / "offline.db"
-    telemetry_db_path = tmp_path / "offline_telemetry.db"
     artifacts_dir = tmp_path / "offline_artifacts"
     artifacts_dir.mkdir(parents=True, exist_ok=True)
     repo = SqliteExperimentRepo(db_path)
-    mirror_repo = SqliteMirrorRepo(db_path)
-    SqliteTelemetryStore(telemetry_db_path)
+    stage_repo = SqliteMirrorStageRepo(db_path, write_lock=repo.write_lock)
+    store = SqliteOfflineSnapshotStore(catalog_db_path=db_path, state_dir=tmp_path)
+
+    class _BatchCompat:
+        def get_stage(self, token):
+            return stage_repo.get_stage(token)
+        def create_stage(self, **kw):
+            return stage_repo.create_stage(**kw)
+        def update_stage_status(self, *a, **kw):
+            return stage_repo.update_stage_status(*a, **kw)
+        def get_active_batch(self):
+            return store.get_active_snapshot()
+
     importer = MirrorImporter(
         repo,
-        mirror_repo,
+        stage_repo,
+        store,
         artifact_root=artifacts_dir,
-        telemetry_db_path=telemetry_db_path,
         **kwargs,
     )
-    return repo, mirror_repo, importer, artifacts_dir
+    return repo, _BatchCompat(), importer, artifacts_dir
 
 
 def test_u02_exporter_header_first_manifest_last_and_redaction(tmp_path: Path) -> None:

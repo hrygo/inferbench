@@ -23,7 +23,10 @@ from inferbench.adapters.export.cluster_metrics_mirror import (
     collect_cluster_state_payload,
     materialize_instance_metrics_stream,
 )
+from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
+from inferbench.domain.fleet_snapshot import DeterministicAnonymizer, sanitize_telemetry_row
 from inferbench.domain.policies import redact_text, scan_text_for_secrets
+from inferbench.domain.topology import is_conforming_topology_instance
 from inferbench.ports.export import (
     MirrorExportScope,
     MirrorPreviewResult,
@@ -103,11 +106,13 @@ class MirrorExporter:
         *,
         artifact_root: Path,
         telemetry_db_path: Path | None = None,
+        service_repo: Any | None = None,
     ) -> None:
         self._repo = repo
         self._control_db_path = Path(getattr(repo, "db_path", getattr(repo, "_db_path", "")))
         self._artifact_root = Path(artifact_root)
         self._telemetry_db_path = Path(telemetry_db_path) if telemetry_db_path else None
+        self._service_repo = service_repo
 
     def _resolve_metrics_bounds(self, scope: MirrorExportScope) -> tuple[int, int]:
         now_ns = time.time_ns()
@@ -117,6 +122,89 @@ class MirrorExporter:
         else:
             since_ns = _parse_window_ns(scope.metrics_window, until_ns)
         return since_ns, until_ns
+
+    def _filter_cluster_state(
+        self, cluster_state: Mapping[str, Any], scope: MirrorExportScope
+    ) -> dict[str, Any]:
+        state = dict(cluster_state)
+        services = [dict(s) for s in (state.get("services") or []) if isinstance(s, Mapping)]
+        if not scope.include_stale_services:
+            services = [
+                s
+                for s in services
+                if str(s.get("status") or "active").strip().lower() not in ("stale", "archived")
+            ]
+        member_node_ids = {
+            str(m.get("node_id") or "")
+            for s in services
+            for m in (s.get("members") or [])
+            if isinstance(m, Mapping) and m.get("node_id")
+        }
+        nodes = [dict(n) for n in (state.get("nodes") or []) if isinstance(n, Mapping)]
+        if not scope.include_offline_nodes:
+            nodes = [
+                n
+                for n in nodes
+                if str(n.get("status") or "").strip().lower() == "online"
+                or str(n.get("node_id") or "") in member_node_ids
+            ]
+        keep_nodes = {str(n.get("node_id") or "") for n in nodes}
+        for s in services:
+            if isinstance(s.get("members"), list):
+                s["members"] = [
+                    m for m in s["members"]
+                    if not isinstance(m, Mapping) or not m.get("node_id") or str(m.get("node_id")) in keep_nodes
+                ]
+        state["nodes"] = nodes
+        state["services"] = services
+        state["service_members"] = [
+            m for m in (state.get("service_members") or [])
+            if isinstance(m, Mapping) and (not m.get("node_id") or str(m.get("node_id")) in keep_nodes)
+        ]
+        state["node_runtime_snapshots"] = [
+            r for r in (state.get("node_runtime_snapshots") or [])
+            if isinstance(r, Mapping) and str(r.get("node_id") or "") in keep_nodes
+        ]
+        state["node_topologies"] = [
+            t for t in (state.get("node_topologies") or [])
+            if isinstance(t, Mapping) and str(t.get("node_id") or "") in keep_nodes
+        ]
+        global_topology = dict(state.get("global_topology") or {})
+        if isinstance(global_topology.get("instances"), list):
+            global_topology["instances"] = [
+                i for i in global_topology["instances"]
+                if isinstance(i, Mapping)
+                and is_conforming_topology_instance(i)
+                and (not i.get("node_id") or str(i.get("node_id")) in keep_nodes)
+            ]
+        if isinstance(global_topology.get("nodes"), list):
+            global_topology["nodes"] = [
+                n for n in global_topology["nodes"]
+                if str(n.get("node_id") if isinstance(n, Mapping) else n) in keep_nodes
+            ]
+        global_topology["node_count"] = len(nodes)
+        global_topology["service_count"] = len(services)
+        global_topology["member_count"] = len(state["service_members"])
+        state["global_topology"] = global_topology
+        return state
+
+    def _sanitize_telemetry_record(
+        self,
+        row: Mapping[str, Any],
+        *,
+        scope: MirrorExportScope,
+        anonymizer: DeterministicAnonymizer | None,
+        label: str,
+    ) -> dict[str, Any]:
+        clean = sanitize_telemetry_row(row, anonymizer=anonymizer)
+        if not scope.auto_redact:
+            hits = scan_text_for_secrets(json.dumps(clean, ensure_ascii=False, default=str))
+            if hits:
+                raise SecretLeakBlockedError(
+                    f"Secret leak detected in {label} (auto_redact=false): {', '.join(hits)}",
+                    hits=tuple(hits),
+                )
+        return clean
 
     def _select_experiments_and_runs(
         self,
@@ -363,6 +451,15 @@ class MirrorExporter:
             if "cluster_state" in domains or "metrics" in domains
             else {}
         )
+        anonymizer: DeterministicAnonymizer | None = None
+        if cluster_state:
+            cluster_state = self._filter_cluster_state(cluster_state, scope)
+            if scope.sensitivity_mode == "redacted":
+                anonymizer = DeterministicAnonymizer(
+                    node_ids=[str(n.get("node_id") or "") for n in (cluster_state.get("nodes") or [])],
+                    ips=[str(n.get("host_ip") or "") for n in (cluster_state.get("nodes") or [])],
+                )
+                cluster_state = anonymizer.apply(cluster_state)
 
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
@@ -422,6 +519,7 @@ class MirrorExporter:
                 "counts": header_counts,
                 "source_meta": {
                     "inferbench_version": __version__,
+                    "sensitivity_mode": scope.sensitivity_mode,
                     "metrics_since_ns": since_ns,
                     "metrics_until_ns": until_ns,
                     "metrics_granularity": scope.metrics_granularity,
@@ -464,6 +562,7 @@ class MirrorExporter:
                             scope=scope,
                             work_dir=work_dir,
                             cluster_state=cluster_state,
+                            anonymizer=anonymizer,
                             since_ns=since_ns,
                             until_ns=until_ns,
                             add_bytes=_add_bytes,
@@ -482,6 +581,8 @@ class MirrorExporter:
                                 "experiment": exp.to_dict(),
                                 "plan": plan.to_dict() if plan else None,
                             }
+                            if anonymizer is not None:
+                                exp_payload = anonymizer.apply(exp_payload)
                             _add_bytes(
                                 tar,
                                 f"experiments/{exp.experiment_id}/experiment.json",
@@ -492,8 +593,11 @@ class MirrorExporter:
                                 ),
                             )
                             for run in runs_by_exp.get(exp.experiment_id, ()):
-                                stages = [s.to_dict() for s in self._repo.list_run_stages(run.run_id)]
+                                stage_objs = list(self._repo.list_run_stages(run.run_id))
+                                stages = [s.to_dict() for s in stage_objs]
                                 run_payload = {"run": run.to_dict(), "stages": stages}
+                                if anonymizer is not None:
+                                    run_payload = anonymizer.apply(run_payload)
                                 _add_bytes(
                                     tar,
                                     f"experiments/{exp.experiment_id}/runs/{run.run_id}/run.json",
@@ -504,6 +608,7 @@ class MirrorExporter:
                                     ),
                                 )
                                 rdir = Path(run.artifact_dir) if run.artifact_dir else None
+                                has_env_snapshot = False
                                 if rdir and rdir.is_dir():
                                     for f in sorted(rdir.rglob("*")):
                                         if not f.is_file():
@@ -511,10 +616,61 @@ class MirrorExporter:
                                         rel = f.relative_to(rdir).as_posix()
                                         if rel == "run.json":
                                             continue
+                                        if rel == ENV_SNAPSHOT_FILENAME:
+                                            has_env_snapshot = True
+                                            try:
+                                                env_obj = json.loads(f.read_text(encoding="utf-8"))
+                                            except (OSError, ValueError):
+                                                env_obj = None
+                                            if isinstance(env_obj, dict):
+                                                if anonymizer is not None:
+                                                    env_obj = anonymizer.apply(env_obj)
+                                                _add_bytes(
+                                                    tar,
+                                                    f"experiments/{exp.experiment_id}/runs/{run.run_id}/{ENV_SNAPSHOT_FILENAME}",
+                                                    _sanitize_json_bytes(
+                                                        env_obj,
+                                                        auto_redact=scope.auto_redact,
+                                                        source_label=f"experiments/{exp.experiment_id}/runs/{run.run_id}/{ENV_SNAPSHOT_FILENAME}",
+                                                    ),
+                                                )
+                                                continue
+                                        if anonymizer is not None:
+                                            if f.suffix.lower() in (".gz", ".tgz", ".zip", ".tar"):
+                                                continue
+                                            if f.suffix.lower() in _TEXT_EXTS or f.name.endswith(".json"):
+                                                try:
+                                                    text = anonymizer.redact_string(f.read_text(encoding="utf-8", errors="replace"))
+                                                    _add_bytes(
+                                                        tar,
+                                                        f"experiments/{exp.experiment_id}/runs/{run.run_id}/{rel}",
+                                                        _sanitize_text(text, auto_redact=scope.auto_redact, source_label=rel).encode("utf-8"),
+                                                    )
+                                                    continue
+                                                except OSError:
+                                                    pass
                                         _add_file_streaming(
                                             tar,
                                             f"experiments/{exp.experiment_id}/runs/{run.run_id}/{rel}",
                                             f,
+                                        )
+                                if not has_env_snapshot:
+                                    fallback_env = self._synthesize_export_env_snapshot(
+                                        run=run,
+                                        stages=stage_objs,
+                                        captured_at=generated_at,
+                                    )
+                                    if fallback_env is not None:
+                                        if anonymizer is not None:
+                                            fallback_env = anonymizer.apply(fallback_env)
+                                        _add_bytes(
+                                            tar,
+                                            f"experiments/{exp.experiment_id}/runs/{run.run_id}/{ENV_SNAPSHOT_FILENAME}",
+                                            _sanitize_json_bytes(
+                                                fallback_env,
+                                                auto_redact=scope.auto_redact,
+                                                source_label=f"experiments/{exp.experiment_id}/runs/{run.run_id}/{ENV_SNAPSHOT_FILENAME}",
+                                            ),
                                         )
 
                     # 5. Domain 3b: studies/
@@ -537,7 +693,7 @@ class MirrorExporter:
                     if "preflight" in domains:
                         _notify(88, "打包原始环境采集证据")
                         pf_dir = self._artifact_root / "_preflight"
-                        if pf_dir.is_dir():
+                        if pf_dir.is_dir() and scope.sensitivity_mode != "redacted":
                             for f in sorted(pf_dir.glob("*_raw.tar.gz")):
                                 if f.is_file():
                                     _add_file_streaming(tar, f"preflight/{f.name}", f)
@@ -575,6 +731,7 @@ class MirrorExporter:
         scope: MirrorExportScope,
         work_dir: Path,
         cluster_state: Mapping[str, Any],
+        anonymizer: DeterministicAnonymizer | None = None,
         since_ns: int,
         until_ns: int,
         add_bytes: Callable[[tarfile.TarFile, str, bytes], str],
@@ -603,7 +760,12 @@ class MirrorExporter:
                         (since_ns, until_ns),
                     )
                     for row in cur:
-                        d = dict(row)
+                        d = self._sanitize_telemetry_record(
+                            dict(row),
+                            scope=scope,
+                            anonymizer=anonymizer,
+                            label="metrics/run_progress_samples.jsonl.gz",
+                        )
                         progress_by_run.setdefault(str(d["run_id"]), []).append(d)
                         if scope.profile != "lightweight":
                             fh.write(json.dumps(d, ensure_ascii=False) + "\n")
@@ -628,7 +790,12 @@ class MirrorExporter:
                             (since_ns, until_ns),
                         )
                         for row in cur:
-                            d = dict(row)
+                            d = self._sanitize_telemetry_record(
+                                dict(row),
+                                scope=scope,
+                                anonymizer=anonymizer,
+                                label="metrics/node_telemetry_raw.jsonl.gz",
+                            )
                             if raw_fh is not None:
                                 raw_fh.write(json.dumps(d, ensure_ascii=False) + "\n")
                             yield d
@@ -647,7 +814,7 @@ class MirrorExporter:
                 add_file_streaming(tar, "metrics/instance_metrics_summary.csv", summary_csv)
                 if scope.profile != "lightweight":
                     add_file_streaming(tar, "metrics/node_telemetry_raw.jsonl.gz", raw_gz)
-                    if scope.include_instance_wide_table and wide_gz.is_file():
+                if scope.include_instance_wide_table and wide_gz.is_file():
                         add_file_streaming(tar, "metrics/instance_metrics_wide.jsonl.gz", wide_gz)
 
             if "node_telemetry_rollup" in tables:
@@ -658,7 +825,13 @@ class MirrorExporter:
                         (since_ns, until_ns),
                     )
                     for row in cur:
-                        fh.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+                        clean = self._sanitize_telemetry_record(
+                            dict(row),
+                            scope=scope,
+                            anonymizer=anonymizer,
+                            label="metrics/node_telemetry_rollup.jsonl.gz",
+                        )
+                        fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
                 add_file_streaming(tar, "metrics/node_telemetry_rollup.jsonl.gz", rollup_gz)
 
             if "observability_events" in tables and scope.profile != "lightweight":
@@ -669,10 +842,111 @@ class MirrorExporter:
                         (since_ns, until_ns),
                     )
                     for row in cur:
-                        fh.write(json.dumps(dict(row), ensure_ascii=False) + "\n")
+                        clean = self._sanitize_telemetry_record(
+                            dict(row),
+                            scope=scope,
+                            anonymizer=anonymizer,
+                            label="metrics/observability_events.jsonl.gz",
+                        )
+                        fh.write(json.dumps(clean, ensure_ascii=False) + "\n")
                 add_file_streaming(tar, "metrics/observability_events.jsonl.gz", ev_gz)
         finally:
             tconn.close()
+
+    def _synthesize_export_env_snapshot(
+        self, *, run: Any, stages: list[Any], captured_at: str
+    ) -> dict[str, Any] | None:
+        """Fallback synthesis of environment_snapshot.json for historical runs."""
+        plan = self._repo.get_latest_plan(run.experiment_id)
+        node_ids: set[str] = {
+            str(s.node_id if hasattr(s, "node_id") else s.get("node_id") or "")
+            for s in stages
+        }
+        node_ids.discard("")
+        service_ids: set[str] = set()
+        target_urls: list[str] = []
+        models: list[str] = []
+        if plan is not None:
+            for st in plan.stages:
+                if hasattr(st, "effective_node_ids"):
+                    node_ids.update(st.effective_node_ids())
+                elif getattr(st, "node_id", ""):
+                    node_ids.add(str(st.node_id))
+                if getattr(st, "service_id", ""):
+                    service_ids.add(str(st.service_id))
+                for u in getattr(st, "target_urls", ()) or ():
+                    if u not in target_urls:
+                        target_urls.append(str(u))
+                if getattr(st, "model", "") and st.model not in models:
+                    models.append(str(st.model))
+        nodes_payload: list[dict[str, Any]] = []
+        topos_payload: list[dict[str, Any]] = []
+        services_payload: list[dict[str, Any]] = []
+        get_node = getattr(self._repo, "get_node", None)
+        get_topo = getattr(self._repo, "get_node_topology", None)
+        for nid in sorted(node_ids):
+            if callable(get_node):
+                try:
+                    node = get_node(nid)
+                    if node is not None:
+                        nodes_payload.append(node.to_dict() if hasattr(node, "to_dict") else dict(node))
+                except Exception:
+                    pass
+            if callable(get_topo):
+                try:
+                    topo = get_topo(nid)
+                    if isinstance(topo, dict):
+                        topos_payload.append(topo)
+                except Exception:
+                    pass
+        if self._service_repo is not None:
+            seen_sids: set[str] = set()
+            get_service = getattr(self._service_repo, "get_service", None)
+            if callable(get_service):
+                for sid in sorted(service_ids):
+                    try:
+                        svc = get_service(sid)
+                        if svc is not None:
+                            services_payload.append(svc.to_dict() if hasattr(svc, "to_dict") else dict(svc))
+                            seen_sids.add(str(getattr(svc, "service_id", "")))
+                    except Exception:
+                        pass
+            list_services = getattr(self._service_repo, "list_services", None)
+            if callable(list_services) and (node_ids or target_urls):
+                target_url_set = {u.rstrip("/") for u in target_urls if u}
+                try:
+                    for svc in list_services():
+                        sid = str(getattr(svc, "service_id", "") or "")
+                        if not sid or sid in seen_sids:
+                            continue
+                        member_nodes = set(svc.member_node_ids()) if hasattr(svc, "member_node_ids") else set()
+                        entry_urls = (
+                            {str(u).rstrip("/") for u in svc.effective_entry_urls()}
+                            if hasattr(svc, "effective_entry_urls")
+                            else set()
+                        )
+                        if (node_ids and member_nodes & node_ids) or (target_url_set and entry_urls & target_url_set):
+                            services_payload.append(svc.to_dict() if hasattr(svc, "to_dict") else dict(svc))
+                            seen_sids.add(sid)
+                except Exception:
+                    pass
+        if not nodes_payload and not topos_payload and not services_payload:
+            return None
+        return build_environment_snapshot(
+            experiment_id=run.experiment_id,
+            run_id=run.run_id,
+            capture_timing="at_export",
+            nodes=nodes_payload,
+            topologies=topos_payload,
+            services=services_payload,
+            plan_summary={
+                "node_ids": sorted(node_ids),
+                "service_ids": sorted(service_ids),
+                "target_urls": target_urls,
+                "models": models,
+            },
+            captured_at=captured_at,
+        )
 
     def _load_study_bundle(self, study_id: str) -> dict[str, Any] | None:
         if not self._control_db_path.is_file():

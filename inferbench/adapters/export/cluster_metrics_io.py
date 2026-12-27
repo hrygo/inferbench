@@ -9,6 +9,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -258,15 +259,68 @@ def collect_cluster_state_payload(
 
     # Attach members to services for convenience while preserving flat table too
     members_by_svc: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    node_map = {str(n.get("node_id") or ""): n for n in nodes}
     for m in members:
+        for raw_key, parsed_key in (("physical_device_indices_json", "physical_device_indices"), ("metrics_urls_json", "metrics_urls")):
+            if raw_key in m and isinstance(m.get(raw_key), str):
+                try:
+                    m[parsed_key] = json.loads(m.get(raw_key) or "[]")
+                except (TypeError, ValueError):
+                    m[parsed_key] = []
         members_by_svc[str(m["service_id"])].append(m)
-    enriched_services = [{**svc, "members": members_by_svc.get(str(svc["service_id"]), [])} for svc in services]
+    enriched_services = []
+    for svc in services:
+        enriched = dict(svc)
+        for raw_key, parsed_key in (
+            ("models_json", "models"),
+            ("entry_urls_json", "entry_urls"),
+            ("user_overrides_json", "user_overrides"),
+            ("discovered_snapshot_json", "discovered_snapshot"),
+        ):
+            if raw_key in svc and isinstance(svc.get(raw_key), str):
+                try:
+                    enriched[parsed_key] = json.loads(svc.get(raw_key) or "null")
+                except (TypeError, ValueError):
+                    enriched[parsed_key] = [] if parsed_key in ("models", "entry_urls") else {}
+        if not isinstance(enriched.get("models"), list):
+            enriched["models"] = []
+        if not isinstance(enriched.get("entry_urls"), list):
+            enriched["entry_urls"] = []
+        enriched["effective_entry_urls"] = list(enriched.get("entry_urls") or [])
+        enriched["effective_dp_size"] = int(svc.get("dp_size") or 1)
+        enriched["members"] = members_by_svc.get(str(svc["service_id"]), [])
+        enriched_services.append(enriched)
+
+    instances: list[dict[str, Any]] = []
+    for m in members:
+        nid = str(m.get("node_id") or "")
+        node = node_map.get(nid, {})
+        svc = next((s for s in enriched_services if str(s.get("service_id")) == str(m.get("service_id"))), {})
+        instances.append(
+            {
+                "instance_id": str(m.get("instance_id") or f"{m.get('service_id', '')}:{nid}"),
+                "service_id": str(m.get("service_id") or ""),
+                "node_id": nid,
+                "host_ip": str(node.get("host_ip") or ""),
+                "engine": str(node.get("vendor") or ""),
+                "role": str(m.get("role") or "unified"),
+                "parallelism": {},
+                "models": list(svc.get("models") or []),
+                "listen_ports": [],
+                "physical_device_indices": list(m.get("physical_device_indices") or []),
+                "metrics_urls": list(m.get("metrics_urls") or []),
+            }
+        )
 
     global_topology = {
+        "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "node_count": len(nodes),
         "service_count": len(services),
         "member_count": len(members),
-        "nodes": [n["node_id"] for n in nodes],
+        "nodes": nodes,
+        "instances": instances,
+        "edges": [],
+        "clusters": [],
         "services": [
             {
                 "service_id": s["service_id"],

@@ -49,20 +49,16 @@ class ImportMirrorBundleUseCase:
         staged_token: str,
         *,
         conflict_policy: str = "skip",
-        restore_cluster_state: bool = True,
-        restore_metrics: bool = True,
-        auto_analyze: bool = True,
         runtime_mode: str = "offline",
         actor: ActorKind | str = ActorKind.HUMAN,
+        imported_by: str = "human",
     ) -> MirrorImportResult:
         eff_actor = _coerce_actor(actor)
         result = self._importer.commit_staged(
             staged_token,
             conflict_policy=conflict_policy,
-            restore_cluster_state=restore_cluster_state,
-            restore_metrics=restore_metrics,
-            auto_analyze=auto_analyze,
             runtime_mode=runtime_mode,
+            imported_by=imported_by,
         )
         self._repo.append_audit_event(
             AuditEvent(

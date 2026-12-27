@@ -55,6 +55,20 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
 
     router = APIRouter(dependencies=auth_dependencies)
 
+    def _require_batch_control(request: Request, batch_id: str, action: str) -> None:
+        principal = getattr(request.state, "principal", None)
+        if principal is None or getattr(principal, "is_admin", False):
+            return
+        try:
+            batch = service.get_mirror_batch(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        owner = str(batch.get("owner") or batch.get("imported_by") or "").strip()
+        pname = str(getattr(principal, "name", "") or "").strip()
+        if owner and pname and owner == pname:
+            return
+        raise HTTPException(status_code=403, detail=f"Only the mirror importer or an administrator may {action} this mirror batch")
+
     @router.get("/v1/mirrors")
     def list_mirrors(
         kind: str = Query(default="all"),
@@ -164,17 +178,18 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
     @router.post("/v1/mirrors/import/commit")
     def commit_mirror_import(
         body: MirrorImportCommitRequest,
+        request: Request,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
         payload = model_to_dict(body)
+        principal = getattr(request.state, "principal", None)
+        imported_by = str(getattr(principal, "name", "") or "").strip() or _parse_actor(x_actor).value
         try:
             return service.commit_mirror_staged(
                 str(payload.get("staged_token") or ""),
                 conflict_policy=str(payload.get("conflict_policy") or "skip"),
-                restore_cluster_state=bool(payload.get("restore_cluster_state", True)),
-                restore_metrics=bool(payload.get("restore_metrics", True)),
-                auto_analyze=bool(payload.get("auto_analyze", True)),
                 actor=_parse_actor(x_actor),
+                imported_by=imported_by,
             )
         except MirrorStageGoneError as exc:
             raise HTTPException(status_code=410, detail=str(exc)) from exc
@@ -206,14 +221,16 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.post("/v1/mirrors/batches/{batch_id}/activate")
-    def activate_mirror_batch(batch_id: str) -> dict[str, Any]:
+    def activate_mirror_batch(batch_id: str, request: Request) -> dict[str, Any]:
+        _require_batch_control(request, batch_id, "activate")
         try:
             return service.activate_mirror_batch(batch_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     @router.delete("/v1/mirrors/batches/{batch_id}")
-    def delete_mirror_batch(batch_id: str) -> dict[str, Any]:
+    def delete_mirror_batch(batch_id: str, request: Request) -> dict[str, Any]:
+        _require_batch_control(request, batch_id, "delete")
         try:
             return service.delete_mirror_batch(batch_id)
         except KeyError as exc:
@@ -289,5 +306,159 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+    @router.get("/v1/mirrors/compare")
+    def compare_mirror_batches(left: str = Query(...), right: str = Query(...)) -> dict[str, Any]:
+        try:
+            return service.compare_mirror_batches(left, right)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/overview")
+    def get_mirror_overview(batch_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_overview(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/nodes")
+    def list_mirror_nodes(batch_id: str) -> dict[str, Any]:
+        try:
+            nodes = service.mirror_nodes(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"data_scope": "offline_mirror", "readonly": True, "batch_id": batch_id, "nodes": nodes, "count": len(nodes)}
+
+    @router.get("/v1/mirrors/batches/{batch_id}/nodes/{node_id}/observability")
+    def get_mirror_node_obs(batch_id: str, node_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_node_observability(batch_id, node_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/nodes/{node_id}/telemetry")
+    def get_mirror_node_telemetry(
+        batch_id: str,
+        node_id: str,
+        window: str = Query(default="all"),
+        since_ts_ns: int | None = Query(default=None),
+        until_ts_ns: int | None = Query(default=None),
+        granularity: str = Query(default="auto"),
+        limit: int = Query(default=360, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        try:
+            return service.mirror_node_telemetry(
+                batch_id, node_id, window=window, since_ts_ns=since_ts_ns,
+                until_ts_ns=until_ts_ns, granularity=granularity, limit=limit,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/services")
+    def list_mirror_services(batch_id: str) -> dict[str, Any]:
+        try:
+            services = service.mirror_services(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"data_scope": "offline_mirror", "readonly": True, "batch_id": batch_id, "services": services, "count": len(services)}
+
+    @router.get("/v1/mirrors/batches/{batch_id}/services/{service_id}")
+    def get_mirror_service(batch_id: str, service_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_service(batch_id, service_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/services/{service_id}/telemetry")
+    def get_mirror_service_telemetry(
+        batch_id: str,
+        service_id: str,
+        window: str = Query(default="all"),
+        since_ts_ns: int | None = Query(default=None),
+        until_ts_ns: int | None = Query(default=None),
+        granularity: str = Query(default="auto"),
+        limit: int = Query(default=360, ge=1, le=2000),
+    ) -> dict[str, Any]:
+        try:
+            return service.mirror_service_telemetry(
+                batch_id, service_id, window=window, since_ts_ns=since_ts_ns,
+                until_ts_ns=until_ts_ns, granularity=granularity, limit=limit,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/topology/global")
+    def get_mirror_global_topology(batch_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_global_topology(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/nodes/{node_id}/topology")
+    def get_mirror_node_topology(batch_id: str, node_id: str) -> dict[str, Any]:
+        try:
+            return service.mirror_node_topology(batch_id, node_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/topology/changes")
+    def get_mirror_topology_changes(
+        batch_id: str,
+        node_id: str | None = Query(default=None),
+        limit: int = Query(default=100, ge=1, le=500),
+    ) -> dict[str, Any]:
+        try:
+            events = service.mirror_topology_changes(batch_id, node_id=node_id, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {
+            "data_scope": "offline_mirror",
+            "readonly": True,
+            "batch_id": batch_id,
+            "changes": events,
+            "events": events,
+            "count": len(events),
+        }
+
+    @router.get("/v1/mirrors/batches/{batch_id}/events")
+    def list_mirror_events(
+        batch_id: str,
+        node_id: str | None = Query(default=None),
+        severity: str | None = Query(default=None),
+        limit: int = Query(default=200, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        try:
+            events = service.mirror_events(batch_id, node_id=node_id, severity=severity, limit=limit)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        return {"data_scope": "offline_mirror", "readonly": True, "batch_id": batch_id, "events": events, "count": len(events)}
+
+    @router.get("/v1/mirrors/batches/{batch_id}/linked-experiments")
+    def list_mirror_linked_experiments(
+        batch_id: str,
+        service_id: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        try:
+            items = service.mirror_linked_experiments(batch_id, service_id=service_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        try:
+            local_ids = {
+                str(e.experiment_id)
+                for e in service.repo.list_experiments()
+                if str(e.experiment_id) in {str(i.get("experiment_id") or "") for i in items}
+            }
+        except Exception:
+            local_ids = set()
+        enriched = [{**item, "exists_locally": str(item.get("experiment_id") or "") in local_ids} for item in items]
+        return {
+            "data_scope": "offline_mirror",
+            "readonly": True,
+            "batch_id": batch_id,
+            "experiments": enriched,
+            "count": len(enriched),
+        }
+
 
     return router
