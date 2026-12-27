@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261227r4" />
+  <link rel="stylesheet" href="./styles.css?v=20261227r5" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1076,21 +1076,6 @@
           </button>
         </div>
       </header>
-
-      <!-- Sticky Mirror Context Banner (B-machine offline mode / active mirror batch) -->
-      <div id="mirror-context-banner" class="mirror-context-banner" role="region" aria-label="离线镜像上下文" hidden>
-        <div class="mirror-banner-info">
-          <strong id="mirror-banner-title">离线镜像上下文</strong>
-          <span id="mirror-banner-meta"></span>
-        </div>
-        <div class="mirror-banner-controls">
-          <label class="mirror-banner-select-wrap">
-            <span>时间切片</span>
-            <select id="mirror-banner-batch-select" aria-label="切换活跃镜像批次"></select>
-          </label>
-          <button class="btn btn--secondary btn--small" id="btn-mirror-banner-import" type="button">导入新镜像</button>
-        </div>
-      </div>
 
       <!-- View 1: Overview Command Center -->
       <section id="view-overview" class="app-view" data-view-panel="overview">
@@ -2312,6 +2297,21 @@
             <div id="offline-batches-list" class="offline-batches-list"></div>
           </div>
 
+          <!-- Domain-scoped Active Mirror Slice Bar (controls the 5 read-only analysis tabs below) -->
+          <div id="mirror-context-banner" class="mirror-context-banner" role="region" aria-label="当前分析时间切片">
+            <div class="mirror-banner-info">
+              <strong id="mirror-banner-title">当前分析切片</strong>
+              <span id="mirror-banner-meta"></span>
+            </div>
+            <div class="mirror-banner-controls">
+              <label class="mirror-banner-select-wrap">
+                <span>时间切片</span>
+                <select id="mirror-banner-batch-select" aria-label="切换活跃镜像批次"></select>
+              </label>
+              <button class="btn btn--secondary btn--small" id="btn-mirror-banner-import" type="button">导入新镜像</button>
+            </div>
+          </div>
+
           <div class="offline-detail-tabs" role="tablist" aria-label="镜像批次只读分析">
             <button class="offline-detail-tab is-active" type="button" role="tab" aria-selected="true" data-offline-detail-tab="metrics">分实例指标</button>
             <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="nodes">只读节点</button>
@@ -3370,7 +3370,7 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261226r1"></script>
   <script src="./app-runs.js?v=20261226r1"></script>
-  <script src="./app-offline.js?v=20261227r1"></script>
+  <script src="./app-offline.js?v=20261227r2"></script>
   <script src="./app-offline-metrics.js?v=20261227r1"></script>
   <script src="./app-offline-readonly.js?v=20261227r1"></script>
   <script src="./app-offline-nodes.js?v=20261227r1"></script>

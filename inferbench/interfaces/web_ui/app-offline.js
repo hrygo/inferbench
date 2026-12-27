@@ -1,5 +1,5 @@
 "use strict";
-// Unified Offline Analysis & Mirror Export/Import workspace (#offline) + Sticky Mirror Banner.
+// Unified Offline Analysis & Mirror Export/Import workspace (#offline).
 const offlineState = {
   tab: "export",
   mode: "recent_or_all",
@@ -77,25 +77,21 @@ function syncLedgerSelectionUi() {
 function renderMirrorBanner() {
   const banner = $("mirror-context-banner");
   if (!banner) return;
-  const offline = isOfflineRuntime();
   const active = getActiveMirrorBatch();
-  if (!offline && !active) {
-    banner.hidden = true;
-    return;
-  }
   banner.hidden = false;
+  banner.classList.toggle("is-empty", !active);
   const titleEl = $("mirror-banner-title");
   const metaEl = $("mirror-banner-meta");
   const selectEl = $("mirror-banner-batch-select");
   if (active) {
-    if (titleEl) titleEl.textContent = "离线镜像上下文 · " + (active.bundle_label || active.batch_id);
+    if (titleEl) titleEl.textContent = "当前分析切片 · " + (active.bundle_label || active.batch_id);
     const snap = active.snapshot_at ? formatDateTime(active.snapshot_at) : "未知时间";
     const src = active.source_cluster_id || "未知源集群";
     if (metaEl) metaEl.textContent = "批次 " + active.batch_id + " · 来源 " + src + " · 快照 " + snap;
     offlineState.activeBatchId = active.batch_id;
   } else {
-    if (titleEl) titleEl.textContent = "离线分析模式（尚未导入镜像批次）";
-    if (metaEl) metaEl.textContent = "请上传 A 机导出的全维镜像包以恢复集群态势与实验数据。";
+    if (titleEl) titleEl.textContent = "尚未选择离线镜像切片";
+    if (metaEl) metaEl.textContent = "请导入 .tar.gz 离线镜像包，或在上方批次列表中切换要分析的时间切片。";
   }
   if (selectEl) {
     const batches = offlineState.batches.length ? offlineState.batches : (active ? [active] : []);
