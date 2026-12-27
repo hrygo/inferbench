@@ -240,7 +240,7 @@ async function refreshPlatformUpgradePackages() {
     renderPlatformInstallerList();
     renderPlatformUpgradeStatus();
   } catch (err) {
-    showToast(`获取安装包列表失败：${err.message}`, "error");
+    showToast(`获取安装包列表失败：${friendlyError(err)}`, "error");
   }
 }
 
@@ -268,7 +268,7 @@ async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
     const isAuthErr = err && (err.status === 401 || err.status === 403);
     if (isAuthErr) {
       _puStopPolling();
-      showToast(`获取平台升级状态失败：${err.message}`, "error");
+      showToast(`获取平台升级状态失败：${friendlyError(err)}`, "error");
     } else if (_puIsActiveStatus(platformUpgradeState.status)) {
       platformUpgradeState.disconnectedCount += 1;
       const msgEl = $("pu-status-message");
@@ -280,7 +280,7 @@ async function refreshPlatformUpgradeStatus({ silent = false } = {}) {
       }
       _puEnsurePolling();
     } else if (!silent) {
-      showToast(`获取平台升级状态失败：${err.message}`, "error");
+      showToast(`获取平台升级状态失败：${friendlyError(err)}`, "error");
     }
   } finally {
     platformUpgradeState.pollInFlight = false;
@@ -453,7 +453,7 @@ async function handleStartPlatformUpgrade() {
     _puEnsurePolling();
     showToast("平台原地升级已启动，请勿关闭页面或手动重启服务。", "ok");
   } catch (err) {
-    showToast(`启动平台升级失败：${err.message}`, "error");
+    showToast(`启动平台升级失败：${friendlyError(err)}`, "error");
   } finally {
     platformUpgradeState.starting = false;
     _puSyncStartButton();
