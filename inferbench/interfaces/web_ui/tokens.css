@@ -211,6 +211,10 @@
   --cyan-text: var(--p-cyan-700);
   --cyan-soft: rgba(2, 132, 199, 0.09);
   --cyan-border: rgba(2, 132, 199, 0.24);
+  --violet: #6D28D9;
+  --violet-soft: rgba(124, 58, 237, 0.12);
+  --violet-border: rgba(124, 58, 237, 0.28);
+  --violet-text: #6D28D9;
 
   --indigo: var(--p-indigo-600);
   --indigo-soft: rgba(79, 70, 229, 0.10);
@@ -329,6 +333,10 @@ html[data-theme="dark"] {
   --cyan-text: var(--p-cyan-400);
   --cyan-soft: rgba(0, 210, 254, 0.12);
   --cyan-border: rgba(56, 189, 248, 0.28);
+  --violet: #A78BFA;
+  --violet-soft: rgba(167, 139, 250, 0.16);
+  --violet-border: rgba(167, 139, 250, 0.34);
+  --violet-text: #C4B5FD;
 
   --indigo: var(--p-indigo-400);
   --indigo-soft: rgba(129, 140, 248, 0.18);

@@ -100,7 +100,7 @@ function renderPlatformInstallerList() {
   const pkgs = platformUpgradeState.packages || [];
   const hostArch = platformUpgradeState.hostArch || "";
   if (!pkgs.length) {
-    container.innerHTML = `<div class="muted" style="font-size:12px;padding:8px 0;">暂无已上传的 All-in-One 安装包，请先上传 <code>inferbench-installer-{arch}-{ver}.tar.gz</code>。</div>`;
+    container.innerHTML = `<div class="muted pu-pkg-empty">暂无已上传的 All-in-One 安装包，请先上传 <code>inferbench-installer-{arch}-{ver}.tar.gz</code>。</div>`;
     _puSyncStartButton();
     return;
   }
@@ -117,11 +117,11 @@ function renderPlatformInstallerList() {
         : `<span class="badge badge--danger">架构不匹配 (${esc(pkg.arch)} != ${esc(hostArch)})</span>`;
       const ver = pkg.inferbench_version || pkg.version || "-";
       return `
-        <label class="card" style="display:flex;align-items:center;gap:10px;padding:8px 10px;margin-bottom:6px;cursor:pointer;border:1px solid ${selected ? "var(--accent, #2563eb)" : "var(--border, #e2e8f0)"};border-radius:8px;">
+        <label class="pu-pkg-card${selected ? " is-selected" : ""}">
           <input type="radio" name="pu-package-radio" value="${esc(pkg.filename)}" ${selected ? "checked" : ""} />
-          <div style="flex:1;min-width:0;">
-            <div style="font-weight:600;font-size:13px;word-break:break-all;">${esc(pkg.filename)}</div>
-            <div class="muted" style="font-size:11px;margin-top:2px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+          <div class="pu-pkg-body">
+            <div class="pu-pkg-name">${esc(pkg.filename)}</div>
+            <div class="muted pu-pkg-meta">
               <span>版本: <code>${esc(ver)}</code></span>
               <span>大小: ${esc(_puFormatBytes(pkg.size_bytes))}</span>
               <span>SHA-256: <code>${esc((pkg.sha256 || "").slice(0, 12))}</code></span>
@@ -406,10 +406,29 @@ async function handleStartPlatformUpgrade() {
   const maxConc = Math.max(1, Math.min(8, Math.round(rawMaxConc) || 2));
   const busyPolicy = $("pu-opt-busy-policy")?.value || "drain_wait";
 
-  const ok = window.confirm(
-    "确认立即执行控制面原地升级？升级期间控制面服务将短暂重启（约 15–45 秒），页面会自动重连并追踪进度。"
-  );
-  if (!ok) return;
+  const startBtn = $("btn-pu-start");
+  if (startBtn && startBtn.dataset.armed !== "1") {
+    startBtn.dataset.armed = "1";
+    startBtn.dataset.origLabel = startBtn.textContent || "开始平台原地升级";
+    startBtn.textContent = "再次点击确认原地升级";
+    startBtn.classList.add("btn--danger");
+    clearTimeout(platformUpgradeState._armTimer);
+    platformUpgradeState._armTimer = setTimeout(() => {
+      if (startBtn.dataset.armed === "1") {
+        delete startBtn.dataset.armed;
+        startBtn.textContent = startBtn.dataset.origLabel || "开始平台原地升级";
+        startBtn.classList.remove("btn--danger");
+      }
+    }, 6000);
+    showToast("控制面服务将短暂重启（约 15–45 秒）并自动重连，请在 6 秒内再次点击按钮确认升级。", "info");
+    return;
+  }
+  if (startBtn) {
+    clearTimeout(platformUpgradeState._armTimer);
+    delete startBtn.dataset.armed;
+    startBtn.textContent = startBtn.dataset.origLabel || "开始平台原地升级";
+    startBtn.classList.remove("btn--danger");
+  }
 
   platformUpgradeState.starting = true;
   _puSyncStartButton();

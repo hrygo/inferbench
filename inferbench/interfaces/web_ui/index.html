@@ -9,8 +9,8 @@
   <title>InferBench</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
-  <link rel="stylesheet" href="./tokens.css?v=20261227r2" />
-  <link rel="stylesheet" href="./styles.css?v=20261227r2" />
+  <link rel="stylesheet" href="./tokens.css?v=20261227r3" />
+  <link rel="stylesheet" href="./styles.css?v=20261227r3" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -3089,12 +3089,12 @@
           <div class="study-field study-field--block">
             <span>评测原子阶段（Atoms）</span>
             <div class="study-atom-chips" id="sc-atoms">
-              <button type="button" class="study-chip is-selected" data-atom="prefill">prefill</button>
-              <button type="button" class="study-chip is-selected" data-atom="decode">decode</button>
-              <button type="button" class="study-chip" data-atom="concurrency">concurrency</button>
-              <button type="button" class="study-chip" data-atom="long_context">long_context</button>
-              <button type="button" class="study-chip" data-atom="throughput">throughput</button>
-              <button type="button" class="study-chip" data-atom="latency">latency</button>
+              <button type="button" class="study-chip is-selected" data-atom="prefill">Prefill</button>
+              <button type="button" class="study-chip is-selected" data-atom="decode">Decode</button>
+              <button type="button" class="study-chip" data-atom="concurrency">并发 (Concurrency)</button>
+              <button type="button" class="study-chip" data-atom="long_context">长上下文 (Long Context)</button>
+              <button type="button" class="study-chip" data-atom="throughput">吞吐 (Throughput)</button>
+              <button type="button" class="study-chip" data-atom="latency">延迟 (Latency)</button>
             </div>
           </div>
           <div class="study-arms-section">
@@ -3203,11 +3203,11 @@
               <input id="pu-installer-file" type="file" accept=".tar.gz,.gz" hidden />
             </div>
           </div>
-          <div id="pu-upload-progress-wrap" hidden style="margin-bottom:8px;">
-            <div style="height:6px;background:var(--border,#e2e8f0);border-radius:4px;overflow:hidden;">
-              <div id="pu-upload-progress-bar" style="height:100%;width:0%;background:var(--accent,#2563eb);transition:width 150ms;"></div>
+          <div id="pu-upload-progress-wrap" class="pu-progress-wrap" hidden>
+            <div class="pu-progress-track">
+              <div id="pu-upload-progress-bar" class="pu-progress-fill"></div>
             </div>
-            <div id="pu-upload-progress-text" class="muted" style="font-size:11px;margin-top:4px;"></div>
+            <div id="pu-upload-progress-text" class="muted pu-progress-text"></div>
           </div>
           <div id="pu-packages-list"></div>
         </div>
@@ -3236,8 +3236,8 @@
             <div class="form-field col-2">
               <label for="pu-opt-busy-policy">节点忙碌策略</label>
               <select id="pu-opt-busy-policy">
-                <option value="drain_wait" selected>排空等待 (drain_wait)</option>
-                <option value="skip">跳过忙碌节点 (skip)</option>
+                <option value="drain_wait" selected>排空等待（待当前任务完成）</option>
+                <option value="skip">跳过忙碌节点</option>
               </select>
             </div>
             <div class="form-field col-6">
@@ -3254,8 +3254,8 @@
             <span class="deploy-panel-title">3. 升级状态</span>
             <span id="pu-status-phase" class="badge">空闲</span>
           </div>
-          <p id="pu-status-message" style="font-size:13px;margin:4px 0;">尚未执行平台升级</p>
-          <p id="pu-status-meta" class="muted" style="font-size:11px;margin:2px 0;"></p>
+          <p id="pu-status-message" class="pu-status-msg">尚未执行平台升级</p>
+          <p id="pu-status-meta" class="muted pu-status-meta"></p>
           <p id="pu-status-error" class="form-error" role="alert" hidden></p>
           <div style="margin-top:8px;">
             <button class="btn btn--secondary btn--small" id="btn-pu-open-rollout" type="button" hidden>查看关联 Agent OTA 进度</button>

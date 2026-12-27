@@ -424,7 +424,7 @@ function renderDetail(data) {
     const critText = summary.ignore_acceptance_criteria
       ? (summary.acceptance_criteria_mode === "custom" ? "自定义阈值 · 已忽略（不中断后续阶段）" : "标准阈值 · 已忽略（不中断后续阶段）")
       : "已启用本次自定义验收阈值";
-    lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' style="color:var(--warn);"' : "") + '>' + esc(critText) + '</strong></div>';
+    lineageBanner += '<div class="detail-lineage-bar"><span>验收策略</span><strong' + (summary.ignore_acceptance_criteria ? ' class="is-warn"' : "") + '>' + esc(critText) + '</strong></div>';
   }
   renderDetailSlot(ui.detailInsights, latestRun ? (lineageBanner + renderInsightsSection(summary.atomic_insights, latestRun, summary.error)) : "");
   if (ui.detailEnv) {
