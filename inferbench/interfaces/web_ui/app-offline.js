@@ -1,5 +1,5 @@
 "use strict";
-// Unified Offline Analysis & Mirror Export/Import workspace (#offline) + Sticky Mirror Banner.
+// Unified Offline Analysis & Mirror Export/Import workspace (#offline).
 const offlineState = {
   tab: "export",
   mode: "recent_or_all",
@@ -74,28 +74,63 @@ function syncLedgerSelectionUi() {
     selectAll.indeterminate = checked > 0 && checked < boxes.length;
   }
 }
+function syncOfflineBatchCounts() {
+  const count = offlineState.batches.length;
+  const tabBadge = $("offline-tab-batch-count");
+  if (tabBadge) {
+    tabBadge.textContent = String(count);
+    tabBadge.hidden = count === 0;
+  }
+  const drawerCount = $("offline-drawer-batch-count");
+  if (drawerCount) drawerCount.textContent = String(count);
+}
+function setOfflineBatchesDrawerOpen(open) {
+  const drawer = $("offline-batches-drawer");
+  const btn = $("btn-offline-toggle-batches");
+  if (!drawer) return;
+  const next = Boolean(open);
+  drawer.hidden = !next;
+  if (btn) {
+    btn.setAttribute("aria-expanded", next ? "true" : "false");
+    btn.classList.toggle("is-active", next);
+  }
+}
+function syncImportStepper(stepNum) {
+  const stepper = $("offline-import-stepper");
+  if (!stepper) return;
+  stepper.querySelectorAll("[data-import-step]").forEach((el) => {
+    const n = Number(el.getAttribute("data-import-step") || 0);
+    el.classList.toggle("is-done", n < stepNum);
+    el.classList.toggle("is-active", n === stepNum);
+  });
+}
 function renderMirrorBanner() {
   const banner = $("mirror-context-banner");
   if (!banner) return;
-  const offline = isOfflineRuntime();
   const active = getActiveMirrorBatch();
-  if (!offline && !active) {
-    banner.hidden = true;
-    return;
-  }
   banner.hidden = false;
+  banner.classList.toggle("is-empty", !active);
+  const badgeEl = $("mirror-banner-badge");
   const titleEl = $("mirror-banner-title");
   const metaEl = $("mirror-banner-meta");
   const selectEl = $("mirror-banner-batch-select");
   if (active) {
-    if (titleEl) titleEl.textContent = "离线镜像上下文 · " + (active.bundle_label || active.batch_id);
+    if (badgeEl) {
+      badgeEl.textContent = "只读快照";
+      badgeEl.classList.remove("is-empty");
+    }
+    if (titleEl) titleEl.textContent = active.bundle_label || active.batch_id;
     const snap = active.snapshot_at ? formatDateTime(active.snapshot_at) : "未知时间";
     const src = active.source_cluster_id || "未知源集群";
     if (metaEl) metaEl.textContent = "批次 " + active.batch_id + " · 来源 " + src + " · 快照 " + snap;
     offlineState.activeBatchId = active.batch_id;
   } else {
-    if (titleEl) titleEl.textContent = "离线分析模式（尚未导入镜像批次）";
-    if (metaEl) metaEl.textContent = "请上传 A 机导出的全维镜像包以恢复集群态势与实验数据。";
+    if (badgeEl) {
+      badgeEl.textContent = "待导入";
+      badgeEl.classList.add("is-empty");
+    }
+    if (titleEl) titleEl.textContent = "尚未选择离线镜像切片";
+    if (metaEl) metaEl.textContent = "点击右侧「导入新镜像」上传 .tar.gz 包，或展开「管理批次」选择历史时间切片。";
   }
   if (selectEl) {
     const batches = offlineState.batches.length ? offlineState.batches : (active ? [active] : []);
@@ -111,6 +146,7 @@ function renderMirrorBanner() {
       }).join("");
     }
   }
+  syncOfflineBatchCounts();
 }
 async function activateMirrorBatchById(batchId) {
   if (!batchId) return;
@@ -311,7 +347,7 @@ async function runMirrorDryRun() {
     return;
   }
   box.hidden = false;
-  box.textContent = "正在预估镜像内容与体积…";
+  box.innerHTML = '<div class="offline-preview-loading">正在预估镜像内容与体积…</div>';
   try {
     const res = await fetchJson("/v1/mirrors/export", {
       method: "POST",
@@ -319,15 +355,18 @@ async function runMirrorDryRun() {
       body: JSON.stringify(buildMirrorExportPayload(true))
     });
     const estMb = res.estimated_size_bytes ? (res.estimated_size_bytes / (1024 * 1024)).toFixed(2) + " MiB" : "< 1 MiB";
+    const c = res.counts || {};
     box.innerHTML =
-      '<strong>预估结果：</strong>' +
-      '实验 <b>' + esc(String((res.counts && res.counts.experiments) ?? res.experiment_count ?? 0)) + '</b> · ' +
-      '节点 <b>' + esc(String((res.counts && res.counts.nodes) ?? res.node_count ?? 0)) + '</b> · ' +
-      '服务 <b>' + esc(String((res.counts && res.counts.services) ?? res.service_count ?? 0)) + '</b> · ' +
-      '实例指标行 <b>' + esc(String((res.counts && res.counts.instance_metric_rows) ?? res.instance_metric_rows ?? 0)) + '</b> · ' +
-      '预计压缩体积 <b>' + esc(estMb) + '</b>';
+      '<div class="offline-preview-head"><strong>导出预估摘要</strong><span>以下为按当前范围与高级选项估算的打包规模</span></div>' +
+      '<div class="offline-preview-kpis">' +
+        '<div class="offline-preview-kpi"><span>实验记录</span><b>' + esc(String(c.experiments ?? res.experiment_count ?? 0)) + '</b></div>' +
+        '<div class="offline-preview-kpi"><span>算力节点</span><b>' + esc(String(c.nodes ?? res.node_count ?? 0)) + '</b></div>' +
+        '<div class="offline-preview-kpi"><span>推理服务</span><b>' + esc(String(c.services ?? res.service_count ?? 0)) + '</b></div>' +
+        '<div class="offline-preview-kpi"><span>实例指标行</span><b>' + esc(String(c.instance_metric_rows ?? res.instance_metric_rows ?? 0)) + '</b></div>' +
+        '<div class="offline-preview-kpi is-highlight"><span>预计压缩体积</span><b>' + esc(estMb) + '</b></div>' +
+      '</div>';
   } catch (err) {
-    box.textContent = "预估失败：" + friendlyError(err);
+    box.innerHTML = '<div class="offline-preview-error">预估失败：' + esc(friendlyError(err)) + '</div>';
   }
 }
 async function runMirrorExportNow() {
@@ -380,25 +419,42 @@ function clearStageTimer() {
 }
 function renderStagedImportCard() {
   const card = $("offline-stage-card");
+  const dropzone = $("offline-import-dropzone");
+  const hints = $("offline-import-hints");
   if (!card) return;
   const st = offlineState.staged;
   clearStageTimer();
   if (!st) {
     card.hidden = true;
+    if (dropzone) dropzone.classList.remove("is-compact");
+    if (hints) hints.hidden = false;
+    syncImportStepper(1);
     return;
   }
   card.hidden = false;
+  if (dropzone) dropzone.classList.add("is-compact");
+  if (hints) hints.hidden = true;
+  syncImportStepper(2);
   const meta = st.header || st.manifest_summary || st.summary || {};
   const counts = st.domain_counts || st.counts || {};
   const dupId = st.duplicate_of_batch_id || "";
   const isDup = Boolean(st.already_imported || dupId);
   const dupBanner = isDup
-    ? '<div class="offline-dup-alert"><span>该镜像包此前已导入为批次 <strong>' + esc(dupId || "") + '</strong>，可直接切换查看，无需重复导入。</span>' +
-      '<button class="btn btn--secondary btn--small" type="button" data-activate-batch="' + esc(dupId || "") + '">立即切换到该批次</button></div>'
+    ? '<div class="offline-dup-alert">' +
+        '<div class="offline-dup-alert-body"><svg class="ui-icon ui-icon--sm" aria-hidden="true"><use href="#ic-alert"></use></svg>' +
+        '<span>该镜像包此前已导入为批次 <strong>' + esc(dupId || "") + '</strong>，可直接切换查看，无需重复导入。</span></div>' +
+        '<button class="btn btn--secondary btn--small" type="button" data-activate-batch="' + esc(dupId || "") + '">立即切换到该批次</button>' +
+      '</div>'
     : '';
   card.innerHTML =
-    '<div class="offline-stage-head"><strong>待导入镜像预览 · ' + esc(st.filename || st.staged_token || "") + '</strong>' +
-    '<span id="offline-stage-ttl" class="offline-ttl-pill">有效期内</span></div>' +
+    '<div class="offline-stage-head">' +
+      '<div class="offline-stage-title">' +
+        '<span class="offline-stage-icon"><svg class="ui-icon ui-icon--sm" aria-hidden="true"><use href="#ic-package"></use></svg></span>' +
+        '<div><strong>' + esc(st.filename || st.staged_token || "待导入镜像包") + '</strong>' +
+        '<span class="offline-stage-sub">已完成流式完整性校验，请核对以下域摘要与冲突策略</span></div>' +
+      '</div>' +
+      '<span id="offline-stage-ttl" class="offline-ttl-pill">有效期内</span>' +
+    '</div>' +
     dupBanner +
     '<div class="offline-stage-grid">' +
       '<div><span>镜像格式</span><b>' + esc(st.schema_version || meta.schema_version || "inferbench.mirror.v2") + '</b></div>' +
@@ -406,18 +462,24 @@ function renderStagedImportCard() {
       '<div><span>实验 / 对照</span><b>' + esc(String(counts.experiments ?? st.experiment_count ?? 0)) + ' / ' + esc(String(counts.studies ?? 0)) + '</b></div>' +
       '<div><span>节点 / 服务 / 实例指标</span><b>' + esc(String(counts.nodes ?? 0)) + ' / ' + esc(String(counts.services ?? 0)) + ' / ' + esc(String(counts.instance_metrics ?? 0)) + '</b></div>' +
     '</div>' +
-    '<div class="offline-stage-controls">' +
-      '<label><span>遇到同名记录</span><select id="offline-commit-policy"><option value="skip">跳过已存在记录</option><option value="overwrite">覆盖已有记录</option><option value="error">遇到重复时中止导入</option></select></label>' +
-    '</div>' +
-    '<div class="offline-stage-actions">' +
-      '<button class="btn btn--primary" id="btn-offline-commit-stage" type="button"' + (isDup ? ' disabled' : '') + '>确认导入</button>' +
-      '<button class="btn btn--ghost" id="btn-offline-cancel-stage" type="button">取消</button>' +
+    '<div class="offline-stage-footer">' +
+      '<div class="offline-stage-controls">' +
+        '<label><span>遇到同名记录</span><select id="offline-commit-policy"><option value="skip">跳过已存在记录（推荐）</option><option value="overwrite">覆盖已有记录</option><option value="error">遇到重复时中止导入</option></select></label>' +
+      '</div>' +
+      '<div class="offline-stage-actions">' +
+        '<button class="btn btn--ghost" id="btn-offline-cancel-stage" type="button">取消并清理暂存</button>' +
+        '<button class="btn btn--primary" id="btn-offline-commit-stage" type="button"' + (isDup ? ' disabled' : '') + '>' +
+          '<svg class="ui-icon ui-icon--xs" aria-hidden="true"><use href="#ic-check"></use></svg><span>确认导入</span>' +
+        '</button>' +
+      '</div>' +
     '</div>';
   if (st.expires_at) {
     const updateTtl = () => {
       const el = $("offline-stage-ttl");
       if (!el) return;
       const rem = Math.max(0, Math.floor((Date.parse(st.expires_at) - Date.now()) / 1000));
+      el.classList.toggle("is-expiring", rem > 0 && rem <= 60);
+      el.classList.toggle("is-expired", rem <= 0);
       el.textContent = rem > 0 ? ("暂存剩余 " + Math.floor(rem / 60) + "m " + (rem % 60) + "s") : "暂存已过期，请重新上传";
       if (rem <= 0) {
         const cBtn = $("btn-offline-commit-stage");
@@ -469,11 +531,13 @@ async function commitStagedMirror() {
         conflict_policy: ($("offline-commit-policy") && $("offline-commit-policy").value) || "skip"
       })
     });
+    syncImportStepper(3);
     offlineState.staged = null;
     renderStagedImportCard();
     if (statusEl) statusEl.textContent = "导入完成，批次：" + (res.batch_id || "—");
     showToast("镜像导入成功：" + (res.batch_id || ""), "ok");
     if (typeof refreshAll === "function") await refreshAll();
+    setOfflineBatchesDrawerOpen(false);
     setOfflineTab("history");
   } catch (err) {
     if (statusEl) statusEl.textContent = "提交失败：" + friendlyError(err);
@@ -514,45 +578,6 @@ async function loadOfflineHistory() {
     if (listEl) listEl.innerHTML = '<p class="empty-note">加载批次历史失败：' + esc(friendlyError(err)) + '</p>';
   }
 }
-function renderOfflineBatchesList() {
-  const listEl = $("offline-batches-list");
-  if (!listEl) return;
-  const active = getActiveMirrorBatch();
-  const activeId = active ? active.batch_id : "";
-  if (!offlineState.batches.length) {
-    listEl.innerHTML = '<p class="empty-note">暂无已导入的离线镜像批次。请前往「导入镜像」上传 .tar.gz 包。</p>';
-    return;
-  }
-  listEl.innerHTML = offlineState.batches.map((b) => {
-    const isAct = b.batch_id === activeId || Boolean(b.is_active);
-    return '<div class="offline-batch-row' + (isAct ? ' is-active' : '') + '">' +
-      '<div class="offline-batch-main">' +
-        '<strong>' + esc(b.bundle_label || b.batch_id) + (isAct ? ' <span class="badge badge--ok">当前活跃</span>' : '') + '</strong>' +
-        '<span>批次 ' + esc(b.batch_id) + ' · 来源 ' + esc(b.source_cluster_id || "—") + ' · 快照 ' + esc(formatDateTime(b.snapshot_at)) + '</span>' +
-      '</div>' +
-      '<div class="offline-batch-actions">' +
-        (offlineState.pendingDeleteBatchId === b.batch_id
-          ? '<span class="offline-delete-confirm-note">确认删除该批次及其关联记录？</span>' +
-            '<button class="btn btn--danger btn--small" type="button" data-confirm-delete-batch="' + esc(b.batch_id) + '">确认删除</button>' +
-            '<button class="btn btn--ghost btn--small" type="button" data-cancel-delete-batch="1">取消</button>'
-          : (isAct ? '' : '<button class="btn btn--secondary btn--small" type="button" data-activate-batch="' + esc(b.batch_id) + '">切换查看</button>') +
-            '<button class="btn btn--ghost btn--small" type="button" data-delete-batch="' + esc(b.batch_id) + '">删除</button>') +
-      '</div>' +
-    '</div>';
-  }).join("");
-}
-async function deleteMirrorBatchById(batchId) {
-  if (!batchId) return;
-  offlineState.pendingDeleteBatchId = "";
-  try {
-    await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId), { method: "DELETE" });
-    showToast("已删除镜像批次：" + batchId, "ok");
-    if (typeof refreshAll === "function") await refreshAll();
-    await loadOfflineHistory();
-  } catch (err) {
-    showToast("删除批次失败：" + friendlyError(err), "error");
-  }
-}
 async function loadInstanceMetrics() {
   const m = offlineState.metrics;
   if (!m.batchId) {
@@ -591,6 +616,13 @@ function wireOfflineMirrorEvents() {
   }
   const btnBannerImport = $("btn-mirror-banner-import");
   if (btnBannerImport) btnBannerImport.addEventListener("click", () => navigateToOffline({ tab: "import" }));
+  const btnToggleBatches = $("btn-offline-toggle-batches");
+  if (btnToggleBatches) {
+    btnToggleBatches.addEventListener("click", () => {
+      const drawer = $("offline-batches-drawer");
+      setOfflineBatchesDrawerOpen(drawer ? drawer.hidden : false);
+    });
+  }
   const btnBarExport = $("btn-batch-export-selected");
   if (btnBarExport) {
     btnBarExport.addEventListener("click", () => navigateToOffline({ tab: "export", preset: "selected" }));

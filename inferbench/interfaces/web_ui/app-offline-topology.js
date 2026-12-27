@@ -2,25 +2,178 @@
 // Isolated read-only offline frozen cluster topology and pruned revision history view.
 
 let _offTopoViewSeq = 0;
+let _offTopoSvgSeq = 0;
+
+function _offTopoTrunc(str, maxLen) {
+  const s = String(str === undefined || str === null ? "" : str);
+  return s.length > maxLen ? s.slice(0, Math.max(1, maxLen - 1)) + "…" : s;
+}
+
+function _offTopoBoxAnchor(fromBox, toBox) {
+  const dx = toBox.x - fromBox.x;
+  const dy = toBox.y - fromBox.y;
+  const hw = (fromBox.right - fromBox.left) / 2;
+  const hh = (fromBox.bottom - fromBox.top) / 2;
+  if (Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6) return { x: fromBox.x, y: fromBox.y };
+  const scaleX = Math.abs(dx) > 1e-6 ? hw / Math.abs(dx) : Infinity;
+  const scaleY = Math.abs(dy) > 1e-6 ? hh / Math.abs(dy) : Infinity;
+  const t = Math.min(1, scaleX, scaleY);
+  return { x: fromBox.x + dx * t, y: fromBox.y + dy * t };
+}
 
 function _ensureOfflineTopologyDelegation(host) {
   if (!host || host.dataset.offTopoWired) return;
   host.dataset.offTopoWired = "1";
-  host.addEventListener("click", (ev) => {
-    const target = ev.target instanceof Element ? ev.target : null;
-    if (!target) return;
+  const handleAction = (target) => {
+    if (!target) return false;
     if (target.closest("[data-off-goto-center]")) {
       if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
-      return;
+      return true;
     }
     const jumpBtn = target.closest("[data-off-jump-node]");
     if (jumpBtn) {
       const nid = jumpBtn.getAttribute("data-off-jump-node") || "";
-      if (!nid) return;
+      if (!nid) return false;
       if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
       if (typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
+      return true;
+    }
+    return false;
+  };
+  host.addEventListener("click", (ev) => {
+    handleAction(ev.target instanceof Element ? ev.target : null);
+  });
+  host.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Enter" && ev.key !== " ") return;
+    const target = ev.target instanceof Element ? ev.target : null;
+    if (!target) return;
+    if (target.closest("button, a, input, select, textarea")) return;
+    const interactive = target.closest("[data-off-jump-node], [data-off-goto-center]");
+    if (interactive && interactive.tagName !== "BUTTON") {
+      ev.preventDefault();
+      handleAction(interactive);
     }
   });
+}
+
+function _buildTopologyDiagramSvg(instances, edges) {
+  if (!instances.length) return "";
+  const nodeMap = new Map();
+  instances.forEach((inst) => {
+    const nid = String(inst.node_id || "unknown");
+    if (!nodeMap.has(nid)) nodeMap.set(nid, { nodeId: nid, ip: inst.host_ip || "", items: [] });
+    nodeMap.get(nid).items.push(inst);
+  });
+  const nodes = Array.from(nodeMap.values());
+  const cols = Math.min(4, Math.max(1, nodes.length));
+  const cardW = 216;
+  const gapX = 28;
+  const padX = 20;
+  const padY = 20;
+  const instH = 44;
+  const instGap = 8;
+  const headH = 40;
+  const rowHeights = [];
+  const positions = new Map();
+  const nodeBoxes = [];
+
+  nodes.forEach((nd, idx) => {
+    const row = Math.floor(idx / cols);
+    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 10;
+    rowHeights[row] = Math.max(rowHeights[row] || 0, h);
+  });
+  const rowTops = [];
+  let curY = padY;
+  for (let r = 0; r < rowHeights.length; r++) {
+    rowTops[r] = curY;
+    curY += rowHeights[r] + 34;
+  }
+  const svgW = padX * 2 + cols * cardW + (cols - 1) * gapX;
+  const svgH = Math.max(150, curY);
+
+  nodes.forEach((nd, idx) => {
+    const col = idx % cols;
+    const row = Math.floor(idx / cols);
+    const x = padX + col * (cardW + gapX);
+    const y = rowTops[row];
+    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 10;
+    const box = { nodeId: nd.nodeId, ip: nd.ip, x, y, w: cardW, h, items: [] };
+    positions.set(nd.nodeId, { x: x + cardW / 2, y: y + h / 2, top: y, bottom: y + h, left: x, right: x + cardW });
+    nd.items.forEach((inst, j) => {
+      const ix = x + 10;
+      const iy = y + headH + j * (instH + instGap);
+      const iw = cardW - 20;
+      const iid = String(inst.instance_id || inst.id || (nd.nodeId + ":" + j));
+      const par = inst.parallelism || {};
+      const parStr = ["tp", "pp", "dp", "ep"].map((k) => (par[k + "_size"] > 1 ? k.toUpperCase() + par[k + "_size"] : "")).filter(Boolean).join("/") || "TP1";
+      const role = String(inst.role || "unified").toLowerCase();
+      const roleTone = role.includes("prefill") ? "var(--accent)" : (role.includes("decode") ? "var(--success-solid)" : "var(--warn-solid)");
+      box.items.push({ x: ix, y: iy, w: iw, h: instH, engine: inst.engine || "engine", role: inst.role || "unified", parStr, roleTone });
+      positions.set(iid, { x: ix + iw / 2, y: iy + instH / 2, left: ix, right: ix + iw, top: iy, bottom: iy + instH });
+    });
+    nodeBoxes.push(box);
+  });
+
+  const seq = ++_offTopoSvgSeq;
+  const markerVerifiedId = "off-topo-arrow-v-" + seq;
+  const markerInferredId = "off-topo-arrow-i-" + seq;
+
+  const edgePaths = edges.map((e) => {
+    const src = positions.get(String(e.source_id || ""));
+    const dst = positions.get(String(e.target_id || ""));
+    if (!src || !dst || src === dst) return "";
+    const p1 = _offTopoBoxAnchor(src, dst);
+    const p2 = _offTopoBoxAnchor(dst, src);
+    const dx = p2.x - p1.x;
+    const dy = p2.y - p1.y;
+    const cx1 = p1.x + dx * 0.35;
+    const cy1 = p1.y + (Math.abs(dy) < 12 ? -20 : dy * 0.15);
+    const cx2 = p2.x - dx * 0.35;
+    const cy2 = p2.y + (Math.abs(dy) < 12 ? -20 : -dy * 0.15);
+    const isVerified = Boolean(e.verified);
+    const dash = isVerified ? "" : ' stroke-dasharray="5,4"';
+    const stroke = isVerified ? "var(--accent)" : "var(--ink-tertiary)";
+    const markerId = isVerified ? markerVerifiedId : markerInferredId;
+    return '<path class="off-topo-edge" d="M' + p1.x.toFixed(1) + ',' + p1.y.toFixed(1) + ' C' + cx1.toFixed(1) + ',' + cy1.toFixed(1) + ' ' + cx2.toFixed(1) + ',' + cy2.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1) +
+      '" fill="none" stroke="' + stroke + '" stroke-width="1.8" stroke-opacity="0.78"' + dash + ' marker-end="url(#' + markerId + ')" />';
+  }).join("");
+
+  const nodesSvg = nodeBoxes.map((b) => {
+    const instSvg = b.items.map((it) => {
+      const fullTitle = it.engine + " · " + it.parStr;
+      return '<g class="off-topo-inst">' +
+        '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="7" class="off-topo-inst-bg" />' +
+        '<rect x="' + it.x + '" y="' + it.y + '" width="4" height="' + it.h + '" rx="2" fill="' + it.roleTone + '" />' +
+        '<text x="' + (it.x + 12) + '" y="' + (it.y + 17) + '" class="off-topo-inst-title"><title>' + _offEsc(fullTitle) + '</title>' + _offEsc(_offTopoTrunc(fullTitle, 24)) + '</text>' +
+        '<text x="' + (it.x + 12) + '" y="' + (it.y + 33) + '" class="off-topo-inst-sub"><title>' + _offEsc(it.role) + '</title>' + _offEsc(_offTopoTrunc(it.role, 26)) + '</text>' +
+      '</g>';
+    }).join("");
+    return '<g class="off-topo-node-group" data-off-jump-node="' + _offEsc(b.nodeId) + '" role="button" tabindex="0" aria-label="查看节点 ' + _offEsc(b.nodeId) + '">' +
+      '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10" class="off-topo-node-bg" />' +
+      '<text x="' + (b.x + 12) + '" y="' + (b.y + 19) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, 24)) + '</text>' +
+      '<text x="' + (b.x + 12) + '" y="' + (b.y + 33) + '" class="off-topo-node-ip"><title>' + _offEsc(b.ip || "—") + '</title>' + _offEsc(_offTopoTrunc(b.ip || "—", 28)) + '</text>' +
+      instSvg +
+    '</g>';
+  }).join("");
+
+  return '<div class="off-topo-canvas-wrap">' +
+    '<div class="off-topo-legend">' +
+      '<span><i style="background:var(--accent)"></i>Prefill / 主路径</span>' +
+      '<span><i style="background:var(--success-solid)"></i>Decode</span>' +
+      '<span><i style="background:var(--warn-solid)"></i>Unified / Router</span>' +
+      '<span class="off-topo-legend-hint">点击或回车选中节点卡片可跳转节点详情</span>' +
+    '</div>' +
+    '<svg viewBox="0 0 ' + svgW + ' ' + svgH + '" class="off-topo-svg" role="img" aria-label="离线集群冻结拓扑图">' +
+      '<defs>' +
+        '<marker id="' + markerVerifiedId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" /></marker>' +
+        '<marker id="' + markerInferredId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-tertiary)" /></marker>' +
+      '</defs>' +
+      nodesSvg +
+      edgePaths +
+    '</svg>' +
+  '</div>';
 }
 
 async function loadOfflineTopologyView() {
@@ -35,8 +188,8 @@ async function loadOfflineTopologyView() {
   if (!host) return;
   _ensureOfflineTopologyDelegation(host);
   if (!sid) {
-    host.innerHTML = '<div class="offline-empty-state"><span>请先在「离线镜像中心」导入或选择一个快照。</span>' +
-      '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往离线镜像中心</button></div>';
+    host.innerHTML = '<div class="offline-empty-state"><span>请先在「导入镜像」上传或选择一个快照。</span>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往导入镜像</button></div>';
     return;
   }
   try {
@@ -52,13 +205,22 @@ async function loadOfflineTopologyView() {
     const prunedInst = Number(topo.filtered_instance_count || 0);
     const prunedCtr = Number(topo.pruned_noise_container_count || 0);
 
+    const diagramHtml = instances.length
+      ? '<div class="off-panel-card">' +
+          '<div class="off-panel-card-head"><h4>冻结拓扑视图</h4><span class="off-panel-meta">' + instances.length + ' 实例 · ' + edges.length + ' 连接边</span></div>' +
+          _buildTopologyDiagramSvg(instances, edges) +
+        '</div>'
+      : "";
+
     const clusterHtml = clusters.length
-      ? clusters.map((c) =>
-          '<div class="off-topo-cluster"><strong>' + _offEsc(c.cluster_id || "cluster") + '</strong>' +
-          '<span>模型：' + _offEsc((c.models || []).join(", ") || "—") + '</span>' +
-          '<span>成员实例：' + _offEsc((c.member_instance_ids || []).length) + '</span></div>'
-        ).join("")
-      : '<div class="muted-note">无聚合集群</div>';
+      ? '<div class="off-topo-clusters">' + clusters.map((c) =>
+          '<div class="off-topo-cluster">' +
+            '<div class="off-topo-cluster-head"><strong>' + _offEsc(c.cluster_id || "cluster") + '</strong>' +
+            '<span class="off-status-pill off-status-pill--accent">' + _offEsc((c.member_instance_ids || []).length) + ' 实例</span></div>' +
+            '<div class="off-topo-cluster-meta">模型：<span>' + _offEsc((c.models || []).join(", ") || "—") + '</span></div>' +
+          '</div>'
+        ).join("") + '</div>'
+      : '<div class="off-chart-empty">无聚合逻辑集群</div>';
 
     const instRows = instances.map((i) => {
       const par = i.parallelism || {};
@@ -66,43 +228,69 @@ async function loadOfflineTopologyView() {
         const v = par[k + "_size"];
         return v && Number(v) > 1 ? k.toUpperCase() + v : "";
       }).filter(Boolean).join("/") || "TP1";
-      return '<tr><td><button class="btn btn--ghost btn--small" type="button" data-off-jump-node="' + _offEsc(i.node_id) + '"><code>' + _offEsc(i.node_id) + '</code></button></td><td><code>' + _offEsc(i.host_ip || "—") +
-        '</code></td><td>' + _offEsc(i.engine || "") + '</td><td>' + _offEsc(i.role || "") +
-        '</td><td>' + _offEsc(parStr) + '</td><td>' + _offEsc((i.models || []).join(", ") || "—") +
-        '</td><td><code>' + _offEsc((i.listen_ports || []).join(",")) + '</code></td></tr>';
+      const ports = (i.listen_ports || []).join(", ") || "—";
+      return '<tr>' +
+        '<td><button class="off-link-btn" type="button" data-off-jump-node="' + _offEsc(i.node_id) + '">' + _offEsc(i.node_id) + '</button></td>' +
+        '<td><span class="off-mono-text">' + _offEsc(i.host_ip || "—") + '</span></td>' +
+        '<td>' + _offEsc(i.engine || "—") + '</td>' +
+        '<td><span class="off-status-pill off-status-pill--neutral">' + _offEsc(i.role || "unified") + '</span></td>' +
+        '<td><span class="off-code-chip">' + _offEsc(parStr) + '</span></td>' +
+        '<td>' + _offEsc((i.models || []).join(", ") || "—") + '</td>' +
+        '<td><span class="off-mono-text">' + _offEsc(ports) + '</span></td>' +
+      '</tr>';
     }).join("");
 
     const edgeRows = edges.map((e) =>
-      '<tr><td><code>' + _offEsc(e.source_id) + '</code></td><td>→</td><td><code>' + _offEsc(e.target_id) +
-      '</code></td><td>' + _offEsc(e.kind || "") + '</td><td>' + _offEsc(e.protocol || "") +
-      '</td><td>' + (e.verified ? "已验证" : "推断") + '</td></tr>'
+      '<tr>' +
+        '<td><span class="off-code-chip">' + _offEsc(e.source_id) + '</span></td>' +
+        '<td class="off-arrow-cell">→</td>' +
+        '<td><span class="off-code-chip">' + _offEsc(e.target_id) + '</span></td>' +
+        '<td>' + _offEsc(e.kind || "—") + '</td>' +
+        '<td><span class="off-mono-text">' + _offEsc(e.protocol || "—") + '</span></td>' +
+        '<td>' + _offStatusPill(e.verified ? "verified" : "inferred") + '</td>' +
+      '</tr>'
     ).join("");
 
     const chgHtml = changes.length
-      ? '<ul class="off-event-list">' + changes.map((c) =>
-          '<li><code>' + _offEsc(typeof _offFmtIso === "function" ? _offFmtIso(c.ts) : String(c.ts || "").slice(0, 19)) + '</code> · <code>' + _offEsc(c.node_id) +
-          '</code> · ' + _offEsc(c.change_type || "") + ' · ' + _offEsc(c.summary || "") + '</li>'
-        ).join("") + '</ul>'
-      : '<div class="muted-note">窗口内无拓扑变更事件</div>';
+      ? '<div class="off-event-timeline">' + changes.map((c) =>
+          '<div class="off-event-row">' +
+            '<span class="off-status-pill off-status-pill--accent">' + _offEsc(c.change_type || "change") + '</span>' +
+            '<span class="off-code-chip">' + _offEsc(c.node_id || "—") + '</span>' +
+            '<span class="off-event-title">' + _offEsc(c.summary || "—") + '</span>' +
+            '<span class="off-event-time">' + _offEsc(typeof _offFmtIso === "function" ? _offFmtIso(c.ts) : String(c.ts || "").slice(0, 19)) + '</span>' +
+          '</div>'
+        ).join("") + '</div>'
+      : '<div class="off-chart-empty">窗口内无拓扑变更事件</div>';
 
     host.innerHTML =
-      '<div class="off-kv-strip">' +
-        '<span>冻结集群 <strong>' + _offEsc(clusters.length) + '</strong></span>' +
-        '<span>合规实例 <strong>' + _offEsc(instances.length) + '</strong></span>' +
-        '<span>拓扑边 <strong>' + _offEsc(edges.length) + '</strong></span>' +
-        '<span>已过滤虚假实例 <strong>' + _offEsc(prunedInst) + '</strong></span>' +
-        '<span>已剪枝噪音容器 <strong>' + _offEsc(prunedCtr) + '</strong></span>' +
+      '<div class="off-kpi-grid off-kpi-grid--5">' +
+        '<div class="off-kpi-card"><span>冻结逻辑集群</span><b>' + _offEsc(clusters.length) + '</b></div>' +
+        '<div class="off-kpi-card"><span>合规推理实例</span><b>' + _offEsc(instances.length) + '</b></div>' +
+        '<div class="off-kpi-card"><span>跨节点连接边</span><b>' + _offEsc(edges.length) + '</b></div>' +
+        '<div class="off-kpi-card"><span>已过滤虚假实例</span><b>' + _offEsc(prunedInst) + '</b></div>' +
+        '<div class="off-kpi-card"><span>已剪枝噪音容器</span><b>' + _offEsc(prunedCtr) + '</b></div>' +
       '</div>' +
-      '<h4>逻辑集群</h4><div class="off-topo-clusters">' + clusterHtml + '</div>' +
-      '<h4>合规推理实例（已剔除虚假监听）</h4>' +
-      '<table class="data-table"><thead><tr><th>节点</th><th>IP</th><th>引擎</th><th>角色</th><th>并行</th><th>模型</th><th>端口</th></tr></thead><tbody>' +
-      (instRows || '<tr><td colspan="7">无合规实例</td></tr>') + '</tbody></table>' +
-      '<h4>跨节点拓扑连接边</h4>' +
-      '<table class="data-table"><thead><tr><th>源</th><th></th><th>目标</th><th>类型</th><th>协议</th><th>可信度</th></tr></thead><tbody>' +
-      (edgeRows || '<tr><td colspan="6">无跨节点连接边</td></tr>') + '</tbody></table>' +
-      '<h4>窗口内拓扑变更事件</h4>' + chgHtml;
+      diagramHtml +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>逻辑集群分布</h4><span class="off-panel-meta">' + clusters.length + ' 个集群</span></div>' +
+        clusterHtml +
+      '</div>' +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>合规推理实例</h4><span class="off-panel-meta">已剔除虚假监听 · 点击节点跳转详情</span></div>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>节点</th><th>IP</th><th>引擎</th><th>角色</th><th>并行策略</th><th>模型</th><th>监听端口</th></tr></thead><tbody>' +
+        (instRows || '<tr><td colspan="7"><div class="off-chart-empty">无合规实例</div></td></tr>') + '</tbody></table></div>' +
+      '</div>' +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>跨节点拓扑连接边</h4><span class="off-panel-meta">' + edges.length + ' 条连接</span></div>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>源节点</th><th></th><th>目标节点</th><th>类型</th><th>协议</th><th>可信度</th></tr></thead><tbody>' +
+        (edgeRows || '<tr><td colspan="6"><div class="off-chart-empty">无跨节点连接边</div></td></tr>') + '</tbody></table></div>' +
+      '</div>' +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>窗口内拓扑变更事件</h4><span class="off-panel-meta">共 ' + changes.length + ' 条</span></div>' +
+        chgHtml +
+      '</div>';
   } catch (err) {
     if (viewSeq !== _offTopoViewSeq) return;
-    host.innerHTML = '<div class="muted-note">加载离线集群拓扑失败：' + _offEsc(err.message || err) + '</div>';
+    host.innerHTML = '<div class="offline-preview-error">加载离线集群拓扑失败：' + _offEsc(err.message || err) + '</div>';
   }
 }

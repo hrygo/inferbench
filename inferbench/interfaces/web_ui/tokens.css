@@ -159,6 +159,13 @@
   --surface-card: var(--p-white);
   --surface-subtle: var(--p-slate-25);
   --surface-hover: var(--p-slate-100);
+  --sidebar-item-hover-bg: rgba(15, 33, 68, 0.055);
+  --sidebar-item-active-bg: var(--p-white);
+  --sidebar-item-active-border: rgba(37, 99, 235, 0.22);
+  --sidebar-item-active-shadow: 0 1px 3px rgba(14, 42, 82, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --sidebar-tooltip-bg: var(--p-slate-900);
+  --sidebar-tooltip-ink: var(--p-slate-25);
+  --sidebar-tooltip-border: rgba(148, 163, 184, 0.22);
   --surface-pressed: rgba(148, 163, 184, 0.24);
   --surface-field: var(--p-white);
   --surface-backdrop: rgba(12, 35, 68, 0.44);
@@ -269,7 +276,7 @@
   --input-h: 38px;
 
   --topbar-h: 56px;
-  --sidebar-w: 228px;
+  --sidebar-w: 236px;
   --container-max: 1380px;
 
   --panel-pad-x: 20px;
@@ -306,6 +313,13 @@ html[data-theme="dark"] {
   --surface-card: var(--p-slate-900);
   --surface-subtle: #0F172A;
   --surface-hover: rgba(255, 255, 255, 0.06);
+  --sidebar-item-hover-bg: rgba(148, 163, 184, 0.09);
+  --sidebar-item-active-bg: rgba(59, 130, 246, 0.16);
+  --sidebar-item-active-border: rgba(96, 165, 250, 0.30);
+  --sidebar-item-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  --sidebar-tooltip-bg: #1E293B;
+  --sidebar-tooltip-ink: #F8FAFC;
+  --sidebar-tooltip-border: rgba(148, 163, 184, 0.28);
   --surface-pressed: rgba(148, 163, 184, 0.22);
   --surface-field: rgba(15, 23, 42, 0.78);
   --surface-backdrop: rgba(2, 6, 23, 0.72);
@@ -389,6 +403,13 @@ html[data-theme="dark"] {
     --surface-card: var(--p-slate-900);
     --surface-subtle: #0F172A;
     --surface-hover: rgba(255, 255, 255, 0.06);
+    --sidebar-item-hover-bg: rgba(148, 163, 184, 0.09);
+    --sidebar-item-active-bg: rgba(59, 130, 246, 0.16);
+    --sidebar-item-active-border: rgba(96, 165, 250, 0.30);
+    --sidebar-item-active-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --sidebar-tooltip-bg: #1E293B;
+    --sidebar-tooltip-ink: #F8FAFC;
+    --sidebar-tooltip-border: rgba(148, 163, 184, 0.28);
     --surface-pressed: rgba(148, 163, 184, 0.22);
     --surface-field: rgba(15, 23, 42, 0.78);
     --surface-backdrop: rgba(2, 6, 23, 0.72);

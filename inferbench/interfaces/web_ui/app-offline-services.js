@@ -19,15 +19,23 @@ function _selectOfflineServiceRowDom(serviceId) {
 function _formatAttributionNote(basis) {
   const b = String(basis || "");
   if (b === "node_level_proxy_shared") {
-    return '<span class="offline-badge offline-badge--warn">历史趋势：共享宿主节点整机口径（存在多服务混布）· 末态快照按卡精确切片</span>';
+    return '<span class="off-status-pill off-status-pill--warn"><i class="off-status-dot"></i>共享宿主节点整机口径（多服务混布）</span>';
   }
   if (b === "node_level_proxy") {
-    return '<span class="offline-badge offline-badge--ro">历史趋势：宿主节点整机口径 · 末态快照按卡精确切片</span>';
+    return '<span class="off-status-pill off-status-pill--accent"><i class="off-status-dot"></i>宿主节点整机口径 · 末态按卡切片</span>';
   }
   if (b === "whole_member_nodes") {
-    return '<span class="offline-badge offline-badge--ro">宿主节点整机口径</span>';
+    return '<span class="off-status-pill off-status-pill--accent"><i class="off-status-dot"></i>宿主节点整机口径</span>';
   }
   return "";
+}
+
+function _renderDeviceSlots(indices) {
+  const arr = Array.isArray(indices) ? indices : [];
+  if (!arr.length) return '<span class="off-panel-meta">—</span>';
+  return '<div class="off-slot-strip">' + arr.map((idx) =>
+    '<span class="off-slot-pill">#' + _offEsc(idx) + '</span>'
+  ).join("") + '</div>';
 }
 
 async function loadOfflineServicesView() {
@@ -42,8 +50,8 @@ async function loadOfflineServicesView() {
   const detailEl = $("offline-service-detail");
   if (!sid) {
     if (listEl) {
-      listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state"><span>请先在「离线镜像中心」导入或选择一个快照。</span>' +
-        '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往离线镜像中心</button></div></td></tr>';
+      listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state"><span>请先在「导入镜像」上传或选择一个快照。</span>' +
+        '<button class="btn btn--secondary btn--small" type="button" data-off-goto-center="1">前往导入镜像</button></div></td></tr>';
     }
     if (detailEl) detailEl.innerHTML = "";
     return;
@@ -53,7 +61,7 @@ async function loadOfflineServicesView() {
     if (viewSeq !== _offServicesViewSeq || sid !== (state.offline && state.offline.activeSnapshotId)) return;
     const svcs = Array.isArray(resp.services) ? resp.services : [];
     if (!svcs.length) {
-      if (listEl) listEl.innerHTML = '<tr><td colspan="6">该快照不包含有效推理服务记录。</td></tr>';
+      if (listEl) listEl.innerHTML = '<tr><td colspan="6"><div class="offline-empty-state">该快照不包含有效推理服务记录。</div></td></tr>';
       if (detailEl) detailEl.innerHTML = "";
       return;
     }
@@ -66,17 +74,17 @@ async function loadOfflineServicesView() {
         const active = s.service_id === _offSvcActiveId;
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-svc-row="' + _offEsc(s.service_id) + '">' +
           '<td><strong>' + _offEsc(s.display_name || s.service_id) + '</strong></td>' +
-          '<td>' + _offEsc((s.models || []).join(", ") || "—") + '</td>' +
-          '<td>' + _offEsc(s.architecture || "") + ' · DP=' + _offEsc(s.effective_dp_size || 1) + '</td>' +
-          '<td>' + _offEsc(snap.hbm_peak_pct !== undefined && snap.hbm_peak_pct !== null ? snap.hbm_peak_pct + "%" : "—") + '</td>' +
-          '<td>' + _offEsc(snap.engine_kv_cache_usage_pct !== undefined && snap.engine_kv_cache_usage_pct !== null ? snap.engine_kv_cache_usage_pct + "%" : "—") + '</td>' +
-          '<td>' + _offEsc(s.status || "") + '</td></tr>';
+          '<td><span class="off-mono-text">' + _offEsc((s.models || []).join(", ") || "—") + '</span></td>' +
+          '<td><span class="off-code-chip">' + _offEsc(s.architecture || "—") + ' · DP=' + _offEsc(s.effective_dp_size || 1) + '</span></td>' +
+          '<td>' + _offPercentBar(snap.hbm_peak_pct) + '</td>' +
+          '<td>' + _offPercentBar(snap.engine_kv_cache_usage_pct) + '</td>' +
+          '<td>' + _offStatusPill(s.status || "unknown") + '</td></tr>';
       }).join("");
     }
     await loadOfflineServiceDetail(sid, _offSvcActiveId);
   } catch (err) {
     if (viewSeq !== _offServicesViewSeq) return;
-    if (detailEl) detailEl.innerHTML = '<div class="muted-note">加载离线推理服务失败：' + _offEsc(err.message || err) + '</div>';
+    if (detailEl) detailEl.innerHTML = '<div class="offline-preview-error">加载离线推理服务失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
 
@@ -99,9 +107,9 @@ async function loadOfflineServiceDetail(sid, serviceId) {
     const hbmChart = renderOfflineSvgChart(
       points,
       [
-        { key: "hbm_peak_pct_max", label: "桶内 HBM 峰值%", color: "#f59e0b" },
-        { key: "card_util_avg_pct_avg", label: "桶内卡利用率均值%", color: "#3b82f6" },
-        { key: "engine_kv_cache_usage_pct_max", label: "桶内 KV Cache 峰值%", color: "#10b981" }
+        { key: "hbm_peak_pct_max", label: "桶内 HBM 峰值%", color: "var(--warn-solid)" },
+        { key: "card_util_avg_pct_avg", label: "桶内卡利用率均值%", color: "var(--accent)" },
+        { key: "engine_kv_cache_usage_pct_max", label: "桶内 KV Cache 峰值%", color: "var(--success-solid)" }
       ],
       "bucket_ts_ns",
       { yMode: "percent", unit: "%" }
@@ -109,59 +117,96 @@ async function loadOfflineServiceDetail(sid, serviceId) {
     const reqChart = renderOfflineSvgChart(
       points,
       [
-        { key: "engine_running_requests_avg", label: "全服务并发请求合计", color: "#6366f1", autoScale: true },
-        { key: "engine_queue_depth_max", label: "全服务队列峰值合计", color: "#ef4444", autoScale: true },
-        { key: "engine_retracted_delta", label: "Retracted 增量合计", color: "#f97316", autoScale: true }
+        { key: "engine_running_requests_avg", label: "全服务并发请求合计", color: "var(--accent)", autoScale: true },
+        { key: "engine_queue_depth_max", label: "全服务队列峰值合计", color: "var(--danger-solid)", autoScale: true },
+        { key: "engine_retracted_delta", label: "Retracted 增量合计", color: "var(--warn-solid)", autoScale: true }
       ],
       "bucket_ts_ns",
       { yMode: "count", unit: "" }
     );
     const members = Array.isArray(svc.members) ? svc.members : [];
-    const memberHtml = members.map((m) =>
-      '<tr><td><button class="btn btn--ghost btn--small" type="button" data-off-jump-node="' + _offEsc(m.node_id) + '"><code>' + _offEsc(m.node_id) + '</code></button></td><td>' + _offEsc(m.role || "unified") +
-      '</td><td><code>' + _offEsc((m.physical_device_indices || []).join(",")) + '</code></td>' +
-      '<td>' + _offEsc(m.device_attribution_source || "unknown") + '</td></tr>'
-    ).join("");
+    const memberHtml = members.length
+      ? members.map((m) =>
+          '<tr>' +
+            '<td><button class="off-link-btn" type="button" data-off-jump-node="' + _offEsc(m.node_id) + '">' + _offEsc(m.node_id) + '</button></td>' +
+            '<td><span class="off-status-pill off-status-pill--neutral">' + _offEsc(m.role || "unified") + '</span></td>' +
+            '<td>' + _renderDeviceSlots(m.physical_device_indices) + '</td>' +
+            '<td>' + _offEsc(m.device_attribution_source || "unknown") + '</td>' +
+          '</tr>'
+        ).join("")
+      : '<tr><td colspan="4"><div class="off-chart-empty">无成员节点记录</div></td></tr>';
     const exps = Array.isArray(linked.experiments) ? linked.experiments : [];
     const localExpIds = new Set((Array.isArray(state.experiments) ? state.experiments : []).map((x) => String(x.experiment_id || "")));
     const expHtml = exps.length
-      ? '<table class="data-table"><thead><tr><th>实验</th><th>Run</th><th>引擎</th><th>归属</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>' +
+      ? '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>实验</th><th>Run ID</th><th>引擎</th><th>归属</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>' +
         exps.slice(0, 20).map((e) => {
           const eid = String(e.experiment_id || "");
           const hasLocal = e.exists_locally !== undefined ? Boolean(e.exists_locally) : localExpIds.has(eid);
           const matchLabel = e.match_basis === "service_id" ? "精确服务" : "同节点参考";
+          const matchTone = e.match_basis === "service_id" ? "ok" : "neutral";
           const actionHtml = hasLocal
-            ? '<button class="btn btn--secondary btn--small" type="button" data-off-open-exp="' + _offEsc(eid) + '">查看完整实验详情</button>'
-            : '<span class="muted-note">仅摘要</span>';
+            ? '<button class="btn btn--secondary btn--small" type="button" data-off-open-exp="' + _offEsc(eid) + '">查看详情</button>'
+            : '<span class="off-panel-meta">仅摘要</span>';
           const startedText = typeof _offFmtIso === "function" ? _offFmtIso(e.started_at) : String(e.started_at || "").slice(0, 19);
-          return '<tr><td>' + _offEsc(e.experiment_name || eid) + '</td><td><code>' + _offEsc(e.run_id) +
-            '</code></td><td>' + _offEsc(e.engine) + '</td><td><span class="offline-badge">' + _offEsc(matchLabel) +
-            '</span></td><td>' + _offEsc(e.status) + '</td><td>' +
+          return '<tr><td><strong>' + _offEsc(e.experiment_name || eid) + '</strong></td><td><span class="off-code-chip">' + _offEsc(e.run_id) +
+            '</span></td><td>' + _offEsc(e.engine || "—") + '</td><td><span class="off-status-pill off-status-pill--' + matchTone + '">' + _offEsc(matchLabel) +
+            '</span></td><td>' + _offStatusPill(e.status || "—") + '</td><td class="off-mono-text">' +
             _offEsc(startedText) + '</td><td>' + actionHtml + '</td></tr>';
-        }).join("") + '</tbody></table>' +
-        (exps.length > 20 ? '<div class="muted-note">仅显示前 20 / 共 ' + _offEsc(exps.length) + ' 条关联实验</div>' : "")
-      : '<div class="muted-note">当前时间窗无关联实验记录</div>';
+        }).join("") + '</tbody></table></div>' +
+        (exps.length > 20 ? '<div class="off-panel-note">仅显示前 20 / 共 ' + _offEsc(exps.length) + ' 条关联实验</div>' : "")
+      : '<div class="off-chart-empty">当前时间窗无关联实验记录</div>';
+
+    const hitRateNum = _offNum(tsnap.engine_cache_hit_rate);
+    const hitRate = Number.isFinite(hitRateNum) ? (hitRateNum * 100).toFixed(1) + "%" : "—";
+    const hbmNum = _offNum(tsnap.hbm_peak_pct);
+    const hbmVal = Number.isFinite(hbmNum) ? hbmNum.toFixed(1) + "%" : "—";
+    const kvNum = _offNum(tsnap.engine_kv_cache_usage_pct);
+    const kvVal = Number.isFinite(kvNum) ? kvNum.toFixed(1) + "%" : "—";
+    const retractedNum = _offNum(tsnap.engine_retracted_total);
+    const retractedVal = Number.isFinite(retractedNum) ? String(retractedNum) : "—";
+    const retractedCls = Number.isFinite(retractedNum) && retractedNum > 0 ? " is-danger-val" : "";
+    const entryUrls = (svc.entry_urls || svc.effective_entry_urls || []).join(", ") || "—";
 
     detailEl.innerHTML =
-      '<div class="off-detail-head"><h3>服务：' + _offEsc(svc.display_name || serviceId) + '（粒度 <code>' + _offEsc(tel.granularity) + '</code> · ' + _offEsc(tel.total_points || 0) + ' 点）</h3>' +
+      '<div class="off-detail-head">' +
+        '<div class="off-detail-title"><h4>' + _offEsc(svc.display_name || serviceId) + '</h4>' +
+        '<span class="off-status-pill off-status-pill--neutral">' + _offEsc(tel.granularity || "auto") + ' · ' + _offEsc(tel.total_points || 0) + ' 点</span>' +
+        attrBadge + '</div>' +
         '<div class="filter-bar filter-bar--compact">' +
           ["all", "30d", "7d", "24h"].map((w) => '<button type="button" data-off-svc-win="' + w + '" aria-pressed="' + (w === _offSvcWindow ? "true" : "false") + '">' + (w === "all" ? "全快照" : w) + '</button>').join("") +
         '</div>' +
       '</div>' +
-      '<div class="off-kv-strip">' +
-        '<span>入口：<code>' + _offEsc((svc.entry_urls || svc.effective_entry_urls || []).join(", ") || "—") + '</code></span>' +
-        '<span>路由：' + _offEsc(svc.dp_routing_owner || "unknown") + ' · ' + _offEsc(svc.routing_wire_protocol || "none") + '</span>' +
-        '<span>末态 Retracted：<strong>' + _offEsc(tsnap.engine_retracted_total === null || tsnap.engine_retracted_total === undefined ? "—" : tsnap.engine_retracted_total) + '</strong></span>' +
-        '<span>前缀命中率：<strong>' + _offEsc(tsnap.engine_cache_hit_rate !== null && tsnap.engine_cache_hit_rate !== undefined ? (Number(tsnap.engine_cache_hit_rate) * 100).toFixed(1) + "%" : "—") + '</strong></span>' +
-        attrBadge +
+      '<div class="off-kpi-grid">' +
+        '<div class="off-kpi-card"><span>末态 HBM 峰值</span><b>' + _offEsc(hbmVal) + '</b></div>' +
+        '<div class="off-kpi-card"><span>末态 KV Cache</span><b>' + _offEsc(kvVal) + '</b></div>' +
+        '<div class="off-kpi-card"><span>前缀缓存命中率</span><b>' + _offEsc(hitRate) + '</b></div>' +
+        '<div class="off-kpi-card"><span>末态 Retracted</span><b class="' + retractedCls + '">' + _offEsc(retractedVal) + '</b></div>' +
       '</div>' +
-      '<h4>服务级长期资源指标（HBM / 卡利用率 / KV Cache）</h4>' + hbmChart +
-      '<h4>服务级负载与退化指标（全服务并发请求 / 队列 / Retracted）</h4>' + reqChart +
-      '<h4>成员节点与物理卡归属</h4><table class="data-table"><thead><tr><th>节点</th><th>角色</th><th>物理卡</th><th>归属来源</th></tr></thead><tbody>' + memberHtml + '</tbody></table>' +
-      '<h4>关联实验记录</h4>' + expHtml;
+      '<div class="off-kv-strip">' +
+        '<span>入口地址：<span class="off-code-chip">' + _offEsc(entryUrls) + '</span></span>' +
+        '<span>路由协议：<strong>' + _offEsc(svc.dp_routing_owner || "unknown") + '</strong> · ' + _offEsc(svc.routing_wire_protocol || "none") + '</span>' +
+      '</div>' +
+      '<div class="off-two-col">' +
+        '<div class="off-panel-card">' +
+          '<div class="off-panel-card-head"><h4>长期资源指标</h4><span class="off-panel-meta">HBM / 卡利用率 / KV Cache</span></div>' +
+          hbmChart +
+        '</div>' +
+        '<div class="off-panel-card">' +
+          '<div class="off-panel-card-head"><h4>负载与退化指标</h4><span class="off-panel-meta">并发 / 队列 / Retracted</span></div>' +
+          reqChart +
+        '</div>' +
+      '</div>' +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>成员节点与物理卡归属</h4><span class="off-panel-meta">' + members.length + ' 个成员</span></div>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>节点</th><th>角色</th><th>物理卡槽位</th><th>归属来源</th></tr></thead><tbody>' + memberHtml + '</tbody></table></div>' +
+      '</div>' +
+      '<div class="off-panel-card">' +
+        '<div class="off-panel-card-head"><h4>关联实验记录</h4><span class="off-panel-meta">' + exps.length + ' 条关联</span></div>' +
+        expHtml +
+      '</div>';
   } catch (err) {
     if (reqSeq !== _offSvcDetailSeq) return;
-    detailEl.innerHTML = '<div class="muted-note">加载服务详情失败：' + _offEsc(err.message || err) + '</div>';
+    detailEl.innerHTML = '<div class="offline-preview-error">加载服务详情失败：' + _offEsc(err.message || err) + '</div>';
   }
 }
 
@@ -173,7 +218,7 @@ function wireOfflineServicesUi() {
       if (!sid) return;
       _offSvcActiveId = sid;
       _selectOfflineServiceRowDom(sid);
-      void loadOfflineServiceDetail(state.offline.activeSnapshotId, _offSvcActiveId);
+      void loadOfflineServiceDetail(state.offline.activeSnapshotId, sid);
     };
     tbody.addEventListener("click", (ev) => {
       const target = ev.target instanceof Element ? ev.target : null;
@@ -182,39 +227,41 @@ function wireOfflineServicesUi() {
         if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
         return;
       }
-      const tr = target.closest("[data-off-svc-row]");
+      const tr = target.closest("tr[data-off-svc-row]");
       if (tr) activateRow(tr);
     });
     tbody.addEventListener("keydown", (ev) => {
       if (ev.key !== "Enter" && ev.key !== " ") return;
-      const tr = ev.target instanceof Element ? ev.target.closest("[data-off-svc-row]") : null;
-      if (!tr) return;
-      ev.preventDefault();
-      activateRow(tr);
+      const tr = ev.target instanceof Element ? ev.target.closest("tr[data-off-svc-row]") : null;
+      if (tr) { ev.preventDefault(); activateRow(tr); }
     });
   }
-  const detail = $("offline-service-detail");
-  if (detail) {
-    detail.addEventListener("click", (ev) => {
-      const jumpNode = ev.target instanceof Element ? ev.target.closest("[data-off-jump-node]") : null;
-      if (jumpNode) {
-        const nid = jumpNode.getAttribute("data-off-jump-node") || "";
-        if (nid && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
-        if (nid && typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
-        if (nid && typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
+  const detailEl = $("offline-service-detail");
+  if (detailEl) {
+    detailEl.addEventListener("click", (ev) => {
+      const target = ev.target instanceof Element ? ev.target : null;
+      if (!target) return;
+      const winBtn = target.closest("[data-off-svc-win]");
+      if (winBtn) {
+        _offSvcWindow = winBtn.getAttribute("data-off-svc-win") || "all";
+        void loadOfflineServiceDetail(state.offline.activeSnapshotId, _offSvcActiveId);
         return;
       }
-      const openExp = ev.target instanceof Element ? ev.target.closest("[data-off-open-exp]") : null;
-      if (openExp) {
-        const eid = openExp.getAttribute("data-off-open-exp") || "";
-        if (eid && typeof setView === "function") setView("runs");
-        if (eid && typeof loadExperimentDetail === "function") void loadExperimentDetail(eid);
+      const jumpBtn = target.closest("[data-off-jump-node]");
+      if (jumpBtn) {
+        const nid = jumpBtn.getAttribute("data-off-jump-node") || "";
+        if (!nid) return;
+        if (typeof setOfflineActiveNodeId === "function") setOfflineActiveNodeId(nid);
+        if (typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("nodes");
         return;
       }
-      const btn = ev.target instanceof Element ? ev.target.closest("[data-off-svc-win]") : null;
-      if (!btn) return;
-      _offSvcWindow = btn.getAttribute("data-off-svc-win") || "all";
-      void loadOfflineServiceDetail(state.offline.activeSnapshotId, _offSvcActiveId);
+      const expBtn = target.closest("[data-off-open-exp]");
+      if (expBtn) {
+        const eid = expBtn.getAttribute("data-off-open-exp") || "";
+        if (!eid) return;
+        if (typeof setView === "function") setView("runs");
+        if (typeof selectExperiment === "function") void selectExperiment(eid);
+      }
     });
   }
 }
