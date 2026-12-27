@@ -115,7 +115,7 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn("INFERBENCH_TOKEN", text, name)
             self.assertIn("X-Cluster-Token", text, name)
         self.assertIn("INFERBENCH_TOKEN", _skill_text("inferbench-init"))
-        self.assertIn("/v1/exports/<export_id>/download", _skill_text("inferbench-analysis"))
+        self.assertIn("/v1/mirrors/exports/<export_id>/download", _skill_text("inferbench-analysis"))
 
     def test_all_skills_have_valid_structure_and_references(self) -> None:
         actual = {path.parent.name for path in SKILLS_ROOT.glob("*/SKILL.md")}

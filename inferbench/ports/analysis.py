@@ -9,11 +9,11 @@ from typing import Any, Protocol
 
 @dataclass(frozen=True)
 class IngestedBundle:
-    """Normalized representation of either inferbench.export.v1 or legacy handback_*.tar.gz."""
+    """Normalized representation of either inferbench.mirror.v2 or legacy handback_*.tar.gz."""
 
     source_path: Path
     extracted_dir: Path
-    format_kind: str  # "inferbench.export.v1" | "legacy_handback"
+    format_kind: str  # "inferbench.mirror.v2" | "legacy_handback"
     manifest: dict[str, Any] = field(default_factory=dict)
     experiments: tuple[dict[str, Any], ...] = ()
     runs: tuple[dict[str, Any], ...] = ()

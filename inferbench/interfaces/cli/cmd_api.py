@@ -344,7 +344,6 @@ def cmd_api(args: argparse.Namespace) -> int:
                 "experiment_ids": args.experiment_id or [],
                 "study_ids": args.study_id or [],
                 "node_ids": args.node_id or [],
-                "include_handback_compat": not args.no_compat,
             }
             if args.since:
                 payload["since"] = args.since

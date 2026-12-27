@@ -66,11 +66,11 @@ curl -sS -X POST -H "$AUTH" -H "X-Actor: dsh_agent" \
 # 4) 防黑洞等待（单次 <=95s；单回合累计轮询 <=100s）
 curl -sS -H "$AUTH" "$BASE/v1/jobs/<job_id>/wait?max_wait=90"
 
-# 5) 异步导出并下载 handback_v2 脱敏分析包
+# 5) 异步导出并下载 inferbench.mirror.v2 脱敏镜像包
 curl -sS -X POST -H "$AUTH" -H "Content-Type: application/json" \
-  -d '{"experiment_ids":["<exp_id>"]}' "$BASE/v1/exports?async=true"
-curl -sS -H "$AUTH" "$BASE/v1/exports/<export_id>"
-curl -sS -H "$AUTH" -OJ "$BASE/v1/exports/<export_id>/download"
+  -d '{"experiment_ids":["<exp_id>"]}' "$BASE/v1/mirrors/export?async=true"
+curl -sS -H "$AUTH" "$BASE/v1/mirrors/exports/<export_id>"
+curl -sS -H "$AUTH" -OJ "$BASE/v1/mirrors/exports/<export_id>/download"
 ```
 
 异常中止：`POST $BASE/v1/experiments/<exp_id>/abort`（仅实验创建人或管理员）。实时事件流不把 Token 放进 URL：先带认证头 `POST $BASE/v1/events/ticket` 换取短期票据，再连接 `GET $BASE/v1/events?ticket=<ticket>`。

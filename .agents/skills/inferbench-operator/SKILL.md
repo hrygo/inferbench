@@ -105,9 +105,9 @@ description: InferBench Agent-First 主控编排与跨技能路由入口（与 W
   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" \
     "$INFERBENCH_CONTROL_URL/v1/jobs/<job_id>/wait?max_wait=90"
   curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \
-    -d '{"experiment_ids":["<exp_id>"]}' "$INFERBENCH_CONTROL_URL/v1/exports?async=true"
+    -d '{"experiment_ids":["<exp_id>"]}' "$INFERBENCH_CONTROL_URL/v1/mirrors/export?async=true"
   curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ \
-    "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"
+    "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"
   ```
 - **分步控制与观测**：`confirm --wait --max-wait 90`、`wait --job-id <id> --max-wait 90`、`abort --experiment-id <id>`、`run --run-id <id>`、`run-telemetry --run-id <id> --pad-sec 60`、`run-environment --run-id <id>`、`export --async`、`get-export`、`download-export`、`import-snapshot --file <path>`（支持将导出的 `handback_v2` 快照重新导入任意控制面离线分析）。
 

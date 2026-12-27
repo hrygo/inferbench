@@ -859,10 +859,6 @@
           "include_study_arms": {
             "type": "boolean"
           },
-          "include_handback_compat": {
-            "type": "boolean",
-            "default": true
-          },
           "dry_run": {
             "type": "boolean",
             "default": false,

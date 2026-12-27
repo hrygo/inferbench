@@ -843,7 +843,7 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
         bundle_path: str | None = None
         if auto_export and str(job_state.get("status") or "").lower() in {"completed", "failed", "aborted"}:
             export_state = self.create_export(
-                {"experiment_ids": [experiment_id], "include_handback_compat": True},
+                {"experiment_ids": [experiment_id]},
                 async_mode=True,
             )
             export_id = str(export_state.get("export_id") or "")

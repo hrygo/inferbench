@@ -973,7 +973,7 @@ class ExportFileEntry:
 
 @dataclass(frozen=True)
 class ExportManifest:
-    """Manifest embedded in inferbench.export.v1 read-only snapshot archives."""
+    """Manifest embedded in inferbench.mirror.v2 read-only mirror archives."""
 
     schema_version: str
     compat_mode: str
