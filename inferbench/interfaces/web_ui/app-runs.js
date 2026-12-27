@@ -9,9 +9,6 @@ function initRunsUi() {
   ui.expFilters = $("exp-filters");
   ui.expOriginFilters = $("exp-origin-filters");
   ui.exportStatus = $("export-status");
-  ui.btnImportSnapshot = $("btn-import-snapshot");
-  ui.snapshotImportFile = $("snapshot-import-file");
-  ui.btnExportAll = $("btn-export-all");
   ui.expsTbody = $("exps-tbody");
   ui.ledgerTable = document.querySelector(".ledger-table");
   ui.expEmpty = $("exp-empty");
@@ -238,11 +235,11 @@ function renderLedger() {
     if (actBox) {
       actBox.innerHTML = total
         ? '<button class="btn btn--secondary btn--small" type="button" id="btn-reset-exp-filter">重置筛选</button>'
-        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入快照</button>';
+        : '<button class="btn btn--primary btn--small" type="button" data-view-target="compose">新建实验</button><button class="btn btn--secondary btn--small" type="button" id="btn-empty-import-snapshot">导入离线镜像</button>';
       const rb = $("btn-reset-exp-filter");
       if (rb) rb.addEventListener("click", () => { state.filter = "all"; state.originFilter = "all"; state.query = ""; ui.expSearch.value = ""; renderLedger(); });
       const ib = $("btn-empty-import-snapshot");
-      if (ib && ui.snapshotImportFile) ib.addEventListener("click", () => { ui.snapshotImportFile.click(); });
+      if (ib) ib.addEventListener("click", () => { if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" }); });
     }
   }
   if (!total) ui.ledgerCount.textContent = "暂无实验记录";
@@ -712,18 +709,6 @@ function wireRunsEvents() {
     });
   });
   ui.btnShowMore.addEventListener("click", () => { state.visibleLimit += PAGE_SIZE; renderLedger(); });
-  ui.btnExportAll.addEventListener("click", () => {
-    if (typeof openBatchExportDialog === "function") openBatchExportDialog();
-    else void handleExport(null, ui.exportStatus, ui.btnExportAll);
-  });
-  if (ui.btnImportSnapshot && ui.snapshotImportFile) {
-    ui.btnImportSnapshot.addEventListener("click", () => { ui.snapshotImportFile.click(); });
-    ui.snapshotImportFile.addEventListener("change", () => {
-      const file = ui.snapshotImportFile.files && ui.snapshotImportFile.files[0];
-      ui.snapshotImportFile.value = "";
-      if (file && typeof handleSnapshotImportFile === "function") void handleSnapshotImportFile(file, ui.exportStatus, ui.btnImportSnapshot);
-    });
-  }
   ui.expsTbody.addEventListener("click", async (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el || el.closest(".col-select, [data-select-exp]")) return;

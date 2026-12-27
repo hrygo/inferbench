@@ -802,10 +802,10 @@
     {
       "name": "create_export",
       "method": "POST",
-      "path": "/v1/exports",
+      "path": "/v1/mirrors/export",
       "cli_subcommand": "export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
+      "description": "Export a sanitized offline analysis bundle copy (inferbench.mirror.v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
       "input_schema": {
         "type": "object",
         "properties": {
@@ -874,7 +874,7 @@
     {
       "name": "get_export",
       "method": "GET",
-      "path": "/v1/exports/{export_id}",
+      "path": "/v1/mirrors/exports/{export_id}",
       "cli_subcommand": "get-export",
       "skill": "inferbench-operator",
       "description": "Poll export job status and archive metadata before downloading."
@@ -882,22 +882,121 @@
     {
       "name": "download_export",
       "method": "GET",
-      "path": "/v1/exports/{export_id}/download",
+      "path": "/v1/mirrors/exports/{export_id}/download",
       "cli_subcommand": "download-export",
       "skill": "inferbench-operator",
-      "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
+      "description": "Stream-download a completed sanitized offline analysis bundle copy (inferbench.mirror.v2 tar.gz) for local analysis or sharing."
     },
     {
       "name": "import_snapshot",
       "method": "POST",
-      "path": "/v1/exports/import",
+      "path": "/v1/mirrors/import/stage",
       "cli_subcommand": "import-snapshot",
       "skill": "inferbench-operator",
       "query_params": {
         "filename": "optional archive filename (.tar.gz / .tgz)",
         "conflict_policy": "skip (default, idempotent) | error (atomic 409 on existing experiment_id/run_id)"
       },
-      "description": "Stream-upload and verify a sanitized offline analysis bundle (handback_v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
+      "description": "Stream-upload and verify a sanitized offline analysis bundle (inferbench.mirror.v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
+    },
+    {
+      "name": "list_mirrors",
+      "method": "GET",
+      "path": "/v1/mirrors",
+      "cli_subcommand": "mirrors",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "kind": "all | export | import",
+        "limit": "1..200 (default 50)"
+      },
+      "description": "List recent mirror exports and imported mirror batches."
+    },
+    {
+      "name": "commit_mirror_import",
+      "method": "POST",
+      "path": "/v1/mirrors/import/commit",
+      "cli_subcommand": "mirror-import-commit",
+      "skill": "inferbench-operator",
+      "description": "Commit a previously staged inferbench.mirror.v2 archive into local SQLite ledger, cluster state, and metrics store."
+    },
+    {
+      "name": "delete_mirror_stage",
+      "method": "DELETE",
+      "path": "/v1/mirrors/import/stage/{staged_token}",
+      "cli_subcommand": "mirror-stage-delete",
+      "skill": "inferbench-operator",
+      "description": "Discard a staged mirror upload and free temporary disk space."
+    },
+    {
+      "name": "list_mirror_batches",
+      "method": "GET",
+      "path": "/v1/mirrors/batches",
+      "cli_subcommand": "mirror-batches",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "limit": "1..200 (default 50)",
+        "offset": ">=0 (default 0)"
+      },
+      "description": "List imported mirror batches and their active/archived status."
+    },
+    {
+      "name": "get_mirror_batch",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}",
+      "cli_subcommand": "mirror-batch",
+      "skill": "inferbench-operator",
+      "description": "Inspect metadata, domain counts, and activation state for a single imported mirror batch."
+    },
+    {
+      "name": "activate_mirror_batch",
+      "method": "POST",
+      "path": "/v1/mirrors/batches/{batch_id}/activate",
+      "cli_subcommand": "mirror-batch-activate",
+      "skill": "inferbench-operator",
+      "description": "Atomically switch the single active mirror batch in offline mode."
+    },
+    {
+      "name": "delete_mirror_batch",
+      "method": "DELETE",
+      "path": "/v1/mirrors/batches/{batch_id}",
+      "cli_subcommand": "mirror-batch-delete",
+      "skill": "inferbench-operator",
+      "description": "Delete an imported mirror batch and its associated restored artifacts."
+    },
+    {
+      "name": "query_mirror_instance_metrics",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances",
+      "cli_subcommand": "mirror-metrics-instances",
+      "skill": "inferbench-analysis",
+      "query_params": {
+        "service_id": "optional",
+        "role": "optional",
+        "node_id": "optional",
+        "q": "optional search keyword",
+        "sort_by": "default output_tok_s_avg",
+        "sort_dir": "asc | desc",
+        "page": "default 1",
+        "page_size": "1..200 (default 50)",
+        "format": "json | csv"
+      },
+      "description": "Query paginated per-instance aggregated metrics for an imported mirror batch (JSON or CSV)."
+    },
+    {
+      "name": "query_mirror_instance_series",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series",
+      "cli_subcommand": "mirror-metrics-series",
+      "skill": "inferbench-analysis",
+      "query_params": {
+        "service_id": "optional",
+        "node_id": "optional",
+        "role": "optional",
+        "from_ns": "optional",
+        "to_ns": "optional",
+        "max_points": "1..1000 (default 300)"
+      },
+      "description": "Query LTTB-downsampled time-series metrics for a single instance inside an imported mirror batch."
     },
     {
       "name": "list_services",

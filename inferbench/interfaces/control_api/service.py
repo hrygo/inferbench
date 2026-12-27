@@ -20,7 +20,8 @@ from inferbench.adapters.analysis.comparability_guard import compute_hardware_cl
 from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
 from inferbench.adapters.collectors.arm_preflight import ArmPreflight
 from inferbench.adapters.engines.sglang_rules import SGLangValidationRule
-from inferbench.adapters.export.handback_v2_exporter import ExportScope
+from inferbench.adapters.export.cluster_metrics_mirror import query_series_from_wide_gz
+from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
 from inferbench.adapters.ledger.publication_bridge import publish_study_adoption, publish_study_rollback
 from inferbench.adapters.loadgen import LoadGenRouter, build_default_loadgen_router
 from inferbench.adapters.loadgen.dp_routing_probe import HttpRoutingProbe
@@ -71,10 +72,15 @@ from inferbench.domain.models import (
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.interfaces.composition import (
-    build_export_scoped_bundle_use_case,
+    build_export_mirror_use_case,
     build_fleet_observability_service,
-    build_import_snapshot_bundle_use_case,
+    build_import_mirror_use_case,
     build_telemetry_store,
+)
+from inferbench.ports.export import (
+    MirrorArchiveTooLargeError,
+    MirrorExportScope,
+    MirrorValidationError,
 )
 from inferbench.interfaces.control_api.auth import Principal, SseTicketStore, TokenAuthenticator
 from inferbench.interfaces.control_api.enrollment import EnrollmentCodeStore, NodeTokenStore
@@ -132,7 +138,12 @@ class ControlPlaneService:
         auto_start_study_gate_watcher: bool = False,
         upgrade_poll_interval_sec: float = 1.0,
         auto_start_upgrade_workers: bool = True,
+        runtime_mode: str = "online",
     ) -> None:
+        self.runtime_mode = "offline" if str(runtime_mode or "").strip().lower() == "offline" else "online"
+        if self.runtime_mode == "offline":
+            auto_start_fleet_observer = False
+            auto_start_study_gate_watcher = False
         self.state_dir = Path(state_dir)
         self.state_dir.mkdir(parents=True, exist_ok=True)
         self.db_path = self.state_dir / "inferbench.db"
@@ -184,12 +195,20 @@ class ControlPlaneService:
             known_profiles=frozenset(BUILTIN_PROFILES) | frozenset(DEPRECATED_PROFILE_ALIASES),
             deprecated_profile_aliases=DEPRECATED_PROFILE_ALIASES,
         )
-        self.exporter = build_export_scoped_bundle_use_case(
+        self.mirror_repo = SqliteMirrorRepo(self.db_path)
+        self.mirror_exporter = build_export_mirror_use_case(
             self.repo,
-            self.artifacts,
-            service_repo=self.service_repo,
+            artifact_root=self.artifacts_dir,
+            telemetry_db_path=self.telemetry_db_path,
         )
-        self.importer = build_import_snapshot_bundle_use_case(self.repo, self.artifacts)
+        self.mirror_importer = build_import_mirror_use_case(
+            self.repo,
+            self.mirror_repo,
+            artifact_root=self.artifacts_dir,
+            telemetry_db_path=self.telemetry_db_path,
+        )
+        self.exporter = self.mirror_exporter
+        self.importer = self.mirror_importer
 
         self._lock = threading.RLock()
         self._event_hub = EventHub(maxlen=500)
@@ -700,10 +719,13 @@ class ControlPlaneService:
         return self._event_hub.since(after_seq=after_seq, limit=limit)
 
     def health(self) -> dict[str, Any]:
+        active_batch = self.mirror_repo.get_active_batch()
         info: dict[str, Any] = {
             "status": "ok",
             "version": __version__,
             "protocol_version": PROTOCOL_VERSION,
+            "runtime_mode": self.runtime_mode,
+            "active_mirror_batch": active_batch,
             "node_count": len(self.repo.list_nodes()),
             "experiment_count": len(self.repo.list_experiments()),
         }
@@ -2715,218 +2737,158 @@ class ControlPlaneService:
             "port": port,
         }
 
-    def _resolve_export_scope(
-        self, payload: Mapping[str, Any]
-    ) -> tuple[ExportScope, list[Experiment], list[Any], bool, int]:
-        exp_ids = list(
-            dict.fromkeys(
-                str(x).strip() for x in (payload.get("experiment_ids") or ()) if str(x).strip()
-            )
-        )
-        study_ids = list(
-            dict.fromkeys(
-                str(x).strip() for x in (payload.get("study_ids") or ()) if str(x).strip()
-            )
-        )
-        node_ids = tuple(
-            dict.fromkeys(
-                str(x).strip() for x in (payload.get("node_ids") or ()) if str(x).strip()
-            )
-        )
-        raw_origin = str(payload.get("origin") or "").strip().lower()
+    # --- Unified Offline Mirror (inferbench.mirror.v2) ---
+
+    def recover_mirror_zombie_tasks(self) -> dict[str, int]:
+        """Reconcile interrupted mirror exports & committing stages on startup."""
+        staging_dir = self.artifacts_dir / ".staging"
+        return self.mirror_repo.recover_zombie_tasks(staging_dir=staging_dir)
+
+    def _build_mirror_scope(self, payload: Mapping[str, Any]) -> MirrorExportScope:
+        mode = str(payload.get("mode") or "recent_or_all").strip()
+        if mode not in ("recent_or_all", "studies", "experiments", "cluster_metrics_only"):
+            raise MirrorValidationError(f"Unsupported mirror export mode: {mode!r}")
+        profile = str(payload.get("profile") or "standard").strip()
+        if profile not in ("standard", "lightweight"):
+            raise MirrorValidationError(f"Unsupported mirror export profile: {profile!r}")
+        granularity = str(payload.get("metrics_granularity") or "auto").strip()
+        if granularity not in ("auto", "raw", "rollup"):
+            raise MirrorValidationError(f"Unsupported metrics_granularity: {granularity!r}")
+
+        raw_origin = str(payload.get("origin") if payload.get("origin") is not None else "local").strip().lower()
         if raw_origin in ("", "all"):
             eff_origin: str | None = None
         elif raw_origin in ("local", "imported"):
             eff_origin = raw_origin
         else:
-            raise ValueError(f"Unsupported origin filter: {raw_origin!r} (expected 'all', 'local', or 'imported')")
+            raise MirrorValidationError(f"Unsupported origin filter: {raw_origin!r}")
 
-        valid_statuses = {st.value for st in ExperimentStatus}
-        statuses = tuple(
-            dict.fromkeys(
-                str(s).strip().upper() for s in (payload.get("statuses") or ()) if str(s).strip()
-            )
-        )
-        invalid_statuses = [s for s in statuses if s not in valid_statuses]
-        if invalid_statuses:
-            raise ValueError(f"Unsupported status filter: {', '.join(invalid_statuses)}")
-
-        raw_since = str(payload.get("since") or "").strip() or None
-        raw_until = str(payload.get("until") or "").strip() or None
         raw_recent = payload.get("recent_days")
         recent_days: int | None = None
         if raw_recent is not None and str(raw_recent).strip() != "":
-            if raw_since is not None:
-                raise ValueError("Cannot specify both 'recent_days' and 'since'")
             try:
                 recent_days = int(raw_recent)
             except (TypeError, ValueError) as exc:
-                raise ValueError(f"Invalid recent_days: {raw_recent!r}") from exc
+                raise MirrorValidationError(f"Invalid recent_days: {raw_recent!r}") from exc
             if not (1 <= recent_days <= 3650):
-                raise ValueError("recent_days must be between 1 and 3650")
-            eff_since: str | None = (
-                datetime.now(timezone.utc) - timedelta(days=recent_days)
-            ).isoformat(timespec="seconds")
-        else:
-            eff_since = raw_since
-        eff_until = raw_until
+                raise MirrorValidationError("recent_days must be between 1 and 3650")
+        elif payload.get("since") is None and mode == "recent_or_all":
+            recent_days = 7
 
-        def _parse_iso_dt(raw: str, field: str) -> datetime:
-            try:
-                dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError(f"Invalid ISO-8601 timestamp for '{field}': {raw!r}") from exc
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt
+        def _tuple_str(key: str) -> tuple[str, ...]:
+            return tuple(dict.fromkeys(str(x).strip() for x in (payload.get(key) or ()) if str(x).strip()))
 
-        since_dt = _parse_iso_dt(eff_since, "since") if eff_since else None
-        until_dt = _parse_iso_dt(eff_until, "until") if eff_until else None
-        if since_dt is not None and until_dt is not None and since_dt > until_dt:
-            raise ValueError("'since' must be earlier than or equal to 'until'")
+        raw_statuses = tuple(s.upper() for s in _tuple_str("statuses"))
+        valid_statuses = {st.value for st in ExperimentStatus}
+        invalid_st = [s for s in raw_statuses if s not in valid_statuses]
+        if invalid_st:
+            raise MirrorValidationError(f"Unsupported status filter: {', '.join(invalid_st)}")
 
-        raw_inc_arms = payload.get("include_study_arms")
-        include_study_arms: bool | None = None if raw_inc_arms is None else bool(raw_inc_arms)
+        def _opt_int_field(key: str) -> int | None:
+            v = payload.get(key)
+            if v is None or str(v).strip() == "":
+                return None
+            return int(v)
 
-        study_exp_ids: list[str] = []
-        seen_study_exps: set[str] = set()
-        for sid in study_ids:
-            bundle = self.study_repo.get_study(sid)
-            for arm in bundle.arms:
-                aid = str(getattr(arm, "experiment_id", "") or "").strip()
-                if aid and aid not in seen_study_exps:
-                    seen_study_exps.add(aid)
-                    study_exp_ids.append(aid)
-
-        explicit_exp_ids = list(dict.fromkeys([*exp_ids, *study_exp_ids]))
-        has_filter = bool(
-            exp_ids
-            or study_ids
-            or node_ids
-            or eff_origin
-            or statuses
-            or eff_since
-            or eff_until
-            or include_study_arms is False
-        )
-
-        if study_ids and not explicit_exp_ids:
-            candidate_exps: list[Experiment] = []
-        else:
-            all_exps = self.repo.list_experiments(origin=eff_origin)
-            if explicit_exp_ids:
-                allowed = set(explicit_exp_ids)
-                candidate_exps = [e for e in all_exps if e.experiment_id in allowed]
-            else:
-                candidate_exps = list(all_exps)
-            if statuses:
-                status_set = set(statuses)
-                candidate_exps = [e for e in candidate_exps if e.status.value in status_set]
-            if include_study_arms is False and not study_ids and not exp_ids:
-                linked = self.study_repo.list_linked_experiment_ids() if hasattr(self, "study_repo") else set()
-                candidate_exps = [e for e in candidate_exps if e.experiment_id not in linked]
-
-        narrowed_exps = bool(explicit_exp_ids or statuses or eff_origin or include_study_arms is False)
-        if candidate_exps:
-            cand_ids = tuple(e.experiment_id for e in candidate_exps) if narrowed_exps else ()
-            runs = self.repo.list_runs(experiment_ids=cand_ids, since=eff_since, until=eff_until)
-        else:
-            runs = []
-
-        if node_ids and runs:
-            matched_rids = self.repo.list_run_ids_by_nodes(tuple(r.run_id for r in runs), node_ids)
-            runs = [r for r in runs if r.run_id in matched_rids]
-
-        matched_run_exp_ids = {r.experiment_id for r in runs}
-        matched_exps = [e for e in candidate_exps if e.experiment_id in matched_run_exp_ids]
-        unrun_candidate_count = max(0, len(candidate_exps) - len(matched_exps))
-        resolved_exp_ids = (
-            tuple(e.experiment_id for e in matched_exps)
-            if has_filter
-            else tuple(exp_ids)
-        )
-        scope = ExportScope(
-            experiment_ids=resolved_exp_ids,
-            study_ids=tuple(study_ids),
-            node_ids=node_ids,
-            since=eff_since,
-            until=eff_until,
+        return MirrorExportScope(
+            mode=mode,
+            profile=profile,
+            bundle_label=str(payload.get("bundle_label") or "").strip(),
+            experiment_ids=_tuple_str("experiment_ids"),
+            exclude_experiment_ids=_tuple_str("exclude_experiment_ids"),
+            study_ids=_tuple_str("study_ids"),
+            node_ids=_tuple_str("node_ids"),
+            since=str(payload.get("since") or "").strip() or None,
+            until=str(payload.get("until") or "").strip() or None,
             recent_days=recent_days,
             origin=eff_origin,
-            statuses=statuses,
-            include_study_arms=include_study_arms,
-            include_handback_compat=bool(payload.get("include_handback_compat", True)),
+            statuses=raw_statuses,
+            include_cluster_state=bool(payload.get("include_cluster_state", True)),
+            include_metrics=bool(payload.get("include_metrics", True)),
+            include_experiments=bool(payload.get("include_experiments", True)) and mode != "cluster_metrics_only",
+            include_preflight=bool(payload.get("include_preflight", True)) and profile != "lightweight",
+            metrics_window=str(payload.get("metrics_window") or "24h").strip() or "24h",
+            metrics_since_ns=_opt_int_field("metrics_since_ns"),
+            metrics_until_ns=_opt_int_field("metrics_until_ns"),
+            metrics_granularity=granularity,
+            include_instance_wide_table=bool(payload.get("include_instance_wide_table", True)),
+            auto_redact=bool(payload.get("auto_redact", True)),
+            max_rate_gap_sec=float(payload.get("max_rate_gap_sec") or 120.0),
         )
-        return scope, matched_exps, runs, has_filter, unrun_candidate_count
 
-    def _execute_export_resolved(
+    def preview_mirror_export(self, payload: Mapping[str, Any]) -> dict[str, Any]:
+        scope = self._build_mirror_scope(payload)
+        preview = self.mirror_exporter.preview(scope)
+        out = preview.to_dict()
+        out["dry_run"] = True
+        out["resolved_scope"] = scope.to_dict()
+        return out
+
+    def _execute_mirror_export_scope(
         self,
-        scope: ExportScope,
-        matched_exps: list[Experiment],
-        matched_runs: list[Any],
+        scope: MirrorExportScope,
         *,
         actor: ActorKind,
+        export_id: str | None = None,
+        progress_cb: Any | None = None,
     ) -> dict[str, Any]:
-        archive_path, manifest = self.exporter.execute(scope, output_dir=self.exports_dir, actor=actor)
-        rec = {
-            "export_id": manifest.export_id,
+        archive_path, manifest = self.mirror_exporter.execute(
+            scope,
+            output_dir=self.exports_dir,
+            actor=actor,
+            export_id=export_id,
+            progress_cb=progress_cb,
+        )
+        eid = str(manifest.get("export_id") or export_id or "")
+        counts = dict(manifest.get("counts") or {})
+        rec: dict[str, Any] = {
+            "export_id": eid,
             "status": "completed",
+            "progress_pct": 100,
+            "stage": "completed",
+            "schema_version": str(manifest.get("schema_version") or "inferbench.mirror.v2"),
             "filename": archive_path.name,
             "archive_path": str(archive_path),
-            "file_count": len(manifest.files),
-            "experiment_count": len(matched_exps),
-            "run_count": len(matched_runs),
+            "size_bytes": int(archive_path.stat().st_size) if archive_path.is_file() else 0,
+            "file_count": len(manifest.get("files") or ()),
+            "domains": list(manifest.get("domains") or ()),
+            "counts": counts,
+            "experiment_count": int(counts.get("experiments") or 0),
+            "run_count": int(counts.get("runs") or 0),
+            "study_count": int(counts.get("studies") or 0),
             "scope": scope.to_dict(),
         }
         with self._lock:
-            self._exports[manifest.export_id] = rec
+            self._exports[eid] = rec
             self._prune_cache_locked(self._exports, self._max_cached_exports)
-            self._persist_export(manifest.export_id, rec)
-        self._publish_event({"type": "export_created", "export_id": manifest.export_id, "filename": archive_path.name})
+            self._persist_export(eid, rec)
+        self._publish_event({"type": "mirror_export_created", "export_id": eid, "filename": archive_path.name})
         return dict(rec)
 
-    def create_export(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
-        scope, matched_exps, matched_runs, has_filter, unrun_count = self._resolve_export_scope(payload)
+    def create_mirror_export(self, payload: Mapping[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
+        scope = self._build_mirror_scope(payload)
         if bool(payload.get("dry_run")):
-            return {
-                "dry_run": True,
-                "experiment_count": len(matched_exps),
-                "run_count": len(matched_runs),
-                "matched_experiment_count": len(matched_exps),
-                "matched_run_count": len(matched_runs),
-                "unrun_candidate_count": unrun_count,
-                "experiment_ids": [e.experiment_id for e in matched_exps[:200]],
-                "experiments": [
-                    {
-                        "experiment_id": e.experiment_id,
-                        "name": e.name,
-                        "status": e.status.value,
-                        "origin": e.origin,
-                        "created_at": e.created_at,
-                    }
-                    for e in matched_exps[:50]
-                ],
-                "study_ids": list(scope.study_ids),
-                "resolved_scope": scope.to_dict(),
-            }
-        if has_filter and not matched_runs:
-            raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
-        return self._execute_export_resolved(scope, matched_exps, matched_runs, actor=actor)
+            return self.preview_mirror_export(payload)
+        return self._execute_mirror_export_scope(scope, actor=actor)
 
-    def create_export_async(self, payload: dict[str, Any], *, actor: ActorKind = ActorKind.HUMAN) -> dict[str, Any]:
-        # Validate scope upfront so invalid study_ids / filters / empty matches return 400/404 immediately.
-        scope, matched_exps, matched_runs, has_filter, _unrun = self._resolve_export_scope(payload)
-        if has_filter and not matched_runs:
-            raise ValueError("没有匹配当前筛选条件的实验运行记录，请调整选择策略后重试")
-        export_id = generate_id("expjob")
+    def create_mirror_export_async(
+        self, payload: Mapping[str, Any], *, actor: ActorKind = ActorKind.HUMAN
+    ) -> dict[str, Any]:
+        scope = self._build_mirror_scope(payload)
+        export_id = generate_id("mirror")
         rec: dict[str, Any] = {
             "export_id": export_id,
             "status": "running",
+            "progress_pct": 0,
+            "stage": "queued",
             "filename": "",
             "archive_path": "",
+            "size_bytes": 0,
             "file_count": 0,
-            "experiment_count": len(matched_exps),
-            "run_count": len(matched_runs),
+            "domains": list(scope.effective_domains()),
+            "counts": {},
+            "error_code": None,
+            "error_message": None,
             "error": None,
         }
         with self._lock:
@@ -2934,112 +2896,313 @@ class ControlPlaneService:
             self._prune_cache_locked(self._exports, self._max_cached_exports)
             self._persist_export(export_id, rec)
 
+        def _on_progress(pct: int, stage: str) -> None:
+            with self._lock:
+                rec["progress_pct"] = int(pct)
+                rec["stage"] = str(stage)
+                self._persist_export(export_id, rec)
+
         def _worker() -> None:
             try:
-                done = self._execute_export_resolved(scope, matched_exps, matched_runs, actor=actor)
+                done = self._execute_mirror_export_scope(
+                    scope,
+                    actor=actor,
+                    export_id=export_id,
+                    progress_cb=_on_progress,
+                )
                 with self._lock:
                     rec.update(done)
-                    rec["export_id"] = export_id
-                    self._exports[done["export_id"]] = rec
+                    self._exports[export_id] = rec
                     self._prune_cache_locked(self._exports, self._max_cached_exports)
                     self._persist_export(export_id, rec)
-                    self._persist_export(done["export_id"], rec)
             except Exception as exc:
                 with self._lock:
                     rec["status"] = "failed"
+                    rec["error_code"] = getattr(exc, "error_code", "MIRROR_EXPORT_FAILED")
+                    rec["error_message"] = str(exc)
                     rec["error"] = str(exc)
                     self._prune_cache_locked(self._exports, self._max_cached_exports)
                     self._persist_export(export_id, rec)
 
-        threading.Thread(target=_worker, daemon=True, name=f"ctrl-exp-{export_id}").start()
+        threading.Thread(target=_worker, daemon=True, name=f"ctrl-mirror-{export_id}").start()
         return dict(rec)
 
-    def get_export(self, export_id: str) -> dict[str, Any]:
+    def get_mirror_export(self, export_id: str) -> dict[str, Any]:
         with self._lock:
             if export_id in self._exports:
                 return dict(self._exports[export_id])
         persisted = self.repo.get_export(export_id)
         if persisted is None:
-            raise KeyError(f"Export not found: {export_id}")
+            raise KeyError(f"Mirror export not found: {export_id}")
         with self._lock:
             self._exports[export_id] = dict(persisted)
             self._prune_cache_locked(self._exports, self._max_cached_exports)
         return dict(persisted)
 
-    def import_snapshot_archive(
-        self,
-        archive_path: Path,
-        *,
-        conflict_policy: str = "skip",
-        actor: ActorKind = ActorKind.HUMAN,
-        source_filename: str = "",
-    ) -> dict[str, Any]:
-        result = self.importer.execute(
-            Path(archive_path),
-            conflict_policy=conflict_policy,
-            actor=actor,
-            source_filename=source_filename,
-        )
-        payload = result.to_dict()
-        payload["filename"] = source_filename or Path(archive_path).name
-        self._publish_event(
-            {
-                "type": "snapshot_imported",
-                "import_id": result.import_id,
-                "source_export_id": result.source_export_id,
-                "filename": payload["filename"],
-                "imported_experiment_count": len(result.imported_experiments),
-                "skipped_experiment_count": len(result.skipped_experiments),
-                "imported_run_count": len(result.imported_runs),
-                "actor": actor.value,
-            }
-        )
-        return payload
+    # Alias for internal callers
+    get_export = get_mirror_export
 
-    async def import_snapshot_stream(
+    async def stage_mirror_stream(
         self,
         chunk_iter: Any,
         *,
         filename: str = "",
-        conflict_policy: str = "skip",
-        actor: ActorKind = ActorKind.HUMAN,
         content_length: int | None = None,
     ) -> dict[str, Any]:
         import asyncio
 
-        from inferbench.ports.export import SnapshotImportValidationError
-
         max_bytes = 512 * 1024 * 1024
         if content_length is not None and content_length > max_bytes:
-            raise SnapshotImportValidationError(
-                f"Uploaded snapshot exceeds {max_bytes // (1024 * 1024)} MiB limit"
+            raise MirrorArchiveTooLargeError(
+                f"Uploaded mirror archive exceeds {max_bytes // (1024 * 1024)} MiB limit"
             )
-        clean_name = Path(str(filename or "snapshot.tar.gz").replace("\\", "/")).name.strip()
+        clean_name = Path(str(filename or "mirror.tar.gz").replace("\\", "/")).name.strip()
         if not clean_name or clean_name in (".", ".."):
-            clean_name = "snapshot.tar.gz"
-        tmp_dir = self.exports_dir / ".imports_tmp"
+            clean_name = "mirror.tar.gz"
+        tmp_dir = self.artifacts_dir / ".staging"
         tmp_dir.mkdir(parents=True, exist_ok=True)
-        tmp_path = tmp_dir / f".{generate_id('imp')}_{os.getpid()}.tar.gz.part"
+        spool_path = tmp_dir / f".upload_{generate_id('up')}_{os.getpid()}.part"
         total = 0
         try:
-            with open(tmp_path, "wb") as fh:
+            with spool_path.open("wb") as fh:
                 async for chunk in chunk_iter:
                     if not chunk:
                         continue
                     total += len(chunk)
                     if total > max_bytes:
-                        raise SnapshotImportValidationError(
-                            f"Uploaded snapshot exceeds {max_bytes // (1024 * 1024)} MiB limit"
+                        raise MirrorArchiveTooLargeError(
+                            f"Uploaded mirror archive exceeds {max_bytes // (1024 * 1024)} MiB limit"
                         )
                     fh.write(chunk)
             if total == 0:
-                raise SnapshotImportValidationError("Uploaded snapshot archive is empty")
-            return await asyncio.to_thread(
-                self.import_snapshot_archive,
-                tmp_path,
-                conflict_policy=conflict_policy,
-                actor=actor,
-                source_filename=clean_name,
-            )
+                raise MirrorValidationError("Uploaded mirror archive is empty")
+
+            def _run_stage() -> dict[str, Any]:
+                def _iter_spool() -> Any:
+                    with spool_path.open("rb") as rf:
+                        while True:
+                            buf = rf.read(256 * 1024)
+                            if not buf:
+                                break
+                            yield buf
+
+                res = self.mirror_importer.stage_stream(_iter_spool(), filename=clean_name)
+                return res.to_dict()
+
+            return await asyncio.to_thread(_run_stage)
         finally:
-            tmp_path.unlink(missing_ok=True)
+            spool_path.unlink(missing_ok=True)
+
+    def commit_mirror_staged(
+        self,
+        staged_token: str,
+        *,
+        conflict_policy: str = "skip",
+        restore_cluster_state: bool = True,
+        restore_metrics: bool = True,
+        auto_analyze: bool = True,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        result = self.mirror_importer.commit_staged(
+            staged_token,
+            conflict_policy=conflict_policy,
+            restore_cluster_state=restore_cluster_state,
+            restore_metrics=restore_metrics,
+            auto_analyze=auto_analyze,
+            runtime_mode=self.runtime_mode,
+            actor=actor,
+        )
+        payload = result.to_dict()
+        self._publish_event(
+            {
+                "type": "mirror_batch_imported",
+                "batch_id": result.batch_id,
+                "source_export_id": result.source_export_id,
+                "bundle_label": result.bundle_label,
+                "counts": dict(result.counts),
+                "actor": actor.value,
+            }
+        )
+        return payload
+
+    def delete_mirror_stage(self, staged_token: str) -> None:
+        self.mirror_importer.delete_stage(staged_token)
+
+    def list_mirrors(self, *, kind: str = "all", limit: int = 50) -> dict[str, Any]:
+        eff_kind = str(kind or "all").strip().lower()
+        if eff_kind not in ("all", "export", "import"):
+            raise ValueError(f"Unsupported kind: {kind!r}")
+        cap = max(1, min(200, int(limit)))
+        items: list[dict[str, Any]] = []
+        if eff_kind in ("all", "export"):
+            seen_ids: set[str] = set()
+            with self._lock:
+                mem_exports = list(self._exports.values())
+            for raw in [*mem_exports, *self.repo.list_exports()]:
+                eid = str(raw.get("export_id") or "")
+                if not eid or eid in seen_ids:
+                    continue
+                seen_ids.add(eid)
+                scope = raw.get("scope") if isinstance(raw.get("scope"), dict) else {}
+                items.append(
+                    {
+                        "kind": "export",
+                        "id": eid,
+                        "export_id": eid,
+                        "status": str(raw.get("status") or "completed"),
+                        "progress_pct": int(raw.get("progress_pct") or (100 if raw.get("status") == "completed" else 0)),
+                        "stage_label": str(raw.get("stage_label") or raw.get("stage") or ""),
+                        "started_at": str(raw.get("started_at") or raw.get("updated_at") or ""),
+                        "updated_at": str(raw.get("updated_at") or ""),
+                        "error_code": raw.get("error_code"),
+                        "error_message": raw.get("error_message") or raw.get("error"),
+                        "bundle_label": str(raw.get("bundle_label") or scope.get("bundle_label") or raw.get("filename") or eid),
+                        "filename": str(raw.get("filename") or ""),
+                        "size_bytes": int(raw.get("size_bytes") or 0),
+                        "sha256": str(raw.get("sha256") or ""),
+                        "download_url": f"/v1/mirrors/exports/{eid}/download" if raw.get("status") == "completed" else "",
+                        "domains": list(raw.get("domains") or ()),
+                        "counts": dict(raw.get("counts") or {}),
+                        "is_active": False,
+                    }
+                )
+        if eff_kind in ("all", "import"):
+            for batch in self.mirror_repo.list_batches(limit=cap, offset=0):
+                bid = str(batch.get("batch_id") or "")
+                items.append(
+                    {
+                        "kind": "import",
+                        "id": bid,
+                        "batch_id": bid,
+                        "status": "completed",
+                        "progress_pct": 100,
+                        "stage_label": "imported",
+                        "started_at": str(batch.get("imported_at") or ""),
+                        "updated_at": str(batch.get("imported_at") or ""),
+                        "error_code": None,
+                        "error_message": None,
+                        "bundle_label": str(batch.get("bundle_label") or batch.get("filename") or bid),
+                        "filename": str(batch.get("filename") or ""),
+                        "source_generated_at": str(batch.get("source_generated_at") or ""),
+                        "size_bytes": int((batch.get("summary") or {}).get("total_uncompressed_bytes") or 0),
+                        "sha256": str(batch.get("archive_sha256") or ""),
+                        "download_url": "",
+                        "domains": list(batch.get("domains") or ()),
+                        "counts": dict((batch.get("summary") or {}).get("counts") or {}),
+                        "is_active": bool(batch.get("is_active")),
+                    }
+                )
+        items.sort(key=lambda r: str(r.get("updated_at") or r.get("started_at") or ""), reverse=True)
+        sliced = items[:cap]
+        active = self.mirror_repo.get_active_batch()
+        return {
+            "items": sliced,
+            "count": len(sliced),
+            "active_batch_id": active["batch_id"] if active else None,
+        }
+
+    def list_mirror_batches(self, *, limit: int = 50, offset: int = 0) -> dict[str, Any]:
+        batches = self.mirror_repo.list_batches(limit=limit, offset=offset)
+        active = self.mirror_repo.get_active_batch()
+        return {
+            "items": batches,
+            "batches": batches,
+            "count": len(batches),
+            "active_batch_id": active["batch_id"] if active else None,
+        }
+
+    def get_mirror_batch(self, batch_id: str) -> dict[str, Any]:
+        batch = self.mirror_repo.get_batch(batch_id)
+        if batch is None:
+            raise KeyError(f"Mirror batch not found: {batch_id}")
+        return batch
+
+    def activate_mirror_batch(self, batch_id: str) -> dict[str, Any]:
+        batch = self.mirror_repo.activate_batch(batch_id)
+        self._publish_event({"type": "mirror_batch_activated", "batch_id": batch_id})
+        return batch
+
+    def delete_mirror_batch(self, batch_id: str) -> dict[str, Any]:
+        import shutil
+
+        batch = self.mirror_repo.delete_batch(batch_id)
+        art_dir = str(batch.get("artifact_dir") or "").strip()
+        if art_dir:
+            try:
+                target = Path(art_dir).resolve()
+                mirrors_root = (self.artifacts_dir / "_mirrors").resolve()
+                alt_root = (self.artifacts_dir / "mirrors").resolve()
+                if (target.is_relative_to(mirrors_root) or target.is_relative_to(alt_root)) and target.is_dir():
+                    shutil.rmtree(target, ignore_errors=True)
+            except OSError:
+                pass
+        self._publish_event({"type": "mirror_batch_deleted", "batch_id": batch_id})
+        return {"deleted": True, "batch_id": batch_id}
+
+    def query_mirror_instance_metrics(
+        self,
+        batch_id: str,
+        *,
+        service_id: str | None = None,
+        role: str | None = None,
+        node_id: str | None = None,
+        q: str | None = None,
+        sort: str | None = None,
+        sort_by: str = "output_tok_s_avg",
+        sort_dir: str = "desc",
+        page: int = 1,
+        page_size: int = 50,
+    ) -> dict[str, Any]:
+        if self.mirror_repo.get_batch(batch_id) is None:
+            raise KeyError(f"Mirror batch not found: {batch_id}")
+        if sort:
+            sort_spec = str(sort).strip()
+        else:
+            sort_spec = f"{sort_by}:{sort_dir}" if ":" not in str(sort_by or "") else str(sort_by)
+        return self.mirror_repo.query_instance_metrics(
+            batch_id,
+            service_id=service_id,
+            node_id=node_id,
+            role=role,
+            q=q,
+            sort=sort_spec,
+            page=page,
+            page_size=page_size,
+        )
+
+    def query_mirror_instance_series(
+        self,
+        batch_id: str,
+        instance_id: str,
+        *,
+        service_id: str | None = None,
+        node_id: str | None = None,
+        role: str | None = None,
+        from_ns: int | None = None,
+        to_ns: int | None = None,
+        max_points: int = 300,
+    ) -> dict[str, Any]:
+        batch = self.mirror_repo.get_batch(batch_id)
+        if batch is None:
+            raise KeyError(f"Mirror batch not found: {batch_id}")
+        art_dir = Path(str(batch.get("artifact_dir") or ""))
+        wide_gz = art_dir / "metrics" / "instance_metrics_wide.jsonl.gz"
+        points = query_series_from_wide_gz(
+            wide_gz,
+            instance_id=instance_id,
+            service_id=service_id,
+            node_id=node_id,
+            role=role,
+            from_ns=from_ns,
+            to_ns=to_ns,
+            max_points=max_points,
+        )
+        return {
+            "batch_id": batch_id,
+            "instance_id": instance_id,
+            "service_id": service_id,
+            "node_id": node_id,
+            "role": role,
+            "count": len(points),
+            "points": points,
+        }

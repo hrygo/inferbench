@@ -752,7 +752,7 @@ function wireStudiesEvents() {
       return;
     }
     const expBtn = e.target.closest("[data-study-export]");
-    if (expBtn && studyUi.current && typeof handleExport === "function") { void handleExport({ study_ids: [studyUi.current], include_handback_compat: true }, $("study-export-status") || $("study-message"), expBtn); return; }
+    if (expBtn && studyUi.current && typeof handleExport === "function") { void handleExport({ mode: "studies", study_ids: [studyUi.current] }, $("study-export-status") || $("study-message"), expBtn); return; }
     const direct = e.target.closest("[data-study-direct]");
     if (direct) { direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
     const modalBtn = e.target.closest("[data-study-modal]");

@@ -141,7 +141,7 @@ class TestWave10ArchClosedLoop(unittest.TestCase):
             with gzip.open(traces_gz, "rt", encoding="utf-8") as fh:
                 self.assertIn("loc_1", fh.read())
 
-            export_rec = svc.create_export({"experiment_ids": [exp_id]})
+            export_rec = svc.create_mirror_export({"mode": "experiments", "experiment_ids": [exp_id]})
             report, _ = build_analyze_bundle_use_case().execute(Path(export_rec["archive_path"]), out_dir=root / "out")
             self.assertEqual(report.overall_verdict, "PASS")
             self.assertEqual(len(report.perf_comparisons), 1)

@@ -162,18 +162,37 @@ if BaseModel is not None:
     class WaitJobRequest(BaseModel):
         max_wait_sec: float = 90.0
 
-    class ExportCreateRequest(BaseModel):
+    class MirrorExportCreateRequest(BaseModel):
+        mode: str = "recent_or_all"
+        profile: str = "standard"
+        bundle_label: str = ""
         experiment_ids: list[str] = Field(default_factory=list)
+        exclude_experiment_ids: list[str] = Field(default_factory=list)
         study_ids: list[str] = Field(default_factory=list)
         node_ids: list[str] = Field(default_factory=list)
         since: str | None = None
         until: str | None = None
-        recent_days: int | None = None
-        origin: str | None = None
+        recent_days: int | None = 7
+        origin: str | None = "local"
         statuses: list[str] = Field(default_factory=list)
-        include_study_arms: bool | None = None
-        include_handback_compat: bool = True
+        include_cluster_state: bool = True
+        include_metrics: bool = True
+        include_experiments: bool = True
+        include_preflight: bool = True
+        metrics_window: str = "24h"
+        metrics_since_ns: int | None = None
+        metrics_until_ns: int | None = None
+        metrics_granularity: str = "auto"
+        include_instance_wide_table: bool = True
+        auto_redact: bool = True
         dry_run: bool = False
+
+    class MirrorImportCommitRequest(BaseModel):
+        staged_token: str
+        conflict_policy: str = "skip"
+        restore_cluster_state: bool = True
+        restore_metrics: bool = True
+        auto_analyze: bool = True
 
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
@@ -190,7 +209,8 @@ else:
     ExperimentPlanRequest = dict  # type: ignore[misc,assignment]
     ExperimentComposeRequest = dict  # type: ignore[misc,assignment]
     WaitJobRequest = dict  # type: ignore[misc,assignment]
-    ExportCreateRequest = dict  # type: ignore[misc,assignment]
+    MirrorExportCreateRequest = dict  # type: ignore[misc,assignment]
+    MirrorImportCommitRequest = dict  # type: ignore[misc,assignment]
 
 
 def model_to_dict(payload: Any) -> dict[str, Any]:

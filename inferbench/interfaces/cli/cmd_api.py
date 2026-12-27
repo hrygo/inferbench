@@ -8,6 +8,11 @@ import os
 import sys
 from pathlib import Path
 
+from inferbench.interfaces.cli.cmd_api_mirror import (
+    MIRROR_API_ACTIONS,
+    dispatch_mirror_api,
+    register_mirror_api_subparsers,
+)
 from inferbench.interfaces.cli.cmd_api_study import (
     STUDY_API_ACTIONS,
     dispatch_study_api,
@@ -90,6 +95,9 @@ def cmd_api(args: argparse.Namespace) -> int:
             payload, rc = dispatch_upgrade_api(client, args)
             _print_json(payload)
             return rc
+        if action in MIRROR_API_ACTIONS:
+            _print_json(dispatch_mirror_api(client, args))
+            return 0
         if action in STUDY_API_ACTIONS:
             _print_json(dispatch_study_api(client, args))
             return 0
@@ -705,7 +713,7 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_e2e.add_argument("--total-timeout", type=float, default=3600.0)
     p_api_e2e.set_defaults(func=cmd_api)
 
-    p_api_exp = api_sub.add_parser("export", help="POST /v1/exports (supports flexible batch selection & dry-run preview)")
+    p_api_exp = api_sub.add_parser("export", help="POST /v1/mirrors/export (supports flexible batch selection & dry-run preview)")
     p_api_exp.add_argument("--experiment-id", action="append", help="Repeatable experiment ID(s) to include")
     p_api_exp.add_argument("--study-id", action="append", help="Repeatable A/B/N Study ID(s); exports all linked arm experiments")
     p_api_exp.add_argument("--node-id", action="append", help="Repeatable node ID filter")
@@ -720,19 +728,20 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_exp.add_argument("--async", dest="async_mode", action="store_true")
     p_api_exp.set_defaults(func=cmd_api)
 
-    p_api_get_exp_job = api_sub.add_parser("get-export", help="GET /v1/exports/{export_id}")
+    p_api_get_exp_job = api_sub.add_parser("get-export", help="GET /v1/mirrors/exports/{export_id}")
     p_api_get_exp_job.add_argument("--export-id", required=True)
     p_api_get_exp_job.set_defaults(func=cmd_api)
 
-    p_api_dl = api_sub.add_parser("download-export", help="GET /v1/exports/{export_id}/download")
+    p_api_dl = api_sub.add_parser("download-export", help="GET /v1/mirrors/exports/{export_id}/download")
     p_api_dl.add_argument("--export-id", required=True)
     p_api_dl.add_argument("--output", required=True)
     p_api_dl.set_defaults(func=cmd_api)
 
-    p_api_imp = api_sub.add_parser("import-snapshot", help="POST /v1/exports/import")
+    p_api_imp = api_sub.add_parser("import-snapshot", help="POST /v1/mirrors/import/stage + commit")
     p_api_imp.add_argument("--file", required=True)
     p_api_imp.add_argument("--conflict-policy", choices=["skip", "error"], default="skip")
     p_api_imp.add_argument("--filename", default="")
     p_api_imp.set_defaults(func=cmd_api)
+    register_mirror_api_subparsers(api_sub, cmd_api)
     register_upgrade_api_subparsers(api_sub, cmd_api)
     register_study_api_subparsers(api_sub, cmd_api)

@@ -138,6 +138,10 @@ def build_telemetry_sample(
     host = collect_host_metrics()
     em = aggregate_engine_metrics(metrics_urls, netns_pid_by_url=netns_pid_by_url)
     agg = summary if summary is not None else summarize_cards(cards)
+    per_instance = tuple(
+        {"metrics_url": url, **snap.to_dict()}
+        for url, snap in (em.per_endpoint or {}).items()
+    )
     return TelemetrySample(
         ts_ns=ts_ns if ts_ns is not None else time.time_ns(),
         node_id=node_id,
@@ -165,6 +169,7 @@ def build_telemetry_sample(
         engine_running_requests=em.running_requests,
         engine_kv_cache_usage_pct=em.kv_cache_usage_pct,
         engine_prompt_tokens_total=em.prompt_tokens_total,
+        engine_generation_tokens_total=em.generation_tokens_total,
         engine_cached_tokens_total=em.cached_tokens_total,
         engine_hicache_host_used_tokens=em.hicache_host_used_tokens,
         engine_hicache_load_back_tokens_total=em.hicache_load_back_tokens_total,
@@ -177,4 +182,5 @@ def build_telemetry_sample(
         collector_status=status,
         collector_error=error if status != "ok" else "",
         cards=cards,
+        per_instance=per_instance,
     )

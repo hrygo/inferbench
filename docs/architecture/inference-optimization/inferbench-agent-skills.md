@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **远程 Agent 解耦**：Skills 以 HTTP 为第一等传输，本机 `inferbench api` 仅为可选快捷方式。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe`，100% MECE 一一映射）、25 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **89 个 Control Plane 工具**（`tools` 79 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe`，100% MECE 一一映射）、25 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **98 个 Control Plane 工具**（`tools` 79 个 + `node_deploy_tools` 10 个），全部具备一对一 `inferbench api <action>` 子命令与归属 Skill。
 
 ## 1. 技能矩阵与职责边界
 
@@ -96,7 +96,7 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（89 个工具全量映射）
+## 5. 工具契约（98 个工具全量映射）
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 79 个 `tools` + 10 个 `node_deploy_tools`，全部带 `cli_subcommand` 与 `skill` 字段，由 `tests/inferbench/test_agent_skills_sync.py` 强制校验与 Control API 路由源码、`build_parser()` 子命令 100% 同步。
 

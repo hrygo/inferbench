@@ -75,6 +75,18 @@ class SqliteTelemetryStore:
         ddl = _MIGRATION_003.read_text(encoding="utf-8")
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
+            self._ensure_column(conn, "node_telemetry_raw", "engine_generation_tokens_total", "INTEGER")
+            self._ensure_column(conn, "node_telemetry_raw", "per_instance_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "node_telemetry_rollup", "engine_prompt_tokens_delta", "INTEGER")
+            self._ensure_column(conn, "node_telemetry_rollup", "engine_generation_tokens_delta", "INTEGER")
+            self._ensure_column(conn, "node_telemetry_rollup", "engine_output_tok_s_avg", "REAL")
+            self._ensure_column(conn, "node_telemetry_rollup", "engine_output_tok_s_max", "REAL")
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, ddl: str) -> None:
+        columns = {str(row["name"]) for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in columns:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     # --- Raw Hardware + Engine Samples ---
 
@@ -99,6 +111,7 @@ class SqliteTelemetryStore:
             seq_no = int(seq_no_raw) if seq_no_raw is not None else None
             source_mode = str(m.get("source_mode") or ("experiment" if run_id else "idle"))
             cards_json = json.dumps([c.to_dict() for c in sample.cards], ensure_ascii=False)
+            per_instance_json = json.dumps([dict(p) for p in sample.per_instance], ensure_ascii=False)
             hw_ok = None if sample.hw_health_ok is None else (1 if sample.hw_health_ok else 0)
             rows.append(
                 (
@@ -132,6 +145,7 @@ class SqliteTelemetryStore:
                     sample.engine_running_requests,
                     sample.engine_kv_cache_usage_pct,
                     sample.engine_prompt_tokens_total,
+                    sample.engine_generation_tokens_total,
                     sample.engine_cached_tokens_total,
                     sample.engine_hicache_host_used_tokens,
                     sample.engine_hicache_load_back_tokens_total,
@@ -141,6 +155,7 @@ class SqliteTelemetryStore:
                     sample.collector_status or "ok",
                     sample.collector_error or "",
                     cards_json,
+                    per_instance_json,
                 )
             )
         if not rows:
@@ -157,10 +172,10 @@ class SqliteTelemetryStore:
                     net_err_total, net_drop_total,
                     engine_retracted_total, engine_cache_hit_rate, engine_queue_depth,
                     engine_running_requests, engine_kv_cache_usage_pct,
-                    engine_prompt_tokens_total, engine_cached_tokens_total,
+                    engine_prompt_tokens_total, engine_generation_tokens_total, engine_cached_tokens_total,
                     engine_hicache_host_used_tokens, engine_hicache_load_back_tokens_total,
                     engine_queue_time_avg_ms, engine_prefill_time_avg_ms, engine_decode_time_avg_ms,
-                    collector_status, collector_error, cards_json
+                    collector_status, collector_error, cards_json, per_instance_json
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?,
                     ?, ?, ?,
@@ -170,10 +185,10 @@ class SqliteTelemetryStore:
                     ?, ?,
                     ?, ?, ?,
                     ?, ?,
-                    ?, ?,
+                    ?, ?, ?,
                     ?, ?,
                     ?, ?, ?,
-                    ?, ?, ?
+                    ?, ?, ?, ?
                 )
                 ON CONFLICT(node_id, ts_ns) DO UPDATE SET
                     vendor = excluded.vendor,
@@ -204,6 +219,7 @@ class SqliteTelemetryStore:
                     engine_running_requests = excluded.engine_running_requests,
                     engine_kv_cache_usage_pct = excluded.engine_kv_cache_usage_pct,
                     engine_prompt_tokens_total = excluded.engine_prompt_tokens_total,
+                    engine_generation_tokens_total = excluded.engine_generation_tokens_total,
                     engine_cached_tokens_total = excluded.engine_cached_tokens_total,
                     engine_hicache_host_used_tokens = excluded.engine_hicache_host_used_tokens,
                     engine_hicache_load_back_tokens_total = excluded.engine_hicache_load_back_tokens_total,
@@ -212,7 +228,8 @@ class SqliteTelemetryStore:
                     engine_decode_time_avg_ms = excluded.engine_decode_time_avg_ms,
                     collector_status = excluded.collector_status,
                     collector_error = excluded.collector_error,
-                    cards_json = excluded.cards_json
+                    cards_json = excluded.cards_json,
+                    per_instance_json = excluded.per_instance_json
                 WHERE node_telemetry_raw.run_id IS NULL
                    OR (
                        excluded.run_id IS NOT NULL
@@ -261,6 +278,7 @@ class SqliteTelemetryStore:
             "engine_running_requests": row["engine_running_requests"],
             "engine_kv_cache_usage_pct": row["engine_kv_cache_usage_pct"],
             "engine_prompt_tokens_total": row["engine_prompt_tokens_total"],
+            "engine_generation_tokens_total": row["engine_generation_tokens_total"],
             "engine_cached_tokens_total": row["engine_cached_tokens_total"],
             "engine_hicache_host_used_tokens": row["engine_hicache_host_used_tokens"],
             "engine_hicache_load_back_tokens_total": row["engine_hicache_load_back_tokens_total"],
@@ -270,6 +288,7 @@ class SqliteTelemetryStore:
             "collector_status": row["collector_status"],
             "collector_error": row["collector_error"],
             "cards": _safe_json_loads(row["cards_json"], []),
+            "per_instance": _safe_json_loads(row["per_instance_json"], []),
         }
 
     @staticmethod
@@ -307,6 +326,10 @@ class SqliteTelemetryStore:
             "engine_running_requests": row["engine_running_requests_avg"],
             "engine_running_requests_max": row["engine_running_requests_max"],
             "engine_retracted_delta": int(row["engine_retracted_delta"] or 0),
+            "engine_prompt_tokens_delta": row["engine_prompt_tokens_delta"],
+            "engine_generation_tokens_delta": row["engine_generation_tokens_delta"],
+            "engine_output_tok_s_avg": row["engine_output_tok_s_avg"],
+            "engine_output_tok_s_max": row["engine_output_tok_s_max"],
             "error_samples": int(row["error_samples"] or 0),
         }
 
@@ -749,7 +772,9 @@ class SqliteTelemetryStore:
                         engine_cache_hit_rate_avg,
                         engine_queue_depth_max,
                         engine_running_requests_avg, engine_running_requests_max,
-                        engine_retracted_delta, error_samples
+                        engine_retracted_delta, engine_prompt_tokens_delta,
+                        engine_generation_tokens_delta, engine_output_tok_s_avg,
+                        engine_output_tok_s_max, error_samples
                     )
                     SELECT
                         ?,
@@ -768,6 +793,18 @@ class SqliteTelemetryStore:
                         MAX(engine_queue_depth),
                         AVG(engine_running_requests), MAX(engine_running_requests),
                         MAX(COALESCE(MAX(engine_retracted_total) - MIN(engine_retracted_total), 0), 0),
+                        CASE WHEN COUNT(engine_prompt_tokens_total) >= 2
+                             THEN MAX(MAX(engine_prompt_tokens_total) - MIN(engine_prompt_tokens_total), 0)
+                             ELSE NULL END,
+                        CASE WHEN COUNT(engine_generation_tokens_total) >= 2
+                             THEN MAX(MAX(engine_generation_tokens_total) - MIN(engine_generation_tokens_total), 0)
+                             ELSE NULL END,
+                        CASE WHEN COUNT(engine_generation_tokens_total) >= 2 AND MAX(ts_ns) > MIN(ts_ns)
+                             THEN ROUND((MAX(MAX(engine_generation_tokens_total) - MIN(engine_generation_tokens_total), 0) * 1e9) / (MAX(ts_ns) - MIN(ts_ns)), 3)
+                             ELSE NULL END,
+                        CASE WHEN COUNT(engine_generation_tokens_total) >= 2 AND MAX(ts_ns) > MIN(ts_ns)
+                             THEN ROUND((MAX(MAX(engine_generation_tokens_total) - MIN(engine_generation_tokens_total), 0) * 1e9) / (MAX(ts_ns) - MIN(ts_ns)), 3)
+                             ELSE NULL END,
                         SUM(CASE WHEN collector_status != 'ok' THEN 1 ELSE 0 END)
                     FROM node_telemetry_raw
                     GROUP BY node_id, bucket_ts_ns
@@ -795,6 +832,10 @@ class SqliteTelemetryStore:
                         engine_running_requests_avg = excluded.engine_running_requests_avg,
                         engine_running_requests_max = excluded.engine_running_requests_max,
                         engine_retracted_delta = excluded.engine_retracted_delta,
+                        engine_prompt_tokens_delta = excluded.engine_prompt_tokens_delta,
+                        engine_generation_tokens_delta = excluded.engine_generation_tokens_delta,
+                        engine_output_tok_s_avg = excluded.engine_output_tok_s_avg,
+                        engine_output_tok_s_max = excluded.engine_output_tok_s_max,
                         error_samples = excluded.error_samples
                     WHERE excluded.sample_count >= node_telemetry_rollup.sample_count
                     """,

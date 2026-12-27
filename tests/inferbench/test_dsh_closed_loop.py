@@ -58,11 +58,11 @@ class TestDshClosedLoop(unittest.TestCase):
             self.assertTrue(pf["filename"].endswith("_raw.tar.gz"))
             self.assertEqual(pf["size_bytes"], len(tar_bytes))
 
-            exp_rec = svc.create_export({"node_ids": ["node-4"]}, actor=ActorKind.DSH_AGENT)
+            exp_rec = svc.create_mirror_export({"mode": "recent_or_all", "node_ids": ["node-4"]}, actor=ActorKind.DSH_AGENT)
             with tarfile.open(exp_rec["archive_path"], "r:gz") as out_tar:
                 names = set(out_tar.getnames())
             self.assertIn(f"preflight/{pf['filename']}", names)
-            self.assertIn(f"handback_compat/{pf['filename']}", names)
+            self.assertNotIn(f"handback_compat/{pf['filename']}", names)
 
     def test_cli_api_http_client_headers_and_download(self) -> None:
         seen_requests: list[tuple[str, str, dict[str, str]]] = []
@@ -76,7 +76,7 @@ class TestDshClosedLoop(unittest.TestCase):
                 return _FakeUrlResponse(json.dumps({"status": "ok"}).encode("utf-8"))
             if url.endswith("/v1/nodes/node-4/preflight"):
                 return _FakeUrlResponse(json.dumps({"node_id": "node-4", "filename": "node-4_raw.tar.gz"}).encode("utf-8"))
-            if url.endswith("/v1/exports/exp_1/download"):
+            if url.endswith("/v1/mirrors/exports/exp_1/download"):
                 return _FakeUrlResponse(b"fake-tar-gz-bytes")
             return _FakeUrlResponse(b"{}")
 
@@ -263,7 +263,7 @@ class TestDshClosedLoop(unittest.TestCase):
             svc.collect_node_preflight("node-4")
             svc.collect_node_preflight("node-5")
 
-            exp_rec = svc.create_export({"include_handback_compat": True})
+            exp_rec = svc.create_mirror_export({"mode": "recent_or_all"})
             archive = Path(exp_rec["archive_path"])
 
             ingested = BundleIngestor().ingest(archive, work_dir=root / "extract")

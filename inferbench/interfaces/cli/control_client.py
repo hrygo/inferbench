@@ -726,13 +726,13 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
 
     def create_export(self, payload: dict[str, Any], *, async_mode: bool = False) -> dict[str, Any]:
         suffix = "?async=true" if async_mode else ""
-        return self.request_json("POST", f"/v1/exports{suffix}", body=payload)
+        return self.request_json("POST", f"/v1/mirrors/export{suffix}", body=payload)
 
     def get_export(self, export_id: str) -> dict[str, Any]:
-        return self.request_json("GET", f"/v1/exports/{urllib.parse.quote(export_id)}")
+        return self.request_json("GET", f"/v1/mirrors/exports/{urllib.parse.quote(export_id)}")
 
     def download_export(self, export_id: str, output_path: Path) -> Path:
-        return self.download_file(f"/v1/exports/{urllib.parse.quote(export_id)}/download", output_path)
+        return self.download_file(f"/v1/mirrors/exports/{urllib.parse.quote(export_id)}/download", output_path)
 
     def import_snapshot(
         self,
@@ -743,12 +743,23 @@ class ControlPlaneHttpClient(StudyHttpClientMixin):
     ) -> dict[str, Any]:
         src = Path(file_path)
         target_name = (filename or src.name).strip()
-        qs = urllib.parse.urlencode({"filename": target_name, "conflict_policy": conflict_policy})
-        return self.upload_file_stream(
-            f"/v1/exports/import?{qs}",
+        qs = urllib.parse.urlencode({"filename": target_name})
+        staged = self.upload_file_stream(
+            f"/v1/mirrors/import/stage?{qs}",
             src,
             extra_headers={"X-Filename": target_name},
             timeout_sec=600.0,
+        )
+        token = staged.get("staged_token") if isinstance(staged, dict) else None
+        if not token:
+            return staged
+        return self.request_json(
+            "POST",
+            "/v1/mirrors/import/commit",
+            body={
+                "staged_token": str(token),
+                "conflict_policy": conflict_policy,
+            },
         )
 
     def run_e2e_unattended(

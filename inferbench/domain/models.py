@@ -709,6 +709,7 @@ class TelemetrySample:
     engine_running_requests: int | None = None
     engine_kv_cache_usage_pct: float | None = None
     engine_prompt_tokens_total: int | None = None
+    engine_generation_tokens_total: int | None = None
     engine_cached_tokens_total: int | None = None
     engine_hicache_host_used_tokens: int | None = None
     engine_hicache_load_back_tokens_total: int | None = None
@@ -721,11 +722,13 @@ class TelemetrySample:
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()
+    per_instance: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["vendor"] = self.vendor.value
         d["cards"] = [c.to_dict() for c in self.cards]
+        d["per_instance"] = [dict(item) for item in self.per_instance]
         return d
 
     @classmethod
@@ -755,6 +758,14 @@ class TelemetrySample:
                         except (TypeError, ValueError):
                             continue
             values["cards"] = tuple(parsed_cards)
+        raw_per_inst = values.get("per_instance")
+        if raw_per_inst is not None:
+            parsed_inst: list[dict[str, Any]] = []
+            if isinstance(raw_per_inst, (list, tuple)):
+                for item in raw_per_inst:
+                    if isinstance(item, Mapping):
+                        parsed_inst.append(dict(item))
+            values["per_instance"] = tuple(parsed_inst)
         for name in ("collector_status", "collector_error"):
             if name in values:
                 values[name] = str(values[name])

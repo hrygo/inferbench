@@ -83,12 +83,12 @@ class TestWave6Hardening(unittest.TestCase):
             run_detail = svc.get_run(run_id)
             self.assertEqual(run_detail["run"]["run_id"], run_id)
 
-            exp_job = svc.create_export_async({"experiment_ids": [p2["experiment"]["experiment_id"]]})
+            exp_job = svc.create_mirror_export_async({"mode": "experiments", "experiment_ids": [p2["experiment"]["experiment_id"]]})
             self.assertIn("export_id", exp_job)
             import time
 
             for _ in range(50):
-                cur = svc.get_export(exp_job["export_id"])
+                cur = svc.get_mirror_export(exp_job["export_id"])
                 if cur["status"] in ("completed", "failed"):
                     break
                 time.sleep(0.05)

@@ -167,93 +167,9 @@ function renderStageCard(stage, planStage, maxVals, opts) {
 }
 
 function handleSnapshotImportFile(file, targetEl, triggerBtn) {
-  if (!file) return Promise.resolve(null);
-  const statusEl = targetEl || ui.exportStatus;
-  const fname = String(file.name || "snapshot.tar.gz");
-  if (!/\.(tar\.gz|tgz)$/i.test(fname)) {
-    const msg = "仅支持 .tar.gz 或 .tgz 格式的实验快照包。";
-    if (statusEl) { statusEl.hidden = false; setFeedback(statusEl, msg, "error"); }
-    showToast(msg, "error");
-    return Promise.resolve(null);
-  }
-  if (triggerBtn) {
-    triggerBtn.disabled = true;
-    setBtnLabel(triggerBtn, "导入中…");
-  }
-  if (statusEl) {
-    statusEl.hidden = false;
-    setFeedback(statusEl, "正在上传并校验快照：" + fname + " …", null);
-  }
-  const url = "/v1/exports/import?conflict_policy=skip&filename=" + encodeURIComponent(fname);
-  return new Promise((resolve) => {
-    const finishBtn = () => {
-      if (triggerBtn && triggerBtn.isConnected) {
-        triggerBtn.disabled = false;
-        setBtnLabel(triggerBtn, "导入快照");
-      }
-    };
-    try {
-      const xhr = new XMLHttpRequest();
-      xhr.open("POST", url, true);
-      const tok = typeof getToken === "function" ? getToken() : "";
-      if (tok) xhr.setRequestHeader("X-Cluster-Token", tok);
-      xhr.setRequestHeader("X-Actor", "human");
-      xhr.setRequestHeader("Content-Type", "application/octet-stream");
-      xhr.upload.onprogress = (ev) => {
-        if (!statusEl || !ev.lengthComputable || ev.total <= 0) return;
-        const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
-        setFeedback(statusEl, "正在上传快照 " + fname + "（" + pct + "%）…", null);
-      };
-      xhr.onload = async () => {
-        let data = null;
-        try { data = JSON.parse(xhr.responseText || "{}"); } catch (_e) { data = null; }
-        if (xhr.status >= 200 && xhr.status < 300 && data) {
-          const impExps = Number(data.imported_experiment_count || 0);
-          const skipExps = Number(data.skipped_experiment_count || 0);
-          const impRuns = Number(data.imported_run_count || 0);
-          const impArts = Number(data.restored_artifact_files || 0);
-          const parts = ["新增 " + impExps + " 项实验", impRuns + " 次运行"];
-          if (impArts > 0) parts.push(impArts + " 个遥测/明细文件");
-          if (skipExps > 0) parts.push("跳过已存在 " + skipExps + " 项");
-          const msg = "快照导入完成（" + fname + "）：" + parts.join(" · ") + "。";
-          if (statusEl) {
-            statusEl.hidden = false;
-            statusEl.classList.remove("is-error");
-            statusEl.classList.add("is-ok");
-            statusEl.dataset.tone = "ok";
-            statusEl.innerHTML = esc(msg) + ' <button class="btn btn--ghost btn--small" type="button" data-jump-origin="imported">仅看外部导入</button>';
-            const jumpBtn = statusEl.querySelector("[data-jump-origin]");
-            if (jumpBtn) jumpBtn.addEventListener("click", () => { state.originFilter = "imported"; if (typeof renderLedger === "function") renderLedger(); });
-          }
-          showToast(msg, "ok");
-          finishBtn();
-          if (typeof refreshAll === "function") await refreshAll();
-          resolve(data);
-          return;
-        }
-        const detail = (data && (data.detail || data.message)) || ("HTTP " + xhr.status);
-        const errMsg = "快照导入失败：" + detail;
-        if (statusEl) { statusEl.hidden = false; setFeedback(statusEl, errMsg, "error"); }
-        showToast(errMsg, "error");
-        finishBtn();
-        resolve(null);
-      };
-      xhr.onerror = () => {
-        const errMsg = "快照导入失败：网络中断或连接控制面失败。";
-        if (statusEl) { statusEl.hidden = false; setFeedback(statusEl, errMsg, "error"); }
-        showToast(errMsg, "error");
-        finishBtn();
-        resolve(null);
-      };
-      xhr.send(file);
-    } catch (err) {
-      const errMsg = "快照导入失败：" + (typeof friendlyError === "function" ? friendlyError(err) : String(err));
-      if (statusEl) { statusEl.hidden = false; setFeedback(statusEl, errMsg, "error"); }
-      showToast(errMsg, "error");
-      finishBtn();
-      resolve(null);
-    }
-  });
+  if (typeof navigateToOffline === "function") navigateToOffline({ tab: "import" });
+  if (file && typeof stageMirrorFile === "function") return stageMirrorFile(file);
+  return Promise.resolve(null);
 }
 
 function isImportedExperiment(exp) {
@@ -397,8 +313,8 @@ function renderEnvironmentSnapshotPanel(envSnap) {
 }
 
 async function downloadExport(exportId, filename, btn) {
-  const dlUrl = "/v1/exports/" + encodeURIComponent(exportId) + "/download";
-  const dlName = filename || "inferbench-export.tar.gz";
+  const dlUrl = "/v1/mirrors/exports/" + encodeURIComponent(exportId) + "/download";
+  const dlName = filename || "inferbench-mirror.tar.gz";
   const hdrs = typeof authHeaders === "function" ? authHeaders() : {};
   if (!hdrs || Object.keys(hdrs).length === 0) {
     const a = document.createElement("a");
@@ -421,20 +337,20 @@ async function downloadExport(exportId, filename, btn) {
   } catch (err) {
     showToast("下载失败：" + friendlyError(err), "error");
   } finally {
-    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "下载快照包"; }
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = "下载镜像包"; }
   }
 }
 
 async function pollExportUntilReady(initialRes, statusEl) {
   let cur = initialRes;
   const deadline = Date.now() + 180000;
-  while (cur && cur.status === "running" && Date.now() < deadline) {
-    if (statusEl) setFeedback(statusEl, "正在后台打包脱敏快照…（" + (cur.experiment_count || 0) + " 个实验）", null);
+  while (cur && (cur.status === "running" || cur.status === "pending") && Date.now() < deadline) {
+    if (statusEl) setFeedback(statusEl, "正在后台打包全维镜像…（" + (cur.progress_pct || 0) + "%）", null);
     await new Promise((r) => window.setTimeout(r, 700));
-    cur = await fetchJson("/v1/exports/" + encodeURIComponent(cur.export_id));
+    cur = await fetchJson("/v1/mirrors/exports/" + encodeURIComponent(cur.export_id));
   }
   if (cur && cur.status === "failed") throw new Error(cur.error || "后台导出任务失败。");
-  if (cur && cur.status === "running") throw new Error("导出任务耗时较长，请稍后重试。");
+  if (cur && (cur.status === "running" || cur.status === "pending")) throw new Error("导出任务耗时较长，请稍后重试。");
   return cur;
 }
 
@@ -442,21 +358,22 @@ async function handleExport(scopeOrIds, targetEl, triggerBtn) {
   const statusEl = targetEl || ui.exportStatus;
   const origHtml = triggerBtn ? triggerBtn.innerHTML : "";
   if (triggerBtn) { triggerBtn.disabled = true; triggerBtn.textContent = "生成中…"; }
-  if (statusEl) { statusEl.hidden = false; statusEl.dataset.tone = "info"; setFeedback(statusEl, "正在生成脱敏快照包…", null); }
+  if (statusEl) { statusEl.hidden = false; statusEl.dataset.tone = "info"; setFeedback(statusEl, "正在生成脱敏镜像包…", null); }
   try {
     let payload;
     if (scopeOrIds && !Array.isArray(scopeOrIds) && typeof scopeOrIds === "object") {
-      payload = Object.assign({ include_handback_compat: true }, scopeOrIds);
+      payload = Object.assign({ mode: scopeOrIds.study_ids ? "studies" : "experiments", auto_redact: true }, scopeOrIds);
+    } else if (Array.isArray(scopeOrIds) && scopeOrIds.length) {
+      payload = { mode: "experiments", experiment_ids: scopeOrIds, auto_redact: true };
     } else {
-      payload = { include_handback_compat: true };
-      if (Array.isArray(scopeOrIds) && scopeOrIds.length) payload.experiment_ids = scopeOrIds;
+      payload = { mode: "recent_or_all", recent_days: 7, auto_redact: true };
     }
-    const initRes = await fetchJson("/v1/exports?async=true", {
+    const initRes = await fetchJson("/v1/mirrors/export?async=true", {
       method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" },
       body: JSON.stringify(payload)
     });
     if (!initRes || !initRes.export_id) throw new Error("控制面未返回导出标识。");
-    const res = initRes.status === "running" ? await pollExportUntilReady(initRes, statusEl) : initRes;
+    const res = (initRes.status === "running" || initRes.status === "pending") ? await pollExportUntilReady(initRes, statusEl) : initRes;
     state.flow.exported = true;
     const fname = res.filename || res.export_id;
     const countNote = (typeof res.experiment_count === "number")

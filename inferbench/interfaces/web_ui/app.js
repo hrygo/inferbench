@@ -124,7 +124,7 @@ function init() {
   wireWorkspaceEvents();
   wireComposeEvents();
   wireRunsEvents();
-  if (typeof wireBatchExportEvents === "function") wireBatchExportEvents();
+  if (typeof wireOfflineMirrorEvents === "function") wireOfflineMirrorEvents();
   wireAddNodeEvents();
   if (typeof wireNodeObserveEvents === "function") wireNodeObserveEvents();
   if (typeof wireUpgradeEvents === "function") wireUpgradeEvents();

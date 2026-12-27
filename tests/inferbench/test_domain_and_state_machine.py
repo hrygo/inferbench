@@ -67,7 +67,7 @@ def _sample_result(**overrides: object) -> NormalizedBenchResult:
 class TestDomainAndStateMachine(unittest.TestCase):
     def test_protocol_constants_and_compatibility(self) -> None:
         self.assertEqual(PROTOCOL_VERSION, "1.0")
-        self.assertEqual(EXPORT_SCHEMA_VERSION, "inferbench.export.v1")
+        self.assertEqual(EXPORT_SCHEMA_VERSION, "inferbench.mirror.v2")
         self.assertTrue(is_protocol_compatible("1.0", "1.0"))
         self.assertTrue(is_protocol_compatible("1.3", "1.0"))
         self.assertFalse(is_protocol_compatible("2.0", "1.0"))

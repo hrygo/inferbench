@@ -1,0 +1,293 @@
+"""Unified /v1/mirrors/* HTTP routes for mirror export, Upload-Once import, batches, and instance metrics."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import io
+from pathlib import Path
+from typing import Any
+
+try:
+    from fastapi import Request, Response  # type: ignore[import-not-found]
+    from fastapi.responses import FileResponse  # type: ignore[import-not-found]
+except ImportError:  # pragma: no cover
+    Request = Any
+    Response = Any
+    FileResponse = Any
+
+from inferbench.domain.models import ActorKind
+from inferbench.interfaces.control_api.schemas import (
+    MirrorExportCreateRequest,
+    MirrorImportCommitRequest,
+    model_to_dict,
+)
+from inferbench.interfaces.control_api.service import ControlPlaneService
+from inferbench.ports.export import (
+    MirrorArchiveTooLargeError,
+    MirrorConflictError,
+    MirrorStageBusyError,
+    MirrorStageGoneError,
+    MirrorValidationError,
+    SecretLeakBlockedError,
+)
+
+
+def _parse_actor(raw: str | None) -> ActorKind:
+    if not raw:
+        return ActorKind.HUMAN
+    try:
+        return ActorKind(raw.lower())
+    except ValueError:
+        return ActorKind.HUMAN
+
+
+def _file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: list[Any]) -> Any:
+    from fastapi import APIRouter, Header, HTTPException, Query
+
+    router = APIRouter(dependencies=auth_dependencies)
+
+    @router.get("/v1/mirrors")
+    def list_mirrors(
+        kind: str = Query(default="all"),
+        limit: int = Query(default=50, ge=1, le=200),
+    ) -> dict[str, Any]:
+        try:
+            return service.list_mirrors(kind=kind, limit=limit)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    @router.post("/v1/mirrors/export")
+    def create_mirror_export(
+        body: MirrorExportCreateRequest | None = None,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+        async_mode: bool = Query(default=False, alias="async"),
+    ) -> dict[str, Any]:
+        payload = model_to_dict(body)
+        actor = _parse_actor(x_actor)
+        try:
+            if bool(payload.get("dry_run")):
+                return service.preview_mirror_export(payload)
+            if async_mode:
+                return service.create_mirror_export_async(payload, actor=actor)
+            return service.create_mirror_export(payload, actor=actor)
+        except SecretLeakBlockedError as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": exc.error_code, "message": str(exc), "hits": list(exc.hits)},
+            ) from exc
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except (MirrorValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    def _get_export_impl(export_id: str) -> dict[str, Any]:
+        try:
+            rec = service.get_mirror_export(export_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        out = dict(rec)
+        out.setdefault("stage_label", str(out.get("stage") or ""))
+        if out.get("status") == "completed":
+            out.setdefault("download_url", f"/v1/mirrors/exports/{export_id}/download")
+        return out
+
+    def _download_export_impl(export_id: str) -> FileResponse:
+        try:
+            rec = service.get_mirror_export(export_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        if rec.get("status") != "completed":
+            raise HTTPException(status_code=409, detail=f"Mirror export not ready: {rec.get('status')}")
+        exports_root = service.exports_dir.resolve()
+        target = Path(str(rec.get("archive_path") or "")).resolve()
+        if not target.is_relative_to(exports_root) or not target.is_file():
+            raise HTTPException(status_code=404, detail="Mirror archive not found on disk")
+        sha = str(rec.get("sha256") or "") or _file_sha256(target)
+        return FileResponse(
+            path=str(target),
+            filename=rec["filename"],
+            media_type="application/gzip",
+            headers={"X-Mirror-SHA256": sha},
+        )
+
+    @router.get("/v1/mirrors/exports/{export_id}")
+    def get_mirror_export_plural(export_id: str) -> dict[str, Any]:
+        return _get_export_impl(export_id)
+
+    @router.get("/v1/mirrors/export/{export_id}")
+    def get_mirror_export(export_id: str) -> dict[str, Any]:
+        return _get_export_impl(export_id)
+
+    @router.get("/v1/mirrors/exports/{export_id}/download")
+    def download_mirror_export_plural(export_id: str) -> FileResponse:
+        return _download_export_impl(export_id)
+
+    @router.get("/v1/mirrors/export/{export_id}/download")
+    def download_mirror_export(export_id: str) -> FileResponse:
+        return _download_export_impl(export_id)
+
+    @router.post("/v1/mirrors/import/stage")
+    async def stage_mirror_import(
+        request: Request,
+        filename: str = Query(default=""),
+        x_filename: str | None = Header(default=None, alias="X-Filename"),
+        content_length: str | None = Header(default=None, alias="Content-Length"),
+    ) -> dict[str, Any]:
+        eff_name = (filename or x_filename or "mirror.tar.gz").strip()
+        try:
+            declared_len = int(content_length) if content_length else None
+        except ValueError:
+            declared_len = None
+        try:
+            return await service.stage_mirror_stream(
+                request.stream(),
+                filename=eff_name,
+                content_length=declared_len,
+            )
+        except MirrorArchiveTooLargeError as exc:
+            raise HTTPException(status_code=413, detail=str(exc)) from exc
+        except (MirrorValidationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422,
+                detail={"code": getattr(exc, "error_code", "MIRROR_VALIDATION_FAILED"), "message": str(exc)},
+            ) from exc
+
+    @router.post("/v1/mirrors/import/commit")
+    def commit_mirror_import(
+        body: MirrorImportCommitRequest,
+        x_actor: str | None = Header(default=None, alias="X-Actor"),
+    ) -> dict[str, Any]:
+        payload = model_to_dict(body)
+        try:
+            return service.commit_mirror_staged(
+                str(payload.get("staged_token") or ""),
+                conflict_policy=str(payload.get("conflict_policy") or "skip"),
+                restore_cluster_state=bool(payload.get("restore_cluster_state", True)),
+                restore_metrics=bool(payload.get("restore_metrics", True)),
+                auto_analyze=bool(payload.get("auto_analyze", True)),
+                actor=_parse_actor(x_actor),
+            )
+        except MirrorStageGoneError as exc:
+            raise HTTPException(status_code=410, detail=str(exc)) from exc
+        except (MirrorConflictError, MirrorStageBusyError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except (MirrorValidationError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    @router.delete("/v1/mirrors/import/stage/{staged_token}", status_code=204)
+    def delete_mirror_stage(staged_token: str) -> Response:
+        try:
+            service.delete_mirror_stage(staged_token)
+            return Response(status_code=204)
+        except MirrorStageBusyError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches")
+    def list_mirror_batches(
+        limit: int = Query(default=50, ge=1, le=200),
+        offset: int = Query(default=0, ge=0),
+    ) -> dict[str, Any]:
+        return service.list_mirror_batches(limit=limit, offset=offset)
+
+    @router.get("/v1/mirrors/batches/{batch_id}")
+    def get_mirror_batch(batch_id: str) -> dict[str, Any]:
+        try:
+            return service.get_mirror_batch(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.post("/v1/mirrors/batches/{batch_id}/activate")
+    def activate_mirror_batch(batch_id: str) -> dict[str, Any]:
+        try:
+            return service.activate_mirror_batch(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.delete("/v1/mirrors/batches/{batch_id}")
+    def delete_mirror_batch(batch_id: str) -> dict[str, Any]:
+        try:
+            return service.delete_mirror_batch(batch_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances")
+    def query_mirror_instance_metrics(
+        batch_id: str,
+        service_id: str | None = Query(default=None),
+        role: str | None = Query(default=None),
+        node_id: str | None = Query(default=None),
+        q: str | None = Query(default=None),
+        sort: str | None = Query(default=None),
+        sort_by: str = Query(default="output_tok_s_avg"),
+        sort_dir: str = Query(default="desc"),
+        page: int = Query(default=1, ge=1),
+        page_size: int = Query(default=50, ge=1, le=200),
+        fmt: str = Query(default="json", alias="format"),
+    ) -> Any:
+        try:
+            data = service.query_mirror_instance_metrics(
+                batch_id,
+                service_id=service_id,
+                role=role,
+                node_id=node_id,
+                q=q,
+                sort=sort,
+                sort_by=sort_by,
+                sort_dir=sort_dir,
+                page=page,
+                page_size=page_size,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if str(fmt or "json").strip().lower() == "csv":
+            rows = data.get("items") or []
+            buf = io.StringIO()
+            fieldnames = list(rows[0].keys()) if rows else ["service_id", "instance_id", "node_id", "role"]
+            writer = csv.DictWriter(buf, fieldnames=fieldnames)
+            writer.writeheader()
+            for r in rows:
+                writer.writerow(r)
+            return Response(
+                content=buf.getvalue(),
+                media_type="text/csv; charset=utf-8",
+                headers={"Content-Disposition": f'attachment; filename="{batch_id}_instances.csv"'},
+            )
+        return data
+
+    @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series")
+    def query_mirror_instance_series(
+        batch_id: str,
+        instance_id: str,
+        service_id: str | None = Query(default=None),
+        node_id: str | None = Query(default=None),
+        role: str | None = Query(default=None),
+        from_ns: int | None = Query(default=None),
+        to_ns: int | None = Query(default=None),
+        max_points: int = Query(default=300, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        try:
+            return service.query_mirror_instance_series(
+                batch_id,
+                instance_id,
+                service_id=service_id,
+                node_id=node_id,
+                role=role,
+                from_ns=from_ns,
+                to_ns=to_ns,
+                max_points=max_points,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    return router

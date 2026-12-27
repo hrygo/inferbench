@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable
 
 from inferbench.ports.storage import (
-    ArtifactStorePort,
     ExperimentRepoPort,
     LeaseRepoPort,
     NodeRepoPort,
@@ -17,10 +16,11 @@ from inferbench.ports.storage import (
 from inferbench.ports.transport import NodeLifecycleTransportPort, NodeTelemetryTransportPort
 
 if TYPE_CHECKING:
+    from inferbench.adapters.storage.mirror_sqlite_repo import SqliteMirrorRepo
     from inferbench.application.analysis_uc import AnalyzeBundleUseCase
-    from inferbench.application.export_uc import ExportScopedBundleUseCase
+    from inferbench.application.export_uc import ExportMirrorBundleUseCase
     from inferbench.application.fleet_observer import FleetObservabilityService
-    from inferbench.application.import_uc import ImportSnapshotBundleUseCase
+    from inferbench.application.import_uc import ImportMirrorBundleUseCase
 
 
 def build_telemetry_store(db_path: Path) -> TelemetryStorePort:
@@ -56,28 +56,42 @@ def build_fleet_observability_service(
     )
 
 
-def build_export_scoped_bundle_use_case(
+def build_export_mirror_use_case(
     repo: ExperimentRepoPort,
-    artifacts: ArtifactStorePort,
     *,
-    service_repo: Any | None = None,
-) -> ExportScopedBundleUseCase:
-    """Wire HandbackV2Exporter into ExportScopedBundleUseCase."""
-    from inferbench.adapters.export.handback_v2_exporter import HandbackV2Exporter
-    from inferbench.application.export_uc import ExportScopedBundleUseCase
+    artifact_root: Path,
+    telemetry_db_path: Path | None = None,
+) -> ExportMirrorBundleUseCase:
+    """Wire MirrorExporter into ExportMirrorBundleUseCase."""
+    from inferbench.adapters.export.mirror_exporter import MirrorExporter
+    from inferbench.application.export_uc import ExportMirrorBundleUseCase
 
-    return ExportScopedBundleUseCase(repo, HandbackV2Exporter(repo, artifacts, service_repo=service_repo))
+    exporter = MirrorExporter(
+        repo,
+        artifact_root=artifact_root,
+        telemetry_db_path=telemetry_db_path,
+    )
+    return ExportMirrorBundleUseCase(repo, exporter)
 
 
-def build_import_snapshot_bundle_use_case(
+def build_import_mirror_use_case(
     repo: ExperimentRepoPort,
-    artifacts: ArtifactStorePort,
-) -> ImportSnapshotBundleUseCase:
-    """Wire HandbackV2Importer into ImportSnapshotBundleUseCase."""
-    from inferbench.adapters.export.handback_v2_importer import HandbackV2Importer
-    from inferbench.application.import_uc import ImportSnapshotBundleUseCase
+    mirror_repo: SqliteMirrorRepo,
+    *,
+    artifact_root: Path,
+    telemetry_db_path: Path | None = None,
+) -> ImportMirrorBundleUseCase:
+    """Wire MirrorImporter into ImportMirrorBundleUseCase."""
+    from inferbench.adapters.export.mirror_importer import MirrorImporter
+    from inferbench.application.import_uc import ImportMirrorBundleUseCase
 
-    return ImportSnapshotBundleUseCase(repo, HandbackV2Importer(repo, artifacts))
+    importer = MirrorImporter(
+        repo,
+        mirror_repo,
+        artifact_root=artifact_root,
+        telemetry_db_path=telemetry_db_path,
+    )
+    return ImportMirrorBundleUseCase(repo, importer)
 
 
 def build_analyze_bundle_use_case() -> AnalyzeBundleUseCase:
