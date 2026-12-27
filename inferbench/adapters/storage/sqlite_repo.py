@@ -119,6 +119,9 @@ class SqliteExperimentRepo:
             if ddl_007:
                 conn.executescript(ddl_007)
             if ddl_008:
+                from inferbench.adapters.storage.mirror_stage_repo import ensure_offline_snapshots_v2_columns
+
+                ensure_offline_snapshots_v2_columns(conn)
                 conn.executescript(ddl_008)
             cols = {str(row["name"]) for row in conn.execute("PRAGMA table_info(inference_services)").fetchall()}
             if "dp_routing_owner" not in cols and _MIGRATION_005.exists():

@@ -13,6 +13,26 @@ from typing import Any, Iterator
 
 _MIGRATION_008 = Path(__file__).resolve().parent / "migrations" / "008_mirror_batches_and_instance_metrics.sql"
 
+_OFFLINE_SNAPSHOTS_V2_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("schema_version", "TEXT NOT NULL DEFAULT 'inferbench.mirror.v2'"),
+    ("profile", "TEXT NOT NULL DEFAULT 'standard'"),
+    ("source_export_id", "TEXT NOT NULL DEFAULT ''"),
+    ("domains_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("warnings_json", "TEXT NOT NULL DEFAULT '[]'"),
+    ("is_active", "INTEGER NOT NULL DEFAULT 0 CHECK (is_active IN (0, 1))"),
+    ("role_owner", "TEXT NOT NULL DEFAULT ''"),
+)
+
+
+def ensure_offline_snapshots_v2_columns(conn: sqlite3.Connection) -> None:
+    """Upgrade legacy 19-column offline_snapshots tables in place before 008 DDL runs."""
+    cols = {str(row[1]) for row in conn.execute("PRAGMA table_info(offline_snapshots)").fetchall()}
+    if not cols:
+        return
+    for col_name, col_ddl in _OFFLINE_SNAPSHOTS_V2_COLUMNS:
+        if col_name not in cols:
+            conn.execute(f"ALTER TABLE offline_snapshots ADD COLUMN {col_name} {col_ddl}")
+
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -70,6 +90,7 @@ class SqliteMirrorStageRepo:
         if _MIGRATION_008.exists():
             ddl = _MIGRATION_008.read_text(encoding="utf-8")
             with self._write_lock, self._connect() as conn:
+                ensure_offline_snapshots_v2_columns(conn)
                 conn.executescript(ddl)
 
     def recover_zombie_tasks(self, *, staging_dir: Path | None = None, now_iso: str | None = None) -> dict[str, int]:

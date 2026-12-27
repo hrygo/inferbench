@@ -178,3 +178,79 @@ def test_migration_008_single_active_index_and_zombie_recovery(tmp_path: Path) -
     assert stage_repo.get_stage("tok-expired")["status"] == "expired"
     assert not expired_file.exists()
     assert not orphan_file.exists()
+
+
+_LEGACY_008_19COL_DDL = """
+CREATE TABLE IF NOT EXISTS offline_snapshots (
+    snapshot_id TEXT PRIMARY KEY,
+    display_name TEXT NOT NULL,
+    source_cluster TEXT NOT NULL DEFAULT 'production',
+    captured_at TEXT NOT NULL DEFAULT '',
+    window_start_ns INTEGER NOT NULL DEFAULT 0,
+    window_end_ns INTEGER NOT NULL DEFAULT 0,
+    data_min_ts_ns INTEGER NOT NULL DEFAULT 0,
+    data_max_ts_ns INTEGER NOT NULL DEFAULT 0,
+    sensitivity_mode TEXT NOT NULL DEFAULT 'internal_raw',
+    contains_real_ips INTEGER NOT NULL DEFAULT 1,
+    filter_summary_json TEXT NOT NULL DEFAULT '{}',
+    stats_json TEXT NOT NULL DEFAULT '{}',
+    archive_sha256 TEXT NOT NULL,
+    source_filename TEXT NOT NULL DEFAULT '',
+    db_relpath TEXT NOT NULL,
+    size_bytes INTEGER NOT NULL DEFAULT 0,
+    imported_by TEXT NOT NULL DEFAULT 'human',
+    imported_at TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_offline_snapshots_imported ON offline_snapshots(imported_at DESC);
+CREATE INDEX IF NOT EXISTS idx_offline_snapshots_sha256 ON offline_snapshots(archive_sha256);
+"""
+
+
+def test_migration_008_inplace_upgrade_from_legacy_19col_offline_snapshots(tmp_path: Path) -> None:
+    """In-place upgrade from pre-#161 19-column offline_snapshots must succeed without OperationalError."""
+    now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    # Case 1: SqliteExperimentRepo opens a legacy 19-column DB with existing snapshot row
+    db_main = tmp_path / "legacy_main.db"
+    with sqlite3.connect(db_main) as conn:
+        conn.executescript(_LEGACY_008_19COL_DDL)
+        conn.execute(
+            "INSERT INTO offline_snapshots (snapshot_id, display_name, archive_sha256, db_relpath, imported_at) "
+            "VALUES ('legacy-1', 'Legacy Snap', 'sha-legacy', 'offline_snapshots/legacy-1/mirror.db', ?)",
+            (now_iso,),
+        )
+
+    exp_repo = SqliteExperimentRepo(db_main)
+    store = SqliteOfflineSnapshotStore(catalog_db_path=db_main, state_dir=tmp_path)
+    items = store.list_snapshots()
+    assert len(items) == 1
+    assert items[0]["snapshot_id"] == "legacy-1"
+    assert items[0]["schema_version"] == "inferbench.mirror.v2"
+    assert items[0]["profile"] == "standard"
+    assert items[0]["is_active"] is False
+
+    # Verify all 26 columns, mirror_import_stages table, and partial unique index on is_active = 1
+    with exp_repo._connect() as conn:
+        cols = {str(r["name"]) for r in conn.execute("PRAGMA table_info(offline_snapshots)").fetchall()}
+        assert len(cols) == 26
+        assert {"schema_version", "profile", "source_export_id", "domains_json", "warnings_json", "is_active", "role_owner"} <= cols
+        conn.execute("UPDATE offline_snapshots SET is_active = 1 WHERE snapshot_id = 'legacy-1'")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO offline_snapshots (snapshot_id, display_name, archive_sha256, db_relpath, imported_at, is_active) "
+                "VALUES ('legacy-2', 'Second', 'sha2', 'offline_snapshots/legacy-2/mirror.db', ?, 1)",
+                (now_iso,),
+            )
+        has_stages = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mirror_import_stages'"
+        ).fetchone()
+        assert has_stages is not None
+
+    # Case 2: Standalone SqliteMirrorStageRepo also upgrades a legacy 19-column DB cleanly
+    db_stage = tmp_path / "legacy_stage.db"
+    with sqlite3.connect(db_stage) as conn:
+        conn.executescript(_LEGACY_008_19COL_DDL)
+    stage_repo = SqliteMirrorStageRepo(db_stage)
+    assert stage_repo.list_active_stages() == []
+
