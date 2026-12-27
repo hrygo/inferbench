@@ -9,8 +9,8 @@ from pathlib import Path
 from inferbench.domain.models import ActorKind, AuditEvent
 from inferbench.domain.protocol import generate_id
 from inferbench.ports.export import (
-    MirrorImportResult,
     MirrorImporterPort,
+    MirrorImportResult,
     MirrorStageResult,
 )
 from inferbench.ports.storage import AuditRepoPort

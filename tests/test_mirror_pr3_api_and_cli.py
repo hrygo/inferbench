@@ -29,7 +29,8 @@ from inferbench.domain.models import (
     TelemetrySample,
     Vendor,
 )
-from inferbench.interfaces.cli.main import build_parser, main as cli_main
+from inferbench.interfaces.cli.main import build_parser
+from inferbench.interfaces.cli.main import main as cli_main
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
 

@@ -5,9 +5,8 @@ from __future__ import annotations
 import json
 import posixpath
 import sqlite3
-from datetime import datetime, timezone
-from pathlib import PurePosixPath
 from collections.abc import Mapping
+from datetime import datetime, timezone
 from typing import Any
 
 from inferbench import MIRROR_SCHEMA_VERSION

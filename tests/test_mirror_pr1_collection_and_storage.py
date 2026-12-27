@@ -19,7 +19,6 @@ from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.adapters.storage.telemetry_sqlite import SqliteTelemetryStore
 from inferbench.domain.models import CardTelemetry, Vendor
 
-
 SGLANG_PROM = """
 sglang:prompt_tokens_total{model="demo"} 12000
 sglang:generation_tokens_total{model="demo"} 4500

@@ -290,5 +290,7 @@ def test_build_role_archives_include_self_description_and_control_assets(tmp_pat
         assert "--kit-tar" in quickstart
         assert all(not name.endswith(".run") for name in names)
         if role == "control":
-            assert "007_upgrade_rollouts.sql" in quickstart
+            assert "008_mirror_batches_and_instance_metrics.sql" in quickstart
+            assert "inferbench/interfaces/web_ui/app-offline.js" in names
+            assert "inferbench/adapters/storage/migrations/008_mirror_batches_and_instance_metrics.sql" in names
             assert "inferbench doctor --strict" in quickstart

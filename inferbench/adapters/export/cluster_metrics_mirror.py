@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import csv
 import gzip
-import io
 import json
-import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -14,10 +11,31 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from inferbench.adapters.export.cluster_metrics_io import (
+    SUMMARY_CSV_COLUMNS,
+    _nearest_progress,
+    _opt_float,
+    _opt_int,
+    write_summary_csv,
+)
+from inferbench.adapters.export.cluster_metrics_io import (
+    _project_series_point as _project_series_point,
+)
+from inferbench.adapters.export.cluster_metrics_io import (
+    collect_cluster_state_payload as collect_cluster_state_payload,
+)
+from inferbench.adapters.export.cluster_metrics_io import (
+    downsample_instance_series as downsample_instance_series,
+)
+from inferbench.adapters.export.cluster_metrics_io import (
+    query_series_from_wide_gz as query_series_from_wide_gz,
+)
+from inferbench.adapters.export.cluster_metrics_io import (
+    read_summary_csv as read_summary_csv,
+)
+
 _NS_PER_SEC = 1_000_000_000
 _OWNERSHIP_RANK = {"exclusive": 0, "shared": 1, "node_fallback": 2}
-
-from inferbench.adapters.export.cluster_metrics_io import SUMMARY_CSV_COLUMNS
 
 WIDE_SCHEMA_DOC: dict[str, Any] = {
     "schema_version": "inferbench.mirror.v2.metrics",
@@ -630,15 +648,3 @@ def materialize_instance_metrics_stream(
     if summary_csv_path is not None:
         write_summary_csv(summary_csv_path, summary_rows)
     return summary_rows, wide_count
-
-from inferbench.adapters.export.cluster_metrics_io import (  # noqa: E402
-    _nearest_progress,
-    _opt_float,
-    _opt_int,
-    _project_series_point,
-    collect_cluster_state_payload,
-    downsample_instance_series,
-    query_series_from_wide_gz,
-    read_summary_csv,
-    write_summary_csv,
-)

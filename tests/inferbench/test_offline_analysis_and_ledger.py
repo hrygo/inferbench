@@ -9,7 +9,7 @@ import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
 
-from inferbench.adapters.export import MirrorExportScope, MirrorExporter
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.adapters.storage import LocalArtifactStore, SqliteExperimentRepo
 from inferbench.domain import (

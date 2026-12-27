@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.export import MirrorExportScope, MirrorExporter
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.storage import LeaseConflictError, LocalArtifactStore, SqliteExperimentRepo
 from inferbench.adapters.transport import NodeTransportError

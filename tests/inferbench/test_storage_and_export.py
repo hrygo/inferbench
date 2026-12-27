@@ -8,8 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from inferbench import EXPORT_SCHEMA_VERSION
-from inferbench.adapters.export import MirrorExportScope, MirrorExporter, SecretLeakBlockedError
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope, SecretLeakBlockedError
 from inferbench.adapters.storage import (
     LeaseConflictError,
     LocalArtifactStore,

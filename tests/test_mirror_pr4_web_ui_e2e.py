@@ -20,7 +20,6 @@ def test_e01_offline_dual_machine_landing_and_hero() -> None:
     """E-01: B-machine offline mode lands on #offline?tab=import (empty) or #offline?tab=history (with batch),
     Overview Hero shows active mirror batch and hides SSH deploy/bootstrap."""
     workspace_js = _read_ui("app-workspace.js")
-    offline_js = _read_ui("app-offline.js")
     html = _read_ui("index.html")
 
     # 1. Offline mode routing in attemptConnect
@@ -119,6 +118,7 @@ def test_e01_e03_live_fastapi_offline_mode_health_and_ui_serving(tmp_path: Path)
     """Live FastAPI check: --offline runtime_mode exposes active_mirror_batch on /v1/health and serves index.html + app-offline.js."""
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
+
     from inferbench.interfaces.control_api.app import create_control_fastapi_app
     from inferbench.interfaces.control_api.service import ControlPlaneService
 

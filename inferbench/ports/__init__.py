@@ -13,10 +13,10 @@ from inferbench.ports.analysis import (
 )
 from inferbench.ports.collector import CollectorPort
 from inferbench.ports.export import (
-    MirrorExportScope,
     MirrorExporterPort,
-    MirrorImportResult,
+    MirrorExportScope,
     MirrorImporterPort,
+    MirrorImportResult,
     MirrorPreviewResult,
     MirrorStageResult,
 )
