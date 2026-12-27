@@ -31,7 +31,7 @@ def test_e01_offline_dual_machine_landing_and_hero() -> None:
     assert 'if (isOfflineMode)' in workspace_js
     assert 'data-hero-action="offline-import"' in workspace_js
     assert 'data-hero-action="offline-history"' in workspace_js
-    assert '导入首份 A 机全维镜像包' in workspace_js
+    assert '导入首份集群运行镜像包' in workspace_js
 
     # 3. Sidebar includes #offline navigation item
     assert 'data-view-target="offline"' in html
@@ -66,7 +66,7 @@ def test_e02_offline_export_four_modes_capsules_and_quick_cta() -> None:
 
     # Primary CTA skipping Step 2/3
     assert 'id="btn-offline-export-now"' in html
-    assert '按默认约定立即导出' in html
+    assert '立即打包导出' in html
     assert '/v1/mirrors/export?async=true' in offline_js
 
     # Zero legacy /v1/exports references across entire web_ui

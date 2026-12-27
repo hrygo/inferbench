@@ -217,7 +217,7 @@
 
   /* Status Semantics */
   --success: var(--p-emerald-700);        /* >5.2:1 on #ECFDF5 */
-  --success-solid: var(--p-emerald-600);
+  --success-solid: var(--p-emerald-700);  /* 5.48:1 with white ink (WCAG AA) */
   --success-dot: var(--p-emerald-400);
   --success-soft: var(--p-emerald-50);
   --success-border: rgba(5, 150, 105, 0.24);
@@ -322,8 +322,8 @@ html[data-theme="dark"] {
   --accent-soft-hover: rgba(59, 130, 246, 0.24);
   --accent-border: rgba(96, 165, 250, 0.34);
   --accent-ring: rgba(59, 130, 246, 0.36);
-  --btn-primary-bg: linear-gradient(180deg, var(--p-blue-500) 0%, var(--p-blue-600) 100%);
-  --btn-primary-hover: linear-gradient(180deg, var(--p-blue-400) 0%, var(--p-blue-600) 100%);
+  --btn-primary-bg: linear-gradient(180deg, var(--p-blue-550) 0%, var(--p-blue-700) 100%);
+  --btn-primary-hover: linear-gradient(180deg, var(--p-blue-600) 0%, var(--p-blue-800) 100%);
 
   --cyan: var(--p-cyan-neon);
   --cyan-text: var(--p-cyan-400);
@@ -401,8 +401,8 @@ html[data-theme="dark"] {
     --accent-soft-hover: rgba(59, 130, 246, 0.24);
     --accent-border: rgba(96, 165, 250, 0.34);
     --accent-ring: rgba(59, 130, 246, 0.36);
-    --btn-primary-bg: linear-gradient(180deg, var(--p-blue-500) 0%, var(--p-blue-600) 100%);
-    --btn-primary-hover: linear-gradient(180deg, var(--p-blue-400) 0%, var(--p-blue-600) 100%);
+    --btn-primary-bg: linear-gradient(180deg, var(--p-blue-550) 0%, var(--p-blue-700) 100%);
+    --btn-primary-hover: linear-gradient(180deg, var(--p-blue-600) 0%, var(--p-blue-800) 100%);
 
     --cyan: var(--p-cyan-neon);
     --cyan-text: var(--p-cyan-400);

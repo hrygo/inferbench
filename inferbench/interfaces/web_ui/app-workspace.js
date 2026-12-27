@@ -10,7 +10,7 @@ const VIEW_META = {
   services: { title: "推理服务", subtitle: "逻辑推理服务目录、拓扑归属与快速发压入口。" },
   topology: { title: "集群拓扑", subtitle: "跨节点引擎架构、PD/DP 分离与端点流向。" },
   activity: { title: "实时动态", subtitle: "状态变更事件流与控制面诊断。" },
-  offline: { title: "离线分析", subtitle: "全维镜像导出、Upload-Once 导入、批次切片与分实例指标。" }
+  offline: { title: "离线分析", subtitle: "打包导出全量运行快照、导入离线镜像包，并按批次复盘实验与分实例指标。" }
 };
 
 function initWorkspaceUi() {
@@ -326,15 +326,17 @@ function renderOverview() {
 
   const isOfflineMode = String((state.health && state.health.runtime_mode) || "online").toLowerCase() === "offline";
   const activeBatch = state.health && state.health.active_mirror_batch;
+  const overviewPanel = $("view-overview");
+  if (overviewPanel) overviewPanel.classList.toggle("is-offline-mode", isOfflineMode);
   if (isOfflineMode) {
     ui.overviewHero.setAttribute("data-mood", activeBatch ? "ready" : "empty");
-    ui.overviewHeroBadge.innerHTML = iconSvg("ic-download", "ui-icon--xs") + "<span>离线镜像分析</span>";
+    ui.overviewHeroBadge.innerHTML = iconSvg("ic-package", "ui-icon--xs") + "<span>离线镜像分析</span>";
     ui.overviewHeroTitle.textContent = activeBatch
       ? ("当前镜像批次：" + (activeBatch.bundle_label || activeBatch.batch_id))
-      : "导入首份 A 机全维镜像包";
+      : "导入首份集群运行镜像包";
     ui.overviewHeroSub.textContent = activeBatch
       ? ("来源 " + (activeBatch.source_cluster_id || "未知集群") + " · 快照 " + formatDateTime(activeBatch.snapshot_at) + " · 共 " + exps.length + " 项实验与 " + nodes.length + " 台镜像节点。")
-      : "当前以离线分析模式运行，请上传 A 机导出的 .tar.gz 镜像包以恢复集群态势与分实例指标。";
+      : "当前以离线分析模式运行，请上传导出的 .tar.gz 镜像包以恢复集群态势、实验记录与分实例指标。";
     ui.overviewHeroActions.innerHTML =
       '<button class="btn btn--primary" type="button" data-hero-action="offline-import">' + iconSvg("ic-upload", "ui-icon--xs") + '<span class="btn-label">导入新镜像</span></button>' +
       '<button class="btn btn--secondary" type="button" data-hero-action="offline-history">' + iconSvg("ic-clock", "ui-icon--xs") + '<span class="btn-label">切换批次与指标</span></button>';
@@ -392,13 +394,25 @@ function renderOverview() {
       '<button class="btn btn--secondary" type="button" data-view-target="studies">' + iconSvg("ic-nav-studies", "ui-icon--xs") + '<span class="btn-label">A/B/N 对照</span></button>';
   }
 
-  ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
-  ui.overviewCapacityFill.style.width = capPct + "%";
-  ui.overviewCapacityRing.style.setProperty("--ring", onlinePct + "%");
-  ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(Math.max(0, Math.min(1, onlinePct / 100))));
-  ui.overviewHeroPercent.textContent = onlinePct + "%";
-  if (ui.overviewHeroRingCaption) {
-    ui.overviewHeroRingCaption.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 节点在线") : "暂未接入节点";
+  if (isOfflineMode) {
+    const mirrorPct = activeBatch && nodes.length ? 100 : 0;
+    ui.overviewCapacityLabel.textContent = totalCards ? (totalCards + " 卡（镜像快照）") : "离线快照";
+    ui.overviewCapacityFill.style.width = mirrorPct + "%";
+    ui.overviewCapacityRing.style.setProperty("--ring", mirrorPct + "%");
+    ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(mirrorPct / 100));
+    ui.overviewHeroPercent.textContent = activeBatch ? (nodes.length + " 台") : "离线";
+    if (ui.overviewHeroRingCaption) {
+      ui.overviewHeroRingCaption.textContent = activeBatch ? (nodes.length + " 台镜像节点 · " + exps.length + " 项实验") : "等待导入镜像包";
+    }
+  } else {
+    ui.overviewCapacityLabel.textContent = totalCards ? (onlineCards + " / " + totalCards + " 卡") : "—";
+    ui.overviewCapacityFill.style.width = capPct + "%";
+    ui.overviewCapacityRing.style.setProperty("--ring", onlinePct + "%");
+    ui.overviewCapacityRing.style.setProperty("--ring-ratio", String(Math.max(0, Math.min(1, onlinePct / 100))));
+    ui.overviewHeroPercent.textContent = onlinePct + "%";
+    if (ui.overviewHeroRingCaption) {
+      ui.overviewHeroRingCaption.textContent = nodes.length ? (onlineCount + " / " + nodes.length + " 节点在线") : "暂未接入节点";
+    }
   }
 
   if (ui.navRunsBadge) {
