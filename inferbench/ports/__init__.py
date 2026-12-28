@@ -11,6 +11,7 @@ from inferbench.ports.analysis import (
     SandboxScorerPort,
     TPQualityTriagePort,
 )
+from inferbench.ports.cache_cleanup import EngineCacheCleanerPort
 from inferbench.ports.collector import CollectorPort
 from inferbench.ports.export import BundleExporterPort, ExportScope
 from inferbench.ports.loadgen import LoadGenExecutionResult, LoadGenPort, LoadGenRouterPort
@@ -40,6 +41,7 @@ __all__ = [
     "CollectorPort",
     "CommandResult",
     "CommandRunnerPort",
+    "EngineCacheCleanerPort",
     "ExperimentPlanRepoPort",
     "ExperimentRepoPort",
     "ExportScope",

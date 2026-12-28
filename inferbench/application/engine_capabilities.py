@@ -94,6 +94,7 @@ class EngineResolutionDecision:
 
 ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = {
     "env_probe_and_liveness": ("node_agent_probe",),
+    "cache_cleanup": ("engine_cache_cleanup",),
     "baseline_smoke": ("single_turn_uniform",),
     "prefix_cold_warm_pair": ("prefix_cold_warm", "per_request_traces"),
     "prefix_ratio_matrix": ("prefix_ratio_matrix",),
@@ -180,7 +181,11 @@ def _evaluate_atom_engine_semantics(atom: AtomSpec, engine: str) -> AtomEngineCa
     eng = LoadGenEngine(str(engine).strip().lower()).value
     spec = ENGINE_CAPABILITY_MATRIX[eng]
 
-    if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
+    if atom.atom_id in ("env_probe_and_liveness", "cache_cleanup") or all(
+        t.profile in ("env_probe", "cache_cleanup") for t in atom.stage_templates
+    ):
+        label = "cache_cleanup" if atom.atom_id == "cache_cleanup" else "env_probe"
+        pat = "engine_cache_cleanup" if label == "cache_cleanup" else "node_agent_probe"
         if eng == LoadGenEngine.HTTPX.value:
             return AtomEngineCapability(
                 atom_id=atom.atom_id,
@@ -188,7 +193,7 @@ def _evaluate_atom_engine_semantics(atom: AtomSpec, engine: str) -> AtomEngineCa
                 semantic_scope="full",
                 telemetry_level="per_request",
                 can_auto_route=True,
-                reason="Built-in NodeAgent env_probe executes directly via httpx/control transport.",
+                reason=f"Built-in {label} executes directly via control/NodeAgent transport.",
             )
         return AtomEngineCapability(
             atom_id=atom.atom_id,
@@ -196,8 +201,8 @@ def _evaluate_atom_engine_semantics(atom: AtomSpec, engine: str) -> AtomEngineCa
             semantic_scope="generic",
             telemetry_level=spec.telemetry_level,
             can_auto_route=False,
-            missing_patterns=("node_agent_probe",),
-            reason=f"External engine {eng!r} cannot execute NodeAgent env_probe.",
+            missing_patterns=(pat,),
+            reason=f"External engine {eng!r} cannot execute built-in {label}.",
             limitations=spec.known_limitations,
         )
 
@@ -402,14 +407,17 @@ def resolve_atom_engine_decision(
     """Resolve the execution engine for an atom with strict semantic auto-routing."""
     sens = str(routing_sensitivity or atom.routing_sensitivity or "stateless_load").strip().lower()
 
-    if atom.atom_id == "env_probe_and_liveness" or all(t.profile == "env_probe" for t in atom.stage_templates):
+    if atom.atom_id in ("env_probe_and_liveness", "cache_cleanup") or all(
+        t.profile in ("env_probe", "cache_cleanup") for t in atom.stage_templates
+    ):
+        label = "cache_cleanup" if atom.atom_id == "cache_cleanup" else "env_probe"
         return EngineResolutionDecision(
             atom_id=atom.atom_id,
             requested_engine=str(requested_engine or "auto").strip().lower(),
             engine=LoadGenEngine.HTTPX.value,
             semantic_scope="full",
             telemetry_level="per_request",
-            reason="env_probe stages always execute via built-in NodeAgent/httpx transport.",
+            reason=f"{label} stages always execute via built-in control/NodeAgent transport.",
         )
 
     req = str(requested_engine or "auto").strip().lower()

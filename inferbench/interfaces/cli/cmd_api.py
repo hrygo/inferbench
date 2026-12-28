@@ -180,7 +180,32 @@ def cmd_api(args: argparse.Namespace) -> int:
             payload["topology_auto"] = bool(args.topology_auto)
             if args.isolation_policy:
                 payload["isolation_policy"] = args.isolation_policy
+            if args.cache_cleanup_mode != "off" or int(args.cache_cleanup_cooldown_sec or 0) > 0:
+                payload["execution_policy"] = {
+                    "cache_cleanup_mode": args.cache_cleanup_mode,
+                    "cache_cleanup_on_failure": args.cache_cleanup_on_failure,
+                    "cache_cleanup_verify_metrics": bool(args.cache_cleanup_verify_metrics),
+                    "cache_cleanup_cooldown_sec": int(args.cache_cleanup_cooldown_sec or 0),
+                }
             _print_json(client.compose_experiment(payload))
+        elif action == "flush-cache":
+            body: dict[str, object] = {
+                "target_urls": list(args.target_url or ()),
+                "engine_hint": args.engine,
+                "load_mode": args.load_mode,
+                "verify_metrics": bool(args.verify_metrics),
+                "cooldown_sec": int(args.cooldown_sec or 0),
+                "timeout_sec": float(args.timeout_sec or 30.0),
+                "on_failure": args.on_failure,
+            }
+            if args.target_port is not None:
+                body["target_port"] = int(args.target_port)
+            if args.service_id:
+                _print_json(client.flush_service_cache(args.service_id, body))
+            elif args.node_id:
+                _print_json(client.flush_node_cache(args.node_id, body))
+            else:
+                raise ValueError("flush-cache requires --service-id or --node-id")
         elif action == "plan":
             spec = json.loads(Path(args.spec_json).read_text(encoding="utf-8"))
             _print_json(client.plan_experiment(spec))
@@ -389,8 +414,40 @@ def register_api_subparser(sub: argparse._SubParsersAction[argparse.ArgumentPars
     p_api_comp.add_argument("--target-port", type=int, default=8000)
     p_api_comp.add_argument("--target-url", action="append", default=[])
     p_api_comp.add_argument("--name", default="")
+    p_api_comp.add_argument(
+        "--cache-cleanup-mode",
+        choices=["off", "between_stages", "between_atoms", "before_cold_stage"],
+        default="off",
+    )
+    p_api_comp.add_argument(
+        "--cache-cleanup-on-failure",
+        choices=["warn_and_continue", "fail_fast"],
+        default="warn_and_continue",
+    )
+    p_api_comp.add_argument(
+        "--cache-cleanup-verify-metrics",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+    )
+    p_api_comp.add_argument("--cache-cleanup-cooldown-sec", type=int, default=0)
     p_api_comp.add_argument("--preview-only", action="store_true", help="Compose spec preview without creating DRAFT")
     p_api_comp.set_defaults(func=cmd_api)
+
+    p_api_fc = api_sub.add_parser(
+        "flush-cache",
+        help="POST /v1/services/{service_id}/flush-cache or /v1/nodes/{node_id}/flush-cache",
+    )
+    p_api_fc.add_argument("--service-id", default="")
+    p_api_fc.add_argument("--node-id", default="")
+    p_api_fc.add_argument("--target-url", action="append", default=[])
+    p_api_fc.add_argument("--target-port", type=int, default=None)
+    p_api_fc.add_argument("--engine", default="", help="Optional engine hint: sglang | vllm | mindie")
+    p_api_fc.add_argument("--load-mode", choices=["remote", "local_agent"], default="remote")
+    p_api_fc.add_argument("--verify-metrics", action=argparse.BooleanOptionalAction, default=True)
+    p_api_fc.add_argument("--cooldown-sec", type=int, default=0)
+    p_api_fc.add_argument("--timeout-sec", type=float, default=30.0)
+    p_api_fc.add_argument("--on-failure", choices=["warn_and_continue", "fail_fast"], default="warn_and_continue")
+    p_api_fc.set_defaults(func=cmd_api)
 
     p_api_reg = api_sub.add_parser("register-node", help="POST /v1/nodes/register (manual fallback)")
     p_api_reg.add_argument("--node-json", required=True)

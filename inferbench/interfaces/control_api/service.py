@@ -21,12 +21,14 @@ from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import OptimisticLockError, SqliteExperimentRepo
+from inferbench.adapters.transport.engine_cache_cleaner import HttpEngineCacheCleaner
 from inferbench.adapters.transport.http_node_client import HttpNodeClient
 from inferbench.adapters.transport.ssh_deployer import (
     SshAgentDeployer,
     SshDeployRequest,
     resolve_agent_package,
 )
+from inferbench.application.cache_cleanup import CacheCleanupService
 from inferbench.application.fleet import FleetService
 from inferbench.application.inference_service_registry import InferenceServiceRegistry
 from inferbench.application.orchestrator import AutonomousRunUseCase, RunReservation
@@ -41,6 +43,7 @@ from inferbench.domain.inference_service import AUTHORITATIVE_DEVICE_SOURCES, Is
 from inferbench.domain.models import (
     ActorKind,
     Arch,
+    AuditEvent,
     Experiment,
     ExperimentStatus,
     LoadGenEngine,
@@ -91,6 +94,7 @@ class ControlPlaneService:
         transport: NodeTransportPort | None = None,
         loadgen_router: LoadGenRouter | None = None,
         ssh_deployer: SshAgentDeployer | None = None,
+        cache_cleaner: Any = None,
         agent_verify_timeout_sec: float = 12.0,
         agent_verify_interval_sec: float = 1.0,
         max_cached_jobs: int = 200,
@@ -121,6 +125,7 @@ class ControlPlaneService:
         self.telemetry_store = build_telemetry_store(self.telemetry_db_path)
         self.artifacts = LocalArtifactStore(self.artifacts_dir)
         self.transport = transport or HttpNodeClient(cluster_token=cluster_token)
+        self.cache_cleaner = cache_cleaner or HttpEngineCacheCleaner()
         self.router = loadgen_router or build_default_loadgen_router(SubprocessCommandRunner())
         self.ssh_deployer = ssh_deployer or SshAgentDeployer(self._default_agent_package_dirs())
         self._agent_verify_timeout_sec = max(0.0, float(agent_verify_timeout_sec))
@@ -161,6 +166,14 @@ class ControlPlaneService:
             event_callback=self._publish_event,
         )
 
+        self.cache_cleanup = CacheCleanupService(
+            node_repo=self.repo,
+            lease_repo=self.repo,
+            service_repo=self.service_repo,
+            transport=self.transport,
+            cleaner=self.cache_cleaner,
+        )
+
         self.orchestrator = AutonomousRunUseCase(
             repo=self.repo,
             artifacts=self.artifacts,
@@ -168,7 +181,115 @@ class ControlPlaneService:
             loadgen_router=self.router,
             telemetry_store=self.telemetry_store,
             service_repo=self.service_repo,
+            cache_cleaner=self.cache_cleaner,
             event_callback=self._publish_event,
+        )
+
+    def flush_service_cache(
+        self,
+        service_id: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        from inferbench.domain.cache_cleanup import CacheCleanupPolicy
+
+        body = dict(payload or {})
+        policy = CacheCleanupPolicy.from_mapping(body)
+        summary = self.cache_cleanup.flush_for_service(
+            service_id,
+            target_urls=tuple(body.get("target_urls") or ()),
+            engine_hint=str(body.get("engine_hint") or ""),
+            load_mode=str(body.get("load_mode") or "remote"),
+            policy=policy,
+            check_lease=True,
+        )
+        out = summary.to_dict()
+        out["service_id"] = service_id
+        self._record_flush_audit_and_event(
+            target_type="service",
+            target_id=service_id,
+            actor=actor,
+            summary_dict=out,
+        )
+        return out
+
+    def flush_node_cache(
+        self,
+        node_id: str,
+        payload: dict[str, Any] | None = None,
+        *,
+        actor: ActorKind = ActorKind.HUMAN,
+    ) -> dict[str, Any]:
+        from inferbench.domain.cache_cleanup import CacheCleanupPolicy
+
+        body = dict(payload or {})
+        policy = CacheCleanupPolicy.from_mapping(body)
+        raw_port = body.get("target_port")
+        port_val = int(raw_port) if raw_port not in (None, "") else None
+        summary = self.cache_cleanup.flush_for_node(
+            node_id,
+            target_urls=tuple(body.get("target_urls") or ()),
+            target_port=port_val,
+            engine_hint=str(body.get("engine_hint") or ""),
+            load_mode=str(body.get("load_mode") or "remote"),
+            policy=policy,
+            check_lease=True,
+        )
+        out = summary.to_dict()
+        out["node_id"] = node_id
+        self._record_flush_audit_and_event(
+            target_type="node",
+            target_id=node_id,
+            actor=actor,
+            summary_dict=out,
+        )
+        return out
+
+    def _record_flush_audit_and_event(
+        self,
+        *,
+        target_type: str,
+        target_id: str,
+        actor: ActorKind,
+        summary_dict: dict[str, Any],
+    ) -> None:
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        try:
+            self.repo.append_audit(
+                AuditEvent(
+                    event_id=generate_id("ev"),
+                    ts=now_iso,
+                    actor=actor,
+                    action="flush_engine_cache",
+                    target_type=target_type,
+                    target_id=target_id,
+                    detail={
+                        "status": summary_dict.get("status"),
+                        "overall_ok": summary_dict.get("overall_ok"),
+                        "endpoint_count": summary_dict.get("endpoint_count"),
+                        "load_mode": summary_dict.get("load_mode"),
+                    },
+                )
+            )
+        except Exception:
+            pass
+        ev_type = (
+            "cache_cleanup_completed"
+            if summary_dict.get("overall_ok")
+            else (
+                "cache_cleanup_warning"
+                if summary_dict.get("on_failure") == "warn_and_continue"
+                else "cache_cleanup_failed"
+            )
+        )
+        self._publish_event(
+            {
+                "type": ev_type,
+                "target_type": target_type,
+                "target_id": target_id,
+                "cache_cleanup": summary_dict,
+            }
         )
 
     def authenticate_token(self, token: str | None) -> Principal | None:

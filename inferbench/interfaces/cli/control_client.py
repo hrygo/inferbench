@@ -478,6 +478,30 @@ class ControlPlaneHttpClient:
     def get_job(self, job_id: str) -> dict[str, Any]:
         return self.request_json("GET", f"/v1/jobs/{urllib.parse.quote(job_id)}")
 
+    def flush_service_cache(
+        self,
+        service_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/v1/services/{urllib.parse.quote(service_id)}/flush-cache",
+            body=dict(payload or {}),
+            timeout_sec=max(self.timeout_sec, 150.0),
+        )
+
+    def flush_node_cache(
+        self,
+        node_id: str,
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        return self.request_json(
+            "POST",
+            f"/v1/nodes/{urllib.parse.quote(node_id)}/flush-cache",
+            body=dict(payload or {}),
+            timeout_sec=max(self.timeout_sec, 150.0),
+        )
+
     def wait_job(self, job_id: str, *, max_wait: float = 90.0) -> dict[str, Any]:
         clamped = min(95.0, max(0.1, float(max_wait)))
         return self.request_json(

@@ -39,6 +39,8 @@ class HttpNodeClient:
         method: str,
         path: str,
         payload: dict[str, Any] | None = None,
+        *,
+        timeout_override: float | None = None,
     ) -> dict[str, Any]:
         url = self._base_url(node, path)
         headers = {
@@ -48,8 +50,9 @@ class HttpNodeClient:
         }
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        eff_timeout = max(1.0, float(timeout_override)) if timeout_override is not None else self._timeout
         try:
-            with urllib.request.urlopen(req, timeout=self._timeout) as resp:  # noqa: S310
+            with urllib.request.urlopen(req, timeout=eff_timeout) as resp:  # noqa: S310
                 body = resp.read().decode("utf-8", errors="replace")
                 return json.loads(body) if body.strip() else {}
         except urllib.error.HTTPError as exc:
@@ -228,3 +231,26 @@ class HttpNodeClient:
     def stop_local_bench(self, node: Node, *, job_id: str) -> bool:
         d = self._request_json(node, "POST", f"/v1/bench/{job_id}/stop")
         return bool(d.get("stopped", False))
+
+    def flush_engine_cache(
+        self,
+        node: Node,
+        *,
+        target_urls: tuple[str, ...],
+        engine_hint: str = "",
+        verify_metrics: bool = True,
+        timeout_sec: float = 30.0,
+    ) -> dict[str, Any]:
+        eff_timeout = max(self._timeout, float(timeout_sec) * max(1, len(target_urls)) + 10.0)
+        return self._request_json(
+            node,
+            "POST",
+            "/v1/engine/flush-cache",
+            {
+                "target_urls": list(target_urls),
+                "engine_hint": str(engine_hint or ""),
+                "verify_metrics": bool(verify_metrics),
+                "timeout_sec": float(timeout_sec),
+            },
+            timeout_override=eff_timeout,
+        )

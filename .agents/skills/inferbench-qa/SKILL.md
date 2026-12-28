@@ -45,7 +45,7 @@ pytest -q tests/inferbench/test_agent_skills_sync.py \
 - `tests/inferbench/test_topology_discovery_and_graph.py`：节点拓扑解析、指纹同步、Union-Find 全局图与变更事件。
 - `tests/inferbench/test_control_plane_observability.py`：`telemetry.db` WAL、降采样、滑动窗口进度与告警评估。
 - `tests/inferbench/test_self_extracting_installer.py` & `test_out_of_box_installer.py`：自解压 `.run` 本地兼容能力、角色 `.tar.gz` 归档开箱安装与 fail-closed 校验、自动登记与回滚。
-- `tests/inferbench/test_engine_capability_matrix.py`：19 原子 × 4 引擎（76 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
+- `tests/inferbench/test_engine_capability_matrix.py`：20 原子 × 4 引擎（80 组合）语义能力矩阵、`auto` 路由防误路由与 `generic` 门禁降级守卫。
 - `tests/inferbench/test_offline_kit_e2e_harness.py`：离线包 `evalscope`/`sglang_bench` 版本锁定、输出 schema、故障注入与取消零孤儿进程验收。
 
 ## 3. 全量离线发行包构建与完整性终检

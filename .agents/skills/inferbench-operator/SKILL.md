@@ -18,7 +18,7 @@ description: InferBench Agent-First 主控编排入口（与 Web UI 100% 并行�
 | Day-0 选包与安装：Linux 角色 `.tar.gz` 归档（`inferbench-installer-*` 的 `all`/`control`/`agent` 模式，及 control/agent 单角色归档）、offline kit `tar.gz`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、升级/回滚、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `inferbench api health`；非完整形态按技能内验收表执行 |
 | 批量/单节点纳管：`agent-packages`、包上传、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `inferbench api nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100` |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile / 19 原子 / 7 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
+| `remote`/`local_agent` × 四引擎选型、24 Profile / 20 原子 / 7 配方 / 5 预设、臂间缓存清理与离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
 | 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件 | `$inferbench-observability` | 实时指标/事件核对结论 |
 | 硬件互连/NUMA、K8s 与多端口 PID 服务解析、全局 Union-Find 推理拓扑与变更事件 | `$inferbench-topology` | `topology-global` / `topology-changes` 证据 |
 | 发行物完整性、回归门禁、`build-kit --emit-role-archives`、角色 `.tar.gz` 逐包验收、`ErrorEnvelope` 分诊与本地 K8s 仿真 | `$inferbench-qa` | 门禁日志 + `SHA256SUMS` / manifest 核对结果 |

@@ -133,11 +133,11 @@ class _StubRouter:
 
 
 class TestEngineCapabilityMatrix(unittest.TestCase):
-    def test_matrix_covers_all_19_atoms_by_4_engines(self) -> None:
-        self.assertEqual(len(ATOM_CATALOG), 19)
+    def test_matrix_covers_all_20_atoms_by_4_engines(self) -> None:
+        self.assertEqual(len(ATOM_CATALOG), 20)
         self.assertEqual(set(ENGINE_CAPABILITY_MATRIX.keys()), set(ALL_ENGINES))
         matrix = build_atom_engine_matrix(ATOM_CATALOG)
-        self.assertEqual(len(matrix), 19)
+        self.assertEqual(len(matrix), 20)
         total_pairs = 0
         for atom_id, by_engine in matrix.items():
             self.assertEqual(set(by_engine.keys()), set(ALL_ENGINES))
@@ -152,7 +152,7 @@ class TestEngineCapabilityMatrix(unittest.TestCase):
                     self.assertEqual(cap["telemetry_level"], "per_request")
                 else:
                     self.assertEqual(cap["telemetry_level"], "aggregate")
-        self.assertEqual(total_pairs, 76)
+        self.assertEqual(total_pairs, 80)
 
     def test_auto_routing_never_misroutes_semantic_specialized_atoms(self) -> None:
         all_available = set(ALL_ENGINES)

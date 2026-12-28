@@ -55,6 +55,10 @@ function initComposeUi() {
   ui.polWarmup = $("pol-warmup");
   ui.polHbmAbort = $("pol-hbm-abort");
   ui.polWorkers = $("pol-workers");
+  ui.polCacheCleanupMode = $("pol-cache-cleanup-mode");
+  ui.polCacheCleanupFailure = $("pol-cache-cleanup-failure");
+  ui.polCacheCleanupCooldown = $("pol-cache-cleanup-cooldown");
+  ui.polCacheCleanupVerify = $("pol-cache-cleanup-verify");
   ui.catalogEnginesHint = $("catalog-engines-hint");
   ui.btnQuickPlan = $("btn-quick-plan");
   ui.btnDryRunCompose = $("btn-dry-run-compose");
@@ -239,7 +243,7 @@ function syncStrategyControls() {
 }
 
 function resolveClientEngine(atom) {
-  if (atom.atom_id === "env_probe_and_liveness") return "httpx";
+  if (atom.atom_id === "env_probe_and_liveness" || atom.atom_id === "cache_cleanup") return "httpx";
   if (state.engine && state.engine !== "auto") return state.engine;
   const avail = new Set(catalogCache.control_available_engines || ["httpx"]);
   for (const c of (Array.isArray(atom.preferred_engines) ? atom.preferred_engines : [])) {
@@ -267,7 +271,11 @@ function readExecutionPolicy() {
     circuit_breaker_threshold: Math.max(3, Math.min(100, Number(ui.polCbThresh ? ui.polCbThresh.value : 15) || 15)),
     warmup_requests: Math.max(0, Math.min(16, Number(ui.polWarmup ? ui.polWarmup.value : 2) || 0)),
     hbm_abort_pct: Math.max(70, Math.min(99, Number(ui.polHbmAbort ? ui.polHbmAbort.value : 95) || 95)),
-    worker_processes: Math.max(1, Math.min(8, Number(ui.polWorkers ? ui.polWorkers.value : 1) || 1))
+    worker_processes: Math.max(1, Math.min(8, Number(ui.polWorkers ? ui.polWorkers.value : 1) || 1)),
+    cache_cleanup_mode: ui.polCacheCleanupMode ? String(ui.polCacheCleanupMode.value || "off") : "off",
+    cache_cleanup_on_failure: ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue",
+    cache_cleanup_verify_metrics: ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true,
+    cache_cleanup_cooldown_sec: Math.max(0, Math.min(120, Number(ui.polCacheCleanupCooldown ? ui.polCacheCleanupCooldown.value : 0) || 0))
   };
   const soakOv = state.atomOverrides && state.atomOverrides.soak_endurance_stability;
   if (soakOv && soakOv.extra_params && soakOv.extra_params.duration_sec) {
@@ -291,21 +299,26 @@ function syncPolicyUi() {
     });
   }
   const pol = readExecutionPolicy();
+  const ccLabels = { between_atoms: "原子间清缓存", between_stages: "每阶段清缓存", before_cold_stage: "冷阶段前清缓存" };
+  const ccTag = ccLabels[pol.cache_cleanup_mode] || "";
   if (ui.policySummaryChip) {
     const bits = [];
     if (pol.failure_policy === "continue_on_failure") bits.push("跳过失败继续");
+    if (ccTag) bits.push(ccTag + (pol.cache_cleanup_cooldown_sec > 0 ? (" · 冷却 " + pol.cache_cleanup_cooldown_sec + "s") : ""));
     if (hasSoak && activeDur >= 3600) bits.push(Math.round(activeDur / 3600) + "h 浸泡");
     bits.push("重试 " + pol.max_stage_retries);
     ui.policySummaryChip.textContent = bits.join(" · ");
   }
   if (ui.blueprintPolicyChip) {
-    const show = hasSoak || pol.failure_policy === "continue_on_failure" || pol.worker_processes > 1;
+    const show = hasSoak || pol.failure_policy === "continue_on_failure" || pol.worker_processes > 1 || Boolean(ccTag);
     ui.blueprintPolicyChip.hidden = !show;
     if (show) {
-      const txt = hasSoak
-        ? ("无人值守保护已开启 · " + (SOAK_DUR_LABELS[activeDur] || formatDuration(activeDur)) + " · 熔断 " + pol.circuit_breaker_threshold)
-        : (pol.failure_policy === "continue_on_failure" ? "跳过失败继续 · " : "") + "重试 " + pol.max_stage_retries + " · " + pol.worker_processes + " 进程";
-      ui.blueprintPolicyChip.innerHTML = iconSvg("ic-shield-check", "ui-icon--xs") + '<span>' + esc(txt) + '</span>';
+      const parts = [];
+      if (hasSoak) parts.push("无人值守 " + (SOAK_DUR_LABELS[activeDur] || formatDuration(activeDur)));
+      if (ccTag) parts.push(ccTag + (pol.cache_cleanup_verify_metrics ? "(/metrics=0)" : "") + (pol.cache_cleanup_cooldown_sec > 0 ? (" + " + pol.cache_cleanup_cooldown_sec + "s 冷却") : ""));
+      if (pol.failure_policy === "continue_on_failure") parts.push("跳过失败继续");
+      if (!hasSoak) parts.push("重试 " + pol.max_stage_retries + " · " + pol.worker_processes + " 进程");
+      ui.blueprintPolicyChip.innerHTML = iconSvg("ic-shield-check", "ui-icon--xs") + '<span>' + esc(parts.join(" · ")) + '</span>';
     }
   }
 }
@@ -360,9 +373,43 @@ function renderAtomOverridePanel() {
   });
 }
 
+function _shouldPreviewAutoCleanup(pol, prev, curr) {
+  const mode = pol && pol.cache_cleanup_mode ? pol.cache_cleanup_mode : "off";
+  if (mode === "off") return "";
+  const currProf = String(curr.profile || "");
+  if (currProf === "env_probe" || currProf === "cache_cleanup") return "";
+  if (prev && String(prev.profile || "") === "cache_cleanup") return "";
+  if (mode === "between_stages") return prev && String(prev.profile || "") !== "env_probe" ? "阶段切换前自动清理" : "";
+  if (mode === "between_atoms") {
+    if (!prev || String(prev.profile || "") === "env_probe") return "";
+    const pAtom = prev.atom_id || (prev.extra_params && prev.extra_params.atom_id) || prev.profile;
+    const cAtom = curr.atom_id || (curr.extra_params && curr.extra_params.atom_id) || curr.profile;
+    return pAtom !== cAtom ? ("原子切换自动清理 (" + pAtom + " → " + cAtom + ")") : "";
+  }
+  if (mode === "before_cold_stage") {
+    const nm = String(curr.stage_name || curr.name || "").toLowerCase();
+    const ex = curr.extra_params || {};
+    const cold = ex.phase === "cold" || Boolean(ex.is_cold) || (nm.includes("cold") && !nm.includes("warm"));
+    return cold ? "冷阶段前置自动清理" : "";
+  }
+  return "";
+}
+
 function renderBlueprintList(stages, node, editable) {
   const seenAtom = new Set();
-  return stages.map((st, idx) => {
+  const pol = readExecutionPolicy();
+  const out = [];
+  stages.forEach((st, idx) => {
+    const prev = idx > 0 ? stages[idx - 1] : null;
+    const autoReason = _shouldPreviewAutoCleanup(pol, prev, st);
+    if (autoReason) {
+      const cd = pol.cache_cleanup_cooldown_sec > 0 ? (" · 冷却 " + pol.cache_cleanup_cooldown_sec + "s") : "";
+      const vf = pol.cache_cleanup_verify_metrics ? " · 校验 /metrics=0" : "";
+      const fp = pol.cache_cleanup_on_failure === "fail_fast" ? "严格" : "降级";
+      out.push(
+        '<li class="bp-cleanup-divider"><span>⚡ ' + esc(autoReason + vf + cd) + '</span><em>' + esc(fp) + '</em></li>'
+      );
+    }
     const urls = Array.isArray(st.target_urls) && st.target_urls.length ? st.target_urls.join(", ") : derivePreviewEndpoint(node);
     const aid = st.atom_id || "";
     const showControls = editable && aid && !seenAtom.has(aid);
@@ -376,12 +423,14 @@ function renderBlueprintList(stages, node, editable) {
       '</span>'
     ) : "";
     const tuned = aid && state.atomOverrides && state.atomOverrides[aid] ? ' <span class="bp-tuned-tag">已调参</span>' : "";
-    return '<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
-      '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + tuned + '</strong>' +
+    const cleanTag = st.profile === "cache_cleanup" ? ' <span class="bp-tuned-tag">显式清缓存</span>' : "";
+    out.push('<li class="bp-item"><span class="bp-seq">' + pad2(st.seq_no || idx + 1) + '</span>' +
+      '<div class="bp-body"><div class="bp-title-row"><strong>' + esc(st.stage_name || st.name || st.profile) + cleanTag + tuned + '</strong>' +
       '<span class="bp-head-right">' + controls + '<span class="bp-dur">' + esc(formatDuration(st.estimated_duration_sec || st.dur)) + '</span></span></div>' +
       '<div class="bp-meta">' + esc(st.engine || "httpx") + ' · ' + esc(st.profile || "") + ' · c=' + esc(st.concurrency ?? st.c) + ' n=' + esc(st.num_requests ?? st.n) + '</div>' +
-      '<div class="bp-meta">' + esc(urls) + '</div></div></li>';
-  }).join("");
+      '<div class="bp-meta">' + esc(urls) + '</div></div></li>');
+  });
+  return out.join("");
 }
 
 function renderExecutionBlueprint() {
@@ -411,14 +460,16 @@ function renderExecutionBlueprint() {
     const ov = state.atomOverrides[aid] || {};
     const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
     for (const tmpl of tmpls) {
-      const isProbe = tmpl.profile === "env_probe";
+      const isProbe = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
       const c = ov.concurrency ?? (isProbe ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale)));
       const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
       const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
-      const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
+      const polNow = readExecutionPolicy();
+      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? Number(polNow.cache_cleanup_cooldown_sec || 0) : 0;
+      const dur = (ovDur > 0 ? ovDur : Number(defaultDur || 0)) + extraCleanCooldown;
       totalSec += dur;
-      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur });
+      stages.push({ seq_no: seq++, atom_id: aid, name: tmpl.stage_suffix || aid, profile: tmpl.profile, engine: eng, c, n, dur, extra_params: tmpl.extra_params || {} });
     }
   }
   if (!stages.length) {
@@ -756,7 +807,10 @@ function wireComposeEvents() {
     state.atomOverrides.soak_endurance_stability = Object.assign({}, state.atomOverrides.soak_endurance_stability, { extra_params: Object.assign({}, (state.atomOverrides.soak_endurance_stability || {}).extra_params, { duration_sec: dur }) });
     resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
   });
-  if (ui.policyDisclosure) ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); });
+  if (ui.policyDisclosure) {
+    ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });
+    ui.policyDisclosure.addEventListener("input", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });
+  }
   ui.blueprintPreview.addEventListener("click", (ev) => {
     const el = ev.target instanceof Element ? ev.target : null;
     if (!el) return;

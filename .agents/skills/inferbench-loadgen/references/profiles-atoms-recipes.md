@@ -21,10 +21,10 @@
 
 `extra_params.dimensions` 按规范维度或兼容别名过滤（如 `general` / `agentic` / `multineedle` / `parity` / `coding` / `math`）；未知维度、空交集或 `num_requests > 500` 均直接报错，不会静默回退。外部 JSONL 仍可通过 `extra_params.dataset_path` 覆盖，但不能与 `question_set` 组合。`intel_5d_eval` 与 `init-spec --preset intel` 默认运行 30 题分层抽样。归档保留 `difficulty` / `suite_version` / `source_suite` / `source_version` / `grader_type` / `lang`；评分器 v2.4 输出 `dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。完整 500 题表见 [intel-question-bank-500.md](../../../../docs/architecture/inference-optimization/intel-question-bank-500.md)。
 
-## 2. 10 大类与 19 个原子实验
+## 2. 10 大类与 20 个原子实验
 
 - `preflight_health`：`env_probe_and_liveness`、`baseline_smoke`
-- `kv_cache`：`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`
+- `kv_cache`：`cache_cleanup`、`prefix_cold_warm_pair`、`prefix_ratio_matrix`、`kv_cache_eviction_thrash`、`rag_shared_knowledge_qa`
 - `long_horizon_coding`：`coding_multiturn_session`、`coding_branching_tree`
 - `decode_accel`：`spec_decode_code_edit`
 - `long_context`：`prefill_decode_interference`、`context_length_ladder`

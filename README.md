@@ -24,9 +24,9 @@
 
 | 维度 | 传统脚本 | InferBench |
 |---|---|---|
-| **交互与自动化** | 手工命令与界面两套口径 | **6 视图 Web 界面 + 10 个 Agent 技能（52 个工具接口）** 同步支持 |
+| **交互与自动化** | 手工命令与界面两套口径 | **6 视图 Web 界面 + 10 个 Agent 技能（54 个工具接口）** 同步支持 |
 | **生产安全** | 易误打生产、并发互踩 | **两阶段人工确认** + 独占租约看门狗 + **HBM ≥ 95% 实时熔断** |
-| **场景真实性** | 短 Prompt 闭环压测失真 | **双模 × 四引擎**，内置 **24 个 Profile**、**19 个原子实验**、**7 套场景配方** |
+| **场景真实性** | 短 Prompt 闭环压测失真 | **双模 × 四引擎**，内置 **24 个 Profile**、**20 个原子实验**、**7 套场景配方** |
 | **拓扑与观测** | 依赖人工表格与命名猜测 | 自动识别 SGLang / vLLM / MindIE 并行策略与 PD 角色，**15s 滑窗实时监控** |
 | **评估与合规** | 日志散落、易混入原文 | 脱敏离线分析包 + **不可篡改的结果记录** + 4 类离线分析（含统一 500 题智能题库与分层判分） |
 | **离线交付** | 依赖外网装包、难回滚 | 支持 `x86_64` / `aarch64` **离线角色归档与离线 kit**，升级失败 **60s 自动回滚** |
@@ -107,7 +107,7 @@ InferBench 采用 **Clean Architecture 分层架构**（`domain` / `application`
 |---|---|
 | [部署与配置](docs/deployment.md) | 离线 `.tar.gz` 角色归档与离线 kit、多节点 SSH 纳管、环境变量、离线分析与 CLI 命令参考 |
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、遥测存储、拓扑发现与领域不变量 |
-| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+9 技能职责、52 个工具契约与同步门禁 |
+| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+9 技能职责、54 个工具契约与同步门禁 |
 | [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题 Qwen4 基线、评测协议与分维度结果 |
 | [贡献指南](CONTRIBUTING.md) | 本地开发环境、代码规范、测试与提交流程 |
 | [安全政策](SECURITY.md) | 安全边界说明与漏洞披露渠道 |

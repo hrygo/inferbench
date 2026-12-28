@@ -94,7 +94,11 @@ curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nod
 1. `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api bootstrap --target-control-url http://<CONTROL_IP>:8800 --kit-tar <kit> --node-id <id> --host-ip <ip>`（管理员 Token，经环境变量）
 2. 在目标算力机执行返回命令（自动解压至 `releases/<ver>`、切换 `current`、写入 `chmod 600 agent.env` 与 `chmod 640 dsh-client.env`、60s 健康检查与失败回滚）。
 
-## 5. 在线核验与租约保护
+## 5. 在线核验、臂间缓存清理与租约保护
+
+- **臂间独立清理缓存**（尊重独占租约互斥，遇活跃租约返回 `409 LeaseConflictError`）：
+  - 服务级：`POST /v1/services/{service_id}/flush-cache` 或 `inferbench api flush-cache --service-id <id> [--load-mode local_agent] [--verify-metrics] [--cooldown-sec 15]`
+  - 节点级：`POST /v1/nodes/{node_id}/flush-cache` 或 `inferbench api flush-cache --node-id <id> [--target-port 8000] [--load-mode local_agent]`
 
 核验每个节点 `GET /v1/nodes` 返回字段（控制面本机 Agent 与所有远程节点都要逐条核对）：
 - `status == "online"`（心跳超 `90s` 自动收敛为 `offline`）

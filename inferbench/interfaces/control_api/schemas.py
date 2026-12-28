@@ -145,6 +145,16 @@ if BaseModel is not None:
         until: str | None = None
         include_handback_compat: bool = True
 
+    class FlushCacheRequest(BaseModel):
+        target_urls: list[str] = Field(default_factory=list)
+        target_port: int | None = None
+        engine_hint: str = ""
+        load_mode: str = "remote"
+        verify_metrics: bool = True
+        cooldown_sec: int = 0
+        timeout_sec: float = 30.0
+        on_failure: str = "warn_and_continue"
+
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
     NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
@@ -158,6 +168,7 @@ else:
     ExperimentComposeRequest = dict  # type: ignore[misc,assignment]
     WaitJobRequest = dict  # type: ignore[misc,assignment]
     ExportCreateRequest = dict  # type: ignore[misc,assignment]
+    FlushCacheRequest = dict  # type: ignore[misc,assignment]
 
 
 def model_to_dict(payload: Any) -> dict[str, Any]:

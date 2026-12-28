@@ -88,6 +88,16 @@ class NodeExecutionTransportPort(Protocol):
 
     def stop_local_bench(self, node: Node, *, job_id: str) -> bool: ...
 
+    def flush_engine_cache(
+        self,
+        node: Node,
+        *,
+        target_urls: tuple[str, ...],
+        engine_hint: str = "",
+        verify_metrics: bool = True,
+        timeout_sec: float = 30.0,
+    ) -> dict[str, Any]: ...
+
 
 class NodeTransportPort(
     NodeLifecycleTransportPort,

@@ -1351,6 +1351,32 @@
                         <option value="4">4 进程（极限吞吐）</option>
                       </select>
                     </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-mode">臂间/阶段间缓存清理</label>
+                      <select id="pol-cache-cleanup-mode">
+                        <option value="off" selected>关闭（默认）</option>
+                        <option value="between_atoms">原子/臂切换间</option>
+                        <option value="between_stages">每阶段切换前</option>
+                        <option value="before_cold_stage">仅冷阶段前</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-failure">清缓存失败策略</label>
+                      <select id="pol-cache-cleanup-failure">
+                        <option value="warn_and_continue" selected>降级告警继续（默认）</option>
+                        <option value="fail_fast">失败立即中止（严格）</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-cooldown">清理后冷却 (秒)</label>
+                      <input id="pol-cache-cleanup-cooldown" type="number" min="0" max="120" value="0" />
+                    </div>
+                    <div class="form-field">
+                      <label class="checkbox-inline" for="pol-cache-cleanup-verify">
+                        <input id="pol-cache-cleanup-verify" type="checkbox" checked />
+                        <span>校验 /metrics 可驱逐 KV 归零</span>
+                      </label>
+                    </div>
                   </div>
                 </details>
               </div>

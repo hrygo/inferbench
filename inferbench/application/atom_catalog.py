@@ -174,6 +174,20 @@ def _normalize_execution_policy(
         policy["slo_ttft_ms"] = max(50.0, float(src["slo_ttft_ms"]))
     if src.get("slo_tpot_ms") is not None and str(src.get("slo_tpot_ms")).strip() != "":
         policy["slo_tpot_ms"] = max(5.0, float(src["slo_tpot_ms"]))
+    from inferbench.domain.cache_cleanup import CacheCleanupMode, CacheCleanupPolicy
+
+    cleanup_keys = (
+        "cache_cleanup_mode",
+        "cache_cleanup_on_failure",
+        "cache_cleanup_verify_metrics",
+        "cache_cleanup_cooldown_sec",
+        "cache_cleanup_timeout_sec",
+    )
+    if any(k in src and src.get(k) not in (None, "") for k in cleanup_keys):
+        cc_policy = CacheCleanupPolicy.from_mapping(src)
+        policy.update(cc_policy.to_execution_policy_fields())
+    else:
+        policy.setdefault("cache_cleanup_mode", CacheCleanupMode.OFF.value)
     if recipe_id == "soak_24h_unattended":
         policy.setdefault("soak_duration_sec", 86400)
         policy.setdefault("transient_retry_max", 2)
@@ -261,9 +275,10 @@ def compose_experiment_spec(
             extra.update(atom_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
-            extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
+            is_utility = tmpl.profile in ("env_probe", "cache_cleanup")
+            extra["semantic_scope"] = "full" if is_utility else decision.semantic_scope
             extra["engine_selection_reason"] = decision.reason
-            extra["telemetry_level"] = "per_request" if tmpl.profile == "env_probe" else decision.telemetry_level
+            extra["telemetry_level"] = "per_request" if is_utility else decision.telemetry_level
             extra["execution_policy"] = dict(policy)
             for flat_key in (
                 "warmup_requests",
@@ -274,7 +289,7 @@ def compose_experiment_spec(
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
-            if "request_rate" in policy and "request_rate" not in atom_extra_ov and tmpl.profile != "env_probe":
+            if "request_rate" in policy and "request_rate" not in atom_extra_ov and not is_utility:
                 extra["request_rate"] = policy["request_rate"]
             if "slo_ttft_ms" in policy:
                 extra["slo_ttft_ms"] = policy["slo_ttft_ms"]
@@ -292,10 +307,12 @@ def compose_experiment_spec(
             for _rk, _rv in resolved_routing_overrides.items():
                 extra.setdefault(_rk, _rv)
 
-            is_probe = tmpl.profile == "env_probe"
+            is_probe = tmpl.profile in ("env_probe", "cache_cleanup")
             def_conc = tmpl.concurrency if is_probe else max(1, int(round(tmpl.concurrency * scale)))
             def_reqs = tmpl.num_requests if is_probe else max(1, int(round(tmpl.num_requests * scale)))
             est_dur = int(atom_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
+            if tmpl.profile == "cache_cleanup":
+                est_dur += int(policy.get("cache_cleanup_cooldown_sec", 0) or 0)
             if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
                 est_dur = max(est_dur, int(extra["duration_sec"]))
 

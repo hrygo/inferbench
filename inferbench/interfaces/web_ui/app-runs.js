@@ -173,6 +173,28 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
+function renderCacheCleanupBar(rec) {
+  if (!rec || typeof rec !== "object") return "";
+  const st = String(rec.status || "ok").toLowerCase();
+  const tone = st === "ok" ? "completed" : (st === "unsupported" ? "draft" : "failed");
+  const label = st === "ok" ? "已清空" : (st === "unsupported" ? "引擎不支持（已降级）" : "清理失败");
+  const eps = Array.isArray(rec.results) ? rec.results : [];
+  const epBits = eps.slice(0, 4).map((e) => {
+    const before = e.evictable_tokens_before;
+    const after = e.evictable_tokens_after;
+    const tok = before !== null && before !== undefined && after !== null && after !== undefined
+      ? (" · evictable " + before + "→" + after)
+      : (e.http_status ? (" · HTTP " + e.http_status) : "");
+    return String(e.engine || "engine") + " " + String(e.endpoint_path || "") + tok;
+  });
+  const cd = Number(rec.cooldown_applied_sec || 0) > 0 ? (" · 冷却 " + formatDuration(rec.cooldown_applied_sec)) : "";
+  return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '">' +
+    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + '</strong>' +
+    '<span class="badge badge--' + esc(tone) + '">' + esc(st.toUpperCase()) + ' · ' + esc(formatDuration(rec.total_duration_sec)) + '</span></div>' +
+    '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : (rec.reason || rec.trigger || "")) + cd) + '</div>' +
+  '</div>';
+}
+
 function renderStageCard(stage, summary, maxVals) {
   const st = String(stage.status || "UNKNOWN");
   const seqNo = stage.seq_no === null || stage.seq_no === undefined ? "—" : pad2(stage.seq_no);
@@ -206,6 +228,8 @@ function renderStageCard(stage, summary, maxVals) {
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
 
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
+  const stageCleanup = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.cache_cleanup : null;
+  const cleanupHtml = stageCleanup ? renderCacheCleanupBar(stageCleanup) : "";
   return '<article class="stage-card" data-gate="' + esc(gateClass) + '">' +
     '<div class="stage-head">' +
       '<div>' +
@@ -214,6 +238,7 @@ function renderStageCard(stage, summary, maxVals) {
       '</div>' +
       '<div class="stage-badges">' + expBadge(st) + gateHtml + '</div>' +
     '</div>' +
+    cleanupHtml +
     gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
     '<dl class="stage-metric-grid">' + metricHtml + '</dl>' +
@@ -450,7 +475,23 @@ function renderDetail(data) {
       ttft: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.ttft_p95_ms) || 0)),
       tps: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.agg_output_tps) || 0))
     };
-    stages.forEach((st) => blocks.push(renderStageCard(st, summary, maxVals)));
+    const autoCleanups = Array.isArray(summary.cache_cleanups)
+      ? summary.cache_cleanups.filter((c) => c && c.trigger !== "stage_atom")
+      : [];
+    const shownCleanups = new Set();
+    stages.forEach((st) => {
+      const sname = String(st.stage_name || "");
+      autoCleanups.forEach((c, cIdx) => {
+        if (!shownCleanups.has(cIdx) && String(c.before_stage || "") === sname) {
+          shownCleanups.add(cIdx);
+          blocks.push(renderCacheCleanupBar(c));
+        }
+      });
+      blocks.push(renderStageCard(st, summary, maxVals));
+    });
+    autoCleanups.forEach((c, cIdx) => {
+      if (!shownCleanups.has(cIdx)) blocks.push(renderCacheCleanupBar(c));
+    });
   } else if (!latestRun && planStages.length) {
     blocks.push('<div class="panel"><h3 class="stage-title" style="margin-bottom:8px;">待执行计划（' + planStages.length + ' 个阶段）</h3><ol class="blueprint-list">' +
       planStages.map((s, i) => '<li class="bp-item"><span class="bp-seq">' + pad2(s.seq_no || i + 1) + '</span><div class="bp-body"><div class="bp-title-row"><strong>' + esc(s.stage_name || s.profile) + '</strong><span class="bp-dur">' + esc(formatDuration(s.estimated_duration_sec)) + '</span></div><div class="bp-meta">' + esc(s.node_id) + ' · ' + esc(s.engine) + ' · ' + esc(s.profile) + ' · c=' + esc(s.concurrency) + ' n=' + esc(s.num_requests) + '</div></div></li>').join("") +

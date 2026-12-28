@@ -4,6 +4,7 @@ from __future__ import annotations
 
 ATOM_ROUTING_SENSITIVITY: dict[str, str] = {
     "env_probe_and_liveness": "functional_only",
+    "cache_cleanup": "functional_only",
     "baseline_smoke": "functional_only",
     "prefix_cold_warm_pair": "session_affinity_required",
     "prefix_ratio_matrix": "session_affinity_required",
@@ -26,6 +27,7 @@ ATOM_ROUTING_SENSITIVITY: dict[str, str] = {
 
 PROFILE_TO_ATOM_ID: dict[str, str] = {
     "env_probe": "env_probe_and_liveness",
+    "cache_cleanup": "cache_cleanup",
     "smoke": "baseline_smoke",
     "prefix_cold_warm": "prefix_cold_warm_pair",
     "prefix_ratio_matrix": "prefix_ratio_matrix",

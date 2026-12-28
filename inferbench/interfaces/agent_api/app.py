@@ -28,8 +28,10 @@ from inferbench.adapters.collectors.container_net import netns_http_get
 from inferbench.adapters.collectors.host_psutil import collect_listening_process_fingerprints
 from inferbench.adapters.collectors.inference_discovery import collect_node_topology
 from inferbench.adapters.loadgen.router import LoadGenRouter
+from inferbench.adapters.transport.engine_cache_cleaner import HttpEngineCacheCleaner
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadGenEngine, LoadMode, StageSpec
 from inferbench.domain.protocol import is_protocol_compatible
+from inferbench.domain.targeting import normalize_target_host
 from inferbench.interfaces.agent_api.lease_watchdog import AgentLeaseWatchdog
 from inferbench.interfaces.agent_api.ring_buffer import BackgroundTelemetrySampler, TelemetryRingBuffer
 from inferbench.ports.collector import CollectorPort
@@ -234,6 +236,72 @@ class NodeAgentService:
         else:
             sample = self._collector.collect(node_id=self._node_id, metrics_urls=metrics_urls)
         return sample.to_dict()
+
+    def _allowed_flush_hosts(self) -> frozenset[str]:
+        hosts: set[str] = set(_LOOPBACK_HOSTS)
+        hosts.update(normalize_target_host(h) for h in self._allowed_target_hosts if h)
+        try:
+            hn = normalize_target_host(socket.gethostname())
+            if hn:
+                hosts.add(hn)
+            fqdn = normalize_target_host(socket.getfqdn())
+            if fqdn:
+                hosts.add(fqdn)
+        except OSError:
+            pass
+        return frozenset(h for h in hosts if h)
+
+    def _validate_flush_target_urls(self, target_urls: tuple[str, ...]) -> tuple[str, ...]:
+        if not target_urls:
+            raise ValueError("target_urls must contain at least one http/https endpoint")
+        allowed = self._allowed_flush_hosts()
+        validated: list[str] = []
+        for raw_url in target_urls:
+            url = str(raw_url or "").strip()
+            if not url:
+                continue
+            parsed = urllib.parse.urlsplit(url)
+            if parsed.scheme.lower() not in ("http", "https"):
+                raise ValueError(f"Disallowed flush target URL scheme: {url!r}")
+            host = normalize_target_host(parsed.hostname or "")
+            if not host:
+                raise ValueError(f"Flush target URL missing host: {url!r}")
+            is_local_ip = False
+            try:
+                is_local_ip = ipaddress.ip_address(host).is_loopback
+            except ValueError:
+                pass
+            if not is_local_ip and host not in allowed:
+                raise ValueError(
+                    f"Disallowed flush target host {parsed.hostname!r}; "
+                    f"allowed local/whitelisted hosts: {sorted(allowed)}"
+                )
+            validated.append(url)
+        if not validated:
+            raise ValueError("target_urls must contain at least one valid http/https endpoint")
+        return tuple(validated)
+
+    def flush_engine_cache(
+        self,
+        *,
+        target_urls: tuple[str, ...],
+        engine_hint: str = "",
+        verify_metrics: bool = True,
+        timeout_sec: float = 30.0,
+    ) -> dict[str, Any]:
+        validated = self._validate_flush_target_urls(target_urls)
+        cleaner = HttpEngineCacheCleaner()
+        eff_timeout = max(1.0, min(120.0, float(timeout_sec)))
+        results = cleaner.flush_targets(
+            validated,
+            engine_hint=str(engine_hint or ""),
+            verify_metrics=bool(verify_metrics),
+            timeout_sec=eff_timeout,
+        )
+        return {
+            "node_id": self._node_id,
+            "results": [r.to_dict() for r in results],
+        }
 
     def _validate_metrics_urls(self, metrics_urls: tuple[str, ...]) -> tuple[str, ...]:
         validated: list[str] = []
@@ -811,6 +879,12 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
         run_id: str | None = Field(default=None, max_length=128)
         spec: dict[str, Any]
 
+    class _FlushEngineCacheBody(BaseModel):
+        target_urls: list[str] = Field(default_factory=list)
+        engine_hint: str = Field(default="", max_length=64)
+        verify_metrics: bool = True
+        timeout_sec: float = Field(default=30.0, ge=1.0, le=120.0)
+
     @asynccontextmanager
     async def _lifespan(_app: Any) -> Any:
         if registrar is not None:
@@ -941,5 +1015,17 @@ def create_agent_fastapi_app(service: NodeAgentService, *, registrar: Any | None
     @app.post("/v1/bench/{job_id}/stop", dependencies=[Depends(_auth)])
     def post_bench_stop(job_id: str) -> dict[str, Any]:
         return service.stop_local_bench(job_id)
+
+    @app.post("/v1/engine/flush-cache", dependencies=[Depends(_auth)])
+    def post_engine_flush_cache(body: _FlushEngineCacheBody) -> dict[str, Any]:
+        try:
+            return service.flush_engine_cache(
+                target_urls=tuple(body.target_urls),
+                engine_hint=body.engine_hint,
+                verify_metrics=body.verify_metrics,
+                timeout_sec=body.timeout_sec,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     return app
