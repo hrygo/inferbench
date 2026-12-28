@@ -261,6 +261,17 @@ class MultiArmComparator:
         for key in ("runs", "summaries", "replicates", "run_summaries"):
             if isinstance(detail.get(key), list):
                 return _as_summaries(detail[key])
+        rep_runs = detail.get("replicate_runs")
+        if isinstance(rep_runs, Mapping) and rep_runs:
+            ordered = completed_runs if completed_runs else list(rep_runs.keys())
+            rep_summaries = [
+                entry["summary"] if isinstance(entry.get("summary"), Mapping) else entry
+                for rid in ordered
+                for entry in (rep_runs.get(rid),)
+                if isinstance(entry, Mapping)
+            ]
+            if rep_summaries:
+                return rep_summaries
         if isinstance(detail.get("summary"), Mapping):
             return [detail["summary"]]
         if isinstance(detail.get("metrics"), Mapping):

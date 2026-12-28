@@ -41,7 +41,13 @@ class StudyLifecycleMixin:
             new_arm_status = assert_status_update(conn, "arm", arm_id, study_id, arm_status)
             va = _study.ArmVerdict(verdict)
             now = _study.utc_now()
-            conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(verdict_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))
+            merged_detail = dict(verdict_detail) if isinstance(verdict_detail, dict) else {}
+            if "replicate_runs" not in merged_detail:
+                prev_row = conn.execute("SELECT verdict_detail_json FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
+                prev = _loads(prev_row["verdict_detail_json"], {}) if prev_row is not None else {}
+                if isinstance(prev, dict) and isinstance(prev.get("replicate_runs"), dict):
+                    merged_detail["replicate_runs"] = prev["replicate_runs"]
+            conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(merged_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))
             conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (now, study_id))
             arm_row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
         return self._row_to_arm(arm_row)
@@ -81,7 +87,13 @@ class StudyLifecycleMixin:
                 raise ValueError("arm execution run is not an active run")
             va = _study.ArmVerdict(verdict)
             now = _study.utc_now()
-            conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(verdict_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))
+            merged_detail = dict(verdict_detail) if isinstance(verdict_detail, dict) else {}
+            if "replicate_runs" not in merged_detail:
+                prev_row = conn.execute("SELECT verdict_detail_json FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()
+                prev = _loads(prev_row["verdict_detail_json"], {}) if prev_row is not None else {}
+                if isinstance(prev, dict) and isinstance(prev.get("replicate_runs"), dict):
+                    merged_detail["replicate_runs"] = prev["replicate_runs"]
+            conn.execute("UPDATE study_arms SET status=?, verdict=?, verdict_detail_json=?, finished_at=?, updated_at=? WHERE arm_id=? AND study_id=?", (new_arm_status.value, va.value, json.dumps(merged_detail, ensure_ascii=False, sort_keys=True), now, now, arm_id, study_id))
             conn.execute("UPDATE study_arm_runs SET status=?, is_active=0 WHERE arm_id=? AND run_id=?", (run_status, arm_id, run_id))
             conn.execute("UPDATE studies SET resource_version=resource_version+1, updated_at=? WHERE study_id=?", (now, study_id))
             arm_row = conn.execute("SELECT * FROM study_arms WHERE arm_id=? AND study_id=?", (arm_id, study_id)).fetchone()

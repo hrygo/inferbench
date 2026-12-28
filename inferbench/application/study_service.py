@@ -481,6 +481,22 @@ class StudyService:
             if arm is None:
                 raise KeyError(baseline_arm_ref)
             baseline_id = arm.arm_id
+        if run_summaries is None and self.run_repo is not None and hasattr(self.run_repo, "get_run"):
+            loaded, arm_by_id = {}, {a.arm_id: a for a in bundle.arms}
+            for ar in bundle.arm_runs:
+                if ar.status != "COMPLETED" or ar.run_kind not in ("primary", "retry", "backfill"):
+                    continue
+                vdet = (arm_by_id[ar.arm_id].verdict_detail or {}) if ar.arm_id in arm_by_id else {}
+                rep = (vdet.get("replicate_runs") or {}).get(ar.run_id)
+                if isinstance(rep, Mapping) and isinstance(rep.get("summary"), Mapping):
+                    loaded[ar.run_id] = dict(rep["summary"])
+                    continue
+                raw = getattr(self.run_repo.get_run(ar.run_id), "summary", None)
+                if isinstance(raw, Mapping) and raw:
+                    am = vdet.get("summary") if isinstance(vdet.get("summary"), Mapping) else {}
+                    keys = ("suite_checksum", "total_allocated_gpus", "hardware_class_fingerprint", "node_identity", "extra")
+                    loaded[ar.run_id] = {**{k: am[k] for k in keys if k in am}, **raw}
+            run_summaries = loaded or None
         card = self.comparator.evaluate_study(
             bundle,
             baseline_arm_id=baseline_id,

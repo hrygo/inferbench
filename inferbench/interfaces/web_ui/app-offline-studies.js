@@ -107,7 +107,7 @@ async function stageMirrorFromExportId(exportId) {
     const res = await fetchJson("/v1/mirrors/import/stage?export_id=" + encodeURIComponent(eid), { method: "POST" });
     if (typeof offlineState !== "undefined") {
       offlineState.staged = res;
-      if (typeof renderOfflineStagePreview === "function") renderOfflineStagePreview();
+      if (typeof renderStagedImportCard === "function") renderStagedImportCard();
     }
     if (typeof showToast === "function") showToast("已从本机导出包暂存：" + eid, "ok");
   } catch (err) {

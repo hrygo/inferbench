@@ -497,6 +497,10 @@ def test_replicates_3_ignores_concurrent_advance_without_double_dispatch(tmp_pat
         runs = done.arm_runs_for(done.find_arm("A0").arm_id)
         assert sorted(r.replicate_idx for r in runs if r.status == "COMPLETED") == [1, 2, 3]
         assert not any(r.is_active for r in runs)
+        card = client.get("/v1/studies/STU-REPS-RACE/scorecard", headers=h).json()
+        assert card["rows"][0]["replicas"] == 3, card
+        ci = card["rows"][0].get("ci") or {}
+        assert any(v.get("method") == "replicate_bootstrap_95" or v.get("tier") == "replicate_bootstrap_95" for v in ci.values() if isinstance(v, dict)), ci
     finally:
         svc.shutdown()
         srv.shutdown()
