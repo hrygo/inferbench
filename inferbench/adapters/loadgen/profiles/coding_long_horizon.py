@@ -65,9 +65,29 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
 
     requests: list[PlannedRequest] = []
     histories: list[list[str]] = [[] for _ in range(sessions)]
-    for i in range(total_requests):
-        session_idx = i % sessions
-        turn_idx = i // sessions
+    is_single_stream = int(spec.concurrency or 0) <= 1
+    if is_single_stream:
+        if raw_sessions is not None:
+            base_turns, rem_turns = divmod(total_requests, sessions)
+            session_turn_pairs = [
+                (s, t)
+                for s in range(sessions)
+                for t in range(base_turns + (1 if s < rem_turns else 0))
+            ]
+        else:
+            session_turn_pairs = []
+            remaining = total_requests
+            s_idx = 0
+            while remaining > 0:
+                count = min(turns_per_user, remaining)
+                for t_idx in range(count):
+                    session_turn_pairs.append((s_idx, t_idx))
+                remaining -= count
+                s_idx += 1
+    else:
+        session_turn_pairs = [(i % sessions, i // sessions) for i in range(total_requests)]
+
+    for i, (session_idx, turn_idx) in enumerate(session_turn_pairs):
         if nocache:
             root = _build_repo_context(
                 root_tokens,
@@ -110,6 +130,8 @@ def build_coding_long_horizon_requests(spec: StageSpec) -> list[PlannedRequest]:
         req_extra: dict[str, object] = {}
         if tool_pause_ms > 0:
             req_extra["tool_pause_ms"] = tool_pause_ms
+        if is_single_stream:
+            req_extra["single_stream"] = True
         if prefix_mode == "per_session":
             req_extra["session_prefix_mode"] = prefix_mode
             req_extra["shared_prefix_ratio"] = prefix_ratio

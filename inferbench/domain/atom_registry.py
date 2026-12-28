@@ -45,6 +45,7 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         primary_profile="smoke",
         routing_sensitivity="functional_only",
         required_traffic_patterns=("single_turn_uniform",),
+        insight_extractor="single_stream_tps",
     ),
     AtomDeclaration(
         atom_id="prefix_cold_warm_pair",
@@ -64,6 +65,7 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         primary_profile="coding_long_horizon",
         routing_sensitivity="session_affinity_required",
         required_traffic_patterns=("coding_multiturn", "tool_pause_pacing", "per_request_traces"),
+        insight_extractor="single_stream_tps",
     ),
     AtomDeclaration(
         atom_id="coding_branching_tree",
@@ -91,6 +93,7 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         primary_profile="long_context",
         routing_sensitivity="stateless_load",
         required_traffic_patterns=("context_length_ladder",),
+        insight_extractor="single_stream_tps",
     ),
     AtomDeclaration(
         atom_id="goodput_concurrency_sweep",

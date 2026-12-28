@@ -277,8 +277,8 @@ async def execute_httpx(
     """Execute planned requests asynchronously using the provided ``httpx2`` module."""
     prepared = prepared_routing or prepare_runtime_executor(spec, planned, shard_context=shard_context)
     executor = prepared.executor
-    conc = max(1, spec.concurrency)
     extra = spec.extra_params
+    conc = 1 if bool(extra.get("single_stream")) else max(1, spec.concurrency)
     ctx = init_execution_context(
         planned,
         spec=spec,
@@ -342,7 +342,12 @@ async def execute_httpx(
             if ctx.duration_sec > 0:
                 deadline = measurement_started + ctx.soak_state.remaining_duration_sec
             acc.t0 = measurement_started
-            use_dual = ctx.duration_sec <= 0 and has_dual_streams(planned)
+            use_dual = (
+                ctx.duration_sec <= 0
+                and conc > 1
+                and not bool(extra.get("single_stream"))
+                and has_dual_streams(planned)
+            )
             use_causal = (not use_dual) and ctx.duration_sec <= 0 and has_causal_groups(planned)
 
             async def _dispatch_one(seq: int, req: PlannedRequest) -> bool:
@@ -466,6 +471,8 @@ async def execute_httpx(
                         for _ in range(worker_n):
                             ready_q.put_nowait(None)
 
+                    drain_contiguous = conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))
+
                     async def _causal_worker() -> None:
                         while not stop_ev.is_set() and not local_stop.is_set():
                             if remaining[0] <= 0:
@@ -477,16 +484,17 @@ async def execute_httpx(
                             if gkey is None:
                                 break
                             q = group_queues[gkey]
-                            if not q:
-                                continue
-                            seq, req = q.popleft()
-                            ok_cont = await _dispatch_one(seq, req)
-                            remaining[0] -= 1
-                            if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
-                                _signal_done()
-                                break
-                            if q:
-                                ready_q.put_nowait(gkey)
+                            while q and not stop_ev.is_set() and not local_stop.is_set():
+                                seq, req = q.popleft()
+                                ok_cont = await _dispatch_one(seq, req)
+                                remaining[0] -= 1
+                                if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
+                                    _signal_done()
+                                    return
+                                if not drain_contiguous:
+                                    if q:
+                                        ready_q.put_nowait(gkey)
+                                    break
 
                     if worker_n > 0:
                         await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))

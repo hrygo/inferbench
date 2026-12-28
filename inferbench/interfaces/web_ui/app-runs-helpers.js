@@ -47,11 +47,16 @@ function renderInsightChip(label, valueText, desc, status) {
     '</div>';
 }
 
+const EXTRA_INSIGHT_DEFS = [
+  ["single_stream_prefill_tps_max", "单流首字吞吐", "tps", "单并发 Prefill 峰值速率"]
+];
+
 function renderInsightsSection(insights, latestRun, summaryErr, planStages) {
   if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无专项洞察指标。</p>';
   const chips = [];
   const seen = new Set();
-  for (const [key, label, kind, desc] of INSIGHT_DEFS) {
+  const defs = Array.isArray(INSIGHT_DEFS) ? INSIGHT_DEFS.concat(EXTRA_INSIGHT_DEFS) : EXTRA_INSIGHT_DEFS;
+  for (const [key, label, kind, desc] of defs) {
     if (insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
     seen.add(key);
     chips.push(renderInsightChip(label, formatInsightValue(insights[key], kind), desc, classifyInsight(key, insights[key])));
@@ -200,6 +205,13 @@ function renderStageCard(stage, planStage, maxVals, opts) {
   }).join("");
 
   const teleBits = [];
+  if (Number(metrics.concurrency) === 1 && metrics.single_stream_tps !== undefined && metrics.single_stream_tps !== null && Number.isFinite(Number(metrics.single_stream_tps))) {
+    teleBits.push("单流解码 " + formatNumber(metrics.single_stream_tps, 1) + " tok/s");
+    const ssSum = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.single_stream_summary : null;
+    if (ssSum && ssSum.prefill_tps_p50 !== undefined && ssSum.prefill_tps_p50 !== null && Number.isFinite(Number(ssSum.prefill_tps_p50))) {
+      teleBits.push("Prefill " + formatNumber(ssSum.prefill_tps_p50, 1) + " tok/s");
+    }
+  }
   if (metrics.hbm_peak_pct !== undefined && metrics.hbm_peak_pct !== null) teleBits.push("HBM 峰值 " + formatNumber(metrics.hbm_peak_pct, 1) + "%");
   if (metrics.ram_peak_pct !== undefined && metrics.ram_peak_pct !== null) teleBits.push("RAM 峰值 " + formatNumber(metrics.ram_peak_pct, 1) + "%");
   if (metrics.wall_sec !== undefined && metrics.wall_sec !== null) teleBits.push("耗时 " + formatDuration(metrics.wall_sec));
@@ -230,6 +242,9 @@ function renderStageCard(stage, planStage, maxVals, opts) {
 
   const autoOpen = Boolean(stage.error) || stUp === "FAILED" || stUp === "RUNNING" || gateVerdict === "FAIL" || gateVerdict === "WARN";
   const quickBits = [];
+  if (Number(metrics.concurrency) === 1 && metrics.single_stream_tps !== undefined && metrics.single_stream_tps !== null && Number.isFinite(Number(metrics.single_stream_tps))) {
+    quickBits.push("单流解码 " + formatNumber(metrics.single_stream_tps, 1) + " tok/s");
+  }
   if (metrics.ttft_p95_ms !== undefined && metrics.ttft_p95_ms !== null) quickBits.push("TTFT " + formatNumber(metrics.ttft_p95_ms, 0) + "ms");
   if (metrics.tpot_p95_ms !== undefined && metrics.tpot_p95_ms !== null) quickBits.push("TPOT " + formatNumber(metrics.tpot_p95_ms, 1) + "ms");
   if (metrics.agg_output_tps !== undefined && metrics.agg_output_tps !== null) quickBits.push("TPS " + formatNumber(metrics.agg_output_tps, 1));

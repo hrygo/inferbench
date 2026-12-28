@@ -31,8 +31,8 @@ EXTENDED_ATOM_CATALOG: dict[str, AtomSpec] = {
         preferred_engines=("httpx",),
         fallback_engine="httpx",
         reuse_components=("ReasoningCotProfile", "HttpxAsyncLoadGen"),
-        primary_metrics=("reasoning_tokens_ratio", "itl_p95_ms", "tpot_p95_ms", "hbm_peak_pct"),
-        tuning_knobs=("max_tokens", "--reasoning-parser", "--mem-fraction-static", "--kv-cache-dtype"),
+        primary_metrics=("reasoning_tokens_ratio", "single_stream_tps", "itl_p95_ms", "tpot_p95_ms", "hbm_peak_pct"),
+        tuning_knobs=("concurrency_steps", "max_tokens", "--reasoning-parser", "--mem-fraction-static", "--kv-cache-dtype"),
         stage_templates=(
             AtomStageTemplate(
                 stage_suffix="reasoning_cot",

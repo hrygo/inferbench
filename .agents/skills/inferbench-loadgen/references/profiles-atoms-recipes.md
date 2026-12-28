@@ -70,3 +70,10 @@
 - `chat_template_kwargs`：按阶段透传并合并到请求体，例如 `{"enable_thinking": false}` 可关闭思考模型的长 CoT；`tool_call_gate` 与 `structured_json_constrained` 默认关闭思考，可用 `disable_thinking: false` 恢复。
 - `warmup_requests`：先发送不计入指标的合成预热请求（独立于正式测量 prompt 和前缀）；`prefix_cold_warm_pair` 的 warm 阶段默认预热 2 次以预热引擎，测量期共享前缀是否命中以响应 `usage` 的 cache-hit 证据为准。
 - 正文与 `reasoning_content` 分开计量：`content_empty`、tag leak、工具调用与 JSON Schema 校验只看最终正文，`reasoning_tokens_ratio` 单独统计思考 token。
+
+## 8. 单路性能测试模式（`intensity="single_stream"` 与 `concurrency_steps`）
+
+- **一键单路模式**：在 `POST /v1/experiments/compose` 传入 `intensity="single_stream"`（CLI `--single-stream`，Web UI 压测强度「单路 c=1」），保持现有配方默认阶段不膨胀：全部非 `env_probe` / `cache_cleanup` 探活与清缓存阶段锁定为 `concurrency=1` 并写入 `extra_params.single_stream=true`，纯并发阶梯原子（`goodput_concurrency_sweep`、`spec_decode_code_edit`）自动折叠为单一 `c=1` 基线阶段；`spec_c1` 模板已设置 `allow_concurrency_scaling=false`，在 `heavy` 档位下也保持 `c=1`。
+- **8 个编码与基准原子支持 `concurrency_steps`**：`baseline_smoke`、`goodput_concurrency_sweep`、`context_length_ladder`、`prefix_cold_warm_pair`、`reasoning_cot_asymmetric`、`coding_multiturn_session`、`coding_branching_tree`、`spec_decode_code_edit`。展开后的显式档位锁定 `allow_concurrency_scaling=false`，不会被 `intensity` 二次缩放；`prefix_cold_warm_pair` 与 `context_length_ladder` 在多档 `concurrency_steps` 下做正交成对展开（保持 Cold→Warm 相邻）。
+- **编码多轮/树形单路串行语义**：`concurrency=1` 时，`coding_long_horizon` 按单活跃会话连续生成全部轮次后再切下一会话，因果队列 Worker（`httpx` / `urllib`）连续消费完单个会话/分支的全部轮次后才取下一个组，避免跨会话穿插挤占 KV 缓存；`coding_multiturn_session` 在 `c=1` 下默认 `tool_pause_ms=0`（显式覆写值会被保留）。
+- **四引擎单流指标口径**：`httpx` 与三外部引擎（`evalscope` / `sglang_bench` / `vllm_bench`）在 `concurrency=1` 且有成功请求时均输出 `single_stream_tps` 与 `extra.single_stream_summary`（`concurrency`、`decode_tps`、`e2e_output_tps`、`ttft_p50_ms`、`tpot_p50_ms`；`httpx` 另含剥离轮间停顿后的 `active_output_tps` 与 `prefill_tps_p50`）。`extract_single_stream_tps` 优先取 `concurrency=1` 阶段的峰值；报告渲染输出 `SingleStream=<val> tok/s`。

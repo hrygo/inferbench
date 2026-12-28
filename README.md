@@ -37,7 +37,7 @@
 ## 核心能力一览
 
 ### 1. 双模四引擎压测与场景化编排
-- **双模 × 四引擎统一归一化**：支持 `remote`（远程发压）与 `local_agent`（节点近端发压），无缝调度 `httpx`、`evalscope`、`sglang_bench`、`vllm_bench`，统一归一化输出 TTFT / TPOT 分位、Goodput、吞吐、retracted 增量与 HBM/RAM 峰值。
+- **双模 × 四引擎统一归一化**：支持 `remote`（远程发压）与 `local_agent`（节点近端发压），无缝调度 `httpx`、`evalscope`、`sglang_bench`、`vllm_bench`，统一归一化输出 TTFT / TPOT 分位、单流 `single_stream_tps`（含 `intensity="single_stream"` 一键 `c=1` 基线与编码/基准 `concurrency_steps` 扫描）、Goodput、吞吐、retracted 增量与 HBM/RAM 峰值。
 - **开箱即用的实验资产库**：内置 **24 个 Profile**（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、**26 个原子实验**（11 大类）、**8 套场景配方** 与 5 个预设模板。
 - **拓扑感知路由**：自动结合发现的 DP/EP/PD 拓扑执行 DP-rank / session / shard 路由，并在分析报告中输出路由倾斜告警。
 

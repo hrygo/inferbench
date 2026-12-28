@@ -157,7 +157,7 @@ class TestExtendedAtomsAndComposition(unittest.TestCase):
         self.assertEqual(
             [(s["stage_name"], s["concurrency"]) for s in heavy_ladder["stages"]],
             [
-                ("01_spec_c2", 2),
+                ("01_spec_c1", 1),
                 ("02_spec_c16", 16),
                 ("03_spec_c32", 32),
                 ("04_goodput_c8", 8),
