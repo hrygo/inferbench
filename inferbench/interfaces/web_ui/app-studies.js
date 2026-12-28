@@ -516,7 +516,8 @@ async function loadStudy(studyId) {
   renderStudyList();
   try {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
-    const study = (data && data.study) ? data.study : data;
+    const bundle = data || {}, nested = bundle.study || bundle, keys = ["tracks", "waves", "arms", "arm_runs", "waivers"];
+    const study = bundle.study ? Object.assign({}, bundle.study, Object.fromEntries(keys.map((k) => [k, Array.isArray(bundle[k]) ? bundle[k] : (Array.isArray(nested[k]) ? nested[k] : [])]))) : bundle;
     studyUi.currentStudy = study;
     if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
       await loadStudyScorecard(studyId, true);

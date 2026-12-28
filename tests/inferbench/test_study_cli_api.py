@@ -187,6 +187,61 @@ def test_aggregate_returns_bundle_shape_completed_arms_and_preserves_unknown_leg
     assert row["comparability"] == "UNKNOWN_LEGACY" and row["auto_promotable"] is False
 
 
+def test_aggregate_scorecard_replay_keeps_replicates_and_saved_verdicts(tmp_path):
+    from inferbench.domain.study import StudySuiteSpec
+
+    svc, client = _rest_client(tmp_path)
+    checksum = StudySuiteSpec(atoms=("a",), replicates=5).suite_checksum
+
+    def replicates(goodput: float, tpot: float) -> list[dict[str, object]]:
+        return [
+            _full_summary(
+                suite_checksum=checksum,
+                total_allocated_gpus=1,
+                agg_output_tps=goodput + delta,
+                tpot_p95_ms=round(tpot + idx * 0.1, 3),
+                s2b_tpot_p95_ms=round(tpot + idx * 0.1, 3),
+            )
+            for idx, delta in enumerate((-4.0, -2.0, 0.0, 2.0, 4.0))
+        ]
+
+    a0_reps, b0_reps = replicates(500.0, 20.0), replicates(620.0, 14.0)
+    aggregated = svc.study_service.aggregate({
+        "name": "replay",
+        "suite_spec": {"atoms": ["a"], "replicates": 5},
+        "arms": [
+            {"run_id": "r-a0", "label": "A0", "role": "control", "summary": a0_reps[0]},
+            {"run_id": "r-b0", "label": "B0", "role": "challenger", "summary": b0_reps[0]},
+        ],
+        "run_summaries": {"r-a0": a0_reps, "r-b0": b0_reps},
+    })
+    saved_card = aggregated["scorecard"]
+    assert saved_card["final_verdict"] == "SINGLE_WINNER"
+    assert saved_card["ci_status"] == "available"
+    assert [(row["replicas"], row["verdict"]) for row in saved_card["rows"]] == [
+        (5, "PASS_GREEN"),
+        (5, "PASS_GREEN"),
+    ]
+    assert next(row for row in saved_card["rows"] if row["label"] == "B0")["stat_status"] == "SEPARATED"
+    assert {arm["verdict"] for arm in aggregated["arms"]} == {"PASS_GREEN"}
+    assert all(len(arm["verdict_detail"]["summaries"]) == 5 for arm in aggregated["arms"])
+
+    response = client.get(
+        f"/v1/studies/{aggregated['study']['study_id']}/scorecard",
+        headers={"X-Cluster-Token": "tok"},
+    )
+    assert response.status_code == 200
+    replay = response.json()
+    assert replay["final_verdict"] == saved_card["final_verdict"]
+    assert replay["ci_status"] == saved_card["ci_status"]
+    for saved_row, replay_row in zip(saved_card["rows"], replay["rows"], strict=True):
+        assert replay_row["replicas"] == saved_row["replicas"] == 5
+        assert replay_row["verdict"] == saved_row["verdict"] == "PASS_GREEN"
+        assert replay_row["stat_status"] == saved_row["stat_status"]
+        assert replay_row["ci_status"] == saved_row["ci_status"] == "available"
+        assert replay_row["metrics"] == saved_row["metrics"]
+
+
 
 def test_select_winner_and_finals_return_study_payloads_and_enforce_expected_version(tmp_path):
     from inferbench.domain.study import ArmStatus, ArmVerdict
