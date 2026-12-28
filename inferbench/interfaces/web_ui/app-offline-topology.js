@@ -66,43 +66,43 @@ function _buildTopologyDiagramSvg(instances, edges) {
   });
   const nodes = Array.from(nodeMap.values());
   const cols = Math.min(4, Math.max(1, nodes.length));
-  const cardW = 216;
-  const gapX = 28;
-  const padX = 20;
-  const padY = 20;
-  const instH = 44;
-  const instGap = 8;
-  const headH = 40;
+  const cardW = 196;
+  const gapX = 20;
+  const padX = 12;
+  const padY = 12;
+  const instH = 36;
+  const instGap = 6;
+  const headH = 34;
   const rowHeights = [];
   const positions = new Map();
   const nodeBoxes = [];
 
   nodes.forEach((nd, idx) => {
     const row = Math.floor(idx / cols);
-    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 10;
+    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 6;
     rowHeights[row] = Math.max(rowHeights[row] || 0, h);
   });
   const rowTops = [];
   let curY = padY;
   for (let r = 0; r < rowHeights.length; r++) {
     rowTops[r] = curY;
-    curY += rowHeights[r] + 34;
+    curY += rowHeights[r] + 22;
   }
   const svgW = padX * 2 + cols * cardW + (cols - 1) * gapX;
-  const svgH = Math.max(150, curY);
+  const svgH = Math.max(96, curY - 22 + padY);
 
   nodes.forEach((nd, idx) => {
     const col = idx % cols;
     const row = Math.floor(idx / cols);
     const x = padX + col * (cardW + gapX);
     const y = rowTops[row];
-    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 10;
+    const h = headH + Math.max(1, nd.items.length) * (instH + instGap) + 6;
     const box = { nodeId: nd.nodeId, ip: nd.ip, x, y, w: cardW, h, items: [] };
     positions.set(nd.nodeId, { x: x + cardW / 2, y: y + h / 2, top: y, bottom: y + h, left: x, right: x + cardW });
     nd.items.forEach((inst, j) => {
-      const ix = x + 10;
+      const ix = x + 8;
       const iy = y + headH + j * (instH + instGap);
-      const iw = cardW - 20;
+      const iw = cardW - 16;
       const iid = String(inst.instance_id || inst.id || (nd.nodeId + ":" + j));
       const par = inst.parallelism || {};
       const parStr = ["tp", "pp", "dp", "ep"].map((k) => (par[k + "_size"] > 1 ? k.toUpperCase() + par[k + "_size"] : "")).filter(Boolean).join("/") || "TP1";
@@ -135,23 +135,23 @@ function _buildTopologyDiagramSvg(instances, edges) {
     const stroke = isVerified ? "var(--accent)" : "var(--ink-tertiary)";
     const markerId = isVerified ? markerVerifiedId : markerInferredId;
     return '<path class="off-topo-edge" d="M' + p1.x.toFixed(1) + ',' + p1.y.toFixed(1) + ' C' + cx1.toFixed(1) + ',' + cy1.toFixed(1) + ' ' + cx2.toFixed(1) + ',' + cy2.toFixed(1) + ' ' + p2.x.toFixed(1) + ',' + p2.y.toFixed(1) +
-      '" fill="none" stroke="' + stroke + '" stroke-width="1.8" stroke-opacity="0.78"' + dash + ' marker-end="url(#' + markerId + ')" />';
+      '" fill="none" stroke="' + stroke + '" stroke-width="1.6" stroke-opacity="0.78"' + dash + ' marker-end="url(#' + markerId + ')" />';
   }).join("");
 
   const nodesSvg = nodeBoxes.map((b) => {
     const instSvg = b.items.map((it) => {
       const fullTitle = it.engine + " · " + it.parStr;
       return '<g class="off-topo-inst">' +
-        '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="7" class="off-topo-inst-bg" />' +
-        '<rect x="' + it.x + '" y="' + it.y + '" width="4" height="' + it.h + '" rx="2" fill="' + it.roleTone + '" />' +
-        '<text x="' + (it.x + 12) + '" y="' + (it.y + 17) + '" class="off-topo-inst-title"><title>' + _offEsc(fullTitle) + '</title>' + _offEsc(_offTopoTrunc(fullTitle, 24)) + '</text>' +
-        '<text x="' + (it.x + 12) + '" y="' + (it.y + 33) + '" class="off-topo-inst-sub"><title>' + _offEsc(it.role) + '</title>' + _offEsc(_offTopoTrunc(it.role, 26)) + '</text>' +
+        '<rect x="' + it.x + '" y="' + it.y + '" width="' + it.w + '" height="' + it.h + '" rx="6" class="off-topo-inst-bg" />' +
+        '<rect x="' + it.x + '" y="' + it.y + '" width="3" height="' + it.h + '" rx="1.5" fill="' + it.roleTone + '" />' +
+        '<text x="' + (it.x + 10) + '" y="' + (it.y + 14) + '" class="off-topo-inst-title"><title>' + _offEsc(fullTitle) + '</title>' + _offEsc(_offTopoTrunc(fullTitle, 24)) + '</text>' +
+        '<text x="' + (it.x + 10) + '" y="' + (it.y + 28) + '" class="off-topo-inst-sub"><title>' + _offEsc(it.role) + '</title>' + _offEsc(_offTopoTrunc(it.role, 26)) + '</text>' +
       '</g>';
     }).join("");
     return '<g class="off-topo-node-group" data-off-jump-node="' + _offEsc(b.nodeId) + '" role="button" tabindex="0" aria-label="查看节点 ' + _offEsc(b.nodeId) + '">' +
-      '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="10" class="off-topo-node-bg" />' +
-      '<text x="' + (b.x + 12) + '" y="' + (b.y + 19) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, 24)) + '</text>' +
-      '<text x="' + (b.x + 12) + '" y="' + (b.y + 33) + '" class="off-topo-node-ip"><title>' + _offEsc(b.ip || "—") + '</title>' + _offEsc(_offTopoTrunc(b.ip || "—", 28)) + '</text>' +
+      '<rect x="' + b.x + '" y="' + b.y + '" width="' + b.w + '" height="' + b.h + '" rx="8" class="off-topo-node-bg" />' +
+      '<text x="' + (b.x + 10) + '" y="' + (b.y + 15) + '" class="off-topo-node-title"><title>' + _offEsc(b.nodeId) + '</title>' + _offEsc(_offTopoTrunc(b.nodeId, 24)) + '</text>' +
+      '<text x="' + (b.x + 10) + '" y="' + (b.y + 27) + '" class="off-topo-node-ip"><title>' + _offEsc(b.ip || "—") + '</title>' + _offEsc(_offTopoTrunc(b.ip || "—", 28)) + '</text>' +
       instSvg +
     '</g>';
   }).join("");
@@ -163,16 +163,18 @@ function _buildTopologyDiagramSvg(instances, edges) {
       '<span><i style="background:var(--warn-solid)"></i>Unified / Router</span>' +
       '<span class="off-topo-legend-hint">点击或回车选中节点卡片可跳转节点详情</span>' +
     '</div>' +
-    '<svg viewBox="0 0 ' + svgW + ' ' + svgH + '" class="off-topo-svg" role="img" aria-label="离线集群冻结拓扑图">' +
-      '<defs>' +
-        '<marker id="' + markerVerifiedId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
-          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" /></marker>' +
-        '<marker id="' + markerInferredId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
-          '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-tertiary)" /></marker>' +
-      '</defs>' +
-      nodesSvg +
-      edgePaths +
-    '</svg>' +
+    '<div class="off-topo-stage">' +
+      '<svg width="' + svgW + '" height="' + svgH + '" viewBox="0 0 ' + svgW + ' ' + svgH + '" class="off-topo-svg" role="img" aria-label="离线集群冻结拓扑图">' +
+        '<defs>' +
+          '<marker id="' + markerVerifiedId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+            '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--accent)" /></marker>' +
+          '<marker id="' + markerInferredId + '" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">' +
+            '<path d="M 0 1 L 10 5 L 0 9 z" fill="var(--ink-tertiary)" /></marker>' +
+        '</defs>' +
+        nodesSvg +
+        edgePaths +
+      '</svg>' +
+    '</div>' +
   '</div>';
 }
 
