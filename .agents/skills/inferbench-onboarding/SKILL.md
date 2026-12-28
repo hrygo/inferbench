@@ -33,7 +33,7 @@ description: InferBench 新用户零 CLI 首次接入：解压纯文本 Skills �
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
    ```
    按 `/v1/me` 返回的 `role` / `is_admin` 进入对应技能：
-   - **普通用户（`role == "user"`，`is_admin == false`）**：可进入 `$inferbench-operator`（单次/配方实验闭环）、`$inferbench-study`（仅只读查看/记分卡/静态校验）、`$inferbench-observability` / `$inferbench-topology`（只读查询、导出 `/v1/mirrors/export`、Upload-Once 导入与隔离镜像对比分析）或 `$inferbench-analysis`（本地离线分析）；Study 创建/执行等写操作、节点/平台管理需联系管理员。
+   - **普通用户（`role == "user"`，`is_admin == false`）**：可进入 `$inferbench-operator`（单次/配方实验闭环）、`$inferbench-study`（创建/聚合与操作自己创建的 Study）、`$inferbench-observability` / `$inferbench-topology`（只读查询、`POST /v1/services/sync` 同步服务、导出 `/v1/mirrors/export`、Upload-Once 导入与隔离镜像对比分析）或 `$inferbench-analysis`（本地离线分析）；节点/平台管理与手工服务登记变更需联系管理员。
    - **管理员（`role == "admin"`，`is_admin == true`）**：若 `GET /v1/nodes` 无远程算力节点，优先进入 `$inferbench-fleet` 完成节点纳管；用户与 Token 管理转 `$inferbench-admin`，控制面升级转 `$inferbench-init`。
 4. **版本漂移校验与按需 CLI 引导**：
    - 保留 `.agents/skills/` 下的 `tool_contract.json` 与 `manifest.json`；首次连接时比对 `manifest.json`（`version` / `protocol_version`）与 `GET /v1/agent/manifest`，不一致时提示更新 `inferbench-agent-skills-<version>.zip`。

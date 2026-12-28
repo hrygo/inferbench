@@ -11,10 +11,10 @@ GitHub Release 默认发布 **7 个资产：6 个安装/分发包 + 1 个 `SHA25
 | `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
 | `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | 零强制第三方依赖纯 Python 包：与 Skills 包完全解耦；普通用户按需 `pip install` 可得可选 CLI（离线分析需 `[analysis]`），亦提供 `control` / `agent` / `dev` extras |
 | `inferbench-agent-skills-<version>.zip` | 跨平台纯文本（零 wheel / 零二进制） | **HTTP-first Agent Skills 分发包**：含运行时 `AGENTS.md`、11 Skills、`tool_contract.json` 与 `manifest.json`（版本/SHA-256 漂移校验）；控制面操作零安装即用，离线分析/本机运维由 Skills 智能发现并按场景引导下载安装对应 CLI 或发行包 |
-| `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **x86_64 生产统一安装包**：完整 P1 运行时、`pydeps/`、工具链、11 Skills、运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）与研发说明 `AGENTS.md`、离线分析与证据仓、统一安装器；`agent-packages/aarch64/` 内嵌另一架构**完整独立 Agent 原始归档**与 `SHA256SUMS`。解压执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`；安装后 Control 自动校验并预置 x86_64 + aarch64 两个完整 Agent，可直接 `deploy-agent` 异构节点 |
-| `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | **aarch64 生产统一安装包**：同上，`agent-packages/x86_64/` 内嵌 x86_64 完整独立 Agent；安装后自动预置两架构完整 Agent |
-| `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 x86_64 installer 内嵌副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包 |
-| `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整、独立、可单独安装的 aarch64 节点 Agent，不降级为最小 core；与 aarch64 installer 内嵌副本逐字节相同） |
+| `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **x86_64 生产统一安装包**：完整 P1 运行时、`pydeps/`、工具链、11 Skills、运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）与研发说明 `AGENTS.md`、离线分析与证据仓、统一安装器；`agent-packages/aarch64/` 内嵌另一架构**完整独立 Agent 原始归档**与 `SHA256SUMS`。解压执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`；安装时 Control 校验并释放内嵌 aarch64 包，同时由本机完整 payload 现场导出 x86_64 完整 Agent 归档（版本号/日期与内嵌包一致），自动预置 x86_64 + aarch64 两个完整 Agent，可直接 `deploy-agent` 异构节点 |
+| `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | **aarch64 生产统一安装包**：同上，`agent-packages/x86_64/` 内嵌 x86_64 完整独立 Agent；安装时现场导出 aarch64 完整 Agent 归档并自动预置两架构完整 Agent |
+| `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 aarch64 installer 内嵌的 x86_64 副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包。Control 安装时现场导出的本机架构包内容等价、版本号/日期一致，但为现场重新打包，不保证与独立 Release Agent 的 SHA-256 逐字节相同 |
+| `inferbench-agent-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | 同上（完整、独立、可单独安装的 aarch64 节点 Agent，不降级为最小 core；与 x86_64 installer 内嵌的 aarch64 副本逐字节相同；Control 安装时现场导出的本机架构包内容等价、版本号/日期一致，但为现场重新打包） |
 | `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（可选） | Apple Silicon macOS `arm64` | **仅**离线分析、证据仓与 Docker Desktop 本机 K8s 仿真宿主；不含原生控制面或 launchd/systemd |
 | `SHA256SUMS` | 全平台 | 全部资产的 SHA-256 校验清单（`sha256sum --check SHA256SUMS`；macOS 用 `shasum -a 256 -c SHA256SUMS`） |
 
@@ -189,7 +189,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh --installer "$ARM_INSTA
 
 默认自包含（`--self-contained`）会准备便携 Python 运行时、核心依赖和便携外部压测客户端；构建通常需要网络下载运行时与 wheel，目标机部署与运行不依赖宿主 Python/pip 或外网。`--source-only` 仅用于开发测试，不能作为 Release 自包含安装包。
 
-canonical Release 默认包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、wheel、sdist 与 `SHA256SUMS`，共 7 资产；`BUILD_MACOS_RELEASE=true` 时额外包含 macOS 分析包（共 8 资产）。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再自动把本机完整归档（`self`）与内嵌另一架构完整独立 Agent（`embedded`）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；缺任一架构会在修改 Control 状态前 fail-closed。因此安装任一架构 Control 后，`GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
+canonical Release 默认包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、wheel、sdist 与 `SHA256SUMS`，共 7 资产；`BUILD_MACOS_RELEASE=true` 时额外包含 macOS 分析包（共 8 资产）。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再释放内嵌另一架构完整独立 Agent（`embedded`，原始字节），并由本机完整 payload 现场导出本机架构完整 Agent 归档（`kit=inferbench-agent`、`role=agent`，版本号/日期与内嵌 `embedded` 包一致），将两架构完整包预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；覆盖校验按目标版本精确检查，缺任一架构或仅有旧版本包会在安装阶段 fail-closed。因此安装任一架构 Control 后，`GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
 
 `.run`、默认 legacy offline-kit 与 `--emit-role-archives` 仅是本地开发兼容能力，Release 流程不构建也不发布。`--emit-run` 只允许默认自包含模式；搭配 `--source-only` 或缺少自带运行时会直接失败。
 
@@ -343,7 +343,7 @@ INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<v
   bash deploy/k8s/verify-installer-k8s.sh
 ```
 
-本地兼容 `.run` 仍可把 `INFERBENCH_INSTALLER_ARCHIVE` 换成 `INFERBENCH_RUN_INSTALLER=.../inferbench-installer-aarch64-<date>.run`。canonical 模式要求三个 Deployment 就绪、独立 Control 与 all-in-one 的 `doctor --strict` 6 项全部 `PASS`，并校验 Control 预置的两架构 Agent 种子与 installer manifest 中的文件名、大小和内嵌 SHA-256 一致；legacy `.run` 保留原有 `doctor` 四项断言。该脚本只创建并清理自己的唯一 namespace、Secret 与 Docker 镜像；Pod 内使用无 systemd 的进程托管模式，验证跨 Pod 注册、服务状态、Web UI、`doctor` 与 all-in-one 开箱即用流程。
+本地兼容 `.run` 仍可把 `INFERBENCH_INSTALLER_ARCHIVE` 换成 `INFERBENCH_RUN_INSTALLER=.../inferbench-installer-aarch64-<date>.run`。canonical 模式要求三个 Deployment 就绪、独立 Control 与 all-in-one 的 `doctor --strict` 6 项全部 `PASS`，并校验 Control 预置的两架构 Agent 种子：内嵌 opposite 包的文件名、大小与内嵌 SHA-256 一致，本机架构现场导出包的文件名版本号/日期与 installer 一致且 Pod 内哈希与 API 记录自洽；legacy `.run` 保留原有 `doctor` 四项断言。该脚本只创建并清理自己的唯一 namespace、Secret 与 Docker 镜像；Pod 内使用无 systemd 的进程托管模式，验证跨 Pod 注册、服务状态、Web UI、`doctor` 与 all-in-one 开箱即用流程。
 
 ## 升级与回滚
 

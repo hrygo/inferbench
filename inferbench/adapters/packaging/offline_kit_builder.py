@@ -843,8 +843,11 @@ runtime + `pydeps/` + portable external loadgen toolchains).
 The canonical Release installer also embeds the opposite architecture's complete,
 standalone Agent under `agent-packages/<arch>/` with `agent-packages/SHA256SUMS`; its
 manifest lists both `self` and `embedded` in `agent_packages`. During Control installation
-the installer verifies those checksums and automatically seeds the complete x86_64 AND
-aarch64 Agent archives into `INFERBENCH_AGENT_PACKAGES_DIR` (default `<install-root>/kits`).
+the installer verifies those checksums, seeds the embedded opposite-architecture Agent
+original bytes, and derives the host-architecture complete Agent archive on site from the
+installer's own payload (using the same version/date identity as the embedded package, with
+`kit=inferbench-agent` and `role=agent`) so the complete x86_64 AND aarch64 Agent archives
+are available in `INFERBENCH_AGENT_PACKAGES_DIR` (default `<install-root>/kits`).
 No manual upload, directory staging, extraction or recompression is needed: after install
 verify both `GET /v1/nodes/agent-packages?arch=x86_64` and `?arch=aarch64`, then use
 `POST /v1/nodes/deploy-agent` (`arch=<target-arch>`) for heterogeneous compute nodes.

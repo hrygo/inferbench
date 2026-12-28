@@ -7,7 +7,7 @@ description: InferBench 多臂 A/B/N Study 编排：将对比实验想法或 Mar
 
 本技能将用户的**实验想法**或**完整实验方案 Markdown** 转化为通过静态校验的规范 Study Spec，并在集群控制面完成 Study 创建（`DRAFT`），随后衔接预检、门禁执行、多臂记分卡、Finals 与两阶段采纳/回滚闭环。
 
-> **远程执行与权限边界（HTTP API 单真源，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与 `INFERBENCH_TOKEN`，请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`（完整契约见包内 `tool_contract.json` 或 `GET /v1/agent/manifest`）。**权限**：Study 只读查询（`GET /v1/studies*`、`scorecard`、`trace`、`waivers`）与静态校验（`POST /v1/studies/{study_id}/validate`）接受普通用户个人 Token；**Study 创建及全部写操作**（`create`/`aggregate`/`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）**必须使用管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）**。若在控制面宿主机本地操作状态目录，可用 `inferbench study ...`。
+> **远程执行与权限边界（HTTP API 单真源，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与 `INFERBENCH_TOKEN`，请求携带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`（完整契约见包内 `tool_contract.json` 或 `GET /v1/agent/manifest`）。**权限**：任何已认证用户均可通过个人 Token 查询、静态校验、创建或事后聚合 Study（`POST /v1/studies`、`POST /v1/studies/aggregate`），并对**自己创建的 Study** 执行全生命周期变更（`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）；管理员可操作全部 Study，普通用户操作他人 Study 返回 `403`。若在控制面宿主机本地操作状态目录，可用 `inferbench study ...`。
 
 ## 1. 入口判定：三种输入模式
 

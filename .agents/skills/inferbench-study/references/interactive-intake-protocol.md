@@ -90,5 +90,5 @@
   | T1 / W1 | B0 | challenger | A0 | svc-xxx | speculative_algorithm=EAGLE |
 - **静态预查**：0 error / `<N>` warning（如有 warning 逐条说明）
 
-回复「确认创建」后，我将执行 `POST /v1/studies`（body 含 `"validate": true`，需管理员 Token）生成 DRAFT Study（不会触发压测）。
+回复「确认创建」后，我将执行 `POST /v1/studies`（body 含 `"validate": true`）生成 DRAFT Study（不会触发压测）。
 ```

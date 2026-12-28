@@ -41,7 +41,7 @@ description: InferBench 全环境 Day-0 安装、控制面原地升级、回滚�
 
 ### 路径 A：统一 installer `.tar.gz`（Linux 生产唯一安装包）
 
-统一安装包解压后自带 `QUICKSTART.md`、`deploy/` 安装脚本、完整运行时与依赖；支持 `--mode all | control | agent`（默认 `all`）。每个 installer 恰好内嵌另一 CPU 架构的完整 Agent 归档（x86_64 installer → aarch64 Agent，反之亦然），字节与该架构独立发布的 Agent 完全一致。下载后先按 `SHA256SUMS` 校验（可用 `sha256sum -c SHA256SUMS --ignore-missing`），再在空目录解压并按角色执行：
+统一安装包解压后自带 `QUICKSTART.md`、`deploy/` 安装脚本、完整运行时与依赖；支持 `--mode all | control | agent`（默认 `all`）。每个 installer 恰好内嵌另一 CPU 架构的完整 Agent 归档（x86_64 installer → aarch64 Agent，反之亦然），字节与该架构独立发布的 Agent 完全一致；安装 Control 时由完整 payload 现场导出本机架构 Agent 归档（版本号/日期与内嵌包一致，保证两架构种子同版同日），再自动预置两架构完整 Agent。下载后先按 `SHA256SUMS` 校验（可用 `sha256sum -c SHA256SUMS --ignore-missing`），再在空目录解压并按角色执行：
 
 ```bash
 # 1) 解压 canonical 统一安装包，后续命令在解压目录执行
@@ -76,7 +76,7 @@ sudo bash deploy/install-inferbench.sh \
   --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz --mode all --dsh-group <GROUP>
 ```
 
-独立完整 Agent：`inferbench-agent-<arch>-<version>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<version>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。Control 的 canonical installer 安装后自动把本机与内嵌另一架构的完整 Agent 归档预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；`GET /v1/nodes/agent-packages?arch=aarch64` 与 `?arch=x86_64` 应同时可列出完整包，异构部署直接由 `POST /v1/nodes/deploy-agent` 自动选择。Release 不发布独立 control 或 legacy 角色包；`deploy/install-control.sh` 与本地 `build-kit` 旧路径仅保留开发兼容。
+独立完整 Agent：`inferbench-agent-<arch>-<version>-<date>.tar.gz` 解压后执行 `sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-<arch>-<version>-<date>.tar.gz --mode agent --control-url http://<CONTROL_IP>:8800 --token-file /root/inferbench.token --node-id <NODE_ID> --host-ip <NODE_IP>`。Control 的 canonical installer 安装后自动把内嵌另一架构完整 Agent（原始字节）与现场导出的本机架构完整 Agent 归档（版本号/日期一致）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；`GET /v1/nodes/agent-packages?arch=aarch64` 与 `?arch=x86_64` 应同时可列出完整包，异构部署直接由 `POST /v1/nodes/deploy-agent` 自动选择。Release 不发布独立 control 或 legacy 角色包；`deploy/install-control.sh` 与本地 `build-kit` 旧路径仅保留开发兼容。
 
 Web UI 或 `POST /v1/nodes/bootstrap-command` 生成的自举命令带 `--token-stdin`：在目标节点提示处粘贴控制面 `/etc/inferbench/control.env` 的 `INFERBENCH_CLUSTER_TOKEN` 即可（`read -rsp` 不回显、仅经 stdin），无需手工创建 token 文件；自动化脚本可管道输入，或继续用 `--token-file <PATH>`（600 文件）。
 

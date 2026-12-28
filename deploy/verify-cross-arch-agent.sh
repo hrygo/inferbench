@@ -177,7 +177,8 @@ assert packages, data
 # --arch is a ranking hint, not an exclusive filter: matching complete
 # seeded packages must come first while the other architecture stays listed.
 assert packages[0]["arch"] == arch, packages
-assert any(package["arch"] == arch and package["filename"].startswith((f"inferbench-installer-{arch}-", f"inferbench-agent-{arch}-")) for package in packages), packages
+assert any(package["arch"] == arch and package["filename"].startswith(f"inferbench-agent-{arch}-") for package in packages), packages
+assert not any(str(package.get("filename", "")).startswith("inferbench-installer-") for package in packages), packages
 ' "$arch"
   done
 
@@ -187,8 +188,9 @@ set -eu
 set -a
 . /etc/inferbench/control.env
 set +a
-test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-$1-*.tar.gz" -print -quit)"
+test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$1-*.tar.gz" -print -quit)"
 test -n "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-agent-$2-*.tar.gz" -print -quit)"
+test -z "$(find "$INFERBENCH_AGENT_PACKAGES_DIR" -maxdepth 1 -type f -name "inferbench-installer-*.tar.gz" -print -quit)"
 rm -f "/tmp/$3"
 rm -rf /tmp/inferbench-installer-extract
 ' sh "$control_arch" "$target_arch" "$installer_name"
