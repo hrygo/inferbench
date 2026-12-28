@@ -160,7 +160,10 @@
       return '<div class="study-chart-card"><h4>相对基线变化 Δ%</h4><p class="study-muted">暂无可比较的吞吐或延迟指标。</p></div>';
     }
     const maxAbs = Math.max(noiseFloor + 2, 10, ...items.map((it) => Math.max(Math.abs(it.pct), Math.abs(it.lo), Math.abs(it.hi)))) * 1.15;
-    const rowH = 34, W = 340, padL = 82, padR = 54, padT = 26, padB = 24;
+    const estWidth = (s) => Array.from(String(s || "")).reduce((acc, ch) => acc + (ch.charCodeAt(0) > 127 ? 11.2 : 6.6), 0);
+    const maxLblW = Math.max(64, ...items.map((it) => estWidth(it.label)));
+    const rowH = 34, padL = Math.min(144, Math.max(84, Math.ceil(maxLblW + 14))), padR = 54, padT = 26, padB = 24;
+    const W = Math.max(340, padL + 204 + padR);
     const H = padT + padB + items.length * rowH;
     const midX = padL + (W - padL - padR) / 2;
     const sx = (v) => midX + (v / maxAbs) * ((W - padL - padR) / 2);

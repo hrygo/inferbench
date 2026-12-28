@@ -3003,6 +3003,179 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_container_overflow_guards_and_dynamic_chart_padding(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        self.assertEqual(len(re.findall(r"(?m)^\.service-card\s*\{", css)), 1, "duplicate .service-card override must be removed")
+        svc_card_rule = re.search(r"\.service-card\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(svc_card_rule)
+        self.assertIn("container: service-card / inline-size;", svc_card_rule.group(1))
+        self.assertIn("@container service-card (inline-size < 480px)", css)
+        self.assertIn("@container node-card (inline-size < 340px)", css)
+        svc_actions_rule = re.search(r"\.service-card-actions\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(svc_actions_rule)
+        self.assertIn("flex-wrap: wrap;", svc_actions_rule.group(1))
+        svc_sub_rule = re.search(r"\.service-card-sub-actions\s*\{([^}]*)\}", css)
+        self.assertIsNotNone(svc_sub_rule)
+        self.assertIn("flex-wrap: wrap;", svc_sub_rule.group(1))
+        self.assertNotIn("flex-shrink: 0;", svc_sub_rule.group(1))
+        self.assertIn(".topo-ep-btns--pair:has(> :nth-child(3)) > :first-child { grid-column: 1 / -1; }", css)
+        self.assertIn(".node-actions:has(> :nth-child(3)) > :first-child { grid-column: 1 / -1; }", css)
+        self.assertIn(".study-list-item-meta > span:first-child", css)
+        self.assertRegex(css, r"\.mirror-context-banner\s*\{[^}]*flex-wrap:\s*wrap")
+
+        chart_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const context = { console, Math, Number, String, Array, Object, esc: (v) => String(v == null ? "" : v) };
+vm.createContext(context);
+vm.runInContext(js, context);
+const html = context.InferBenchStudyCharts.renderStudyCiDivergingSvgHtml({
+  baseline_arm_id: "a0",
+  verdict_detail: { noise_floor_pct: 3 },
+  rows: [
+    { arm_id: "a0", label: "T1-A0", metrics: { goodput_tok_s_per_gpu: 10, ttft_p95_ms: 50, tpot_p95_ms: 12 } },
+    { arm_id: "b0", label: "T2-A0", metrics: { goodput_tok_s_per_gpu: 11, ttft_p95_ms: 48, tpot_p95_ms: 11 } },
+  ],
+});
+const vbMatch = html.match(/viewBox="0 0 (\d+) \d+"/);
+const xMatch = html.match(/<text x="(\d+)"[^>]*text-anchor="end"[^>]*>T2-A0 · 吞吐 ↑<\/text>/);
+if (!vbMatch || !xMatch) throw new Error("missing chart viewBox or T2-A0 label: " + html);
+const W = Number(vbMatch[1]), labelRight = Number(xMatch[1]);
+const padL = labelRight + 7;
+if (padL < 100 || W < padL + 258) throw new Error("chart padding too narrow for multi-track label: " + JSON.stringify({ padL, W }));
+process.stdout.write("OK");
+"""
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "chart_pad_harness.js"
+            script.write_text(chart_harness, encoding="utf-8")
+            result = subprocess.run(
+                ["node", str(script), str(_WEB_UI / "app-studies-charts.js")],
+                capture_output=True, text=True, check=False,
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_threshold_color_semantics_across_nodes_services_and_topology(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Date, Number, Math, String, Array, Object, Map, Set, JSON,
+  state: { connected: true, nodes: [], selectedNode: "", view: "nodes" },
+  ui: {},
+  esc: (v) => String(v == null ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  iconSvg: (id) => "<svg>" + id + "</svg>",
+  vendorLabel: (v) => String(v || ""),
+  formatNumber: (v, d) => Number(v).toFixed(d === undefined ? 1 : d),
+  formatSkew: (v) => String(v || 0) + "ms",
+  formatFullTime: () => "2026-12-29 01:00:00",
+  formatRelative: () => "5 秒前",
+  formatDateTime: (v) => String(v || ""),
+  formatClock: () => "01:00:00",
+  nodeBadge: (s) => '<span class="badge">' + s + '</span>',
+  setBtnLabel: () => {},
+  $: () => null,
+};
+vm.createContext(context);
+vm.runInContext(
+  js + "\n;globalThis.__sem = { ibMetricTone, ibEvaluateNodeHealth, ibEvaluateServiceHealth, ibEvaluateTopoInstanceHealth, renderCardHardwareMatrix, renderNodeObserveCharts, renderNodeObserveDrawer, renderNodeCard, buildServiceHealthView };",
+  context,
+);
+const S = context.__sem;
+const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+// 1. Raw HBM fallback without static reservation context preserves warn/danger colors
+assert(S.ibMetricTone("hbm", 13) === "ok", "raw HBM 13% should be ok");
+assert(S.ibMetricTone("hbm", 86) === "warn", "raw HBM 86% should be warn");
+assert(S.ibMetricTone("hbm", 94) === "danger", "raw HBM 94% should be danger");
+// Static-reserved HBM (#95) must NOT false-alarm on static pre-reservation
+assert(S.ibMetricTone("hbm", 95, { staticReservedPct: 95, livePct: 0 }) === "ok", "static-reserved HBM 95/0% live should be ok");
+assert(S.ibMetricTone("hbm", 97, { baselinePct: 80, livePct: 85 }) === "warn", "live HBM 85% should be warn");
+
+// 2. Temperature & KV thresholds
+assert(S.ibMetricTone("temp", 43) === "ok", "43C must be ok");
+assert(S.ibMetricTone("temp", 82) === "warn", "82C must be warn");
+assert(S.ibMetricTone("temp", 90) === "danger", "90C must be danger");
+assert(S.ibMetricTone("kv", 50) === "ok", "KV 50% must be ok");
+assert(S.ibMetricTone("kv", 82) === "warn", "KV 82% must be warn");
+assert(S.ibMetricTone("kv", 93, { queueDepth: 2 }) === "danger", "KV 93% + queue must be danger");
+assert(S.ibMetricTone("kv", 96, { queueDepth: 0 }) === "danger", "KV 96% raw must be danger");
+
+// 3. Per-card hardware matrix falls back to raw hbm_pct & colors temp
+const matrixHtml = S.renderCardHardwareMatrix([
+  { card_index: 0, hbm_pct: 94, util_pct: 80, temp_c: 89, power_w: 300, health_ok: true },
+  { card_index: 1, hbm_pct: 86, util_pct: 50, temp_c: 82, power_w: 240, health_ok: true },
+  { card_index: 2, hbm_pct: 20, util_pct: 10, temp_c: 43, power_w: 110, health_ok: true },
+]);
+assert(matrixHtml.includes('hw-card-tile is-fault'), "card 0 (94%/89C) must be is-fault");
+assert(matrixHtml.includes('hw-meter is-danger'), "card 0 HBM bar must be is-danger");
+assert(matrixHtml.includes('hw-temp is-danger'), "card 0 temp must be is-danger");
+assert(matrixHtml.includes('hw-card-tile is-warn'), "card 1 (86%/82C) must be is-warn");
+assert(matrixHtml.includes('hw-meter is-warn'), "card 1 HBM bar must be is-warn");
+assert(matrixHtml.includes('hw-temp is-warn'), "card 1 temp must be is-warn");
+
+// 4. Sparkline peak temperature at 43C uses success (NOT warn)
+const chartHtml = S.renderNodeObserveCharts([
+  { hbm_peak_pct: 13, card_util_avg_pct: 0, card_temp_max_c: 43, host_ram_pct: 9, cpu_util_pct: 4, engine_queue_depth: 0 },
+  { hbm_peak_pct: 13, card_util_avg_pct: 0, card_temp_max_c: 43, host_ram_pct: 10, cpu_util_pct: 5, engine_queue_depth: 0 },
+]);
+assert(chartHtml.includes('data-tone="success" data-spark-key="峰值温度"'), "43C temp sparkline must be success, not warn: " + chartHtml);
+
+// 5. Info-only events in drawer must NOT turn header amber
+const bodyEl = { innerHTML: "" };
+context.$ = (id) => (id === "node-obs-body" ? bodyEl : null);
+S.renderNodeObserveDrawer(
+  { node: { node_id: "N0", status: "online" }, cards: [], events: [{ severity: "info", title: "常规信息", ts_ns: 100e9 }] },
+  { granularity: "raw", samples: [], annotations: [{ severity: "info", title: "常规信息", ts_ns: 100e9 }] },
+);
+assert(!bodyEl.innerHTML.includes('obs-section-meta is-warn'), "info-only events header must not be is-warn");
+
+// 6. Compute node cards reflect threshold semantics
+const nowIso = new Date().toISOString();
+const okNode = { node_id: "N-OK", status: "online", clock_skew_ms: -5, last_seen_at: nowIso, telemetry_summary: { ts_ns: 1e9, hbm_peak_pct: 13, card_temp_max_c: 43 } };
+const warnNode = { node_id: "N-WARN", status: "online", clock_skew_ms: 0, last_seen_at: nowIso, telemetry_summary: { ts_ns: 1e9, hbm_peak_pct: 88, card_temp_max_c: 55 } };
+const dangerNode = { node_id: "N-ERR", status: "online", clock_skew_ms: 150, last_seen_at: nowIso, telemetry_summary: { ts_ns: 1e9, hbm_peak_pct: 40, card_temp_max_c: 90 } };
+const offNode = { node_id: "N-OFF", status: "offline" };
+assert(S.renderNodeCard(okNode).includes("is-health-ok"), "ok node card must be is-health-ok");
+assert(S.renderNodeCard(warnNode).includes("is-health-warn"), "HBM 88% node card must be is-health-warn");
+assert(S.renderNodeCard(dangerNode).includes("is-health-danger"), "Temp 90C / skew 150ms node card must be is-health-danger");
+assert(S.renderNodeCard(offNode).includes("is-offline"), "offline node card must be is-offline");
+
+// 7. Service & Topology propagate node threshold states
+const svcWarn = S.buildServiceHealthView({ status: "active", member_node_ids: ["N-WARN"] }, [warnNode]);
+assert(svcWarn.level === "warn" && svcWarn.cardClass.includes("is-health-warn"), "service on HBM 88% node must escalate to warn");
+const svcDanger = S.buildServiceHealthView({ status: "active", member_node_ids: ["N-ERR"] }, [dangerNode]);
+assert(svcDanger.level === "danger" && svcDanger.cardClass.includes("is-health-danger"), "service on 90C node must escalate to danger");
+const svcBad = S.buildServiceHealthView({ status: "unhealthy", member_node_ids: [] }, []);
+assert(svcBad.level === "danger" && svcBad.cardClass.includes("is-health-danger"), "unhealthy service must be danger");
+
+const topoBad = S.ibEvaluateTopoInstanceHealth({ health_status: "unhealthy", node_id: "N-OK" }, [okNode]);
+assert(topoBad.dotCls === "is-danger" && topoBad.badgeTone === "failed", "unhealthy topo instance must be is-danger/failed");
+const topoEsc = S.ibEvaluateTopoInstanceHealth({ health_status: "healthy", node_id: "N-ERR" }, [dangerNode]);
+assert(topoEsc.level === "danger" && topoEsc.dotCls === "is-danger", "healthy topo instance on danger node must escalate to danger");
+process.stdout.write("OK");
+"""
+        files = [
+            _WEB_UI / "app-observe.js",
+            _WEB_UI / "app-node-observe-alerts.js",
+            _WEB_UI / "app-node-observe.js",
+            _WEB_UI / "app-node-cards.js",
+            _WEB_UI / "app-services-helpers.js",
+            _WEB_UI / "app-services.js",
+            _WEB_UI / "app-topology-helpers.js",
+            _WEB_UI / "app-topology.js",
+        ]
+        with tempfile.TemporaryDirectory() as td:
+            script = Path(td) / "threshold_semantics_harness.js"
+            script.write_text(harness, encoding="utf-8")
+            result = subprocess.run(["node", str(script), *[str(f) for f in files]], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

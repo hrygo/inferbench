@@ -298,18 +298,15 @@ function renderServices() {
     const isDiscovered = String(svc.source || "") === "discovered";
     const statusLower = String(svc.status || "").toLowerCase();
     const isArchived = statusLower === "archived";
-    const isStale = statusLower === "stale" || statusLower === "offline" || statusLower === "unhealthy";
+    const hv = typeof buildServiceHealthView === "function"
+      ? buildServiceHealthView(svc, typeof state !== "undefined" ? state.nodes : [])
+      : { cardClass: isArchived ? " is-archived" : ((statusLower === "stale" || statusLower === "offline" || statusLower === "unhealthy") ? " is-stale" : ""), alertTagHtml: "", telemetryRowHtml: "" };
     let actionBtn = "";
     if (adminAllowed) {
-      if (isDiscovered && isArchived) {
-        actionBtn = '<button class="btn btn--secondary btn--small" type="button" data-svc-restore="' + esc(sid) + '">恢复</button>';
-      } else {
-        const delLabel = isDiscovered ? "归档" : "移除";
-        const delCls = isDiscovered ? "btn btn--ghost btn--small" : "btn btn--danger-ghost btn--small";
-        actionBtn = '<button class="' + delCls + '" type="button" data-svc-delete="' + esc(sid) + '">' + delLabel + '</button>';
-      }
+      if (isDiscovered && isArchived) actionBtn = '<button class="btn btn--secondary btn--small" type="button" data-svc-restore="' + esc(sid) + '">恢复</button>';
+      else actionBtn = '<button class="' + (isDiscovered ? "btn btn--ghost btn--small" : "btn btn--danger-ghost btn--small") + '" type="button" data-svc-delete="' + esc(sid) + '">' + (isDiscovered ? "归档" : "移除") + '</button>';
     }
-    const cardMod = isArchived ? " is-archived" : (isStale ? " is-stale" : "");
+    const cardMod = hv.cardClass;
     const urlHtml = urls.length > 1
       ? urlsHtml
       : (urlText
@@ -338,12 +335,13 @@ function renderServices() {
         '<span class="svc-tag svc-tag--accent">' + esc(topoLabel) + '</span>' +
         (showKindTag ? '<span class="svc-tag">' + esc(kindLabel) + '</span>' : '') +
         '<span class="svc-tag" title="隔离策略: ' + esc(policyRaw) + '">' + esc(policyLabel) + '</span>' +
-        leaseHtml +
+        leaseHtml + hv.alertTagHtml +
       '</div>' +
       '<dl class="service-card-specs">' +
         '<div class="service-spec-row"><dt>模型</dt><dd>' + modelHtml + '</dd></div>' +
         '<div class="service-spec-row"><dt>入口地址</dt><dd>' + urlHtml + '</dd></div>' +
         '<div class="service-spec-row service-spec-row--chips"><dt>物理卡归属</dt><dd class="service-attr-list">' + _svcDeviceAttributionHtml(svc) + '</dd></div>' +
+        hv.telemetryRowHtml +
       '</dl>' +
       '<footer class="service-card-actions">' +
         '<button class="btn btn--primary btn--small service-cta-btn" type="button" data-svc-compose="' + esc(sid) + '">' +

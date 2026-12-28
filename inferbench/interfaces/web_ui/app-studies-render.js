@@ -131,7 +131,7 @@
       return '<button type="button" role="option" class="study-list-item' + sel + '" data-select-study="' + studyEsc(item.study_id) + '">' +
         '<div class="study-list-item-top"><span class="study-list-item-name">' + dot + studyEsc(item.name || item.study_id) + '</span>' +
         '<span class="status-pill" data-tone="' + studyEsc(meta.tone) + '">' + studyEsc(meta.label) + '</span></div>' +
-        '<div class="study-list-item-meta"><span translate="no">' + studyEsc(item.study_id) + '</span><span>' +
+        '<div class="study-list-item-meta"><span translate="no" title="' + studyEsc(item.study_id) + '">' + studyEsc(item.study_id) + '</span><span title="' + studyEsc(MODE_LABELS[item.topology_mode] || item.topology_mode || "A/B/N") + '">' +
         studyEsc(MODE_LABELS[item.topology_mode] || item.topology_mode || "A/B/N") + '</span></div></button>';
     }).join("");
   }

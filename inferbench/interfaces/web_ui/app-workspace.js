@@ -391,10 +391,14 @@ function renderOverview() {
     const cards = Number.isFinite(Number(n.card_count)) ? Math.max(0, Number(n.card_count)) : 0;
     const detail = [vendorLabel(n.vendor), caps.card_model, n.card_count !== undefined ? n.card_count + " 卡" : ""].filter(Boolean).join(" · ");
     const pipsCount = Math.min(8, Math.max(0, cards));
-    const pips = pipsCount > 0
-      ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + '</span>'
+    const nh = typeof ibEvaluateNodeHealth === "function" ? ibEvaluateNodeHealth(n) : null;
+    const hCls = nh ? (nh.level === "danger" ? " is-health-danger" : (nh.level === "warn" ? " is-health-warn" : (nh.level === "ok" ? " is-health-ok" : ""))) : "";
+    const hTag = nh && (nh.level === "danger" || nh.level === "warn") ? ('<em class="' + (nh.level === "danger" ? "is-danger" : "is-warn") + '">' + (nh.level === "danger" ? "告警" : "预警") + '</em>') : "";
+    const hTip = nh && nh.reasons.length ? (' title="' + esc(nh.reasons.join(" · ")) + '"') : "";
+    const pips = (pipsCount > 0 || hTag)
+      ? '<span class="overview-node-pips" aria-hidden="true">' + Array.from({ length: pipsCount }, () => '<i></i>').join("") + (cards > 8 ? '<em>+' + (cards - 8) + '</em>' : '') + hTag + '</span>'
       : '';
-    return '<button class="overview-node' + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '">' +
+    return '<button class="overview-node' + hCls + (st === "online" ? "" : " is-offline") + '" type="button" data-overview-node="' + esc(n.node_id) + '"' + hTip + '>' +
       '<span class="overview-node-head"><span class="overview-node-id" title="' + esc(n.node_id) + '">' + esc(n.node_id) + '</span>' + nodeBadge(st) + '</span>' +
       '<span class="overview-node-meta" title="' + esc(detail) + '">' + esc(detail) + '</span>' +
       pips +
