@@ -154,13 +154,15 @@ function studyParseYamlSubset(text) {
   return parseBlock(0, lines[0].search(/\S/)).value;
 }
 
+function studyNormalizeBundle(data) { if (!data || typeof data !== "object") return data; const merged = Object.assign({}, (data.study && typeof data.study === "object") ? data.study : data); ["tracks", "waves", "arms", "arm_runs", "waivers"].forEach((k) => { if (!Array.isArray(merged[k]) && Array.isArray(data[k])) merged[k] = data[k]; }); return merged; } // GET /v1/studies/{id} is a flat StudyBundle; merge sibling collections into the study.
+
 function studyCollectArms(study) {
   const arms = [];
   ((study && Array.isArray(study.tracks)) ? study.tracks : []).forEach((tr) => {
     const tName = tr.name || tr.track_id || "default";
     (tr.waves || []).forEach((w) => (w.arms || []).forEach((a) => arms.push(Object.assign({}, a, { _track: tName, _waveNo: w.wave_no || 1 }))));
   });
-  return arms;
+  return arms.length ? arms : ((study && Array.isArray(study.arms)) ? study.arms.map((a) => Object.assign({}, a, { _track: a.track_id || "default", _waveNo: a.wave_no || 1 })) : []);
 }
 
 function studyUpdateNavBadge() {
@@ -516,7 +518,7 @@ async function loadStudy(studyId) {
   renderStudyList();
   try {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
-    const study = (data && data.study) ? data.study : data;
+    const study = studyNormalizeBundle(data);
     studyUi.currentStudy = study;
     if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
       await loadStudyScorecard(studyId, true);
@@ -551,7 +553,7 @@ async function studyRunAction(action, payload) {
     let version = Number((studyUi.currentStudy && studyUi.currentStudy.resource_version) || 1);
     if (action !== "validate") {
       const latest = await fetchJson("/v1/studies/" + sid);
-      if (latest && latest.study) { studyUi.currentStudy = latest.study; version = Number(latest.study.resource_version || version); }
+      if (latest && latest.study) { studyUi.currentStudy = studyNormalizeBundle(latest); version = Number(studyUi.currentStudy.resource_version || version); }
     }
     const headers = { "Content-Type": "application/json", "X-Actor": "human", "If-Match": String(version) };
     let url = "", bodyObj = {};

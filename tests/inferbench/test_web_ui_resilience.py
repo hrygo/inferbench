@@ -1628,5 +1628,63 @@ process.stdout.write("OK");
         self.assertEqual(result.stdout, "OK")
 
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_json_import_arms_reach_preflight_dialog(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+const elements = {};
+const requests = [];
+const bundle = {
+  study: { study_id: "STU-JSON-1", name: "json-import", status: "DRAFT", resource_version: 3, owner_name: "alice" },
+  tracks: [{ track_id: "exploration", name: "exploration" }],
+  waves: [{ wave_no: 1, track_id: "exploration" }],
+  arms: ["A0", "B1", "B2", "B3"].map((id, i) => ({ arm_id: id, label: id, role: i === 0 ? "control" : "challenger", track_id: "exploration", wave_no: 1 })),
+  arm_runs: [],
+  waivers: [],
+};
+const context = {
+  console,
+  $: (id) => elements[id] || (elements[id] = { id, hidden: true, open: false, innerHTML: "", textContent: "", className: "", value: "", dataset: {}, showModal() { this.open = true; } }),
+  fetchJson: async (url, opts) => {
+    requests.push({ url, method: opts ? opts.method : "GET" });
+    return opts ? { ok: true } : JSON.parse(JSON.stringify(bundle));
+  },
+  studySetMessage() {},
+  studyErrMsg: (err) => String(err && err.message),
+  loadStudies: async () => {},
+};
+vm.createContext(context);
+vm.runInContext(js, context, { filename: process.argv[2] });
+vm.runInContext("renderStudyList = () => {}; renderStudyDetail = () => {};", context);
+(async () => {
+  await vm.runInContext(`(async () => {
+    await loadStudy("STU-JSON-1");
+    if (studyUi.current !== "STU-JSON-1") throw new Error("study not selected");
+    if (studyCollectArms(studyUi.currentStudy).length !== 4) throw new Error("loaded study lost arms: " + studyCollectArms(studyUi.currentStudy).length);
+    openStudyActionModal("preflight");
+    const html = $("study-action-fields").innerHTML;
+    if (!html.includes('<select name="arm">')) throw new Error("preflight arm select missing");
+    for (const id of ["A0", "B1", "B2", "B3"]) {
+      if (!html.includes('<option value="' + id + '"')) throw new Error("preflight arm option missing: " + id);
+    }
+    await studyRunAction("preflight", { arm: "B1", dry_run: true, node_ids: [] });
+    if (studyCollectArms(studyUi.currentStudy).length !== 4) throw new Error("arms lost after action refresh");
+  })()`, context);
+  const post = requests.find((r) => r.method === "POST");
+  if (!post) throw new Error("preflight POST was not issued");
+  if (post.url !== "/v1/studies/STU-JSON-1/arms/B1/preflight?dry_run=true") throw new Error("unexpected preflight url: " + post.url);
+  process.stdout.write("OK");
+})().catch((err) => {
+  process.stderr.write(String(err && err.stack || err));
+  process.exitCode = 1;
+});
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-studies.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+
 if __name__ == "__main__":
     unittest.main()
