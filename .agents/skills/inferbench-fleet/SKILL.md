@@ -104,6 +104,8 @@ curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent
 
 ## 6. 在线核验与租约保护
 
+- **臂间缓存清理入口**：手工 `POST /v1/services/{service_id}/flush-cache` 与 `POST /v1/nodes/{node_id}/flush-cache` 开放个人 Token，统一归属 `$inferbench-operator`；执行期间自动持有短独占租约（遇活跃运行返回 `409` `ErrorEnvelope`）。
+
 核验每个节点 `GET /v1/nodes` 返回字段（控制面本机 Agent 与所有远程节点都要逐条核对）：
 - `status == "online"`（心跳超 `90s` 自动收敛为 `offline`）
 - `protocol_version` 与控制面一致（`1.0`）

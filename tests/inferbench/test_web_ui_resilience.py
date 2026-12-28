@@ -2662,6 +2662,120 @@ process.stdout.write("OK");
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_cache_cleanup_policy_blueprint_runs_and_services_button(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+const files = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Number, Math, String, Array, Object, Set, Map, JSON, RegExp, Date, encodeURIComponent,
+  esc: (v) => String(v === null || v === undefined ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  iconSvg: () => "",
+  formatDuration: (s) => (s || 0) + "s",
+  formatNumber: (v) => String(v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  parseBoundedInt: (el, d, min, max) => {
+    const n = el && el.value !== "" ? parseInt(el.value, 10) : d;
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : d;
+  },
+  parseOptionalBoundedNumber: () => null,
+  DEFAULT_EXECUTION_POLICY: { failure_policy: "fail_fast", max_stage_retries: 1, transient_retry_max: 2, circuit_breaker_threshold: 10, warmup_requests: 0, worker_processes: 1 },
+  INTENSITY_SCALES: { balanced: 1.0 },
+  SOAK_DUR_LABELS: {},
+  STAGE_METRICS: [],
+  catalogCache: { atoms: [], recipes: [] },
+  state: { nodes: [], atomOverrides: {}, selectedNode: "", loadMode: "remote" },
+  SVC_STATE: { items: [{ service_id: "svc-1", display_name: "Svc 1", source: "composite", target_kind: "direct", entry_urls: ["http://203.0.113.10:8000"], models: ["m1"], members: [], status: "online" }], filter: "all", loaded: true },
+  ui: {
+    polCacheCleanupMode: { value: "off" },
+    polCacheCleanupFailure: { value: "fail_fast" },
+    polCacheCleanupVerify: { checked: false },
+    polCacheCleanupCooldown: { value: "0" },
+  },
+  isAdmin: () => false,
+  formatBoundedList: (arr) => ({ text: arr.join(", "), fullText: arr.join(", ") }),
+  cleanCatalogTitle: (t) => String(t || ""),
+  renderErrorCallout: () => "",
+  parseErrorEnvelope: () => null,
+  renderStageGateChecks: () => "",
+  runStageDisplayForCard: (s) => ({ title: s.stage_name, rawName: s.stage_name, renamed: false, tooltip: "" }),
+  runStageTitleHtml: (d) => d.title,
+  detailStageKey: (s, i) => "st:" + (s.stage_name || i),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (k, v) => String(v),
+  findPlanStage: () => null,
+  gateTone: () => "completed",
+  document: { getElementById: () => null, querySelectorAll: () => [] },
+};
+vm.createContext(context);
+vm.runInContext(
+  files + "\n;globalThis.__cc = { readExecutionPolicy, groupBlueprintStages, renderBlueprintGroupItems, shouldShowBlueprintCleanup, buildRunDetailStageCards, renderCacheCleanupBar };",
+  context,
+);
+const cc = context.__cc;
+
+// 1) readExecutionPolicy keeps fail_fast & verify_metrics=false even when mode=off and cooldown=0.
+const pol = cc.readExecutionPolicy();
+check(pol.cache_cleanup_mode === "off", "expected mode=off");
+check(pol.cache_cleanup_on_failure === "fail_fast", "fail_fast dropped when mode=off");
+check(pol.cache_cleanup_verify_metrics === false, "verify_metrics=false dropped when mode=off");
+
+// 2) Blueprint dividers for between_atoms / between_stages / before_cold_stage, and dedup after explicit cache_cleanup.
+const s1 = { seq_no: 1, stage_name: "01_smoke", atom_id: "baseline_smoke", atom_title: "Smoke", profile: "smoke", engine: "httpx" };
+const s2 = { seq_no: 2, stage_name: "02_cold", atom_id: "prefix_cold_warm_pair", atom_title: "ColdWarm", profile: "prefix_cold", engine: "httpx", extra_params: { phase: "cold" } };
+const s3 = { seq_no: 3, stage_name: "03_warm", atom_id: "prefix_cold_warm_pair", atom_title: "ColdWarm", profile: "prefix_warm", engine: "httpx", extra_params: { phase: "warm" } };
+const sClean = { seq_no: 2, stage_name: "02_cache_cleanup", atom_id: "cache_cleanup", atom_title: "Cleanup", profile: "cache_cleanup", engine: "httpx" };
+
+const gAtoms = cc.groupBlueprintStages([s1, s2, s3], new Map());
+const htmlAtoms = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "between_atoms", cache_cleanup_cooldown_sec: 5 }, prevStageRef: { stage: null } });
+check((htmlAtoms.match(/bp-cleanup-divider/g) || []).length === 1, "between_atoms should emit 1 divider: " + htmlAtoms);
+
+const htmlStages = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "between_stages" }, prevStageRef: { stage: null } });
+check((htmlStages.match(/bp-cleanup-divider/g) || []).length === 2, "between_stages should emit 2 dividers: " + htmlStages);
+
+const htmlCold = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "before_cold_stage" }, prevStageRef: { stage: null } });
+check((htmlCold.match(/bp-cleanup-divider/g) || []).length === 1, "before_cold_stage should emit 1 divider: " + htmlCold);
+
+check(!cc.shouldShowBlueprintCleanup({ cache_cleanup_mode: "between_atoms" }, sClean, s2), "must skip auto-cleanup right after explicit cache_cleanup atom");
+
+// 3) buildRunDetailStageCards yields separate single-root data-stage-key cards and trailing failed cleanup bars.
+const cards = cc.buildRunDetailStageCards(
+  [{ stage_name: "01_smoke", status: "COMPLETED", seq_no: 1 }],
+  [],
+  { ttft: 0, tps: 0 },
+  { cache_cleanups: [{ trigger: "between_atoms", status: "failed", before_stage: "02_cold", total_duration_sec: 0.5, results: [] }] },
+  false,
+);
+check(cards.length === 2, "expected stage card + trailing cleanup card, got " + cards.length);
+check(cards[0].key === "1|01_smoke", "first card should be stage 01_smoke, got " + cards[0].key);
+check(cards[1].key === "cleanup:0" && cards[1].html.includes('data-stage-key="cleanup:0"'), "second card should be standalone cleanup bar with data-stage-key");
+
+const emptyStageCards = cc.buildRunDetailStageCards(
+  [],
+  [],
+  { ttft: 0, tps: 0 },
+  { cache_cleanups: [{ trigger: "before_cold_stage", status: "failed", before_stage: "01_cold", total_duration_sec: 0.2, results: [] }] },
+  false,
+);
+check(emptyStageCards.length === 1 && emptyStageCards[0].html.includes("01_cold"), "failed cleanup before stage 0 should still render");
+
+// 4) app-services.js includes flush-cache action button.
+const svcSrc = fs.readFileSync(process.argv[process.argv.length - 1], "utf8");
+check(svcSrc.includes("data-svc-flush-cache="), "app-services.js missing data-svc-flush-cache button");
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-blueprint.js",
+            _WEB_UI / "app-compose-helpers.js",
+            _WEB_UI / "app-runs-helpers.js",
+            _WEB_UI / "app-services.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()

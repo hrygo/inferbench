@@ -348,7 +348,7 @@ class TestAgentSkillsSync(unittest.TestCase):
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         plan_tool = next(t for t in contract["tools"] if t["name"] == "plan_experiment")
         enum = plan_tool["input_schema"]["properties"]["stages"]["items"]["properties"]["profile"]["enum"]
-        self.assertEqual(set(enum), set(BUILTIN_PROFILES) | {"env_probe"})
+        self.assertEqual(set(enum), set(BUILTIN_PROFILES) | {"env_probe", "cache_cleanup"})
 
         compose_tool = next(t for t in contract["tools"] if t["name"] == "compose_experiment")
         recipe_enum = compose_tool["input_schema"]["properties"]["recipe_id"]["enum"]
@@ -362,9 +362,9 @@ class TestAgentSkillsSync(unittest.TestCase):
     def test_agent_first_full_route_and_cli_parity(self) -> None:
         contract = json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))
         all_tools = list(contract["tools"]) + list(contract.get("node_deploy_tools", []))
-        self.assertEqual(len(contract["tools"]), 101)
+        self.assertEqual(len(contract["tools"]), 103)
         self.assertEqual(len(contract.get("node_deploy_tools", [])), 10)
-        self.assertEqual(len(all_tools), 111)
+        self.assertEqual(len(all_tools), 113)
         self.assertNotIn("cli_wrapper", contract)
         self.assertEqual(_api_subcommand_names(), set())
 
@@ -714,9 +714,9 @@ class TestAgentSkillsSync(unittest.TestCase):
             self.assertIn(f"`{tool['name']}`", overview, f"overview missing tool: {tool['name']}")
 
         svg_text = (REPO_ROOT / "docs" / "assets" / "agent-skills-map.svg").read_text(encoding="utf-8")
-        for req in ("111 项", "25 原子", "8 配方", "analysis(2)"):
+        for req in ("113 项", "26 原子", "8 配方", "analysis(2)"):
             self.assertIn(req, svg_text, f"agent-skills-map.svg missing {req!r}")
-        for stale in ("87 项", "19 原子", "7 配方"):
+        for stale in ("87 项", "111 项", "19 原子", "25 原子", "7 配方"):
             self.assertNotIn(stale, svg_text, f"agent-skills-map.svg still has {stale!r}")
 
     def test_skill_docs_and_yaml_utf8_lf_and_openai_yaml_complete(self) -> None:

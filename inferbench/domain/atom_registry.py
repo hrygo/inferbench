@@ -35,6 +35,12 @@ _DECLARATIONS: tuple[AtomDeclaration, ...] = (
         required_traffic_patterns=("node_agent_probe",),
     ),
     AtomDeclaration(
+        atom_id="cache_cleanup",
+        primary_profile="cache_cleanup",
+        routing_sensitivity="functional_only",
+        required_traffic_patterns=("engine_cache_cleanup",),
+    ),
+    AtomDeclaration(
         atom_id="baseline_smoke",
         primary_profile="smoke",
         routing_sensitivity="functional_only",

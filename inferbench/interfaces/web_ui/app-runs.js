@@ -442,10 +442,12 @@ function renderDetail(data) {
   if (typeof renderDetailObserve === "function") renderDetailObserve(expId, statusUp, latestRun, summary, stages, planStages, liveSnap);
 
   const summaryErrorHtml = summary.error ? renderErrorCallout("运行失败", summary.error) : "";
+  const hasAutoCleanups = Array.isArray(summary.cache_cleanups)
+    && summary.cache_cleanups.some((c) => c && c.trigger !== "stage_atom");
   let stageCards = [];
   let stageToolbarSummary = "";
   let fallbackStagesHtml = "";
-  if (stages.length) {
+  if (stages.length || hasAutoCleanups) {
     const maxVals = {
       ttft: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.ttft_p95_ms) || 0)),
       tps: Math.max(0, ...stages.map((s) => Number(s.metrics && s.metrics.agg_output_tps) || 0))
@@ -465,15 +467,23 @@ function renderDetail(data) {
       ].filter(Boolean);
       stageToolbarSummary = bits.join(" · ");
     }
-    stageCards = stages.map((st, idx) => {
-      const key = detailStageKey(st, idx);
-      return { key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) };
-    });
+    stageCards = typeof buildRunDetailStageCards === "function"
+      ? buildRunDetailStageCards(stages, planStages, maxVals, summary, collapsible)
+      : stages.map((st, idx) => {
+          const key = detailStageKey(st, idx);
+          return { key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) };
+        });
   } else {
     const fallbackBlocks = summaryErrorHtml ? [summaryErrorHtml] : [];
     if (!latestRun && planStages.length) {
       const planGroups = groupBlueprintStages(planStages, blueprintAtomMap());
-      const planOpts = { editable: false, includeNode: true, seenAtoms: new Set() };
+      const planOpts = {
+        editable: false,
+        includeNode: true,
+        cleanupPolicy: (plan && plan.execution_policy) || {},
+        seenAtoms: new Set(),
+        prevStageRef: { stage: null }
+      };
       const maxGroups = 8;
       const headGroups = planGroups.slice(0, maxGroups);
       const restGroups = planGroups.slice(maxGroups);

@@ -114,6 +114,59 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
+function renderCacheCleanupBar(rec, opts) {
+  if (!rec || typeof rec !== "object") return "";
+  const options = opts && typeof opts === "object" ? opts : {};
+  const st = String(rec.status || "ok").toLowerCase();
+  const tone = st === "ok" ? "completed" : (st === "unsupported" ? "draft" : "failed");
+  const label = st === "ok" ? "已清空" : (st === "unsupported" ? "引擎不支持（已降级）" : "清理失败");
+  const beforeStage = rec.before_stage ? (" · 阶段 " + String(rec.before_stage) + " 前") : "";
+  const eps = Array.isArray(rec.results) ? rec.results : [];
+  const epBits = eps.slice(0, 4).map((e) => {
+    const before = e.evictable_tokens_before;
+    const after = e.evictable_tokens_after;
+    const tok = before !== null && before !== undefined && after !== null && after !== undefined
+      ? (" · evictable " + before + "→" + after)
+      : (e.http_status ? (" · HTTP " + e.http_status) : "");
+    return String(e.engine || "engine") + " " + String(e.endpoint_path || "") + tok;
+  });
+  const cd = Number(rec.cooldown_applied_sec || 0) > 0 ? (" · 冷却 " + formatDuration(rec.cooldown_applied_sec)) : "";
+  const keyAttr = options.stageKey ? (' data-stage-key="' + esc(options.stageKey) + '"') : "";
+  return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '"' + keyAttr + '>' +
+    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + esc(beforeStage) + '</strong>' +
+    '<span class="badge badge--' + esc(tone) + '">' + esc(st.toUpperCase()) + ' · ' + esc(formatDuration(rec.total_duration_sec)) + '</span></div>' +
+    '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : (rec.reason || rec.trigger || "")) + cd) + '</div>' +
+  '</div>';
+}
+
+function buildRunDetailStageCards(stages, planStages, maxVals, summary, collapsible) {
+  const autoCleanups = summary && Array.isArray(summary.cache_cleanups)
+    ? summary.cache_cleanups.filter((c) => c && c.trigger !== "stage_atom")
+    : [];
+  const shownCleanups = new Set();
+  const cards = [];
+  (Array.isArray(stages) ? stages : []).forEach((st, idx) => {
+    const sname = String(st.stage_name || "");
+    autoCleanups.forEach((c, cIdx) => {
+      if (!shownCleanups.has(cIdx) && String(c.before_stage || "") === sname) {
+        shownCleanups.add(cIdx);
+        const cKey = "cleanup:" + cIdx;
+        cards.push({ key: cKey, html: renderCacheCleanupBar(c, { stageKey: cKey }) });
+      }
+    });
+    const key = detailStageKey(st, idx);
+    cards.push({ key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) });
+  });
+  autoCleanups.forEach((c, cIdx) => {
+    if (!shownCleanups.has(cIdx)) {
+      shownCleanups.add(cIdx);
+      const cKey = "cleanup:" + cIdx;
+      cards.push({ key: cKey, html: renderCacheCleanupBar(c, { stageKey: cKey }) });
+    }
+  });
+  return cards;
+}
+
 function renderStageCard(stage, planStage, maxVals, opts) {
   const options = opts || {};
   const st = String(stage.status || "UNKNOWN");
@@ -154,8 +207,11 @@ function renderStageCard(stage, planStage, maxVals, opts) {
   const gateHtml = stage.gate_verdict
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
+  const stageCleanup = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.cache_cleanup : null;
+  const cleanupHtml = stageCleanup ? renderCacheCleanupBar(stageCleanup) : "";
   const bodyHtml =
     '<p class="stage-sub">' + rawSubPrefix + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
+    cleanupHtml +
     gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
     '<dl class="stage-metric-grid">' + metricHtml + '</dl>';

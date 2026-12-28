@@ -20,7 +20,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 | Day-0 选包与安装、控制面原地升级与回滚：Linux 双架构 canonical 统一 `inferbench-installer-*`（每包内嵌另一架构完整 Agent，支持 `all`/`control`/`agent`）、完整独立 `inferbench-agent-*`、`/v1/system/platform-upgrade`、wheel/sdist、源码开发环境、非 root/自定义目录、容器/K8s 托管、`dsh-client.env`、`doctor --strict` | `$inferbench-init` | `inferbench doctor --strict` 6/6 + `GET /v1/health` + 两架构种子 `GET /v1/nodes/agent-packages` 均非空；非完整形态按技能内验收表执行 |
 | 异构/单节点纳管：Control 自动预置 x86_64+aarch64 完整 Agent 的 `agent-packages`、必要时替换种子、SSH 预检、`deploy-agent`、`bootstrap` 单行命令、心跳/时钟漂移、S0 预检、租约与删节点 | `$inferbench-fleet` | `package_name` 匹配目标架构且 `agent_verified=true`；`GET /v1/nodes` 中目标节点 `status == "online"` 且 `clock_skew_ms < 100`，本机 `doctor --strict` PASS |
 | Apple Silicon macOS 离线分析包解压、边界确认、本机 Docker Desktop K8s 仿真宿主 | `$inferbench-init`（包初始化）+ `$inferbench-analysis`（分析流程） | `./bin/inferbench --version` + `analyze` / `warehouse` 冒烟；仿真按 `deploy/k8s/` 验收 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile / 25 原子 / 8 配方 / 5 预设、离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
+| `remote`/`local_agent` × 四引擎选型、24 Profile / 26 原子 / 8 配方 / 5 预设、臂间缓存清理与离线输入边界 | `$inferbench-loadgen` | 产出可 `plan` 的规格与 `warnings` |
 | 已有实验导出快照的事后诊断：逐请求 trace 并发/吞吐/延迟口径复核、warmup/intensity/goodput 核对与 ErrorEnvelope/外部引擎失败归因 | `$inferbench-loadgen`（指标口径）+ `$inferbench-qa`（失败分诊）；需入库/判分时加 `$inferbench-analysis` | 先复算 trace 口径与失败分层，输出脱敏证据表（客户端 in-flight/请求错误 + 服务端 running/queue）与口径复算结果 |
 | 多臂 A/B/N 对照实验（Study）：从实验想法或完整实验方案 Markdown 交互式追问并创建 Study、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `$inferbench-study` | 通过 `study-validate` 的 DRAFT Study 或完整记分卡/采纳结论 |
 | 集群总览、单卡矩阵、历史降采样遥测、滑动窗口曲线、脱敏进程指纹、采样器与告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比 | `$inferbench-observability` | 实时指标/事件核对结论或隔离离线镜像分析/对比报告 |
@@ -52,7 +52,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<node_id>/models"
    ```
-3. **复用优先规划**（25 个内置原子实验 / 11 大类 / 8 套场景配方 / 5 套预设）：
+3. **复用优先规划**（26 个内置原子实验 / 11 大类 / 8 套场景配方 / 5 套预设）：
    ```bash
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/catalog/atoms"
    curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
@@ -82,6 +82,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
     "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"
   ```
 - **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、镜像导出查询、Upload-Once 导入 `POST /v1/mirrors/import/stage` + `/import/commit`）均见包内 `tool_contract.json`。
+- **臂间独立清理缓存（个人 Token 可用，短独占租约保护）**：`POST /v1/services/<service_id>/flush-cache` 与 `POST /v1/nodes/<node_id>/flush-cache`（`cooldown_sec <= 30`、`timeout_sec <= 60`；执行期间自动持有短独占租约，遇活跃运行返回 `409` `ErrorEnvelope`；PD/Router 复合服务默认调用 `effective_entry_urls()`，若 router 未转发 `/flush_cache` 请显式传 `target_urls`）。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
@@ -103,4 +104,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 - 端到端无 UI 场景剧本与 9 视图 Web UI（含 `#offline`）↔ HTTP API 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 111 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 113 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
