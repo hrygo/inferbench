@@ -89,8 +89,13 @@ async function loadRecentLocalExportsForStage() {
     box.innerHTML = items.slice(0, 6).map((ex) => {
       const eid = String(ex.export_id || "");
       const lbl = ex.bundle_label || ex.filename || eid;
+      const rawTs = ex.updated_at || ex.started_at || "";
+      const tsTxt = rawTs ? (typeof formatDateTime === "function" ? formatDateTime(rawTs) : String(rawTs).replace("T", " ").slice(0, 16)) : "";
+      const sCnt = Number((ex.counts && ex.counts.studies) || ex.study_count || 0);
+      const sz = typeof formatMirrorBytes === "function" ? formatMirrorBytes(ex.archive_bytes || ex.size_bytes) : "";
+      const meta = [eid, sz, tsTxt, sCnt > 0 ? ("含 " + sCnt + " 个对照实验") : ""].filter(Boolean).join(" · ");
       return '<div class="offline-batch-row"><div class="offline-batch-main"><strong>' + _offEsc(lbl) + '</strong>' +
-        '<span><code translate="no">' + _offEsc(eid) + '</code> · ' + _offEsc(typeof _offFmtBytes === "function" ? _offFmtBytes(ex.archive_bytes || ex.size_bytes) : "") + '</span></div>' +
+        '<span><code translate="no">' + _offEsc(meta) + '</code></span></div>' +
         '<button type="button" class="btn btn--secondary btn--small" data-stage-export-id="' + _offEsc(eid) + '">一键暂存</button></div>';
     }).join("");
   } catch (_) {
@@ -133,6 +138,13 @@ function wireOfflineStudiesUi() {
     if (tog) { const row = $(tog.dataset.toggleDetail); if (row) row.hidden = !row.hidden; return; }
     const stageBtn = el.closest("[data-stage-export-id]");
     if (stageBtn) { void stageMirrorFromExportId(stageBtn.getAttribute("data-stage-export-id")); return; }
+    const quickBtn = el.closest("[data-quick-stage-import]");
+    if (quickBtn) {
+      const qid = quickBtn.getAttribute("data-quick-stage-import") || "";
+      if (typeof setOfflineTab === "function") setOfflineTab("import");
+      if (qid) void stageMirrorFromExportId(qid);
+      return;
+    }
     if (el.closest('[data-offline-tab="import"]')) { void loadRecentLocalExportsForStage(); }
   });
   const refreshBtn = $("btn-refresh");
@@ -157,6 +169,18 @@ async function handleOfflineCommitSuccess(res) {
   if (hasStudies && typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("studies");
 }
 
+function renderOfflineExportDone(statusEl, rec, exportId) {
+  const eid = String(exportId || (rec && rec.export_id) || "");
+  const name = (rec && rec.filename) || eid;
+  const sz = (rec && rec.size_bytes && typeof formatMirrorBytes === "function") ? (" (" + formatMirrorBytes(rec.size_bytes) + ")") : "";
+  if (statusEl) {
+    statusEl.innerHTML = '<span class="offline-export-done"><span>导出完成：<strong>' + _offEsc(name + sz) + '</strong></span>' +
+      (eid ? (' <button type="button" class="btn btn--primary btn--small" data-quick-stage-import="' + _offEsc(eid) + '">直接暂存并导入分析</button>') : '') + '</span>';
+  }
+  if (typeof loadOfflineHistory === "function") void loadOfflineHistory();
+  void loadRecentLocalExportsForStage();
+}
+
 if (typeof window !== "undefined") {
-  Object.assign(window, { loadOfflineStudiesView, loadOfflineStudyDetail, loadRecentLocalExportsForStage, stageMirrorFromExportId, wireOfflineStudiesUi, handleOfflineCommitSuccess });
+  Object.assign(window, { loadOfflineStudiesView, loadOfflineStudyDetail, loadRecentLocalExportsForStage, stageMirrorFromExportId, wireOfflineStudiesUi, handleOfflineCommitSuccess, renderOfflineExportDone });
 }

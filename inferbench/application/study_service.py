@@ -629,18 +629,21 @@ class StudyService:
             raise KeyError(track_ref)
         if not winner_arm_refs:
             raise ValueError("winner_arm_refs is required")
-        ids: list[str] = []
+        ids, live_rows = [], None
         for ref in winner_arm_refs:
             arm = bundle.find_arm(ref)
             if arm is None:
                 raise KeyError(ref)
-            if arm.status != ArmStatus.COMPLETED or arm.verdict not in (ArmVerdict.PASS_GREEN, ArmVerdict.PASS_YELLOW):
-                raise ValueError(f"arm {arm.label} is not compliant: {arm.verdict.value}")
             detail = arm.verdict_detail or {}
             score_row = detail.get("scorecard") if isinstance(detail.get("scorecard"), Mapping) else {}
-            if score_row.get("auto_promotable") is False or score_row.get("comparability") == "UNKNOWN_LEGACY":
-                raise ValueError(f"arm {arm.label} is comparability-blocked (UNKNOWN_LEGACY) and not auto-promotable")
-            if detail.get("comparability") == "UNKNOWN_LEGACY":
+            eff_verdict, eff_comp = arm.verdict.value, (score_row.get("comparability") or detail.get("comparability"))
+            if arm.status == ArmStatus.COMPLETED and arm.verdict == ArmVerdict.PENDING:
+                live_rows = live_rows if live_rows is not None else {r["arm_id"]: r for r in (self.scorecard(study_id).get("rows") or [])}
+                lr = live_rows.get(arm.arm_id) or {}
+                eff_verdict, eff_comp = str(lr.get("verdict") or eff_verdict), lr.get("comparability") or eff_comp
+            if arm.status != ArmStatus.COMPLETED or eff_verdict not in ("PASS_GREEN", "PASS_YELLOW"):
+                raise ValueError(f"arm {arm.label} is not compliant: {eff_verdict}")
+            if score_row.get("auto_promotable") is False or eff_comp == "UNKNOWN_LEGACY":
                 raise ValueError(f"arm {arm.label} is comparability-blocked (UNKNOWN_LEGACY) and not auto-promotable")
             in_track = any(
                 w.wave_id == arm.wave_id and w.track_id == track.track_id for w in bundle.waves

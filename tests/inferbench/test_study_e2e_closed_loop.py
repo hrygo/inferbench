@@ -504,8 +504,24 @@ def test_replicates_3_ignores_concurrent_advance_without_double_dispatch(tmp_pat
         assert not any(r.is_active for r in runs)
         card = client.get("/v1/studies/STU-REPS-RACE/scorecard", headers=h).json()
         assert card["rows"][0]["replicas"] == 3, card
+        assert card["rows"][0]["verdict"] == "PASS_GREEN", card["rows"][0]
+        assert card["pareto_views"][0]["points"][0]["frontier"] is True, card["pareto_views"]
         ci = card["rows"][0].get("ci") or {}
         assert any(v.get("method") == "replicate_bootstrap_95" or v.get("tier") == "replicate_bootstrap_95" for v in ci.values() if isinstance(v, dict)), ci
+        # Stage filter extracts matching stage metrics cleanly instead of returning empty INCOMPARABLE.
+        sc_stage = client.get("/v1/studies/STU-REPS-RACE/scorecard?stage_filter=baseline_smoke", headers=h).json()
+        assert sc_stage["rows"][0]["replicas"] == 3 and sc_stage["rows"][0]["verdict"] == "PASS_GREEN", sc_stage
+        # select-winner accepts PASS_GREEN arm cleanly.
+        sel_res = client.post(
+            "/v1/studies/STU-REPS-RACE/tracks/T/select-winner",
+            headers={**h, "If-Match": str(done.study.resource_version)},
+            json={"winner_arm_refs": ["A0"], "reason": "verified winner"},
+        )
+        assert sel_res.status_code == 200, sel_res.text
+        # Export listing sorts newest-first with non-empty updated_at.
+        e1 = client.post("/v1/mirrors/export", headers=h, json={"mode": "studies", "study_ids": ["STU-REPS-RACE"]}).json()
+        listed = client.get("/v1/mirrors?kind=export&limit=5", headers=h).json()["items"]
+        assert listed and listed[0]["export_id"] == e1["export_id"] and listed[0]["updated_at"], listed
     finally:
         svc.shutdown()
         srv.shutdown()

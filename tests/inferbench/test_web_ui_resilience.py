@@ -1692,7 +1692,21 @@ vm.runInContext(`
   if (!studyCanMutate({ owner_name: "alice" })) throw new Error("owner should be able to mutate own study");
   if (studyCanMutate({ owner_name: "bob" })) throw new Error("non-owner should not mutate other user's study");
   renderStudyCtaBar({ study_id: "STU-1", owner_name: "alice", status: "COMPLETED" });
-  if (!$("study-cta-bar").innerHTML.includes("promote-all")) throw new Error("owner missing promote CTA");
+  const doneHtml = $("study-cta-bar").innerHTML;
+  if (!doneHtml.includes("promote-all")) throw new Error("owner missing promote CTA");
+  ["study-menu-group", '<hr class="study-menu-sep"', "检查方案配置", "归档本地结论快照", "同步至外部发布平台", "未配置"].forEach((s) => {
+    if (!doneHtml.includes(s)) throw new Error("completed menu missing: " + s);
+  });
+  ["Phase 1", "Phase 2", "臂预检", "装配 Finals", "触发 S4", "锁定轨道胜者", 'data-study-modal="abort"', 'data-study-modal="finals"'].forEach((s) => {
+    if (doneHtml.includes(s)) throw new Error("completed menu should not include: " + s);
+  });
+  renderStudyCtaBar({ study_id: "STU-RUN", owner_name: "alice", status: "RUNNING" });
+  const runHtml = $("study-cta-bar").innerHTML;
+  if (!runHtml.includes('data-study-modal="abort"') || !runHtml.includes("中止当前实验")) throw new Error("running menu missing abort");
+  if (!runHtml.includes('data-study-modal="preflight"') || !runHtml.includes("检测服务就绪")) throw new Error("running menu missing preflight");
+  renderStudyCtaBar({ study_id: "STU-MT", owner_name: "alice", status: "COMPLETED", topology_mode: "multi_track_tournament" });
+  const mtHtml = $("study-cta-bar").innerHTML;
+  if (!mtHtml.includes('data-study-modal="finals"') || !mtHtml.includes("发起多轨决赛复测")) throw new Error("multi-track menu missing finals");
   renderStudyCtaBar({ study_id: "STU-2", owner_name: "bob", status: "COMPLETED" });
   if ($("study-cta-bar").innerHTML.includes("promote-all")) throw new Error("non-owner should see read-only CTA");
   setCurrentPrincipal({ name: "admin", role: "admin", is_admin: true });
@@ -2839,6 +2853,155 @@ process.stdout.write("OK");
 
         gate_copy = _rule_body(r"\.study-gate-head > div")
         self.assertIn("min-width: 0", gate_copy)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_create_study_wizard_ux_v2_contracts(self) -> None:
+        html = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+        # Pinned error banner must sit outside scrollable .study-create-body directly above modal-footer.
+        body_match = re.search(
+            r'<div class="modal-body modal-body--canvas study-create-body">(.*)</div>\s*<div id="study-create-error"',
+            html,
+            re.S,
+        )
+        self.assertIsNotNone(body_match, "study-create-error must be pinned outside .study-create-body")
+        self.assertNotIn('id="study-create-error"', body_match.group(1))
+        # Ensure arms section (2) appears before workload section (3) so Arms Builder is above the fold.
+        self.assertLess(html.index('id="sc-arms-list"'), html.index('id="sc-atoms-drawer"'))
+        # Native InferBench modal primitives & 3-tier token fidelity inside #create-study-dialog.
+        dlg_match = re.search(r'<dialog id="create-study-dialog".*?</dialog>', html, re.S)
+        self.assertIsNotNone(dlg_match)
+        dlg_html = dlg_match.group(0)
+        for token_cls in (
+            "modal-emblem",
+            "dialog-close-btn",
+            "modal-tabs-bar",
+            "dialog-tabs",
+            "modal-body--canvas",
+            "modal-footer-meta",
+            "modal-footer-actions",
+            "sr-sync",
+        ):
+            self.assertIn(token_cls, dlg_html, f"#create-study-dialog missing native primitive: {token_cls}")
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        wiz_css = css[css.index(".study-create-dialog {"):css.index(".study-trace-grid {")]
+        for banned in ("font-size: 11px", "font-size: 10.5px", "font-weight: 400"):
+            self.assertNotIn(banned, wiz_css, f"study wizard CSS must use design tokens instead of {banned}")
+
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const makeEl = (id, val = "") => ({
+  id, value: val, hidden: false, open: false, innerHTML: "", textContent: "", dataset: {},
+  classList: {
+    _s: new Set(),
+    add(...c) { c.forEach((x) => this._s.add(x)); },
+    remove(...c) { c.forEach((x) => this._s.delete(x)); },
+    toggle(c, f) { if (f === undefined) { if (this._s.has(c)) this._s.delete(c); else this._s.add(c); } else if (f) this._s.add(c); else this._s.delete(c); },
+    contains(c) { return this._s.has(c); },
+  },
+  setAttribute(k, v) { this[k] = v; },
+  addEventListener() {},
+  focus() {},
+  scrollIntoView() {},
+});
+const els = {
+  "sc-mode": makeEl("sc-mode", "two_arm_ab"),
+  "sc-name": makeEl("sc-name", "ux-v2-test"),
+  "sc-service": makeEl("sc-service", "svc_1"),
+  "sc-service-hint": makeEl("sc-service-hint"),
+  "sc-replicates": makeEl("sc-replicates", "3"),
+  "sc-track": makeEl("sc-track", "exploration"),
+  "sc-alignment": makeEl("sc-alignment", "same_host_serial"),
+  "sc-switch-mode": makeEl("sc-switch-mode", "manual_gate"),
+  "sc-cache-cleanup": Object.assign(makeEl("sc-cache-cleanup"), { checked: true }),
+  "sc-arms-mode-hint": makeEl("sc-arms-mode-hint"),
+  "sc-same-svc-banner": makeEl("sc-same-svc-banner"),
+  "sc-selected-atoms": makeEl("sc-selected-atoms"),
+  "sc-atoms-count": makeEl("sc-atoms-count"),
+  "sc-adv-summary": makeEl("sc-adv-summary"),
+  "sc-plan-summary": makeEl("sc-plan-summary"),
+  "study-create-error": makeEl("study-create-error"),
+  "study-create-visual": makeEl("study-create-visual"),
+  "study-create-aggregate": makeEl("study-create-aggregate"),
+  "study-create-yaml": makeEl("study-create-yaml"),
+  "study-yaml": makeEl("study-yaml"),
+};
+const selectedAtomChip = { dataset: { atom: "baseline_smoke" }, textContent: "基准冒烟测试" };
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set, Map,
+  $: (id) => els[id] || null,
+  document: {
+    getElementById: (id) => els[id] || null,
+    querySelector: () => null,
+    querySelectorAll: (sel) => (sel === "#sc-atoms .study-chip.is-selected" ? [selectedAtomChip] : []),
+  },
+};
+context.window = context;
+vm.createContext(context);
+vm.runInContext(fs.readFileSync(process.argv[2], "utf8"), context, { filename: process.argv[2] });
+const W = context.InferBenchStudyWizard;
+const ui = { createMode: "visual", wizardDirtySource: "form", advTouched: false, aggSelected: {}, services: [{ service_id: "svc_1", display_name: "mock-llm" }], wizardArms: [
+  { label: "A0", role: "control", service_id: "", cli_params_text: "", notes: "", parent_label: "", track_group: "1" },
+  { label: "B0", role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "", track_group: "2" },
+]};
+
+// 1. Mode switch symmetry: two_arm_ab -> multi_arm_matrix (adds B1) -> two_arm_ab (trims unused B1)
+W.syncModeUi("multi_arm_matrix", ui);
+if (ui.wizardArms.length !== 3) throw new Error("matrix should ensure 3 arms");
+W.syncModeUi("two_arm_ab", ui);
+if (ui.wizardArms.length !== 2) throw new Error("switching back to two_arm_ab should trim unused 3rd arm");
+
+// 2. Same-service identical-params pre-submit validation & quick-fill helper
+const badChk = W.validateWizardBeforeSubmit(ui);
+if (badChk.ok || !badChk.message.includes("一键填充")) throw new Error("expected duplicate param rejection");
+W.quickFillSameServiceParams(ui);
+const okChk = W.validateWizardBeforeSubmit(ui);
+if (!okChk.ok) throw new Error("quick-fill should resolve conflict: " + okChk.message);
+
+// 3. OFAT diff badge & multi-track track_group spec generation
+W.syncModeUi("ofat_orthogonal", ui);
+ui.wizardArms[0].cli_params_text = "mode=base, bs=1";
+ui.wizardArms[1].cli_params_text = "mode=opt, bs=1";
+ui.wizardArms[2].cli_params_text = "mode=opt2, bs=2";
+const ofatHtml = W.renderWizardArmsHtml(ui.wizardArms, ui.services, "ofat_orthogonal", "svc_1");
+if (!ofatHtml.includes("单变量 ✓") || !ofatHtml.includes("混杂")) throw new Error("missing OFAT diff badges: " + ofatHtml);
+
+W.syncModeUi("multi_track_tournament", ui);
+ui.wizardArms[0].track_group = "1"; ui.wizardArms[1].track_group = "2"; ui.wizardArms[2].track_group = "2";
+const mtSpec = W.buildSpecFromWizard(ui);
+if (mtSpec.tracks.length !== 3 || mtSpec.tracks[0].waves[0].arms.length !== 1 || mtSpec.tracks[1].waves[0].arms.length !== 2) {
+  throw new Error("multi-track grouping broken: " + JSON.stringify(mtSpec.tracks));
+}
+
+// 4. Tab 2 smart auto-role (A0 control -> B0 challenger) & rich metadata rendering
+W.toggleAggregateRun(ui, "run_1", true, "", "");
+W.toggleAggregateRun(ui, "run_2", true, "", "");
+if (ui.aggSelected.run_1.role !== "control" || ui.aggSelected.run_1.label !== "A0") throw new Error("1st run should auto-assign A0 control");
+if (ui.aggSelected.run_2.role !== "challenger" || ui.aggSelected.run_2.label !== "B0") throw new Error("2nd run should auto-assign B0 challenger");
+const aggHtml = W.renderAggregateRunsHtml([{
+  run_id: "run_1", experiment_name: "exp-1", model: "MockModel", overall_verdict: "PASS",
+  finished_at: "2026-12-28T16:30:00Z", stage_names: ["01_baseline_smoke"],
+  metrics_preview: { agg_output_tps: 23.3, ttft_p95_ms: 2.4, tpot_p95_ms: 10.8 },
+}], ui.aggSelected, "");
+["23.3 tok/s", "TTFT 2.4ms", "TPOT 10.8ms", "12-28 16:30", "通过", "is-picked"].forEach((s) => {
+  if (!aggHtml.includes(s)) throw new Error("agg row missing: " + s);
+});
+
+// 5. Tab 3 YAML template generation, syntax validation & error clear on tab switch
+const tpl = W.buildYamlTemplate("two_arm_ab");
+const yRes = W.validateYamlEditorText(tpl);
+if (!yRes.ok || !yRes.message.includes("2 臂")) throw new Error("YAML template failed validation: " + JSON.stringify(yRes));
+els["study-create-error"].hidden = false;
+els["study-create-error"].textContent = "stale error";
+W.setCreateMode("aggregate", ui);
+if (!els["study-create-error"].hidden || els["study-create-error"].textContent !== "") {
+  throw new Error("tab switch must clear stale error banner");
+}
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-studies-wizard.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
 
 
 if __name__ == "__main__":

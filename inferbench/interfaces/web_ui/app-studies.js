@@ -9,7 +9,7 @@ const studyUi = {
     { label: "A0", role: "control", service_id: "", cli_params_text: "", notes: "", parent_label: "" },
     { label: "B0", role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "" },
   ],
-  pendingAction: null, pendingIdempotency: {}, eventLog: [], busy: false, bound: false, sseTimer: 0,
+  pendingAction: null, pendingIdempotency: {}, eventLog: [], busy: false, bound: false, sseTimer: 0, pollTimer: 0, tickTimer: 0, lastStatusById: {},
 };
 
 const IDEMPOTENT_ACTIONS = new Set([
@@ -115,7 +115,37 @@ function synthesizeBundleEvents(study) {
 function renderStudyStepper(status) { const r = _studyRender(); if (r && $("study-stepper")) $("study-stepper").innerHTML = r.renderStudyStepperHtml(status); }
 function renderStudyCtaBar(study) { const r = _studyRender(); if (r && $("study-cta-bar")) $("study-cta-bar").innerHTML = r.renderStudyCtaBarHtml(study, studyCanMutate(study)); }
 function renderStudyGate(study) { const r = _studyRender(); if (r && $("study-gate")) { const html = r.renderStudyGateHtml(study, studyCanMutate(study), studyUi.services); $("study-gate").hidden = !html; $("study-gate").innerHTML = html; } }
-function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study)); }
+function _studyLiveByExp(expId) { return typeof getLiveExperimentSummary === "function" ? getLiveExperimentSummary(expId) : null; }
+function renderStudyLiveMission() {
+  const el = $("study-live-banner"), r = _studyRender();
+  if (!el || !r || typeof r.renderStudyLiveMissionHtml !== "function") return;
+  const html = r.renderStudyLiveMissionHtml(studyUi.currentStudy, _studyLiveByExp, studyUi.atomCatalog);
+  el.hidden = !html;
+  el.innerHTML = html;
+}
+function syncStudyPolling() {
+  const st = String((studyUi.currentStudy && studyUi.currentStudy.status) || "").toUpperCase();
+  const active = typeof state !== "undefined" && state.view === "studies" && ["PREFLIGHT", "RUNNING", "ANALYZING"].includes(st);
+  if (!active) {
+    if (studyUi.pollTimer) { clearInterval(studyUi.pollTimer); studyUi.pollTimer = 0; }
+    if (studyUi.tickTimer) { clearInterval(studyUi.tickTimer); studyUi.tickTimer = 0; }
+    return;
+  }
+  if (!studyUi.pollTimer) studyUi.pollTimer = setInterval(() => { if (state.view === "studies" && studyUi.current) void loadStudy(studyUi.current); }, 4000);
+  if (!studyUi.tickTimer) studyUi.tickTimer = setInterval(() => {
+    const r = _studyRender();
+    if (!r || typeof r.formatStudyElapsed !== "function") return;
+    document.querySelectorAll("#study-live-banner .study-live-elapsed[data-live-since]").forEach((node) => { node.textContent = "已运行 " + r.formatStudyElapsed(node.dataset.liveSince); });
+  }, 1000);
+}
+function setStudyBusyButtons(busy) {
+  if (busy) {
+    document.querySelectorAll("#study-cta-bar button, #btn-gate-live-reprobe, #btn-gate-approve, #study-action-submit").forEach((b) => { if (b.dataset.origDisabled === undefined) b.dataset.origDisabled = b.disabled ? "1" : "0"; b.disabled = true; });
+  } else {
+    document.querySelectorAll("[data-orig-disabled]").forEach((b) => { b.disabled = b.dataset.origDisabled === "1"; delete b.dataset.origDisabled; });
+  }
+}
+function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study), { liveByExp: _studyLiveByExp, atomCatalog: studyUi.atomCatalog }); }
 function renderStudyParetoSvg(card) { const c = _studyCharts(); if (c && $("study-svg")) $("study-svg").innerHTML = c.renderStudyParetoSvgHtml(card); }
 function renderStudyScorecard(card) {
   const r = _studyRender();
@@ -166,12 +196,15 @@ function renderStudyDetail() {
   }
   renderStudyStepper(study.status);
   renderStudyCtaBar(study);
+  renderStudyLiveMission();
+  syncStudyPolling();
   if (r && $("study-guidance")) {
     const [tone, msg] = r.getStudyGuidance(study);
     const pausedHtml = (typeof r.renderStudyPausedBannerHtml === "function") ? r.renderStudyPausedBannerHtml(study, studyCanMutate(study)) : "";
-    const hideDupGateGuidance = String(study.status || "").toUpperCase() === "WAITING_GATE" && !pausedHtml;
-    $("study-guidance").hidden = hideDupGateGuidance;
-    if (!hideDupGateGuidance) {
+    const stUpper = String(study.status || "").toUpperCase();
+    const hideDupGuidance = ["WAITING_GATE", "PREFLIGHT", "RUNNING", "ANALYZING"].includes(stUpper) && !pausedHtml;
+    $("study-guidance").hidden = hideDupGuidance;
+    if (!hideDupGuidance) {
       $("study-guidance").dataset.tone = tone;
       $("study-guidance").innerHTML = pausedHtml + "<span>" + studyEsc(msg) + "</span>";
     }
@@ -243,7 +276,7 @@ async function inspectArmTrace(arm) {
           '<div><dt>关联实验 ID</dt><dd translate="no">' + studyEsc(a.experiment_id || "尚未创建") + '</dd></div>' +
           '<div><dt>参数差异</dt><dd translate="no">' + studyEsc(Object.keys(a.cli_params || {}).length ? JSON.stringify(a.cli_params) : "无") + '</dd></div>' +
         '</dl>' +
-        (a.experiment_id ? ('<div class="study-trace-actions"><button type="button" class="btn btn--secondary btn--small" data-open-exp="' + studyEsc(a.experiment_id) + '">跳转到 Runs 详情</button></div>') : '') +
+        (a.experiment_id ? ('<div class="study-trace-actions"><button type="button" class="btn btn--secondary btn--small" data-open-exp="' + studyEsc(a.experiment_id) + '">查看压测运行详情</button></div>') : '') +
         (pfHtml ? ('<h4 class="study-subhead">最近预检明细</h4>' + pfHtml) : '') +
         '<h4 class="study-subhead">运行记录 (' + runs.length + ')</h4>' +
         '<div class="study-table-wrap"><table class="study-table"><thead><tr><th>Run ID</th><th>轮次</th><th>类型</th><th>状态</th></tr></thead><tbody>' + (runRows || '<tr><td colspan="4">暂无运行记录</td></tr>') + '</tbody></table></div>' +
@@ -289,6 +322,9 @@ async function loadStudy(studyId) {
   try {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
     const study = normalizeStudyBundle(data);
+    const prevSt = studyUi.lastStatusById[study.study_id] || "";
+    const curSt = String(study.status || "").toUpperCase();
+    studyUi.lastStatusById[study.study_id] = curSt;
     studyUi.currentStudy = study;
     // Sync sidebar item status/version immediately so left list never lags behind detail pane.
     const idx = studyUi.studies.findIndex((s) => s.study_id === study.study_id);
@@ -308,13 +344,20 @@ async function loadStudy(studyId) {
         studyUi.services = Array.isArray(res && res.services) ? res.services : (Array.isArray(res && res.items) ? res.items : []);
       } catch (_) {}
     }
-    if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
+    if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(curSt)) {
       await loadStudyScorecard(studyId, true);
-      if (switched) switchStudyTab("scorecard");
+      if (switched || (["PREFLIGHT", "RUNNING", "ANALYZING"].includes(prevSt) && curSt === "COMPLETED")) {
+        switchStudyTab("scorecard");
+        if (!switched && typeof showToast === "function") showToast("对照实验已完成，记分卡与结论已就绪", "ok");
+      }
     } else {
       studyUi.scorecard = null;
     }
     renderStudyDetail();
+    if (!switched && ["PREFLIGHT", "RUNNING"].includes(prevSt) && curSt === "WAITING_GATE") {
+      if ($("study-gate")) $("study-gate").scrollIntoView({ behavior: "smooth", block: "center" });
+      if (typeof showToast === "function") showToast("当前停在切臂核验门禁，请确认服务配置后放行", "info");
+    }
   } catch (err) {
     studySetMessage("加载 Study 详情失败: " + studyErrMsg(err), "error");
   }
@@ -328,6 +371,8 @@ async function loadStudyScorecard(studyId, silent) {
   const qs = [];
   if (base) qs.push("baseline_arm_ref=" + encodeURIComponent(base));
   if (stg) qs.push("stage_filter=" + encodeURIComponent(stg));
+  const scoreBtn = $("study-score-btn");
+  if (!silent && scoreBtn) { scoreBtn.disabled = true; scoreBtn.textContent = "计算中…"; }
   try {
     if (!silent) studySetMessage("正在计算多臂记分卡…", "info");
     studyUi.scorecard = await fetchJson("/v1/studies/" + encodeURIComponent(sid) + "/scorecard" + (qs.length ? ("?" + qs.join("&")) : ""));
@@ -335,12 +380,15 @@ async function loadStudyScorecard(studyId, silent) {
     if (!silent) studySetMessage("记分卡已更新。", "ok");
   } catch (err) {
     if (!silent) studySetMessage("记分卡计算失败: " + studyErrMsg(err), "error");
+  } finally {
+    if (!silent && scoreBtn) { scoreBtn.disabled = false; scoreBtn.textContent = "重新计算记分卡"; }
   }
 }
 
 async function studyRunAction(action, payload) {
   if (!studyUi.current || studyUi.busy) return;
   studyUi.busy = true;
+  setStudyBusyButtons(true);
   const sid = encodeURIComponent(studyUi.current), p = payload || {};
   try {
     let version = Number((studyUi.currentStudy && studyUi.currentStudy.resource_version) || 1);
@@ -376,26 +424,26 @@ async function studyRunAction(action, payload) {
     delete studyUi.pendingIdempotency[opKey];
     if (action === "validate") {
       const errs = (result && result.errors) || [], warns = (result && result.warnings) || [];
-      studySetMessage(errs.length ? ("校验未通过：" + errs.map((e) => e.message).join("；")) : ("静态校验通过（" + warns.length + " 条提示）"), errs.length ? "error" : "ok");
+      studySetMessage(errs.length ? ("方案配置检查未通过：" + errs.map((e) => e.message).join("；")) : ("方案配置检查通过（" + warns.length + " 条提示）"), errs.length ? "error" : "ok");
     } else if (action === "preflight") {
       const checks = (result && result.checks) || [];
       const bad = checks.filter((c) => !c.passed);
-      studySetMessage(bad.length ? ("预检未通过：" + bad.map((c) => (c.name + " " + (c.code || "") + " " + (c.detail || ""))).join("；")) : ("预检全部通过（" + checks.length + " 项）"), bad.length ? "error" : "ok");
+      studySetMessage(bad.length ? ("服务就绪检测未通过：" + bad.map((c) => (c.name + " " + (c.code || "") + " " + (c.detail || ""))).join("；")) : ("服务就绪检测全部通过（" + checks.length + " 项）"), bad.length ? "error" : "ok");
     } else {
       const doneLabels = {
         confirm: "已启动受控对照实验，调度器正在推进。",
         resume: "门禁复探通过，已放行继续执行。",
-        retry: "已重新排队重试该实验臂。",
-        skip: "已跳过该实验臂并继续推进。",
-        abort: "对照实验已中止，关联租约已释放。",
-        waiver: "已记录可比性豁免。",
-        "select-winner": "已锁定轨道胜出方案。",
-        finals: "已装配 Finals 决赛波次。",
-        s4: "已触发 S4 摸顶验证。",
-        "promote-seal": "已封存本地结论快照。",
-        "promote-publish": "已发布至外部调优门户。",
-        "promote-all": "已完成封存与发布。",
-        rollback: "已回滚至基准配置。",
+        retry: "已重新排队重试该方案臂。",
+        skip: "已跳过该方案臂并继续推进。",
+        abort: "当前实验已中止，关联节点租约已释放。",
+        waiver: "已登记环境差异说明。",
+        "select-winner": "已选定胜出方案。",
+        finals: "已发起多轨决赛复测波次。",
+        s4: "已发起满载压力复核。",
+        "promote-seal": "已归档本地结论快照。",
+        "promote-publish": "已同步至外部发布平台。",
+        "promote-all": "已完成本地归档与外部同步。",
+        rollback: "已撤销发布并回退至基准配置。",
       };
       studySetMessage(doneLabels[action] || "操作已完成。", "ok");
     }
@@ -404,6 +452,7 @@ async function studyRunAction(action, payload) {
     studySetMessage("操作失败：" + studyErrMsg(err), "error");
   } finally {
     studyUi.busy = false;
+    setStudyBusyButtons(false);
   }
 }
 
@@ -417,18 +466,18 @@ function openStudyActionModal(action, preset) {
   const armOpts = arms.map((a) => { const v = a.label || a.arm_id || ""; return '<option value="' + studyEsc(v) + '"' + (v === p.arm ? " selected" : "") + '>' + studyEsc(v) + ' (' + studyEsc(a.role || "arm") + ')</option>'; }).join("");
   const trackOpts = tracks.map((t) => { const v = t.name || t.track_id || "exploration"; return '<option value="' + studyEsc(v) + '"' + (v === p.track ? " selected" : "") + '>' + studyEsc(v) + '</option>'; }).join("") || '<option value="exploration">exploration</option>';
   const specs = {
-    preflight: ["执行臂预检", "校验目标实验臂的推理服务连通性、空闲度与参数指纹。", studyField("实验臂", '<select name="arm">' + armOpts + '</select>') + '<label class="study-inline-field"><input type="checkbox" name="dry_run" checked /> 仅只读探测（零副作用）</label>', false],
-    retry: ["重试实验臂", "重新排队并执行所选失败实验臂。", studyField("实验臂", '<select name="arm">' + armOpts + '</select>') + studyField("原因说明", '<input name="reason" placeholder="填写重试原因" />'), false],
-    skip: ["跳过实验臂", "跳过所选实验臂并继续推进后续波次。", studyField("实验臂", '<select name="arm">' + armOpts + '</select>') + studyField("原因说明", '<input name="reason" placeholder="填写跳过原因" />'), false],
-    waiver: ["记录可比性豁免", "当实验臂存在已知差异时，记录可审计的豁免条目。", studyField("豁免代码", '<select name="code">' + waiverOpts.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("") + '</select>') + studyField("关联臂（可选）", '<select name="arm"><option value="">全局豁免</option>' + armOpts + '</select>') + studyField("审批原因 <em>*</em>", '<input name="reason" required placeholder="说明豁免依据与风险评估" />'), false],
-    "select-winner": ["锁定轨道胜出方案", "确认该轨道的胜出实验臂，作为结论或决赛候选。", studyField("所属轨道", '<select name="track">' + trackOpts + '</select>') + studyField("胜出方案", '<select name="winner">' + armOpts + '</select>') + studyField("终审类型", '<select name="final_verdict_type"><option value="">自动判定</option><option value="SINGLE_WINNER">单一胜出</option><option value="DUAL_POOL_COMPLEMENTARY">双池互补</option><option value="INCONCLUSIVE">结论未决</option></select>') + studyField("裁决说明", '<input name="reason" placeholder="例如：吞吐 +24%，TTFT 满足 SLA" />'), false],
-    finals: ["装配 Finals 决赛阶段", "继承各轨道胜出方案，进入同口径决赛对比。", '<p class="study-muted">确认后将基于当前已锁定的轨道胜者自动装配 Finals 波次。</p>', false],
-    s4: ["触发 S4 摸顶验证", "对指定胜出实验臂触发 S4 满载终审验证。", studyField("目标实验臂", '<select name="arm">' + armOpts + '</select>'), false],
-    "promote-seal": ["封存结论快照（本地 Phase 1）", "将胜出配置与记分卡封存归档至本地证据仓。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已锁定胜者</option>' + armOpts + '</select>') + studyField("回滚基准（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
-    "promote-publish": ["发布至外部调优门户（Phase 2）", "将已封存的胜出配置发布同步。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已锁定胜者</option>' + armOpts + '</select>') + studyField("回滚基准（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
-    "promote-all": ["封存并发布至调优门户", "两阶段封存并发布胜出配置。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已锁定胜者</option>' + armOpts + '</select>') + studyField("回滚基准（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
-    rollback: ["回滚已发布结论", "将已发布配置回滚到采纳前的基准状态。", studyField("原因说明 <em>*</em>", '<input name="reason" required placeholder="请填写回滚原因" />'), true],
-    abort: ["中止对照实验", "立即停止当前实验流程并释放租约。", studyField("原因说明 <em>*</em>", '<input name="reason" required placeholder="请填写中止原因" />'), true],
+    preflight: ["检测服务就绪", "探测目标方案臂所绑定服务的连通性、空闲度与配置指纹。", studyField("目标方案臂", '<select name="arm">' + armOpts + '</select>') + '<label class="study-inline-field"><input type="checkbox" name="dry_run" checked /> 仅只读探测（零副作用）</label>', false],
+    retry: ["重试方案臂", "重新排队并执行所选失败方案臂。", studyField("方案臂", '<select name="arm">' + armOpts + '</select>') + studyField("原因说明", '<input name="reason" placeholder="填写重试原因" />'), false],
+    skip: ["跳过方案臂", "跳过所选方案臂并继续推进后续波次。", studyField("方案臂", '<select name="arm">' + armOpts + '</select>') + studyField("原因说明", '<input name="reason" placeholder="填写跳过原因" />'), false],
+    waiver: ["登记环境差异说明", "当各方案臂存在已知软硬件差异时，记录可追溯的审计说明。", studyField("差异类型", '<select name="code">' + waiverOpts.map(([k, l]) => '<option value="' + k + '">' + l + '</option>').join("") + '</select>') + studyField("关联方案臂（可选）", '<select name="arm"><option value="">全局适用</option>' + armOpts + '</select>') + studyField("说明依据 <em>*</em>", '<input name="reason" required placeholder="说明差异原因与影响评估" />'), false],
+    "select-winner": ["选定胜出方案", "确认当前对照的推荐方案，用于结论归档或后续复测。", studyField("所属轨道", '<select name="track">' + trackOpts + '</select>') + studyField("胜出方案", '<select name="winner">' + armOpts + '</select>') + studyField("结论类型", '<select name="final_verdict_type"><option value="">自动判定</option><option value="SINGLE_WINNER">单一胜出</option><option value="DUAL_POOL_COMPLEMENTARY">双池互补</option><option value="INCONCLUSIVE">性能持平 / 未决</option></select>') + studyField("裁决说明", '<input name="reason" placeholder="例如：吞吐 +24%，TTFT 满足 SLA" />'), false],
+    finals: ["发起多轨决赛复测", "汇总各探索轨的胜出方案，进入同口径决赛对比。", '<p class="study-muted">确认后将基于当前已选定的各轨胜出方案自动生成决赛对比波次。</p>', false],
+    s4: ["追加满载压力复核", "对指定胜出方案追加一轮高负载摸底验证，确认极限吞吐与稳定性。", studyField("目标方案臂", '<select name="arm">' + armOpts + '</select>'), false],
+    "promote-seal": ["归档本地结论快照", "将胜出方案配置与记分卡摘要不可变封存至本地证据仓。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已选定胜出方案</option>' + armOpts + '</select>') + studyField("基线方案（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
+    "promote-publish": ["同步至外部发布平台", "将已归档的胜出方案配置推送同步至外部调优平台。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已选定胜出方案</option>' + armOpts + '</select>') + studyField("基线方案（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
+    "promote-all": ["归档并同步至外部平台", "依次完成本地不可变归档，并将胜出配置同步至外部平台。", studyField("胜出方案（可选）", '<select name="winner"><option value="">自动使用已选定胜出方案</option>' + armOpts + '</select>') + studyField("基线方案（可选）", '<select name="baseline"><option value="">自动识别基准方案</option>' + armOpts + '</select>'), false],
+    rollback: ["撤销已发布结论", "将已同步的外部配置回退到采纳前的基准状态。", studyField("撤销原因 <em>*</em>", '<input name="reason" required placeholder="请填写撤销与回退原因" />'), true],
+    abort: ["中止当前实验", "立即停止当前实验流程并释放关联节点租约。", studyField("中止原因 <em>*</em>", '<input name="reason" required placeholder="请填写中止原因" />'), true],
   };
   const cfg = specs[action] || ["执行操作", "", "", false];
   $("study-action-title").textContent = cfg[0];
@@ -449,17 +498,18 @@ function renderWizardArms() {
 function setCreateMode(mode) { const w = _studyWizard(); if (w) w.setCreateMode(mode, studyUi); }
 
 function _updateAggCountBadge() {
-  const el = $("sc-agg-count");
+  const el = $("sc-agg-count"), w = _studyWizard();
   if (!el) return;
   const n = Object.keys(studyUi.aggSelected || {}).length;
   el.textContent = n >= 2 ? ("已选 " + n + " 条 · 可创建") : ("已选 " + n + " 条 · 至少 2 条");
+  if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi);
 }
 
 function _updateAtomsCountBadge() {
+  const w = _studyWizard();
+  if (w && w.renderSelectedAtomsStrip) { w.renderSelectedAtomsStrip(studyUi.atomCatalog); if (w.updateCreateSummary) w.updateCreateSummary(studyUi); return; }
   const el = $("sc-atoms-count");
-  if (!el) return;
-  const n = document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
-  el.textContent = "已选 " + n + " 项";
+  if (el) el.textContent = "已选 " + document.querySelectorAll("#sc-atoms .study-chip.is-selected").length + " 项";
 }
 
 async function loadAggregateRuns() {
@@ -471,10 +521,14 @@ async function loadAggregateRuns() {
     const runs = [];
     for (const e of exps) {
       if (String(e.status || "").toUpperCase() !== "COMPLETED") continue;
-      if (e.latest_run_id) runs.push({ run_id: e.latest_run_id, experiment_id: e.experiment_id, experiment_name: e.name, model: e.model || "", overall_verdict: e.overall_verdict || "COMPLETED" });
+      if (e.latest_run_id) runs.push({
+        run_id: e.latest_run_id, experiment_id: e.experiment_id, experiment_name: e.name,
+        model: e.model || "", overall_verdict: e.overall_verdict || "COMPLETED",
+        finished_at: e.finished_at || e.created_at || "", stage_names: e.stage_names || [], metrics_preview: e.metrics_preview || {},
+      });
     }
     studyUi.aggRuns = runs;
-    if (w && typeof w.renderAggregateRunsHtml === "function") host.innerHTML = w.renderAggregateRunsHtml(runs, studyUi.aggSelected, $("sc-agg-search") ? $("sc-agg-search").value : "");
+    if (w && typeof w.renderAggregateRunsHtml === "function") host.innerHTML = w.renderAggregateRunsHtml(runs, studyUi.aggSelected, $("sc-agg-search") ? $("sc-agg-search").value : "", studyUi.atomCatalog);
     _updateAggCountBadge();
   } catch (err) {
     host.innerHTML = '<p class="study-muted">加载运行记录失败：' + studyEsc(studyErrMsg(err)) + '</p>';
@@ -484,76 +538,76 @@ async function loadAggregateRuns() {
 async function openCreateStudyDialog(prefill) {
   const dlg = $("create-study-dialog");
   if (!dlg) return;
-  const opts = prefill || {};
-  studyUi.wizardDirtySource = "form";
-  studyUi.aggSelected = {};
+  const opts = prefill || {}, w = _studyWizard();
+  const initMode = (w && w.resetCreateFormDefaults) ? w.resetCreateFormDefaults(studyUi, opts) : (opts.topology_mode || "two_arm_ab");
   _updateAggCountBadge();
-  if (opts.service_id) {
-    studyUi.wizardArms.forEach((a) => { a.service_id = ""; });
-  }
-  if ($("study-create-error")) { $("study-create-error").hidden = true; $("study-create-error").textContent = ""; }
-  if (opts.topology_mode && $("sc-mode")) $("sc-mode").value = opts.topology_mode;
   setCreateMode("visual");
   try {
     const res = await fetchJson("/v1/services");
     studyUi.services = Array.isArray(res && res.services) ? res.services : (Array.isArray(res && res.items) ? res.items : []);
   } catch (_) { if (!studyUi.services.length && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)) studyUi.services = SVC_STATE.items; }
-  if ($("sc-service")) {
-    const w = _studyWizard();
-    $("sc-service").innerHTML = w
-      ? w.buildServiceOptions(studyUi.services, "不限定 / 按臂指定")
-      : (typeof buildServiceSelectOptionsHtml === "function" ? buildServiceSelectOptionsHtml(studyUi.services, "不限定 / 按臂指定") : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join("")));
+  if (w && w.applyServiceAutoSelect) w.applyServiceAutoSelect(studyUi.services, opts.service_id);
+  else if ($("sc-service")) {
+    $("sc-service").innerHTML = typeof buildServiceSelectOptionsHtml === "function"
+      ? buildServiceSelectOptionsHtml(studyUi.services, "不限定 / 按臂指定")
+      : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join(""));
     if (opts.service_id) $("sc-service").value = opts.service_id;
   }
-  if (!studyUi.atomCatalog) {
-    try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); } catch (_) {}
-  }
-  const w = _studyWizard();
-  if (w && studyUi.atomCatalog && typeof w.renderAtomAndRecipeCatalog === "function") {
-    w.renderAtomAndRecipeCatalog(studyUi.atomCatalog, ["baseline_smoke"]);
-  }
-  renderWizardArms();
+  if (!studyUi.atomCatalog) { try { studyUi.atomCatalog = await fetchJson("/v1/catalog/atoms"); } catch (_) {} }
+  if (w && studyUi.atomCatalog && w.renderAtomAndRecipeCatalog) w.renderAtomAndRecipeCatalog(studyUi.atomCatalog, ["baseline_smoke"]);
+  if (w && w.syncModeUi) w.syncModeUi(initMode, studyUi, { renderArms: renderWizardArms });
+  else renderWizardArms();
+  if (w && w.syncReplicatesUi) w.syncReplicatesUi();
+  if (w && w.updateAdvSummary) w.updateAdvSummary();
+  if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi);
   if (dlg.showModal) dlg.showModal();
+  const bodyEl = typeof document.querySelector === "function" ? document.querySelector("#create-study-dialog .study-create-body") : null;
+  if (bodyEl) bodyEl.scrollTop = 0;
 }
 
 async function submitCreateStudy() {
-  const errEl = $("study-create-error"), w = _studyWizard();
+  const errEl = $("study-create-error"), w = _studyWizard(), btn = $("study-create");
   if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+  const isAgg = studyUi.createMode === "aggregate";
+  if (w && w.handlePreSubmitValidation && !w.handlePreSubmitValidation(studyUi)) return;
+  if (btn) { btn.disabled = true; if (btn.setAttribute) btn.setAttribute("aria-busy", "true"); btn.textContent = "正在校验并创建…"; }
   try {
     let created;
-    if (studyUi.createMode === "aggregate") {
+    if (isAgg) {
       const arms = Object.entries(studyUi.aggSelected).map(([run_id, meta]) => ({ run_id, label: meta.label || run_id.slice(-6), role: meta.role || "challenger" }));
-      if (arms.length < 2) throw new Error("请至少勾选 2 条已完成的运行记录");
       const name = ($("sc-agg-name") && $("sc-agg-name").value.trim()) || "历史实验聚合对照";
-      created = await fetchJson("/v1/studies/aggregate", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" },
-        body: JSON.stringify({ name, arms }),
-      });
+      created = await fetchJson("/v1/studies/aggregate", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify({ name, arms }) });
     } else {
-      let spec;
-      if (studyUi.createMode === "yaml") spec = w ? w.studyParseYamlSubset($("study-yaml") ? $("study-yaml").value : "") : JSON.parse($("study-yaml") ? $("study-yaml").value : "");
-      else {
-        if (!($("sc-name") && $("sc-name").value.trim())) throw new Error("请填写实验名称");
-        spec = w ? w.buildSpecFromWizard(studyUi) : { name: $("sc-name").value.trim() };
-      }
-      created = await fetchJson("/v1/studies", {
-        method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" },
-        body: JSON.stringify(Object.assign({}, spec, { validate: true })),
-      });
+      const spec = studyUi.createMode === "yaml"
+        ? (w ? w.studyParseYamlSubset($("study-yaml") ? $("study-yaml").value : "") : JSON.parse($("study-yaml") ? $("study-yaml").value : ""))
+        : (w ? w.buildSpecFromWizard(studyUi) : { name: $("sc-name").value.trim() });
+      created = await fetchJson("/v1/studies", { method: "POST", headers: { "Content-Type": "application/json", "X-Actor": "human" }, body: JSON.stringify(Object.assign({}, spec, { validate: true })) });
     }
     const study = (created && created.study) ? created.study : created;
     if ($("create-study-dialog") && $("create-study-dialog").open) $("create-study-dialog").close();
     if (study && study.study_id) studyUi.current = study.study_id;
     studySetMessage("已创建对照实验：" + (study && (study.name || study.study_id) || ""), "ok");
     await loadStudies();
+    switchStudyTab(isAgg ? "scorecard" : "tracks");
+    const selItem = document.querySelector("#study-list .study-list-item.is-selected");
+    if (selItem && typeof selItem.scrollIntoView === "function") selItem.scrollIntoView({ block: "nearest" });
   } catch (err) {
     if (errEl) { errEl.hidden = false; errEl.textContent = "创建失败：" + studyErrMsg(err); }
+  } finally {
+    if (btn) { btn.disabled = false; if (btn.removeAttribute) btn.removeAttribute("aria-busy"); btn.textContent = "校验并创建"; }
   }
 }
 
 function handleStudyEvent(ev) {
   if (!ev || typeof ev !== "object") return;
   const evType = String(ev.event_type || ev.type || "");
+  if (["stage_running", "stage_progress", "stage_completed", "stage_failed"].includes(evType) && ev.experiment_id && studyUi.currentStudy) {
+    if (studyCollectArms(studyUi.currentStudy).some((a) => String(a.experiment_id || "") === String(ev.experiment_id))) {
+      renderStudyLiveMission();
+      renderStudyTracks(studyUi.currentStudy);
+    }
+    return;
+  }
   if (!evType.startsWith("study.")) return;
   studyUi.eventLog.unshift(Object.assign({}, ev, { event_type: evType, ts: ev.ts || new Date().toLocaleTimeString() }));
   if (studyUi.eventLog.length > 100) studyUi.eventLog.length = 100;
@@ -579,12 +633,8 @@ function wireStudiesEvents() {
   on("study-create", "click", () => { void submitCreateStudy(); });
   on("study-search", "input", () => { studyUi.search = $("study-search").value.trim(); renderStudyList(); });
   on("study-yaml", "input", () => { studyUi.wizardDirtySource = "yaml"; });
-  on("sc-service", "change", () => { studyUi.wizardDirtySource = "form"; const w = _studyWizard(); if (w && w.updateSameServiceBanner) w.updateSameServiceBanner(studyUi); });
-  on("sc-mode", "change", () => {
-    studyUi.wizardDirtySource = "form";
-    if ($("sc-mode").value === "multi_arm_matrix" && studyUi.wizardArms.length < 3) studyUi.wizardArms.push({ label: "B1", role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "" });
-    renderWizardArms();
-  });
+  on("sc-service", "change", () => { studyUi.wizardDirtySource = "form"; const w = _studyWizard(); if (w && w.updateSameServiceBanner) w.updateSameServiceBanner(studyUi); if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi); });
+  on("sc-mode", "change", () => { const w = _studyWizard(); if (w && w.syncModeUi) w.syncModeUi($("sc-mode").value, studyUi, { renderArms: renderWizardArms }); else renderWizardArms(); });
   on("study-filter-pills", "click", (e) => {
     const btn = e.target.closest("[data-study-filter]");
     if (!btn) return;
@@ -597,7 +647,17 @@ function wireStudiesEvents() {
     document.querySelectorAll("details.study-more-menu[open]").forEach((d) => { if (!d.contains(e.target)) d.open = false; });
   });
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") document.querySelectorAll("details.study-more-menu[open]").forEach((d) => { d.open = false; });
+    const openMenu = document.querySelector("details.study-more-menu[open]");
+    if (!openMenu) return;
+    if (e.key === "Escape") { openMenu.open = false; const s = openMenu.querySelector("summary"); if (s) s.focus(); return; }
+    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && openMenu.contains(document.activeElement)) {
+      const items = Array.from(openMenu.querySelectorAll(".study-more-popover button:not(:disabled)"));
+      if (!items.length) return;
+      e.preventDefault();
+      const idx = items.indexOf(document.activeElement);
+      const next = e.key === "Home" ? 0 : (e.key === "End" ? items.length - 1 : (idx < 0 ? 0 : (idx + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length));
+      items[next].focus();
+    }
   });
   on("view-studies", "mouseover", (e) => {
     const t = e.target.closest("[data-arm-id]");
@@ -618,7 +678,7 @@ function wireStudiesEvents() {
     const expBtn = e.target.closest("[data-study-export]");
     if (expBtn && studyUi.current && typeof navigateToOffline === "function") { navigateToOffline({ tab: "export", mode: "studies", study_ids: studyUi.current }); return; }
     const direct = e.target.closest("[data-study-direct]");
-    if (direct) { direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
+    if (direct) { const m = direct.closest("details"); if (m) m.open = false; direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
     const modalBtn = e.target.closest("[data-study-modal]");
     if (modalBtn) { const m = modalBtn.closest("details"); if (m) m.open = false; openStudyActionModal(modalBtn.dataset.studyModal, { track: modalBtn.dataset.track || "" }); return; }
     if (e.target.closest("[data-study-focus-gate]")) { const g = $("study-gate"); if (g) g.scrollIntoView({ behavior: "smooth", block: "center" }); return; }
@@ -665,32 +725,44 @@ function wireStudiesEvents() {
     studyUi.wizardDirtySource = "form";
     _updateAtomsCountBadge();
   });
-  on("sc-presets", "click", (e) => { const c = e.target.closest("[data-study-preset]"); const w = _studyWizard(); if (c && w) { w.applyStudyPreset(c.dataset.studyPreset, studyUi, renderWizardArms); _updateAtomsCountBadge(); } });
-  on("sc-add-arm", "click", () => { studyUi.wizardArms.push({ label: "B" + Math.max(0, studyUi.wizardArms.length - 1), role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "" }); studyUi.wizardDirtySource = "form"; renderWizardArms(); });
+  on("sc-presets", "click", (e) => {
+    const c = e.target.closest("[data-study-preset]"), w = _studyWizard();
+    if (c && w) { w.applyStudyPreset(c.dataset.studyPreset, studyUi, renderWizardArms); _updateAtomsCountBadge(); }
+  });
+  on("sc-add-arm", "click", () => {
+    const w = _studyWizard(), isAb = ($("sc-mode") && $("sc-mode").value) === "two_arm_ab";
+    studyUi.wizardArms.push({ label: "B" + Math.max(0, studyUi.wizardArms.length - 1), role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "", track_group: String((studyUi.wizardArms.length % 2) + 1) });
+    if (isAb && w && w.syncModeUi) w.syncModeUi("multi_arm_matrix", studyUi, { renderArms: renderWizardArms, toastHint: "已自动切换为「多臂矩阵」模式" });
+    else { studyUi.wizardDirtySource = "form"; renderWizardArms(); if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi); }
+  });
   const syncArm = (e) => {
-    const r = e.target.closest("[data-arm-idx]");
-    if (r && e.target.dataset.armField) {
-      studyUi.wizardArms[Number(r.dataset.armIdx)][e.target.dataset.armField] = e.target.value;
-      studyUi.wizardDirtySource = "form";
-      const w = _studyWizard();
-      if (w && w.updateSameServiceBanner) w.updateSameServiceBanner(studyUi);
-    }
+    const r = e.target.closest("[data-arm-idx]"), w = _studyWizard();
+    if (!r || !e.target.dataset.armField) return;
+    studyUi.wizardArms[Number(r.dataset.armIdx)][e.target.dataset.armField] = e.target.value;
+    studyUi.wizardDirtySource = "form";
+    if (w && w.updateSameServiceBanner) w.updateSameServiceBanner(studyUi);
+    if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi);
+    if (e.type === "change" && ["service_id", "role", "parent_label"].includes(e.target.dataset.armField)) renderWizardArms();
   };
   on("sc-arms-list", "input", syncArm);
   on("sc-arms-list", "change", syncArm);
-  on("sc-arms-list", "click", (e) => { const rm = e.target.closest("[data-remove-arm]"); if (!rm || studyUi.wizardArms.length <= 2) return; studyUi.wizardArms.splice(Number(rm.dataset.removeArm), 1); studyUi.wizardDirtySource = "form"; renderWizardArms(); });
-  on("sc-agg-search", "input", () => { const w = _studyWizard(); if (w && $("sc-agg-runs-list")) $("sc-agg-runs-list").innerHTML = w.renderAggregateRunsHtml(studyUi.aggRuns, studyUi.aggSelected, $("sc-agg-search").value); });
+  on("sc-arms-list", "click", (e) => { const rm = e.target.closest("[data-remove-arm]"); if (!rm || studyUi.wizardArms.length <= 2) return; studyUi.wizardArms.splice(Number(rm.dataset.removeArm), 1); studyUi.wizardDirtySource = "form"; renderWizardArms(); const w = _studyWizard(); if (w && w.updateCreateSummary) w.updateCreateSummary(studyUi); });
+  on("sc-agg-search", "input", () => { const w = _studyWizard(); if (w && $("sc-agg-runs-list")) $("sc-agg-runs-list").innerHTML = w.renderAggregateRunsHtml(studyUi.aggRuns, studyUi.aggSelected, $("sc-agg-search").value, studyUi.atomCatalog); });
   on("sc-agg-runs-list", "change", (e) => {
-    const row = e.target.closest("[data-agg-run-id]");
+    const row = e.target.closest("[data-agg-run-id]"), w = _studyWizard();
     if (!row) return;
-    const rid = row.dataset.aggRunId;
-    const chk = row.querySelector("[data-agg-check]");
-    const lbl = row.querySelector("[data-agg-label]");
-    const role = row.querySelector("[data-agg-role]");
-    if (chk && chk.checked) studyUi.aggSelected[rid] = { label: (lbl && lbl.value.trim()) || rid.slice(-6), role: (role && role.value) || "challenger" };
+    const rid = row.dataset.aggRunId, chk = row.querySelector("[data-agg-check]"), lbl = row.querySelector("[data-agg-label]"), role = row.querySelector("[data-agg-role]");
+    if (w && w.toggleAggregateRun) w.toggleAggregateRun(studyUi, rid, Boolean(chk && chk.checked), lbl ? lbl.value.trim() : "", e.target === chk ? "" : (role ? role.value : ""));
+    else if (chk && chk.checked) studyUi.aggSelected[rid] = { label: (lbl && lbl.value.trim()) || rid.slice(-6), role: (role && role.value) || "challenger" };
     else delete studyUi.aggSelected[rid];
+    const picked = studyUi.aggSelected[rid];
+    if (lbl && picked) lbl.value = picked.label;
+    if (role && picked) role.value = picked.role;
+    if (row.dataset && picked) row.dataset.role = picked.role;
+    if (row.classList) row.classList.toggle("is-picked", Boolean(picked));
     _updateAggCountBadge();
   });
+  if (_studyWizard() && _studyWizard().bindWizardExtraEvents) _studyWizard().bindWizardExtraEvents(studyUi, renderWizardArms);
   on("study-action-form", "click", (e) => {
     const openExp = e.target.closest("[data-open-exp]");
     if (openExp && typeof openStudyExperimentInRuns === "function") {

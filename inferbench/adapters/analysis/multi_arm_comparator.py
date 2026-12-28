@@ -197,8 +197,8 @@ class MultiArmComparator:
         ci_status = "insufficient_replicates" if INSUFFICIENT in ci_statuses or not ci_statuses else "available"
         detail = {
             "stat_tied": [r["arm_id"] for r in rows if r.get("stat_status") == STAT_TIED],
-            "warnings": all_warnings,
-            "rationale": rationale,
+            "warnings": all_warnings, "rationale": rationale,
+            "noise_floor_pct": float(study.guardrail_policy.noise_floor_pct),
         }
         if split_policy is not None:
             detail["routing_split_policy"] = split_policy.__dict__.copy()
@@ -282,75 +282,80 @@ class MultiArmComparator:
     def _extract_atom_breakdown(arm: Any, summaries: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
         by_stage: dict[str, list[dict[str, Any]]] = {}
         for summary in summaries:
+            gpus = summary.get("total_allocated_gpus", summary.get("allocated_gpus", summary.get("gpu_count")))
             for st in summary.get("stages") or []:
-                if not isinstance(st, Mapping):
+                if not isinstance(st, Mapping) or not (name := str(st.get("stage_name") or st.get("atom_id") or "")):
                     continue
-                name = str(st.get("stage_name") or st.get("atom_id") or "")
-                if not name:
-                    continue
-                m = st.get("metrics") if isinstance(st.get("metrics"), Mapping) else {}
-                by_stage.setdefault(name, []).append(dict(m))
+                m = dict(st.get("metrics") or {}) if isinstance(st.get("metrics"), Mapping) else {}
+                if gpus and not m.get("total_allocated_gpus"):
+                    m["total_allocated_gpus"] = gpus
+                by_stage.setdefault(name, []).append(m)
         out: list[dict[str, Any]] = []
         for name, mlist in sorted(by_stage.items()):
-            def _med_key(k: str, _ml: list[dict[str, Any]] = mlist) -> float | None:
-                vals = [float(x[k]) for x in _ml if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]
-                return round(float(statistics.median(vals)), 3) if vals else None
-            errs = [float(x.get("error_count") or 0) for x in mlist]
-            reqs = [max(1.0, float(x.get("total_requests") or 1)) for x in mlist]
-            out.append({
-                "arm_id": arm.arm_id,
-                "label": arm.label,
-                "stage_name": name,
-                "atom_id": name,
-                "goodput_tok_s_per_gpu": _med_key("goodput_tok_s_per_gpu") or _med_key("agg_output_tps"),
-                "ttft_p95_ms": _med_key("ttft_p95_ms"),
-                "tpot_p95_ms": _med_key("tpot_p95_ms"),
-                "error_rate": round(sum(errs) / max(1.0, sum(reqs)), 5),
-            })
+            _mk = lambda k, _ml=mlist: round(float(statistics.median(v)), 3) if (v := [float(x[k]) for x in _ml if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]) else None  # noqa: E731
+            gp, unit = _mk("goodput_tok_s_per_gpu"), "tok/s/GPU"
+            if gp is None and (agg := _mk("agg_output_tps")) is not None:
+                gpus_med = _mk("total_allocated_gpus")
+                gp, unit = (round(agg / gpus_med, 3), "tok/s/GPU") if (gpus_med and gpus_med > 0) else (agg, "tok/s")
+            errs, reqs = sum(float(x.get("error_count") or 0) for x in mlist), sum(max(1.0, float(x.get("total_requests") or 1)) for x in mlist)
+            out.append({"arm_id": arm.arm_id, "label": arm.label, "stage_name": name, "atom_id": name, "goodput_tok_s_per_gpu": gp, "throughput_unit": unit, "ttft_p95_ms": _mk("ttft_p95_ms"), "tpot_p95_ms": _mk("tpot_p95_ms"), "error_rate": round(errs / max(1.0, reqs), 5)})
         return out
+
+    @staticmethod
+    def _filter_summary_stage(summary: Mapping[str, Any], stage_filter: str) -> Mapping[str, Any] | None:
+        if str(summary.get("stage") or summary.get("stage_name") or summary.get("phase") or "") == stage_filter:
+            return summary
+        for st in summary.get("stages") or []:
+            if not isinstance(st, Mapping):
+                continue
+            m = dict(st.get("metrics") or {}) if isinstance(st.get("metrics"), Mapping) else {}
+            sname = str(st.get("stage_name") or "")
+            bare = sname.split("_", 1)[1] if ("_" in sname and sname.split("_", 1)[0].isdigit()) else sname
+            aid = str(st.get("atom_id") or (st.get("extra") or {}).get("atom_id") or (m.get("extra") or {}).get("atom_id") or "")
+            if stage_filter in (sname, bare, aid) or bare.startswith(stage_filter + "_") or sname == f"{stage_filter}":
+                keep = ("suite_checksum", "total_allocated_gpus", "hardware_class_fingerprint", "node_identity", "extra", "hbm_peak_pct", "hbm_baseline_pct", "ram_peak_pct", "ram_baseline_pct")
+                return {**{k: summary[k] for k in keep if k in summary}, **m, "stage_name": sname or stage_filter}
+        return None
 
     @staticmethod
     def _attach_tier_ci_and_guardrails(rows: list[dict[str, Any]], bundle: StudyBundle, base: Any) -> None:
         base_row = next((r for r in rows if base is not None and r["arm_id"] == base.arm_id), None)
-        seed = int(getattr(bundle.study.suite_spec, "prompt_seed", 20261222) or 20261222)
+        seed, pol = int(getattr(bundle.study.suite_spec, "prompt_seed", 20261222) or 20261222), bundle.study.guardrail_policy
+        tpot_lim, err_lim, hbm_lim = float((pol.p1_slo_targets.get("s2b_tpot_p95_ms") or {}).get("yellow_max", 50.0)), int(pol.error_count_max), float(pol.hbm_peak_pct_max)
         for row in rows:
-            rep_rows = row.get("replicate_metrics") or []
-            n_reps = len(rep_rows)
-            ci_map: dict[str, dict[str, Any]] = {}
+            rep_rows, ci_map = row.get("replicate_metrics") or [], {}
+            comp_m = (row.get("comparison") or {}).get("metrics") or {}
             for metric in ("goodput_tok_s_per_gpu", "ttft_p95_ms", "tpot_p95_ms", "s2b_tpot_p95_ms"):
                 vals = [float(x[metric]) for x in rep_rows if isinstance(x.get(metric), (int, float)) and not isinstance(x.get(metric), bool)]
                 if not vals:
                     continue
                 if len(vals) >= MIN_REPLICATE_BOOTSTRAP:
-                    bounds = bootstrap_mean_ci(vals, n_resamples=500, seed=seed)
-                    lo, hi = (round(bounds[0], 4), round(bounds[1], 4)) if bounds else (round(min(vals), 4), round(max(vals), 4))
-                    tier = "replicate_bootstrap_95"
+                    b = bootstrap_mean_ci(vals, n_resamples=500, seed=seed)
+                    lo, hi, tier = (round(b[0], 4), round(b[1], 4), "replicate_bootstrap_95") if b else (round(min(vals), 4), round(max(vals), 4), "replicate_bootstrap_95")
                 elif len(vals) == 2:
-                    lo, hi = round(min(vals), 4), round(max(vals), 4)
-                    tier = "replicate_minmax_2"
+                    lo, hi, tier = round(min(vals), 4), round(max(vals), 4), "replicate_minmax_2"
                 else:
-                    lo = hi = round(vals[0], 4)
-                    tier = "single_run_point"
+                    lo = hi = round(vals[0], 4); tier = "single_run_point"  # noqa: E702
                 entry: dict[str, Any] = {"tier": tier, "low": lo, "high": hi, "n": len(vals)}
                 bv = (base_row.get("metrics") or {}).get(metric) if base_row else None
                 if isinstance(bv, (int, float)) and bv != 0 and row.get("arm_id") != (base_row.get("arm_id") if base_row else None):
-                    entry["delta_pct_low"] = round((lo - float(bv)) / abs(float(bv)) * 100.0, 2)
-                    entry["delta_pct_high"] = round((hi - float(bv)) / abs(float(bv)) * 100.0, 2)
+                    paired = (comp_m.get(metric) or {}).get("replicate_delta_ci")
+                    if isinstance(paired, (tuple, list)) and len(paired) == 2 and tier == "replicate_bootstrap_95":
+                        entry.update({"delta_pct_low": round(float(paired[0]) / abs(float(bv)) * 100.0, 2), "delta_pct_high": round(float(paired[1]) / abs(float(bv)) * 100.0, 2), "delta_ci_basis": "paired_replicate_bootstrap"})
+                    elif tier == "replicate_minmax_2":
+                        entry.update({"delta_pct_low": round((lo - float(bv)) / abs(float(bv)) * 100.0, 2), "delta_pct_high": round((hi - float(bv)) / abs(float(bv)) * 100.0, 2), "delta_ci_basis": "replicate_minmax_2"})
                 ci_map[metric] = entry
-            row["ci"] = ci_map
-            m = row.get("metrics") or {}
-            checks: list[dict[str, Any]] = []
+            row["ci"], m, checks = ci_map, row.get("metrics") or {}, []
             if m.get("ttft_p95_ms") is not None:
-                v = float(m["ttft_p95_ms"])
-                checks.append({"code": "TTFT_P95", "label": "首字延迟 TTFT P95", "threshold": "≤ 2000 ms", "observed": f"{v:.1f} ms", "passed": v <= 2000.0})
+                v = float(m["ttft_p95_ms"]); checks.append({"code": "TTFT_P95", "label": "首字延迟 TTFT P95", "threshold": "≤ 2000 ms", "observed": f"{v:.1f} ms", "passed": v <= 2000.0})  # noqa: E702
             if m.get("tpot_p95_ms") is not None:
-                v = float(m["tpot_p95_ms"])
-                checks.append({"code": "TPOT_P95", "label": "生成延迟 TPOT P95", "threshold": "≤ 50 ms", "observed": f"{v:.1f} ms", "passed": v <= 50.0})
+                v = float(m["tpot_p95_ms"]); checks.append({"code": "TPOT_P95", "label": "生成延迟 TPOT P95", "threshold": f"≤ {tpot_lim:.0f} ms", "observed": f"{v:.1f} ms", "passed": v <= tpot_lim})  # noqa: E702
             if m.get("error_count") is not None:
-                ec = int(m["error_count"])
-                checks.append({"code": "ERROR_COUNT", "label": "错误请求数", "threshold": "= 0", "observed": str(ec), "passed": ec == 0})
+                ec = int(m["error_count"]); checks.append({"code": "ERROR_COUNT", "label": "错误请求数", "threshold": f"≤ {err_lim}", "observed": str(ec), "passed": ec <= err_lim})  # noqa: E702
+            if m.get("hbm_peak_pct") is not None:
+                hv = float(m["hbm_peak_pct"]); checks.append({"code": "HBM_PEAK", "label": "显存峰值 HBM", "threshold": f"≤ {hbm_lim:.0f}%", "observed": f"{hv:.1f}%", "passed": hv <= hbm_lim})  # noqa: E702
             row["guardrail_checks"] = checks
-            row["ci_tier"] = "replicate_bootstrap_95" if n_reps >= MIN_REPLICATE_BOOTSTRAP else ("replicate_minmax_2" if n_reps == 2 else "single_run_point")
+            row["ci_tier"] = "replicate_bootstrap_95" if len(rep_rows) >= MIN_REPLICATE_BOOTSTRAP else ("replicate_minmax_2" if len(rep_rows) == 2 else "single_run_point")
 
     def _metrics_from_summary(self, summary: Mapping[str, Any], arm: Any, study: Any) -> tuple[dict[str, Any], Any]:
         norm = self.perf._dict_to_normalized(dict(summary))
@@ -467,7 +472,7 @@ class MultiArmComparator:
         all_green = True
         any_red = False
         if stage_filter:
-            summaries = [s for s in summaries if str(s.get("stage") or s.get("stage_name") or s.get("phase") or "") == str(stage_filter)]
+            summaries = [x for s in summaries if (x := self._filter_summary_stage(s, str(stage_filter))) is not None]
             if not summaries:
                 return {"arm_id": arm.arm_id, "label": arm.label, "role": arm.role.value, "verdict": ArmVerdict.INCOMPARABLE.value, "metrics": {}, "p0_violations": [], "replicas": 0, "required_replicates": study.suite_spec.replicates, "ci_status": INSUFFICIENT, "stat_status": "INSUFFICIENT_REPLICATES", "warnings": []}, warnings
         for summary in summaries:
@@ -625,62 +630,36 @@ class MultiArmComparator:
             tied = False
             any_ci = False
             any_separated = False
-            for metric in ("goodput_tok_s_per_gpu", "s2b_tpot_p95_ms", "tpot_p95_ms"):
-                bv = base_row["metrics"].get(metric)
-                cv = row["metrics"].get(metric)
+            for metric in ("goodput_tok_s_per_gpu", "s2b_tpot_p95_ms", "tpot_p95_ms", "ttft_p95_ms"):
+                bv, cv = base_row["metrics"].get(metric), row["metrics"].get(metric)
                 if not isinstance(bv, (int, float)) or not isinstance(cv, (int, float)):
                     continue
                 delta = round((float(cv) - float(bv)) / abs(float(bv)) * 100.0, 4) if float(bv) != 0 else None
                 comp["delta_pct"][metric] = delta
-                base_vals = [
-                    float(r.get(metric))
-                    for r in base_row.get("replicate_metrics", [])
-                    if isinstance(r.get(metric), (int, float))
-                ]
-                cand_vals = [
-                    float(r.get(metric))
-                    for r in row.get("replicate_metrics", [])
-                    if isinstance(r.get(metric), (int, float))
-                ]
-                overlaps = None
-                ci_b = None
-                ci_c = None
-                replicate_delta_ci = None
-                ci_basis = None
-                request_ci = None
+                base_vals = [float(r.get(metric)) for r in base_row.get("replicate_metrics", []) if isinstance(r.get(metric), (int, float))]
+                cand_vals = [float(r.get(metric)) for r in row.get("replicate_metrics", []) if isinstance(r.get(metric), (int, float))]
+                overlaps = ci_b = ci_c = replicate_delta_ci = ci_basis = request_ci = None
                 replicate_min = min(len(base_vals), len(cand_vals))
                 prefer_request = replicate_min < MIN_REPLICATE_BOOTSTRAP and metric in ("tpot_p95_ms", "s2b_tpot_p95_ms") and bool(base_traces) and bool(cand_traces)
                 if not prefer_request and replicate_min >= MIN_REPLICATE_BOOTSTRAP:
-                    ci_b = bootstrap_mean_ci(base_vals)
-                    ci_c = bootstrap_mean_ci(cand_vals)
+                    ci_b, ci_c = bootstrap_mean_ci(base_vals), bootstrap_mean_ci(cand_vals)
                     replicate_delta_ci = paired_bootstrap_delta_ci(base_vals, cand_vals)
                     if replicate_delta_ci is not None:
-                        overlaps = replicate_delta_ci[0] <= 0.0 <= replicate_delta_ci[1]
-                        ci_basis = "paired_replicate_bootstrap"
-                        any_ci = True
+                        overlaps, ci_basis, any_ci = replicate_delta_ci[0] <= 0.0 <= replicate_delta_ci[1], "paired_replicate_bootstrap", True
                 if prefer_request:
                     request_ci = request_block_bootstrap_ci(base_traces, cand_traces, metric="tpot_ms")
                     if request_ci is not None:
-                        overlaps = request_ci[0] <= 0.0 <= request_ci[1]
-                        ci_basis = "request_block_bootstrap"
-                        any_ci = True
-                metric_status = "INSUFFICIENT_REPLICATES"
+                        overlaps, ci_basis, any_ci = request_ci[0] <= 0.0 <= request_ci[1], "request_block_bootstrap", True
+                is_primary, metric_status = metric != "ttft_p95_ms", "INSUFFICIENT_REPLICATES"
                 if overlaps is True or (delta is not None and abs(delta) < noise):
                     metric_status = STAT_TIED
-                    tied = True
+                    if is_primary:
+                        tied = True
                 elif overlaps is False:
                     metric_status = "SEPARATED"
-                    any_separated = True
-                comp["metrics"][metric] = {
-                    "delta_pct": delta,
-                    "baseline_ci": ci_b,
-                    "candidate_ci": ci_c,
-                    "replicate_delta_ci": replicate_delta_ci,
-                    "ci_overlap": overlaps,
-                    "request_delta_ci": request_ci,
-                    "ci_basis": ci_basis,
-                    "stat_status": metric_status,
-                }
+                    if is_primary:
+                        any_separated = True
+                comp["metrics"][metric] = {"delta_pct": delta, "baseline_ci": ci_b, "candidate_ci": ci_c, "replicate_delta_ci": replicate_delta_ci, "ci_overlap": overlaps, "request_delta_ci": request_ci, "ci_basis": ci_basis, "stat_status": metric_status}
             if not any_ci:
                 row["ci_status"] = INSUFFICIENT
                 comp["ci_status"] = INSUFFICIENT

@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261229r11" />
+  <link rel="stylesheet" href="./styles.css?v=20261229r16" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -2111,6 +2111,9 @@
                 <ol class="study-stepper" id="study-stepper" aria-label="实验闭环进度"></ol>
               </div>
 
+              <!-- Live Execution Mission Bar (shown during PREFLIGHT / RUNNING / ANALYZING) -->
+              <div id="study-live-banner" class="panel study-live-banner" role="status" aria-live="polite" hidden></div>
+
               <!-- Plain-Chinese Next-Step Guidance Banner -->
               <div id="study-guidance" class="study-guidance" hidden></div>
 
@@ -3375,156 +3378,266 @@
 
   <!-- Dialog: Create A/B/N Controlled Study -->
   <dialog id="create-study-dialog" class="action-dialog modal--lg study-create-dialog" closedby="any" aria-labelledby="create-study-title">
-    <form id="create-study-form" class="modal-shell" method="dialog">
-      <div class="modal-header">
-        <div>
-          <h2 id="create-study-title">新建 A/B/N 对照实验</h2>
-          <p class="modal-sub">填写基准组与实验组配置，或直接粘贴 YAML / JSON 方案自动校验创建。</p>
-        </div>
-        <button class="btn btn--ghost btn--small" type="button" data-close-dialog="create-study-dialog" aria-label="关闭">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
-        </button>
-      </div>
-      <div class="study-create-mode-bar" role="tablist" aria-label="创建方式">
-        <button class="study-seg-btn is-active" id="study-create-tab-visual" type="button" role="tab" data-create-mode="visual" aria-selected="true" aria-controls="study-create-visual" tabindex="0">1. 新建在线压测对照</button>
-        <button class="study-seg-btn" id="study-create-tab-aggregate" type="button" role="tab" data-create-mode="aggregate" aria-selected="false" aria-controls="study-create-aggregate" tabindex="-1">2. 聚合历史已完成实验</button>
-        <button class="study-seg-btn" id="study-create-tab-yaml" type="button" role="tab" data-create-mode="yaml" aria-selected="false" aria-controls="study-create-yaml" tabindex="-1">3. 高级 YAML / JSON</button>
-      </div>
-      <div class="modal-body study-create-body">
-        <div id="study-create-error" class="study-form-error" role="alert" hidden></div>
-        <div id="study-create-visual" role="tabpanel" aria-labelledby="study-create-tab-visual">
-          <div class="study-preset-bar" id="sc-presets" role="group" aria-label="快捷实验场景预设">
-            <span class="study-preset-label">实验模式预设</span>
-            <button type="button" class="study-preset-chip" data-study-preset="ab">标准 A/B 对比</button>
-            <button type="button" class="study-preset-chip" data-study-preset="matrix">多臂矩阵 (3 臂)</button>
-            <button type="button" class="study-preset-chip" data-study-preset="ofat">OFAT 单因子消融</button>
-            <button type="button" class="study-preset-chip" data-study-preset="tournament">多轨锦标赛</button>
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-nav-studies"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="create-study-title">新建 A/B/N 对照实验</h2>
+            <p class="modal-head-sub">选择模式、配置方案臂参数并即时预览统计轮次；也支持历史运行聚合或 YAML / JSON 导入。</p>
           </div>
-          <div class="study-form-grid">
-            <label class="study-field">
-              <span>实验名称 <em>*</em></span>
-              <input id="sc-name" type="text" placeholder="例如：DeepSeek-R1 KV-Cache 量化对比" autocomplete="off" />
-            </label>
-            <label class="study-field">
-              <span>对照模式</span>
-              <select id="sc-mode">
+        </div>
+        <button class="dialog-close-btn" type="button" data-close-dialog="create-study-dialog" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        </button>
+      </header>
+      <div class="modal-tabs-bar">
+        <div class="dialog-tabs study-create-mode-bar" role="tablist" aria-label="创建方式">
+          <button class="dialog-tab is-active" id="study-create-tab-visual" type="button" role="tab" data-create-mode="visual" aria-selected="true" aria-controls="study-create-visual" tabindex="0">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-spark"></use></svg>
+            <span>新建在线压测对照</span>
+          </button>
+          <button class="dialog-tab" id="study-create-tab-aggregate" type="button" role="tab" data-create-mode="aggregate" aria-selected="false" aria-controls="study-create-aggregate" tabindex="-1">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chart"></use></svg>
+            <span>聚合历史已完成实验</span>
+          </button>
+          <button class="dialog-tab" id="study-create-tab-yaml" type="button" role="tab" data-create-mode="yaml" aria-selected="false" aria-controls="study-create-yaml" tabindex="-1">
+            <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-terminal"></use></svg>
+            <span>高级 YAML / JSON</span>
+          </button>
+        </div>
+      </div>
+      <form id="create-study-form" class="modal-form-shell" method="dialog" novalidate>
+        <div class="modal-body modal-body--canvas study-create-body">
+          <div id="study-create-visual" class="study-wiz-stack" role="tabpanel" aria-labelledby="study-create-tab-visual">
+            <section class="study-wiz-section">
+              <div class="study-wiz-sec-head"><span class="study-wiz-num">1</span><strong>实验目标与模式</strong></div>
+              <div class="study-mode-grid" id="sc-presets" role="radiogroup" aria-label="对照实验模式">
+                <button type="button" role="radio" aria-checked="true" class="study-mode-card is-active" data-study-preset="ab" data-mode-val="two_arm_ab">
+                  <span class="study-mode-card-top">
+                    <span class="study-mode-card-lead"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-sliders"></use></svg><span class="study-mode-card-title">标准 A/B 对比</span></span>
+                    <span class="study-mode-check" aria-hidden="true"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24"><use href="#ic-check"></use></svg></span>
+                  </span>
+                  <span class="study-mode-card-desc">1 基线 vs 1 挑战，快速定论</span>
+                </button>
+                <button type="button" role="radio" aria-checked="false" class="study-mode-card" data-study-preset="matrix" data-mode-val="multi_arm_matrix">
+                  <span class="study-mode-card-top">
+                    <span class="study-mode-card-lead"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg><span class="study-mode-card-title">多臂矩阵 A/B/N</span></span>
+                    <span class="study-mode-check" aria-hidden="true"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24"><use href="#ic-check"></use></svg></span>
+                  </span>
+                  <span class="study-mode-card-desc">≥3 个候选并行横向选优</span>
+                </button>
+                <button type="button" role="radio" aria-checked="false" class="study-mode-card" data-study-preset="ofat" data-mode-val="ofat_orthogonal">
+                  <span class="study-mode-card-top">
+                    <span class="study-mode-card-lead"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-tune"></use></svg><span class="study-mode-card-title">单因子消融 OFAT</span></span>
+                    <span class="study-mode-check" aria-hidden="true"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24"><use href="#ic-check"></use></svg></span>
+                  </span>
+                  <span class="study-mode-card-desc">每次仅改 1 个参数定位收益</span>
+                </button>
+                <button type="button" role="radio" aria-checked="false" class="study-mode-card" data-study-preset="tournament" data-mode-val="multi_track_tournament">
+                  <span class="study-mode-card-top">
+                    <span class="study-mode-card-lead"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-spark"></use></svg><span class="study-mode-card-title">多轨锦标赛</span></span>
+                    <span class="study-mode-check" aria-hidden="true"><svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24"><use href="#ic-check"></use></svg></span>
+                  </span>
+                  <span class="study-mode-card-desc">分轨探索后汇总决赛复测</span>
+                </button>
+              </div>
+              <select id="sc-mode" class="sr-sync" tabindex="-1" aria-hidden="true">
                 <option value="two_arm_ab">双臂 A/B 对照</option>
                 <option value="multi_arm_matrix">多臂矩阵 A/B/N（≥3 臂）</option>
                 <option value="ofat_orthogonal">OFAT 单因子正交</option>
                 <option value="multi_track_tournament">多轨锦标赛</option>
               </select>
-            </label>
-            <label class="study-field">
-              <span>硬件对齐策略</span>
-              <select id="sc-alignment">
-                <option value="same_host_serial">同节点串行（切臂人工核验）</option>
-                <option value="cross_host_parallel">跨节点并行（同卡型）</option>
-                <option value="parallel_explore_serial_finals">并行探索 + 串行决赛</option>
-              </select>
-            </label>
-            <label class="study-field">
-              <span>默认推理服务（可按臂覆写）</span>
-              <select id="sc-service"><option value="">不限定 / 按臂指定</option></select>
-            </label>
-            <label class="study-field">
-              <span>每臂重复次数（replicates）</span>
-              <input id="sc-replicates" type="number" min="1" max="10" value="3" />
-              <small class="study-muted">推荐 ≥ 3 次重复以启用 Bootstrap 95% 置信区间</small>
-            </label>
-            <label class="study-field">
-              <span>主轨道名称</span>
-              <input id="sc-track" type="text" value="exploration" placeholder="exploration" autocomplete="off" />
-            </label>
-          </div>
-          <div class="study-inline-bar" style="display:flex;gap:18px;flex-wrap:wrap;margin:6px 0 10px;">
-            <label class="study-inline-toggle"><input id="sc-cache-cleanup" type="checkbox" checked /> 每臂执行前自动清理引擎缓存（不支持时非阻塞告警）</label>
-            <label class="study-inline-toggle">切臂方式：
-              <select id="sc-switch-mode">
-                <option value="manual_gate">同服务人工核验门禁（推荐）</option>
-                <option value="auto_if_disjoint">独立服务自动并发</option>
-              </select>
-            </label>
-          </div>
-          <div class="study-field study-field--block">
-            <span>场景配方快捷填充（Recipes）</span>
-            <div class="study-recipe-bar" id="sc-recipes"></div>
-            <div class="study-atoms-head">
-              <span>评测原子工作负载（已自动排除探活专用项）</span>
-              <span id="sc-atoms-count" class="study-count-pill">已选 1 项</span>
-            </div>
-            <div class="study-atoms-scroll">
-              <div class="study-atom-groups" id="sc-atoms">
-                <div class="study-atom-chips">
-                  <button type="button" class="study-chip is-selected" data-atom="baseline_smoke">基准冒烟测试</button>
-                  <button type="button" class="study-chip" data-atom="ttft_cold_warm_matrix">首字冷热缓存矩阵</button>
-                  <button type="button" class="study-chip" data-atom="decode_steady_state">解码稳态吞吐</button>
-                  <button type="button" class="study-chip" data-atom="concurrency_sweep">并发阶梯扫描</button>
-                  <button type="button" class="study-chip" data-atom="long_context_ladder">长上下文阶梯</button>
-                  <button type="button" class="study-chip" data-atom="coding_multiturn_session">多轮编码会话</button>
+              <div class="form-grid study-form-grid--core">
+                <div class="form-field">
+                  <label for="sc-name">实验名称 <span class="req-mark" aria-hidden="true">*</span></label>
+                  <input id="sc-name" type="text" required aria-invalid="false" data-error="sc-name-err" placeholder="例如：DeepSeek-R1 KV-Cache 量化对比" autocomplete="off" />
+                  <span id="sc-name-err" class="study-field-err" hidden>请填写实验名称</span>
+                </div>
+                <div class="form-field">
+                  <label for="sc-service">默认推理服务</label>
+                  <select id="sc-service"><option value="">不限定 / 按臂指定</option></select>
+                  <p id="sc-service-hint" class="field-hint">多服务场景可在下方按臂分别绑定</p>
                 </div>
               </div>
-            </div>
+            </section>
+
+            <section class="study-wiz-section">
+              <div class="study-arms-head">
+                <div class="study-wiz-sec-head"><span class="study-wiz-num">2</span><strong>对照方案臂</strong><span id="sc-arms-mode-hint" class="study-arms-hint">当前模式需 2 臂</span></div>
+                <button class="btn btn--secondary btn--small" id="sc-add-arm" type="button">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
+                  <span class="btn-label">添加实验臂</span>
+                </button>
+              </div>
+              <div id="sc-same-svc-banner" class="study-same-svc-banner" hidden></div>
+              <div id="sc-arms-list" class="study-arms-builder"></div>
+            </section>
+
+            <section class="study-wiz-section">
+              <div class="study-wiz-workload-top">
+                <div class="study-wiz-sec-head"><span class="study-wiz-num">3</span><strong>评测负载与复测轮次</strong></div>
+                <div class="study-rep-wrap">
+                  <span class="study-rep-label">每臂复测</span>
+                  <div class="segmented segmented--mini study-rep-bar" role="group" aria-label="每臂复测轮次快捷选择">
+                    <button type="button" class="study-rep-btn" data-rep-preset="1">1 次 · 快速</button>
+                    <button type="button" class="study-rep-btn is-active" data-rep-preset="3">3 次 · 推荐 95% CI</button>
+                    <button type="button" class="study-rep-btn" data-rep-preset="5">5 次 · 高置信</button>
+                  </div>
+                  <input id="sc-replicates" class="study-rep-input" type="number" min="1" max="10" value="3" aria-label="自定义复测轮次" />
+                </div>
+              </div>
+              <div class="study-recipe-row">
+                <span class="study-recipe-lbl">推荐场景配方</span>
+                <div class="study-recipe-bar" id="sc-recipes"></div>
+              </div>
+              <div class="study-selected-row">
+                <div id="sc-selected-atoms" class="study-selected-atoms" aria-label="已选评测负载"></div>
+                <span id="sc-atoms-count" class="pill-counter">已选 1 项</span>
+              </div>
+              <details id="sc-atoms-drawer" class="study-atoms-drawer">
+                <summary>
+                  <span>自定义展开全部原子负载</span>
+                  <svg class="ui-icon ui-icon--xs study-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+                </summary>
+                <div class="study-atoms-drawer-body">
+                  <input id="sc-atom-search" type="search" class="study-atom-search" placeholder="按名称或场景筛选原子负载…" autocomplete="off" />
+                  <div class="study-atoms-scroll">
+                    <div class="study-atom-groups" id="sc-atoms">
+                      <div class="study-atom-chips">
+                        <button type="button" class="study-chip is-selected" data-atom="baseline_smoke">基准冒烟测试</button>
+                        <button type="button" class="study-chip" data-atom="ttft_cold_warm_matrix">首字冷热缓存矩阵</button>
+                        <button type="button" class="study-chip" data-atom="decode_steady_state">解码稳态吞吐</button>
+                        <button type="button" class="study-chip" data-atom="concurrency_sweep">并发阶梯扫描</button>
+                        <button type="button" class="study-chip" data-atom="long_context_ladder">长上下文阶梯</button>
+                        <button type="button" class="study-chip" data-atom="coding_multiturn_session">多轮编码会话</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <details id="sc-adv-panel" class="study-adv-panel">
+              <summary>
+                <span>高级执行与对齐选项</span>
+                <span class="study-adv-meta">
+                  <span id="sc-adv-summary" class="study-adv-summary">同节点串行 · 切臂人工核验 · 自动清缓存</span>
+                  <svg class="ui-icon ui-icon--xs study-chevron" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-chevron-right"></use></svg>
+                </span>
+              </summary>
+              <div class="study-adv-body">
+                <div class="form-grid">
+                  <div class="form-field">
+                    <label for="sc-alignment">硬件对齐策略</label>
+                    <select id="sc-alignment">
+                      <option value="same_host_serial">同节点串行（切臂人工核验）</option>
+                      <option value="cross_host_parallel">跨节点并行（同卡型）</option>
+                      <option value="parallel_explore_serial_finals">并行探索 + 串行决赛</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="sc-switch-mode">切臂方式</label>
+                    <select id="sc-switch-mode">
+                      <option value="manual_gate">同服务人工核验门禁（推荐）</option>
+                      <option value="auto_if_disjoint">独立服务自动并发</option>
+                    </select>
+                  </div>
+                  <div class="form-field">
+                    <label for="sc-track">探索轨名称</label>
+                    <input id="sc-track" type="text" value="exploration" placeholder="exploration" autocomplete="off" />
+                  </div>
+                  <label class="node-checkbox study-adv-chk" for="sc-cache-cleanup">
+                    <input id="sc-cache-cleanup" type="checkbox" checked />
+                    <span>每臂执行前自动清理引擎缓存（不支持时仅告警）</span>
+                  </label>
+                </div>
+              </div>
+            </details>
           </div>
-          <div id="sc-same-svc-banner" class="study-same-svc-banner" hidden></div>
-          <div class="study-arms-section">
-            <div class="study-arms-head">
-              <span>对照实验臂（至少 1 个基线臂 + 1 个挑战臂）</span>
-              <button class="btn btn--secondary btn--small" id="sc-add-arm" type="button">
-                <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
-                <span class="btn-label">添加实验臂</span>
-              </button>
-            </div>
-            <div id="sc-arms-list" class="study-arms-builder"></div>
+          <div id="study-create-aggregate" class="study-wiz-stack" role="tabpanel" aria-labelledby="study-create-tab-aggregate" hidden>
+            <section class="study-wiz-section">
+              <p class="field-hint study-agg-intro">勾选 ≥ 2 条已完成的历史运行记录；系统将自动把第 1 条设为「基线 (A0)」，其余设为「挑战 (B0/B1…)」，可随时调整。</p>
+              <div class="form-grid">
+                <div class="form-field">
+                  <label for="sc-agg-name">聚合报告名称 <span class="req-mark" aria-hidden="true">*</span></label>
+                  <input id="sc-agg-name" type="text" placeholder="例如：历史基线与优化版对比" autocomplete="off" />
+                </div>
+                <div class="form-field">
+                  <label for="sc-agg-search">筛选运行记录</label>
+                  <input id="sc-agg-search" type="search" placeholder="按实验名 / 模型 / 负载阶段筛选…" autocomplete="off" />
+                </div>
+              </div>
+              <div class="study-agg-head">
+                <span>勾选要参与对比的已完成运行记录</span>
+                <span id="sc-agg-count" class="pill-counter">已选 0 条 · 至少 2 条</span>
+              </div>
+              <div id="sc-agg-runs-list" class="study-agg-list"><p class="study-muted">正在加载已完成运行记录…</p></div>
+            </section>
+          </div>
+          <div id="study-create-yaml" class="study-wiz-stack" role="tabpanel" aria-labelledby="study-create-tab-yaml" hidden>
+            <section class="study-wiz-section">
+              <div class="study-yaml-toolbar">
+                <button type="button" class="btn btn--secondary btn--small" id="sc-yaml-sync">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-refresh"></use></svg>
+                  <span class="btn-label">从表单同步</span>
+                </button>
+                <button type="button" class="btn btn--secondary btn--small" id="sc-yaml-template">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-layers"></use></svg>
+                  <span class="btn-label">载入 YAML 模板</span>
+                </button>
+                <button type="button" class="btn btn--secondary btn--small" id="sc-yaml-validate">
+                  <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-verify"></use></svg>
+                  <span class="btn-label">检查语法</span>
+                </button>
+                <span id="sc-yaml-status" class="study-yaml-status" role="status" aria-live="polite"></span>
+              </div>
+              <p class="field-hint">支持完整 JSON 或零依赖 YAML 子集（块映射、块列表与行内对象/数组）。手工编辑后不会被表单覆盖。</p>
+              <textarea id="study-yaml" class="study-yaml-editor" rows="15" spellcheck="false" placeholder="name: DeepSeek-R1 KV-Cache 对比&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
+            </section>
           </div>
         </div>
-        <div id="study-create-aggregate" role="tabpanel" aria-labelledby="study-create-tab-aggregate" hidden>
-          <p class="study-muted">从已完成的历史压测运行记录中勾选 ≥ 2 条 Run，一键聚合并生成多臂对照报告。</p>
-          <div class="study-form-grid">
-            <label class="study-field">
-              <span>聚合报告名称 <em>*</em></span>
-              <input id="sc-agg-name" type="text" placeholder="例如：历史基线与优化版对比" autocomplete="off" />
-            </label>
-            <label class="study-field">
-              <span>筛选运行记录</span>
-              <input id="sc-agg-search" type="search" placeholder="按实验名 / Run ID / 模型搜索…" autocomplete="off" />
-            </label>
+        <div id="study-create-error" class="study-create-error-pinned" role="alert" hidden></div>
+        <footer class="modal-footer">
+          <div id="sc-plan-summary" class="modal-footer-meta study-plan-summary" role="status" aria-live="polite"></div>
+          <div class="modal-footer-actions">
+            <button class="btn btn--ghost btn--small" type="button" data-close-dialog="create-study-dialog">取消</button>
+            <button class="btn btn--primary btn--small" id="study-create" type="button">校验并创建</button>
           </div>
-          <div class="study-agg-head">
-            <span>勾选要参与对比的已完成运行记录</span>
-            <span id="sc-agg-count" class="study-count-pill">已选 0 条 · 至少 2 条</span>
-          </div>
-          <div id="sc-agg-runs-list" class="study-agg-list"><p class="study-muted">正在加载已完成运行记录…</p></div>
-        </div>
-        <div id="study-create-yaml" role="tabpanel" aria-labelledby="study-create-tab-yaml" hidden>
-          <p class="study-muted">支持完整 JSON 或零依赖 YAML 子集（块映射、块列表与行内对象/数组）。手工编辑后不会被表单覆盖。</p>
-          <textarea id="study-yaml" class="study-yaml-editor" rows="16" spellcheck="false" placeholder="name: DeepSeek-R1 KV-Cache 对比&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
-        </div>
-      </div>
-      <div class="modal-footer">
-        <button class="btn btn--ghost" type="button" data-close-dialog="create-study-dialog">取消</button>
-        <button class="btn btn--primary" id="study-create" type="button">校验并创建</button>
-      </div>
-    </form>
+        </footer>
+      </form>
+    </div>
   </dialog>
 
   <!-- Dialog: Contextual Study Action -->
   <dialog id="study-action-dialog" class="action-dialog modal--md study-action-dialog" closedby="any" aria-labelledby="study-action-title">
-    <form id="study-action-form" class="modal-shell" method="dialog">
-      <div class="modal-header">
-        <div>
-          <h2 id="study-action-title">执行操作</h2>
-          <p class="modal-sub" id="study-action-desc"></p>
+    <div class="modal-shell">
+      <header class="modal-header">
+        <div class="modal-head-main">
+          <span class="modal-emblem" aria-hidden="true">
+            <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24"><use href="#ic-sliders"></use></svg>
+          </span>
+          <div class="modal-head-copy">
+            <h2 id="study-action-title">执行操作</h2>
+            <p class="modal-head-sub" id="study-action-desc"></p>
+          </div>
         </div>
-        <button class="btn btn--ghost btn--small" type="button" data-close-dialog="study-action-dialog" aria-label="关闭">
-          <svg class="ui-icon ui-icon--sm" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
+        <button class="dialog-close-btn" type="button" data-close-dialog="study-action-dialog" aria-label="关闭窗口">
+          <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-close"></use></svg>
         </button>
-      </div>
-      <div class="modal-body" id="study-action-fields"></div>
-      <div class="modal-footer">
-        <button class="btn btn--ghost" id="study-action-cancel" type="button" data-close-dialog="study-action-dialog">取消</button>
-        <button class="btn btn--primary" id="study-action-submit" type="submit">确认执行</button>
-      </div>
-    </form>
+      </header>
+      <form id="study-action-form" class="modal-form-shell" method="dialog">
+        <div class="modal-body modal-body--form" id="study-action-fields"></div>
+        <footer class="modal-footer">
+          <div class="modal-footer-actions">
+            <button class="btn btn--ghost btn--small" id="study-action-cancel" type="button" data-close-dialog="study-action-dialog">取消</button>
+            <button class="btn btn--primary btn--small" id="study-action-submit" type="submit">确认执行</button>
+          </div>
+        </footer>
+      </form>
+    </div>
   </dialog>
 
   <!-- Dialog: Batch Agent OTA confirmation (no SSH credentials) -->
@@ -3670,12 +3783,12 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261228r4"></script>
   <script src="./app-runs.js?v=20261228r2"></script>
-  <script src="./app-offline.js?v=20261228r4"></script>
+  <script src="./app-offline.js?v=20261229r5"></script>
   <script src="./app-offline-metrics.js?v=20261228r2"></script>
   <script src="./app-offline-readonly.js?v=20261228r2"></script>
   <script src="./app-offline-nodes.js?v=20261228r2"></script>
   <script src="./app-offline-services.js?v=20261228r2"></script>
-  <script src="./app-offline-studies.js?v=20261229r6"></script>
+  <script src="./app-offline-studies.js?v=20261229r7"></script>
   <script src="./app-offline-topology.js?v=20261228r3"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
@@ -3689,10 +3802,10 @@
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261228r1"></script>
   <script src="./app-studies-helpers.js?v=20261228r1"></script>
-  <script src="./app-studies-render.js?v=20261229r3"></script>
-  <script src="./app-studies-charts.js?v=20261229r4"></script>
-  <script src="./app-studies-wizard.js?v=20261229r3"></script>
-  <script src="./app-studies.js?v=20261228r6"></script>
+  <script src="./app-studies-render.js?v=20261229r6"></script>
+  <script src="./app-studies-charts.js?v=20261229r6"></script>
+  <script src="./app-studies-wizard.js?v=20261229r7"></script>
+  <script src="./app-studies.js?v=20261229r11"></script>
   <script src="./app.js?v=20261228r2"></script>
 </body>
 </html>

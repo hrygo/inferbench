@@ -59,6 +59,29 @@
     cooldown: "服务空闲检查", assert_arm: "参数指纹核验",
     flush_cache: "引擎缓存清理", warmup: "压测预热", dispatch: "任务派发检查",
   };
+  const PREFLIGHT_CODE_LABELS = {
+    CACHE_CLEANUP_UNSUPPORTED: "已跳过（引擎不支持）",
+    DISPATCH_ERROR: "派发失败",
+  };
+  const TRACK_NAME_LABELS = { exploration: "探索轨", finals: "决赛轨" };
+  function formatTrackName(name) {
+    const raw = String(name || "exploration");
+    return TRACK_NAME_LABELS[raw.toLowerCase()] || raw;
+  }
+  function formatStudyElapsed(isoStart) {
+    const ms = isoStart ? Date.parse(String(isoStart)) : NaN;
+    if (!Number.isFinite(ms)) return "00:00";
+    const sec = Math.max(0, Math.floor((Date.now() - ms) / 1000));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    const p = (n) => (n < 10 ? "0" : "") + n;
+    return h > 0 ? (h + ":" + p(m) + ":" + p(s)) : (p(m) + ":" + p(s));
+  }
+  function _resolveStageLabel(stageName, catalog) {
+    const id = String(stageName || "");
+    const hit = catalog && Array.isArray(catalog.atoms) ? catalog.atoms.find((a) => a.atom_id === id || a.id === id) : null;
+    if (!hit) return id;
+    return String(hit.title || hit.display_name || id).replace(/\s*\([^)]*\)\s*$/, "").trim() || id;
+  }
   const STUDY_ICON = (id) => '<svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-' + id + '"></use></svg>';
 
   function studyEsc(value) {
@@ -120,6 +143,76 @@
     ).join("");
   }
 
+  function _renderStudyMoreMenuHtml(study, st, portalReady) {
+    const isActive = ["DRAFT", "PREFLIGHT", "RUNNING", "WAITING_GATE", "ANALYZING"].includes(st);
+    const isTerminal = ["COMPLETED", "PROMOTED", "ABORTED", "ROLLED_BACK", "ARCHIVED"].includes(st);
+    const isMultiTrack = String(study.topology_mode || "") === "multi_track_tournament" || (Array.isArray(study.tracks) && study.tracks.length > 1);
+    const item = (attr, val, icon, title, desc, opts) => {
+      const o = opts || {};
+      const cls = ["study-menu-item", o.danger ? "is-danger" : ""].filter(Boolean).join(" ");
+      const dis = o.disabled ? (' disabled title="' + studyEsc(o.tip || desc) + '"') : "";
+      const tag = o.tag ? ('<span class="study-menu-tag">' + studyEsc(o.tag) + '</span>') : "";
+      return '<button type="button" role="menuitem" class="' + cls + '" ' + attr + '="' + val + '"' + dis + '>' +
+        '<span class="study-menu-ico" aria-hidden="true">' + STUDY_ICON(icon) + '</span>' +
+        '<span class="study-menu-copy"><span class="study-menu-title">' + studyEsc(title) + tag + '</span>' +
+        '<span class="study-menu-desc">' + studyEsc(desc) + '</span></span></button>';
+    };
+    const groups = [];
+    const checkItems = [item("data-study-direct", "validate", "verify", "检查方案配置", "校验服务绑定与压测负载参数")];
+    if (!isTerminal) checkItems.push(item("data-study-modal", "preflight", "radar", "检测服务就绪", "探测连通性、空闲度与配置指纹"));
+    checkItems.push(item("data-study-modal", "waiver", "shield-check", "登记环境差异说明", "记录软硬件差异并留存审计轨迹"));
+    groups.push(["检查与审计", checkItems]);
+
+    const evalItems = [];
+    if (isMultiTrack || (st !== "COMPLETED" && st !== "DRAFT")) {
+      evalItems.push(item("data-study-modal", "select-winner", "spark", isMultiTrack ? "选定各轨胜出方案" : "选定胜出方案",
+        isMultiTrack ? "指定单个探索轨的胜出候选方案" : "确认本轮对比的推荐方案", { disabled: st === "DRAFT" }));
+    }
+    if (isMultiTrack) {
+      evalItems.push(item("data-study-modal", "finals", "layers", "发起多轨决赛复测", "汇总各轨胜出方案同场加赛",
+        { disabled: st === "DRAFT", tip: "需先选定各探索轨胜出方案后再发起决赛" }));
+    }
+    if (!["DRAFT", "ABORTED"].includes(st)) {
+      evalItems.push(item("data-study-modal", "s4", "bolt", "追加满载压力复核", "对胜出方案做极限负载摸底验证"));
+    }
+    if (evalItems.length) groups.push(["评审与进阶", evalItems]);
+
+    const canSeal = st === "COMPLETED" || st === "PROMOTED";
+    const archiveItems = [
+      item("data-study-modal", "promote-seal", "package", "归档本地结论快照",
+        canSeal ? "将胜出方案与证据封存至本地仓" : "实验完成后可归档至本地证据仓", { disabled: !canSeal }),
+    ];
+    if (portalReady) {
+      archiveItems.push(
+        item("data-study-modal", "promote-publish", "upload", "仅同步外部发布平台", "将已归档结论推送至外部调优平台", { disabled: !canSeal }),
+        item("data-study-modal", "promote-all", "check", "归档并同步外部平台", "一次完成本地归档与外部推送", { disabled: !canSeal })
+      );
+    } else {
+      archiveItems.push(
+        item("data-study-modal", "promote-all", "upload", "同步至外部发布平台", "未配置外部平台，建议归档或导出",
+          { disabled: true, tag: "未配置", tip: "未配置外部调优发布门户（INFERBENCH_STUDY_ADOPTION_PORTAL_URL），仅支持本地归档或导出离线镜像" })
+      );
+    }
+    groups.push(["结论归档", archiveItems]);
+
+    const dangerItems = [];
+    if (st === "PROMOTED" || portalReady) {
+      dangerItems.push(item("data-study-modal", "rollback", "refresh", "撤销已发布结论",
+        st === "PROMOTED" ? "将外部发布状态回退至基准配置" : "仅已同步至外部平台的实验支持撤销",
+        { danger: true, disabled: st !== "PROMOTED" }));
+    }
+    if (isActive) {
+      dangerItems.push(item("data-study-modal", "abort", "stop", "中止当前实验", "立即停止执行并释放关联节点租约", { danger: true }));
+    }
+    if (dangerItems.length) groups.push(["风险操作", dangerItems]);
+
+    const body = groups.map(([label, list]) =>
+      '<div class="study-menu-group" aria-hidden="true">' + studyEsc(label) + '</div>' + list.join("")
+    ).join('<hr class="study-menu-sep" aria-hidden="true" />');
+    return '<details class="study-more-menu"><summary aria-haspopup="menu">' + STUDY_ICON("sliders") + ' <span>更多操作</span></summary>' +
+      '<div class="study-more-popover" role="menu" aria-label="更多操作">' + body + '</div></details>';
+  }
+
   function renderStudyCtaBarHtml(study, canMutate, opts) {
     const options = opts || {};
     const readonlyMirror = Boolean(options.readonlyMirror);
@@ -133,34 +226,18 @@
       ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">' + STUDY_ICON("download") + ' <span>导出离线对比镜像</span></button>'
       : b(st === "COMPLETED" ? "primary" : "secondary", "data-study-export", "1", "导出离线对比镜像", "", "download");
     if (!canMutate) {
-      return [b("secondary", "data-study-direct", "validate", "静态校验", "", "verify"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
+      return [b("secondary", "data-study-direct", "validate", "检查配置", "", "verify"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
     }
     const btns = [];
-    if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "静态校验", "", "verify"), b("secondary", "data-study-modal", "preflight", "执行预检", "", "shield-check"), b("primary", "data-study-direct", "confirm", "确认启动", "", "play"));
+    if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "检查配置", "", "verify"), b("secondary", "data-study-modal", "preflight", "检测就绪", "", "radar"), b("primary", "data-study-direct", "confirm", "确认启动", "", "play"));
     else if (st === "PREFLIGHT" || st === "RUNNING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新进度", "", "refresh"), b("danger", "data-study-modal", "abort", "中止实验", "", "stop"));
-    else if (st === "WAITING_GATE") btns.push(b("secondary", "data-study-modal", "waiver", "记录豁免", "", "shield-check"), b("primary", "data-study-focus-gate", "1", "核验并放行", "", "verify"));
+    else if (st === "WAITING_GATE") btns.push(b("secondary", "data-study-modal", "waiver", "登记差异说明", "", "shield-check"), b("primary", "data-study-focus-gate", "1", "核验并放行", "", "verify"));
     else if (st === "ANALYZING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新状态", "", "refresh"));
     else if (st === "COMPLETED") btns.push(expBtnHtml, b("secondary", "data-study-modal", "select-winner", "锁定胜出方案", "", "spark"));
-    else if (st === "PROMOTED") btns.push(expBtnHtml, b("danger", "data-study-modal", "rollback", "一键回滚", "", "refresh"));
-    else btns.push(b("secondary", "data-study-direct", "validate", "重新校验", "", "verify"), expBtnHtml);
+    else if (st === "PROMOTED") btns.push(expBtnHtml, b("danger", "data-study-modal", "rollback", "撤销发布", "", "refresh"));
+    else btns.push(b("secondary", "data-study-direct", "validate", "重新检查配置", "", "verify"), expBtnHtml);
     if (st !== "COMPLETED" && st !== "PROMOTED" && !["FAILED", "ABORTED", "ARCHIVED", "ROLLED_BACK"].includes(st)) btns.push(expBtnHtml);
-    const portalDis = portalReady ? "" : ' disabled title="未配置外部调优发布门户（INFERBENCH_STUDY_ADOPTION_PORTAL_URL），仅支持本地封存或导出离线镜像"';
-    const rbDis = st === "PROMOTED" ? "" : ' disabled title="仅已采纳上线（PROMOTED）的实验可执行回滚"';
-    btns.push(
-      '<details class="study-more-menu"><summary>' + STUDY_ICON("sliders") + ' <span>更多操作</span></summary><div class="study-more-popover">' +
-        '<button type="button" data-study-direct="validate">静态校验</button>' +
-        '<button type="button" data-study-modal="preflight">臂预检</button>' +
-        '<button type="button" data-study-modal="waiver">记录可比性豁免</button>' +
-        '<button type="button" data-study-modal="select-winner">锁定轨道胜者</button>' +
-        '<button type="button" data-study-modal="finals">装配 Finals 决赛</button>' +
-        '<button type="button" data-study-modal="s4">触发 S4 摸顶验证</button>' +
-        '<button type="button" data-study-modal="promote-seal">封存结论快照（本地 Phase 1）</button>' +
-        '<button type="button" data-study-modal="promote-publish"' + portalDis + '>发布至外部调优门户（Phase 2）</button>' +
-        '<button type="button" data-study-modal="promote-all"' + portalDis + '>封存并发布至调优门户</button>' +
-        '<button type="button" class="is-danger" data-study-modal="rollback"' + rbDis + '>回滚已发布结论</button>' +
-        '<button type="button" class="is-danger" data-study-modal="abort">中止对照实验</button>' +
-      '</div></details>'
-    );
+    btns.push(_renderStudyMoreMenuHtml(study, st, portalReady));
     return btns.join("");
   }
 
@@ -170,12 +247,68 @@
     return '<div class="study-check-list">' + checks.map((c) => {
       const nameRaw = String(c.name || "check");
       const nameLbl = PREFLIGHT_CHECK_LABELS[nameRaw] || nameRaw;
+      const codeRaw = String(c.code || "");
+      const codeBadge = codeRaw
+        ? (' <span class="study-ci-pill" title="' + studyEsc(codeRaw) + '">' + studyEsc(PREFLIGHT_CODE_LABELS[codeRaw] || codeRaw) + '</span>')
+        : '';
       return '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '">' +
         '<span class="study-check-ico">' + STUDY_ICON(c.passed ? "check" : "alert") + '</span>' +
-        '<div><strong>' + studyEsc(nameLbl) + '</strong>' +
-        (c.code ? (' <code translate="no">' + studyEsc(c.code) + '</code>') : '') +
+        '<div><strong>' + studyEsc(nameLbl) + '</strong>' + codeBadge +
         '<div class="study-muted">' + studyEsc(c.detail || "") + '</div></div></div>';
     }).join("") + '</div>';
+  }
+
+  function renderStudyLiveMissionHtml(study, liveByExp, atomCatalog) {
+    const st = String((study && study.status) || "").toUpperCase();
+    if (!study || !["PREFLIGHT", "RUNNING", "ANALYZING"].includes(st)) return "";
+    const allArms = [];
+    (study.tracks || []).forEach((t) => (t.waves || []).forEach((w) => (w.arms || []).forEach((a) => allArms.push(a))));
+    if (!allArms.length && Array.isArray(study.arms)) allArms.push(...study.arms);
+    const targetReps = Math.max(1, Number((study.suite_spec && study.suite_spec.replicates) || 1));
+    const totalUnits = Math.max(1, allArms.length * targetReps);
+    const doneUnits = (study.arm_runs || []).filter((r) => r.status === "COMPLETED" && ["primary", "retry", "backfill"].includes(r.run_kind || "primary")).length;
+    const activeArm = allArms.find((a) => ["EXECUTING", "PREFLIGHT"].includes(String(a.status || "").toUpperCase())) || null;
+    const live = (activeArm && activeArm.experiment_id && typeof liveByExp === "function") ? liveByExp(activeArm.experiment_id) : null;
+    const armDoneReps = activeArm ? (study.arm_runs || []).filter((r) => r.arm_id === activeArm.arm_id && r.status === "COMPLETED" && ["primary", "retry"].includes(r.run_kind || "primary")).length : 0;
+    const stageRaw = live && (live.stage_name || live.active_stage_name);
+    const stageTxt = stageRaw ? (" · " + _resolveStageLabel(stageRaw, atomCatalog)) : "";
+    let headline = "正在协调调度各方案臂…";
+    let isDeterminate = false;
+    let pctVal = 0;
+    if (st === "ANALYZING") headline = "全部方案臂已完成，正在汇总统计置信区间与帕累托前沿…";
+    else if (st === "PREFLIGHT" || (activeArm && String(activeArm.status || "").toUpperCase() === "PREFLIGHT")) {
+      headline = activeArm ? ("正在执行方案臂 " + (activeArm.label || activeArm.arm_id) + " 在线预检与指纹核验…") : "正在执行在线预检…";
+    } else if (activeArm) {
+      const repPart = targetReps > 1 ? ("（第 " + Math.min(targetReps, armDoneReps + 1) + "/" + targetReps + " 轮）") : "";
+      headline = "正在压测方案臂 " + (activeArm.label || activeArm.arm_id) + repPart + stageTxt;
+      let frac = 0;
+      if (live && live.duration_sec > 0) frac = Math.min(0.98, Math.max(0, Number(live.elapsed_sec || 0) / Number(live.duration_sec)));
+      else if (live && live.total > 0) frac = Math.min(0.98, Math.max(0, Number(live.completed || live.done || 0) / Number(live.total)));
+      if (doneUnits > 0 || frac > 0) {
+        isDeterminate = true;
+        pctVal = Math.min(99, Math.max(4, Math.round(((doneUnits + frac) / totalUnits) * 100)));
+      }
+    }
+    const since = (activeArm && activeArm.started_at) || study.updated_at || study.created_at || "";
+    const chips = [];
+    if (live) {
+      if (live.duration_sec > 0) chips.push("已压 " + Math.round(Number(live.elapsed_sec || 0)) + "s/" + Math.round(Number(live.duration_sec)) + "s");
+      else if (live.total > 0) chips.push("请求 " + (live.completed || live.done || 0) + "/" + live.total);
+      if (live.output_tps != null && Number.isFinite(Number(live.output_tps))) chips.push("实时吞吐 " + Number(live.output_tps).toFixed(1) + " tok/s");
+      if (live.ttft_p95_ms != null && Number.isFinite(Number(live.ttft_p95_ms))) chips.push("TTFT P95 " + Number(live.ttft_p95_ms).toFixed(1) + " ms");
+      if (live.tpot_p95_ms != null && Number.isFinite(Number(live.tpot_p95_ms))) chips.push("TPOT P95 " + Number(live.tpot_p95_ms).toFixed(1) + " ms");
+    }
+    const progHtml = isDeterminate
+      ? '<progress class="study-progress" max="100" value="' + pctVal + '" aria-label="对照实验执行进度"></progress>'
+      : '<progress class="study-progress" max="100" aria-label="对照实验执行进度"></progress>';
+    const openBtn = (activeArm && activeArm.experiment_id)
+      ? '<button type="button" class="btn btn--secondary btn--small" data-open-exp="' + studyEsc(activeArm.experiment_id) + '">' + STUDY_ICON("chart") + ' <span>查看实时运行</span></button>'
+      : '';
+    return '<div class="study-live-head"><div class="study-live-title"><span class="study-live-dot" data-tone="info" aria-hidden="true"></span><strong>' + studyEsc(headline) + '</strong></div>' +
+      '<div class="study-live-meta"><span class="study-live-elapsed" data-live-since="' + studyEsc(since) + '">已运行 ' + studyEsc(formatStudyElapsed(since)) + '</span>' +
+      '<span class="study-ci-pill">已完成 ' + doneUnits + '/' + totalUnits + ' 轮' + (isDeterminate ? (' · ' + pctVal + '%') : '') + '</span>' + openBtn + '</div></div>' +
+      progHtml +
+      (chips.length ? ('<div class="study-live-metrics">' + chips.map((c) => '<span class="study-live-chip">' + studyEsc(c) + '</span>').join("") + '</div>') : '');
   }
 
   function renderStudyPausedBannerHtml(study, canMutate) {
@@ -208,7 +341,7 @@
     const isWave = kind.toLowerCase().includes("wave");
     return '<div class="study-gate-head"><div><strong>待确认 · ' + studyEsc(kindLbl) + (tLabel ? (' · 目标方案 ' + studyEsc(tLabel)) : '') + '</strong>' +
       (isSwitch
-        ? ('<ol class="study-reprobe-steps"><li>将服务 <strong title="' + studyEsc(rawSid) + '">' + studyEsc(svcDisp) + '</strong>' + (rawSid && svcDisp !== rawSid ? (' <code translate="no">' + studyEsc(rawSid) + '</code>') : '') + ' 按目标配置重启：<code>' + studyEsc(cliDiff) + '</code></li><li>确保服务恢复健康且 <code>/v1/models</code> 可达</li><li>点击下方「核验新配置并继续压测」，控制面将执行在线指纹复探（若发生参数漂移将返回 409 并引导记录豁免）</li></ol>')
+        ? ('<ol class="study-reprobe-steps"><li>将服务 <strong title="' + studyEsc(rawSid) + '">' + studyEsc(svcDisp) + '</strong>' + (rawSid && svcDisp !== rawSid ? (' (<code translate="no">' + studyEsc(rawSid) + '</code>)') : '') + ' 按目标配置重启：<code>' + studyEsc(cliDiff) + '</code></li><li>确保服务恢复健康且 <code>/v1/models</code> 可达</li><li>点击下方「核验新配置并继续压测」，控制面将执行在线指纹复探（若发生参数漂移将返回 409 并引导记录豁免）</li></ol>')
         : '<p>请确认当前阶段审批条件已满足，确认后放行继续。</p>') +
       '</div><span class="status-pill" data-tone="warn">' + studyEsc(kindLbl) + '</span></div>' +
       (canMutate ? (
@@ -258,13 +391,22 @@
           const showSkip = canMutate && !readonlyMirror && ["FAILED", "BLOCKED", "PENDING"].includes(armSt);
           const showPreflight = canMutate && !readonlyMirror && ["PENDING", "BLOCKED", "SWITCHING"].includes(armSt);
           const showWin = canMutate && !readonlyMirror && armSt === "COMPLETED";
+          const live = (arm.experiment_id && opts && typeof opts.liveByExp === "function") ? opts.liveByExp(arm.experiment_id) : null;
+          let armLiveHtml = "";
+          if (!readonlyMirror && (armSt === "PREFLIGHT" || armSt === "EXECUTING")) {
+            const stg = live && (live.stage_name || live.active_stage_name);
+            const liveTxt = armSt === "PREFLIGHT" ? "在线预检与指纹核验中…" : ("压测执行中" + (targetReps > 1 ? (" · 第 " + Math.min(targetReps, repRuns + 1) + "/" + targetReps + " 轮") : "") + (stg ? (" · " + _resolveStageLabel(stg, opts && opts.atomCatalog)) : "…"));
+            const armPct = live && live.total > 0 ? Math.min(99, Math.round(Number(live.completed || live.done || 0) / Number(live.total) * 100)) : null;
+            armLiveHtml = '<div class="study-arm-live"><span>' + studyEsc(liveTxt) + '</span>' +
+              (armPct != null ? '<progress class="study-progress study-progress--sm" max="100" value="' + armPct + '" aria-label="方案臂执行进度"></progress>' : '<progress class="study-progress study-progress--sm" max="100" aria-label="方案臂执行进度"></progress>') + '</div>';
+          }
           return '<div class="study-arm-card' + (isWin ? " is-winner" : "") + '" data-arm-id="' + studyEsc(arm.arm_id || label) + '"><div class="study-arm-top"><div class="study-arm-label"><span>' + studyEsc(label) + '</span>' +
             '<span class="study-role-tag' + (role === "control" ? " study-role-tag--control" : "") + '">' + studyEsc(STUDY_ROLE_LABELS[role] || role) + '</span>' +
             (isWin ? '<span class="study-role-tag study-role-tag--winner">胜出</span>' : '') +
             '</div><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div>' +
             '<div class="study-arm-meta" translate="no"' + (arm.service_id && !arm.experiment_id ? (' title="' + studyEsc(arm.service_id) + '"') : '') + '>' + studyEsc(expRef + repTxt) + '</div>' +
             (arm.purpose ? ('<div class="study-muted" style="font-size:12px;">' + studyEsc(arm.purpose) + '</div>') : '') +
-            pfHtml +
+            armLiveHtml + pfHtml +
             '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">' + STUDY_ICON("radar") + ' <span>诊断追踪</span></button>' +
             (arm.experiment_id ? ('<button class="btn btn--ghost btn--small" type="button" data-open-exp="' + studyEsc(arm.experiment_id) + '">' + STUDY_ICON("chart") + ' <span>查看运行</span></button>') : '') +
             (showPreflight ? actBtn("preflight", "预检") : '') +
@@ -279,10 +421,10 @@
         }
         return '<div class="study-wave-block"><div class="study-wave-label">' + wLbl + '</div><div class="study-arm-grid">' + armsHtml + '</div></div>';
       }).join("");
-      return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(tName) + '</span>' +
+      return '<div class="study-track-card"><div class="study-track-head"><div class="study-track-title"><span>轨道 · ' + studyEsc(formatTrackName(tName)) + '</span>' +
         (tr.track_kind === "finals" ? '<span class="study-role-tag study-role-tag--control">决赛轮</span>' : '') +
         (winner ? '<span class="study-role-tag study-role-tag--winner">胜者: ' + studyEsc(winner) + '</span>' : '') + '</div>' +
-        (canMutate && !readonlyMirror ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">锁定轨道胜者</button>' : '') +
+        (canMutate && !readonlyMirror ? '<button class="btn btn--secondary btn--small" type="button" data-study-modal="select-winner" data-track="' + studyEsc(tName) + '">选定胜出方案</button>' : '') +
         '</div>' + wavesHtml + '</div>';
     }).join("");
   }
@@ -314,26 +456,34 @@
       headline = "候选方案 " + (top.label || top.arm_id) + " 告警达标（对比基线 " + (base.label || base.arm_id) + "）";
     } else if (cands.length) {
       top = cands.reduce((best, r) => ((metricOf(r, "goodput_tok_s_per_gpu", "agg_output_tps") || 0) > (metricOf(best, "goodput_tok_s_per_gpu", "agg_output_tps") || 0) ? r : best), cands[0]);
+      const allPassed = rows.every((r) => ["PASS_GREEN", "PASS_YELLOW"].includes(r.verdict));
       tone = "info";
-      headline = "方案对比：" + (top.label || top.arm_id) + " vs 基线 " + (base.label || base.arm_id) + "（暂无统计显著胜出）";
+      headline = allPassed
+        ? ("方案对比：" + (top.label || top.arm_id) + " vs 基线 " + (base.label || base.arm_id) + "（均已达标，性能无统计显著差异）")
+        : ("方案对比：" + (top.label || top.arm_id) + " vs 基线 " + (base.label || base.arm_id) + "（暂无统计显著胜出）");
     }
-    const fmtDelta = (cur, ref, lowerGood) => {
+    const fmtDeltaInfo = (cur, ref, lowerGood, ciObj) => {
       const a = Number(cur), b = Number(ref);
-      if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return "—";
+      if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return ["—", "is-flat"];
       const pct = ((a - b) / Math.abs(b)) * 100;
-      if (Math.abs(pct) < 0.05) return "持平 (0.0%)";
-      const better = lowerGood ? pct <= -0.5 : pct >= 0.5;
-      return (pct > 0 ? "+" : "") + pct.toFixed(1) + "%" + (better ? " ✓" : "");
+      if (Math.abs(pct) < 0.05) return ["持平 (0.0%)", "is-flat"];
+      const ciCrossesZero = ciObj && typeof ciObj.delta_pct_low === "number" && typeof ciObj.delta_pct_high === "number" && ciObj.delta_pct_low <= 0 && ciObj.delta_pct_high >= 0;
+      if (Math.abs(pct) < 0.5 || ciCrossesZero) return [(pct > 0 ? "+" : "") + pct.toFixed(1) + "%", "is-flat"];
+      const better = lowerGood ? pct < 0 : pct > 0;
+      return [(pct > 0 ? "+" : "") + pct.toFixed(1) + "%" + (better ? " ✓" : ""), better ? "is-good" : "is-bad"];
     };
     const ciTier = STUDY_CI_LABELS[card.ci_tier || card.ci_status || "not_available"] || (card.ci_tier || card.ci_status || "—");
     const isSame = top.arm_id === base.arm_id;
+    const dGp = fmtDeltaInfo(metricOf(top, "goodput_tok_s_per_gpu", "agg_output_tps"), metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps"), false, (top.ci || {}).goodput_tok_s_per_gpu);
+    const dTtft = fmtDeltaInfo(metricOf(top, "ttft_p95_ms"), metricOf(base, "ttft_p95_ms"), true, (top.ci || {}).ttft_p95_ms);
+    const dTpot = fmtDeltaInfo(metricOf(top, "tpot_p95_ms"), metricOf(base, "tpot_p95_ms"), true, (top.ci || {}).tpot_p95_ms);
     const kpiHtml = isSame
       ? '<span class="study-l1-kpi">单卡吞吐<strong>' + studyEsc(Number.isFinite(metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps")) ? metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps").toFixed(1) : "—") + '</strong></span>' +
         '<span class="study-l1-kpi">TTFT P95<strong>' + studyEsc(Number.isFinite(metricOf(base, "ttft_p95_ms")) ? metricOf(base, "ttft_p95_ms").toFixed(1) + " ms" : "—") + '</strong></span>' +
         '<span class="study-l1-kpi">TPOT P95<strong>' + studyEsc(Number.isFinite(metricOf(base, "tpot_p95_ms")) ? metricOf(base, "tpot_p95_ms").toFixed(1) + " ms" : "—") + '</strong></span>'
-      : '<span class="study-l1-kpi">吞吐 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "goodput_tok_s_per_gpu", "agg_output_tps"), metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps"), false)) + '</strong></span>' +
-        '<span class="study-l1-kpi">TTFT P95 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "ttft_p95_ms"), metricOf(base, "ttft_p95_ms"), true)) + '</strong></span>' +
-        '<span class="study-l1-kpi">TPOT P95 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "tpot_p95_ms"), metricOf(base, "tpot_p95_ms"), true)) + '</strong></span>';
+      : '<span class="study-l1-kpi ' + dGp[1] + '">吞吐 Δ<strong>' + studyEsc(dGp[0]) + '</strong></span>' +
+        '<span class="study-l1-kpi ' + dTtft[1] + '">TTFT P95 Δ<strong>' + studyEsc(dTtft[0]) + '</strong></span>' +
+        '<span class="study-l1-kpi ' + dTpot[1] + '">TPOT P95 Δ<strong>' + studyEsc(dTpot[0]) + '</strong></span>';
     const cta = (opts && opts.readonlyMirror) ? "" : '<button class="btn btn--primary btn--small" type="button" data-study-export="1">' + STUDY_ICON("download") + ' <span>导出离线对比镜像</span></button>';
     return '<div class="study-l1-banner" data-tone="' + tone + '"><div><strong>' + studyEsc(headline) + '</strong>' +
       '<div class="study-l1-kpis" style="margin-top:4px;">' + kpiHtml + '<span class="study-ci-pill">' + studyEsc(ciTier) + '</span></div></div>' + cta + '</div>';
@@ -366,9 +516,14 @@
       const tpotRaw = m.s2b_tpot_p95_ms == null ? m.tpot_p95_ms : m.s2b_tpot_p95_ms;
       const tpotTxt = tpotRaw == null ? "—" : Number(tpotRaw).toFixed(1);
       const ciObj = (row.ci && (row.ci.goodput_tok_s_per_gpu || row.ci.tpot_p95_ms)) || null;
-      const ciTxt = ciObj && ciObj.low != null && ciObj.high != null
-        ? (Number(ciObj.low).toFixed(1) + " ~ " + Number(ciObj.high).toFixed(1))
-        : (STUDY_CI_LABELS[row.ci_status || card.ci_status || "not_available"] || "单次点估计");
+      let ciTxt = "单次点估计 (n=1)", ciTip = "仅 1 轮测量，建议 ≥3 轮复测计算 95% CI";
+      if (ciObj && ciObj.tier === "replicate_bootstrap_95" && ciObj.low != null && ciObj.high != null) {
+        ciTxt = Number(ciObj.low).toFixed(1) + " ~ " + Number(ciObj.high).toFixed(1);
+        ciTip = "Bootstrap 95% 置信区间 (n=" + (ciObj.n || row.replicas || 3) + ")";
+      } else if (ciObj && ciObj.tier === "replicate_minmax_2" && ciObj.low != null && ciObj.high != null) {
+        ciTxt = "极差 " + Number(ciObj.low).toFixed(1) + " ~ " + Number(ciObj.high).toFixed(1);
+        ciTip = "双轮样本极差 (n=2)，建议 ≥3 轮计算 95% CI";
+      }
       const v = row.verdict || "PENDING";
       const vLabel = STUDY_VERDICT_LABELS[v] || v;
       const roleLabel = STUDY_ROLE_LABELS[String(row.role || "")] || row.role || "—";
@@ -381,7 +536,7 @@
       const detRow = hasDetail
         ? ('<tr class="study-arm-detail-row" id="' + studyEsc(detailId) + '" hidden><td colspan="9">' +
           (checks.length ? ('<div class="study-check-list">' + checks.map((c) => '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '"><span class="study-check-ico">' + STUDY_ICON(c.passed ? "check" : "alert") + '</span><div><strong>' + studyEsc(c.label || c.code) + '</strong> · 实测 ' + studyEsc(c.observed) + '（阈值 ' + studyEsc(c.threshold) + '）</div></div>').join("") + '</div>') : '') +
-          (armAtoms.length ? ('<div class="study-table-wrap"><table class="study-table"><thead><tr><th>评测阶段 (Atom)</th><th>吞吐 (tok/s)</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>错误率</th></tr></thead><tbody>' +
+          (armAtoms.length ? ('<div class="study-table-wrap"><table class="study-table"><thead><tr><th>评测阶段</th><th>吞吐 (' + studyEsc((armAtoms[0] && armAtoms[0].throughput_unit) || "tok/s/GPU") + ')</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>错误率</th></tr></thead><tbody>' +
             armAtoms.map((ba) => '<tr><td>' + studyEsc(ba.stage_name || ba.atom_id) + '</td><td>' + studyEsc(ba.goodput_tok_s_per_gpu == null ? "—" : Number(ba.goodput_tok_s_per_gpu).toFixed(1)) + '</td><td>' + studyEsc(ba.ttft_p95_ms == null ? "—" : Number(ba.ttft_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.tpot_p95_ms == null ? "—" : Number(ba.tpot_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.error_rate == null ? "—" : (Number(ba.error_rate) * 100).toFixed(2) + "%") + '</td></tr>').join("") +
             '</tbody></table></div>') : '') +
           '</td></tr>')
@@ -389,15 +544,18 @@
       return '<tr class="' + (v === "PASS_GREEN" ? "is-winner" : "") + '" data-arm-id="' + studyEsc(row.arm_id || row.label) + '">' +
         '<td><strong>' + studyEsc(row.label || row.arm_id) + '</strong>' + (hasDetail ? (' <button type="button" class="btn btn--ghost study-detail-expand-btn" data-toggle-detail="' + studyEsc(detailId) + '">明细 ▾</button>') : '') + '</td>' +
         '<td>' + studyEsc(roleLabel) + '</td><td><span class="study-verdict study-verdict-' + studyEsc(v) + '">' + studyEsc(vLabel) + '</span></td>' +
-        '<td>' + gpHtml + '</td><td>' + studyEsc(ttft) + '</td><td>' + studyEsc(tpotTxt) + '</td>' +
-        '<td>' + studyEsc(deltaTxt) + '</td><td><span class="study-ci-pill">' + studyEsc(ciTxt) + '</span></td><td>' + studyEsc(gateTxt) + '</td></tr>' + detRow;
+        '<td>' + gpHtml + '</td><td class="study-num">' + studyEsc(ttft) + '</td><td class="study-num">' + studyEsc(tpotTxt) + '</td>' +
+        '<td class="study-num">' + studyEsc(deltaTxt) + '</td><td><span class="study-ci-pill" title="' + studyEsc(ciTip) + '">' + studyEsc(ciTxt) + '</span></td><td>' + studyEsc(gateTxt) + '</td></tr>' + detRow;
     }).join("");
     const baseLabel = (baseRow && (baseRow.label || baseRow.arm_id)) || card.baseline_arm_id || "—";
-    const finalVLabel = STUDY_VERDICT_LABELS[card.final_verdict || "PENDING"] || card.final_verdict;
+    const statTied = card.verdict_detail && Array.isArray(card.verdict_detail.stat_tied) ? card.verdict_detail.stat_tied : [];
+    const finalVLabel = (card.final_verdict === "INCONCLUSIVE" && statTied.length)
+      ? "性能持平（无统计显著差异）"
+      : (STUDY_VERDICT_LABELS[card.final_verdict || "PENDING"] || card.final_verdict);
     const ciLabel = STUDY_CI_LABELS[card.ci_status || "not_available"] || card.ci_status;
     return '<div class="study-card-head"><strong>综合裁决：' + studyEsc(finalVLabel) + '</strong>' +
       '<span>置信度：' + studyEsc(ciLabel) + '</span><span>基准方案：' + studyEsc(baseLabel) + '</span></div>' +
-      '<div class="study-table-wrap" role="region" tabindex="0" aria-label="多臂记分卡对比表"><table class="study-table"><thead><tr><th>方案臂</th><th>角色</th><th>状态与判定</th><th>单卡有效吞吐<small>tok/s/GPU</small></th><th>TTFT P95<small>ms</small></th><th>TPOT P95<small>ms</small></th><th>相对 Δ%</th><th>95% CI / 波动</th><th>门禁</th></tr></thead><tbody>' +
+      '<div class="study-table-wrap" role="region" tabindex="0" aria-label="多臂记分卡对比表"><table class="study-table"><thead><tr><th>方案臂</th><th>角色</th><th>判定</th><th>单卡吞吐<small>tok/s/GPU</small></th><th>TTFT<small>P95 ms</small></th><th>TPOT<small>P95 ms</small></th><th>Δ%</th><th>95% CI / 波动</th><th>门禁</th></tr></thead><tbody>' +
       (rowsHtml || '<tr><td colspan="9">暂无方案臂数据</td></tr>') + '</tbody></table></div>';
   }
 
@@ -424,5 +582,6 @@
     renderStudyListHtml, renderStudyStepperHtml, renderStudyCtaBarHtml, renderStudyPausedBannerHtml,
     renderPreflightChecksHtml, renderStudyGateHtml, renderStudyTracksHtml, renderStudyL1BannerHtml,
     renderStudyScorecardHtml, renderStudyEventsHtml, getStudyGuidance,
+    renderStudyLiveMissionHtml, formatStudyElapsed, formatTrackName,
   };
 })(typeof globalThis !== "undefined" ? globalThis : window);

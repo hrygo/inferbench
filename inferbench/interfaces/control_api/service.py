@@ -2326,6 +2326,32 @@ class ControlPlaneService:
                 item["latest_run_id"] = latest_run.run_id
                 item["model"] = str(summary.get("model") or plan_model or "")
                 item["overall_verdict"] = str(summary.get("overall_verdict") or "")
+                item["finished_at"] = str(
+                    getattr(latest_run, "ended_at", "") or getattr(exp, "finished_at", "") or getattr(exp, "created_at", "") or ""
+                )
+                stages_raw = summary.get("stages") if isinstance(summary.get("stages"), list) else []
+                stage_names: list[str] = []
+                metrics_preview: dict[str, float] = {}
+                for st in stages_raw:
+                    if not isinstance(st, dict):
+                        continue
+                    sn = str(st.get("stage_name") or st.get("profile") or "").strip()
+                    if sn and sn not in stage_names and len(stage_names) < 4:
+                        stage_names.append(sn)
+                    if not metrics_preview:
+                        src_m = st.get("metrics") if isinstance(st.get("metrics"), dict) else st
+                        for mk in ("agg_output_tps", "ttft_p95_ms", "tpot_p95_ms"):
+                            val = src_m.get(mk)
+                            if isinstance(val, (int, float)) and not isinstance(val, bool):
+                                metrics_preview[mk] = round(float(val), 2)
+                if not stage_names and plan and plan.stages:
+                    for ps in plan.stages:
+                        sn = str(getattr(ps, "name", "") or getattr(ps, "profile", "") or "").strip()
+                        if sn and sn not in stage_names and len(stage_names) < 4:
+                            stage_names.append(sn)
+                item["stage_names"] = stage_names
+                if metrics_preview:
+                    item["metrics_preview"] = metrics_preview
             out.append(item)
         return out
 
@@ -2807,11 +2833,10 @@ class ControlPlaneService:
         )
 
     def _persist_export(self, export_id: str, rec: dict[str, Any]) -> None:
-        self.repo.upsert_export(
-            export_id,
-            rec,
-            updated_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        )
+        now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
+        rec.setdefault("started_at", now_iso)
+        rec["updated_at"] = now_iso
+        self.repo.upsert_export(export_id, rec, updated_at=now_iso)
 
     def reconcile_orphaned_jobs(self) -> list[str]:
         """Fail closed on jobs left RUNNING by a previous Control Plane process.
@@ -3457,7 +3482,14 @@ class ControlPlaneService:
                         "is_active": bool(batch.get("is_active")),
                     }
                 )
-        items.sort(key=lambda r: str(r.get("updated_at") or r.get("started_at") or ""), reverse=True)
+        def _sort_ts(row: Mapping[str, Any]) -> str:
+            ts = str(row.get("updated_at") or row.get("started_at") or "").strip()
+            if ts:
+                return ts
+            m = re.search(r"(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})", str(row.get("filename") or ""))
+            return f"{m.group(1)}-{m.group(2)}-{m.group(3)}T{m.group(4)}:{m.group(5)}:{m.group(6)}" if m else ""
+
+        items.sort(key=_sort_ts, reverse=True)
         sliced = items[:cap]
         active = self.mirror_store.get_active_snapshot()
         return {

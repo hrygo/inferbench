@@ -426,8 +426,8 @@ async function runMirrorExportNow() {
     } else {
       showToast("镜像包已生成", "ok");
     }
-    if (statusEl) statusEl.textContent = "导出完成：" + (rec.filename || exportId) + (rec.size_bytes ? " (" + formatMirrorBytes(rec.size_bytes) + ")" : "");
-    void loadOfflineHistory();
+    if (typeof renderOfflineExportDone === "function") renderOfflineExportDone(statusEl, rec, exportId);
+    else { if (statusEl) statusEl.textContent = "导出完成：" + (rec.filename || exportId); void loadOfflineHistory(); }
   } catch (err) {
     if (statusEl) statusEl.textContent = "导出失败：" + friendlyError(err);
     showToast("镜像导出失败：" + friendlyError(err), "error");
