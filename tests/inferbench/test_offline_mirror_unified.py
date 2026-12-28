@@ -138,22 +138,21 @@ def test_unified_import_isolation_readonly_views_rbac_and_compare(tmp_path: Path
     assert exp is not None and str(exp.origin) == "imported"
     with pytest.raises(ValueError):
         dst.confirm_experiment_async("exp-pr3-001", expected_version=exp.resource_version, idempotency_key="idem-imported-1")
-    imported_study = dst.study_service.get("STU-OFFLINE-1")
-    assert imported_study["study"]["origin"] == "imported"
-    assert imported_study["study"]["mirror_batch_id"] == batch_id
-    with pytest.raises(ValueError, match="read-only"):
-        dst.study_service.patch(
-            "STU-OFFLINE-1",
-            {"name": "mutated"},
-            expected_version=int(imported_study["study"]["resource_version"]),
-        )
+    # Imported studies are physically isolated inside mirror.db (never polluting online studies table).
+    with pytest.raises(KeyError):
+        dst.study_service.get("STU-OFFLINE-1")
+    mirror_studies = dst.mirror_studies(batch_id)
+    assert any(s["study_id"] == "STU-OFFLINE-1" and s["readonly"] is True for s in mirror_studies)
+    imported_study = dst.mirror_study(batch_id, "STU-OFFLINE-1")
+    assert imported_study["readonly"] is True and imported_study["data_scope"] == "offline_mirror"
     with pytest.raises(ValueError, match="read-only"):
         dst.abort_experiment("exp-pr3-001")
 
-    # Read-only mirror views / metrics / series / compare under the single /v1/mirrors namespace.
+    # Read-only mirror views / metrics / series / compare / studies under the single /v1/mirrors namespace.
     for suffix in (
         "overview", "nodes", "services", "topology/global", "topology/changes", "events",
-        "linked-experiments", "metrics/instances?page=1&page_size=50",
+        "linked-experiments", "studies", "studies/STU-OFFLINE-1", "studies/STU-OFFLINE-1/scorecard",
+        "metrics/instances?page=1&page_size=50",
     ):
         resp = client.get(f"/v1/mirrors/batches/{batch_id}/{suffix}", headers=alice)
         assert resp.status_code == 200, (suffix, resp.text)

@@ -1936,6 +1936,31 @@
       "query_params": {
         "service_id": "optional service filter"
       }
+    },
+    {
+      "name": "list_mirror_studies",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/studies",
+      "skill": "inferbench-observability",
+      "description": "List read-only A/B/N Studies isolated inside an offline mirror batch."
+    },
+    {
+      "name": "get_mirror_study",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/studies/{study_id}",
+      "skill": "inferbench-observability",
+      "description": "Get full read-only A/B/N Study bundle from an offline mirror batch."
+    },
+    {
+      "name": "get_mirror_study_scorecard",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/studies/{study_id}/scorecard",
+      "skill": "inferbench-observability",
+      "description": "Get precomputed or locally recomputed read-only scorecard for a Study inside an offline mirror batch.",
+      "query_params": {
+        "baseline_arm_ref": "optional baseline arm reference",
+        "stage_filter": "optional stage filter"
+      }
     }
   ],
   "node_deploy_tools_note": "All 10 node deployment and enrollment tools are accessible via the Control Plane HTTP API and Web UI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `deploy-cancel`, `create-enrollment-code`, `enrollment-codes`, `revoke-enrollment-code`, `delete-node`). There is no `inferbench api` CLI wrapper; remote callers use HTTP directly with the personal token. Mutating operations require an admin token (personal admin token with is_admin=true or INFERBENCH_CLUSTER_TOKEN); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional and are never persisted to SQLite, emitted in SSE events, or returned in HTTP responses.",

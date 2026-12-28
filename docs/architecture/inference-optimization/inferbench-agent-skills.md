@@ -4,7 +4,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 > **HTTP-first 单真源与零 CLI 解耦**：Skills 以 Remote HTTP API 为唯一控制面契约（`tool_contract.json` + 纯文本 `inferbench-agent-skills-<version>.zip`，不含 `.whl` 或二进制）。任意具备 HTTP 能力的 Agent（Claude Code / Codex / Cursor / 云端 Agent / 脚本）只需 Control Plane 地址与**使用者自己的个人 Token**（`INFERBENCH_TOKEN`），无需安装 InferBench CLI 或 `dsh-client.env`。
 
-当前代码面：**24 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、26 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **113 个 Control Plane 工具**（`tools` 103 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
+当前代码面：**24 个内置 profile（另加零压测 `env_probe` 与 `cache_cleanup`，100% MECE 一一映射）、26 个原子实验（11 大类）、8 套场景配方、5 个 `init-spec` 预设**；`tool_contract.json` 覆盖 **116 个 Control Plane 工具**（`tools` 106 个 + `node_deploy_tools` 10 个），全部与 Control API 路由、鉴权等级及归属 Skill 一一对齐。
 
 ## 1. 技能矩阵与职责边界（11 Skills）
 
@@ -99,9 +99,9 @@ inferbench-operator（Agent-First 主控编排）
   └─ 9. 异常分诊 / 构建 / 回归 ─────► inferbench-qa（ErrorEnvelope / build-kit / verify-k8s.sh）
 ```
 
-## 5. 工具契约（113 个工具全量映射）
+## 5. 工具契约（116 个工具全量映射）
 
-`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **103 个 `tools` + 10 个 `node_deploy_tools` = 113 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
+`inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **106 个 `tools` + 10 个 `node_deploy_tools` = 116 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
 ### 5.1 `tools`（103 个）
 
@@ -210,6 +210,9 @@ inferbench-operator（Agent-First 主控编排）
 | `list_mirror_topology_changes` | `GET /v1/mirrors/batches/{batch_id}/topology/changes` | 个人 Token | `inferbench-topology` |
 | `list_mirror_events` | `GET /v1/mirrors/batches/{batch_id}/events` | 个人 Token | `inferbench-observability` |
 | `list_mirror_linked_experiments` | `GET /v1/mirrors/batches/{batch_id}/linked-experiments` | 个人 Token | `inferbench-observability` |
+| `list_mirror_studies` | `GET /v1/mirrors/batches/{batch_id}/studies` | 个人 Token | `inferbench-observability` |
+| `get_mirror_study` | `GET /v1/mirrors/batches/{batch_id}/studies/{study_id}` | 个人 Token | `inferbench-observability` |
+| `get_mirror_study_scorecard` | `GET /v1/mirrors/batches/{batch_id}/studies/{study_id}/scorecard` | 个人 Token | `inferbench-observability` |
 
 ### 5.2 `node_deploy_tools`（10 个，HTTP / Web UI 双轨可用）
 

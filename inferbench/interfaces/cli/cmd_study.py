@@ -309,6 +309,47 @@ def _cmd_list(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    svc = _service(args)
+    if args.file:
+        from inferbench.application.study_service import parse_study_spec
+        from inferbench.domain.study import StudyBundle
+        spec = load_study_spec(Path(args.file).read_text(encoding="utf-8"))
+        study, tracks, waves, arms = parse_study_spec(spec)
+        res = svc.study_validator.validate(StudyBundle(study, tracks, waves, arms), strict=True).to_dict()
+        _print_json(res)
+        return 0 if res.get("valid") else 1
+    if not args.study:
+        raise ValueError("validate requires --study or -f/--file")
+    res = svc.study_service.validate(args.study)
+    _print_json(res)
+    return 0 if res.get("valid") else 1
+
+
+def _cmd_patch(args: argparse.Namespace) -> int:
+    svc = _service(args)
+    updates: dict[str, Any] = {}
+    if args.file:
+        updates.update(load_study_spec(Path(args.file).read_text(encoding="utf-8")))
+    if args.name:
+        updates["name"] = args.name
+    if args.description:
+        updates["description"] = args.description
+    _print_json(svc.study_service.patch(args.study, updates, expected_version=_ver(svc, args.study)))
+    return 0
+
+
+def _cmd_trace(args: argparse.Namespace) -> int:
+    svc = _service(args)
+    bundle = svc.study_repo.get_study(args.study)
+    arm = bundle.find_arm(args.arm)
+    if arm is None:
+        raise KeyError(args.arm)
+    runs = [r.to_dict() for r in bundle.arm_runs_for(arm.arm_id)]
+    _print_json({"study_id": args.study, "arm": arm.to_dict(), "runs": runs})
+    return 0
+
+
 def _common(p: argparse.ArgumentParser) -> argparse.ArgumentParser:
     p.add_argument("--state-dir", default=default_state_dir())
     return p
@@ -422,6 +463,20 @@ def register_study_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p.add_argument("--reason", required=True)
     p.add_argument("--actor", default="human")
     p.set_defaults(func=_cmd_rollback)
+    p = _common(ss.add_parser("validate", help="Validate a Study spec file or existing Study"))
+    p.add_argument("--study", default="")
+    p.add_argument("-f", "--file", default="")
+    p.set_defaults(func=_cmd_validate)
+    p = _common(ss.add_parser("patch", help="Patch a DRAFT or WAITING_GATE Study"))
+    p.add_argument("--study", required=True)
+    p.add_argument("-f", "--file", default="")
+    p.add_argument("--name", default="")
+    p.add_argument("--description", default="")
+    p.set_defaults(func=_cmd_patch)
+    p = _common(ss.add_parser("trace", help="Show structured trace for a Study arm"))
+    p.add_argument("--study", required=True)
+    p.add_argument("--arm", required=True)
+    p.set_defaults(func=_cmd_trace)
 
 
 def cmd_study(args: argparse.Namespace) -> int:

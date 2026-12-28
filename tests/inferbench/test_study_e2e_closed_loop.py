@@ -381,3 +381,75 @@ def test_ofat_unique_ids_same_service_validation_and_aggregate_404(tmp_path: Pat
     finally:
         svc.shutdown()
         srv.shutdown()
+
+
+def test_scoped_study_export_and_isolated_mirror_studies_report(tmp_path: Path) -> None:
+    state_a, state_b = _MockModelState("mock-model"), _MockModelState("mock-model")
+    srv_a, url_a = _start_mock_openai_server(state_a)
+    srv_b, url_b = _start_mock_openai_server(state_b)
+    svc_src, client_src = _make_svc(tmp_path / "src")
+    svc_dst, client_dst = _make_svc(tmp_path / "dst")
+    h = {"X-Cluster-Token": "tok", "X-Actor": "human"}
+    try:
+        _register_online_service(svc_src, "node-ea", "svc-ea", url_a, host_ip="203.0.113.61")
+        _register_online_service(svc_src, "node-eb", "svc-eb", url_b, host_ip="203.0.113.62")
+        # Create an unrelated experiment that must NOT leak into scoped Study exports (D-09)
+        svc_src.plan_experiment({"name": "unrelated-exp", "stages": [{"stage_name": "s1", "node_id": "node-ea", "profile": "smoke", "engine": "httpx", "target_urls": [url_a], "model": "mock-model", "concurrency": 1, "num_requests": 1, "prompt_tokens": 16, "max_tokens": 8}]})
+        # Create & complete a 2-arm Study
+        assert client_src.post("/v1/studies", headers=h, json={
+            "study_id": "STU-EXP", "name": "export-me", "topology_mode": "two_arm_ab",
+            "suite_spec": {"atoms": ["baseline_smoke"]},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control", "service_id": "svc-ea"},
+                {"label": "B0", "role": "challenger", "service_id": "svc-eb"},
+            ]}]}],
+        }).status_code == 201
+        assert client_src.post("/v1/studies/STU-EXP/confirm", headers={**h, "If-Match": "1", "Idempotency-Key": "ck-exp"}, json={}).status_code == 202
+        _wait_for_study(svc_src, "STU-EXP", {"COMPLETED"})
+
+        # D-09: Scoped export of an empty DRAFT Study must export 0 experiments (NOT unrelated-exp!)
+        assert client_src.post("/v1/studies", headers=h, json={
+            "study_id": "STU-EMPTY", "name": "empty", "topology_mode": "two_arm_ab",
+            "suite_spec": {"atoms": ["baseline_smoke"]},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control"}, {"label": "B0", "role": "challenger"},
+            ]}]}],
+        }).status_code == 201
+        empty_prev = client_src.post("/v1/mirrors/export", headers=h, json={"mode": "studies", "study_ids": ["STU-EMPTY"], "dry_run": True})
+        assert empty_prev.status_code == 200 and empty_prev.json()["counts"]["experiments"] == 0, empty_prev.text
+
+        # Export completed Study and 1-click stage from export_id (U-04)
+        exp_res = client_src.post("/v1/mirrors/export", headers=h, json={"mode": "studies", "study_ids": ["STU-EXP"]})
+        assert exp_res.status_code == 200, exp_res.text
+        export_id = exp_res.json()["export_id"]
+        assert exp_res.json()["counts"]["experiments"] == 2
+        st_res = client_src.post(f"/v1/mirrors/import/stage?export_id={export_id}", headers=h)
+        assert st_res.status_code == 200, st_res.text
+        tok = st_res.json()["staged_token"]
+        cm_res = client_src.post("/v1/mirrors/import/commit", headers=h, json={"staged_token": tok, "conflict_policy": "skip"})
+        assert cm_res.status_code == 200, cm_res.text
+        batch_id = cm_res.json()["batch_id"]
+
+        # Read-only mirror_studies endpoints return isolated Study + scorecard snapshot (B-04)
+        ms = client_src.get(f"/v1/mirrors/batches/{batch_id}/studies", headers=h)
+        assert ms.status_code == 200 and ms.json()["count"] == 1 and ms.json()["studies"][0]["study_id"] == "STU-EXP"
+        md = client_src.get(f"/v1/mirrors/batches/{batch_id}/studies/STU-EXP", headers=h)
+        assert md.status_code == 200 and md.json()["readonly"] is True
+        mc = client_src.get(f"/v1/mirrors/batches/{batch_id}/studies/STU-EXP/scorecard", headers=h)
+        assert mc.status_code == 200 and mc.json()["readonly"] is True and len(mc.json()["rows"]) == 2
+
+        # Online studies table is NOT polluted when importing into a fresh control plane
+        arc = Path(svc_src.get_mirror_export(export_id)["archive_path"])
+        with arc.open("rb") as fh:
+            st_dst = client_dst.post("/v1/mirrors/import/stage?filename=mirror.tar.gz", headers=h, content=fh.read())
+        assert st_dst.status_code == 200, st_dst.text
+        cm_dst = client_dst.post("/v1/mirrors/import/commit", headers=h, json={"staged_token": st_dst.json()["staged_token"], "conflict_policy": "skip"})
+        assert cm_dst.status_code == 200, cm_dst.text
+        assert client_dst.get("/v1/studies", headers=h).json()["count"] == 0
+        dst_batch = cm_dst.json()["batch_id"]
+        assert client_dst.get(f"/v1/mirrors/batches/{dst_batch}/studies", headers=h).json()["count"] == 1
+    finally:
+        svc_src.shutdown()
+        svc_dst.shutdown()
+        srv_a.shutdown()
+        srv_b.shutdown()

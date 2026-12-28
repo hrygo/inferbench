@@ -185,7 +185,7 @@ class ArmPreflight:
 
     def _driver(self, engine: str) -> Any:
         key = str(engine or "sglang").lower()
-        return self.runtime_drivers.get(key) or OpenAICompatibleRuntimeDriver(key)
+        return self.runtime_drivers.get(key)
 
     def _resolve_topology(self, service_id: str) -> dict[str, Any]:
         if not service_id or self.service_topology_lookup is None:
@@ -363,7 +363,7 @@ class ArmPreflight:
             policy = arm.get("routing_policy") or {}
             owner = policy.get("dp_routing_owner", "unknown")
             sensitivity = str(arm.get("routing_sensitivity_override") or "")
-            selected_atoms = list(atoms if atoms is not None else arm.lightweight_atoms or [])
+            selected_atoms = list(atoms if atoms is not None else arm.get("lightweight_atoms") or [])
         if owner != "client_routed":
             return False
         if sensitivity == "session_affinity_required":

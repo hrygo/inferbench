@@ -262,8 +262,11 @@ function wireOfflineServicesUi() {
       if (expBtn) {
         const eid = expBtn.getAttribute("data-off-open-exp") || "";
         if (!eid) return;
-        if (typeof setView === "function") setView("runs");
-        if (typeof selectExperiment === "function") void selectExperiment(eid);
+        if (typeof openStudyExperimentInRuns === "function") openStudyExperimentInRuns(eid);
+        else {
+          if (typeof setView === "function") setView("runs");
+          if (typeof loadExperimentDetail === "function") void loadExperimentDetail(eid);
+        }
       }
     });
   }

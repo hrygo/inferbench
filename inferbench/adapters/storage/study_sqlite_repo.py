@@ -376,9 +376,12 @@ class StudySqliteRepo(StudyLifecycleMixin):
         status: _study.StudyStatus | None = None,
         topology_mode: _study.StudyTopologyMode | None = None,
         owner_name: str | None = None,
+        include_imported: bool = False,
     ) -> list[_study.Study]:
         clauses: list[str] = []
         params: list[Any] = []
+        if not include_imported:
+            clauses.append("COALESCE(origin, 'local') = 'local'")
         if status is not None:
             clauses.append("status=?")
             params.append(status.value)

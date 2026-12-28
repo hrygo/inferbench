@@ -284,6 +284,20 @@ class MirrorExporter:
                         ).fetchall():
                             if r["experiment_id"]:
                                 study_exp_ids.add(str(r["experiment_id"]))
+                        if "runs" in tables:
+                            for r in conn.execute(
+                                f"SELECT DISTINCT r.experiment_id FROM study_arms a JOIN runs r ON r.run_id = a.backfill_run_id WHERE a.study_id IN ({ph2}) AND a.backfill_run_id IS NOT NULL",
+                                tuple(matched_study_ids),
+                            ).fetchall():
+                                if r["experiment_id"]:
+                                    study_exp_ids.add(str(r["experiment_id"]))
+                        if "study_arm_runs" in tables and "runs" in tables:
+                            for r in conn.execute(
+                                f"SELECT DISTINCT r.experiment_id FROM study_arm_runs sar JOIN study_arms a ON a.arm_id = sar.arm_id JOIN runs r ON r.run_id = sar.run_id WHERE a.study_id IN ({ph2})",
+                                tuple(matched_study_ids),
+                            ).fetchall():
+                                if r["experiment_id"]:
+                                    study_exp_ids.add(str(r["experiment_id"]))
             finally:
                 conn.close()
 
@@ -291,6 +305,11 @@ class MirrorExporter:
         all_exps = self._repo.list_experiments(origin=origin_filter)
         excluded = set(scope.exclude_experiment_ids or ())
         explicit_ids = set(scope.experiment_ids or ()) | study_exp_ids
+        has_explicit_scope = (
+            scope.mode in ("studies", "experiments")
+            or bool(scope.experiment_ids)
+            or bool(scope.study_ids)
+        )
         status_set = {s.upper() for s in (scope.statuses or ()) if s}
 
         since_iso = scope.since
@@ -301,7 +320,7 @@ class MirrorExporter:
         for exp in all_exps:
             if exp.experiment_id in excluded:
                 continue
-            if explicit_ids and exp.experiment_id not in explicit_ids:
+            if has_explicit_scope and exp.experiment_id not in explicit_ids:
                 continue
             if status_set and exp.status.value.upper() not in status_set:
                 continue
@@ -997,6 +1016,17 @@ class MirrorExporter:
                                         source_label=f"studies/{sid}/study_bundle.json",
                                     ),
                                 )
+                                snap_card = self._compute_study_scorecard_snapshot(bundle)
+                                if snap_card is not None:
+                                    _add_bytes(
+                                        tar,
+                                        f"studies/{sid}/scorecard_snapshot.json",
+                                        _sanitize_json_bytes(
+                                            snap_card,
+                                            auto_redact=scope.auto_redact,
+                                            source_label=f"studies/{sid}/scorecard_snapshot.json",
+                                        ),
+                                    )
                             st_notify(idx / len(study_ids), f"打包 A/B/N 对照实验 ({idx}/{len(study_ids)})")
 
                     # 6. Domain 4: preflight/
@@ -1359,6 +1389,30 @@ class MirrorExporter:
             },
             captured_at=captured_at,
         )
+
+    def _compute_study_scorecard_snapshot(self, raw_bundle: Mapping[str, Any]) -> dict[str, Any] | None:
+        try:
+            from inferbench.adapters.analysis.multi_arm_comparator import MultiArmComparator
+            from inferbench.adapters.storage.study_sqlite_repo import StudySqliteRepo
+
+            srepo = StudySqliteRepo(self._repo)
+            sid = str((raw_bundle.get("study") or {}).get("study_id") or "")
+            if not sid:
+                return None
+            domain_bundle = srepo.get_study(sid)
+            run_summaries: dict[str, Any] = {}
+            for arm in domain_bundle.arms:
+                for rn in domain_bundle.arm_runs_for(arm.arm_id):
+                    if rn.status == "COMPLETED":
+                        r_obj = self._repo.get_run(rn.run_id)
+                        if r_obj is not None and r_obj.summary:
+                            run_summaries[rn.run_id] = dict(r_obj.summary)
+            card = MultiArmComparator().evaluate_study(domain_bundle, run_summaries=run_summaries)
+            out = card.to_dict()
+            out["source"] = "snapshot"
+            return out
+        except Exception:
+            return None
 
     def _load_study_bundle(self, study_id: str) -> dict[str, Any] | None:
         if not self._control_db_path.is_file():

@@ -3311,6 +3311,44 @@ class ControlPlaneService:
         finally:
             spool_path.unlink(missing_ok=True)
 
+    async def stage_mirror_from_export(self, export_id: str) -> dict[str, Any]:
+        """Server-side one-click staging of an existing completed local mirror export."""
+        import asyncio
+
+        rec = self.get_mirror_export(export_id)
+        if str(rec.get("status") or "") != "completed":
+            raise MirrorValidationError(f"Mirror export not ready: {rec.get('status')}")
+        exports_root = self.exports_dir.resolve()
+        target = Path(str(rec.get("archive_path") or "")).resolve()
+        if not target.is_relative_to(exports_root) or not target.is_file():
+            raise KeyError(f"Mirror archive not found on disk: {export_id}")
+
+        def _stage() -> dict[str, Any]:
+            def _iter_file() -> Any:
+                with target.open("rb") as rf:
+                    while True:
+                        buf = rf.read(256 * 1024)
+                        if not buf:
+                            break
+                        yield buf
+
+            return self.mirror_importer.stage_stream(_iter_file(), filename=target.name).to_dict()
+
+        return await asyncio.to_thread(_stage)
+
+    def mirror_studies(self, batch_id: str) -> list[dict[str, Any]]:
+        return self.mirror_store.list_studies(batch_id)
+
+    def mirror_study(self, batch_id: str, study_id: str) -> dict[str, Any]:
+        return self.mirror_store.get_study(batch_id, study_id)
+
+    def mirror_study_scorecard(
+        self, batch_id: str, study_id: str, *, baseline_arm_ref: str | None = None, stage_filter: str | None = None
+    ) -> dict[str, Any]:
+        return self.mirror_store.get_study_scorecard(
+            batch_id, study_id, baseline_arm_ref=baseline_arm_ref, stage_filter=stage_filter
+        )
+
     def commit_mirror_staged(
         self,
         staged_token: str,

@@ -6806,6 +6806,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 .offline-cta-bar {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); max-width: 100%; min-width: 0;
 }
+.offline-cta-bar > .inline-feedback { flex: 1 1 100%; order: 10; margin: 2px 0 0; }
 .offline-cta-bar > .inline-feedback:empty { display: none; }
 .offline-cta-bar .btn { display: inline-flex; align-items: center; gap: var(--space-1-5); }
 

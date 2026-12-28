@@ -2289,6 +2289,10 @@
               <div id="offline-exp-picker" class="offline-pick-list"></div>
             </div>
             <div id="offline-scope-studies" class="offline-scope-box" hidden>
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;font-size:12px;">
+                <span class="study-muted">选择要打包的 A/B/N 对照实验</span>
+                <span id="offline-study-picker-count" class="study-ci-pill">已选 0 / 共 0</span>
+              </div>
               <div id="offline-study-picker" class="offline-pick-list"></div>
             </div>
 
@@ -2412,6 +2416,11 @@
 
           <div id="offline-stage-card" class="offline-stage-card" hidden></div>
 
+          <div class="panel" style="margin-top:12px;padding:12px;">
+            <div style="font-size:13px;font-weight:600;margin-bottom:6px;">从本机最近导出直接暂存（免下载重传）</div>
+            <div id="offline-recent-exports"><p class="study-muted">正在加载本机最近导出包…</p></div>
+          </div>
+
           <div id="offline-import-hints" class="offline-import-hints">
             <div class="offline-hint-card">
               <span class="offline-hint-icon"><svg class="ui-icon ui-icon--sm" aria-hidden="true"><use href="#ic-shield-check"></use></svg></span>
@@ -2495,6 +2504,9 @@
               <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="topology">
                 <svg class="ui-icon ui-icon--xs" aria-hidden="true"><use href="#ic-nav-topology"></use></svg>
                 <span>集群拓扑</span>
+              </button>
+              <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="studies">
+                <span>A/B/N 对照报告</span>
               </button>
               <button class="offline-detail-tab" type="button" role="tab" aria-selected="false" data-offline-detail-tab="compare">
                 <svg class="ui-icon ui-icon--xs" aria-hidden="true"><use href="#ic-sliders"></use></svg>
@@ -2614,6 +2626,12 @@
               <div id="offline-topology-content"></div>
             </div>
 
+            <div class="offline-detail-pane" data-offline-detail-pane="studies" hidden>
+              <div class="off-two-col" style="grid-template-columns:280px minmax(0,1fr);align-items:start;">
+                <div class="panel" id="offline-studies-list" style="padding:8px;max-height:70vh;overflow-y:auto;"></div>
+                <div class="panel" id="offline-study-detail" style="padding:14px;min-width:0;"></div>
+              </div>
+            </div>
             <div class="offline-detail-pane" data-offline-detail-pane="compare" hidden>
               <div class="offline-pane-toolbar">
                 <div class="offline-pane-heading">
@@ -3646,6 +3664,7 @@
   <script src="./app-offline-readonly.js?v=20261228r2"></script>
   <script src="./app-offline-nodes.js?v=20261228r2"></script>
   <script src="./app-offline-services.js?v=20261228r2"></script>
+  <script src="./app-offline-studies.js?v=20261228r2"></script>
   <script src="./app-offline-topology.js?v=20261228r3"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>

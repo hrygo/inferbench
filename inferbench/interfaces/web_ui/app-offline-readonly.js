@@ -330,6 +330,8 @@ function showOfflineReadonlyTab(tabName) {
     if (typeof loadOfflineServicesView === "function") void (async () => { await loadOfflineSnapshots(); await loadOfflineServicesView(); })();
   } else if (tabName === "topology") {
     if (typeof loadOfflineTopologyView === "function") void (async () => { await loadOfflineSnapshots(); await loadOfflineTopologyView(); })();
+  } else if (tabName === "studies") {
+    if (typeof loadOfflineStudiesView === "function") void loadOfflineStudiesView();
   } else if (tabName === "compare") {
     void populateOfflineCompare();
   } else if (tabName === "metrics") {
@@ -519,6 +521,7 @@ function wireOfflineReadonlyUi() {
   });
   if (typeof wireOfflineNodesUi === "function") wireOfflineNodesUi();
   if (typeof wireOfflineServicesUi === "function") wireOfflineServicesUi();
+  if (typeof wireOfflineStudiesUi === "function") wireOfflineStudiesUi();
 }
 
 function renderOfflineBatchesList() {

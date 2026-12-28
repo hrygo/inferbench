@@ -250,13 +250,15 @@ function renderOfflineExportPickers() {
   const studyList = $("offline-study-picker");
   if (studyList) {
     const items = offlineState.studies.slice(0, 40);
+    const meta = (st) => (typeof InferBenchStudyRender !== "undefined" ? InferBenchStudyRender.studyStatusMeta(st) : { label: st || "—", tone: "draft" });
     studyList.innerHTML = items.length ? items.map((s) => {
-      const id = String(s.study_id || "");
-      const checked = offlineState.selectedStudyIds.has(id) ? " checked" : "";
-      return '<label class="offline-pick-row"><input type="checkbox" data-pick-study="' + esc(id) + '"' + checked + ' />' +
-        '<span class="offline-pick-name">' + esc(s.name || id) + '</span>' +
-        '<span class="offline-pick-meta">' + esc(id) + ' · ' + esc(s.status || "") + '</span></label>';
+      const id = String(s.study_id || ""), m = meta(s.status), checked = offlineState.selectedStudyIds.has(id) ? " checked" : "";
+      return '<label class="offline-pick-row"><input type="checkbox" data-pick-study="' + esc(id) + '"' + checked + ' /><span class="offline-pick-name">' + esc(s.name || id) + '</span><span class="status-pill" data-tone="' + esc(m.tone) + '">' + esc(m.label) + '</span><span class="offline-pick-meta" translate="no">' + esc(id) + '</span></label>';
     }).join("") : '<p class="empty-note">暂无 A/B/N 对照实验。</p>';
+    const cnt = $("offline-study-picker-count");
+    if (cnt) cnt.textContent = "已选 " + offlineState.selectedStudyIds.size + " / 共 " + offlineState.studies.length;
+    const firstChecked = typeof studyList.querySelector === "function" ? studyList.querySelector("input[data-pick-study]:checked") : null;
+    if (firstChecked && firstChecked.scrollIntoView) try { firstChecked.scrollIntoView({ block: "nearest" }); } catch (_) {}
   }
 }
 function buildMirrorExportPayload(dryRun) {
@@ -717,6 +719,8 @@ function wireOfflineMirrorEvents() {
       const id = box.getAttribute("data-pick-study");
       if (box.checked) offlineState.selectedStudyIds.add(id);
       else offlineState.selectedStudyIds.delete(id);
+      const cnt = $("offline-study-picker-count");
+      if (cnt) cnt.textContent = "已选 " + offlineState.selectedStudyIds.size + " / 共 " + offlineState.studies.length;
     });
   }
   const btnPreview = $("btn-offline-export-preview");
