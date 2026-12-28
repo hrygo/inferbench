@@ -66,6 +66,7 @@ from inferbench.domain.policies import (
     S1_TTFT_IMPROVEMENT_RATIO,
     TPOT_P95_MS_LIMIT,
     TTFT_HARD_TIMEOUT_MS,
+    AcceptanceCriteria,
     GateCheck,
     GateEvaluation,
     assert_no_raw_prompt_body,
@@ -73,6 +74,7 @@ from inferbench.domain.policies import (
     evaluate_safety_gates,
     is_clock_skew_excessive,
     redact_text,
+    resolve_acceptance_criteria,
     scan_text_for_secrets,
 )
 from inferbench.domain.protocol import (
@@ -87,6 +89,13 @@ from inferbench.domain.protocol import (
     is_protocol_compatible,
     parse_protocol_version,
 )
+from inferbench.domain.upgrade import (
+    UpgradeNodeStatus,
+    UpgradeNodeTask,
+    UpgradeRollout,
+    UpgradeRolloutStatus,
+)
+from inferbench.domain.versioning import SemVer, compare_versions, is_downgrade, parse_semver
 
 __all__ = [
     "BYTES_PER_GIB",
@@ -108,6 +117,7 @@ __all__ = [
     "STAGE_TRANSITIONS",
     "TPOT_P95_MS_LIMIT",
     "TTFT_HARD_TIMEOUT_MS",
+    "AcceptanceCriteria",
     "ActorKind",
     "Arch",
     "AuditEvent",
@@ -140,6 +150,11 @@ __all__ = [
     "StageSpec",
     "StageStatus",
     "TelemetrySample",
+    "SemVer",
+    "UpgradeNodeStatus",
+    "UpgradeNodeTask",
+    "UpgradeRollout",
+    "UpgradeRolloutStatus",
     "Vendor",
     "aggregate_cleanup_status",
     "assert_experiment_transition",
@@ -151,19 +166,23 @@ __all__ = [
     "canonical_json_sha256",
     "compute_hbm_utilization_pct",
     "compute_prefix_cache_speedup",
+    "compare_versions",
     "estimate_kv_gib_per_request",
     "evaluate_s1_topology_ab",
     "evaluate_safety_gates",
     "generate_id",
     "is_clock_skew_excessive",
     "is_cold_stage",
+    "is_downgrade",
     "is_protocol_compatible",
     "mib_to_gib",
     "parse_kv_cache_usage_pct",
     "parse_kv_evictable_tokens",
     "parse_protocol_version",
+    "parse_semver",
     "percentile",
     "redact_text",
+    "resolve_acceptance_criteria",
     "scan_text_for_secrets",
     "should_run_cache_cleanup",
 ]

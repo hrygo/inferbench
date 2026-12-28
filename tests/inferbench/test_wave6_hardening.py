@@ -83,7 +83,7 @@ class TestWave6Hardening(unittest.TestCase):
             run_detail = svc.get_run(run_id)
             self.assertEqual(run_detail["run"]["run_id"], run_id)
 
-            exp_job = svc.create_export_async({"experiment_ids": [p2["experiment"]["experiment_id"]]})
+            exp_job = svc.create_mirror_export_async({"mode": "experiments", "experiment_ids": [p2["experiment"]["experiment_id"]]})
             self.assertIn("export_id", exp_job)
             import time
 

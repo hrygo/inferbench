@@ -29,6 +29,7 @@ from inferbench.domain.cache_cleanup import (
     parse_kv_evictable_tokens,
     should_run_cache_cleanup,
 )
+from inferbench.domain.execution_policy import ExecutionPolicy
 from inferbench.domain.inference_service import (
     InferenceService,
     IsolationPolicy,
@@ -51,7 +52,6 @@ from inferbench.domain.models import (
     Vendor,
 )
 from inferbench.interfaces.agent_api.app import NodeAgentService, create_agent_fastapi_app
-from inferbench.interfaces.cli.main import build_parser
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
 from inferbench.ports.loadgen import LoadGenExecutionResult
@@ -691,44 +691,25 @@ class TestOrchestratorCacheCleanup(unittest.TestCase):
             self.assertEqual(run_fail.summary["error"]["type"], "CacheCleanupError")
             self.assertTrue(any(ev.get("type") == "cache_cleanup_failed" for ev in events2))
 
-    def test_cli_parser_supports_flush_cache_and_compose_policy_flags(self) -> None:
-        parser = build_parser()
-        ns_fc = parser.parse_args(
-            [
-                "api",
-                "flush-cache",
-                "--service-id",
-                "svc-1",
-                "--load-mode",
-                "local_agent",
-                "--cooldown-sec",
-                "15",
-                "--no-verify-metrics",
-                "--on-failure",
-                "fail_fast",
-            ]
+    def test_execution_policy_strict_validation_for_cache_cleanup(self) -> None:
+        ep = ExecutionPolicy.from_mapping(
+            {
+                "cache_cleanup_mode": "between_atoms",
+                "cache_cleanup_on_failure": "fail_fast",
+                "cache_cleanup_verify_metrics": False,
+                "cache_cleanup_cooldown_sec": 15,
+                "cache_cleanup_timeout_sec": 45.0,
+            },
+            strict=True,
         )
-        self.assertEqual(ns_fc.api_action, "flush-cache")
-        self.assertEqual(ns_fc.service_id, "svc-1")
-        self.assertEqual(ns_fc.cooldown_sec, 15)
-        self.assertFalse(ns_fc.verify_metrics)
-
-        ns_comp = parser.parse_args(
-            [
-                "api",
-                "compose",
-                "--node-id",
-                "n1",
-                "--atom",
-                "cache_cleanup",
-                "--cache-cleanup-mode",
-                "between_atoms",
-                "--cache-cleanup-cooldown-sec",
-                "10",
-            ]
-        )
-        self.assertEqual(ns_comp.cache_cleanup_mode, "between_atoms")
-        self.assertEqual(ns_comp.cache_cleanup_cooldown_sec, 10)
+        d = ep.to_dict()
+        self.assertEqual(d["cache_cleanup_mode"], "between_atoms")
+        self.assertEqual(d["cache_cleanup_on_failure"], "fail_fast")
+        self.assertFalse(d["cache_cleanup_verify_metrics"])
+        self.assertEqual(d["cache_cleanup_cooldown_sec"], 15)
+        self.assertEqual(d["cache_cleanup_timeout_sec"], 45.0)
+        with self.assertRaises(ValueError):
+            ExecutionPolicy.from_mapping({"cache_cleanup_mode": "invalid_mode"}, strict=True)
 
 
 if __name__ == "__main__":

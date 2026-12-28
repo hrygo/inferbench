@@ -12,6 +12,7 @@ from inferbench.adapters.loadgen.external.toolchain import (
     PORTABLE_TOOL_ENGINES,
     TOOL_ENGINE_ORDER,
 )
+from inferbench.adapters.packaging.artifact_profiles import ARTIFACT_PROFILES, LINUX_RELEASE_ARCHS
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.adapters.runner.subprocess_runner import SubprocessCommandRunner
 from inferbench.domain.models import LoadGenEngine
@@ -24,11 +25,24 @@ def _print_json(data: object) -> None:
 def _cmd_build_kit(args: argparse.Namespace) -> int:
     repo_root = Path(args.repo_root).resolve()
     builder = OfflineKitBuilder(repo_root)
+    profile = str(args.artifact_profile)
+    if profile not in ARTIFACT_PROFILES:
+        raise ValueError(f"Unsupported artifact profile: {profile!r}")
+    embedded_agent_archives = _parse_embedded_agent_archives(args.embedded_agent_archive)
+    if profile != "installer" and embedded_agent_archives:
+        raise ValueError("--embedded-agent-archive is only valid with --artifact-profile installer")
+    if profile != "offline-kit" and (args.emit_role_archives or args.emit_run):
+        raise ValueError(
+            "--artifact-profile installer/control/agent cannot be combined with "
+            "--emit-role-archives or --emit-run"
+        )
     if args.emit_run and not args.self_contained:
         raise RuntimeError(
             "--emit-run requires the default self-contained kit mode; remove --source-only"
         )
     arches = ("x86_64", "aarch64") if args.arch == "multi" else (args.arch,)
+    if profile == "installer" and len(arches) != 1:
+        raise ValueError("installer profile builds one host architecture per invocation")
     output_dir = Path(args.output_dir).resolve()
     runner = SubprocessCommandRunner()
     external_tools = _selected_external_tools(args.external_tools)
@@ -85,6 +99,8 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                 wheelhouse_dirs=wh_dirs,
                 external_tools=external_tools,
                 self_contained_required=True,
+                profile=profile,
+                embedded_agent_archives=embedded_agent_archives if profile == "installer" else None,
             )
     else:
         built = builder.build(
@@ -96,6 +112,8 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
             toolchain_dirs=toolchain_dirs,
             wheelhouse_dirs=wh_dirs,
             external_tools=external_tools,
+            profile=profile,
+            embedded_agent_archives=embedded_agent_archives if profile == "installer" else None,
         )
     role_archive_outputs: dict[str, list[str]] = {}
     sfx_outputs: dict[str, list[str]] = {}
@@ -155,6 +173,8 @@ def _cmd_build_kit(args: argparse.Namespace) -> int:
                     "file_count": b.file_count,
                     "self_contained": b.self_contained,
                     "external_tools": list(b.external_tools),
+                    "profile": b.profile,
+                    "embedded_agents": [dict(item) for item in b.embedded_agents],
                     **(
                         {
                             "role_archives": role_archive_outputs[b.arch],
@@ -188,6 +208,25 @@ def _parse_arch_paths(values: Sequence[str], arches: Sequence[str]) -> dict[str,
         if arch not in arches:
             raise ValueError(f"Unexpected architecture {arch!r}; expected one of {list(arches)}")
         parsed[arch] = Path(path).expanduser().resolve()
+    return parsed
+
+
+def _parse_embedded_agent_archives(values: Sequence[str]) -> dict[str, Path]:
+    parsed: dict[str, Path] = {}
+    for raw in values:
+        arch, sep, path = raw.partition("=")
+        if not sep or not path:
+            raise ValueError(f"Expected ARCH=PATH, got {raw!r}")
+        if arch not in LINUX_RELEASE_ARCHS:
+            raise ValueError(
+                f"Unexpected embedded agent architecture {arch!r}; expected one of {list(LINUX_RELEASE_ARCHS)}"
+            )
+        if arch in parsed:
+            raise ValueError(f"Duplicate embedded agent architecture: {arch!r}")
+        candidate = Path(path).expanduser().resolve()
+        if not candidate.is_file():
+            raise ValueError(f"Embedded agent archive not found: {candidate}")
+        parsed[arch] = candidate
     return parsed
 
 

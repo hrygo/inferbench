@@ -57,7 +57,7 @@ class TestControlApiAndAutonomousRun(unittest.TestCase):
         self.assertEqual(response.status_code, 200)
         paths = set(response.json()["paths"])
         self.assertTrue(
-            {"/v1/events", "/v1/experiments/plan", "/v1/exports", "/v1/nodes"} <= paths
+            {"/v1/events", "/v1/experiments/plan", "/v1/mirrors/export", "/v1/nodes"} <= paths
         )
 
     def test_e2e_plan_confirm_wait_export_and_web_ui_assets(self) -> None:
@@ -91,7 +91,7 @@ class TestControlApiAndAutonomousRun(unittest.TestCase):
             self.assertEqual(waited["status"], "completed")
             self.assertEqual(waited["run"]["status"], "COMPLETED")
 
-            exp_rec = svc.create_export({"experiment_ids": [exp_id]}, actor=ActorKind.DSH_AGENT)
+            exp_rec = svc.create_mirror_export({"mode": "experiments", "experiment_ids": [exp_id]}, actor=ActorKind.DSH_AGENT)
             self.assertEqual(exp_rec["status"], "completed")
             self.assertTrue(Path(exp_rec["archive_path"]).is_file())
             self.assertGreater(len(svc.recent_events()), 0)

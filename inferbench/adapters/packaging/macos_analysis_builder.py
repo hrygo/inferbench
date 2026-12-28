@@ -19,7 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from inferbench import __version__
 from inferbench.adapters.loadgen.external.toolchain import CORE_RUNTIME_PYTHON_VERSION
+from inferbench.adapters.packaging.payload_policy import is_pruned_payload_path
 
 ANALYSIS_BUNDLE_SCHEMA = "inferbench.analysis-bundle.v1"
 ANALYSIS_BUNDLE_TARGET = "macos-arm64"
@@ -44,8 +46,12 @@ ANALYSIS_BUNDLE_ALLOWLIST: tuple[str, ...] = (
     "docs/architecture/inference-optimization/intel-baseline.json",
     "docs/architecture/inference-optimization/intel-baseline-cases.csv",
     "docs/architecture/inference-optimization/specs/1221",
+    ".agents/AGENTS.md",
     ".agents/skills/inferbench-analysis",
+    ".agents/skills/inferbench-loadgen",
+    ".agents/skills/inferbench-observability",
     ".agents/skills/inferbench-qa",
+    ".agents/skills/inferbench-topology",
 )
 
 _LAUNCHER = """#!/usr/bin/env bash
@@ -162,7 +168,8 @@ class MacOSAnalysisBundleBuilder:
         output_dir.mkdir(parents=True, exist_ok=True)
         built_at = datetime.now(timezone.utc)
         archive_path = output_dir / (
-            f"inferbench-analysis-{ANALYSIS_BUNDLE_TARGET}-{built_at.strftime('%Y%m%d')}.tar.gz"
+            f"inferbench-analysis-{ANALYSIS_BUNDLE_TARGET}-{__version__}-"
+            f"{built_at.strftime('%Y%m%d')}.tar.gz"
         )
         temporary = output_dir / f".{archive_path.name}.{os.getpid()}.tmp"
         manifest_files: list[str] = []
@@ -351,7 +358,10 @@ launchd/systemd integration.
         for path in sorted(source.rglob("*")):
             if not (path.is_file() or path.is_symlink()):
                 continue
-            archive.add(path, arcname=f"{prefix}/{path.relative_to(source).as_posix()}")
+            relative_name = f"{prefix}/{path.relative_to(source).as_posix()}"
+            if is_pruned_payload_path(relative_name):
+                continue
+            archive.add(path, arcname=relative_name)
             count += 1
         return count
 
@@ -375,8 +385,12 @@ launchd/systemd integration.
             "bin/inferbench",
             "runtime/bin/python3",
             "deploy/k8s/verify-k8s.sh",
+            ".agents/AGENTS.md",
             ".agents/skills/inferbench-analysis/SKILL.md",
+            ".agents/skills/inferbench-loadgen/SKILL.md",
+            ".agents/skills/inferbench-observability/SKILL.md",
             ".agents/skills/inferbench-qa/SKILL.md",
+            ".agents/skills/inferbench-topology/SKILL.md",
             "inferbench/adapters/ledger/publication_bridge.py",
             "inferbench/interfaces/cli/cmd_evidence.py",
         }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "InferBench 多臂 A/B/N Study 编排"
+  short_description: "交互式设计 Study Spec、静态预检、门禁执行、记分卡与两阶段采纳回滚"
+  default_prompt: "先读取实时服务与原子目录，将我的对比实验想法或 Markdown 方案收敛为 Study Spec。"

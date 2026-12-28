@@ -50,6 +50,7 @@ class TestCliAndSkills(unittest.TestCase):
                 "confirm_experiment",
                 "abort_experiment",
                 "get_run",
+                "get_run_environment",
                 "get_run_telemetry",
                 "get_observability_overview",
                 "get_node_observability",
@@ -75,122 +76,87 @@ class TestCliAndSkills(unittest.TestCase):
                 "get_job",
                 "wait_job",
                 "create_export",
+                "list_mirrors",
                 "get_export",
                 "download_export",
+                "import_snapshot",
+                "commit_mirror_import",
+                "delete_mirror_stage",
+                "list_mirror_batches",
+                "get_mirror_batch",
+                "activate_mirror_batch",
+                "delete_mirror_batch",
+                "query_mirror_instance_metrics",
+                "query_mirror_instance_series",
+                "compare_mirror_batches",
+                "get_mirror_overview",
+                "list_mirror_nodes",
+                "get_mirror_node_observability",
+                "get_mirror_node_telemetry",
+                "list_mirror_services",
+                "get_mirror_service",
+                "get_mirror_service_telemetry",
+                "get_mirror_global_topology",
+                "get_mirror_node_topology",
+                "list_mirror_topology_changes",
+                "list_mirror_events",
+                "list_mirror_linked_experiments",
+                "create_study",
+                "aggregate_study",
+                "list_studies",
+                "get_study",
+                "patch_study",
+                "validate_study",
+                "preflight_study_arm",
+                "confirm_study",
+                "resume_study",
+                "retry_study_arm",
+                "skip_study_arm",
+                "abort_study",
+                "record_study_waiver",
+                "list_study_waivers",
+                "get_study_scorecard",
+                "select_study_winner",
+                "assemble_study_finals",
+                "start_study_s4",
+                "promote_study",
+                "rollback_study",
+                "get_study_arm_trace",
+                "plan_agent_upgrades",
+                "create_upgrade_rollout",
+                "list_upgrade_rollouts",
+                "get_upgrade_rollout",
+                "upgrade_rollout_action",
+                "get_upgrade_readiness",
+                "list_installer_packages",
+                "upload_installer_package",
+                "start_platform_upgrade",
+                "get_platform_upgrade_status",
             },
         )
-        self.assertEqual(contract.get("cli_wrapper"), "inferbench api <action>")
+        deploy_tool_names = {t["name"] for t in contract.get("node_deploy_tools", [])}
+        self.assertEqual(
+            deploy_tool_names,
+            {
+                "list_agent_packages",
+                "upload_agent_package",
+                "test_node_ssh",
+                "deploy_node_agent",
+                "get_node_agent_deploy",
+                "cancel_node_agent_deploy",
+                "create_enrollment_code",
+                "list_enrollment_codes",
+                "revoke_enrollment_code",
+                "delete_node",
+            },
+        )
+        self.assertNotIn("cli_wrapper", contract)
 
-    def test_new_agent_first_api_subcommands_and_ssh_password_hygiene(self) -> None:
+    def test_new_agent_first_api_subcommands_removed(self) -> None:
         parser = build_parser()
-        # Plain --ssh-password must never exist in CLI argv surface.
+        # The redundant `inferbench api` subcommand group is removed; HTTP API is the single contract.
         with self.assertRaises(SystemExit):
-            parser.parse_args(
-                ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password", "leak"]
-            )
-
-        with tempfile.TemporaryDirectory() as td:
-            pkg = Path(td) / "inferbench-agent-x86_64.run"
-            pkg.write_bytes(b"fake-run")
-            pw_file = Path(td) / "ssh.pass"
-            pw_file.write_text("s3cr3t\n", encoding="utf-8")
-
-            fake = mock.MagicMock()
-            fake.base_url = "http://127.0.0.1:8800"
-            fake.list_agent_packages.return_value = {"packages": []}
-            fake.upload_agent_package.return_value = {"ok": True}
-            fake.test_node_ssh.return_value = {"ok": True, "is_root": True}
-            fake.deploy_node_agent.return_value = {"deploy_id": "dep-1", "status": "running"}
-            fake.wait_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed", "agent_verified": True}
-            fake.get_node_agent_deploy.return_value = {"deploy_id": "dep-1", "status": "installed"}
-            fake.delete_node.return_value = {"deleted": True}
-            fake.start_node_sampler.return_value = {"running": True}
-            fake.stop_node_sampler.return_value = {"running": False}
-            fake.get_node_topology.return_value = {"node_id": "n1"}
-            fake.refresh_node_topology.return_value = {"node_id": "n1", "refreshed": True}
-            fake.get_global_topology.return_value = {"clusters": []}
-            fake.list_topology_changes.return_value = {"events": []}
-            fake.refresh_all_topologies.return_value = {"refreshed": 1}
-
-            with (
-                mock.patch("inferbench.interfaces.cli.control_client.ControlPlaneHttpClient", return_value=fake),
-                mock.patch.dict(os.environ, {"INFERBENCH_SSH_PASSWORD": ""}, clear=False),
-            ):
-                # No password is valid: it means key-based SSH authentication.
-                with redirect_stdout(io.StringIO()):
-                    self.assertEqual(
-                        cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root"]),
-                        0,
-                    )
-                    self.assertEqual(
-                        cli_main(["api", "deploy-agent", "--node-id", "n1", "--host-ip", "127.0.0.1", "--ssh-user", "root"]),
-                        0,
-                    )
-                self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "")
-                self.assertEqual(fake.deploy_node_agent.call_args_list[0].args[0]["ssh_password"], "")
-
-                # Explicitly empty password sources still fail closed.
-                empty_file = Path(td) / "empty.pass"
-                empty_file.write_text("", encoding="utf-8")
-                self.assertEqual(
-                    cli_main(
-                        ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(empty_file)]
-                    ),
-                    2,
-                )
-
-                invocations = [
-                    ["api", "agent-packages", "--arch", "x86_64"],
-                    ["api", "upload-agent-package", "--file", str(pkg)],
-                    ["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-file", str(pw_file)],
-                    [
-                        "api",
-                        "deploy-agent",
-                        "--node-id",
-                        "n1",
-                        "--host-ip",
-                        "127.0.0.1",
-                        "--ssh-user",
-                        "root",
-                        "--target-control-url",
-                        "http://192.0.2.50:8800",
-                        "--ssh-password-file",
-                        str(pw_file),
-                        "--wait",
-                    ],
-                    ["api", "deploy-status", "--deploy-id", "dep-1"],
-                    ["api", "delete-node", "--node-id", "n1"],
-                    ["api", "sampler-start", "--node-id", "n1", "--interval-sec", "2.5", "--metrics-url", "http://127.0.0.1:8000/metrics"],
-                    ["api", "sampler-stop", "--node-id", "n1"],
-                    ["api", "node-topology", "--node-id", "n1"],
-                    ["api", "node-topology-refresh", "--node-id", "n1"],
-                    ["api", "topology-global"],
-                    ["api", "topology-changes", "--node-id", "n1", "--limit", "10"],
-                    ["api", "topology-refresh-all"],
-                ]
-                for argv in invocations:
-                    with redirect_stdout(io.StringIO()):
-                        self.assertEqual(cli_main(argv), 0, argv)
-
-                with mock.patch("sys.stdin", io.StringIO("stdin-secret\n")), redirect_stdout(io.StringIO()):
-                    self.assertEqual(
-                        cli_main(["api", "ssh-test", "--ssh-host", "127.0.0.1", "--ssh-user", "root", "--ssh-password-stdin"]),
-                        0,
-                    )
-
-            fake.upload_agent_package.assert_called_once()
-            self.assertEqual(fake.test_node_ssh.call_args_list[0].args[0]["ssh_password"], "")
-            self.assertEqual(fake.test_node_ssh.call_args_list[1].args[0]["ssh_password"], "s3cr3t")
-            self.assertEqual(fake.test_node_ssh.call_args_list[2].args[0]["ssh_password"], "stdin-secret")
-            deploy_payload = fake.deploy_node_agent.call_args.args[0]
-            self.assertEqual(deploy_payload["control_url"], "http://192.0.2.50:8800")
-            self.assertEqual(deploy_payload["arch"], "x86_64")
-            self.assertEqual(fake.deploy_node_agent.call_args_list[0].args[0]["ssh_password"], "")
-            self.assertEqual(fake.deploy_node_agent.call_args_list[1].args[0]["ssh_password"], "s3cr3t")
-            fake.wait_node_agent_deploy.assert_called_once_with("dep-1", max_wait=90.0)
-            fake.start_node_sampler.assert_called_once_with("n1", interval_sec=2.5, metrics_urls=("http://127.0.0.1:8000/metrics",))
-            fake.stop_node_sampler.assert_called_once_with("n1")
-            fake.list_topology_changes.assert_called_once_with(node_id="n1", limit=10)
+            parser.parse_args(["api", "ssh-test"])
 
     def test_cli_nodes_plan_export_analyze_and_build_kit(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
@@ -278,6 +244,7 @@ class TestCliAndSkills(unittest.TestCase):
             .replace("__STATE_DIR__", "/data/inferbench")
             .replace("__CONTROL_PORT__", "8801")
             .replace("__PYTHON_BIN__", "/opt/inferbench/current/runtime/bin/python3")
+            .replace("__ENV_FILE__", "/etc/inferbench/control.env")
             .replace("__CLUSTER_TOKEN__", "tok")
         )
         self.assertNotIn("__", control_rendered)
@@ -295,6 +262,7 @@ class TestCliAndSkills(unittest.TestCase):
             .replace("__CONTROL_URL__", "http://localhost:8800")
             .replace("__WORK_DIR__", "/var/lib/inferbench-agent")
             .replace("__PYTHON_BIN__", "/opt/inferbench/current/runtime/bin/python3")
+            .replace("__ENV_FILE__", "/etc/inferbench/agent.env")
             .replace("__CLUSTER_TOKEN__", "tok")
         )
         self.assertNotIn("__", agent_rendered)
@@ -343,10 +311,6 @@ class TestCliAndSkills(unittest.TestCase):
             self.assertEqual(project_ctrl.state_dir, "/tmp/inferbench-runtime/inferbench")
             project_kit = build_parser().parse_args(["build-kit", "--source-only"])
             self.assertEqual(project_kit.output_dir, "/tmp/inferbench-runtime/dist")
-            project_e2e = build_parser().parse_args(
-                ["api", "run-e2e", "--experiment-id", "exp-001"]
-            )
-            self.assertEqual(project_e2e.output_dir, "/tmp/inferbench-runtime/handback")
 
         with mock.patch.dict(
             os.environ,

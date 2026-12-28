@@ -120,6 +120,7 @@ class TestExternalLoadGenAdapters(unittest.TestCase):
                 engine=engine,
                 concurrency=4,
                 num_requests=16,
+                extra_params={"allow_tokenizer_download": True},
             )
             with tempfile.TemporaryDirectory() as td:
                 res = router.run(spec, work_dir=Path(td))
@@ -135,6 +136,22 @@ class TestExternalLoadGenAdapters(unittest.TestCase):
                     self.assertIn("--dataset-name", runner.last_argv)
                     self.assertIn("--random-input-len", runner.last_argv)
                     self.assertEqual(runner.last_argv.count("vllm"), 1)
+
+    def test_sglang_and_vllm_reject_missing_tokenizer_before_runner_launch(self) -> None:
+        for engine in (LoadGenEngine.SGLANG_BENCH, LoadGenEngine.VLLM_BENCH):
+            runner = _MockExternalRunner({"completed": 1})
+            router = build_default_loadgen_router(runner)
+            spec = StageSpec(
+                seq_no=1,
+                stage_name="need-tokenizer",
+                node_id="node-6",
+                profile="throughput_sweep",
+                engine=engine,
+                concurrency=1,
+                num_requests=1,
+            )
+            with tempfile.TemporaryDirectory() as td, self.assertRaisesRegex(ValueError, "requires a tokenizer"):
+                router.run(spec, work_dir=Path(td))
 
     def test_zero_completions_are_not_rewritten_as_success(self) -> None:
         for engine, payload, filename in (
@@ -170,6 +187,7 @@ class TestExternalLoadGenAdapters(unittest.TestCase):
                 engine=engine,
                 concurrency=2,
                 num_requests=4,
+                extra_params={"allow_tokenizer_download": True},
             )
             with tempfile.TemporaryDirectory() as td:
                 res = router.run(spec, work_dir=Path(td))

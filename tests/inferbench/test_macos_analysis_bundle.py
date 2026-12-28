@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
 import subprocess
 import tarfile
 import tempfile
@@ -13,6 +14,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from typing import Any, Sequence
 
+from inferbench import __version__
 from inferbench.adapters.packaging import MacOSAnalysisBundleBuilder
 from inferbench.interfaces.cli.main import build_parser
 from inferbench.interfaces.cli.main import main as cli_main
@@ -121,7 +123,10 @@ class TestMacOSAnalysisBundleBuilder(unittest.TestCase):
 
             self.assertEqual(built.target, "macos-arm64")
             self.assertEqual(len(built.sha256), 64)
-            self.assertRegex(built.archive_path.name, r"^inferbench-analysis-macos-arm64-\d{8}\.tar\.gz$")
+            self.assertRegex(
+                built.archive_path.name,
+                rf"^inferbench-analysis-macos-arm64-{re.escape(__version__)}-\d{{8}}\.tar\.gz$",
+            )
             with tarfile.open(built.archive_path, "r:gz") as archive:
                 members = {member.name: member for member in archive.getmembers()}
                 names = set(members)
@@ -146,8 +151,12 @@ class TestMacOSAnalysisBundleBuilder(unittest.TestCase):
                 "docs/architecture/inference-optimization/intel-baseline.json",
                 "docs/architecture/inference-optimization/intel-baseline-cases.csv",
                 "docs/architecture/inference-optimization/specs/1221/baseline_b_eval.json",
+                ".agents/AGENTS.md",
                 ".agents/skills/inferbench-analysis/SKILL.md",
+                ".agents/skills/inferbench-loadgen/SKILL.md",
+                ".agents/skills/inferbench-observability/SKILL.md",
                 ".agents/skills/inferbench-qa/SKILL.md",
+                ".agents/skills/inferbench-topology/SKILL.md",
                 "ANALYSIS_QUICKSTART.md",
                 "bundle_manifest.json",
                 ".dockerignore",

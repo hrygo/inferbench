@@ -148,6 +148,35 @@ class TestExtendedAtomsAndComposition(unittest.TestCase):
         self.assertEqual(st["extra_params"]["execution_policy"]["failure_policy"], "continue_on_failure")
         self.assertEqual(st["extra_params"]["hbm_abort_pct"], 93.0)
 
+        heavy_ladder = compose_experiment_spec(
+            node_id="n1",
+            atom_ids=["spec_decode_code_edit", "goodput_concurrency_sweep"],
+            engine="httpx",
+            intensity="heavy",
+        )
+        self.assertEqual(
+            [(s["stage_name"], s["concurrency"]) for s in heavy_ladder["stages"]],
+            [
+                ("01_spec_c2", 2),
+                ("02_spec_c16", 16),
+                ("03_spec_c32", 32),
+                ("04_goodput_c8", 8),
+                ("05_goodput_c24", 24),
+                ("06_goodput_c48", 48),
+            ],
+        )
+
+        overridden = compose_experiment_spec(
+            node_id="n1",
+            atom_ids=["spec_decode_code_edit"],
+            engine="httpx",
+            overrides={"spec_decode_code_edit": {"concurrency": 7}},
+        )
+        self.assertEqual(
+            [(s["stage_name"], s["concurrency"]) for s in overridden["stages"]],
+            [("01_spec_c7", 7), ("02_spec_c7", 7), ("03_spec_c7", 7)],
+        )
+
         soak_spec = compose_experiment_spec(node_id="n1", recipe_id="soak_24h_unattended")
         soak_stage = next(s for s in soak_spec["stages"] if s["profile"] == "soak_endurance")
         self.assertEqual(soak_stage["extra_params"]["duration_sec"], 86400)
@@ -163,6 +192,119 @@ class TestExtendedAtomsAndComposition(unittest.TestCase):
         cs = next(s for s in custom_dur["stages"] if s["profile"] == "soak_endurance")
         self.assertEqual(cs["extra_params"]["duration_sec"], 300)
         self.assertEqual(cs["estimated_duration_sec"], 300)
+
+    def test_kv_eviction_pool_count_expansion_and_per_session_coding_prefixes(self) -> None:
+        evict_spec = StageSpec(
+            seq_no=1,
+            stage_name="01_kv_eviction_20",
+            node_id="n1",
+            profile="kv_cache_eviction_thrash",
+            model="deepseek-v4-flash",
+            concurrency=20,
+            num_requests=40,
+            prompt_tokens=2048,
+            max_tokens=128,
+            target_urls=("http://127.0.0.1:8000", "http://127.0.0.1:8001"),
+            extra_params={"pool_count": 20, "shared_prefix_ratio": 0.90},
+        )
+        evict_reqs = BUILTIN_PROFILES["kv_cache_eviction_thrash"](evict_spec)
+        self.assertEqual(len(evict_reqs), 40)
+        self.assertEqual(len({r.template_id for r in evict_reqs}), 20)
+        self.assertEqual(sum(1 for r in evict_reqs if r.is_cold), 20)
+        # Same pool across turns keeps identical user_id, worker_url, and long shared prefix.
+        pool0 = [r for r in evict_reqs if r.template_id == "kv_pool_0"]
+        pool1 = [r for r in evict_reqs if r.template_id == "kv_pool_1"]
+        self.assertEqual(len(pool0), 2)
+        self.assertEqual(pool0[0].user_id, "kve_pool_00")
+        self.assertEqual(pool0[1].user_id, "kve_pool_00")
+        self.assertEqual(pool0[0].worker_url, pool0[1].worker_url)
+        c0_a = pool0[0].payload["messages"][0]["content"]
+        c0_b = pool0[1].payload["messages"][0]["content"]
+        c1_a = pool1[0].payload["messages"][0]["content"]
+        self.assertEqual(c0_a[:6000], c0_b[:6000])
+        self.assertNotEqual(c0_a[:256], c1_a[:256])
+
+        # pool_count clamps cleanly at 64.
+        clamped_spec = StageSpec(
+            seq_no=1,
+            stage_name="01_kv_eviction_clamp",
+            node_id="n1",
+            profile="kv_cache_eviction_thrash",
+            model="deepseek-v4-flash",
+            concurrency=16,
+            num_requests=80,
+            prompt_tokens=512,
+            max_tokens=64,
+            target_urls=("http://127.0.0.1:8000",),
+            extra_params={"pool_count": 128},
+        )
+        clamped_reqs = BUILTIN_PROFILES["kv_cache_eviction_thrash"](clamped_spec)
+        self.assertEqual(len({r.template_id for r in clamped_reqs}), 64)
+
+        # coding_long_horizon per_session mode: shared system prefix + per-session unique long prefix.
+        coding_spec = StageSpec(
+            seq_no=2,
+            stage_name="02_coding_per_session",
+            node_id="n1",
+            profile="coding_long_horizon",
+            model="deepseek-v4-flash",
+            concurrency=8,
+            num_requests=24,
+            prompt_tokens=4096,
+            max_tokens=128,
+            target_urls=("http://127.0.0.1:8000",),
+            extra_params={
+                "turns_per_user": 3,
+                "session_prefix_mode": "per_session",
+                "shared_prefix_ratio": 0.90,
+                "shared_system_tokens": 256,
+            },
+        )
+        coding_reqs = BUILTIN_PROFILES["coding_long_horizon"](coding_spec)
+        self.assertEqual(len(coding_reqs), 24)
+        self.assertTrue(all(r.template_id == "coding_long_horizon_per_session" for r in coding_reqs))
+        s0 = [r for r in coding_reqs if r.user_id == "coding_session_000"]
+        s1 = [r for r in coding_reqs if r.user_id == "coding_session_001"]
+        self.assertEqual(len(s0), 3)
+        s0_t0 = s0[0].payload["messages"][0]["content"]
+        s0_t1 = s0[1].payload["messages"][0]["content"]
+        s1_t0 = s1[0].payload["messages"][0]["content"]
+        # Shared system prefix (256 tokens ~= 1024 chars) matches across sessions,
+        # while the per-session root immediately following diverges across sessions.
+        self.assertEqual(s0_t0[:1000], s1_t0[:1000])
+        self.assertNotEqual(s0_t0[1024:1400], s1_t0[1024:1400])
+        # Same session across turns shares its full ~90% prefix (~14700 chars).
+        self.assertEqual(s0_t0[:14000], s0_t1[:14000])
+
+        # Verify compose_experiment_spec forwards extra_params overrides cleanly.
+        composed = compose_experiment_spec(
+            node_id="n1",
+            atom_ids=["kv_cache_eviction_thrash", "coding_multiturn_session"],
+            overrides={
+                "kv_cache_eviction_thrash": {
+                    "concurrency": 16,
+                    "num_requests": 32,
+                    "extra_params": {"pool_count": 16, "shared_prefix_ratio": 0.9},
+                },
+                "coding_multiturn_session": {
+                    "concurrency": 8,
+                    "num_requests": 24,
+                    "extra_params": {
+                        "session_prefix_mode": "per_session",
+                        "shared_prefix_ratio": 0.9,
+                        "shared_system_tokens": 4096,
+                        "turns_per_user": 3,
+                    },
+                },
+            },
+        )
+        kv_stage = composed["stages"][0]
+        cm_stage = composed["stages"][1]
+        self.assertEqual(kv_stage["extra_params"]["pool_count"], 16)
+        self.assertEqual(kv_stage["extra_params"]["shared_prefix_ratio"], 0.9)
+        self.assertEqual(cm_stage["extra_params"]["session_prefix_mode"], "per_session")
+        self.assertEqual(cm_stage["extra_params"]["shared_system_tokens"], 4096)
+        self.assertEqual(cm_stage["extra_params"]["turns_per_user"], 3)
 
 
 class TestResiliencePrimitives(unittest.TestCase):

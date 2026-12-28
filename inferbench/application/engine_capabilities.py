@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Collection, Mapping
 
+from inferbench.domain.atom_registry import derive_atom_required_traffic_patterns
 from inferbench.domain.models import AtomSpec, LoadGenEngine
 from inferbench.domain.routing_classification import PROFILE_TO_ATOM_ID as _PROFILE_TO_ATOM_ID
 from inferbench.domain.routing_policy import DPRoutingPolicy
@@ -92,28 +94,69 @@ class EngineResolutionDecision:
         }
 
 
-ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = {
-    "env_probe_and_liveness": ("node_agent_probe",),
-    "cache_cleanup": ("engine_cache_cleanup",),
-    "baseline_smoke": ("single_turn_uniform",),
-    "prefix_cold_warm_pair": ("prefix_cold_warm", "per_request_traces"),
-    "prefix_ratio_matrix": ("prefix_ratio_matrix",),
-    "coding_multiturn_session": ("coding_multiturn", "tool_pause_pacing", "per_request_traces"),
-    "coding_branching_tree": ("coding_branching_tree", "per_request_traces"),
-    "spec_decode_code_edit": ("spec_decode_code_edit",),
-    "prefill_decode_interference": ("pd_interference_mixed", "template_split_traces"),
-    "context_length_ladder": ("context_length_ladder",),
-    "goodput_concurrency_sweep": ("goodput_slo",),
-    "tool_call_structured_gate": ("tool_call_schema_gate", "response_capture"),
-    "intel_5d_eval": ("intel_question_bank", "response_capture"),
-    "heavy_tail_trace_replay": ("heavy_tail_stratified",),
-    "reasoning_cot_asymmetric": ("reasoning_cot_asymmetric", "reasoning_usage_split"),
-    "kv_cache_eviction_thrash": ("kv_eviction_pool_rotation",),
-    "rag_shared_knowledge_qa": ("rag_shared_doc_blocks", "cold_warm_split"),
-    "poisson_burst_arrival": ("poisson_burst_multiplier",),
-    "structured_json_constrained": ("structured_json_schema_gate", "response_capture"),
-    "soak_endurance_stability": ("soak_duration_rolling_windows", "circuit_breaker_retry"),
-}
+TOKENIZER_REQUIRED_ENGINES: frozenset[str] = frozenset(
+    {LoadGenEngine.SGLANG_BENCH.value, LoadGenEngine.VLLM_BENCH.value}
+)
+_LOCAL_MODEL_PATH_PREFIXES: tuple[str, ...] = ("/", "~/", "./")
+_TOKENIZER_MARKER_FILES: tuple[str, ...] = (
+    "tokenizer_config.json",
+    "tokenizer.json",
+    "tokenizer.model",
+    "vocab.json",
+    "spiece.model",
+    "sentencepiece.bpe.model",
+)
+
+
+def is_local_model_path(model: str) -> bool:
+    """Return whether a model reference is a filesystem path instead of a repo id."""
+
+    return str(model or "").strip().startswith(_LOCAL_MODEL_PATH_PREFIXES)
+
+
+def local_model_has_tokenizer(model: str) -> bool:
+    """Return whether a path-style model resolves to a local directory with tokenizer files."""
+
+    raw = str(model or "").strip()
+    if not raw or not is_local_model_path(raw):
+        return False
+    path = Path(raw).expanduser()
+    if not path.is_dir():
+        return False
+    return any((path / name).is_file() for name in _TOKENIZER_MARKER_FILES)
+
+
+def tokenizer_prerequisite_error(engine: str, extra_params: Mapping[str, Any], *, model: str = "") -> str | None:
+    """Return the unmet offline tokenizer prerequisite for external benchmark engines."""
+
+    engine_name = str(engine or "").strip().lower()
+    if engine_name not in TOKENIZER_REQUIRED_ENGINES:
+        return None
+    configured = str(extra_params.get("tokenizer_path") or extra_params.get("tokenizer") or "").strip()
+    download_flag = extra_params.get("allow_tokenizer_download")
+    allow_download = download_flag is True or (
+        isinstance(download_flag, (int, float)) and not isinstance(download_flag, bool) and bool(download_flag)
+    ) or str(download_flag or "").strip().lower() in {"1", "true", "yes", "on"}
+    model_text = str(model or "").strip()
+    if configured or allow_download:
+        return None
+    if is_local_model_path(model_text):
+        if local_model_has_tokenizer(model_text):
+            return None
+        return (
+            f"missing tokenizer configuration for {engine_name}: local model path {model_text!r} is not a "
+            "visible directory with tokenizer files on this host; set extra_params.tokenizer_path to the "
+            "node-local tokenizer directory (or named tokenizer alias), set "
+            "extra_params.allow_tokenizer_download=true for an explicitly approved download, or use engine='httpx'"
+        )
+    return (
+        f"missing tokenizer configuration for {engine_name}: set extra_params.tokenizer_path "
+        "to the node-local tokenizer directory (or named tokenizer alias), set "
+        "extra_params.allow_tokenizer_download=true for an explicitly approved download, or use engine='httpx'"
+    )
+
+
+ATOM_REQUIRED_TRAFFIC_PATTERNS: dict[str, tuple[str, ...]] = derive_atom_required_traffic_patterns()
 
 _ALL_HTTPX_PATTERNS: tuple[str, ...] = tuple(
     sorted({pat for pats in ATOM_REQUIRED_TRAFFIC_PATTERNS.values() for pat in pats})
@@ -396,6 +439,27 @@ def evaluate_profile_engine_capability(
     )
 
 
+def compatible_engines_for_atom(atom: AtomSpec) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for ``atom`` in preference order."""
+    ordered: list[str] = []
+    for eng in (*atom.preferred_engines, *ENGINE_CAPABILITY_MATRIX.keys()):
+        norm = LoadGenEngine(str(eng).strip().lower()).value
+        if norm in ordered:
+            continue
+        if _evaluate_atom_engine_semantics(atom, norm).semantic_scope == "full":
+            ordered.append(norm)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
+def compatible_engines_for_profile(profile: str, *, atom_id: str | None = None) -> tuple[str, ...]:
+    """Return all engines that preserve full semantics for a standalone stage profile."""
+    ordered: list[str] = []
+    for eng in ENGINE_CAPABILITY_MATRIX:
+        if _evaluate_profile_engine_semantics(profile, eng, atom_id=atom_id).semantic_scope == "full":
+            ordered.append(eng)
+    return tuple(ordered) or (LoadGenEngine.HTTPX.value,)
+
+
 def resolve_atom_engine_decision(
     atom: AtomSpec,
     *,
@@ -403,28 +467,51 @@ def resolve_atom_engine_decision(
     available_engines: Collection[str] | None = None,
     routing_policy: DPRoutingPolicy | None = None,
     routing_sensitivity: str | None = None,
+    engine_prerequisite_errors: Mapping[str, str] | None = None,
 ) -> EngineResolutionDecision:
     """Resolve the execution engine for an atom with strict semantic auto-routing."""
     sens = str(routing_sensitivity or atom.routing_sensitivity or "stateless_load").strip().lower()
+    prerequisite_errors = {
+        str(engine_name).strip().lower(): str(detail).strip()
+        for engine_name, detail in (engine_prerequisite_errors or {}).items()
+        if str(detail).strip()
+    }
 
+    req = str(requested_engine or "auto").strip().lower()
     if atom.atom_id in ("env_probe_and_liveness", "cache_cleanup") or all(
         t.profile in ("env_probe", "cache_cleanup") for t in atom.stage_templates
     ):
         label = "cache_cleanup" if atom.atom_id == "cache_cleanup" else "env_probe"
+        if req not in ("auto", LoadGenEngine.HTTPX.value):
+            raise ValueError(
+                f"Atom {atom.atom_id!r} only supports engine='httpx'; "
+                f"cannot use explicit engine {req!r}."
+            )
         return EngineResolutionDecision(
             atom_id=atom.atom_id,
-            requested_engine=str(requested_engine or "auto").strip().lower(),
+            requested_engine=req,
             engine=LoadGenEngine.HTTPX.value,
             semantic_scope="full",
             telemetry_level="per_request",
             reason=f"{label} stages always execute via built-in control/NodeAgent transport.",
         )
 
-    req = str(requested_engine or "auto").strip().lower()
     if req != "auto":
         cap = evaluate_atom_engine_capability(
             atom, req, routing_policy=routing_policy, routing_sensitivity=sens
         )
+        if cap.semantic_scope != "full":
+            supported = compatible_engines_for_atom(atom)
+            raise ValueError(
+                f"Atom {atom.atom_id!r} is incompatible with explicit engine {cap.engine!r}: "
+                f"{cap.reason} Supported engines: {', '.join(supported)}. "
+                "Use engine='auto' or engine='httpx'."
+            )
+        if req in prerequisite_errors:
+            raise ValueError(
+                f"Engine {cap.engine!r} cannot run atom {atom.atom_id!r}: "
+                f"{prerequisite_errors[req]}"
+            )
         routing_warnings = (
             (
                 f"Engine {cap.engine!r} lacks routing capability required by atom {atom.atom_id!r}: "
@@ -440,11 +527,7 @@ def resolve_atom_engine_decision(
             reason=(
                 f"Explicitly requested {cap.engine!r} (routing_degraded): {cap.reason}"
                 if cap.routing_degraded
-                else (
-                    f"Explicitly requested {cap.engine!r}: {cap.reason}"
-                    if cap.semantic_scope == "full"
-                    else f"Explicitly requested {cap.engine!r} (degraded to generic): {cap.reason}"
-                )
+                else f"Explicitly requested {cap.engine!r}: {cap.reason}"
             ),
             limitations=cap.limitations,
             routing_degraded=cap.routing_degraded,
@@ -462,6 +545,9 @@ def resolve_atom_engine_decision(
             skipped_reasons.append(
                 f"{cand_norm}:routing_capability" if cap.routing_degraded else f"{cand_norm}:generic_only"
             )
+            continue
+        if cand_norm in prerequisite_errors:
+            skipped_reasons.append(f"{cand_norm}:{prerequisite_errors[cand_norm]}")
             continue
         if cand_norm == LoadGenEngine.HTTPX.value or cand_norm in avail_set:
             reason = cap.reason

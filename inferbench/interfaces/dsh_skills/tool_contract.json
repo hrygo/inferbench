@@ -9,7 +9,6 @@
   "token_env": "INFERBENCH_TOKEN",
   "admin_token_env": "INFERBENCH_CLUSTER_TOKEN",
   "actor_header": "X-Actor: dsh_agent",
-  "cli_wrapper": "inferbench api <action>",
   "remote_transport": {
     "protocol": "http",
     "manifest": "/v1/agent/manifest",
@@ -23,7 +22,7 @@
       "X-Cluster-Token",
       "Authorization: Bearer"
     ],
-    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own token; the inferbench CLI and local dsh-client.env are optional. Shared-state mutations (fleet operations, service mutations, topology refresh/ingest, sampler start/stop, user management) require an admin token; confirm/abort require the experiment owner or admin."
+    "note": "Any HTTP-capable agent can call the Control Plane directly with its user's own personal token; no local inferbench CLI or dsh-client.env is required. Shared-state mutations (fleet operations, manual service CRUD/rediscover, topology refresh/ingest, sampler start/stop, user management, and platform/agent upgrades) require an admin token; sync_services, study creation/aggregation, and experiment planning/composing work with any user token; experiment confirm/abort, study lifecycle mutations, and mirror batch activate/delete require the owner/importer or an admin."
   },
   "admin_only_tools": [
     "register_node",
@@ -39,27 +38,46 @@
     "create_service",
     "update_service",
     "delete_service",
-    "sync_services",
     "rediscover_service",
     "list_users",
     "create_user",
     "rotate_user_token",
     "disable_user",
     "enable_user",
-    "delete_user"
+    "delete_user",
+    "plan_agent_upgrades",
+    "create_upgrade_rollout",
+    "list_upgrade_rollouts",
+    "get_upgrade_rollout",
+    "upgrade_rollout_action",
+    "get_upgrade_readiness",
+    "list_installer_packages",
+    "upload_installer_package",
+    "start_platform_upgrade",
+    "get_platform_upgrade_status",
+    "cancel_node_agent_deploy",
+    "create_enrollment_code",
+    "list_enrollment_codes",
+    "revoke_enrollment_code"
   ],
   "owner_or_admin_tools": [
     "confirm_experiment",
-    "abort_experiment"
-  ],
-  "cli_ootb_helpers": [
-    "inferbench doctor --strict",
-    "inferbench atoms list",
-    "inferbench compose --recipe <quick_onboarding_check|coding_agent_full_suite|speculative_rollout_gate|long_ctx_chunked_tuning|production_goodput_sizing|reasoning_model_eval|soak_24h_unattended> --node-id <id> --engine auto",
-    "inferbench init-spec --preset <ab|s1_acceptance|intel|tp_quality_probe|long_context> --node-id <id>",
-    "inferbench api obs-overview",
-    "inferbench api topology-global",
-    "inferbench api run-e2e --experiment-id <id> --expected-version <ver> --idempotency-key <key> --output-dir handback"
+    "abort_experiment",
+    "activate_mirror_batch",
+    "delete_mirror_batch",
+    "patch_study",
+    "preflight_study_arm",
+    "confirm_study",
+    "resume_study",
+    "retry_study_arm",
+    "skip_study_arm",
+    "abort_study",
+    "record_study_waiver",
+    "select_study_winner",
+    "assemble_study_finals",
+    "start_study_s4",
+    "promote_study",
+    "rollback_study"
   ],
   "confirmation_gate": {
     "description": "DSH Agent MUST present the planned experiment summary and obtain explicit human confirmation before calling confirm_experiment. Once confirmed, execution proceeds autonomously until completion or safety-gate trip.",
@@ -76,12 +94,17 @@
         "inferbench-observability",
         "inferbench-init"
       ],
-      "cli_actions": [
+      "tools": [
         "health",
-        "obs-overview",
-        "nodes",
-        "experiments",
-        "obs-events"
+        "get_observability_overview",
+        "list_nodes",
+        "list_experiments",
+        "list_observability_events",
+        "get_upgrade_readiness",
+        "list_installer_packages",
+        "upload_installer_package",
+        "start_platform_upgrade",
+        "get_platform_upgrade_status"
       ]
     },
     "compose": {
@@ -89,11 +112,40 @@
         "inferbench-loadgen",
         "inferbench-operator"
       ],
-      "cli_actions": [
-        "atoms",
-        "models",
-        "compose",
-        "plan"
+      "tools": [
+        "list_atoms",
+        "probe_node_models",
+        "compose_experiment",
+        "plan_experiment"
+      ]
+    },
+    "studies": {
+      "skills": [
+        "inferbench-study",
+        "inferbench-operator"
+      ],
+      "tools": [
+        "create_study",
+        "aggregate_study",
+        "list_studies",
+        "get_study",
+        "patch_study",
+        "validate_study",
+        "preflight_study_arm",
+        "confirm_study",
+        "resume_study",
+        "retry_study_arm",
+        "skip_study_arm",
+        "abort_study",
+        "record_study_waiver",
+        "list_study_waivers",
+        "get_study_scorecard",
+        "select_study_winner",
+        "assemble_study_finals",
+        "start_study_s4",
+        "promote_study",
+        "rollback_study",
+        "get_study_arm_trace"
       ]
     },
     "runs": {
@@ -102,19 +154,19 @@
         "inferbench-observability",
         "inferbench-qa"
       ],
-      "cli_actions": [
-        "experiments",
-        "get-experiment",
-        "confirm",
-        "abort",
-        "run",
-        "run-telemetry",
-        "job",
-        "wait",
-        "run-e2e",
-        "export",
-        "get-export",
-        "download-export"
+      "tools": [
+        "list_experiments",
+        "get_experiment",
+        "confirm_experiment",
+        "abort_experiment",
+        "get_run",
+        "get_run_environment",
+        "get_run_telemetry",
+        "get_job",
+        "wait_job",
+        "create_export",
+        "get_export",
+        "download_export"
       ]
     },
     "nodes": {
@@ -123,35 +175,59 @@
         "inferbench-observability",
         "inferbench-init"
       ],
-      "cli_actions": [
-        "nodes",
-        "register-node",
-        "models",
-        "preflight",
-        "bootstrap",
-        "agent-packages",
-        "upload-agent-package",
-        "ssh-test",
-        "deploy-agent",
-        "deploy-status",
-        "delete-node",
-        "node-obs",
-        "node-telemetry",
-        "node-processes",
-        "sampler-start",
-        "sampler-stop"
+      "tools": [
+        "list_nodes",
+        "register_node",
+        "probe_node_models",
+        "collect_preflight",
+        "get_bootstrap_command",
+        "list_agent_packages",
+        "upload_agent_package",
+        "test_node_ssh",
+        "deploy_node_agent",
+        "get_node_agent_deploy",
+        "cancel_node_agent_deploy",
+        "create_enrollment_code",
+        "list_enrollment_codes",
+        "revoke_enrollment_code",
+        "delete_node",
+        "plan_agent_upgrades",
+        "create_upgrade_rollout",
+        "list_upgrade_rollouts",
+        "get_upgrade_rollout",
+        "upgrade_rollout_action",
+        "get_node_observability",
+        "get_node_telemetry",
+        "probe_node_processes",
+        "start_node_sampler",
+        "stop_node_sampler"
+      ]
+    },
+    "services": {
+      "skills": [
+        "inferbench-topology",
+        "inferbench-operator"
+      ],
+      "tools": [
+        "list_services",
+        "get_service",
+        "create_service",
+        "update_service",
+        "delete_service",
+        "sync_services",
+        "rediscover_service"
       ]
     },
     "topology": {
       "skills": [
         "inferbench-topology"
       ],
-      "cli_actions": [
-        "topology-global",
-        "topology-changes",
-        "topology-refresh-all",
-        "node-topology",
-        "node-topology-refresh"
+      "tools": [
+        "get_global_topology",
+        "list_topology_changes",
+        "refresh_all_topologies",
+        "get_node_topology",
+        "refresh_node_topology"
       ]
     },
     "activity": {
@@ -160,24 +236,46 @@
         "inferbench-topology",
         "inferbench-qa"
       ],
-      "cli_actions": [
-        "obs-events",
-        "topology-changes",
-        "job"
+      "tools": [
+        "list_observability_events",
+        "list_topology_changes",
+        "get_job"
       ]
     },
-    "services": {
+    "offline": {
       "skills": [
+        "inferbench-observability",
         "inferbench-topology",
+        "inferbench-analysis",
         "inferbench-operator"
       ],
-      "cli_actions": [
-        "services",
-        "service",
-        "register-service",
-        "update-service",
-        "delete-service",
-        "sync-services"
+      "tools": [
+        "list_mirrors",
+        "create_export",
+        "get_export",
+        "download_export",
+        "import_snapshot",
+        "commit_mirror_import",
+        "delete_mirror_stage",
+        "list_mirror_batches",
+        "get_mirror_batch",
+        "activate_mirror_batch",
+        "delete_mirror_batch",
+        "compare_mirror_batches",
+        "get_mirror_overview",
+        "list_mirror_nodes",
+        "get_mirror_node_observability",
+        "get_mirror_node_telemetry",
+        "list_mirror_services",
+        "get_mirror_service",
+        "get_mirror_service_telemetry",
+        "get_mirror_global_topology",
+        "get_mirror_node_topology",
+        "list_mirror_topology_changes",
+        "list_mirror_events",
+        "list_mirror_linked_experiments",
+        "query_mirror_instance_metrics",
+        "query_mirror_instance_series"
       ]
     }
   },
@@ -186,7 +284,6 @@
       "name": "health",
       "method": "GET",
       "path": "/v1/health",
-      "cli_subcommand": "health",
       "skill": "inferbench-init",
       "description": "Check control plane liveness, version, protocol_version, registered node count, and experiment count."
     },
@@ -194,7 +291,6 @@
       "name": "get_me",
       "method": "GET",
       "path": "/v1/me",
-      "cli_subcommand": "me",
       "skill": "inferbench-onboarding",
       "description": "Return the authenticated caller's public identity, role, and account status."
     },
@@ -202,7 +298,6 @@
       "name": "list_users",
       "method": "GET",
       "path": "/v1/users",
-      "cli_subcommand": "users",
       "skill": "inferbench-admin",
       "description": "List registered users (metadata only, no tokens or hashes). Requires the admin token."
     },
@@ -210,15 +305,36 @@
       "name": "create_user",
       "method": "POST",
       "path": "/v1/users",
-      "cli_subcommand": "create-user",
       "skill": "inferbench-admin",
-      "description": "Create a user account and issue a one-time personal token (inline or 0600 file delivery). Requires the admin token."
+      "description": "Create a user account and issue a one-time personal token (inline or 0600 file delivery). Requires the admin token.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Unique display name for the user."
+          },
+          "note": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": "string",
+            "enum": [
+              "inline",
+              "file"
+            ],
+            "default": "inline"
+          }
+        }
+      }
     },
     {
       "name": "rotate_user_token",
       "method": "POST",
       "path": "/v1/users/{user_id}/rotate-token",
-      "cli_subcommand": "rotate-user-token",
       "skill": "inferbench-admin",
       "description": "Rotate a user's personal token and return the new plaintext token once. Requires the admin token."
     },
@@ -226,7 +342,6 @@
       "name": "disable_user",
       "method": "POST",
       "path": "/v1/users/{user_id}/disable",
-      "cli_subcommand": "disable-user",
       "skill": "inferbench-admin",
       "description": "Disable a user account immediately (guardrails block self-disable or last active admin). Requires the admin token."
     },
@@ -234,7 +349,6 @@
       "name": "enable_user",
       "method": "POST",
       "path": "/v1/users/{user_id}/enable",
-      "cli_subcommand": "enable-user",
       "skill": "inferbench-admin",
       "description": "Re-enable a disabled user account. Requires the admin token."
     },
@@ -242,7 +356,6 @@
       "name": "delete_user",
       "method": "DELETE",
       "path": "/v1/users/{user_id}",
-      "cli_subcommand": "delete-user",
       "skill": "inferbench-admin",
       "description": "Delete a user account (guardrails block self-delete or last active admin). Requires the admin token."
     },
@@ -250,7 +363,6 @@
       "name": "list_nodes",
       "method": "GET",
       "path": "/v1/nodes",
-      "cli_subcommand": "nodes",
       "skill": "inferbench-fleet",
       "description": "List all registered cluster compute nodes (Hygon BW1100 & Ascend 910B3), their online status, card count, clock skew, listening ports, external runner capabilities, active execution lease owner, and shared planning occupants."
     },
@@ -258,15 +370,61 @@
       "name": "register_node",
       "method": "POST",
       "path": "/v1/nodes/register",
-      "cli_subcommand": "register-node",
       "skill": "inferbench-fleet",
-      "description": "Manually register or update a compute node record (fallback when agent auto-registration is unavailable)."
+      "description": "Manually register or update a compute node record (fallback when agent auto-registration is unavailable).",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "host_ip"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "host_ip": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "agent_port": {
+            "type": "integer",
+            "default": 8810
+          },
+          "arch": {
+            "type": "string",
+            "enum": [
+              "x86_64",
+              "aarch64"
+            ],
+            "default": "x86_64"
+          },
+          "vendor": {
+            "type": "string",
+            "default": "hygon"
+          },
+          "card_count": {
+            "type": "integer",
+            "default": 8
+          },
+          "capabilities": {
+            "type": "object"
+          },
+          "allow_recreate": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
     },
     {
       "name": "probe_node_models",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/models",
-      "cli_subcommand": "models",
       "skill": "inferbench-fleet",
       "query_params": {
         "ports": "optional comma-separated port list; defaults to node capabilities.listening_ports"
@@ -277,7 +435,6 @@
       "name": "collect_preflight",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/preflight",
-      "cli_subcommand": "preflight",
       "skill": "inferbench-fleet",
       "description": "Trigger read-only S0 preflight collection on a target node via its Node Agent and archive the sanitized *_raw.tar.gz for subsequent export."
     },
@@ -285,26 +442,56 @@
       "name": "get_bootstrap_command",
       "method": "POST",
       "path": "/v1/nodes/bootstrap-command",
-      "cli_subcommand": "bootstrap",
       "skill": "inferbench-fleet",
-      "description": "Generate a self-extracting one-line bootstrap-agent.sh command to onboard a new compute node (supports optional node_id, host_ip, vendor, port)."
+      "description": "Generate a self-extracting one-line bootstrap-agent.sh command to onboard a new compute node (supports optional node_id, host_ip, vendor, port).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "control_url": {
+            "type": "string"
+          },
+          "kit_tar": {
+            "type": "string"
+          },
+          "token_file": {
+            "type": "string"
+          },
+          "enroll_code": {
+            "type": "string"
+          },
+          "download_from_control": {
+            "type": "boolean",
+            "default": false
+          },
+          "node_id": {
+            "type": "string"
+          },
+          "host_ip": {
+            "type": "string"
+          },
+          "vendor": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          }
+        }
+      }
     },
     {
       "name": "list_atoms",
       "method": "GET",
       "path": "/v1/catalog/atoms",
-      "cli_subcommand": "atoms",
       "skill": "inferbench-loadgen",
       "query_params": {
-        "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak)"
+        "category": "optional category filter (preflight_health, kv_cache, long_horizon_coding, decode_accel, long_context, slo_capacity, quality_gate, trace_replay, reasoning_agent, stability_soak, pd_disaggregation)"
       },
-      "description": "List all 19 built-in atomic experiments across 10 categories, 7 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
+      "description": "List all 25 built-in MECE atomic experiments across 11 categories, 8 pre-built scenario recipes, and control-plane available external engines for reuse-first composition."
     },
     {
       "name": "compose_experiment",
       "method": "POST",
       "path": "/v1/experiments/compose",
-      "cli_subcommand": "compose",
       "skill": "inferbench-loadgen",
       "description": "Compose a multi-stage experiment from atomic experiment IDs and/or a scenario recipe with reuse-first engine='auto' resolution, optionally persisting a DRAFT plan.",
       "input_schema": {
@@ -336,7 +523,8 @@
               "long_ctx_chunked_tuning",
               "production_goodput_sizing",
               "reasoning_model_eval",
-              "soak_24h_unattended"
+              "soak_24h_unattended",
+              "pd_disaggregated_tuning"
             ]
           },
           "atom_ids": {
@@ -363,7 +551,12 @@
               "evalscope",
               "sglang_bench",
               "vllm_bench"
-            ]
+            ],
+            "description": "Default 'auto' routes each atom to its semantically verified best engine; 'httpx' forces built-in httpx across all stages. Explicit external engines are strictly rejected at compose/plan time if any selected atom lacks full semantic support."
+          },
+          "overrides": {
+            "type": "object",
+            "description": "Two-level overrides keyed by atom_id or atom_id.stage_suffix, plus dynamic grids (context_lengths, concurrency_steps, prefix_ratios)."
           },
           "target_port": {
             "type": "integer"
@@ -377,9 +570,31 @@
           "name": {
             "type": "string"
           },
+          "intensity": {
+            "type": "string",
+            "enum": [
+              "quick",
+              "standard",
+              "heavy"
+            ],
+            "default": "standard"
+          },
+          "concurrency_scale": {
+            "type": "number",
+            "description": "Optional independent concurrency multiplier overriding intensity."
+          },
+          "sample_scale": {
+            "type": "number",
+            "description": "Optional independent sample-count multiplier (clamped by AtomStageTemplate.min_requests)."
+          },
           "execution_policy": {
             "type": "object",
-            "description": "Optional run/stage policy including failure_policy and inter-stage cache cleanup (cache_cleanup_mode, cache_cleanup_on_failure, cache_cleanup_verify_metrics, cache_cleanup_cooldown_sec)."
+            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, cache_cleanup_mode, cache_cleanup_on_failure, cache_cleanup_verify_metrics, cache_cleanup_cooldown_sec, cache_cleanup_timeout_sec, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos, temperature, seed, disable_thinking, chat_template_kwargs, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
+          },
+          "strict_policy": {
+            "type": "boolean",
+            "default": false,
+            "description": "Fail fast on unknown execution_policy keys, override targets, stage_suffixes, or override fields."
           },
           "create_draft": {
             "type": "boolean"
@@ -391,15 +606,16 @@
       "name": "list_experiments",
       "method": "GET",
       "path": "/v1/experiments",
-      "cli_subcommand": "experiments",
       "skill": "inferbench-operator",
+      "query_params": {
+        "include_study_arms": "optional boolean; true expands experiments linked to Study arms (default hides them)"
+      },
       "description": "List experiments recorded in the control plane ledger, including creator display name and target nodes."
     },
     {
       "name": "plan_experiment",
       "method": "POST",
       "path": "/v1/experiments/plan",
-      "cli_subcommand": "plan",
       "skill": "inferbench-operator",
       "description": "Validate target topology, leases, and engine capabilities, then persist an immutable DRAFT experiment plan with a shared target-node planning claim visible to all users.",
       "input_schema": {
@@ -441,10 +657,8 @@
                     "smoke",
                     "ab",
                     "coding_long_horizon",
-                    "prefix_cache_zipf",
                     "parity",
                     "intel",
-                    "tp_quality_probe",
                     "long_context",
                     "prefix_cold_warm",
                     "prefix_ratio_matrix",
@@ -455,13 +669,15 @@
                     "heavy_tail_replay",
                     "conversation_replay",
                     "embedding_rerank",
-                    "soak",
                     "reasoning_cot_asymmetric",
                     "kv_cache_eviction_thrash",
                     "rag_shared_knowledge_qa",
                     "poisson_burst_arrival",
                     "structured_json_constrained",
-                    "soak_endurance"
+                    "soak_endurance",
+                    "disaggregated_pd_transfer",
+                    "slo_knee_point_finder",
+                    "multi_lora_adapter_switch"
                   ]
                 },
                 "load_mode": {
@@ -517,7 +733,6 @@
       "name": "get_experiment",
       "method": "GET",
       "path": "/v1/experiments/{experiment_id}",
-      "cli_subcommand": "get-experiment",
       "skill": "inferbench-operator",
       "description": "Get experiment details, latest immutable plan, and associated run records."
     },
@@ -525,7 +740,6 @@
       "name": "confirm_experiment",
       "method": "POST",
       "path": "/v1/experiments/{experiment_id}/confirm",
-      "cli_subcommand": "confirm",
       "skill": "inferbench-operator",
       "description": "Confirm a DRAFT experiment (with optimistic concurrency If-Match and Idempotency-Key), acquire every planned target node exclusively, and launch unattended autonomous execution.",
       "headers": [
@@ -538,7 +752,6 @@
       "name": "abort_experiment",
       "method": "POST",
       "path": "/v1/experiments/{experiment_id}/abort",
-      "cli_subcommand": "abort",
       "skill": "inferbench-operator",
       "description": "Abort a running or confirmed experiment and trigger cooperative cleanup."
     },
@@ -546,15 +759,20 @@
       "name": "get_run",
       "method": "GET",
       "path": "/v1/runs/{run_id}",
-      "cli_subcommand": "run",
       "skill": "inferbench-operator",
       "description": "Get immutable run summary and per-stage execution records."
+    },
+    {
+      "name": "get_run_environment",
+      "method": "GET",
+      "path": "/v1/runs/{run_id}/environment",
+      "skill": "inferbench-operator",
+      "description": "Get the frozen structured environment, topology, inference service launch parameters, and redacted env snapshot for a run."
     },
     {
       "name": "get_run_telemetry",
       "method": "GET",
       "path": "/v1/runs/{run_id}/telemetry",
-      "cli_subcommand": "run-telemetry",
       "skill": "inferbench-observability",
       "query_params": {
         "limit": "10..1000 (default 240)",
@@ -568,7 +786,6 @@
       "name": "get_observability_overview",
       "method": "GET",
       "path": "/v1/observability/overview",
-      "cli_subcommand": "obs-overview",
       "skill": "inferbench-observability",
       "description": "Get cluster-wide real-time HBM, accelerator utilization, KV cache pressure, active runs, and recent alerts."
     },
@@ -576,7 +793,6 @@
       "name": "get_node_observability",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/observability",
-      "cli_subcommand": "node-obs",
       "skill": "inferbench-observability",
       "description": "Get a node's live telemetry snapshot, per-card hardware matrix, redacted inference processes, models, sampler status, and recent events."
     },
@@ -584,7 +800,6 @@
       "name": "get_node_telemetry",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/telemetry",
-      "cli_subcommand": "node-telemetry",
       "skill": "inferbench-observability",
       "query_params": {
         "window": "15m|1h|6h|24h|7d|30d",
@@ -597,7 +812,6 @@
       "name": "probe_node_processes",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/processes",
-      "cli_subcommand": "node-processes",
       "skill": "inferbench-observability",
       "query_params": {
         "ports": "optional comma-separated port list"
@@ -608,7 +822,6 @@
       "name": "list_observability_events",
       "method": "GET",
       "path": "/v1/observability/events",
-      "cli_subcommand": "obs-events",
       "skill": "inferbench-observability",
       "query_params": {
         "node_id": "optional",
@@ -623,15 +836,29 @@
       "name": "start_node_sampler",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/telemetry/sampler/start",
-      "cli_subcommand": "sampler-start",
       "skill": "inferbench-observability",
-      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane. Requires the admin token."
+      "description": "Start or reconfigure the background telemetry sampler on a node via the Control Plane. Requires the admin token.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "interval_sec": {
+            "type": "number",
+            "minimum": 0.2,
+            "maximum": 60.0
+          },
+          "metrics_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     {
       "name": "stop_node_sampler",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/telemetry/sampler/stop",
-      "cli_subcommand": "sampler-stop",
       "skill": "inferbench-observability",
       "description": "Stop the background telemetry sampler on a node via the Control Plane. Requires the admin token."
     },
@@ -639,7 +866,6 @@
       "name": "get_node_topology",
       "method": "GET",
       "path": "/v1/nodes/{node_id}/topology",
-      "cli_subcommand": "node-topology",
       "skill": "inferbench-topology",
       "description": "Fetch the latest persisted topology snapshot (hardware interconnect, NUMA, K8s containers, parsed SGLang/vLLM/MindIE services) for a node."
     },
@@ -647,7 +873,6 @@
       "name": "refresh_node_topology",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/topology/refresh",
-      "cli_subcommand": "node-topology-refresh",
       "skill": "inferbench-topology",
       "description": "Trigger an immediate pull-refresh of a node's topology snapshot via its Node Agent and record any revision change. Requires the admin token."
     },
@@ -655,7 +880,6 @@
       "name": "get_global_topology",
       "method": "GET",
       "path": "/v1/topology/global",
-      "cli_subcommand": "topology-global",
       "skill": "inferbench-topology",
       "description": "Retrieve the Union-Find stitched global InferenceClusterTopology graph across all registered nodes."
     },
@@ -663,7 +887,6 @@
       "name": "list_topology_changes",
       "method": "GET",
       "path": "/v1/topology/changes",
-      "cli_subcommand": "topology-changes",
       "skill": "inferbench-topology",
       "query_params": {
         "node_id": "optional",
@@ -675,7 +898,6 @@
       "name": "refresh_all_topologies",
       "method": "POST",
       "path": "/v1/topology/refresh-all",
-      "cli_subcommand": "topology-refresh-all",
       "skill": "inferbench-topology",
       "description": "Trigger topology refresh across all online compute nodes and rebuild the global cluster graph. Requires the admin token."
     },
@@ -683,7 +905,6 @@
       "name": "get_job",
       "method": "GET",
       "path": "/v1/jobs/{job_id}",
-      "cli_subcommand": "job",
       "skill": "inferbench-operator",
       "description": "Inspect current status of an asynchronous execution job without blocking."
     },
@@ -691,7 +912,6 @@
       "name": "wait_job",
       "method": "GET",
       "path": "/v1/jobs/{job_id}/wait",
-      "cli_subcommand": "wait",
       "skill": "inferbench-operator",
       "query_params": {
         "max_wait": "number (0.1..95.0, default 90)"
@@ -701,32 +921,218 @@
     {
       "name": "create_export",
       "method": "POST",
-      "path": "/v1/exports",
-      "cli_subcommand": "export",
+      "path": "/v1/mirrors/export",
       "skill": "inferbench-operator",
-      "description": "Export a sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or independent review (supports ?async=true)."
+      "description": "Export a sanitized offline analysis bundle copy (inferbench.mirror.v2 tar.gz) using flexible selection strategies: explicit experiment_ids, A/B/N study_ids, time ranges (recent_days / since / until), node_ids, origin (all|local|imported), statuses, include_study_arms, and dry_run preview (supports ?async=true).",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "experiment_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "study_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "A/B/N Study IDs whose linked arm experiments will be exported."
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "type": "string",
+            "description": "ISO-8601 start timestamp filter."
+          },
+          "until": {
+            "type": "string",
+            "description": "ISO-8601 end timestamp filter."
+          },
+          "recent_days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3650,
+            "description": "Relative lookback window in days (e.g. 7 for the past week)."
+          },
+          "origin": {
+            "type": "string",
+            "enum": [
+              "all",
+              "local",
+              "imported"
+            ]
+          },
+          "statuses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "include_study_arms": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean",
+            "default": false,
+            "description": "Return matched experiment/run counts and preview list without writing an archive."
+          }
+        }
+      },
+      "headers": [
+        "X-Actor"
+      ],
+      "query_params": {
+        "async": "bool (default false; true submits background export job)"
+      }
     },
     {
       "name": "get_export",
       "method": "GET",
-      "path": "/v1/exports/{export_id}",
-      "cli_subcommand": "get-export",
+      "path": "/v1/mirrors/exports/{export_id}",
       "skill": "inferbench-operator",
       "description": "Poll export job status and archive metadata before downloading."
     },
     {
       "name": "download_export",
       "method": "GET",
-      "path": "/v1/exports/{export_id}/download",
-      "cli_subcommand": "download-export",
+      "path": "/v1/mirrors/exports/{export_id}/download",
       "skill": "inferbench-operator",
-      "description": "Stream-download a completed sanitized offline analysis bundle copy (handback_v2 tar.gz) for local analysis or sharing."
+      "description": "Stream-download a completed sanitized offline analysis bundle copy (inferbench.mirror.v2 tar.gz) for local analysis or sharing."
+    },
+    {
+      "name": "import_snapshot",
+      "method": "POST",
+      "path": "/v1/mirrors/import/stage",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "filename": "optional archive filename (.tar.gz / .tgz)",
+        "conflict_policy": "skip (default, idempotent) | error (atomic 409 on existing experiment_id/run_id)"
+      },
+      "description": "Stream-upload and verify a sanitized offline analysis bundle (inferbench.mirror.v2 tar.gz) into the control plane ledger and artifact store for offline UI/API analysis."
+    },
+    {
+      "name": "list_mirrors",
+      "method": "GET",
+      "path": "/v1/mirrors",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "kind": "all | export | import",
+        "limit": "1..200 (default 50)"
+      },
+      "description": "List recent mirror exports and imported mirror batches."
+    },
+    {
+      "name": "commit_mirror_import",
+      "method": "POST",
+      "path": "/v1/mirrors/import/commit",
+      "skill": "inferbench-operator",
+      "description": "Commit a previously staged inferbench.mirror.v2 archive into local SQLite ledger, cluster state, and metrics store.",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "staged_token"
+        ],
+        "properties": {
+          "staged_token": {
+            "type": "string"
+          },
+          "conflict_policy": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "overwrite",
+              "error"
+            ],
+            "default": "skip"
+          }
+        }
+      }
+    },
+    {
+      "name": "delete_mirror_stage",
+      "method": "DELETE",
+      "path": "/v1/mirrors/import/stage/{staged_token}",
+      "skill": "inferbench-operator",
+      "description": "Discard a staged mirror upload and free temporary disk space."
+    },
+    {
+      "name": "list_mirror_batches",
+      "method": "GET",
+      "path": "/v1/mirrors/batches",
+      "skill": "inferbench-operator",
+      "query_params": {
+        "limit": "1..200 (default 50)",
+        "offset": ">=0 (default 0)"
+      },
+      "description": "List imported mirror batches and their active/archived status."
+    },
+    {
+      "name": "get_mirror_batch",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}",
+      "skill": "inferbench-operator",
+      "description": "Inspect metadata, domain counts, and activation state for a single imported mirror batch."
+    },
+    {
+      "name": "activate_mirror_batch",
+      "method": "POST",
+      "path": "/v1/mirrors/batches/{batch_id}/activate",
+      "skill": "inferbench-operator",
+      "description": "Atomically switch the single active mirror batch in offline mode."
+    },
+    {
+      "name": "delete_mirror_batch",
+      "method": "DELETE",
+      "path": "/v1/mirrors/batches/{batch_id}",
+      "skill": "inferbench-operator",
+      "description": "Delete an imported mirror batch and its associated restored artifacts."
+    },
+    {
+      "name": "query_mirror_instance_metrics",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances",
+      "skill": "inferbench-analysis",
+      "query_params": {
+        "service_id": "optional",
+        "role": "optional",
+        "node_id": "optional",
+        "q": "optional search keyword",
+        "sort_by": "default output_tok_s_avg",
+        "sort_dir": "asc | desc",
+        "page": "default 1",
+        "page_size": "1..200 (default 50)",
+        "format": "json | csv"
+      },
+      "description": "Query paginated per-instance aggregated metrics for an imported mirror batch (JSON or CSV)."
+    },
+    {
+      "name": "query_mirror_instance_series",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series",
+      "skill": "inferbench-analysis",
+      "query_params": {
+        "service_id": "optional",
+        "node_id": "optional",
+        "role": "optional",
+        "from_ns": "optional",
+        "to_ns": "optional",
+        "max_points": "1..1000 (default 300)"
+      },
+      "description": "Query LTTB-downsampled time-series metrics for a single instance inside an imported mirror batch."
     },
     {
       "name": "list_services",
       "method": "GET",
       "path": "/v1/services",
-      "cli_subcommand": "services",
       "skill": "inferbench-topology",
       "query_params": {
         "source": "optional auto_discovered|manual|imported",
@@ -740,7 +1146,6 @@
       "name": "get_service",
       "method": "GET",
       "path": "/v1/services/{service_id}",
-      "cli_subcommand": "service",
       "skill": "inferbench-topology",
       "description": "Fetch details for a single logical InferenceService including members, parallelism, and isolation policy."
     },
@@ -748,23 +1153,75 @@
       "name": "create_service",
       "method": "POST",
       "path": "/v1/services",
-      "cli_subcommand": "register-service",
       "skill": "inferbench-topology",
-      "description": "Register a manual external gateway, multi-node composite, or PD-disaggregated logical InferenceService."
+      "description": "Register a manual external gateway, multi-node composite, or PD-disaggregated logical InferenceService.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "service_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "member_node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     {
       "name": "update_service",
       "method": "PATCH",
       "path": "/v1/services/{service_id}",
-      "cli_subcommand": "update-service",
       "skill": "inferbench-topology",
-      "description": "Update mutable metadata, entry URLs, members, or isolation policy for a logical InferenceService."
+      "description": "Update mutable metadata, entry URLs, members, or isolation policy for a logical InferenceService.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "engine": {
+            "type": "string"
+          },
+          "target_kind": {
+            "type": "string"
+          },
+          "member_node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
     },
     {
       "name": "delete_service",
       "method": "DELETE",
       "path": "/v1/services/{service_id}",
-      "cli_subcommand": "delete-service",
       "skill": "inferbench-topology",
       "description": "Delete a manual logical InferenceService (or archive an auto-discovered one) when no active leases hold it."
     },
@@ -772,7 +1229,6 @@
       "name": "sync_services",
       "method": "POST",
       "path": "/v1/services/sync",
-      "cli_subcommand": "sync-services",
       "skill": "inferbench-topology",
       "description": "Reconcile persisted auto-discovered InferenceService entries from the latest global cluster topology. Requires the admin token."
     },
@@ -780,15 +1236,22 @@
       "name": "rediscover_service",
       "method": "POST",
       "path": "/v1/services/{service_id}/rediscover",
-      "cli_subcommand": "rediscover-service",
       "skill": "inferbench-topology",
-      "description": "Synchronously re-probe a service's member nodes, refresh persisted routing topology fields (effective_dp_size, attn_dp_size, dp_routing_owner, wire protocol), and return the updated service with rediscovery warnings. Requires the admin token. Manual URL services store no inference credentials; an optional in-memory JSON body {\"api_key\": \"...\"} applies only to this probe and is never persisted, logged, or echoed."
+      "description": "Synchronously re-probe a service's member nodes, refresh persisted routing topology fields (effective_dp_size, attn_dp_size, dp_routing_owner, wire protocol), and return the updated service with rediscovery warnings. Requires the admin token. Manual URL services store no inference credentials; an optional in-memory JSON body {\"api_key\": \"...\"} applies only to this probe and is never persisted, logged, or echoed.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "api_key": {
+            "type": "string",
+            "description": "Optional transient API key used only in memory for this probe; never persisted or logged."
+          }
+        }
+      }
     },
     {
       "name": "flush_service_cache",
       "method": "POST",
       "path": "/v1/services/{service_id}/flush-cache",
-      "cli_subcommand": "flush-cache",
       "skill": "inferbench-fleet",
       "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with optional cooldown and 409 lease conflict protection."
     },
@@ -796,18 +1259,689 @@
       "name": "flush_node_cache",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/flush-cache",
-      "cli_subcommand": "flush-cache",
       "skill": "inferbench-fleet",
       "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, cooldown, and 409 lease conflict protection."
+    },
+    {
+      "name": "create_study",
+      "method": "POST",
+      "path": "/v1/studies",
+      "skill": "inferbench-study",
+      "description": "Create a DRAFT multi-arm A/B/N Study (never starts load generation). Pass validate=true in the JSON body to run static validation on creation. Requires the admin token.",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "topology_mode": {
+            "type": "string",
+            "enum": [
+              "two_arm_ab",
+              "multi_arm_matrix",
+              "ofat_orthogonal",
+              "multi_track_tournament"
+            ]
+          },
+          "default_switch_mode": {
+            "type": "string",
+            "enum": [
+              "manual_gate",
+              "managed_k8s",
+              "managed_ssh"
+            ]
+          },
+          "hardware_alignment": {
+            "type": "string",
+            "enum": [
+              "same_host_serial",
+              "parallel_explore_serial_finals",
+              "matched_node_parallel"
+            ]
+          },
+          "suite_spec": {
+            "type": "object"
+          },
+          "guardrail_policy": {
+            "type": "object"
+          },
+          "tracks": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "validate": {
+            "type": "boolean",
+            "default": false,
+            "description": "JSON body flag (not query param) to run static validation on create."
+          }
+        }
+      }
+    },
+    {
+      "name": "aggregate_study",
+      "method": "POST",
+      "path": "/v1/studies/aggregate",
+      "skill": "inferbench-study",
+      "description": "Aggregate historical Runs into a Study scorecard",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "control_run_id": {
+            "type": "string"
+          },
+          "arms": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "list_studies",
+      "method": "GET",
+      "path": "/v1/studies",
+      "skill": "inferbench-study",
+      "description": "List multi-arm Studies with status/topology/owner filters"
+    },
+    {
+      "name": "get_study",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}",
+      "skill": "inferbench-study",
+      "description": "Fetch a Study tree and resource_version"
+    },
+    {
+      "name": "patch_study",
+      "method": "PATCH",
+      "path": "/v1/studies/{study_id}",
+      "skill": "inferbench-study",
+      "description": "Optimistically patch a DRAFT/WAITING_GATE Study",
+      "headers": [
+        "If-Match",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "description": "Partial Study DRAFT/WAITING_GATE fields to update under optimistic locking."
+      }
+    },
+    {
+      "name": "validate_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/validate",
+      "skill": "inferbench-study",
+      "description": "Run read-only static Study validation"
+    },
+    {
+      "name": "preflight_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/preflight",
+      "skill": "inferbench-study",
+      "description": "Run per-arm preflight or strict dry-run",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "dry_run": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "confirm_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/confirm",
+      "skill": "inferbench-study",
+      "description": "Confirm and start Study orchestration",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ]
+    },
+    {
+      "name": "resume_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/resume",
+      "skill": "inferbench-study",
+      "description": "Resume a WAITING_GATE Study with token or wave approval",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Signed gate_token issued when entering WAITING_GATE."
+          },
+          "approved_wave_arms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "retry_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/retry",
+      "skill": "inferbench-study",
+      "description": "Retry a BLOCKED/FAILED Study arm",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ]
+    },
+    {
+      "name": "skip_study_arm",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/skip",
+      "skill": "inferbench-study",
+      "description": "Skip a failed Study arm with reason",
+      "headers": [
+        "If-Match",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "abort_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/abort",
+      "skill": "inferbench-study",
+      "description": "Abort Study and cancel active arm runs",
+      "headers": [
+        "If-Match",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "record_study_waiver",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/waivers",
+      "skill": "inferbench-study",
+      "description": "Record a comparability or expiry waiver",
+      "headers": [
+        "If-Match",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "waiver_code"
+        ],
+        "properties": {
+          "arm_ref": {
+            "type": "string"
+          },
+          "waiver_code": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "auto_resume": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "list_study_waivers",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/waivers",
+      "skill": "inferbench-study",
+      "description": "List Study waivers"
+    },
+    {
+      "name": "get_study_scorecard",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/scorecard",
+      "skill": "inferbench-study",
+      "description": "Compute K-arm scorecard, CI and Pareto views",
+      "query_params": {
+        "baseline_arm_ref": "optional arm ref override",
+        "stage_filter": "optional stage filter",
+        "pareto_axes": "comma-separated metric:direction pairs"
+      }
+    },
+    {
+      "name": "select_study_winner",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/tracks/{track_ref}/select-winner",
+      "skill": "inferbench-study",
+      "description": "Lock Track winner and final verdict",
+      "headers": [
+        "If-Match",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "winner_arm_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "final_verdict_type": {
+            "type": "string"
+          },
+          "routing_split_policy": {
+            "type": "object"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "assemble_study_finals",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/finals",
+      "skill": "inferbench-study",
+      "description": "Assemble and confirm the Finals Track",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ]
+    },
+    {
+      "name": "start_study_s4",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/s4",
+      "skill": "inferbench-study",
+      "description": "Trigger S4 verification for a compliant arm",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "arm_ref": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "promote_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/promote",
+      "skill": "inferbench-study",
+      "description": "Two-phase idempotent seal/publish Study adoption",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "phase": {
+            "type": "string",
+            "enum": [
+              "seal",
+              "publish",
+              "all"
+            ],
+            "default": "all"
+          },
+          "winner_arm_refs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rollback_baseline_arm_ref": {
+            "type": "string"
+          },
+          "supersedes_summary_sha256": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "rollback_study",
+      "method": "POST",
+      "path": "/v1/studies/{study_id}/rollback",
+      "skill": "inferbench-study",
+      "description": "Roll back a PROMOTED Study to its baseline arm",
+      "headers": [
+        "If-Match",
+        "Idempotency-Key",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "get_study_arm_trace",
+      "method": "GET",
+      "path": "/v1/studies/{study_id}/arms/{arm_ref}/trace",
+      "skill": "inferbench-study",
+      "description": "Get Study arm run/trace manifest"
+    },
+    {
+      "name": "plan_agent_upgrades",
+      "method": "GET",
+      "path": "/v1/nodes/upgrade-plan",
+      "skill": "inferbench-fleet",
+      "query_params": {
+        "target_version": "optional SemVer target (default: control-plane version)",
+        "allow_downgrade": "optional bool controlling ahead-node selection"
+      },
+      "description": "Scan cluster version drift and classify nodes as eligible, co-located, offline, blocked, ahead, or up-to-date"
+    },
+    {
+      "name": "create_upgrade_rollout",
+      "method": "POST",
+      "path": "/v1/nodes/upgrade-rollouts",
+      "skill": "inferbench-fleet",
+      "description": "Create an idempotent no-SSH canary batch Agent OTA rollout (requires Idempotency-Key and X-Actor)",
+      "headers": [
+        "Idempotency-Key",
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "all_outdated": {
+            "type": "boolean"
+          },
+          "node_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "canary_first": {
+            "type": "boolean",
+            "default": true
+          },
+          "max_concurrency": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 8,
+            "default": 2
+          },
+          "busy_policy": {
+            "type": "string",
+            "enum": [
+              "skip",
+              "drain_wait"
+            ],
+            "default": "skip"
+          },
+          "failure_threshold": {
+            "type": "integer",
+            "minimum": 1,
+            "default": 1
+          },
+          "target_version": {
+            "type": "string"
+          },
+          "allow_downgrade": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "list_upgrade_rollouts",
+      "method": "GET",
+      "path": "/v1/nodes/upgrade-rollouts",
+      "skill": "inferbench-fleet",
+      "description": "List recent Agent OTA rollouts with pagination"
+    },
+    {
+      "name": "get_upgrade_rollout",
+      "method": "GET",
+      "path": "/v1/nodes/upgrade-rollouts/{rollout_id}",
+      "skill": "inferbench-fleet",
+      "description": "Inspect rollout and per-node OTA progress with redacted output tails"
+    },
+    {
+      "name": "upgrade_rollout_action",
+      "method": "POST",
+      "path": "/v1/nodes/upgrade-rollouts/{rollout_id}/{action}",
+      "skill": "inferbench-fleet",
+      "description": "Pause, resume, cancel, or retry failed nodes in an Agent OTA rollout (requires X-Actor)"
+    },
+    {
+      "name": "get_upgrade_readiness",
+      "method": "GET",
+      "path": "/v1/system/upgrade-readiness",
+      "skill": "inferbench-init",
+      "description": "Admin preflight gate checking active experiments, Agent OTA rollouts, SSH deploys, exports, and platform upgrades before upgrading the Control Plane."
+    },
+    {
+      "name": "list_installer_packages",
+      "method": "GET",
+      "path": "/v1/system/installer-packages",
+      "skill": "inferbench-init",
+      "description": "List locally stored All-in-One canonical installer packages (inferbench-installer-*.tar.gz) and host architecture compatibility. Requires an admin token."
+    },
+    {
+      "name": "upload_installer_package",
+      "method": "POST",
+      "path": "/v1/system/installer-packages/upload",
+      "skill": "inferbench-init",
+      "query_params": {
+        "filename": "required basename: inferbench-installer-<arch>-<version>.tar.gz (streamed raw body)"
+      },
+      "description": "Stream-upload an All-in-One canonical installer tarball for Control Plane in-place upgrade. Requires an admin token."
+    },
+    {
+      "name": "start_platform_upgrade",
+      "method": "POST",
+      "path": "/v1/system/platform-upgrade",
+      "skill": "inferbench-init",
+      "description": "Trigger an asynchronous Control Plane in-place upgrade with snapshot backup and automatic rollback (requires package_filename and admin token).",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "package_filename"
+        ],
+        "properties": {
+          "package_filename": {
+            "type": "string"
+          },
+          "force_restart_running": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      }
+    },
+    {
+      "name": "get_platform_upgrade_status",
+      "method": "GET",
+      "path": "/v1/system/platform-upgrade/status",
+      "skill": "inferbench-init",
+      "description": "Poll Control Plane in-place upgrade status, phase, target version, and rollback diagnostics. Requires an admin token."
+    },
+    {
+      "name": "compare_mirror_batches",
+      "method": "GET",
+      "path": "/v1/mirrors/compare",
+      "skill": "inferbench-observability",
+      "description": "Compare two imported offline mirror batches (read-only diff).",
+      "query_params": {
+        "left": "required batch id",
+        "right": "required batch id"
+      }
+    },
+    {
+      "name": "get_mirror_overview",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/overview",
+      "skill": "inferbench-observability",
+      "description": "Read-only overview and analysis summary for an imported mirror batch."
+    },
+    {
+      "name": "list_mirror_nodes",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/nodes",
+      "skill": "inferbench-observability",
+      "description": "List nodes from an isolated read-only mirror batch."
+    },
+    {
+      "name": "get_mirror_node_observability",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/nodes/{node_id}/observability",
+      "skill": "inferbench-observability",
+      "description": "Read-only node observability details from a mirror batch."
+    },
+    {
+      "name": "get_mirror_node_telemetry",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/nodes/{node_id}/telemetry",
+      "skill": "inferbench-observability",
+      "description": "Query read-only node telemetry from a mirror batch.",
+      "query_params": {
+        "window": "all | 1h | 6h | 24h | 7d | 30d",
+        "granularity": "auto | raw | 1m | 15m",
+        "limit": "1..2000"
+      }
+    },
+    {
+      "name": "list_mirror_services",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/services",
+      "skill": "inferbench-observability",
+      "description": "List inference services from an isolated read-only mirror batch."
+    },
+    {
+      "name": "get_mirror_service",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/services/{service_id}",
+      "skill": "inferbench-observability",
+      "description": "Read-only inference service detail from a mirror batch."
+    },
+    {
+      "name": "get_mirror_service_telemetry",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/services/{service_id}/telemetry",
+      "skill": "inferbench-observability",
+      "description": "Query read-only service telemetry from a mirror batch.",
+      "query_params": {
+        "window": "all | 1h | 6h | 24h | 7d | 30d",
+        "granularity": "auto | 1m | 15m",
+        "limit": "1..2000"
+      }
+    },
+    {
+      "name": "get_mirror_global_topology",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/topology/global",
+      "skill": "inferbench-topology",
+      "description": "Read-only frozen global topology from a mirror batch."
+    },
+    {
+      "name": "get_mirror_node_topology",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/nodes/{node_id}/topology",
+      "skill": "inferbench-topology",
+      "description": "Read-only node topology and revisions from a mirror batch."
+    },
+    {
+      "name": "list_mirror_topology_changes",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/topology/changes",
+      "skill": "inferbench-topology",
+      "description": "List read-only topology change events from a mirror batch.",
+      "query_params": {
+        "node_id": "optional node filter",
+        "limit": "1..500"
+      }
+    },
+    {
+      "name": "list_mirror_events",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/events",
+      "skill": "inferbench-observability",
+      "description": "List read-only observability events from a mirror batch.",
+      "query_params": {
+        "node_id": "optional node filter",
+        "severity": "optional severity filter",
+        "limit": "1..1000"
+      }
+    },
+    {
+      "name": "list_mirror_linked_experiments",
+      "method": "GET",
+      "path": "/v1/mirrors/batches/{batch_id}/linked-experiments",
+      "skill": "inferbench-observability",
+      "description": "List experiments linked to an offline mirror batch.",
+      "query_params": {
+        "service_id": "optional service filter"
+      }
     }
   ],
-  "node_deploy_tools_note": "All 6 node deployment tools are accessible via both Control Plane HTTP / Web UI and `inferbench api` CLI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `delete-node`). Upload/ssh-test/deploy/delete require the admin token (`INFERBENCH_CLUSTER_TOKEN`); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional: when omitted the Control Plane uses its default SSH key/agent; when supplied they are read exclusively from env var (`INFERBENCH_SSH_PASSWORD`), `--ssh-password-file`, or `--ssh-password-stdin` — never argv, SQLite state, SSE events, or HTTP responses.",
+  "node_deploy_tools_note": "All 10 node deployment and enrollment tools are accessible via the Control Plane HTTP API and Web UI (`agent-packages`, `upload-agent-package`, `ssh-test`, `deploy-agent`, `deploy-status`, `deploy-cancel`, `create-enrollment-code`, `enrollment-codes`, `revoke-enrollment-code`, `delete-node`). There is no `inferbench api` CLI wrapper; remote callers use HTTP directly with the personal token. Mutating operations require an admin token (personal admin token with is_admin=true or INFERBENCH_CLUSTER_TOKEN); read-only package/deploy-status queries accept personal tokens. SSH passwords are optional and are never persisted to SQLite, emitted in SSE events, or returned in HTTP responses.",
   "node_deploy_tools": [
     {
       "name": "list_agent_packages",
       "method": "GET",
       "path": "/v1/nodes/agent-packages",
-      "cli_subcommand": "agent-packages",
       "skill": "inferbench-fleet",
       "query_params": {
         "arch": "optional x86_64 | aarch64 filter"
@@ -818,7 +1952,6 @@
       "name": "upload_agent_package",
       "method": "POST",
       "path": "/v1/nodes/agent-packages/upload",
-      "cli_subcommand": "upload-agent-package",
       "skill": "inferbench-fleet",
       "query_params": {
         "filename": "required basename: *.run or *.tar.gz (<= 512 MiB raw body)"
@@ -829,31 +1962,175 @@
       "name": "test_node_ssh",
       "method": "POST",
       "path": "/v1/nodes/ssh-test",
-      "cli_subcommand": "ssh-test",
       "skill": "inferbench-fleet",
-      "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, optional ssh_password; empty uses control-plane SSH key auth) and return remote user, root status, arch, hostname, or a classified message plus sanitized error detail."
+      "description": "Probe SSH connectivity (ssh_host, ssh_port, ssh_user, optional ssh_password; empty uses control-plane SSH key auth) and return remote user, root status, arch, hostname, or a classified message plus sanitized error detail.",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "ssh_host",
+          "ssh_user"
+        ],
+        "properties": {
+          "ssh_host": {
+            "type": "string"
+          },
+          "ssh_port": {
+            "type": "integer",
+            "default": 22
+          },
+          "ssh_user": {
+            "type": "string"
+          },
+          "ssh_password": {
+            "type": "string",
+            "description": "Optional transient password; send via --data-binary @0600-file, never argv."
+          }
+        }
+      }
     },
     {
       "name": "deploy_node_agent",
       "method": "POST",
       "path": "/v1/nodes/deploy-agent",
-      "cli_subcommand": "deploy-agent",
       "skill": "inferbench-fleet",
-      "description": "Start an async SSH/SCP deployment: push the matching agent package, optionally auto-install as root, register the node and probe agent health; returns deploy_id."
+      "description": "Start an async SSH/SCP deployment: push the matching agent package, optionally auto-install as root, register the node and probe agent health; returns deploy_id.",
+      "headers": [
+        "X-Actor"
+      ],
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "node_id",
+          "host_ip",
+          "ssh_user"
+        ],
+        "properties": {
+          "node_id": {
+            "type": "string"
+          },
+          "host_ip": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "agent_port": {
+            "type": "integer",
+            "default": 8810
+          },
+          "arch": {
+            "type": "string",
+            "enum": [
+              "x86_64",
+              "aarch64"
+            ],
+            "default": "x86_64"
+          },
+          "vendor": {
+            "type": "string",
+            "default": "hygon"
+          },
+          "card_count": {
+            "type": "integer",
+            "default": 8
+          },
+          "capabilities": {
+            "type": "object"
+          },
+          "ssh_host": {
+            "type": "string"
+          },
+          "ssh_port": {
+            "type": "integer",
+            "default": 22
+          },
+          "ssh_user": {
+            "type": "string"
+          },
+          "ssh_password": {
+            "type": "string",
+            "description": "Optional transient password; send via --data-binary @0600-file, never argv."
+          },
+          "auto_install": {
+            "type": "boolean",
+            "default": true
+          },
+          "control_url": {
+            "type": "string",
+            "description": "Reachable Control Plane URL from the target node (never 127.0.0.1 for remote hosts)."
+          },
+          "package_path": {
+            "type": "string"
+          },
+          "remote_dir": {
+            "type": "string",
+            "default": "/tmp/inferbench-deploy"
+          }
+        }
+      }
     },
     {
       "name": "get_node_agent_deploy",
       "method": "GET",
       "path": "/v1/nodes/deploy-agent/{deploy_id}",
-      "cli_subcommand": "deploy-status",
       "skill": "inferbench-fleet",
       "description": "Poll a deployment job: status (running|pushed|installed|failed), phase, installed, agent_verified, mode, manual_install_command."
+    },
+    {
+      "name": "cancel_node_agent_deploy",
+      "method": "POST",
+      "path": "/v1/nodes/deploy-agent/{deploy_id}/cancel",
+      "skill": "inferbench-fleet",
+      "description": "Cancel an in-progress SSH/SCP node agent deployment job. Requires an admin token."
+    },
+    {
+      "name": "create_enrollment_code",
+      "method": "POST",
+      "path": "/v1/nodes/enrollment-codes",
+      "skill": "inferbench-fleet",
+      "description": "Issue a time-limited, usage-bounded enrollment code (ttl_hours 1..72, max_uses 1..100) for passwordless node onboarding with per-node bound tokens. Requires an admin token.",
+      "input_schema": {
+        "type": "object",
+        "properties": {
+          "ttl_hours": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 72,
+            "default": 24
+          },
+          "max_uses": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "default": 1
+          },
+          "note": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    {
+      "name": "list_enrollment_codes",
+      "method": "GET",
+      "path": "/v1/nodes/enrollment-codes",
+      "skill": "inferbench-fleet",
+      "query_params": {
+        "include_inactive": "optional bool (default true)"
+      },
+      "description": "List issued node enrollment codes and their remaining uses/expiry status (metadata only, no secret code replay). Requires an admin token."
+    },
+    {
+      "name": "revoke_enrollment_code",
+      "method": "DELETE",
+      "path": "/v1/nodes/enrollment-codes/{code_id}",
+      "skill": "inferbench-fleet",
+      "description": "Revoke an active node enrollment code immediately so it can no longer enroll new nodes. Requires an admin token."
     },
     {
       "name": "delete_node",
       "method": "DELETE",
       "path": "/v1/nodes/{node_id}",
-      "cli_subcommand": "delete-node",
       "skill": "inferbench-fleet",
       "description": "Delete a node record when it has no active lease (409 otherwise)."
     }

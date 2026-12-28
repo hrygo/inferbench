@@ -21,6 +21,14 @@ _MAX_PROM_RESPONSE_BYTES = 4 * 1024 * 1024
 _QUEUE_TIME_BASES = ("vllm:request_queue_time_seconds", "sglang:queue_time_seconds")
 _PREFILL_TIME_BASES = ("vllm:request_prefill_time_seconds", "sglang:prefill_time_seconds")
 _DECODE_TIME_BASES = ("vllm:request_decode_time_seconds", "sglang:decode_time_seconds")
+_TTFT_TIME_BASES = ("sglang:time_to_first_token_seconds", "vllm:time_to_first_token_seconds")
+_TPOT_TIME_BASES = ("sglang:inter_token_latency_seconds", "vllm:time_per_output_token_seconds")
+_KV_TRANSFER_TIME_BASES = (
+    "sglang:kv_transfer_time_seconds",
+    "vllm:kv_transfer_time_seconds",
+    "sglang:disagg_kv_transfer_time_seconds",
+    "mooncake_kv_transfer_seconds",
+)
 
 
 @dataclass(frozen=True)
@@ -31,13 +39,24 @@ class EngineMetricsSnapshot:
     running_requests: int | None = None
     kv_cache_usage_pct: float | None = None
     prompt_tokens_total: int | None = None
+    generation_tokens_total: int | None = None
     cached_tokens_total: int | None = None
     hicache_host_used_tokens: int | None = None
     hicache_load_back_tokens_total: int | None = None
     queue_time_avg_ms: float | None = None
     prefill_time_avg_ms: float | None = None
     decode_time_avg_ms: float | None = None
+    ttft_sum_s: float | None = None
+    ttft_count: int | None = None
+    tpot_sum_s: float | None = None
+    tpot_count: int | None = None
+    spec_accept_length: float | None = None
+    spec_accept_rate: float | None = None
+    spec_draft_tokens_total: int | None = None
+    spec_accepted_tokens_total: int | None = None
+    kv_transfer_time_avg_ms: float | None = None
     raw_metrics: dict[str, float] | None = None
+    per_endpoint: dict[str, EngineMetricsSnapshot] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -47,12 +66,22 @@ class EngineMetricsSnapshot:
             "running_requests": self.running_requests,
             "kv_cache_usage_pct": self.kv_cache_usage_pct,
             "prompt_tokens_total": self.prompt_tokens_total,
+            "generation_tokens_total": self.generation_tokens_total,
             "cached_tokens_total": self.cached_tokens_total,
             "hicache_host_used_tokens": self.hicache_host_used_tokens,
             "hicache_load_back_tokens_total": self.hicache_load_back_tokens_total,
             "queue_time_avg_ms": self.queue_time_avg_ms,
             "prefill_time_avg_ms": self.prefill_time_avg_ms,
             "decode_time_avg_ms": self.decode_time_avg_ms,
+            "ttft_sum_s": self.ttft_sum_s,
+            "ttft_count": self.ttft_count,
+            "tpot_sum_s": self.tpot_sum_s,
+            "tpot_count": self.tpot_count,
+            "spec_accept_length": self.spec_accept_length,
+            "spec_accept_rate": self.spec_accept_rate,
+            "spec_draft_tokens_total": self.spec_draft_tokens_total,
+            "spec_accepted_tokens_total": self.spec_accepted_tokens_total,
+            "kv_transfer_time_avg_ms": self.kv_transfer_time_avg_ms,
         }
 
 
@@ -166,6 +195,16 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
             ),
         )
 
+    generation_tokens_total = _pick_int(
+        agg,
+        (
+            "sglang:generation_tokens_total",
+            "vllm:generation_tokens_total",
+            "mindie_generation_tokens_total",
+            "trtllm_generation_tokens_total",
+        ),
+    )
+
     if cache_hit is None:
         prefix_hits = agg.get("vllm:prefix_cache_hits_total")
         prefix_queries = agg.get("vllm:prefix_cache_queries_total")
@@ -180,6 +219,51 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
     queue_time_avg_ms = _pick_avg_duration_ms(agg, _QUEUE_TIME_BASES)
     prefill_time_avg_ms = _pick_avg_duration_ms(agg, _PREFILL_TIME_BASES)
     decode_time_avg_ms = _pick_avg_duration_ms(agg, _DECODE_TIME_BASES)
+    ttft_sum_s, ttft_count = _pick_sum_count(agg, _TTFT_TIME_BASES)
+    tpot_sum_s, tpot_count = _pick_sum_count(agg, _TPOT_TIME_BASES)
+    kv_transfer_time_avg_ms = _pick_avg_duration_ms(agg, _KV_TRANSFER_TIME_BASES)
+    if kv_transfer_time_avg_ms is None:
+        raw_kv_ms = _pick_avg_float(
+            agg,
+            counts,
+            ("sglang:kv_transfer_latency_ms", "vllm:kv_transfer_latency_ms"),
+        )
+        if raw_kv_ms is not None:
+            kv_transfer_time_avg_ms = round(raw_kv_ms, 2)
+    spec_accept_length = _pick_avg_float(
+        agg,
+        counts,
+        (
+            "sglang:spec_accept_length",
+            "vllm:spec_decode_mean_acceptance_length",
+        ),
+    )
+    spec_accept_rate = _normalize_ratio(
+        _pick_avg_float(
+            agg,
+            counts,
+            (
+                "sglang:spec_accept_rate",
+                "vllm:spec_decode_draft_acceptance_rate",
+            ),
+        )
+    )
+    spec_draft_tokens_total = _pick_int(
+        agg,
+        (
+            "draft_tokens_total",
+            "sglang:spec_draft_tokens_total",
+            "vllm:spec_decode_num_draft_tokens_total",
+        ),
+    )
+    spec_accepted_tokens_total = _pick_int(
+        agg,
+        (
+            "accepted_tokens_total",
+            "sglang:spec_accepted_tokens_total",
+            "vllm:spec_decode_num_accepted_tokens_total",
+        ),
+    )
 
     return EngineMetricsSnapshot(
         retracted_total=retracted,
@@ -188,12 +272,22 @@ def parse_prometheus_text(text: str) -> EngineMetricsSnapshot:
         running_requests=running,
         kv_cache_usage_pct=kv_usage_pct,
         prompt_tokens_total=prompt_tokens_total,
+        generation_tokens_total=generation_tokens_total,
         cached_tokens_total=cached_tokens_total,
         hicache_host_used_tokens=hicache_host_used,
         hicache_load_back_tokens_total=hicache_load_back,
         queue_time_avg_ms=queue_time_avg_ms,
         prefill_time_avg_ms=prefill_time_avg_ms,
         decode_time_avg_ms=decode_time_avg_ms,
+        ttft_sum_s=ttft_sum_s,
+        ttft_count=ttft_count,
+        tpot_sum_s=tpot_sum_s,
+        tpot_count=tpot_count,
+        spec_accept_length=round(spec_accept_length, 4) if spec_accept_length is not None else None,
+        spec_accept_rate=round(spec_accept_rate, 4) if spec_accept_rate is not None else None,
+        spec_draft_tokens_total=spec_draft_tokens_total,
+        spec_accepted_tokens_total=spec_accepted_tokens_total,
+        kv_transfer_time_avg_ms=kv_transfer_time_avg_ms,
         raw_metrics=agg,
     )
 
@@ -252,15 +346,22 @@ def aggregate_engine_metrics(
     queue_depth: int | None = None
     running_requests: int | None = None
     prompt_tokens_total: int | None = None
+    generation_tokens_total: int | None = None
     cached_tokens_total: int | None = None
     hicache_host_used: int | None = None
     hicache_load_back: int | None = None
+    spec_draft_tokens_total: int | None = None
+    spec_accepted_tokens_total: int | None = None
     cache_hits: list[float] = []
     kv_usages: list[float] = []
     queue_times: list[float] = []
     prefill_times: list[float] = []
     decode_times: list[float] = []
+    spec_lengths: list[float] = []
+    spec_rates: list[float] = []
+    kv_transfer_times: list[float] = []
     combined_raw: dict[str, float] = {}
+    per_endpoint: dict[str, EngineMetricsSnapshot] = {}
 
     for murl in metrics_urls:
         try:
@@ -268,6 +369,7 @@ def aggregate_engine_metrics(
             em = fetch_engine_metrics(murl, timeout_sec=timeout_sec, netns_pid=netns_pid)
         except Exception:
             continue
+        per_endpoint[murl] = em
         if em.raw_metrics:
             for k, v in em.raw_metrics.items():
                 combined_raw[k] = combined_raw.get(k, 0.0) + v
@@ -275,9 +377,12 @@ def aggregate_engine_metrics(
         queue_depth = _add_opt(queue_depth, em.queue_depth)
         running_requests = _add_opt(running_requests, em.running_requests)
         prompt_tokens_total = _add_opt(prompt_tokens_total, em.prompt_tokens_total)
+        generation_tokens_total = _add_opt(generation_tokens_total, em.generation_tokens_total)
         cached_tokens_total = _add_opt(cached_tokens_total, em.cached_tokens_total)
         hicache_host_used = _add_opt(hicache_host_used, em.hicache_host_used_tokens)
         hicache_load_back = _add_opt(hicache_load_back, em.hicache_load_back_tokens_total)
+        spec_draft_tokens_total = _add_opt(spec_draft_tokens_total, em.spec_draft_tokens_total)
+        spec_accepted_tokens_total = _add_opt(spec_accepted_tokens_total, em.spec_accepted_tokens_total)
         if em.cache_hit_rate is not None:
             cache_hits.append(em.cache_hit_rate)
         if em.kv_cache_usage_pct is not None:
@@ -288,10 +393,19 @@ def aggregate_engine_metrics(
             prefill_times.append(em.prefill_time_avg_ms)
         if em.decode_time_avg_ms is not None:
             decode_times.append(em.decode_time_avg_ms)
+        if em.spec_accept_length is not None:
+            spec_lengths.append(em.spec_accept_length)
+        if em.spec_accept_rate is not None:
+            spec_rates.append(em.spec_accept_rate)
+        if em.kv_transfer_time_avg_ms is not None:
+            kv_transfer_times.append(em.kv_transfer_time_avg_ms)
 
     weighted_queue_ms = _pick_avg_duration_ms(combined_raw, _QUEUE_TIME_BASES)
     weighted_prefill_ms = _pick_avg_duration_ms(combined_raw, _PREFILL_TIME_BASES)
     weighted_decode_ms = _pick_avg_duration_ms(combined_raw, _DECODE_TIME_BASES)
+    weighted_kv_transfer_ms = _pick_avg_duration_ms(combined_raw, _KV_TRANSFER_TIME_BASES)
+    ttft_sum_s, ttft_count = _pick_sum_count(combined_raw, _TTFT_TIME_BASES)
+    tpot_sum_s, tpot_count = _pick_sum_count(combined_raw, _TPOT_TIME_BASES)
 
     agg_cache_hit: float | None = None
     prefix_hits = combined_raw.get("vllm:prefix_cache_hits_total")
@@ -310,6 +424,7 @@ def aggregate_engine_metrics(
         running_requests=running_requests,
         kv_cache_usage_pct=round(max(kv_usages), 2) if kv_usages else None,
         prompt_tokens_total=prompt_tokens_total,
+        generation_tokens_total=generation_tokens_total,
         cached_tokens_total=cached_tokens_total,
         hicache_host_used_tokens=hicache_host_used,
         hicache_load_back_tokens_total=hicache_load_back,
@@ -328,6 +443,20 @@ def aggregate_engine_metrics(
             if weighted_decode_ms is not None
             else (round(sum(decode_times) / len(decode_times), 2) if decode_times else None)
         ),
+        ttft_sum_s=ttft_sum_s,
+        ttft_count=ttft_count,
+        tpot_sum_s=tpot_sum_s,
+        tpot_count=tpot_count,
+        spec_accept_length=(round(sum(spec_lengths) / len(spec_lengths), 4) if spec_lengths else None),
+        spec_accept_rate=(round(sum(spec_rates) / len(spec_rates), 4) if spec_rates else None),
+        spec_draft_tokens_total=spec_draft_tokens_total,
+        spec_accepted_tokens_total=spec_accepted_tokens_total,
+        kv_transfer_time_avg_ms=(
+            weighted_kv_transfer_ms
+            if weighted_kv_transfer_ms is not None
+            else (round(sum(kv_transfer_times) / len(kv_transfer_times), 2) if kv_transfer_times else None)
+        ),
+        per_endpoint=per_endpoint or None,
     )
 
 
@@ -375,3 +504,12 @@ def _pick_avg_duration_ms(agg: dict[str, float], base_keys: tuple[str, ...]) -> 
         if s_key in agg and c_key in agg and agg[c_key] > 0:
             return round((agg[s_key] / agg[c_key]) * 1000.0, 2)
     return None
+
+
+def _pick_sum_count(agg: dict[str, float], base_keys: tuple[str, ...]) -> tuple[float | None, int | None]:
+    for base in base_keys:
+        s_key = f"{base}_sum"
+        c_key = f"{base}_count"
+        if s_key in agg and c_key in agg:
+            return float(agg[s_key]), int(round(agg[c_key]))
+    return None, None

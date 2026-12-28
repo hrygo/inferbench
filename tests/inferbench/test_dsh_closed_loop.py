@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
-import json
 import tarfile
 import tempfile
 import unittest
-from contextlib import redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
 
 from inferbench.adapters.packaging.offline_kit_builder import OfflineKitBuilder
 from inferbench.domain.models import ActorKind
-from inferbench.interfaces.cli.main import main as cli_main
 from inferbench.interfaces.control_api.service import ControlPlaneService
 
 
@@ -57,110 +54,48 @@ class TestDshClosedLoop(unittest.TestCase):
             self.assertTrue(pf["filename"].endswith("_raw.tar.gz"))
             self.assertEqual(pf["size_bytes"], len(tar_bytes))
 
-            exp_rec = svc.create_export({"node_ids": ["node-4"]}, actor=ActorKind.DSH_AGENT)
+            exp_rec = svc.create_mirror_export({"mode": "recent_or_all", "node_ids": ["node-4"]}, actor=ActorKind.DSH_AGENT)
             with tarfile.open(exp_rec["archive_path"], "r:gz") as out_tar:
                 names = set(out_tar.getnames())
             self.assertIn(f"preflight/{pf['filename']}", names)
-            self.assertIn(f"handback_compat/{pf['filename']}", names)
+            self.assertNotIn(f"handback_compat/{pf['filename']}", names)
 
-    def test_cli_api_http_client_headers_and_download(self) -> None:
-        seen_requests: list[tuple[str, str, dict[str, str]]] = []
+    def test_cli_api_subcommand_removed(self) -> None:
+        from inferbench.interfaces.cli.main import build_parser
 
-        def _fake_urlopen(req: object, timeout: float = 30.0) -> _FakeUrlResponse:
-            method = req.get_method()
-            url = req.full_url
-            headers = {k.lower(): v for k, v in req.header_items()}
-            seen_requests.append((method, url, headers))
-            if url.endswith("/v1/health"):
-                return _FakeUrlResponse(json.dumps({"status": "ok"}).encode("utf-8"))
-            if url.endswith("/v1/nodes/node-4/preflight"):
-                return _FakeUrlResponse(json.dumps({"node_id": "node-4", "filename": "node-4_raw.tar.gz"}).encode("utf-8"))
-            if url.endswith("/v1/exports/exp_1/download"):
-                return _FakeUrlResponse(b"fake-tar-gz-bytes")
-            return _FakeUrlResponse(b"{}")
+        with self.assertRaises(SystemExit):
+            build_parser().parse_args(["api", "health"])
 
-        with tempfile.TemporaryDirectory() as td, patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "health",
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out.getvalue())["status"], "ok")
-
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "preflight",
-                        "--node-id",
-                        "node-4",
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(json.loads(out.getvalue())["node_id"], "node-4")
-
-            dl_target = Path(td) / "handback" / "export.tar.gz"
-            out = io.StringIO()
-            with redirect_stdout(out):
-                rc = cli_main(
-                    [
-                        "api",
-                        "--control-url",
-                        "http://control.local:8800",
-                        "--cluster-token",
-                        "tok-123",
-                        "download-export",
-                        "--export-id",
-                        "exp_1",
-                        "--output",
-                        str(dl_target),
-                    ]
-                )
-            self.assertEqual(rc, 0)
-            self.assertEqual(dl_target.read_bytes(), b"fake-tar-gz-bytes")
-
-        self.assertEqual(seen_requests[0][2]["x-cluster-token"], "tok-123")
-        self.assertEqual(seen_requests[0][2]["x-actor"], "dsh_agent")
-
-    def test_offline_kit_bundles_all_eight_skills(self) -> None:
+    def test_offline_kit_bundles_exact_agent_skills_snapshot(self) -> None:
         repo_root = Path(__file__).resolve().parents[2]
         with tempfile.TemporaryDirectory() as td:
             artifacts = OfflineKitBuilder(repo_root).build(arches=("x86_64",), output_dir=Path(td))
             with tarfile.open(artifacts[0].archive_path, "r:gz") as tar:
                 names = set(tar.getnames())
-            for skill in (
-                "inferbench-operator",
-                "inferbench-init",
-                "inferbench-fleet",
-                "inferbench-loadgen",
-                "inferbench-observability",
-                "inferbench-topology",
-                "inferbench-qa",
-            ):
-                self.assertIn(f".agents/skills/{skill}/SKILL.md", names)
-                self.assertTrue(any(n.startswith(f".agents/skills/{skill}/references/") for n in names), skill)
+                runtime_agents_md = tar.extractfile(".agents/AGENTS.md").read()
+                archive_skills = {
+                    member.name: hashlib.sha256(tar.extractfile(member).read()).hexdigest()
+                    for member in tar.getmembers()
+                    if member.isfile() and member.name.startswith(".agents/skills/")
+                }
+            source_skills = {
+                path.relative_to(repo_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in (repo_root / ".agents" / "skills").rglob("*")
+                if path.is_file()
+            }
+            self.assertEqual(archive_skills, source_skills)
             self.assertIn("AGENTS.md", names)
+            self.assertIn(".agents/AGENTS.md", names)
+            self.assertEqual(
+                runtime_agents_md,
+                (repo_root / ".agents" / "AGENTS.md").read_bytes(),
+            )
             self.assertIn("docs/architecture/inference-optimization/inferbench-agent-skills.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-question-bank-500.csv", names)
             self.assertIn("docs/architecture/inference-optimization/intel-baseline.md", names)
             self.assertIn("docs/architecture/inference-optimization/intel-baseline.json", names)
             self.assertIn("docs/architecture/inference-optimization/intel-baseline-cases.csv", names)
-            self.assertIn(".agents/skills/inferbench-analysis/SKILL.md", names)
-            self.assertTrue(any(n.startswith(".agents/skills/inferbench-analysis/references/") for n in names))
         self.assertIn("inferbench/adapters/loadgen/profiles/data/builtin_intelligence_464.jsonl", names)
 
     def test_agent_registrar_registers_heartbeats_and_recovers_from_404(self) -> None:
@@ -258,7 +193,7 @@ class TestDshClosedLoop(unittest.TestCase):
             svc.collect_node_preflight("node-4")
             svc.collect_node_preflight("node-5")
 
-            exp_rec = svc.create_export({"include_handback_compat": True})
+            exp_rec = svc.create_mirror_export({"mode": "recent_or_all"})
             archive = Path(exp_rec["archive_path"])
 
             ingested = BundleIngestor().ingest(archive, work_dir=root / "extract")

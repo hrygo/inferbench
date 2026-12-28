@@ -16,8 +16,8 @@ from unittest.mock import patch
 import pytest
 from fastapi.testclient import TestClient
 
+from inferbench.interfaces.cli.client_env import ControlApiError
 from inferbench.interfaces.cli.cmd_setup import cmd_setup, sync_remote_skills_bundle
-from inferbench.interfaces.cli.control_client import ControlApiError
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.auth import TokenAuthenticator
 from inferbench.interfaces.control_api.service import ControlPlaneService
@@ -135,6 +135,9 @@ def test_remote_agent_agents_md_and_tool_contract_parity(tmp_path: Path) -> None
     assert body["available"] is True
     assert body["filename"] == "AGENTS.md"
     assert "inferbench-operator" in body["content"]
+    runtime_agents_md = (REPO_ROOT / ".agents" / "AGENTS.md").read_text(encoding="utf-8")
+    assert body["content"] == runtime_agents_md
+    assert "仓库定位与架构边界" not in body["content"]
 
     contract = client.get("/v1/agent/tool-contract", headers=headers)
     assert contract.status_code == 200
@@ -183,7 +186,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
         output=str(env_out),
     )
     with (
-        patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _FakeClient),
+        patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _FakeClient),
         patch("pathlib.Path.home", return_value=fake_home),
     ):
         assert cmd_setup(args) == 0
@@ -198,7 +201,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
     assert f"INFERBENCH_SKILLS_DIR={fake_home / '.agents' / 'skills'}" in env_out.read_text(encoding="utf-8")
 
     args_skip = argparse.Namespace(**{**vars(args), "no_sync_skills": True, "output": str(tmp_path / "skip.env")})
-    with patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _FakeClient):
+    with patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _FakeClient):
         assert cmd_setup(args_skip) == 0
     assert json.loads(capsys.readouterr().out)["skills_sync"] == {"synced": False, "skipped": True}
 
@@ -208,7 +211,7 @@ def test_setup_syncs_remote_skills_bundle(tmp_path: Path, capsys: pytest.Capture
 
     args_404 = argparse.Namespace(**{**vars(args), "output": str(tmp_path / "fallback.env")})
     with (
-        patch("inferbench.interfaces.cli.cmd_setup.ControlPlaneHttpClient", _MissingSkillsClient),
+        patch("inferbench.interfaces.cli.cmd_setup.MinimalControlClient", _MissingSkillsClient),
         patch("pathlib.Path.home", return_value=tmp_path / "home404"),
     ):
         assert cmd_setup(args_404) == 0
@@ -232,7 +235,7 @@ def test_setup_sync_replaces_existing_external_symlinks_safely(tmp_path: Path) -
     """Running `inferbench setup` on a control host with installer symlinks must not fail or mutate `/opt/...`."""
     opt_current = tmp_path / "opt-current"
     (opt_current / ".agents" / "skills" / "inferbench-operator").mkdir(parents=True)
-    orig_agents = opt_current / "AGENTS.md"
+    orig_agents = opt_current / ".agents" / "AGENTS.md"
     orig_skill = opt_current / ".agents" / "skills" / "inferbench-operator" / "SKILL.md"
     orig_agents.write_text("# Original Opt AGENTS\n", encoding="utf-8")
     orig_skill.write_text("# Original Opt Skill\n", encoding="utf-8")
