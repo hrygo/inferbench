@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-import base64
-import hashlib
-import hmac
-import json
 import os
 import secrets
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
 from typing import Any
 
+from inferbench.application.study_gate_tokens import (
+    GateToken,
+)
+from inferbench.application.study_gate_tokens import (
+    mint_gate_token as _mint_gate_token,
+)
+from inferbench.application.study_gate_tokens import (
+    verify_gate_token as _verify_gate_token,
+)
 from inferbench.domain.study import (
     ArmStatus,
     ArmVerdict,
@@ -30,21 +34,6 @@ from inferbench.domain.study import (
     utc_now,
 )
 from inferbench.ports.errors import LeaseConflictError, OptimisticLockError
-
-
-def _b64(raw: bytes) -> str:
-    return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
-
-
-def _unb64(text: str) -> bytes:
-    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
-
-
-@dataclass(frozen=True)
-class GateToken:
-    token: str
-    token_hash: str
-    expires_at: int
 
 
 class StudyOrchestrator:
@@ -109,20 +98,14 @@ class StudyOrchestrator:
         ttl_sec: int | None = None,
         now: int | None = None,
     ) -> GateToken:
-        ts = int(time.time() if now is None else now)
-        exp = ts + int(ttl_sec if ttl_sec is not None else self.gate_token_ttl_sec)
-        payload = {
-            "v": 1,
-            "study_id": study_id,
-            "arm_id": arm_id,
-            "fingerprint_hash": expected_fingerprint_hash,
-            "exp": exp,
-            "nonce": uuid.uuid4().hex,
-        }
-        body = _b64(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8"))
-        sig = _b64(hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest())
-        token = f"v1.{body}.{sig}"
-        return GateToken(token, hashlib.sha256(token.encode("utf-8")).hexdigest(), exp)
+        return _mint_gate_token(
+            self._secret,
+            study_id,
+            arm_id,
+            expected_fingerprint_hash,
+            ttl_sec=int(ttl_sec if ttl_sec is not None else self.gate_token_ttl_sec),
+            now=now,
+        )
 
     def verify_gate_token(
         self,
@@ -134,27 +117,15 @@ class StudyOrchestrator:
         expected_fingerprint_hash: str | None = None,
         now: int | None = None,
     ) -> bool:
-        try:
-            version, body, sig = str(token).split(".", 2)
-            if version != "v1":
-                return False
-            expected_sig = _b64(hmac.new(self._secret, body.encode("ascii"), hashlib.sha256).digest())
-            if not hmac.compare_digest(sig, expected_sig):
-                return False
-            payload = json.loads(_unb64(body).decode("utf-8"))
-            if payload.get("study_id") != study_id or payload.get("arm_id") != arm_id:
-                return False
-            if int(payload.get("exp", 0)) <= int(time.time() if now is None else now):
-                return False
-            if expected_fingerprint_hash is not None and payload.get("fingerprint_hash") != expected_fingerprint_hash:
-                return False
-            if stored_hash and not hmac.compare_digest(
-                hashlib.sha256(str(token).encode("utf-8")).hexdigest(), stored_hash
-            ):
-                return False
-            return True
-        except Exception:
-            return False
+        return _verify_gate_token(
+            self._secret,
+            token,
+            study_id=study_id,
+            arm_id=arm_id,
+            stored_hash=stored_hash,
+            expected_fingerprint_hash=expected_fingerprint_hash,
+            now=now,
+        )
 
     def _release(self, study_id: str, runs: Sequence[StudyArmRun]) -> None:
         active = [r for r in runs if r.is_active]

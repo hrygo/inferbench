@@ -350,7 +350,7 @@ process.stdout.write("OK");
             script = Path(td) / "study_publication_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-studies-helpers.js"), str(_WEB_UI / "app-studies.js")],
+                ["node", str(script), str(_WEB_UI / "app-studies-helpers.js"), str(_WEB_UI / "app-studies-render.js"), str(_WEB_UI / "app-studies-charts.js"), str(_WEB_UI / "app-studies-wizard.js"), str(_WEB_UI / "app-studies.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1705,6 +1705,9 @@ process.stdout.write("OK");
             _WEB_UI / "app-core.js",
             _WEB_UI / "app-workspace.js",
             _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+            _WEB_UI / "app-studies-wizard.js",
             _WEB_UI / "app-studies.js",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1827,7 +1830,7 @@ vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyAct
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
-        result = _run_node_harness(harness, _WEB_UI / "app-studies-helpers.js", _WEB_UI / "app-studies.js")
+        result = _run_node_harness(harness, _WEB_UI / "app-studies-helpers.js", _WEB_UI / "app-studies-render.js", _WEB_UI / "app-studies-charts.js", _WEB_UI / "app-studies-wizard.js", _WEB_UI / "app-studies.js")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
@@ -2089,6 +2092,9 @@ for (const p of process.argv.slice(2)) {
             _WEB_UI / "app-services-helpers.js",
             _WEB_UI / "app-services.js",
             _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+            _WEB_UI / "app-studies-wizard.js",
             _WEB_UI / "app-studies.js",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2233,6 +2239,9 @@ vm.runInContext(sources + "\n;globalThis.__study = { studyUi, submitCreateStudy,
         result = _run_node_harness(
             harness,
             _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+            _WEB_UI / "app-studies-wizard.js",
             _WEB_UI / "app-studies.js",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -2656,6 +2665,9 @@ process.stdout.write("OK");
             harness,
             _WEB_UI / "app-workspace.js",
             _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies-render.js",
+            _WEB_UI / "app-studies-charts.js",
+            _WEB_UI / "app-studies-wizard.js",
             _WEB_UI / "app-studies.js",
             _WEB_UI / "app.js",
         )
