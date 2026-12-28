@@ -277,8 +277,8 @@ async def execute_httpx(
     """Execute planned requests asynchronously using the provided ``httpx2`` module."""
     prepared = prepared_routing or prepare_runtime_executor(spec, planned, shard_context=shard_context)
     executor = prepared.executor
-    conc = max(1, spec.concurrency)
     extra = spec.extra_params
+    conc = 1 if bool(extra.get("single_stream")) else max(1, spec.concurrency)
     ctx = init_execution_context(
         planned,
         spec=spec,
@@ -342,7 +342,12 @@ async def execute_httpx(
             if ctx.duration_sec > 0:
                 deadline = measurement_started + ctx.soak_state.remaining_duration_sec
             acc.t0 = measurement_started
-            use_dual = ctx.duration_sec <= 0 and has_dual_streams(planned)
+            use_dual = (
+                ctx.duration_sec <= 0
+                and conc > 1
+                and not bool(extra.get("single_stream"))
+                and has_dual_streams(planned)
+            )
             use_causal = (not use_dual) and ctx.duration_sec <= 0 and has_causal_groups(planned)
 
             async def _dispatch_one(seq: int, req: PlannedRequest) -> bool:

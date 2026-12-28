@@ -70,6 +70,7 @@ def execute_urllib(
     prepared = prepared_routing or prepare_runtime_executor(spec, planned, shard_context=shard_context)
     executor = prepared.executor
     extra = spec.extra_params
+    conc = 1 if bool(extra.get("single_stream")) else max(1, int(spec.concurrency or 1))
     ctx = init_execution_context(
         planned,
         spec=spec,
@@ -301,7 +302,7 @@ def execute_urllib(
     if not ctx.soak_state.already_completed:
         if ctx.warmup_reqs:
             warmup_started = time.monotonic()
-            with ThreadPoolExecutor(max_workers=max(1, min(spec.concurrency, len(ctx.warmup_reqs)))) as wpool:
+            with ThreadPoolExecutor(max_workers=max(1, min(conc, len(ctx.warmup_reqs)))) as wpool:
                 list(wpool.map(lambda r: _send_one(r, record_trace=False), ctx.warmup_reqs))
             warmup_sec = max(0.0, time.monotonic() - warmup_started)
         measurement_started = time.monotonic()
@@ -335,15 +336,19 @@ def execute_urllib(
                     if not _record_cb(tr):
                         break
 
-            with ThreadPoolExecutor(max_workers=max(1, spec.concurrency)) as pool:
-                futs = [pool.submit(_soak_worker) for _ in range(max(1, spec.concurrency))]
+            with ThreadPoolExecutor(max_workers=max(1, conc)) as pool:
+                futs = [pool.submit(_soak_worker) for _ in range(max(1, conc))]
                 for fut in futs:
                     fut.result()
             _maybe_save_urllib_cp(force=True)
-        elif has_dual_streams(planned):
+        elif (
+            conc > 1
+            and not bool(extra.get("single_stream"))
+            and has_dual_streams(planned)
+        ):
             bg_items, burst_items = split_dual_streams(planned)
             burst_interval = max(0.0, float(extra.get("burst_interval_sec", 0.05) or 0.0))
-            bg_conc = max(1, spec.concurrency - 1) if spec.concurrency > 1 else 1
+            bg_conc = max(1, conc - 1) if conc > 1 else 1
             state_lock = threading.Lock()
             bg_idx = [0]
 
@@ -401,7 +406,7 @@ def execute_urllib(
             ready_q: queue.Queue[str | None] = queue.Queue()
             for gkey in group_order:
                 ready_q.put(gkey)
-            worker_n = max(1, min(spec.concurrency, len(group_order))) if group_order else 0
+            worker_n = max(1, min(conc, len(group_order))) if group_order else 0
             state_lock = threading.Lock()
             remaining = [len(causal_target)]
 
@@ -409,7 +414,7 @@ def execute_urllib(
                 for _ in range(worker_n):
                     ready_q.put(None)
 
-            drain_contiguous = int(spec.concurrency or 0) <= 1 or bool((spec.extra_params or {}).get("single_stream"))
+            drain_contiguous = conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))
 
             def _causal_urllib_worker() -> None:
                 while not stop_ev.is_set() and not local_stop.is_set():
@@ -482,7 +487,7 @@ def execute_urllib(
                     if not _record_cb(tr):
                         break
 
-            worker_n = max(1, min(spec.concurrency, len(planned) or 1))
+            worker_n = max(1, min(conc, len(planned) or 1))
             with ThreadPoolExecutor(max_workers=worker_n) as pool:
                 futs = [pool.submit(_batch_worker) for _ in range(worker_n)]
                 for fut in futs:

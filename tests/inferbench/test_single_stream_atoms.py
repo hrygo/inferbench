@@ -1091,6 +1091,170 @@ class TestSingleStreamMetricsAndAdapters(unittest.TestCase):
         self.assertEqual(by_conc[1], {99})
         self.assertEqual(by_conc[4], {10106})
 
+    def test_round3_dual_stream_stays_sequential_under_single_stream(self) -> None:
+        from unittest.mock import patch
+
+        from inferbench.adapters.loadgen import urllib_transport
+
+        planned = [
+            PlannedRequest(
+                req_id="bg_0",
+                template_id="bg_decode",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "bg0"}]},
+                prompt_tokens_est=16,
+                extra={"stream_role": "bg_decode"},
+            ),
+            PlannedRequest(
+                req_id="bg_1",
+                template_id="bg_decode",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "bg1"}]},
+                prompt_tokens_est=16,
+                extra={"stream_role": "bg_decode"},
+            ),
+            PlannedRequest(
+                req_id="burst_0",
+                template_id="burst_prefill",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "bp0"}]},
+                prompt_tokens_est=128,
+                extra={"stream_role": "burst_prefill"},
+            ),
+            PlannedRequest(
+                req_id="burst_1",
+                template_id="burst_prefill",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "bp1"}]},
+                prompt_tokens_est=128,
+                extra={"stream_role": "burst_prefill"},
+            ),
+        ]
+
+        class _FakeAsyncClient:
+            def __init__(self, timeout: Any = None, limits: Any = None) -> None:
+                pass
+
+            async def __aenter__(self) -> _FakeAsyncClient:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+        class _FakeHttpx2:
+            Timeout = staticmethod(lambda **kw: kw)
+            Limits = staticmethod(lambda **kw: kw)
+            AsyncClient = _FakeAsyncClient
+
+        for conc, extra_p, expected_max in (
+            (1, {}, 1),
+            (2, {"single_stream": True}, 1),
+            (2, {}, 2),
+        ):
+            active = 0
+            max_active = 0
+
+            async def _fake_send(client: Any, req: PlannedRequest, *args: Any, **kwargs: Any) -> tuple[RequestTraceRecord, int]:
+                nonlocal active, max_active
+                active += 1
+                max_active = max(max_active, active)
+                try:
+                    await asyncio.sleep(0.02)
+                finally:
+                    active -= 1
+                return (
+                    RequestTraceRecord(
+                        req_id=req.req_id,
+                        ts_start_ns=1,
+                        ts_end_ns=2,
+                        template_id=req.template_id,
+                        prompt_sha256="a",
+                        prompt_tokens=req.prompt_tokens_est,
+                        completion_tokens=4,
+                        http_status=200,
+                    ),
+                    0,
+                )
+
+            spec = StageSpec(
+                seq_no=1,
+                stage_name=f"01_pd_c{conc}",
+                node_id="node-ss",
+                profile="prefill_decode_interference",
+                model="m",
+                concurrency=conc,
+                num_requests=4,
+                target_urls=(_TARGET_URL,),
+                extra_params={**extra_p, "burst_interval_sec": 0.0},
+            )
+            with patch.object(httpx_transport, "send_one_httpx", side_effect=_fake_send):
+                traces, _ = asyncio.run(
+                    httpx_transport.execute_httpx(
+                        planned,
+                        httpx2_mod=_FakeHttpx2,
+                        spec=spec,
+                        stop_ev=threading.Event(),
+                    )
+                )
+            self.assertEqual(len(traces), 4)
+            self.assertEqual(max_active, expected_max, f"httpx conc={conc} extra={extra_p}")
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def __iter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}\n'
+                yield b"data: [DONE]\n"
+
+        for conc, extra_p, expected_max in (
+            (1, {}, 1),
+            (2, {"single_stream": True}, 1),
+            (2, {}, 2),
+        ):
+            lock = threading.Lock()
+            active = 0
+            max_active = 0
+
+            def _fake_urlopen(http_req: Any, timeout: float = 10.0, _lock: threading.Lock = lock) -> _FakeResp:
+                nonlocal active, max_active
+                with _lock:
+                    active += 1
+                    max_active = max(max_active, active)
+                try:
+                    import time
+
+                    time.sleep(0.03)
+                finally:
+                    with _lock:
+                        active -= 1
+                return _FakeResp()
+
+            spec = StageSpec(
+                seq_no=1,
+                stage_name=f"01_pd_u_c{conc}",
+                node_id="node-ss",
+                profile="prefill_decode_interference",
+                model="m",
+                concurrency=conc,
+                num_requests=4,
+                target_urls=(_TARGET_URL,),
+                extra_params={**extra_p, "burst_interval_sec": 0.0},
+            )
+            with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
+                traces, _ = urllib_transport.execute_urllib(
+                    planned,
+                    spec=spec,
+                    stop_ev=threading.Event(),
+                )
+            self.assertEqual(len(traces), 4)
+            self.assertEqual(max_active, expected_max, f"urllib conc={conc} extra={extra_p}")
+
 
 class TestSingleStreamCliApiAndWebUi(unittest.TestCase):
     def test_cli_single_stream_flag(self) -> None:
@@ -1305,7 +1469,8 @@ if (!bpPreview.innerHTML.includes("01_goodput_c1") || !bpPreview.innerHTML.inclu
   throw new Error("expected folded c=1 blueprint preview: " + bpPreview.innerHTML);
 }
 
-// Verify override panel exposes concurrency_steps, single-stream button, sessions & tool_pause_ms.
+// Verify override panel in standard mode omits untouched tool_pause_ms default.
+context.__t.setIntensity("standard");
 elements.clear();
 for (const [id, val] of [
   ["ov-conc", 6], ["ov-reqs", 24], ["ov-ptok", 12288], ["ov-mtok", 384], ["ov-rate", ""],
@@ -1325,7 +1490,7 @@ if (!panel.innerHTML.includes("并发阶梯") || !panel.innerHTML.includes("设�
 }
 btnApply.click();
 const ov = context.state.atomOverrides.coding_multiturn_session;
-if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.concurrency !== undefined || ov.num_requests !== undefined || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== 250) {
+if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.concurrency !== undefined || ov.num_requests !== undefined || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== undefined) {
   throw new Error("unexpected override payload: " + JSON.stringify(ov));
 }
 btnSS.click();
@@ -1398,6 +1563,62 @@ if (!ctxOv2 || ctxOv2.concurrency !== undefined) {
   throw new Error("sticky concurrency leaked on second override apply: " + JSON.stringify(ctxOv2));
 }
 
+// [R3-2] In single_stream mode, editing unrelated fields must preserve concurrency=1 and tool_pause_ms=0.
+context.__t.setIntensity("single_stream");
+delete context.state.atomOverrides.coding_multiturn_session;
+elements.clear();
+for (const [id, val] of [
+  ["ov-conc", 1], ["ov-reqs", 12], ["ov-ptok", 12288], ["ov-mtok", 512], ["ov-rate", ""],
+  ["ov-conc-steps", ""], ["ov-sessions", ""], ["ov-tool-pause", 0],
+  ["ov-prefix-mode", "shared_root"], ["ov-prefix-ratio", 0.65], ["ov-sys-tokens", 0], ["ov-turns", 4],
+]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+makeEl("btn-ov-single-stream");
+const btnApplyCodingSs = makeEl("btn-ov-apply");
+context.__t.setEditing("coding_multiturn_session");
+context.__t.renderAtomOverridePanel();
+if (!panel.innerHTML.includes('id="ov-conc" type="number" min="1" max="512" value="1"') || !panel.innerHTML.includes('id="ov-reqs" type="number" min="1" max="50000" value="12"') || !panel.innerHTML.includes('id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="0"')) {
+  throw new Error("single_stream coding panel did not prefill effective defaults: " + panel.innerHTML);
+}
+btnApplyCodingSs.click();
+const codingSsOv = context.state.atomOverrides.coding_multiturn_session;
+if (!codingSsOv || codingSsOv.concurrency !== undefined || codingSsOv.num_requests !== undefined || codingSsOv.extra_params.tool_pause_ms !== undefined || codingSsOv.max_tokens !== 512) {
+  throw new Error("single_stream unrelated edit clobbered defaults: " + JSON.stringify(codingSsOv));
+}
+
+// Explicit tool_pause_ms change from 0 to 250 in single_stream mode must be emitted.
+elements.get("ov-tool-pause").value = "250";
+context.__t.setEditing("coding_multiturn_session");
+context.__t.renderAtomOverridePanel();
+btnApplyCodingSs.click();
+const codingSsExplicitTp = context.state.atomOverrides.coding_multiturn_session;
+if (!codingSsExplicitTp || codingSsExplicitTp.extra_params.tool_pause_ms !== 250) {
+  throw new Error("explicit tool_pause_ms=250 not emitted in single_stream mode: " + JSON.stringify(codingSsExplicitTp));
+}
+
+delete context.state.atomOverrides.prefix_cold_warm_pair;
+elements.clear();
+for (const [id, val] of [
+  ["ov-conc", 1], ["ov-reqs", 8], ["ov-ptok", 8192], ["ov-mtok", 128], ["ov-rate", ""],
+  ["ov-conc-steps", ""],
+]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+makeEl("btn-ov-single-stream");
+const btnApplyCwSs = makeEl("btn-ov-apply");
+context.__t.setEditing("prefix_cold_warm_pair");
+context.__t.renderAtomOverridePanel();
+btnApplyCwSs.click();
+const cwSsOv = context.state.atomOverrides.prefix_cold_warm_pair;
+if (!cwSsOv || cwSsOv.concurrency !== undefined || cwSsOv.num_requests !== undefined || cwSsOv.prompt_tokens !== 8192) {
+  throw new Error("single_stream prefix_cold_warm_pair unrelated edit clobbered defaults: " + JSON.stringify(cwSsOv));
+}
+
 // [6] & [R2-5] cloneExperimentToCompose restores single_stream / heavy from plan.notes without metadata.
 context.__t.cloneExperimentToCompose({
   experiment: { name: "ss-exp" },
@@ -1462,7 +1683,7 @@ const cardHtml = context.__t.renderStageCard(
 if (!cardHtml.includes("单流解码 45.2 tok/s") || !cardHtml.includes("Prefill 5120.5 tok/s")) {
   throw new Error("stage card missing single-stream metrics: " + cardHtml);
 }
-process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv, gpOv }));
+process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv, gpOv, cwSsOv }));
 """
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / "single_stream_ui_harness.js"
@@ -1490,6 +1711,20 @@ process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv, gpOv }));
             overrides={"coding_multiturn_session": emitted["codingOv"]},
         )
         self.assertEqual([s["concurrency"] for s in coding_spec["stages"]], [1, 4])
+        self.assertEqual(
+            [s["extra_params"]["tool_pause_ms"] for s in coding_spec["stages"]],
+            [0, 250],
+        )
+        cw_ss_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("prefix_cold_warm_pair",),
+            intensity="single_stream",
+            engine="httpx",
+            overrides={"prefix_cold_warm_pair": emitted["cwSsOv"]},
+        )
+        self.assertEqual(len(cw_ss_spec["stages"]), 2)
+        self.assertTrue(all(s["concurrency"] == 1 for s in cw_ss_spec["stages"]))
+        self.assertTrue(all(s["prompt_tokens"] == 8192 for s in cw_ss_spec["stages"]))
         ctx_spec = compose_experiment_spec(
             node_id="node-ss",
             atom_ids=("context_length_ladder",),

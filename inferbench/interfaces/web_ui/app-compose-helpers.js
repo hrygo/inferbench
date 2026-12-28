@@ -447,10 +447,17 @@ function renderAtomOverridePanel() {
   const defTmplReqs = Number(tmpl.num_requests ?? 8);
   const defTmplPtok = Number(tmpl.prompt_tokens ?? 1024);
   const defTmplMtok = Number(tmpl.max_tokens ?? 256);
-  const heteroConc = tmpls.length > 1 && tmpls.some((t) => t.concurrency !== tmpl.concurrency);
   const heteroReqs = tmpls.length > 1 && tmpls.some((t) => t.num_requests !== tmpl.num_requests);
-  const heteroPtok = tmpls.length > 1 && tmpls.some((t) => t.prompt_tokens !== tmpl.prompt_tokens);
-  const heteroMtok = tmpls.length > 1 && tmpls.some((t) => t.max_tokens !== tmpl.max_tokens);
+  const isSingleMode = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
+  const isProbeTmpl = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
+  const ssScale = (typeof INTENSITY_SCALES !== "undefined" && INTENSITY_SCALES.single_stream) || 0.25;
+  const baseDispConc = (isSingleMode && !isProbeTmpl) ? 1 : defTmplConc;
+  const baseDispReqs = (isSingleMode && !isProbeTmpl)
+    ? (PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id)
+      ? scaledStepRequestsClient(tmpl, 1)
+      : Math.max(Number(tmpl.min_requests || 1), Math.min(4, defTmplReqs), Math.round(defTmplReqs * ssScale)))
+    : defTmplReqs;
+  const baseDispToolPause = isSingleMode ? 0 : Number(tmplEx.tool_pause_ms ?? 250);
   let forceSingleConc = false;
   const ov = state.atomOverrides[editingOverrideAtomId] || {};
   const ex = ov.extra_params || {};
@@ -469,7 +476,7 @@ function renderAtomOverridePanel() {
   const defSysTokens = Number(ex.shared_system_tokens ?? tmplEx.shared_system_tokens ?? 0);
   const defTurns = Number(ex.turns_per_user ?? tmplEx.turns_per_user ?? 4);
   const defSessions = ex.sessions !== undefined ? ex.sessions : (tmplEx.sessions !== undefined ? tmplEx.sessions : "");
-  const defToolPause = ex.tool_pause_ms !== undefined ? ex.tool_pause_ms : (tmplEx.tool_pause_ms !== undefined ? tmplEx.tool_pause_ms : 250);
+  const defToolPause = ex.tool_pause_ms !== undefined ? ex.tool_pause_ms : baseDispToolPause;
   const defBranchFactor = Number(ex.branch_factor ?? tmplEx.branch_factor ?? 4);
   const defBranchDepth = Number(ex.branch_depth ?? tmplEx.branch_depth ?? 2);
   const extraFields = isSoak
@@ -514,8 +521,8 @@ function renderAtomOverridePanel() {
     '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
     '<button class="dialog-close-btn" type="button" id="btn-ov-close" aria-label="关闭调参">' + iconSvg("ic-close", "ui-icon--xs") + '</button></div>' +
     '<div class="override-grid">' +
-      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? tmpl.concurrency ?? 4) + '" /></label>' +
-      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? tmpl.num_requests ?? 8) + '" /></label>' +
+      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? baseDispConc) + '" /></label>' +
+      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? baseDispReqs) + '" /></label>' +
       '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
       '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
       '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
@@ -548,13 +555,13 @@ function renderAtomOverridePanel() {
     const next = { extra_params: {} };
     if (steps.length) {
       next.concurrency_steps = steps;
-      if (reqsVal !== defTmplReqs) next.num_requests = reqsVal;
+      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
     } else {
-      if (!heteroConc || concVal !== defTmplConc || forceSingleConc) next.concurrency = concVal;
-      if (!heteroReqs || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
+      if (concVal !== baseDispConc || (forceSingleConc && concVal === 1)) next.concurrency = concVal;
+      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
     }
-    if (!heteroPtok || ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
-    if (!heteroMtok || mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
+    if (ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
+    if (mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
     const eEl = $("ov-engine");
     if (eEl && eEl.value) next.engine = eEl.value;
     const rVal = $("ov-rate").value.trim();
@@ -582,7 +589,8 @@ function renderAtomOverridePanel() {
     }
     const tpEl = $("ov-tool-pause");
     if (tpEl && String(tpEl.value || "").trim() !== "" && Number.isFinite(Number(tpEl.value))) {
-      next.extra_params.tool_pause_ms = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
+      const tpVal = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
+      if (tpVal !== baseDispToolPause) next.extra_params.tool_pause_ms = tpVal;
     }
     const bfEl = $("ov-branch-factor");
     if (bfEl && Number(bfEl.value) >= 1) next.extra_params.branch_factor = Math.max(1, Math.min(32, Math.round(Number(bfEl.value))));
