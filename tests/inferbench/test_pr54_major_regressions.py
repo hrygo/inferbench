@@ -113,7 +113,7 @@ def test_study_yaml_and_cli_label_keep_quoted_hashes_and_dash_keys():
     assert _parse_run_label("run:with:colon", "fallback") == ("run", "with:colon")
 
 
-def test_non_admin_cannot_mutate_study_routes(tmp_path):
+def test_non_admin_cannot_mutate_other_owners_study(tmp_path):
     pytest.importorskip("fastapi")
     from fastapi.testclient import TestClient
     pytest.importorskip("httpx")
@@ -121,8 +121,20 @@ def test_non_admin_cannot_mutate_study_routes(tmp_path):
     from inferbench.interfaces.control_api.service import ControlPlaneService
     svc = ControlPlaneService(state_dir=tmp_path, cluster_token="admin-token")
     issued = svc.create_user(name="operator")
+    admin_headers = {"Authorization": "Bearer admin-token"}
     headers = {"Authorization": f"Bearer {issued['token']}"}
     client = TestClient(create_control_fastapi_app(svc))
     assert client.get("/v1/studies", headers=headers).status_code == 200
-    blocked = client.post("/v1/studies", headers=headers, json={"name": "x"})
+    created_by_admin = client.post("/v1/studies", headers=admin_headers, json={"name": "admin-study"})
+    assert created_by_admin.status_code == 201
+    admin_body = created_by_admin.json()
+    admin_study_id = admin_body["study"]["study_id"]
+    if_match = str(admin_body.get("resource_version", 1))
+    blocked = client.patch(
+        f"/v1/studies/{admin_study_id}",
+        headers={**headers, "If-Match": if_match},
+        json={"name": "hijack"},
+    )
     assert blocked.status_code == 403
+    own = client.post("/v1/studies", headers=headers, json={"name": "own-study"})
+    assert own.status_code == 201
