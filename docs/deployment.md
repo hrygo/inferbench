@@ -9,7 +9,8 @@ GitHub Release 默认发布 **7 个资产：6 个安装/分发包 + 1 个 `SHA25
 | 包 | 平台 / 架构 | 用途 |
 |---|---|---|
 | `inferbench-<version>.tar.gz`（sdist） | 任意 Python >=3.12 | 源码分发、二次构建；不携带运行时、工具链与 Skills 目录 |
-| `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | Python 集成 / CI / 自定义镜像；extras：`control` / `agent` / `analysis` / `dev` |
+| `inferbench-<version>-py3-none-any.whl` | 任意 Python >=3.12 | 零强制第三方依赖纯 Python 包：与 Skills 包完全解耦；普通用户按需 `pip install` 可得可选 CLI（离线分析需 `[analysis]`），亦提供 `control` / `agent` / `dev` extras |
+| `inferbench-agent-skills-<version>.zip` | 跨平台纯文本（零 wheel / 零二进制） | **HTTP-first Agent Skills 分发包**：含运行时 `AGENTS.md`、11 Skills、`tool_contract.json` 与 `manifest.json`（版本/SHA-256 漂移校验）；控制面操作零安装即用，离线分析/本机运维由 Skills 智能发现并按场景引导下载安装对应 CLI 或发行包 |
 | `inferbench-installer-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **x86_64 生产统一安装包**：完整 P1 运行时、`pydeps/`、工具链、11 Skills、运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）与研发说明 `AGENTS.md`、离线分析与证据仓、统一安装器；`agent-packages/aarch64/` 内嵌另一架构**完整独立 Agent 原始归档**与 `SHA256SUMS`。解压执行 `deploy/install-inferbench.sh --kit-tar <archive> --mode all\|control\|agent`；安装后 Control 自动校验并预置 x86_64 + aarch64 两个完整 Agent，可直接 `deploy-agent` 异构节点 |
 | `inferbench-installer-aarch64-<version>-<date>.tar.gz` | Linux `aarch64` | **aarch64 生产统一安装包**：同上，`agent-packages/x86_64/` 内嵌 x86_64 完整独立 Agent；安装后自动预置两架构完整 Agent |
 | `inferbench-agent-x86_64-<version>-<date>.tar.gz` | Linux `x86_64` | **完整、独立自包含节点 Agent**（与 x86_64 installer 内嵌副本逐字节相同）：完整运行时/依赖/工具链/11 Skills/运行时 `.agents/AGENTS.md`（根 `AGENTS.md` 子集）/离线分析与证据仓；目标机解压执行 `deploy/bootstrap-agent.sh --kit-tar <archive> --mode agent ...`，也可作为替换 Control 种子的完整包 |
@@ -51,14 +52,14 @@ chmod 600 .env
 set -a; source .env; set +a
 ```
 
-也可以使用 `INFERBENCH_ENV_FILE` 指向任意本地文件；`inferbench doctor` 与 `inferbench api` 默认读取 `/etc/inferbench/dsh-client.env`。shell 导出的进程环境变量优先级高于 env 文件，显式 `--token-file` 优先级最高。共享 `dsh-client.env` 只自动加载个人 `INFERBENCH_TOKEN`；管理员 `INFERBENCH_CLUSTER_TOKEN` 只从进程环境读取，不随共享文件分发。
+也可以使用 `INFERBENCH_ENV_FILE` 指向任意本地文件；`inferbench doctor` 默认读取 `/etc/inferbench/dsh-client.env`。shell 导出的进程环境变量优先级高于 env 文件。共享 `dsh-client.env` 只自动加载个人 `INFERBENCH_TOKEN`；管理员 `INFERBENCH_CLUSTER_TOKEN` 只从进程环境读取，不随共享文件分发。
 
 ### 变量参考
 
 | 变量 | 组件 | 说明 |
 |---|---|---|
 | `INFERBENCH_CONTROL_URL` | CLI / Agent | Control Plane 基础 URL（`http://<control-host>:8800`） |
-| `INFERBENCH_TOKEN` | CLI / 远程 Agent | **使用者个人 Token**；优先于 `INFERBENCH_CLUSTER_TOKEN`，用于 Agent Skills、`inferbench api` 与远程 HTTP |
+| `INFERBENCH_TOKEN` | CLI / 远程 Agent | **使用者个人 Token**；优先于 `INFERBENCH_CLUSTER_TOKEN`，用于 Agent Skills 与远程 HTTP API |
 | `INFERBENCH_CLUSTER_TOKEN` | 管理员 / Agent 服务 | 管理员与 Control Plane → Node Agent 服务 Token；控制面与 Agent 必须一致，普通使用者不要复用 |
 | `INFERBENCH_USER_TOKENS_FILE` | Control Plane | 可选：多用户 Token JSON 文件；`token -> 显示名`，未设置时尝试 `/etc/inferbench/users.json` |
 | `INFERBENCH_ADMIN_NAME` | Control Plane | 管理员集群 Token 的显示名，默认 `admin` |
@@ -188,7 +189,7 @@ bash .github/scripts/verify_cross_arch_agent_delivery.sh --installer "$ARM_INSTA
 
 默认自包含（`--self-contained`）会准备便携 Python 运行时、核心依赖和便携外部压测客户端；构建通常需要网络下载运行时与 wheel，目标机部署与运行不依赖宿主 Python/pip 或外网。`--source-only` 仅用于开发测试，不能作为 Release 自包含安装包。
 
-canonical Release 默认包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、wheel、sdist 与 `SHA256SUMS`，共 7 资产；`BUILD_MACOS_RELEASE=true` 时额外包含 macOS 分析包（共 8 资产）。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再自动把本机完整归档（`self`）与内嵌另一架构完整独立 Agent（`embedded`）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；缺任一架构会在修改 Control 状态前 fail-closed。因此安装任一架构 Control 后，`inferbench api agent-packages --arch x86_64` 与 `--arch aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
+canonical Release 默认包含两架构 installer 各一、两架构完整 Agent 各一（共 4 个 Linux `.tar.gz`）、wheel、sdist 与 `SHA256SUMS`，共 7 资产；`BUILD_MACOS_RELEASE=true` 时额外包含 macOS 分析包（共 8 资产）。每个 installer 解压后通过 `deploy/install-inferbench.sh --kit-tar <archive>` 安装；完整独立 Agent 通过 `deploy/bootstrap-agent.sh --kit-tar <archive>` 安装。Control 的 canonical installer 安装时先校验完整 payload 和 `agent-packages/SHA256SUMS`，再自动把本机完整归档（`self`）与内嵌另一架构完整独立 Agent（`embedded`）预置到 `INFERBENCH_AGENT_PACKAGES_DIR`；缺任一架构会在修改 Control 状态前 fail-closed。因此安装任一架构 Control 后，`GET /v1/nodes/agent-packages?arch=x86_64` 与 `?arch=aarch64` 应直接列出两个完整包，无需手工同目录铺包或上传。
 
 `.run`、默认 legacy offline-kit 与 `--emit-role-archives` 仅是本地开发兼容能力，Release 流程不构建也不发布。`--emit-run` 只允许默认自包含模式；搭配 `--source-only` 或缺少自带运行时会直接失败。
 
@@ -226,8 +227,8 @@ sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<
 安装完成后可直接验证 Control 已自动预置全平台 Agent（此时无需任何上传）：
 
 ```bash
-inferbench api agent-packages --arch x86_64
-inferbench api agent-packages --arch aarch64
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages?arch=x86_64"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/agent-packages?arch=aarch64"
 # 两架构都应返回完整 Agent 包；若种子被删/损坏，应重跑 canonical installer 或替换完整独立 Agent
 ```
 
@@ -244,9 +245,10 @@ bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-x86_64-<versi
 `--mode all` 只启动控制面所在主机的本机 Agent；每个远程算力节点仍须单独部署一次 Agent，但 Control 已自动预置 x86_64 与 aarch64 两个完整 Agent 包，可按目标架构直接 `deploy-agent --arch <x86_64|aarch64>`（无需手工上传）。也可以在控制机生成单行引导命令，到目标节点执行后按提示粘贴管理员 Token（不回显）：
 
 ```bash
-inferbench api bootstrap --target-control-url http://<control-host>:8800 \
-  --kit-tar ./inferbench-installer-x86_64-<version>-<date>.tar.gz \
-  --node-id <NODE_ID> --host-ip <NODE_IP>
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" \
+  -d '{"control_url":"http://<control-host>:8800","kit_tar":"./inferbench-installer-x86_64-<version>-<date>.tar.gz","node_id":"<NODE_ID>","host_ip":"<NODE_IP>"}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/bootstrap-command"
 ```
 
 也可以把完整独立 Agent 归档复制到目标节点后直接执行（同样会提示粘贴 Token）：
@@ -261,9 +263,9 @@ sudo bash deploy/bootstrap-agent.sh --kit-tar ./inferbench-agent-x86_64-<version
 
 `--mode agent` 会在 Agent 健康后继续轮询控制面 `/v1/nodes`，确认节点已注册为 `online` 才返回成功。`--token-stdin` 在终端里提示输入管理员 Token（`read -rsp` 不回显；非终端逐行读取），直接粘贴控制面 `/etc/inferbench/control.env`（`<env-dir>` 以实际安装为准）里的 `INFERBENCH_CLUSTER_TOKEN` 即可，**不用手工创建 token 文件**。自动化脚本仍可使用 `--token-stdin` 管道或 `--token-file <PATH>`（目标机上的 600 文件）；不要用 `--token` 把明文放进命令行历史或日志。token 仅允许 URL-safe 字符，并通过受限临时文件传给子安装器，不出现在子进程命令行或日志。目标机安装全程离线，不访问任何外网。
 
-独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机的 `inferbench` 可直接执行 `inferbench api nodes` / `inferbench doctor`（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
+独立 Agent 安装与 `control` / `all` 一样会生成 `<env-dir>/dsh-client.env`（`0640`，含 `INFERBENCH_CONTROL_URL`、`INFERBENCH_SKILLS_DIR`、`INFERBENCH_ENV_FILE` 与个人 Token 提示，**不含管理员 Token**），节点本机可直接执行 `inferbench doctor` 或通过 HTTP `GET /v1/nodes` 查状态（需使用者自行设置 `INFERBENCH_TOKEN`）。需要使用非 root 用户组读取时追加 `--dsh-group <GROUP>`（`all`、`control` 与 `bootstrap-agent.sh` 均支持；`chgrp` 或写入失败会自动回滚）。
 
-通过控制面 SSH 批量部署（`inferbench api deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `--target-control-url http://<control-host>:8800`（控制面本机 CLI 的 `127.0.0.1` 不能被远端节点使用）。普通路径不传 `--package-path`：Control 从 canonical installer 自动预置的两架构完整 Agent 中按目标架构选包，远程自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 安装；核对返回 `package_name=inferbench-agent-<target_arch>-*`、`installed=true`、`agent_verified=true`。仅在替换/轮换种子时通过 Web UI「上传安装包」或 `upload-agent-package --file inferbench-agent-<arch>-*.tar.gz` 上传（<= 512 MiB，完整独立 Agent）。x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent 两个方向都必须通过真实容器验收，详见 `inferbench-fleet` / `inferbench-qa`。
+通过控制面 SSH 批量部署（`POST /v1/nodes/deploy-agent`）时，每个远程节点单独执行一次部署；跨节点必须显式传 `control_url: "http://<control-host>:8800"`（控制面本机的 `127.0.0.1` 不能被远端节点使用）。普通路径不传 `package_path`：Control 从 canonical installer 自动预置的两架构完整 Agent 中按目标架构选包，远程自动解出 `deploy/bootstrap-agent.sh` 并以 `--kit-tar <archive> --mode agent` 安装；核对返回 `package_name=inferbench-agent-<target_arch>-*`、`installed=true`、`agent_verified=true`。仅在替换/轮换种子时通过 Web UI「上传安装包」或 `POST /v1/nodes/agent-packages/upload` 上传（<= 512 MiB，完整独立 Agent）。x86_64 Control→aarch64 Agent 与 aarch64 Control→x86_64 Agent 两个方向都必须通过真实容器验收，详见 `inferbench-fleet` / `inferbench-qa`。
 
 ## macOS ARM64 离线分析包
 
@@ -317,6 +319,13 @@ bash deploy/k8s/run-1221-ab-k8s.sh --quick
 ## 本地 Kubernetes 仿真
 
 `deploy/k8s/` 提供 1 个 Control Plane + 8 个逻辑 Node Agent + Mock LLM 的单机 K8s 清单，用于在 Docker Desktop 上验证多容器通信、租约、重启恢复与端到端导出。
+
+仿真镜像内置仅用于本机 K8s 的确定性 `hy-smi` / `npu-smi` 夹具（`/opt/inferbench/mock-tools/`），并通过 `INFERBENCH_HY_SMI_BIN` / `INFERBENCH_NPU_SMI_BIN` 注入各 Agent；真实 Collector 仍按 `--vendor` 调用并解析输出。6 个 Hygon 模拟节点报告 8 张 144 GiB DCU 与 XGMI 拓扑，2 个 Ascend 模拟节点报告 8 张 64 GiB NPU 与 HCCS 拓扑；这是无 GPU 环境下的健康遥测替身，不是实际硬件数据，也不会进入生产安装包。
+
+Mock LLM 的流式 SSE `usage` 响应还可提供 `prompt_tokens_details.cached_tokens`：冷态唯一前缀返回 0，带共享前缀标记的 warm 请求返回确定性缓存命中，用于验证 loadgen 的冷/热 TTFT 证据链。
+其 `/v1/models` 同时声明 `mock-model` 与仿真目标 `DeepSeek-V4-Flash`，使 `env_probe` 能校验请求的实际模型已在服务端加载；收到原生 `tools` 请求时通过流式 `delta.tool_calls` 返回完整 `read_file` 参数，供结构化工具调用门禁验证。
+
+每个仿真 Agent Pod 还运行同镜像的 `local-model-mock` sidecar（端口 30000），使不具备全局拓扑发现归属的节点也能完成真实 `/v1/models` 探测；它不参与拓扑发现，全局唯一推理实例仍由 `NODE-0` 发现。
 
 ```bash
 bash deploy/k8s/verify-k8s.sh
@@ -374,20 +383,27 @@ All-in-One（默认 `--mode all`）下，控制面与本机 Agent 共享 `${INST
 
 ```bash
 # 1) 只读：全集群版本漂移、目标包摘要与节点分类（eligible / up_to_date / ahead / co_located / offline / blocked）
-inferbench api upgrade-plan
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-plan"
 
 # 2) 发起批次：先升 1 台金丝雀 → 受控并发滚动（默认 2）→ 跳过忙节点，遇错暂停
-inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Idempotency-Key: ota-$(date +%s)" -H "Content-Type: application/json" \
+  -d '{"all_outdated":true,"canary_first":true,"max_concurrency":2}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts"
 
-# 3) 轮询批次（单次 --wait 最多 95s，遵守防黑洞限制；partial_failed/cancelled 时退出码 1）
-inferbench api get-upgrade-rollout --rollout-id upg_<id> --wait
+# 3) 查询与轮询批次（单次建议 <= 95s，遵守防黑洞限制）
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts/upg_<id>"
 
-# 4) 批次干预
-inferbench api upgrade-rollout-action --rollout-id upg_<id> --action pause
-inferbench api upgrade-rollout-action --rollout-id upg_<id> --action resume
-inferbench api upgrade-rollout-action --rollout-id upg_<id> --action retry-failed
-inferbench api upgrade-rollout-action --rollout-id upg_<id> --action cancel
-inferbench api list-upgrade-rollouts --limit 20
+# 4) 批次干预（pause / resume / retry-failed / cancel）
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts/upg_<id>/pause"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts/upg_<id>/resume"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts/upg_<id>/retry-failed"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts/upg_<id>/cancel"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts?limit=20"
 ```
 
 - **两阶段确认**：先展示 `upgrade-plan` 汇总与批次参数（`--canary-first`、`--max-concurrency 1..8`、`--busy-policy skip|drain_wait`、`--drain-timeout-sec`、`--failure-threshold`、`--allow-downgrade`），经人工确认后才创建批次（管理员 Token + `X-Actor` + `Idempotency-Key`）。Web UI 在「节点管理」顶部展示版本漂移横幅与「一键批量更新 Agent」两阶段弹窗（无任何 SSH 凭据输入框）。

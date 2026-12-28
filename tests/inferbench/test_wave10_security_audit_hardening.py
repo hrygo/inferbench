@@ -102,10 +102,10 @@ class TestWave10SecurityAuditHardening(unittest.TestCase):
 
             exp_ids: list[str] = []
             for _ in range(4):
-                er = svc.create_export({"experiment_ids": [exp_id]})
+                er = svc.create_mirror_export({"mode": "experiments", "experiment_ids": [exp_id]})
                 exp_ids.append(er["export_id"])
             self.assertLessEqual(len(svc._exports), 2)
-            self.assertEqual(svc.get_export(exp_ids[0])["export_id"], exp_ids[0])
+            self.assertEqual(svc.get_mirror_export(exp_ids[0])["export_id"], exp_ids[0])
 
             # SEC-3, MEM-1 (NodeAgentService), CONC-1
             class _QuickLoadGen:
@@ -232,7 +232,7 @@ class TestWave10SecurityAuditHardening(unittest.TestCase):
 
             # SEC-4 & SSE-1: export path containment & SSE keepalive present in route handlers
             exp_routes = (repo_root / "inferbench" / "interfaces" / "control_api" / "routes_experiments.py").read_text(encoding="utf-8")
-            out_routes = (repo_root / "inferbench" / "interfaces" / "control_api" / "routes_exports.py").read_text(encoding="utf-8")
+            out_routes = (repo_root / "inferbench" / "interfaces" / "control_api" / "routes_mirrors.py").read_text(encoding="utf-8")
             self.assertIn(": keepalive\\n\\n", exp_routes)
             self.assertIn("is_relative_to", out_routes)
 

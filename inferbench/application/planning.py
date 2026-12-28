@@ -4,9 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
-from typing import Callable, Mapping, Protocol, Sequence
+from typing import Any, Callable, Mapping, Protocol, Sequence
 
-from inferbench.application.engine_capabilities import evaluate_profile_engine_capability
+from inferbench.application.engine_capabilities import (
+    compatible_engines_for_profile,
+    evaluate_profile_engine_capability,
+)
 from inferbench.domain.inference_service import (
     AUTHORITATIVE_DEVICE_SOURCES,
     InferenceService,
@@ -77,11 +80,13 @@ class PlanExperimentUseCase:
         service_repo: InferenceServiceRepoPort | None = None,
         control_engine_checker: Callable[[LoadGenEngine], tuple[bool, str]] | None = None,
         known_profiles: frozenset[str] | None = None,
+        deprecated_profile_aliases: Mapping[str, str] | None = None,
     ) -> None:
         self._repo = repo
         self._service_repo = service_repo
         self._control_engine_checker = control_engine_checker
         self._known_profiles = known_profiles
+        self._deprecated_profile_aliases = dict(deprecated_profile_aliases or {})
 
     @staticmethod
     def _reject_draining(node: Node) -> None:
@@ -271,6 +276,10 @@ class PlanExperimentUseCase:
         for rw in routing_decision.warnings:
             warnings.append(f"Stage {st.stage_name!r}: {rw}")
         enriched_extra = dict(raw_extra)
+        for snapshot_key in ("hbm_static_reserved_pct", "member_hbm_static_reserved_pct"):
+            snapshot_val = snapshot.get(snapshot_key)
+            if snapshot_val is not None and enriched_extra.get(snapshot_key) is None:
+                enriched_extra[snapshot_key] = dict(snapshot_val) if isinstance(snapshot_val, Mapping) else snapshot_val
         for legacy_key in ("dp_rank_mode", "dp_rank_wire_mode", "is_gateway", "dp_size"):
             enriched_extra.pop(legacy_key, None)
         resolved_policy = routing_decision.policy
@@ -317,6 +326,7 @@ class PlanExperimentUseCase:
         owner_name: str = "",
         notes: str = "",
         experiment_id: str | None = None,
+        execution_policy: Mapping[str, Any] | None = None,
     ) -> PlanValidationResult:
         if not stages:
             raise ValueError("Experiment plan must include at least one stage")
@@ -335,6 +345,12 @@ class PlanExperimentUseCase:
             self._service_repo.purge_expired_lease_scopes(now_iso)
 
         for st in stages:
+            alias_target = self._deprecated_profile_aliases.get(st.profile)
+            if alias_target:
+                warnings.append(
+                    f"stage '{st.stage_name}' uses deprecated profile '{st.profile}'; "
+                    f"migrate to canonical profile '{alias_target}'"
+                )
             if st.service_id:
                 st_resolved, local_node = self._resolve_service_stage(st, now_iso=now_iso, warnings=warnings)
                 self._validate_engine(st_resolved, local_node=local_node)
@@ -391,14 +407,19 @@ class PlanExperimentUseCase:
                     "exclusive_nodes for load_mode='local_agent'"
                 )
                 st_resolved = replace(st_resolved, isolation_policy=IsolationPolicy.EXCLUSIVE_NODES.value)
+            if cap.semantic_scope != "full":
+                supported = compatible_engines_for_profile(
+                    st_resolved.profile,
+                    atom_id=str(enriched_extra.get("atom_id") or "") or None,
+                )
+                raise ValueError(
+                    f"Stage {st_resolved.stage_name!r} (profile={st_resolved.profile!r}) is incompatible "
+                    f"with engine {st_resolved.engine.value!r}: {cap.reason} "
+                    f"Supported engines: {', '.join(supported)}. Use engine='auto' or engine='httpx'."
+                )
             enriched_extra["semantic_scope"] = cap.semantic_scope
             enriched_extra.setdefault("engine_selection_reason", cap.reason)
             enriched_extra["telemetry_level"] = cap.telemetry_level
-            if enriched_extra["semantic_scope"] == "generic":
-                warnings.append(
-                    f"Stage {st_resolved.stage_name!r} uses {st_resolved.engine.value!r} in generic semantic_scope "
-                    f"({enriched_extra['engine_selection_reason']}); it will not pass atomic semantic gates."
-                )
             normalized_stages.append(replace(st_resolved, extra_params=enriched_extra))
 
         exp_id = existing_experiment.experiment_id if existing_experiment is not None else generate_id("exp")
@@ -419,6 +440,11 @@ class PlanExperimentUseCase:
         )
         if existing_experiment is not None:
             exp = existing_experiment
+        resolved_plan_policy: dict[str, Any] = {}
+        if isinstance(execution_policy, Mapping) and execution_policy:
+            resolved_plan_policy = dict(execution_policy)
+        elif stage_tuple and isinstance((stage_tuple[0].extra_params or {}).get("execution_policy"), Mapping):
+            resolved_plan_policy = dict(stage_tuple[0].extra_params["execution_policy"])
         plan = ExperimentPlan(
             plan_id=plan_id,
             experiment_id=exp_id,
@@ -428,6 +454,7 @@ class PlanExperimentUseCase:
             checksum_sha256=checksum,
             created_at=now_iso,
             notes=notes,
+            execution_policy=resolved_plan_policy,
         )
         if existing_experiment is None:
             self._repo.create_experiment(exp, plan)

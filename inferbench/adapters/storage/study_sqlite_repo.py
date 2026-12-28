@@ -49,6 +49,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
     def _study_values(study: _study.Study) -> tuple[Any, ...]:
         return (
             study.study_id, study.name, study.description,
+            study.origin, study.mirror_batch_id,
             study.topology_mode.value, study.status.value, study.pending_gate_kind.value,
             study.pending_target_id, study.gate_token_hash, study.resource_version,
             study.owner_name, study.default_switch_mode.value, study.hardware_alignment.value,
@@ -67,6 +68,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
             study_id=row["study_id"],
             name=row["name"],
             description=row["description"],
+            origin=str(row["origin"] or "local"),
+            mirror_batch_id=str(row["mirror_batch_id"] or ""),
             topology_mode=_study.StudyTopologyMode(row["topology_mode"]),
             status=_study.StudyStatus(row["status"]),
             pending_gate_kind=_study.PendingGateKind(row["pending_gate_kind"]),
@@ -192,6 +195,8 @@ class StudySqliteRepo(StudyLifecycleMixin):
                         "study_id",
                         "name",
                         "description",
+                        "origin",
+                        "mirror_batch_id",
                         "topology_mode",
                         "status",
                         "pending_gate_kind",
@@ -224,7 +229,7 @@ class StudySqliteRepo(StudyLifecycleMixin):
                     ]
                 )
                 + ") VALUES ("
-                + ",".join(["?"] * 32)
+                + ",".join(["?"] * 34)
                 + ")",
                 self._study_values(study),
             )
@@ -381,6 +386,10 @@ class StudySqliteRepo(StudyLifecycleMixin):
         row = conn.execute("SELECT * FROM studies WHERE study_id=?", (study_id,)).fetchone()
         if row is None:
             raise KeyError(study_id)
+        if str(row["origin"] or "local") == "imported":
+            raise ValueError(
+                f"Imported study {study_id} is read-only for offline analysis and cannot be modified"
+            )
         if int(row["resource_version"]) != int(expected_version):
             raise OptimisticLockError("study resource_version mismatch")
         return row
@@ -753,6 +762,26 @@ class StudySqliteRepo(StudyLifecycleMixin):
                 "SELECT DISTINCT experiment_id FROM study_arms WHERE experiment_id IS NOT NULL AND experiment_id != ''"
             ).fetchall()
         return {str(r[0]) for r in rows}
+    def delete_imported_for_mirror_batch(self, batch_id: str) -> list[str]:
+        """Cascade-delete read-only imported studies linked to one deleted mirror batch."""
+        with self._write_lock, self._connect() as conn:
+            rows = conn.execute(
+                "SELECT study_id FROM studies WHERE origin='imported' AND mirror_batch_id=?",
+                (batch_id,),
+            ).fetchall()
+            study_ids = [str(r["study_id"]) for r in rows]
+            for study_id in study_ids:
+                for sql in (
+                    "DELETE FROM study_arm_runs WHERE arm_id IN (SELECT arm_id FROM study_arms WHERE study_id=?)",
+                    "DELETE FROM study_waivers WHERE study_id=?",
+                    "DELETE FROM study_arms WHERE study_id=?",
+                    "DELETE FROM study_waves WHERE track_id IN (SELECT track_id FROM study_tracks WHERE study_id=?)",
+                    "DELETE FROM study_tracks WHERE study_id=?",
+                    "DELETE FROM study_rollback_journal WHERE study_id=?",
+                    "DELETE FROM studies WHERE study_id=?",
+                ):
+                    conn.execute(sql, (study_id,))
+        return study_ids
     def archive_study(self, study_id: str, *, expected_study_version: int) -> _study.Study:
         with self._connect() as conn:
             row = conn.execute("SELECT * FROM studies WHERE study_id=?", (study_id,)).fetchone()

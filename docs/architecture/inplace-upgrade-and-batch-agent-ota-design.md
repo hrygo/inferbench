@@ -393,21 +393,19 @@ CREATE INDEX IF NOT EXISTS idx_upgrade_node_tasks_rollout
    - **统一进度面板**：通过轮询 `GET /v1/system/platform-upgrade/status`（跨越控制面重启窗口自动重连）与节点 OTA SSE 合并展示「控制面升级 + 同宿 Agent + 节点 OTA」全链路状态。
    - **演进说明**：当前信息架构下放置在「算力节点」页顶部为最小合理落点；后续若新增全局「系统管理」页面，可零改动将「平台升级」面板整体迁移至全局系统入口。
 
-#### CLI 与 Agent-First 闭环
-为严守 `cmd_api.py <= 800` LOC（当前 624 行）与 `main.py <= 800` LOC（当前 670 行），新增独立命令模块 `inferbench/interfaces/cli/cmd_api_upgrade.py`，在 `cmd_api.py` 轻量注册；当本地 CLI 检测到远端控制面 `/v1/health.version` 与本地版本不一致时，仅向 `stderr` 输出一行非阻断升级提示（不影响 `stdout` JSON）：
+#### HTTP-first Agent 闭环
+控制面升级与批量 Agent OTA 全部通过 Control Plane HTTP API 与 `tool_contract.json` 暴露（已移除 `inferbench api` 包装层）；远端 Agent 使用个人 Token 直接调用：
 
 ```bash
+BASE="$INFERBENCH_CONTROL_URL"
+AUTH="X-Cluster-Token: $INFERBENCH_TOKEN"
 # 查看全集群版本漂移与升级计划（只读）
-inferbench api upgrade-plan
-
+curl -fsS -H "$AUTH" "$BASE/v1/nodes/upgrade-plan"
 # 发起全量可升级节点一键批量 OTA（金丝雀 + 并发 2 + 跳过忙节点）
-inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2
-
-# 轮询升级批次（单次 --wait 严格 <= 95s，遵守防黑洞红线）
-inferbench api get-upgrade-rollout --rollout-id upg_xxx --wait
-
-# 批次干预：pause / resume / cancel / retry-failed
-inferbench api upgrade-rollout-action --rollout-id upg_xxx --action retry-failed
+curl -fsS -X POST -H "$AUTH" -H "X-Actor: human" -H "Idempotency-Key: ota-$(date +%s)" -H "Content-Type: application/json" \
+  -d '{"all_outdated":true,"canary_first":true,"max_concurrency":2}' "$BASE/v1/nodes/upgrade-rollouts"
+# 轮询升级批次（单次 wait 严格 <= 95s）
+curl -fsS -H "$AUTH" "$BASE/v1/jobs/<job_id>/wait?max_wait=90"
 ```
 
 ## 5. 分阶段可落地实施计划与验收门禁

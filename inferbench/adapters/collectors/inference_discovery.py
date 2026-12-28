@@ -417,6 +417,10 @@ def analyze_inference_process(
         instance_id = f"{node_id}:{engine}:{port}"
     ext: dict[str, Any] = {"serving_port": int(serving_port_hint)} if serving_port_hint else {}
     ext["dp_detection_source"] = "cli_flags"
+    if redacted:
+        ext["launch_cmdline"] = list(redacted)
+    if env_map:
+        ext["safe_env"] = dict(env_map)
     if engine == "vllm" and role not in ("router", "coordinator") and (
         flags.get("--data-parallel-size-local")
         or flags.get("--data-parallel-start-rank")

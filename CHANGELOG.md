@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Review follow-up for load generation: compute parity top-5 KL on the shared token union with a relative missing-token floor, publish overlap/coverage/step-gap diagnostics, and return `None` when no comparable request pair exists instead of fabricated zero drift.
+- SLO knee search now distinguishes `bracketed`, `lower_bound_failed`, `upper_bound_saturated`, and `budget_exhausted`, reserves `converged=true` for a tolerance-sized bracket, aggregates returned stats across all probe traces, and takes the goodput summary from the same best passing step.
+- Engine capability resolution is the single enforcement point for explicit standalone-engine prerequisites and fixed-engine atoms: `env_probe_and_liveness` accepts only `auto`/`httpx`, rejecting explicit external engines globally and through per-atom overrides.
+- Atom metadata derives eval-archive profiles from declarations, removes the unregistered `intel` response validator, and tests lock the exact five preset stage shapes (including the intentional `tp_quality_probe` → `tool_call_gate` shape), validator/insight registries, and primary-profile consistency; docs and the loadgen Skill describe the corrected semantics.
+
 ## 1.4.1 — 2026-12-23
 
 - Release publishing fix: download release artifacts as raw ZIPs and extract them with Python's `zipfile` instead of unzip-stream, whose false data-descriptor match could drop large stored installer archives before publication verification.

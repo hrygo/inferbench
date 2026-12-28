@@ -1,26 +1,28 @@
 ---
 name: inferbench-observability
-description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件，以及远程启停节点后台遥测采样器。在压测护航、异常排障、HBM/KV 压力诊断或脱离 Web UI 监控运行时使用；不负责拓扑图拼接（转 $inferbench-topology）或离线归档分析（转 $inferbench-analysis）。
+description: 通过 InferBench 控制面查询集群与单节点实时可观测性、单卡 HBM/算力矩阵、多分辨率历史遥测（raw/1m/15m）、脱敏推理进程指纹、实验 15s 滑动窗口进度与告警事件、远程启停节点采样器，并执行统一离线镜像导出（inferbench.mirror.v2）、Upload-Once 暂存导入（/v1/mirrors/import/stage + /commit）、物理隔离离线镜像遥测/分实例指标查询与双快照对比。在压测护航、异常排障、离线镜像导出导入或跨快照对比时使用；不负责生产拓扑图拼接（转 $inferbench-topology）或 handback_v2 本地证据仓入库判分（转 $inferbench-analysis）。
 ---
 
 # InferBench 全栈可观测性与压测护航
 
-对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（本机已安装 CLI 时 `inferbench api` 是等价快捷方式），无需打开浏览器。
+对应 Web UI 的 `overview` / `nodes`（遥测子面板）/ `runs`（进度曲线）/ `activity` 视图，**全部经 Control Plane HTTP API 完成**（`inferbench api` 包装层已移除，统一以 `tool_contract.json` 为契约），无需打开浏览器。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约；下文 `inferbench api ...` 仅为本地 CLI 等价快捷方式。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。查询类端点使用个人 Token；**远程启停节点采样器**会修改共享节点运行态，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 
-## 1. 核心接口与 CLI 映射
+## 1. 核心 HTTP API（单真源）
 
-| 动作 | HTTP 端点 | CLI（`inferbench api`，可选） |
+| 动作 | HTTP 端点 | 权限 |
 |---|---|---|
-| 集群可观测总览 | `GET /v1/observability/overview` | `inferbench api obs-overview` |
-| 单节点实时观测快照 | `GET /v1/nodes/{node_id}/observability` | `inferbench api node-obs --node-id <id>` |
-| 单节点历史遥测查询 | `GET /v1/nodes/{node_id}/telemetry` | `inferbench api node-telemetry --node-id <id> --window 1h --granularity auto` |
-| 脱敏推理进程指纹 | `GET /v1/nodes/{node_id}/processes` | `inferbench api node-processes --node-id <id> [--ports 8000]` |
-| 统一告警与生命周期事件 | `GET /v1/observability/events` | `inferbench api obs-events [--node-id <id>] [--severity warn\|critical]` |
-| 实验/运行滑动窗口遥测 | `GET /v1/runs/{run_id}/telemetry` | `inferbench api run-telemetry --run-id <run_id> --pad-sec 60` |
-| 启动/重配节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-start --node-id <id> --interval-sec 5` |
-| 停止节点采样器（管理员） | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | `INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-stop --node-id <id>` |
+| 集群可观测总览 | `GET /v1/observability/overview` | 个人 Token |
+| 单节点实时观测快照 | `GET /v1/nodes/{node_id}/observability` | 个人 Token |
+| 单节点历史遥测查询 | `GET /v1/nodes/{node_id}/telemetry?window=1h&granularity=auto` | 个人 Token |
+| 脱敏推理进程指纹 | `GET /v1/nodes/{node_id}/processes` | 个人 Token |
+| 统一告警与生命周期事件 | `GET /v1/observability/events` | 个人 Token |
+| 实验/运行滑动窗口遥测 | `GET /v1/runs/{run_id}/telemetry?pad_sec=60` | 个人 Token |
+| 启动/重配节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/start` | 管理员 Token |
+| 停止节点采样器 | `POST /v1/nodes/{node_id}/telemetry/sampler/stop` | 管理员 Token |
+
+> 全部参数与请求/响应 schema 见包内 `tool_contract.json`。
 
 ## 2. 数据架构与观测口径
 
@@ -28,42 +30,43 @@ description: 通过 InferBench 控制面查询集群与单节点实时可观测�
 - **双模式运行进度**：`REMOTE` 与 `LOCAL_AGENT` 双模式下均持久化 15s 滑动窗口指标（`win_rps`、`win_tps`、`win_ttft_p95_ms`、`win_tpot_p95_ms`、`in_flight`），支持 `pad_sec`（`0..3600`）拉取压测前后基线与冷却窗口。
 - **单卡明细与脱敏指纹**：`cards` 暴露单卡 HBM/算力与卡间不均衡；`/processes` 只返回脱敏命令行与推理启动参数，绝不泄露 Token/密码。
 
-## 3. 标准无 UI 诊断 SOP
+## 3. 标准诊断 SOP（HTTP API）
 
 ```bash
-# 本机 CLI（可选）：
 # 1) 集群健康与活跃告警扫描
-inferbench api obs-overview
-inferbench api obs-events --severity critical --limit 50
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/overview"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/events?severity=critical&limit=50"
 
 # 2) 下钻目标节点单卡矩阵、进程与 6 小时趋势
-inferbench api node-obs --node-id <id>
-inferbench api node-processes --node-id <id>
-inferbench api node-telemetry --node-id <id> --window 6h --granularity auto --limit 240
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/observability"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/processes"
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/telemetry?window=6h&granularity=auto&limit=240"
 
-# 3) 压测复盘（前后各扩展 60s 基线/冷却，可按 stage_seq 过滤）
-inferbench api run-telemetry --run-id <run_id> --pad-sec 60 --stage-seq 1
+# 3) 压测复盘（前后各扩展 60s 基线/冷却，可加 stage_seq=1）
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/runs/<run_id>/telemetry?pad_sec=60"
 
-# 4) 动态调整节点后台采样间隔（0.2..60.0s，管理员 Token 经环境变量传递）
-INFERBENCH_TOKEN="$INFERBENCH_CLUSTER_TOKEN" inferbench api sampler-start --node-id <id> --interval-sec 2.0
-
-# 任意 Agent 远程 HTTP 等价写法（个人 Token）：
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/observability/overview"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/observability"
-curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/runs/<run_id>/telemetry?pad_sec=60"
-
-# 采样器写操作（管理员 Token）：
-curl -sS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "Content-Type: application/json" \
-  -d '{"interval_sec": 2.0}' "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/telemetry/sampler/start"
+# 4) 动态调整节点后台采样间隔（0.2..60.0s，管理员 Token）
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+  -H "Content-Type: application/json" -d '{"interval_sec": 2.0}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/<id>/telemetry/sampler/start"
 ```
 
 ## 4. 强制红线
 
-- **实时安全熔断**：`HBM >= 95%`（`HBM_LIVE_ABORT_PCT`）会触发控制面自动中止实验；严禁在无人工核查的情况下盲目重跑。
+- **实时安全熔断与告警**：默认状态下，实时监控归因后的动态 HBM 压力触达 `>= 95%`（`HBM_LIVE_ABORT_PCT`）或 `retracted_delta > 0` 仅各记录一次 `WARN` 事件（`hbm_high_water` / `retracted_warn`）不阻断实验，稳定静态占用不触发高水位告警；仅当阶段 `execution_policy` 显式配置 `hbm_abort_pct`（`70–99.9`）或 `retracted_delta_abort_max`（`>= 0`）时才自动中止。事后验收仍按动态显存归因（`<= 92%`）与三态 `expected_retractions` 判定；严禁在无人工核查的情况下盲目重跑。
 - **共享采样器写保护**：`sampler/start` 与 `sampler/stop` 仅接受管理员 Token；普通使用者只读查询即可。
 - **只读不侵库**：控制面运行期间禁止直接用 `sqlite3` 打开 `telemetry.db` 写入或锁表。
 - **脱敏优先**：汇报进程参数或告警摘要时不得暴露敏感环境变量或凭据。
 
-## 5. 参考速查
+## 5. 统一离线镜像导出、Upload-Once 导入与只读分析（所有已登录用户）
+
+- **导出**：`POST /v1/mirrors/export`（`dry_run=true` 快速预估；`?async=true` 异步任务）；`GET /v1/mirrors/exports/{export_id}`；`GET /v1/mirrors/exports/{export_id}/download`。支持 `mode=recent_or_all|studies|experiments|cluster_metrics_only`、`sensitivity_mode=internal_raw|redacted`、`include_offline_nodes`、`include_stale_services`、`auto_redact`。
+- **Upload-Once 导入**：`POST /v1/mirrors/import/stage?filename=...` 单次上传原始字节流并校验（必须 `--data-binary`，不要用 multipart `-F`），返回 `staged_token` 与四域预检摘要；`POST /v1/mirrors/import/commit` `{staged_token, conflict_policy}` 原子提交；`DELETE /v1/mirrors/import/stage/{token}` 取消暂存。
+- **批次与只读分析**：`GET /v1/mirrors/batches`、`GET /v1/mirrors/batches/{batch_id}`、`POST .../activate`、`DELETE .../{batch_id}`（导入者本人或管理员）、`GET .../overview|nodes|services|topology/global|topology/changes|events|linked-experiments`、`GET .../nodes/{node_id}/telemetry`、`GET .../services/{service_id}/telemetry`、`GET .../metrics/instances` 与 `.../series`、`GET /v1/mirrors/compare?left=&right=`。
+- **隔离红线**：每批次集群态势、遥测与分实例指标落在独立只读 `mirror.db`（SQLite `mode=ro` 查询），绝不写入生产节点/服务/拓扑/遥测表；导入实验/Study 以 `origin=imported` 只读记录进入台账并关联批次。
+- **口径红线**：节点遥测 `granularity=auto` 优先连续聚合（`<=7d`：`1m → 15m → raw`；`>7d`：`15m → 1m → raw`）；缺失 `retracted_delta_total` 与对比差值为 `null` 时展示 `—`，严禁强转 `0`。
+
+## 6. 参考速查
 
 - 时间窗口/粒度参数、告警分级与 HBM/KV/retracted 排障决策树：[references/telemetry-and-alerts.md](references/telemetry-and-alerts.md)
+- 筛选导出、统一智能导入与隔离离线镜像完整 CLI/API 速查：[references/offline-export-import-and-mirrors.md](references/offline-export-import-and-mirrors.md)

@@ -35,7 +35,7 @@
 
 ### 第 3 轮（确认摘要 → 创建）
 - 展示完整摘要表 + 静态规则预查结果（0 error）。
-- 用户回复确认后，直接调用 `POST /v1/studies?validate=true`（或 `inferbench api study-create --validate`）落库为 `DRAFT`。
+- 用户回复确认后，直接调用 `POST /v1/studies?validate=true`（或本地 `inferbench study create -f <study.yaml> --validate`）落库为 `DRAFT`。
 
 ---
 

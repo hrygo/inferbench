@@ -48,8 +48,9 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             order=10,
             platform="跨平台纯 Python（`py3-none-any`），Python >= 3.12",
             purpose=(
-                "完整 Python 发行包，提供 `control`、`agent`、`analysis`、`dev` 四个 extras；"
-                "用于 pip 安装、开发集成，或已有受管 Python 环境的按需部署。"
+                "零强制第三方依赖的纯 Python 发行包：提供 `control`、`agent`、`analysis`、`dev` 四个 extras "
+                "与本地 CLI（`analyze` / `warehouse` / `publication` / `doctor` / `setup` / `serve-*`），"
+                "与纯文本 Agent Skills 包完全解耦。"
             ),
         )
     if name == f"inferbench-{version}.tar.gz":
@@ -59,6 +60,18 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             purpose=(
                 "源码发行包，用于源码审计、可复现构建与再打包；"
                 "需要宿主 Python、pip 和构建依赖，不包含离线运行时。"
+            ),
+        )
+
+    if name == f"inferbench-agent-skills-{version}.zip":
+        return AssetDescription(
+            order=25,
+            platform="跨平台纯文本 Agent Skills 包（HTTP-first，零 wheel / 零二进制）",
+            purpose=(
+                "轻量自包含 AI Agent 接入包，含运行时 `AGENTS.md`、11 个 Skills、"
+                "`tool_contract.json` 与 `manifest.json`（版本/SHA-256 漂移校验）；"
+                "与 `wheel` 完全解耦，控制面操作默认纯 Remote HTTP API 零安装即用，"
+                "离线分析或本机运维场景由 Skills 智能发现并按需引导下载对应安装包。"
             ),
         )
 
@@ -110,7 +123,7 @@ def describe_asset(name: str, version: str) -> AssetDescription:
             platform="macOS ARM64 / Apple Silicon（`aarch64-apple-darwin`；`macos-15` runner 构建验证）",
             purpose=(
                 "离线分析与本机 K8s 仿真包：内嵌 Python 3.14 运行时、`pydantic`/`jinja2`、"
-                "`bin/inferbench`、离线分析与 warehouse 代码、两个分析 Skills 及 `deploy/k8s`；"
+                "`bin/inferbench`、离线分析与 warehouse 代码、5 个分析/镜像/口径 Skills、运行时 `AGENTS.md` 及 `deploy/k8s`；"
                 "仅用于离线分析、证据入仓和 Docker Desktop Kubernetes 仿真，"
                 "不含原生控制面或 systemd/launchd 服务。"
             ),

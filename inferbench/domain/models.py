@@ -417,9 +417,10 @@ class ExperimentPlan:
     checksum_sha256: str
     created_at: str
     notes: str = ""
+    execution_policy: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "plan_id": self.plan_id,
             "experiment_id": self.experiment_id,
             "plan_version": self.plan_version,
@@ -429,6 +430,9 @@ class ExperimentPlan:
             "created_at": self.created_at,
             "notes": self.notes,
         }
+        if self.execution_policy:
+            out["execution_policy"] = dict(self.execution_policy)
+        return out
 
 
 @dataclass(frozen=True)
@@ -486,6 +490,10 @@ class AtomSpec:
     tuning_knobs: tuple[str, ...] = ()
     stage_templates: tuple[AtomStageTemplate, ...] = ()
     routing_sensitivity: str = "stateless_load"
+    required_traffic_patterns: tuple[str, ...] = ()
+    response_validator: str = ""
+    insight_extractor: str = ""
+    capture_responses: bool = False
 
     @property
     def routing_fallback_mode(self) -> str:
@@ -507,6 +515,10 @@ class AtomSpec:
             "stage_templates": [t.to_dict() for t in self.stage_templates],
             "routing_sensitivity": self.routing_sensitivity,
             "routing_fallback_mode": self.routing_fallback_mode,
+            "required_traffic_patterns": list(self.required_traffic_patterns),
+            "response_validator": self.response_validator,
+            "insight_extractor": self.insight_extractor,
+            "capture_responses": self.capture_responses,
         }
 
 
@@ -544,6 +556,8 @@ class Experiment:
     confirmed_at: str | None = None
     finished_at: str | None = None
     owner_name: str = ""
+    origin: str = "local"
+    import_meta: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -557,6 +571,8 @@ class Experiment:
             "confirmed_at": self.confirmed_at,
             "finished_at": self.finished_at,
             "owner_name": self.owner_name,
+            "origin": self.origin,
+            "import_meta": dict(self.import_meta),
         }
 
 
@@ -665,10 +681,16 @@ class TelemetrySample:
     hbm_used_gib: float | None = None
     hbm_total_gib: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
     card_util_avg_pct: float | None = None
     card_util_min_pct: float | None = None
     card_util_max_pct: float | None = None
     card_util_imbalance_pct: float | None = None
+    # Alert context: imbalance is actionable only for a symmetric-role service/node
+    # during an active-load window. None means the caller did not supply that proof.
+    card_role_symmetric: bool | None = None
+    card_load_active: bool | None = None
     card_temp_max_c: float | None = None
     card_power_total_w: float | None = None
     card_clock_avg_mhz: float | None = None
@@ -676,6 +698,8 @@ class TelemetrySample:
     host_ram_used_gib: float | None = None
     host_ram_total_gib: float | None = None
     host_ram_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
     cpu_util_pct: float | None = None
     net_err_total: int | None = None
     net_drop_total: int | None = None
@@ -685,20 +709,26 @@ class TelemetrySample:
     engine_running_requests: int | None = None
     engine_kv_cache_usage_pct: float | None = None
     engine_prompt_tokens_total: int | None = None
+    engine_generation_tokens_total: int | None = None
     engine_cached_tokens_total: int | None = None
     engine_hicache_host_used_tokens: int | None = None
     engine_hicache_load_back_tokens_total: int | None = None
     engine_queue_time_avg_ms: float | None = None
     engine_prefill_time_avg_ms: float | None = None
     engine_decode_time_avg_ms: float | None = None
+    engine_spec_accept_length: float | None = None
+    engine_spec_accept_rate: float | None = None
+    engine_kv_transfer_time_avg_ms: float | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()
+    per_instance: tuple[dict[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         d = asdict(self)
         d["vendor"] = self.vendor.value
         d["cards"] = [c.to_dict() for c in self.cards]
+        d["per_instance"] = [dict(item) for item in self.per_instance]
         return d
 
     @classmethod
@@ -728,6 +758,14 @@ class TelemetrySample:
                         except (TypeError, ValueError):
                             continue
             values["cards"] = tuple(parsed_cards)
+        raw_per_inst = values.get("per_instance")
+        if raw_per_inst is not None:
+            parsed_inst: list[dict[str, Any]] = []
+            if isinstance(raw_per_inst, (list, tuple)):
+                for item in raw_per_inst:
+                    if isinstance(item, Mapping):
+                        parsed_inst.append(dict(item))
+            values["per_instance"] = tuple(parsed_inst)
         for name in ("collector_status", "collector_error"):
             if name in values:
                 values[name] = str(values[name])
@@ -840,7 +878,13 @@ class NormalizedBenchResult:
     single_stream_tps: float | None = None
     cache_hit_rate: float | None = None
     hbm_peak_pct: float | None = None
+    hbm_baseline_pct: float | None = None
+    hbm_static_reserved_pct: float | None = None
+    hbm_live_pct: float | None = None
     ram_peak_pct: float | None = None
+    ram_baseline_pct: float | None = None
+    ram_static_reserved_pct: float | None = None
+    ram_live_pct: float | None = None
     retracted_delta: int | None = 0
     ttft_gt_120s_count: int | None = 0
     finish_length_count: int | None = 0
@@ -893,7 +937,13 @@ class NormalizedBenchResult:
             "single_stream_tps",
             "cache_hit_rate",
             "hbm_peak_pct",
+            "hbm_baseline_pct",
+            "hbm_static_reserved_pct",
+            "hbm_live_pct",
             "ram_peak_pct",
+            "ram_baseline_pct",
+            "ram_static_reserved_pct",
+            "ram_live_pct",
         ):
             if opt_float in values and values[opt_float] is not None:
                 values[opt_float] = float(values[opt_float])
@@ -923,7 +973,7 @@ class ExportFileEntry:
 
 @dataclass(frozen=True)
 class ExportManifest:
-    """Manifest embedded in inferbench.export.v1 read-only snapshot archives."""
+    """Manifest embedded in inferbench.mirror.v2 read-only mirror archives."""
 
     schema_version: str
     compat_mode: str

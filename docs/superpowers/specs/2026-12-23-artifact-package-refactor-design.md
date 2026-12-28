@@ -89,7 +89,7 @@ inferbench-installer-aarch64-<date>.tar.gz
 1. 安装 Control 时先校验 `agent-packages/SHA256SUMS`，摘要或路径不合法（绝对路径、`..`）则安装失败。
 2. 用既有原子安全复制逻辑把内嵌跨架构 Agent 种子化到 `${INFERBENCH_AGENT_PACKAGES_DIR}` / `/opt/inferbench/kits`，保留规范文件名；本机架构继续由 installer 自身种子化。
 3. 若最终目录未同时出现 `x86_64` 与 `aarch64` 的完整可识别 Agent 包，发布 installer 的安装必须非零退出并明确报缺少哪个架构，不得只打印 WARN 后声称成功。
-4. `inferbench api agent-packages` 必须能看到两架构记录；`deploy-agent --arch <target>` 选中的必须是同一版本匹配目标架构的完整包。
+4. `GET /v1/nodes/agent-packages` 必须能看到两架构记录；`deploy-agent --arch <target>` 选中的必须是同一版本匹配目标架构的完整包。
 5. 安装完成后脱离原发布目录、清空临时下载目录，Control 仍保留两架构 Agent 包；重启后仍在。
 
 ### 4.5 共享 Runtime 卫生裁剪（沿用 P1）

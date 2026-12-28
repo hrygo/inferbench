@@ -25,6 +25,8 @@
 | L3 为空（`engines[]`/`models[]`/`service_count=0`）但容器清单有推理 Pod | `node-topology` + `node-processes` | 宿主机安装的 Agent 不依赖 in-cluster API：通过 `crictl inspect`/`docker inspect` 的 PID 读取 `/proc/<pid>/net/tcp` 监听端口与 `/proc/<pid>/net/fib_trie` Pod IP，服务端口仅在容器 netns 时用容器 netns 内 HTTP 探测（`/v1/models`、`/health`、`/metrics`）。旧版 Agent 无此逻辑需升级重装；新版以 root 运行（默认 systemd 服务）并保证 `crictl` 在 `PATH` 中即可 |
 | `win_ttft_p95_ms` 周期性尖峰 | `run-telemetry` + `obs-events` | 突发 Prefill 干扰 Decode 或 Radix/APC 缓存抖动，结合 `$inferbench-loadgen` 做 P/D 或驱逐复现 |
 
+> **告警口径**：HBM/RAM 门禁、熔断与告警在存在基线或静态预留上下文时按超出预留地板的动态压力判定（稳定预占本身不告警），缺少预留上下文时自动回退到原始占用百分比口径；`kv_cache_eviction_thrash` 等预期驱逐实验的 `retracted_delta` 默认仅作观测，不触发实时熔断或 FAIL（显式策略覆盖时以实验详情为准）；`card_imbalance`（`card_util_imbalance_pct >= 25`）仅在阶段证明角色对称、节点同构且处于有效负载期时触发，PD/disaggregated 混部、异构、局部设备作用域、空闲节点和仅心跳样本需查看 `cards` 矩阵人工判断。
+>
 > **Hygon 全量采集链路**：Agent 后台采样器每 5s 调用 `hy-smi`（实际路径多为 `/usr/local/hyhal/bin/hy-smi`），采集 8 卡 HBM/利用率/温度/功耗与主机 CPU/内存/网络指标并经 Agent `/v1/telemetry` 上报；控制面每 15s 轮询写入 `telemetry.db` 的 `node_telemetry_raw` / `node_runtime_snapshot` / `node_telemetry_rollup`。只有 `collector_status=ok` 且 `hbm_peak_pct` / `card_util_*` 有值，才算探针真正采到卡指标。
 >
 > **容器内引擎发现（L3/L4）**：控制面节点/裸机安装的 Agent 也可从头采集：`crictl`/`docker` 枚举运行中容器 → 容器 PID → `/proc/<pid>/net/tcp` 取 netns 监听端口、`/proc/<pid>/net/fib_trie` 取 Pod IP → 识别 vLLM/SGLang 等引擎并探测 `/v1/models`、`/health`、`/metrics`。引擎指标端点 URL 写入拓扑快照，后台采样器自动纳入 `/metrics` 抓取；端点记录归属服务 PID 后，Agent 先在容器 netns 内抓 `/metrics`、失败再回退宿主 HTTP（需 Linux root/CAP_SYS_ADMIN），使 `engine_kv_cache_usage_pct`、`engine_running_requests`、`engine_queue_depth` 等字段有值。

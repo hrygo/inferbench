@@ -40,7 +40,6 @@ from inferbench.domain.policies import scan_text_for_secrets
 
 IMPORTER_VERSION = "warehouse-bundle-v1"
 
-
 class WarehouseBundleIngestor:
     """Ingest evidence by archive-relative identity without collapsing equal basenames."""
 
@@ -115,6 +114,7 @@ class WarehouseBundleIngestor:
         batch_id = str(registered["batch_id"])
         self.warehouse.update_batch_status(batch_id, "PARSED")
 
+        is_mirror_v2 = str(manifest.get("schema_version") or "") == "inferbench.mirror.v2"
         grouped: dict[tuple[str, str, str], list[tuple[Path, Any, dict[str, Any]]]] = defaultdict(list)
         blocked: list[dict[str, Any]] = []
         ignored: list[str] = []
@@ -122,6 +122,15 @@ class WarehouseBundleIngestor:
             if not path.is_file():
                 continue
             rel = path.relative_to(base).as_posix()
+            top = rel.split("/", 1)[0]
+            # Three-tier directory whitelist for inferbench.mirror.v2:
+            # Tier 2 (silent skip): header.json, manifest.json, cluster_state/, metrics/
+            if rel in {"header.json", "manifest.json"} or top in {"cluster_state", "metrics"}:
+                continue
+            # Tier 3 (unknown paths in mirror.v2): record as ignored, never QUARANTINED
+            if is_mirror_v2 and top not in {"experiments", "studies", "preflight"}:
+                ignored.append(rel)
+                continue
             name_lower = path.name.lower()
             is_intel_tar = name_lower.startswith("intel_") and name_lower.endswith(".tar.gz")
             is_raw_tar = name_lower.endswith("_raw.tar.gz")
@@ -131,7 +140,7 @@ class WarehouseBundleIngestor:
             is_metrics_post = name_lower.startswith("metrics_post_") and path.suffix.lower() == ".txt"
             if not (is_json or is_jsonl or is_intel_tar or is_raw_tar or is_host_baseline or is_metrics_post):
                 continue
-            if path.name in {"manifest.json", "experiment.json", "run.json"}:
+            if path.name in {"manifest.json", "header.json", "experiment.json", "run.json"}:
                 continue
             meta = dict(metadata.get(rel) or {})
             try:
@@ -569,7 +578,6 @@ class WarehouseBundleIngestor:
         }
         return round_record, all_artifacts, round_scope
 
-
 class WarehouseAnalyzer:
     """Recompute versioned performance and intelligence rows from sanitized artifacts."""
 
@@ -781,7 +789,6 @@ class WarehouseAnalyzer:
                 return [item for item in records if isinstance(item, dict)]
             return [payload]
         return []
-
 
 def _num(value: Any) -> float | None:
     if value is None or isinstance(value, bool):

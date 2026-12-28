@@ -394,11 +394,47 @@ async function openUpgradeProgressById(rolloutId) {
   }
 }
 
-async function runUpgradeAction(action) {
+const UPGRADE_ROLLOUT_STATUS_ZH = {
+  running: "进行中",
+  paused: "已暂停",
+  cancelling: "正在取消",
+  cancelled: "已取消",
+  completed: "已完成",
+  failed: "失败",
+  partial_failed: "部分失败",
+};
+
+async function runUpgradeAction(action, triggerBtn) {
   const rollout = upgradeUi.rollout;
   if (!rollout || !rollout.rollout_id) return;
-  if (action === "retry-failed" && !window.confirm("将重置失败、回滚或跳过节点并生成新的升级尝试，继续吗？")) return;
-  if (action === "cancel" && !window.confirm("取消批次会停止派发新节点，等待在途安装结束后收敛，继续吗？")) return;
+  const confirmSpec = action === "retry-failed"
+    ? { armedLabel: "确认重试失败节点", hint: "将重置失败、回滚或跳过节点并生成新的升级尝试，请再次点击确认。" }
+    : action === "cancel"
+      ? { armedLabel: "确认取消批次", hint: "取消批次会停止派发新节点并等待在途安装收敛，请再次点击确认。" }
+      : null;
+  if (confirmSpec && triggerBtn && triggerBtn.dataset.armed !== "1") {
+    triggerBtn.dataset.armed = "1";
+    triggerBtn.dataset.origLabel = triggerBtn.textContent || "";
+    triggerBtn.textContent = confirmSpec.armedLabel;
+    triggerBtn.classList.add("btn--danger");
+    clearTimeout(triggerBtn._armTimer);
+    triggerBtn._armTimer = setTimeout(() => {
+      if (triggerBtn.dataset.armed === "1") {
+        delete triggerBtn.dataset.armed;
+        triggerBtn.textContent = triggerBtn.dataset.origLabel || triggerBtn.textContent;
+        triggerBtn.classList.remove("btn--danger");
+      }
+    }, 5000);
+    showToast(confirmSpec.hint, "info");
+    return;
+  }
+  if (triggerBtn) {
+    clearTimeout(triggerBtn._armTimer);
+    delete triggerBtn.dataset.armed;
+    if (triggerBtn.dataset.origLabel) triggerBtn.textContent = triggerBtn.dataset.origLabel;
+    triggerBtn.classList.remove("btn--danger");
+    triggerBtn.disabled = true;
+  }
   try {
     const fresh = await fetchJson("/v1/nodes/upgrade-rollouts/" + encodeURIComponent(String(rollout.rollout_id)) + "/" + encodeURIComponent(action), {
       method: "POST",
@@ -406,9 +442,12 @@ async function runUpgradeAction(action) {
     });
     upgradeUi.rollout = fresh;
     renderUpgradeProgress(fresh);
-    showToast("批次状态已更新：" + (fresh.status || action), "ok");
+    const statusKey = String(fresh.status || action).toLowerCase();
+    showToast("批次状态已更新：" + (UPGRADE_ROLLOUT_STATUS_ZH[statusKey] || fresh.status || action), "ok");
   } catch (err) {
     showToast("批次操作失败：" + friendlyError(err), "error");
+  } finally {
+    if (triggerBtn) triggerBtn.disabled = false;
   }
 }
 
@@ -433,7 +472,7 @@ function wireUpgradeEvents() {
       const el = ev.target instanceof Element ? ev.target : null;
       if (!el) return;
       const action = el.closest("[data-upgrade-action]");
-      if (action) { void runUpgradeAction(String(action.getAttribute("data-upgrade-action") || "")); return; }
+      if (action) { void runUpgradeAction(String(action.getAttribute("data-upgrade-action") || ""), action); return; }
       if (el.closest("[data-close-upgrade-progress]")) void closeDialogSmooth(progress);
     });
     progress.addEventListener("close", () => {

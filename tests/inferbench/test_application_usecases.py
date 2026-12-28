@@ -9,13 +9,13 @@ import unittest
 from pathlib import Path
 from typing import Any
 
-from inferbench.adapters.export import ExportScope, HandbackV2Exporter
+from inferbench.adapters.export import MirrorExporter, MirrorExportScope
 from inferbench.adapters.loadgen.router import LoadGenRouter
 from inferbench.adapters.storage import LeaseConflictError, LocalArtifactStore, SqliteExperimentRepo
 from inferbench.adapters.transport import NodeTransportError
 from inferbench.application import (
     AutonomousRunUseCase,
-    ExportScopedBundleUseCase,
+    ExportMirrorBundleUseCase,
     FleetService,
     PlanExperimentUseCase,
 )
@@ -220,14 +220,14 @@ class TestApplicationUseCases(unittest.TestCase):
         )
         self.assertEqual(replay.run_id, run.run_id)
 
-        exporter = ExportScopedBundleUseCase(self.repo, HandbackV2Exporter(self.repo, self.artifacts))
+        exporter = ExportMirrorBundleUseCase(self.repo, MirrorExporter(self.repo, artifact_root=self.artifacts._root))
         tar_path, manifest = exporter.execute(
-            ExportScope(experiment_ids=(planned.experiment.experiment_id,)),
+            MirrorExportScope(mode="experiments", experiment_ids=(planned.experiment.experiment_id,)),
             output_dir=self.root / "exports",
             actor=ActorKind.DSH_AGENT,
         )
         self.assertTrue(tar_path.is_file())
-        self.assertGreater(len(manifest.files), 0)
+        self.assertGreater(len(manifest["files"]), 0)
 
     def test_lease_conflict_fails_second_run_cleanly_and_releases_first(self) -> None:
         planner = PlanExperimentUseCase(self.repo)

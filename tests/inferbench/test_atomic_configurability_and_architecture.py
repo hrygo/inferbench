@@ -208,5 +208,185 @@ class TestIssue3OrchestrationConfigurability(unittest.TestCase):
         self.assertTrue(non_strict["stages"][0]["extra_params"]["warmup_use_cache_salt"])
 
 
+class TestIssue117AtomSsotAndPresets(unittest.TestCase):
+    def test_atom_registry_is_zero_drift_ssot(self) -> None:
+        from inferbench.adapters.loadgen.validators import RESPONSE_CAPTURE_PROFILES
+        from inferbench.application.atom_catalog import (
+            ATOM_CATALOG,
+            ENGINE_CAPABILITY_MATRIX,
+            evaluate_atom_engine_capability,
+        )
+        from inferbench.application.engine_capabilities import ATOM_REQUIRED_TRAFFIC_PATTERNS
+        from inferbench.domain.atom_registry import ATOM_DECLARATIONS, derive_capture_profiles
+        from inferbench.domain.routing_classification import (
+            ATOM_ROUTING_SENSITIVITY,
+            PROFILE_TO_ATOM_ID,
+        )
+
+        self.assertEqual(set(ATOM_CATALOG), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(ATOM_ROUTING_SENSITIVITY), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(ATOM_REQUIRED_TRAFFIC_PATTERNS), set(ATOM_DECLARATIONS))
+        self.assertEqual(set(PROFILE_TO_ATOM_ID.values()), set(ATOM_DECLARATIONS))
+        self.assertEqual(RESPONSE_CAPTURE_PROFILES, derive_capture_profiles())
+
+        for atom_id, atom in ATOM_CATALOG.items():
+            decl = ATOM_DECLARATIONS[atom_id]
+            self.assertEqual(atom.routing_sensitivity, decl.routing_sensitivity)
+            self.assertEqual(atom.required_traffic_patterns, decl.required_traffic_patterns)
+            self.assertEqual(atom.response_validator, decl.response_validator)
+            self.assertEqual(atom.insight_extractor, decl.insight_extractor)
+            self.assertEqual(atom.capture_responses, decl.capture_responses)
+            for eng in atom.preferred_engines:
+                self.assertIn(eng, ENGINE_CAPABILITY_MATRIX)
+                cap = evaluate_atom_engine_capability(atom, eng)
+                self.assertTrue(
+                    cap.can_auto_route,
+                    f"{atom_id}.preferred_engines includes non-auto-routable engine {eng!r}: {cap.reason}",
+                )
+
+    def test_presets_converge_to_compose_experiment_spec(self) -> None:
+        from inferbench.application.presets import PRESET_NAMES, build_preset_spec
+
+        for preset in PRESET_NAMES:
+            spec = build_preset_spec(preset=preset, node_id="node-ssot")
+            self.assertEqual(spec["metadata"]["preset"], preset)
+            self.assertIn("execution_policy", spec["metadata"])
+            self.assertIn("acceptance_criteria", spec["metadata"])
+            self.assertIn("routing", spec)
+            for st in spec["stages"]:
+                self.assertIn("execution_policy", st["extra_params"])
+                self.assertIn("routing_sensitivity", st["extra_params"])
+
+
+class TestIssue118TypedPolicyAndWiring(unittest.TestCase):
+    def test_execution_policy_strict_validation_and_new_keys(self) -> None:
+        from inferbench.domain.execution_policy import ExecutionPolicy
+
+        with self.assertRaises(ValueError):
+            ExecutionPolicy.from_mapping({"typo_key": 1})
+        with self.assertRaises(ValueError):
+            ExecutionPolicy.from_mapping({"failure_policy": "invalid"})
+        with self.assertRaises(ValueError):
+            ExecutionPolicy.from_mapping({"chat_template_kwargs": "not-a-dict"})
+
+        pol = ExecutionPolicy.from_mapping(
+            {
+                "stage_cooldown_sec": 12.5,
+                "chat_template_kwargs": {"enable_thinking": False},
+                "allow_fallback_httpx": True,
+                "retracted_abort_delta": 5,
+                "hbm_abort_pct": 0,
+            }
+        )
+        d = pol.to_dict()
+        self.assertEqual(d["stage_cooldown_sec"], 12.5)
+        self.assertEqual(d["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertTrue(d["allow_fallback_httpx"])
+        self.assertEqual(d["retracted_delta_abort_max"], 5)
+        self.assertNotIn("hbm_abort_pct", d)
+
+    def test_request_body_consumes_temperature_seed_and_disable_thinking(self) -> None:
+        from inferbench.adapters.loadgen.transport_common import request_body_with_flags
+
+        body, _ = request_body_with_flags(
+            {"model": "m", "stream": True, "temperature": 0.0, "messages": []},
+            {"temperature": 0.7, "seed": 99, "disable_thinking": True},
+        )
+        self.assertEqual(body["temperature"], 0.7)
+        self.assertEqual(body["seed"], 99)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+
+    def test_override_validation_and_min_requests_floor(self) -> None:
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="HG-230",
+                atom_ids=("context_length_ladder",),
+                overrides={"nonexistent_atom": {"concurrency": 2}},
+                strict_policy=True,
+            )
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="HG-230",
+                atom_ids=("context_length_ladder",),
+                overrides={"context_length_ladder.ctx_999k": {"concurrency": 1}},
+                strict_policy=True,
+            )
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="HG-230",
+                atom_ids=("context_length_ladder",),
+                overrides={"context_length_ladder": {"bad_field": 123}},
+                strict_policy=True,
+            )
+
+        quick_spec = compose_experiment_spec(
+            node_id="HG-230",
+            atom_ids=("prefix_cold_warm_pair", "context_length_ladder"),
+            intensity="quick",
+        )
+        by_suffix = {s["stage_name"].split("_", 1)[1]: s for s in quick_spec["stages"]}
+        self.assertGreaterEqual(by_suffix["prefix_cold"]["num_requests"], 8)
+        self.assertEqual(by_suffix["prefix_cold"]["concurrency"], 4)
+        self.assertEqual(by_suffix["prefix_warm"]["concurrency"], 4)
+        self.assertGreaterEqual(by_suffix["ctx_64k"]["num_requests"], 2)
+        self.assertEqual(by_suffix["ctx_64k"]["concurrency"], 1)
+
+    def test_experiment_plan_execution_policy_round_trip(self) -> None:
+        from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
+        from inferbench.domain.models import Experiment, ExperimentPlan, ExperimentStatus, StageSpec
+
+        with tempfile.TemporaryDirectory() as td:
+            repo = SqliteExperimentRepo(Path(td) / "plan.db")
+            exp = Experiment(experiment_id="exp-pol", name="Plan Policy", status=ExperimentStatus.DRAFT)
+            plan = ExperimentPlan(
+                plan_id="plan-pol",
+                experiment_id="exp-pol",
+                plan_version=1,
+                stages=(StageSpec(seq_no=1, stage_name="s1", node_id="n1", profile="ab"),),
+                estimated_duration_sec=10,
+                checksum_sha256="abc",
+                created_at="2026-12-25T00:00:00Z",
+                execution_policy={"failure_policy": "continue_on_failure", "stage_cooldown_sec": 7.5},
+            )
+            repo.create_experiment(exp, plan)
+            loaded = repo.get_latest_plan("exp-pol")
+            self.assertIsNotNone(loaded)
+            assert loaded is not None
+            self.assertEqual(loaded.execution_policy["failure_policy"], "continue_on_failure")
+            self.assertEqual(loaded.execution_policy["stage_cooldown_sec"], 7.5)
+
+    def test_cli_compose_forwards_new_config_flags(self) -> None:
+        import contextlib
+        import io
+        import json
+
+        from inferbench.interfaces.cli.main import main as cli_main
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli_main(
+                [
+                    "compose",
+                    "--node-id",
+                    "HG-230",
+                    "--atom",
+                    "context_length_ladder",
+                    "--concurrency-scale",
+                    "1.0",
+                    "--sample-scale",
+                    "0.5",
+                    "--overrides-json",
+                    json.dumps({"context_length_ladder.ctx_64k": {"concurrency": 1, "num_requests": 3}}),
+                    "--execution-policy-json",
+                    json.dumps({"stage_cooldown_sec": 5.0, "chat_template_kwargs": {"enable_thinking": False}}),
+                    "--strict-policy",
+                ]
+            )
+        self.assertEqual(rc, 0)
+        payload = json.loads(buf.getvalue())
+        self.assertEqual(payload["metadata"]["execution_policy"]["stage_cooldown_sec"], 5.0)
+        self.assertEqual(payload["stages"][-1]["num_requests"], 3)
+
+
 if __name__ == "__main__":
     unittest.main()

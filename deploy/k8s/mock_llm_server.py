@@ -13,6 +13,7 @@ DEFAULT_TOKENS = 5
 MAX_TOKENS = 2000
 TOKEN_DELAY_SEC = min(0.25, max(0.0, float(os.environ.get("MOCK_LLM_TOKEN_DELAY_SEC", "0.01"))))
 CACHE_HIT_RATE = 0.91
+SHARED_PREFIX_CACHE_RATIO = 0.75
 
 _STATE_LOCK = threading.Lock()
 _ACTIVE_REQUESTS = 0
@@ -48,6 +49,16 @@ def _include_usage(payload: dict[str, Any]) -> bool:
     return isinstance(options, dict) and bool(options.get("include_usage"))
 
 
+def _cached_prompt_tokens(payload: dict[str, Any], text: str, prompt_tokens: int) -> int:
+    """Return deterministic response-evidenced cache hits for the warm shared prefix."""
+
+    if "salt=shared-root" not in text or "# Task " not in text:
+        return 0
+    if not _include_usage(payload):
+        return 0
+    return min(prompt_tokens, max(1, int(prompt_tokens * SHARED_PREFIX_CACHE_RATIO)))
+
+
 class MockLLMHandler(BaseHTTPRequestHandler):
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002
         return
@@ -66,7 +77,13 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                             "object": "model",
                             "created": 0,
                             "owned_by": "inferbench",
-                        }
+                        },
+                        {
+                            "id": "DeepSeek-V4-Flash",
+                            "object": "model",
+                            "created": 0,
+                            "owned_by": "inferbench",
+                        },
                     ],
                 }
             )
@@ -121,22 +138,52 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                 for message in (payload_in.get("messages") or [])
                 if isinstance(message, dict)
             )
-            if '"tool"' in raw_messages and '"arguments"' in raw_messages:
+            native_tool_call = isinstance(payload_in.get("tools"), list) and bool(payload_in.get("tools"))
+            if native_tool_call:
+                chunks = [
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_mock_0",
+                                "type": "function",
+                                "function": {"name": "read_file", "arguments": '{"path": "models.py", '},
+                            }
+                        ]
+                    },
+                    {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "function": {"arguments": '"start_line": 1, "end_line": 80}'},
+                            }
+                        ]
+                    },
+                ]
+                token_budget = len(chunks)
+            elif '"tool"' in raw_messages and '"arguments"' in raw_messages:
                 chunks = ['{"tool": ', '"read_file", ', '"arguments": ', '{"path": "models.py"}', '}']
                 token_budget = len(chunks)
             else:
                 chunks = ["Hello", " from", " mock", " cluster", "."]
+            cached_tokens = _cached_prompt_tokens(payload_in, raw_messages, prompt_tokens)
             try:
                 for idx in range(token_budget):
                     tok = chunks[idx % len(chunks)]
+                    if native_tool_call:
+                        delta = tok
+                        finish_reason = "tool_calls" if idx == token_budget - 1 else None
+                    else:
+                        delta = {"content": tok}
+                        finish_reason = "stop" if idx == token_budget - 1 else None
                     payload = {
                         "id": "chatcmpl-mock",
                         "object": "chat.completion.chunk",
                         "choices": [
                             {
                                 "index": 0,
-                                "delta": {"content": tok},
-                                "finish_reason": "stop" if idx == token_budget - 1 else None,
+                                "delta": delta,
+                                "finish_reason": finish_reason,
                             }
                         ],
                     }
@@ -153,6 +200,7 @@ class MockLLMHandler(BaseHTTPRequestHandler):
                             "prompt_tokens": prompt_tokens,
                             "completion_tokens": token_budget,
                             "total_tokens": prompt_tokens + token_budget,
+                            "prompt_tokens_details": {"cached_tokens": cached_tokens},
                         },
                     }
                     self.wfile.write(f"data: {json.dumps(usage_payload)}\n\n".encode("utf-8"))

@@ -47,7 +47,7 @@
 
 - 阶段 `FAILED` 时先读 `error.layer` / `error.code` / `error.retryable` 与 `stages/<stage>/external_raw/` 日志，再区分：外部引擎在发请求前就失败、已产生成功聚合结果但聚合/后处理抛异常、客户端超时/OOM。不要仅凭 run 状态判断压测是否发出。
 - 不要用 `retry_count` 单独证明发生多次重试；核对外部日志中的尝试次数、时间戳与实际错误，部分失败路径会记录配置上限而非实际次数。
-- 外部引擎的自动语义路由只表示“该引擎支持此原子语义”，不等于运行时依赖齐备：`sglang_bench` 与 `vllm_bench` 需要 `extra_params.tokenizer_path`/`tokenizer`（或显式 `allow_tokenizer_download=true`）。缺失时 auto 会跳过该候选并改用下一个语义合格引擎；显式指定则在 compose/plan 前置校验报可操作错误，适配器不会启动外部进程。`evalscope` 仍需满足 dataset/prompt 约束。核对 plan 的 `extra_params` 与 stderr。
+- 外部引擎的自动语义路由只表示“该引擎支持此原子语义”，不等于运行时依赖齐备：`sglang_bench` 与 `vllm_bench` 需要 `extra_params.tokenizer_path`/`tokenizer`（或显式 `allow_tokenizer_download=true`）；若 `model` 是本地路径，还需在执行主机可见且目录内含 tokenizer 文件。缺失时 auto 会跳过该候选并改用下一个语义合格引擎；显式指定则在 compose/plan 前置校验报可操作错误，适配器不会启动外部进程。`evalscope` 仍需满足 dataset/prompt 约束。核对 plan 的 `extra_params` 与 stderr。
 - 聚合层 `normalized.retracted_delta=None` 等空值导致整段失败已在仓库 issue 中跟踪时，引用该 issue 而非另开重复项；只记录该快照的复现证据。
 
 ## 7. 交付格式与脱敏

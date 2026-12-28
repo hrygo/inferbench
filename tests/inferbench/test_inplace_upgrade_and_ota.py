@@ -14,7 +14,7 @@ from typing import Any, Mapping
 
 import pytest
 
-from inferbench import PROTOCOL_VERSION
+from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.storage.service_sqlite_repo import SqliteServiceRepo
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
 from inferbench.application.agent_upgrade import AgentUpgradeService
@@ -426,7 +426,7 @@ def test_drain_wait_timeout_and_retry_rotates_upgrade_id(tmp_path: Path) -> None
     assert final["tasks"][0]["status"] == "downloading"
 
 
-def _write_agent_package(path: Path, *, version: str = "1.6.2", arch: str | None = None) -> str:
+def _write_agent_package(path: Path, *, version: str = __version__, arch: str | None = None) -> str:
     path.parent.mkdir(parents=True, exist_ok=True)
     manifest = {
         "arch": arch or _host_arch(),
@@ -475,7 +475,7 @@ def _payload(
     upgrade_id: str,
     sha: str,
     *,
-    target: str = "1.6.2",
+    target: str = __version__,
     size_bytes: int = 1,
 ) -> dict[str, Any]:
     return {
@@ -562,7 +562,7 @@ def test_self_upgrade_idempotency_integrity_and_startup_reconciliation(tmp_path:
     state_path = tmp_path / "reconcile" / "work" / "upgrades" / "state.json"
     state_path.parent.mkdir(parents=True, exist_ok=True)
     state_path.write_text(
-        json.dumps({"upgrade_id": "upg_1234567890ab", "status": "downloading", "target_version": "1.6.2"}),
+        json.dumps({"upgrade_id": "upg_1234567890ab", "status": "downloading", "target_version": __version__}),
         encoding="utf-8",
     )
     reconciled = NodeAgentSelfUpgrade(
@@ -607,7 +607,7 @@ def test_detached_upgrader_script_compiles_and_persists_sanitized_terminal_state
         lock_path=upgrade_dir / ".upgrade.lock",
         state_path=state_path,
         upgrade_id="upg_1234567890ab",
-        target_version="1.6.2",
+        target_version=__version__,
         package_path=package,
         bootstrap_path=fake_bootstrap,
         install_root=tmp_path / "install",

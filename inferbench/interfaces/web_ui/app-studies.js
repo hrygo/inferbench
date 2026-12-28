@@ -40,9 +40,7 @@ const IDEMPOTENT_ACTIONS = new Set([
 
 function studyCanMutate(study) {
   if (typeof canControlExperiment === "function") return canControlExperiment(study);
-  if (typeof isAdmin === "function" && isAdmin()) return true;
-  const owner = String((study && study.owner_name) || "").trim(), me = String((typeof state !== "undefined" && state.currentUser) || "").trim();
-  return Boolean(owner && me && owner === me);
+  return (typeof isAdmin === "function" && isAdmin()) || Boolean(study && study.owner_name && typeof state !== "undefined" && String(study.owner_name).trim() === String(state.currentUser || "").trim());
 }
 
 function studyEsc(value) {
@@ -235,11 +233,10 @@ function renderStudyCtaBar(study) {
   const canMutate = studyCanMutate(study);
   const st = String(study.status || "DRAFT").toUpperCase();
   const b = (cls, attr, val, txt) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '">' + txt + '</button>';
+  const expBtnHtml = st === "DRAFT" ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出对照镜像</button>' : b("secondary", "data-study-export", "1", "导出对照镜像");
   const btns = [];
   if (!canMutate) {
-    btns.push(b("secondary", "data-study-direct", "validate", "静态校验"));
-    btns.push('<span class="detail-readonly-note">只读视角</span>');
-    bar.innerHTML = btns.join("");
+    bar.innerHTML = [b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
     return;
   }
   if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), b("secondary", "data-study-modal", "preflight", "执行预检"), b("primary", "data-study-direct", "confirm", "确认启动"));
@@ -249,6 +246,7 @@ function renderStudyCtaBar(study) {
   else if (st === "COMPLETED") btns.push(b("secondary", "data-study-modal", "select-winner", "锁定胜者"), b("primary", "data-study-modal", "promote-all", "封存并发布"));
   else if (st === "PROMOTED") btns.push(b("danger", "data-study-modal", "rollback", "一键回滚"));
   else btns.push(b("secondary", "data-study-direct", "validate", "重新校验"));
+  btns.push(expBtnHtml);
   btns.push(
     '<details class="study-more-menu"><summary>更多操作 ▾</summary><div class="study-more-popover">' +
       '<button type="button" data-study-direct="validate">静态校验</button>' +
@@ -754,6 +752,8 @@ function wireStudiesEvents() {
       if (studyUi.activeTab === "scorecard" && !studyUi.scorecard && studyUi.current) void loadStudyScorecard(studyUi.current, false);
       return;
     }
+    const expBtn = e.target.closest("[data-study-export]");
+    if (expBtn && studyUi.current && typeof navigateToOffline === "function") { navigateToOffline({ tab: "export", mode: "studies", study_ids: studyUi.current }); return; }
     const direct = e.target.closest("[data-study-direct]");
     if (direct) { direct.dataset.studyDirect === "refresh" ? void loadStudy(studyUi.current) : void studyRunAction(direct.dataset.studyDirect, {}); return; }
     const modalBtn = e.target.closest("[data-study-modal]");

@@ -9,7 +9,7 @@ inferbench/
   domain/         纯领域：模型、策略、协议、计算器（不依赖框架与 I/O）
   ports/          结构性 Protocol：storage / transport / collector / loadgen / runner / analysis / export
   application/    用例：FleetService、PlanExperimentUseCase、AutonomousRunUseCase、AnalyzeBundleUseCase、原子实验目录
-  adapters/       实现：控制/证据 SQLite、HTTP transport、Hygon/Ascend 采集器、httpx 与外部引擎、handback 导出、证据 Vault/Warehouse、分析、离线包、v2 发布桥
+  adapters/       实现：控制/证据 SQLite、隔离镜像库、HTTP transport、Hygon/Ascend 采集器、httpx 与外部引擎、统一离线镜像导出/导入、证据 Vault/Warehouse、分析、离线包、v2 发布桥
   interfaces/     CLI、Control API（HTTP/SSE）、Node Agent API、Web UI、Agent 工具契约
 ```
 
@@ -21,8 +21,8 @@ inferbench/
 2. **规划**：`POST /v1/experiments/plan` 校验 `ExperimentSpec`（stage、profile、engine、load_mode、target_urls、concurrency 等），冻结为不可变 `ExperimentPlan`（带 SHA-256 checksum），创建 `DRAFT` 实验与 `resource_version`。
 3. **人工确认**：`POST /v1/experiments/{id}/confirm` 必须携带 `If-Match`（对应 `resource_version`）与 `Idempotency-Key`，并带 `X-Actor` 作者。确认动作将实验推进为 `CONFIRMED`/`RUNNING`，提交后台 job；同一幂等键重放不会重复执行。
 4. **无人值守执行**：`AutonomousRunUseCase` 按阶段推进：获取独占租约 → 预检 → 发压 → 采样遥测 → 归一化 → 门禁判定 → 重试/熔断/终止。租约到期由看门狗回收并释放遗留进程组。
-5. **导出**：`POST /v1/exports` 创建按范围选择的 `handback_v2` 归档，生成 manifest 与 SHA-256，下载经鉴权对象路由返回。
-6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并支持导出脱敏分析包（`handback_v2`）交由他人独立分析。`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
+5. **导出与离线镜像**：`POST /v1/mirrors/export` 以单一 `inferbench.mirror.v2` 格式流式导出集群态势、遥测、分实例指标、实验/Study 与预检证据；`/v1/mirrors/import/stage` + `/commit` 以 Upload-Once 原子导入到每批次独立的只读 `mirror.db`，不写入生产节点/服务/拓扑/遥测表；导入的实验与 Study 以只读 `origin=imported` 记录关联批次。
+6. **离线证据与发布**：系统内置完整离线分析与证据仓能力，并对 `inferbench.mirror.v2` 归档提供只读分析、双批次对比与证据入库；`warehouse ingest` 先将原始归档放入受限隔离区，再把白名单解析并脱敏后的观测、逐轮指标和派生结果写入 Vault 与 SQLite WAL Warehouse；`publication export` 从不可变修订生成 `tuning-evidence-publication/v2` 有界摘要。兼容 `inferbench analyze` 继续产出离线审计报告，但不承载台账事实。
 7. **多臂 Study**：`/v1/studies` 与 `inferbench study ...` 支持声明式 Track/Wave/Arm 规格、静态校验、逐臂 Gate-0 Preflight、`WAITING_GATE` 的 `gate_token` 握手与 `auto_resume_if_idle` 稳定指纹轮询、S4 摸顶验证、三态可比性/豁免、Ghost Pareto Overlay、Finals 与两阶段幂等 `seal → publish` / `rollback`。Study 状态机、租约释放、审计与 `study_arm_runs` 持久化由 `application/study_*.py` 与 `adapters/storage/study_sqlite_repo.py` 协作，`routes_studies.py` 负责 HTTP 契约。
 
 **远程 Agent 接入**：Control Plane 通过 `GET /v1/agent/manifest`、`GET /v1/agent/agents-md`、`GET /v1/agent/skills/{name}`、`GET /v1/agent/tool-contract` 与 `GET /v1/agent/bundle` 分发 Agent Skills 与工具契约。任意具备 HTTP 能力的 Agent 只需 Control Plane 地址与使用者自己的个人 Token（`INFERBENCH_TOKEN`，请求头 `X-Cluster-Token` 或 `Authorization: Bearer`）即可执行，无需本机安装 `inferbench` CLI；控制面按 Token 解析显示名并归属实验创建人、规划占用与租约。管理员与 Control Plane → Node Agent 服务认证继续使用 `INFERBENCH_CLUSTER_TOKEN`。
@@ -88,8 +88,8 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 ## 发压层
 
 - `LoadGenPort` 抽象两个正交维度：`load_mode`（`remote` / `local_agent`）× `engine`（`httpx` / `evalscope` / `sglang_bench` / `vllm_bench`）。
-- `httpx` 引擎支持异步 SSE 流式解析、连接池、并发与多进程 worker；结果统一归一化为 `NormalizedBenchResult`（TTFT / TPOT 分位、吞吐、错误计数、retracted 增量、HBM/RAM 峰值等）。
-- 24 个内置 profile（另加零压测 `env_probe`）位于 `adapters/loadgen/profiles/`；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放；19 个原子实验（10 大类）与 7 套场景配方位于 `application/atom_catalog.py` 与 `application/atom_catalog_extended.py`；5 个 `init-spec` 预设位于 `application/presets.py`。
+- `httpx` 内置发压器按职责拆分为：`httpx_engine.py`（调度与多进程分片协调）、`transport_common.py`（请求构建、warmup、因果队列与执行上下文）、`httpx_transport.py`（`httpx2` 异步流式）、`urllib_transport.py`（标准库回退）、`sse_metrics.py`（SSE 解析、usage 计费、实时滑窗与聚合）、`soak_runtime.py`（断点续跑与水位线）及 `validators.py`（可插拔校验器与评测归档）；结果统一归一化为 `NormalizedBenchResult`。
+- 24 个内置 profile（另加零压测 `env_probe`，100% MECE 映射）位于 `adapters/loadgen/profiles/`，历史别名（`soak`、`tp_quality_probe`、`prefix_cache_zipf`）仅通过 `DEPRECATED_PROFILE_ALIASES` 受控兼容并告警；`conversation_replay` 支持 JSONL/OTel GenAI trace 的确定性多轮回放，`embedding_rerank` 直连 `/v1/embeddings` 与 `/v1/rerank`，`parity` 在两侧 top-5 并集上计算对称 KL 并输出 `top5_overlap_rate`、`logprobs_coverage` 与步数缺失诊断（无可比 pair 时 KL 为 `null`），`slo_knee_point_finder` 的 `slo_knee_search.status` 仅在 `bracketed` 时令 `converged=true` 且聚合统计与全轮 traces 一致；原子实验静态元数据单一真源位于 `domain/atom_registry.py`（派生路由敏感度、主 profile、必需流量模式、校验器/洞察钩子、响应捕获与 eval 归档集合），25 个原子实验（11 大类）与 8 套场景配方位于 `application/atom_catalog.py` 与 `application/atom_catalog_extended.py`；5 个 `init-spec` 预设（`application/presets.py`）统一经 `compose_experiment_spec` 生成；`env_probe` 仅允许 `auto`/`httpx`，全局显式引擎与 per-atom override 对不兼容外部引擎一律在 compose 阶段拒绝。
 - 外部适配器在 `adapters/loadgen/external/`，默认离线（强制 HF 离线环境变量）；缺失的可执行文件 / 版本不匹配在 `plan` 阶段 fail-closed。
 - `local_agent` 模式下 Node Agent 在受租约保护的子进程组中运行引擎，取消时级联终止整个进程组。
 - 原始响应正文不进入 trace：`FORBIDDEN_TRACE_BODY_KEYS = {prompt, raw_prompt, messages, prompt_text, input_text, response_text}`。
@@ -99,7 +99,7 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 - Node Agent 的 `TelemetrySample` 覆盖单卡明细 `cards`（`CardTelemetry`）、卡间不均衡、传感器、NIC 错误/丢包与引擎 KV/token/时延指标，主机 CPU 字段统一为 `cpu_util_pct`。
 - `TelemetryRingBuffer` 保存有界窗口（默认容量 3600），`BackgroundTelemetrySampler` 由 `inferbench agent` 默认开启（默认 5s、按 `listening_ports` 与拓扑发现的引擎 `/metrics` 端点自动发现本地指标；端点归属容器 netns 时先在该 netns 内抓取，失败再回退宿主 HTTP），心跳可选附带 `latest_telemetry` 与 `sampler_status`；`/v1/processes/probe` 只返回脱敏命令行与识别到的推理参数。
 - Control Plane 通过独立 SQLite WAL 库 `state_dir/telemetry.db`（`003_control_telemetry.sql`）持久化五张表：`node_runtime_snapshot`、`node_telemetry_raw`（`WITHOUT ROWID`）、`node_telemetry_rollup`（`1m` / `15m`）、`run_progress_samples` 与 `observability_events`，启用 `PRAGMA auto_vacuum = INCREMENTAL` 并按留存周期执行降采样与回收。
-- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。
+- `FleetObservabilityService` 周期性以 `since_ts_ns` 游标增量同步节点历史遥测、进程指纹与模型端点，执行带冷却去重的告警评估，并提供 `/v1/observability/{overview,events}`、`/v1/nodes/{node_id}/{observability,telemetry,processes}` 与采样器启停代理。HBM/RAM 告警基于相对预留地板/前一样本的新增压力，静态预占本身不触发；KV 占用告警仅在与排队/回压同时出现时触发；`card_util_imbalance_pct >= 25` 仅在阶段上下文证明成员角色对称（同一角色，非 PD/disaggregated 混部）、硬件同构且无局部分卡作用域裁剪，并且样本处于有效负载窗口（卡均利用率达到活跃阈值，或存在运行/排队请求）时告警；空闲、异构、非对称角色或缺少上下文的心跳样本不触发卡间不均衡告警；`hw_health_ok=false` 与采集器异常继续直接告警。
 - 实验运行时 `AutonomousRunUseCase` 双写 `telemetry.jsonl.gz`（供脱敏分析包导出与 Warehouse 入库）与 `telemetry.db`，同时在 `REMOTE` 与 `LOCAL_AGENT` 双模式下持久化 15s 滑动窗口发压指标（`win_rps`/`win_tps`/`win_ttft_p95_ms`/`win_tpot_p95_ms`/`in_flight`）；`/v1/runs/{run_id}/telemetry` 返回统一的 `samples` / `progress_series` / `stage_bands` / `annotations` 视图并支持 `pad_sec` 前后基线扩展。
 
 ## 节点与推理拓扑
@@ -118,11 +118,19 @@ POST /v1/nodes/upgrade-rollouts (X-Actor + Idempotency-Key)
 | 门禁 | 阈值 |
 |---|---|
 | `error_count` | `== 0` |
-| `retracted_delta` | `== 0` |
+| `retracted_delta` | 普通 profile `== 0`；预期驱逐实验仅记录，不判 FAIL（可显式覆盖） |
 | `ttft_gt_120s_count` | `== 0`（`TTFT_HARD_TIMEOUT_MS = 120000`） |
-| `hbm_peak_pct` | `<= 92%`（实时红线 `HBM_LIVE_ABORT_PCT = 95%` 触发中止） |
-| `ram_peak_pct` | `<= 85%` |
+| `hbm_peak_pct` | 动态压力 `<= 92%`（扣除基线/静态预留后占剩余显存余量；实时监控默认仅记录 `hbm_high_water` 告警不阻断，显式设置 `execution_policy.hbm_abort_pct` 才触发中止） |
+| `ram_peak_pct` | 动态压力 `<= 85%`（扣除基线/静态预留后占剩余内存余量） |
 | `tpot_p95_ms` | `<= 45 ms` |
+
+`inferbench/domain/memory_policy.py` 先用阶段前实测基线 `hbm_baseline_pct` / `ram_baseline_pct` 与声明静态预留（SGLang `--mem-fraction-static`、vLLM `--gpu-memory-utilization` 推导的 `hbm_static_reserved_pct`）取最大作为占用地板，再以超出地板的新增占用除以剩余余量计算动态压力；`NormalizedBenchResult` 同时保留原始峰值与 `hbm_live_pct` / `ram_live_pct` 供 UI 说明。无预留上下文时退化为原始绝对值语义；有上下文且增长显著时保留近满容量绝对上限复核，高地板小抖动容差最多 1pp 且不超过剩余余量的 40%，避免高静态占用下 near-OOM 复核被整体关闭。静态预留本身不再触发 HBM/RAM 门禁 FAIL、P0 守卫、S1 候选失败、实时熔断或遥测告警。
+
+`retracted_delta` 事后验收采用三态意图策略：普通 profile 默认严格 `== 0`；`kv_cache_eviction_thrash` 等预期驱逐 profile 默认只记录观测值，不因回退判 FAIL。显式 `acceptance_criteria.expected_retractions=false`（可配 `retracted_delta_max`）恢复严格阈值；单独显式提供 `retracted_delta_max` 也会启用严格有界阈值（显式 `expected_retractions=null/true` 仍按意图推导/观察）；显式 `true` 可把其他自定义驱逐实验声明为预期；Study 的 `GuardrailPolicy` 提供同名顶层三态字段（默认 `null` 按 profile 推导）。实时监控阶段对归因后的动态 HBM 压力 `>= 95%`（`HBM_LIVE_ABORT_PCT`）与 `retracted_delta > 0` 默认均为 **warn-only（各记录一次 `hbm_high_water` / `retracted_warn` WARN 事件，不中途中止压测）**，稳定静态占用不触发高水位告警；仅当显式配置 `execution_policy.hbm_abort_pct`（`70–99.9`，留空/`0` 关闭）或 `execution_policy.retracted_delta_abort_max`（`>= 0`，输入兼容别名 `retracted_abort_delta`）时才启用 `LIVE_SAFETY_GATE_TRIPPED` 中途强杀。
+
+`ignore_acceptance_criteria` 只影响事后验收门禁判定，不关闭已显式开启的后台实时安全熔断；实际生效的 HBM/回退熔断阈值由阶段执行策略决定。
+
+`env_probe` profile 使用独立轻量门禁 `evaluate_env_probe_gate`：只核验探活连通性（无探活错误且至少一个成功探活）、Agent 健康状态、模型探测结果（至少一个端点/模型可用）与采集器健康，不套用 HBM/RAM、TTFT/TPOT、吞吐或 `retracted_delta` 等性能/硬件验收阈值，也不因环境常驻占用或后台噪声导致预处理阶段失败。
 
 S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_count` / `retracted_delta` / `ttft_gt_120s_count` / `hbm_peak_pct` 后，还要求：
 
@@ -141,7 +149,7 @@ S1 拓扑 A/B（`evaluate_s1_topology_ab`）在候选结果通过上述 `error_c
 
 ## 离线分析与契约
 
-- `BundleIngestor` 解包 `handback_v2`，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
+- `BundleIngestor` 解包 `inferbench.mirror.v2` 与兼容的旧 `handback_v2` 归档，校验 manifest 与 SHA-256，拒绝路径穿越与超限成员。
 - `S0Auditor`：硬件 / 启动参数 / 拓扑只读审计；`PerfComparator`：S1 六门禁 A/B；`IntelScorer`（v2.4）：对内置统一 500 题智能题库按 8 个语义维度判分，`intel_score` 为 `round(pass_rate × 100, 2)` 的 0–100 百分制总分（无有效样本时为 `null`），区分 `passed_count` 与 `http_ok_count` 并输出 `coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`、含 `total`/`passed`/`pass_rate` 的 `dimensions`、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`，并对代码题执行固定随机种子的隔离隐藏测试；`TPQualityTriage`：TP4 质量退化 H1–H6 根因分诊；`ReportRenderer`：Jinja2 报告。
 - `LocalEvidenceVault` 把原始归档与净化内容物理分离：原始字节只进 `quarantine/`，白名单解析、秘密扫描与脱敏后的对象按 SHA-256 进 `vault/`，并提供清单校验。隔离对象不能作为周报或发布引用。
 - `SqliteEvidenceWarehouse` 使用 WAL、外键与 schema 版本，保存摄入批次、逐轮文件身份、原始观测、派生分析、质量结果和不可变修订；同一基名位于不同轮次时不会被折叠。

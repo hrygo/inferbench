@@ -7,6 +7,7 @@ local ``dsh-client.env`` file.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -18,6 +19,8 @@ from inferbench import PROTOCOL_VERSION, __version__
 
 _SKILL_PREFIX = "inferbench-"
 _SKILL_NAME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-")
+_DEFAULT_TOOL_CONTRACT_PATH = Path(__file__).resolve().parents[1] / "dsh_skills" / "tool_contract.json"
+SKILLS_BUNDLE_SCHEMA = "inferbench.agent-skills-bundle.v1"
 
 
 def _resolve_skills_root(explicit: Path | str | None = None) -> Path | None:
@@ -129,18 +132,65 @@ def _resolve_agents_md(root: Path | None) -> Path | None:
     return None
 
 
-def _skill_bundle(root: Path) -> bytes:
+def _sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def build_skills_bundle_bytes(
+    root: Path,
+    *,
+    agents_md_path: Path | None = None,
+    tool_contract_path: Path | None = None,
+    version: str = __version__,
+    protocol_version: str = PROTOCOL_VERSION,
+) -> bytes:
+    """Build a pure-text, HTTP-first Agent Skills zip with tool contract and manifest.
+
+    Strictly decoupled from Python wheels: never embeds binaries or ``.whl`` files.
+    Keeps ``AGENTS.md`` and ``inferbench-*/`` at the archive root so the existing
+    ``unzip -qo inferbench-agent-skills.zip -d .agents/skills && mv -f .agents/skills/AGENTS.md ./AGENTS.md``
+    command remains fully backward compatible.
+    """
+    files_sha256: dict[str, str] = {}
+    skills = [item["name"] for item in _list_skills(root)]
+    contract = tool_contract_path if tool_contract_path is not None else _DEFAULT_TOOL_CONTRACT_PATH
+
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        agents_md = _resolve_agents_md(root)
-        if agents_md is not None:
-            archive.write(agents_md, arcname="AGENTS.md")
+        agents_md = agents_md_path if agents_md_path is not None else _resolve_agents_md(root)
+        if agents_md is not None and agents_md.is_file():
+            data = agents_md.read_bytes()
+            archive.writestr("AGENTS.md", data)
+            files_sha256["AGENTS.md"] = _sha256_hex(data)
         for skill_dir in sorted(root.glob(f"{_SKILL_PREFIX}*")):
             if not (skill_dir / "SKILL.md").is_file():
                 continue
             for path in _skill_files(skill_dir):
-                archive.write(path, arcname=path.relative_to(root).as_posix())
+                arcname = path.relative_to(root).as_posix()
+                data = path.read_bytes()
+                archive.writestr(arcname, data)
+                files_sha256[arcname] = _sha256_hex(data)
+        includes_tool_contract = False
+        if contract is not None and contract.is_file():
+            contract_bytes = contract.read_bytes()
+            archive.writestr("tool_contract.json", contract_bytes)
+            files_sha256["tool_contract.json"] = _sha256_hex(contract_bytes)
+            includes_tool_contract = True
+        manifest = {
+            "schema": SKILLS_BUNDLE_SCHEMA,
+            "version": version,
+            "protocol_version": protocol_version,
+            "transport": "http",
+            "skills": skills,
+            "includes_tool_contract": includes_tool_contract,
+            "files_sha256": files_sha256,
+        }
+        archive.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
     return buffer.getvalue()
+
+
+def _skill_bundle(root: Path) -> bytes:
+    return build_skills_bundle_bytes(root)
 
 
 def _manifest(root: Path | None) -> dict[str, Any]:

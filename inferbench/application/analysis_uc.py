@@ -21,7 +21,7 @@ from inferbench.ports.analysis import (
 
 
 class AnalyzeBundleUseCase:
-    """Ingests inferbench.export.v1 or legacy handback_*.tar.gz and produces a closed-loop report."""
+    """Ingests inferbench.mirror.v2 or legacy handback_*.tar.gz and produces a closed-loop report."""
 
     def __init__(
         self,

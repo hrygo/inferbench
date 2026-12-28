@@ -62,8 +62,11 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
         return service.list_atom_catalog(category=category)
 
     @router.get("/v1/experiments")
-    def list_experiments(include_study_arms: bool = Query(default=False)) -> list[dict[str, Any]]:
-        return service.list_experiments(include_study_arms=include_study_arms)
+    def list_experiments(
+        include_study_arms: bool = Query(default=False),
+        origin: str | None = Query(default=None),
+    ) -> list[dict[str, Any]]:
+        return service.list_experiments(include_study_arms=include_study_arms, origin=origin)
 
     @router.post("/v1/experiments/plan")
     def plan_experiment(
@@ -160,6 +163,13 @@ def build_experiments_router(service: ControlPlaneService, *, auth_dependencies:
     def get_run(run_id: str) -> dict[str, Any]:
         try:
             return service.get_run(run_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/runs/{run_id}/environment")
+    def get_run_environment(run_id: str) -> dict[str, Any]:
+        try:
+            return service.get_run_environment(run_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 

@@ -1,6 +1,6 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布。本机或他人收到离线原始待分析包（handback_v2_*.tar.gz / handback_*.tar.gz）及待发布修订时使用；不负责在线发起压测、节点管理或周报台账直写，也不负责实验导出快照的并发/吞吐/延迟性能归因或 ErrorEnvelope 失败分诊（分别转 inferbench-loadgen / inferbench-qa）。
+description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布，并消费统一离线镜像归档 `inferbench.mirror.v2`（实验/Study/集群态势/指标/preflight）。本机或他人收到离线镜像包时使用；镜像导入、遥测与分实例指标/双快照对比转 inferbench-observability，离线拓扑转 inferbench-topology，并发/吞吐/延迟性能归因与失败分诊转 inferbench-loadgen / inferbench-qa。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
@@ -11,7 +11,7 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 
 ## 0. 安装形态与初始化
 
-> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -sS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/exports/<export_id>/download"`（或本机已装 CLI 时 `inferbench api download-export --export-id <id> --output <path>`）。
+> **远程获取待分析包**：本技能的离线分析不需要安装或连接 Control Plane。若要从远程 Control Plane 下载导出包，使用自己的个人 Token：`curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" -OJ "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"`。
 
 > **macOS ARM64 离线分析包**：Apple Silicon 工作站可从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，解压后直接以 `./bin/inferbench` 执行本技能全部命令——包内自带 Python 3.14 运行时与 `pydantic` / `jinja2`，无需宿主 Python、pip、外网或管理员权限。该包只用于离线分析与本机 Docker Desktop K8s 仿真宿主（真实 Control Plane / Agent 运行在 Linux arm64 容器内），不含原生 macOS 控制面、launchd/systemd 或 Linux 安装归档；`deploy/k8s/*` 脚本会改写当前 kube context 的 namespace，运行前必须确认集群归属。
 
@@ -70,19 +70,40 @@ inferbench warehouse backup --db ./var/inferbench_warehouse.db --evidence-root <
 
 ## 2. 内置分析引擎
 
-- **`BundleIngestor`**：校验 `manifest.json`（`inferbench.export.v1`）与文件 SHA-256，防御路径穿越与超限成员。
+- **`BundleIngestor`**：校验 `manifest.json`（`inferbench.mirror.v2`）与文件 SHA-256，防御路径穿越与超限成员。
 - **`S0Auditor`**：`iommu=pt`、`cgroup`、`lspci_acs`、脱敏 `env_comm` 审计；二进制 GiB 反推 KV `B/token/rank`；启动脚本 AST 审计；生成 S1 `2×TP4 vs 1×TP8` 对照方案。
 - **`IntelSandboxScorer`（v2.4）**：判分覆盖 `general_reasoning`（通用推理）、`tool_planning`（工具规划）、`context_retrieval`（上下文检索）、`deterministic_execution`（确定性执行）、`code_generation`（代码生成）、`math_word_problems`（数学应用题）、`chinese_subject_knowledge`（中文学科知识）、`multidisciplinary_subject_knowledge`（多学科知识）八个维度；旧维度自动归一到语义名称，旧来源名自动归一到统一题库 `builtin_intelligence_500`。整数按 `Decimal` 精确解析，选择题只接受末行明确选项；Python/HumanEval 在隔离超时子进程中固定随机种子执行隐藏测试。保留 `suite_version`，输出总通过率 `pass_rate` 与百分制 `intel_score = round(pass_rate × 100, 2)`（0–100，无有效样本时为 `null`）、相互独立的 `passed_count` 与 `http_ok_count`、`coded_pass_rate`、`truncated_count`、`empty_content_count`、`think_tag_leak_count`，以及含 `total`/`passed`/`pass_rate` 的 `dimensions`、`dimension_labels`、`difficulty_breakdown`、`suite_breakdown` 与 `suite_labels`。
 - **`TPQualityTriageEngine`**：归因 TP4 质量退化至 H1–H6 根因假设（如 `H1_LOGPROB_DRIFT`、`H2_TEMPLATE_OR_REASONING_LEAK`、`H4_LONG_CONTEXT_ATTENTION_DEGRADATION`）。
 - **元数据抽取（v2.2–v2.3）**：白名单提取 host baseline、SGLang `/get_server_info`、`/v1/models`、Prometheus 与 S0 硬件/启动参数。
 - **`ReportRenderer`**：一次渲染 Markdown、结构化 JSON 与离线 HTML 闭环评分卡。
 
-## 3. 强制红线
+## 3. 统一离线镜像归档路由（`inferbench.mirror.v2`）
+
+`mirror.v2` 是唯一离线归档格式，包含实验、Study、集群态势、长期指标/分实例指标与 preflight 环境证据。可通过零 CLI 纯 HTTP 导入任意 Control Plane，在集中式 `#offline` 工作台或隔离只读 API 中分析：
+- **Upload-Once 导入（零 CLI 纯 HTTP）**：
+  ```bash
+  # Step A：单次上传原始字节流并校验
+  curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent" \
+    -H "Content-Type: application/octet-stream" \
+    --data-binary @./mirror.tar.gz \
+    "$INFERBENCH_CONTROL_URL/v1/mirrors/import/stage?filename=mirror.tar.gz"
+  # Step B：提交暂存（conflict_policy=skip|overwrite|error）
+  curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" \
+    -d '{"staged_token":"<staged_token>","conflict_policy":"skip"}' \
+    "$INFERBENCH_CONTROL_URL/v1/mirrors/import/commit"
+  ```
+  集群态势/遥测进入每批次独立只读 `mirror.db`，实验/Study 以 `origin=imported` 只读入台账并关联批次；生产运行态表不被写入。
+- **离线分析路由**：只读分析、分实例指标、双快照对比与批次管理统一使用 `/v1/mirrors/batches/*` 与 `/v1/mirrors/compare`，详细 HTTP 速查见 `$inferbench-observability` 的 `references/offline-export-import-and-mirrors.md`；离线拓扑与变更历史转 `$inferbench-topology`；本地证据仓入库/判分/发布仍由本技能负责。
+- **导出新镜像**：从源集群打包实验、Study、集群态势与指标，使用 `$inferbench-observability` 的 `POST /v1/mirrors/export`。
+
+## 4. 强制红线
 
 - **隔离与净化分离**：`quarantine/` 原始对象严禁被修订或周报引用；只有经过白名单解析、密钥扫描与脱敏的对象才可进入 `vault/`。
+- **离线镜像口径严谨**：`raw`-only 镜像的 `retracted_delta_total` 与缺失指标对比差值为 `null`（展示 `—`，禁强转 `0`）；离线遥测 `granularity="auto"` 默认优先 `1m`/`15m` 连续聚合，不把稀疏 `raw` 切片当连续趋势。
 - **修订不可变**：修改结论必须生成后续修订并携带 `supersedes_summary_sha256`；禁止覆盖已封存修订。
 - **v2 摘要有界**：`tuning-evidence-publication/v2` 上限 **16 KiB**，严禁携带本地路径、原始包、逐请求明细或凭据；不再生成旧版 `tuning-run-ingest/v1`。
 
-## 4. 参考速查
+## 5. 参考速查
 
 - Vault/Quarantine 分离规则、CAS 幂等与 v2 文档边界：[references/warehouse-and-v2-contract.md](references/warehouse-and-v2-contract.md)
+- 筛选导出、统一智能导入与隔离离线镜像完整契约：参见 `$inferbench-observability`（远程通过 `GET /v1/agent/skills/inferbench-observability` 与 `GET /v1/agent/tool-contract` 获取）

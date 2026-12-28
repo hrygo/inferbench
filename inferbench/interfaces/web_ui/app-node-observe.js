@@ -270,6 +270,14 @@ function renderCollectorAlert(collectorState, collectorError, options) {
   '</div>';
 }
 
+function ibMemoryLivePct(summary, liveKey, baselineKey, staticKey) {
+  if (!summary) return null;
+  const hasCtx = [baselineKey, staticKey].some((k) => summary[k] !== null && summary[k] !== undefined && Number.isFinite(Number(summary[k])));
+  if (!hasCtx) return null;
+  const v = summary[liveKey];
+  return v !== null && v !== undefined && Number.isFinite(Number(v)) ? Number(v) : null;
+}
+
 function renderNodeCompactMetrics(node) {
   const s = node && node.telemetry_summary && typeof node.telemetry_summary === "object"
     ? node.telemetry_summary
@@ -277,13 +285,20 @@ function renderNodeCompactMetrics(node) {
   if (!s || !s.ts_ns) return "";
   const isNum = (v) => v !== null && v !== undefined && Number.isFinite(Number(v));
   const mk = (k, fmt, pct, cls) => ({ k, v: fmt, pct: isNum(pct) ? Math.min(100, Math.max(0, Number(pct))) : null, cls });
+  // HBM/RAM colors follow live growth above the reservation/baseline only; raw
+  // absolute occupancy (which includes static pre-reservation) is informational.
+  const hbmLive = ibMemoryLivePct(s, "hbm_live_pct", "hbm_baseline_pct", "hbm_static_reserved_pct");
+  const ramLive = ibMemoryLivePct(s, "ram_live_pct", "ram_baseline_pct", "ram_static_reserved_pct");
+  const kvQueue = isNum(s.engine_queue_depth) && Number(s.engine_queue_depth) > 0;
+  const hbmCls = hbmLive !== null ? (hbmLive >= 92 ? "is-danger" : (hbmLive >= 85 ? "is-warn" : "")) : "";
+  const kvCls = kvQueue ? (s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : "";
   const gpuItems = [
-    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, s.hbm_peak_pct >= 92 ? "is-danger" : (s.hbm_peak_pct >= 85 ? "is-warn" : "")) : null,
+    isNum(s.hbm_peak_pct) ? mk("HBM", formatNumber(s.hbm_peak_pct, 1) + "%", s.hbm_peak_pct, hbmCls) : null,
     isNum(s.card_util_avg_pct) ? mk("算力", formatNumber(s.card_util_avg_pct, 0) + "%", s.card_util_avg_pct, "is-cyan") : null,
-    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : null,
+    isNum(s.engine_kv_cache_usage_pct) ? mk("KV", formatNumber(s.engine_kv_cache_usage_pct, 0) + "%", s.engine_kv_cache_usage_pct, kvCls) : null,
     isNum(s.card_temp_max_c) ? mk("温度", formatNumber(s.card_temp_max_c, 0) + "°C", null, s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")) : null
   ].filter(Boolean);
-  const ramHigh = isNum(s.host_ram_pct) && Number(s.host_ram_pct) >= 85;
+  const ramHigh = ramLive !== null && ramLive >= 85;
   const collectorState = String(s.collector_status || "").toLowerCase();
   const collectorBad = Boolean(collectorState) && collectorState !== "ok";
   const collectorErr = String(s.collector_error || "").trim();
@@ -322,12 +337,15 @@ function renderNodeTelemetryStrip(node, options) {
   if (!s || !s.ts_ns) return "";
   const lvl = String(s.health_level || "ok").toLowerCase();
   const alertCount = Number(s.alert_count || 0);
+  const hbmLive = ibMemoryLivePct(s, "hbm_live_pct", "hbm_baseline_pct", "hbm_static_reserved_pct");
+  const ramLive = ibMemoryLivePct(s, "ram_live_pct", "ram_baseline_pct", "ram_static_reserved_pct");
+  const kvQueue = s.engine_queue_depth !== null && s.engine_queue_depth !== undefined && Number(s.engine_queue_depth) > 0;
   const items = [
-    ["HBM", fmtMetricPct(s.hbm_peak_pct, 1), s.hbm_peak_pct >= 92 ? "is-danger" : (s.hbm_peak_pct >= 85 ? "is-warn" : "")],
+    ["HBM", fmtMetricPct(s.hbm_peak_pct, 1), hbmLive !== null ? (hbmLive >= 92 ? "is-danger" : (hbmLive >= 85 ? "is-warn" : "")) : ""],
     ["算力", fmtMetricPct(s.card_util_avg_pct, 0), ""],
     ["温度", fmtMetricUnit(s.card_temp_max_c, "°C", 0), s.card_temp_max_c >= 88 ? "is-danger" : (s.card_temp_max_c >= 80 ? "is-warn" : "")],
-    ["KV", fmtMetricPct(s.engine_kv_cache_usage_pct, 0), s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")],
-    ["RAM", fmtMetricPct(s.host_ram_pct, 0), s.host_ram_pct >= 85 ? "is-warn" : ""],
+    ["KV", fmtMetricPct(s.engine_kv_cache_usage_pct, 0), kvQueue ? (s.engine_kv_cache_usage_pct >= 92 ? "is-danger" : (s.engine_kv_cache_usage_pct >= 80 ? "is-warn" : "")) : ""],
+    ["RAM", fmtMetricPct(s.host_ram_pct, 0), ramLive !== null && ramLive >= 85 ? "is-warn" : ""],
     ["CPU", fmtMetricPct(s.cpu_util_pct, 0), ""]
   ];
   const badges = [];
@@ -376,7 +394,8 @@ function renderCardHardwareMatrix(cards) {
     const temp = Number.isFinite(Number(c.temp_c)) ? Number(c.temp_c) : null;
     const power = Number.isFinite(Number(c.power_w)) ? Number(c.power_w) : null;
     const ok = c.health_ok !== false;
-    const hbmCls = hbm !== null && hbm >= 92 ? "is-danger" : (hbm !== null && hbm >= 85 ? "is-warn" : "");
+    const cardLive = c.hbm_live_pct !== null && c.hbm_live_pct !== undefined && Number.isFinite(Number(c.hbm_live_pct)) ? Number(c.hbm_live_pct) : null;
+    const hbmCls = cardLive !== null ? (cardLive >= 92 ? "is-danger" : (cardLive >= 85 ? "is-warn" : "")) : "";
     return '<article class="hw-card-tile' + (ok ? "" : " is-fault") + '">' +
       '<div class="hw-card-head"><strong>#' + esc(idx) + '</strong><span class="hw-health-dot ' + (ok ? "is-ok" : "is-bad") + '" title="' + (ok ? "健康" : "异常") + '"></span></div>' +
       '<div class="hw-meter-row"><span>HBM</span><strong>' + esc(fmtMetricPct(hbm, 1)) + '</strong></div>' +
@@ -544,14 +563,18 @@ function renderNodeObserveCharts(samples) {
   const kv = lastOf(kvPts);
   const running = lastOf(reqPts);
   const queue = lastOf(queuePts);
+  const lastRow = rows[rows.length - 1] || {};
+  const hbmLive = Number.isFinite(Number(lastRow.hbm_live_pct)) && (lastRow.hbm_baseline_pct !== null || lastRow.hbm_static_reserved_pct !== null) ? Number(lastRow.hbm_live_pct) : null;
+  const ramLive = Number.isFinite(Number(lastRow.ram_live_pct)) && (lastRow.ram_baseline_pct !== null || lastRow.ram_static_reserved_pct !== null) ? Number(lastRow.ram_live_pct) : null;
+  const kvQueue = queue !== null && queue > 0;
 
   return '<div class="sparkline-grid sparkline-grid--obs">' +
-    renderSparklineCard("HBM 水位", fmtMetricPct(hbm, 1), hbmPts, { tone: hbm !== null && hbm >= 92 ? "danger" : "accent", min: 0, max: 100, threshold: 92, unit: "%", decimals: 1 }) +
+    renderSparklineCard("HBM 水位", fmtMetricPct(hbm, 1), hbmPts, { tone: hbmLive !== null && hbmLive >= 92 ? "danger" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
     renderSparklineCard("加速卡利用率", fmtMetricPct(util, 1), utilPts, { tone: "cyan", min: 0, max: 100, unit: "%", decimals: 1 }) +
     renderSparklineCard("峰值温度", fmtMetricUnit(temp, "°C", 1), tempPts, { tone: temp !== null && temp >= 85 ? "danger" : "warn", min: 0, threshold: 88, unit: "°C", decimals: 1 }) +
-    renderSparklineCard("主机 RAM", fmtMetricPct(ram, 1), ramPts, { tone: ram !== null && ram >= 85 ? "warn" : "accent", min: 0, max: 100, threshold: 85, unit: "%", decimals: 1 }) +
+    renderSparklineCard("主机 RAM", fmtMetricPct(ram, 1), ramPts, { tone: ramLive !== null && ramLive >= 85 ? "warn" : "accent", min: 0, max: 100, unit: "%", decimals: 1 }) +
     renderSparklineCard("主机 CPU", fmtMetricPct(cpu, 1), cpuPts, { tone: "success", min: 0, max: 100, unit: "%", decimals: 1 }) +
-    renderSparklineCard("KV Cache", fmtMetricPct(kv, 1), kvPts, { tone: kv !== null && kv >= 92 ? "danger" : "warn", min: 0, max: 100, threshold: 80, unit: "%", decimals: 1 }) +
+    renderSparklineCard("KV Cache", fmtMetricPct(kv, 1), kvPts, { tone: kvQueue && kv !== null && kv >= 92 ? "danger" : (kvQueue && kv !== null && kv >= 80 ? "warn" : "accent"), min: 0, max: 100, unit: "%", decimals: 1 }) +
     renderSparklineCard("运行请求", running !== null ? formatNumber(running, 0) : "—", reqPts, { tone: "success", min: 0, decimals: 0 }) +
     renderSparklineCard("排队请求", queue !== null ? formatNumber(queue, 0) : "—", queuePts, { tone: queue !== null && queue > 0 ? "warn" : "cyan", min: 0, decimals: 0 }) +
   '</div>';

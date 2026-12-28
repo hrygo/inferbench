@@ -77,6 +77,19 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         seed = extra.get("seed")
         if seed is not None:
             cmd.extend(["--seed", str(int(seed))])
+        burstiness = extra.get("burstiness")
+        if burstiness is not None and float(burstiness) > 0:
+            cmd.extend(["--burstiness", str(float(burstiness))])
+        prefix_len = extra.get("random_prefix_len")
+        if prefix_len is None and extra.get("shared_prefix_ratio"):
+            ratio = float(extra["shared_prefix_ratio"])
+            if 0.0 < ratio < 1.0 and spec.prompt_tokens > 0:
+                prefix_len = int(round(spec.prompt_tokens * ratio))
+        if prefix_len is not None and int(prefix_len) > 0:
+            cmd.extend(["--random-prefix-len", str(int(prefix_len))])
+        warmups = extra.get("warmup_requests")
+        if warmups is not None and int(warmups) > 0:
+            cmd.extend(["--num-warmups", str(int(warmups))])
         return cmd
 
     def extra_env(self, spec: StageSpec) -> dict[str, str]:

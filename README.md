@@ -8,12 +8,12 @@
 
 <p>
   <strong>不止于跑一次压测</strong>——将多节点发压、多臂 A/B/N 对照、自动拓扑发现、全栈硬件遥测、防降智质量评测与内网断网交付收拢为统一平台。<br />
-  同一套能力同时提供 <strong>8 视图 Web 控制台</strong>、<strong>CLI</strong> 与 <strong>11 个 Agent Skills（87 个工具接口）</strong>，让工程师与 AI Agent 都能安全、可复现地完成推理调优闭环。
+  同一套能力同时提供 <strong>8 视图 Web 控制台</strong>、<strong>CLI</strong> 与 <strong>11 个 Agent Skills（111 个工具接口）</strong>，让工程师与 AI Agent 都能安全、可复现地完成推理调优闭环。
 </p>
 
 [![CI](https://github.com/hrygo/inferbench/actions/workflows/ci.yml/badge.svg)](https://github.com/hrygo/inferbench/actions/workflows/ci.yml)
 [![Python 3.12+](https://img.shields.io/badge/python-3.12%2B-1D4ED8.svg)](https://www.python.org/)
-[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2087%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
+[![Agent-First: 11 Skills](https://img.shields.io/badge/Agent--First-11%20Skills%20%C2%B7%2089%20Tools-0284C7.svg)](docs/architecture/inference-optimization/inferbench-agent-skills.md)
 [![Air-Gap: x86_64 | aarch64](https://img.shields.io/badge/Air--Gap-.tar.gz%20%7C%20x86__64%20%26%20aarch64-059669.svg)](docs/deployment.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-334155.svg)](LICENSE)
 
@@ -27,9 +27,9 @@
 
 | 维度 | 传统压测脚本 | InferBench |
 |---|---|---|
-| **交互与自动化** | 手工命令、脚本与面板口径分裂 | **8 视图 Web 控制台 + CLI + 11 个 Agent Skills（87 个工具接口）** 100% 能力对齐，支持任意远程 AI Agent 零本地 CLI 接入 |
+| **交互与自动化** | 手工命令、脚本与面板口径分裂 | **8 视图 Web 控制台 + CLI + 11 个 Agent Skills（111 个工具接口）** 100% 能力对齐，支持任意远程 AI Agent 零本地 CLI 接入 |
 | **生产安全护栏** | 易误打线上服务、多人并发互踩 | **两阶段人工确认**（乐观锁 + 幂等键）+ 规划共享/执行独占租约看门狗 + **HBM ≥ 95% 实时熔断** |
-| **真实负载与对照** | 短 Prompt 闭环压测失真、手工拼表 | **双模 × 四引擎**，内置 **24 个 Profile**、**19 个原子实验**、**7 套场景配方**，原生支持**多臂 A/B/N Study** 与真实多轮对话回放 |
+| **真实负载与对照** | 短 Prompt 闭环压测失真、手工拼表 | **双模 × 四引擎**，内置 **24 个 Profile**、**25 个原子实验**、**8 套场景配方**，原生支持**多臂 A/B/N Study** 与真实多轮对话回放 |
 | **拓扑与实时观测** | 依赖人工表格与节点命名猜测 | 自动识别 **SGLang / vLLM / MindIE** 并行策略（TP/PP/DP/EP）与 PD 角色，**15s 滑窗实时监控** + 单卡遥测矩阵 |
 | **质量防降智与合规** | 仅看吞吐、日志散落且易泄漏原文 | 脱敏离线分析包（`handback_v2`）+ 隔离证据仓 + **统一 500 题智能评测与 TP4 质量根因分诊** |
 | **内网离线交付与运维** | 依赖外网装包、异构节点难升级 | `x86_64` / `aarch64` 双平台**统一 installer** 自动预置双架构完整 Agent；支持**一行零参数原地升级**、**60s 自动回滚**与**免 SSH 批量 Agent OTA** |
@@ -38,7 +38,7 @@
 
 ### 1. 双模四引擎压测与场景化编排
 - **双模 × 四引擎统一归一化**：支持 `remote`（远程发压）与 `local_agent`（节点近端发压），无缝调度 `httpx`、`evalscope`、`sglang_bench`、`vllm_bench`，统一归一化输出 TTFT / TPOT 分位、Goodput、吞吐、retracted 增量与 HBM/RAM 峰值。
-- **开箱即用的实验资产库**：内置 **24 个 Profile**（另加零压测 `env_probe`，含真实多轮对话回放 `conversation_replay` 与 per-session prefix 亲和）、**19 个原子实验**（10 大类）、**7 套场景配方** 与 5 个预设模板。
+- **开箱即用的实验资产库**：内置 **24 个 Profile**（另加零压测 `env_probe`，100% MECE 一一映射）、**25 个原子实验**（11 大类）、**8 套场景配方** 与 5 个预设模板。
 - **拓扑感知路由**：自动结合发现的 DP/EP/PD 拓扑执行 DP-rank / session / shard 路由，并在分析报告中输出路由倾斜告警。
 
 ### 2. 多臂 A/B/N 对照实验（Study）
@@ -96,17 +96,21 @@ inferbench doctor --strict
 **常用运维动作（扩容 / 升级 / 批量 OTA）**：
 
 ```bash
-# 远程纳管异构算力节点（自动按目标架构选用预置 Agent 包，零明文密码）
-inferbench api deploy-agent --host <node-ip> --node-id <node-id> --arch aarch64 \
-  --target-control-url http://<control-host>:8800
+# 远程纳管异构算力节点（自动按目标架构选用预置 Agent 包，零明文密码；控制面 HTTP API）
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: human" \
+  -H "Content-Type: application/json" --data-binary @deploy_agent.json \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/deploy-agent"
 
 # 控制面一行零参数原地升级（自动继承端口/Token/配置，失败 60s 自动回滚）
 tar -xzf inferbench-installer-<arch>-<new-version>-<date>.tar.gz deploy/install-inferbench.sh
 sudo bash deploy/install-inferbench.sh --kit-tar ./inferbench-installer-<arch>-<new-version>-<date>.tar.gz
 
 # 全集群 Agent 免 SSH 批量 OTA（先查看漂移计划，再金丝雀滚动升级）
-inferbench api upgrade-plan
-inferbench api upgrade-agents --all-outdated --canary-first --max-concurrency 2
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-plan"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: human" \
+  -H "Idempotency-Key: ota-$(date +%s)" -H "Content-Type: application/json" \
+  -d '{"all_outdated":true,"canary_first":true,"max_concurrency":2}' \
+  "$INFERBENCH_CONTROL_URL/v1/nodes/upgrade-rollouts"
 ```
 
 ### 角色 B：算法工程师 & AI Agent 用户 — 30 秒零安装接入
@@ -150,13 +154,16 @@ inferbench serve-agent --node-id demo-node --vendor hygon \
   --control-url "$INFERBENCH_CONTROL_URL" --host-ip 127.0.0.1 --port 8810 \
   --work-dir ./var/agent --host 127.0.0.1
 
-# 终端 3：体检 → 拓扑发现 → 规划实验 → 确认执行并导出脱敏分析包
+# 终端 3：体检 → 拓扑发现 → 组合规划 → 确认执行（控制面 HTTP API；完整 schema 见 tool_contract.json）
 inferbench doctor
-inferbench api topology-global
-inferbench api compose --recipe quick_onboarding_check --node-id demo-node --model <MODEL_ID> --engine auto
-inferbench api run-e2e --experiment-id <EXP_ID> --expected-version 1 \
-  --idempotency-key run-001 --preflight-node demo-node \
-  --output-dir ./var/handback --total-timeout 90
+curl -fsS -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" "$INFERBENCH_CONTROL_URL/v1/topology/global"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \
+  -H "Content-Type: application/json" \
+  -d '{"recipe_id":"quick_onboarding_check","node_id":"demo-node","model":"<MODEL_ID>","engine":"auto","create_draft":true}' \
+  "$INFERBENCH_CONTROL_URL/v1/experiments/compose"
+curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_CLUSTER_TOKEN" -H "X-Actor: human" \
+  -H "If-Match: 1" -H "Idempotency-Key: run-001" \
+  "$INFERBENCH_CONTROL_URL/v1/experiments/<EXP_ID>/confirm"
 ```
 
 > **Apple Silicon macOS 工作站**与 **本地 Kubernetes 8 节点仿真**（`deploy/k8s/verify-k8s.sh`）及离线分析命令（`analyze` / `warehouse` / `publication export`），详见 [部署与配置文档](docs/deployment.md)。
@@ -169,13 +176,13 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
   <img src="docs/assets/architecture.svg" alt="InferBench Full-Capability Architecture and Offline Bundle Export" width="100%" />
 </p>
 
-所有控制面能力均通过统一的 `tool_contract.json`（87 个工具）映射到 **1 个主控编排 Skill + 10 个正交专业 Skill**，与 8 视图 Web 控制台 100% 并行：
+所有控制面能力均通过统一的 `tool_contract.json`（111 个工具）映射到 **1 个主控编排 Skill + 10 个正交专业 Skill**，与 8 视图 Web 控制台 100% 并行：
 
 <p align="center">
   <img src="docs/assets/agent-skills-map.svg" alt="InferBench 1+10 Agent Skills Ecosystem" width="100%" />
 </p>
 
-详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 87 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
+详见 [架构与领域不变量](docs/architecture.md) 与 [Agent Skills 体系总览（1+10 / 89 工具）](docs/architecture/inference-optimization/inferbench-agent-skills.md)。
 
 ## 安全与合规防线
 
@@ -191,7 +198,7 @@ InferBench 采用严格单向依赖的 **Clean Architecture 四层架构**（`do
 |---|---|
 | [部署与配置](docs/deployment.md) | 发行包选择、离线部署、多人 Token、原地升级与回滚、批量 Agent OTA、macOS 分析包与本地 K8s 仿真 |
 | [架构设计](docs/architecture.md) | Clean Architecture 分层、状态机、租约、遥测存储、拓扑发现、安全门禁与离线证据仓 |
-| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+10 技能职责边界、87 个工具契约、远程 Agent HTTP 接入与 Web UI 并行对照 |
+| [Agent Skills 总览](docs/architecture/inference-optimization/inferbench-agent-skills.md) | 1+10 技能职责边界、111 个工具契约、远程 Agent HTTP 接入与 Web UI 并行对照 |
 | [内网模型智力测试基线](docs/architecture/inference-optimization/intel-baseline.md) | 统一 500 题智能题库、评测协议与分维度基线结果 |
 | [贡献指南](CONTRIBUTING.md) | 本地开发环境、代码规范、静态边界与测试门禁、提交流程 |
 | [安全政策](SECURITY.md) | 安全边界说明与负责任漏洞披露流程 |
