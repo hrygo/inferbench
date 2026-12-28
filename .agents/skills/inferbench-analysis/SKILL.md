@@ -1,13 +1,13 @@
 ---
 name: inferbench-analysis
-description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S0/500 题智能判分/TP4 离线分析及 tuning-evidence-publication/v2 摘要发布，并消费统一离线镜像归档 `inferbench.mirror.v2`（实验/Study/集群态势/指标/preflight）。本机或他人收到离线镜像包时使用；镜像导入、遥测与分实例指标/双快照对比转 inferbench-observability，离线拓扑转 inferbench-topology，并发/吞吐/延迟性能归因与失败分诊转 inferbench-loadgen / inferbench-qa。
+description: InferBench 离线分析与证据仓：执行 `inferbench.mirror.v2`（兼容旧 `handback_v2`）证据入库、Vault 净化、不可变修订、S0/500 题判分/TP4 分诊与 ≤16 KiB v2 摘要发布；镜像导入/对比转 `inferbench-observability`，离线拓扑转 `inferbench-topology`，口径与失败分诊转 `inferbench-loadgen` / `inferbench-qa`。
 ---
 
 # InferBench 证据仓、离线分析与 v2 发布
 
-> **部署与分发说明**：本技能随 canonical Linux 两架构统一 `inferbench-installer-*.tar.gz`、两个完整独立 `inferbench-agent-*.tar.gz`（均含完整离线分析与 11 Skills）及 Apple Silicon macOS 分析包分发；既可在部署主机本机运行，也可将导出的 `handback_v2` 离线原始待分析包副本交由他人独立离线分析。
+> **部署与分发说明**：本技能随 canonical Linux 两架构统一 `inferbench-installer-*.tar.gz`、两个完整独立 `inferbench-agent-*.tar.gz`（均含完整离线分析与 11 Skills）及 Apple Silicon macOS 分析包分发；既可在部署主机本机运行，也可将导出的 `inferbench.mirror.v2`（兼容旧 `handback_v2`）归档副本交由他人独立离线分析。
 
-> **先做意图路由**：若任务只是对实验导出快照做并发/吞吐/延迟口径复核、瓶颈归因或运行失败分诊，先加载 `inferbench-loadgen`（指标口径）与 `inferbench-qa`（失败分诊）；本技能只负责证据入库、判分、修订与发布。`BundleIngestor` 的 schema/哈希校验不等于性能归因或失败原因。
+> **先做意图路由**：若任务只是对实验导出快照做并发/吞吐/延迟性能归因、口径复核或运行失败分诊，先加载 `inferbench-loadgen`（指标口径）与 `inferbench-qa`（失败分诊）；本技能只负责证据入库、判分、修订与发布。`BundleIngestor` 的 schema/哈希校验不等于性能归因或失败原因。
 
 ## 0. 安装形态与初始化
 
@@ -18,7 +18,7 @@ description: 执行 InferBench 证据入库、Vault 净化、不可变修订、S
 | 形态 | 初始化 | 边界 |
 |---|---|---|
 | 完整 Linux 安装（canonical 双架构 installer 或完整独立 Agent，`inferbench-init`） | 安装后直接使用 `inferbench analyze` / `warehouse` / `publication export`；4 个 Linux canonical 包均携带全部 11 个 Skills 与完整离线分析、证据仓模块，不因架构而裁剪 | 需按 `inferbench-init` 完成 `doctor --strict` 6/6 |
-| Apple Silicon macOS 分析包 | 从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，校验 `SHA256SUMS` 后解压到用户目录（无需管理员权限） | 仅离线分析 / 证据仓与本机 K8s 仿真宿主；**无原生 macOS 控制面**，不含 Linux 安装归档 / systemd / launchd，包内仅 `inferbench-analysis` + `inferbench-qa` |
+| Apple Silicon macOS 分析包 | 从 GitHub Release 下载 `inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`，校验 `SHA256SUMS` 后解压到用户目录（无需管理员权限） | 仅离线分析 / 证据仓与本机 K8s 仿真宿主；**无原生 macOS 控制面**，不含 Linux 安装归档 / systemd / launchd，包内携带 `inferbench-analysis`、`inferbench-loadgen`、`inferbench-observability`、`inferbench-qa`、`inferbench-topology` 5 个 Skills 与 `.agents/AGENTS.md` |
 | 源码 / wheel（`[analysis]`） | `python -m pip install -e ".[analysis]"` 或安装 wheel 加 `[analysis]` extra | 不依赖外部台账代码或数据库驱动；不携带便携运行时与 Skills 目录 |
 
 ```bash

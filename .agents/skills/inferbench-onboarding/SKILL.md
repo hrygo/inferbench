@@ -1,44 +1,43 @@
 ---
 name: inferbench-onboarding
-description: First-time user onboarding for InferBench via pure Remote API + offline Agent Skills zip (zero local CLI required), including root AGENTS.md placement and identity verification.
+description: InferBench 新用户零 CLI 首次接入：解压纯文本 Skills 包、配置 `client.env`（0600）与个人 Token、核验 `GET /v1/me` 角色并路由后续技能；不负责服务端部署。
 ---
 
-# InferBench Onboarding
+# InferBench 新用户零安装接入
 
-Use this skill when a new operator or local AI agent joins an existing InferBench Control Plane using the offline Skills bundle (`inferbench-agent-skills.zip`) and personal access token distributed by the administrator.
+面向初次接入已有 InferBench 控制面的操作者或本地 AI Agent，只需管理员分发的离线 Skills 包（`inferbench-agent-skills.zip`）与个人 Token，无需安装本地 `inferbench` CLI。
 
-## Auth & Transport (Pure Remote API — Zero Local CLI)
+## 认证与传输（Remote HTTP API 单真源）
 
-- Control Plane URL env: `INFERBENCH_CONTROL_URL` (use the LAN/reachable URL, not `127.0.0.1` when running on a separate user workstation)
-- Personal token env: `INFERBENCH_TOKEN`
-- Auth header: `X-Cluster-Token: ${INFERBENCH_TOKEN}` (or `Authorization: Bearer ${INFERBENCH_TOKEN}`)
-- Discovery endpoints: `GET /v1/agent/manifest`, `GET /v1/agent/agents-md` and `GET /v1/agent/bundle`
+- 控制面地址：`INFERBENCH_CONTROL_URL`（跨机访问请填局域网/可达地址，勿填 `127.0.0.1`）
+- 个人 Token：`INFERBENCH_TOKEN`
+- 请求头：`X-Cluster-Token: ${INFERBENCH_TOKEN}`（或 `Authorization: Bearer ${INFERBENCH_TOKEN}`）
+- 发现端点：`GET /v1/agent/manifest`、`GET /v1/agent/agents-md`、`GET /v1/agent/bundle`
 
-## Quick Setup Flow
+## 快速接入流程
 
-1. Unpack the `inferbench-agent-skills.zip` sent by the administrator in your working directory, and place `AGENTS.md` at the working directory root (`./AGENTS.md`):
+1. 在工作目录解压管理员分发的 `inferbench-agent-skills.zip`，并将运行时 `AGENTS.md` 放到工作目录根（`./AGENTS.md`）：
    ```bash
    mkdir -p .agents/skills \
      && unzip -qo inferbench-agent-skills.zip -d .agents/skills \
      && mv -f .agents/skills/AGENTS.md ./AGENTS.md
    ```
-2. Export the reachable Control Plane URL and your personal access token (replace `<YOUR_PERSONAL_TOKEN>`):
+2. 导出控制面地址与个人 Token（建议写入 `~/.config/inferbench/client.env` 并 `chmod 600`）：
    ```bash
    export INFERBENCH_CONTROL_URL='http://<control-plane-host>:8800'
    export INFERBENCH_TOKEN='<YOUR_PERSONAL_TOKEN>'
    ```
-   Optionally persist these two lines in `~/.config/inferbench/client.env` (`chmod 600`) so future shells can source it.
-3. Verify connectivity and identity via pure Remote API:
+3. 核验连通性与身份角色：
    ```bash
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/me"
    curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/nodes"
    ```
-   Once `GET /v1/me` returns your username and `role` (`user` or `admin`), your local AI agent can use the installed skills directly against the Remote API without installing any local `inferbench` CLI:
-   - **`role == "user"` (`is_admin == false`)**: Proceed directly to `$inferbench-operator` (single runs), `$inferbench-study` (multi-arm A/B/N studies), `$inferbench-observability` / `$inferbench-topology` (read-only checks, unified offline mirror export at `/v1/mirrors/export`, Upload-Once import via `/v1/mirrors/import/stage` + `/commit`, and isolated offline mirror analysis/diff), or `$inferbench-analysis` (offline `handback_v2` analysis).
-   - **`role == "admin"` (`is_admin == true`)**: If `GET /v1/nodes` shows no remote compute nodes yet, proceed to `$inferbench-fleet` for guided zero-friction node onboarding; use `$inferbench-admin` to issue personal tokens and `$inferbench-init` for Control Plane upgrades.
-4. **Drift check & scenario-based CLI discovery (pure-text Skills zip, zero bundled wheels)**:
-   - Keep `tool_contract.json` and `manifest.json` under `.agents/skills/`. On first connection, compare `manifest.json` (`version` / `protocol_version`) against `GET /v1/agent/manifest` and prompt the user to refresh `inferbench-agent-skills-<version>.zip` if they diverge.
-   - **All Control Plane operations stay HTTP-first** — do **not** ask users to install a CLI for monitoring, benchmarking, Studies, exports/imports, mirrors, or admin tasks.
-   - **Only when a local-only task applies** (`handback_v2` analysis/warehouse/publication, host `doctor --strict`/`inferbench-service`, deployment/packaging, or explicit user preference for local scripting), run the read-only probe (`command -v inferbench || test -x ./bin/inferbench`, `uname -s -m`, `python3 -V`, and `pydantic`/`jinja2` check for analysis) and guide downloading the exact matching artifact from the intranet mirror/admin first or GitHub Release (verify `SHA256SUMS`) as documented in [references/onboarding-guide.md](references/onboarding-guide.md).
+   按 `/v1/me` 返回的 `role` / `is_admin` 进入对应技能：
+   - **普通用户（`role == "user"`，`is_admin == false`）**：可进入 `$inferbench-operator`（单次/配方实验闭环）、`$inferbench-study`（仅只读查看/记分卡/静态校验）、`$inferbench-observability` / `$inferbench-topology`（只读查询、导出 `/v1/mirrors/export`、Upload-Once 导入与隔离镜像对比分析）或 `$inferbench-analysis`（本地离线分析）；Study 创建/执行等写操作、节点/平台管理需联系管理员。
+   - **管理员（`role == "admin"`，`is_admin == true`）**：若 `GET /v1/nodes` 无远程算力节点，优先进入 `$inferbench-fleet` 完成节点纳管；用户与 Token 管理转 `$inferbench-admin`，控制面升级转 `$inferbench-init`。
+4. **版本漂移校验与按需 CLI 引导**：
+   - 保留 `.agents/skills/` 下的 `tool_contract.json` 与 `manifest.json`；首次连接时比对 `manifest.json`（`version` / `protocol_version`）与 `GET /v1/agent/manifest`，不一致时提示更新 `inferbench-agent-skills-<version>.zip`。
+   - **控制面操作一律走 HTTP API**，不要要求用户为观测、压测、Study、导出/导入或管理任务安装本地 CLI。
+   - 仅当命中本地专属场景（`inferbench.mirror.v2` / 旧 `handback_v2` 离线证据仓分析、宿主机 `doctor --strict`/`inferbench-service`、服务端部署或打包）时，才执行只读环境探测并按 [references/onboarding-guide.md](references/onboarding-guide.md) 引导下载匹配发行包（优先内网镜像/管理员分发，其次 GitHub Release 并校验 `SHA256SUMS`）。
 
-See [references/onboarding-guide.md](references/onboarding-guide.md) for environment persistence, HTTP call conventions, scenario-driven CLI download/install matrix, and troubleshooting.
+持久化配置、常见问题排障、环境探测与 HTTP 调用卫生详见 [references/onboarding-guide.md](references/onboarding-guide.md)。

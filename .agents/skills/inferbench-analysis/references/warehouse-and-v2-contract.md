@@ -4,7 +4,7 @@
 
 | 区域 | 职责 | 禁止项 |
 |---|---|---|
-| `quarantine/` | 存放原始 `handback_v2_*.tar.gz` 字节，受限隔离 | 严禁被修订记录或周报直接引用 |
+| `quarantine/` | 存放原始 `inferbench.mirror.v2`（兼容旧 `handback_v2_*.tar.gz`）字节，受限隔离 | 严禁被修订记录或周报直接引用 |
 | `vault/` | 存放白名单解析、秘密扫描与脱敏后的 SHA-256 寻址对象 | 严禁写入未脱敏凭据或原始 256K prompt 正文 |
 | `inferbench_warehouse.db` | SQLite WAL 证据仓（摄入批次、逐轮文件身份、派生计算、不可变修订） | 严禁覆盖已封存修订 |
 | 周报 PostgreSQL（外部） | 计划、业务裁决、采纳/回滚与 v2 机器投影 | InferBench 禁止直连直写 |

@@ -1,3 +1,4 @@
 interface:
-  display_name: "InferBench 全栈观测"
-  short_description: "全栈实时观测、筛选导出、统一智能导入、隔离离线镜像分析与双快照对比"
+  display_name: "InferBench 全栈观测与离线镜像"
+  short_description: "实时遥测与告警、离线镜像导出、Upload-Once 导入与双快照对比"
+  default_prompt: "查询集群可观测总览与告警事件，或执行离线镜像导出、导入与对比分析。"

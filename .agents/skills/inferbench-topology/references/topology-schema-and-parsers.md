@@ -22,4 +22,4 @@ Control Plane 使用 Union-Find 将多个节点上的 `services` 聚合为逻辑
 |---|---|
 | `load_mode=remote` 错连仅监听 loopback 的端口 | 查看 `services[].endpoint` 绑定地址；若仅 loopback，改用 `local_agent` |
 | S1 `2×TP4 vs 1×TP8` 对照拓扑错配 | 从 `services[]` 确认两期实例真实 `TP`/`DP`/`EP` 与 KV 传输配置 |
-| 滚动升级导致 A/B 前后混入不同进程 | 核查 `topology-changes --limit 50` 确认两轮运行期间无意外变更事件 |
+| 滚动升级导致 A/B 前后混入不同进程 | 核查 `GET /v1/topology/changes?limit=50` 确认两轮运行期间无意外变更事件 |
