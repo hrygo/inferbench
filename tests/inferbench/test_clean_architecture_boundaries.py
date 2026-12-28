@@ -166,6 +166,8 @@ class TestCleanArchitectureBoundaries(unittest.TestCase):
             INFERBENCH_ROOT / "application" / "study_service.py",
             INFERBENCH_ROOT / "application" / "study_validator.py",
             INFERBENCH_ROOT / "application" / "study_orchestrator.py",
+            INFERBENCH_ROOT / "application" / "study_s4.py",
+            INFERBENCH_ROOT / "application" / "study_scheduler.py",
             INFERBENCH_ROOT / "application" / "study_gate_tokens.py",
             INFERBENCH_ROOT / "application" / "study_gate_watcher.py",
             INFERBENCH_ROOT / "application" / "study_execution.py",

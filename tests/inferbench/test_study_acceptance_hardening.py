@@ -146,7 +146,7 @@ def test_real_study_runner_plans_confirms_attaches_run_and_reconciles_arm(tmp_pa
         assert len(bundle.arm_runs) == 1 and bundle.arm_runs[0].run_id == "RUN-REAL" and bundle.arm_runs[0].status == "COMPLETED"
         assert bundle.study.status.value == "RUNNING" and runner.last_errors == []
         assert checks[0][0]["stages"] and checks[0][1:] == ("dsh_agent", "study")
-        assert checks[1][0] == "EXP-REAL" and checks[1][1]["idempotency_key"] == f"study:STU-RUN:{arm.arm_id}:primary"
+        assert checks[1][0] == "EXP-REAL" and checks[1][1]["idempotency_key"] == f"study:STU-RUN:{arm.arm_id}:r1:a1"
     finally:
         runner.close()
 
@@ -342,8 +342,8 @@ def test_real_study_runner_retries_failed_arm_as_new_run_on_same_experiment(tmp_
         assert runs["primary"].status == "FAILED" and runs["retry"].status == "COMPLETED"
         assert all(not run.is_active for run in bundle.arm_runs)
         assert len(confirm_calls) == 2
-        assert confirm_calls[0]["idempotency_key"].endswith(":primary") and not confirm_calls[0].get("allow_terminal_existing")
-        assert confirm_calls[1]["idempotency_key"].endswith(":retry:1") and confirm_calls[1]["allow_terminal_existing"] is True
+        assert confirm_calls[0]["idempotency_key"].endswith(":r1:a1") and not confirm_calls[0].get("allow_terminal_existing")
+        assert confirm_calls[1]["idempotency_key"].endswith(":r1:a2") and confirm_calls[1]["allow_terminal_existing"] is True
     finally:
         runner.close()
 

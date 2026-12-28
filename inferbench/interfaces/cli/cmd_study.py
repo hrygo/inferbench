@@ -96,12 +96,18 @@ def _cmd_aggregate(args: argparse.Namespace) -> int:
 
 
 def _cmd_preflight(args: argparse.Namespace) -> int:
+    from inferbench.ports.errors import InvalidPreflightEndpointError
+
+    if str(args.endpoint or "").strip():
+        raise InvalidPreflightEndpointError(
+            "custom --endpoint override is disallowed; preflight resolves arm.service_id from ServiceRegistry"
+        )
     svc = _service(args)
     result = svc.study_orchestrator.preflight_arm(
         args.study,
         args.arm,
         node_ids=args.node_id or [],
-        endpoint=args.endpoint or "",
+        endpoint="",
         dry_run=bool(args.dry_run),
         atoms=args.atom or None,
     )
@@ -111,43 +117,14 @@ def _cmd_preflight(args: argparse.Namespace) -> int:
 
 def _cmd_run(args: argparse.Namespace) -> int:
     svc = _service(args)
-    bundle = svc.study_repo.get_study(args.study)
-    study = bundle.study
-    updates = {}
-    if args.switch_mode:
-        updates["default_switch_mode"] = args.switch_mode
-    if updates:
-        study = svc.study_repo.update_study(args.study, expected_version=study.resource_version, updates=updates)
-    if study.status.value == "DRAFT":
-        study = svc.study_repo.transition_study(
-            args.study, expected_version=study.resource_version, new_status="PREFLIGHT"
-        )
-        study = svc.study_repo.transition_study(
-            args.study, expected_version=study.resource_version, new_status="RUNNING"
-        )
-    bundle = svc.study_repo.get_study(args.study)
-    first = next((a for a in bundle.arms if a.status.value == "PENDING"), None)
-    mode = args.switch_mode or bundle.study.default_switch_mode.value
-    if first is not None and mode == "manual_gate" and study.status.value == "RUNNING":
-        gate = svc.study_orchestrator.wait_at_arm_gate(
-            args.study,
-            first.arm_id,
-            expected_version=study.resource_version,
-            fingerprint_hash="",
-            switch_mode_override="manual_gate",
-        )
-        _print_json(
-            {
-                "study_id": args.study,
-                "status": "WAITING_GATE",
-                "arm": gate["arm"],
-                "gate_token": gate["gate_token"],
-                "resource_version": gate["resource_version"],
-                "auto_resume_if_idle": bool(args.auto_resume_if_idle),
-            }
-        )
-        return 0
-    _print_json({"study": svc.study_repo.get_study(args.study).to_dict()})
+    study = svc.study_repo.get_study(args.study).study
+    result = svc.study_scheduler.confirm_and_start(
+        args.study,
+        expected_version=study.resource_version,
+        switch_mode_override=args.switch_mode or None,
+        auto_resume_if_idle=bool(args.auto_resume_if_idle),
+    )
+    _print_json(result)
     return 0
 
 
@@ -156,12 +133,16 @@ def _cmd_resume(args: argparse.Namespace) -> int:
     approved = None
     if args.approve_wave:
         approved = [{"label": x.strip()} for x in args.approve_wave.split(",") if x.strip()]
-    study = svc.study_orchestrator.resume(
+    confirm_mode = "live_reprobe" if getattr(args, "manual_confirm", False) else None
+    fp_ack = str(getattr(args, "expected_fingerprint", "") or "") or None
+    study = svc.study_scheduler.resume_and_advance(
         args.study,
         expected_version=_ver(svc, args.study),
         token=args.token,
         approved_wave_arms=approved,
         target_arm_ref=args.arm,
+        confirm_mode=confirm_mode,
+        expected_fingerprint_ack=fp_ack,
     )
     _print_json({"study": study.to_dict(), "resource_version": study.resource_version})
     return 0
@@ -369,11 +350,13 @@ def register_study_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p.add_argument("--switch-mode", default="")
     p.add_argument("--auto-resume-if-idle", action="store_true")
     p.set_defaults(func=_cmd_run)
-    p = _common(ss.add_parser("resume", help="Resume a waiting gate (token callback or wave approval)"))
+    p = _common(ss.add_parser("resume", help="Resume a waiting gate (token callback, live reprobe, or wave approval)"))
     p.add_argument("--study", required=True)
     p.add_argument("--arm", default=None)
     p.add_argument("--token", default=None)
     p.add_argument("--approve-wave", default="")
+    p.add_argument("--manual-confirm", action="store_true")
+    p.add_argument("--expected-fingerprint", default="")
     p.set_defaults(func=_cmd_resume)
     p = _common(ss.add_parser("retry-arm", help="Retry a BLOCKED/FAILED arm"))
     p.add_argument("--study", required=True)
@@ -442,14 +425,33 @@ def register_study_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
 
 
 def cmd_study(args: argparse.Namespace) -> int:
+    from inferbench.ports.errors import (
+        EndpointUnreachableError,
+        ImportedStudyReadonlyError,
+        InvalidPreflightEndpointError,
+        ParamDriftError,
+    )
+
     try:
         return int(args.func(args))
-    except (KeyError, ValueError, PermissionError, RuntimeError) as exc:
-        code = (
-            "NOT_FOUND"
-            if isinstance(exc, KeyError)
-            else ("FORBIDDEN" if isinstance(exc, PermissionError) else "STUDY_ERROR")
-        )
+    except (
+        KeyError, ValueError, PermissionError, RuntimeError,
+        InvalidPreflightEndpointError, ParamDriftError, EndpointUnreachableError, ImportedStudyReadonlyError,
+    ) as exc:
+        if isinstance(exc, KeyError):
+            code = "NOT_FOUND"
+        elif isinstance(exc, PermissionError):
+            code = "FORBIDDEN"
+        elif isinstance(exc, InvalidPreflightEndpointError):
+            code = "INVALID_ENDPOINT"
+        elif isinstance(exc, ParamDriftError):
+            code = "PARAM_DRIFT_DETECTED"
+        elif isinstance(exc, EndpointUnreachableError):
+            code = "ENDPOINT_UNREACHABLE"
+        elif isinstance(exc, ImportedStudyReadonlyError):
+            code = "IMPORTED_STUDY_READONLY"
+        else:
+            code = "STUDY_ERROR"
         _print_json(
             {"ok": False, "code": code, "error": str(exc) if not isinstance(exc, KeyError) else str(exc.args[0])}
         )

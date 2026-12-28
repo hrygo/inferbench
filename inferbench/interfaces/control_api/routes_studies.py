@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any
 
@@ -10,6 +11,7 @@ try:
 except ImportError:  # pragma: no cover
     Request = Any  # type: ignore[misc,assignment]
 
+from inferbench.application.study_scheduler import compute_paused_reason
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer
 from inferbench.domain.study import StudyStatus, StudyTopologyMode
 from inferbench.interfaces.control_api.routes_studies_helpers import (
@@ -23,7 +25,7 @@ from inferbench.interfaces.control_api.routes_studies_helpers import (
     _require_study_control,
     _run_job,
 )
-from inferbench.ports.errors import OptimisticLockError
+from inferbench.ports.errors import InvalidPreflightEndpointError, OptimisticLockError
 
 
 def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_dependencies: list[Any] | None = None) -> Any:
@@ -83,7 +85,13 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
     @router.get("/v1/studies/{study_id}")
     def get_study(study_id: str) -> dict[str, Any]:
         try:
-            return service.study_service.get(study_id)
+            out = dict(service.study_service.get(study_id))
+            bundle = service.study_repo.get_study(study_id)
+            out["paused_reason"] = compute_paused_reason(bundle)
+            out["adoption_portal_configured"] = bool(
+                os.environ.get("INFERBENCH_STUDY_ADOPTION_PORTAL_URL", "").strip()
+            )
+            return out
         except Exception as exc:
             _fail(exc)
 
@@ -126,11 +134,27 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         try:
             _require_study_control(service, study_id, request, action="preflight")
             data = _json_body(body)
+            client_ep = str(data.get("endpoint") or "").strip().rstrip("/")
+            resolved_ep = ""
+            resolved_nodes: list[str] = list(data.get("node_ids") or [])
+            bundle = service.study_repo.get_study(study_id)
+            arm = bundle.find_arm(arm_ref)
+            if arm is None:
+                raise KeyError(arm_ref)
+            target = service._resolve_study_gate_target(bundle, arm) if hasattr(service, "_resolve_study_gate_target") else None
+            if target:
+                if not resolved_nodes and target[0]:
+                    resolved_nodes = [str(target[0])]
+                resolved_ep = str(target[1] or "").strip().rstrip("/")
+            if client_ep and (not resolved_ep or client_ep != resolved_ep):
+                raise InvalidPreflightEndpointError(
+                    "client-supplied preflight endpoint is rejected; bind target service_id on the Study arm instead"
+                )
             out = service.study_orchestrator.preflight_arm(
                 study_id,
                 arm_ref,
-                node_ids=list(data.get("node_ids") or []),
-                endpoint=str(data.get("endpoint") or ""),
+                node_ids=resolved_nodes,
+                endpoint=resolved_ep,
                 dry_run=bool(dry_run),
                 atoms=data.get("atoms"),
             )
@@ -156,50 +180,22 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
             lease_ttl = _lease_ttl(x_lease_ttl_seconds)
 
             def confirm() -> dict[str, Any]:
-                bundle = service.study_repo.get_study(study_id)
-                study = bundle.study
                 watcher = getattr(service, "study_gate_watcher", None)
                 if watcher is not None:
                     watcher.set_auto_resume(study_id, bool(data.get("auto_resume_if_idle", False)))
-                from_status = study.status.value
-                pending_gate_kind = study.pending_gate_kind.value
-                if study.status == StudyStatus.RUNNING:
-                    if study.resource_version != expected:
-                        raise OptimisticLockError("study resource_version mismatch")
-                    return {"study": study.to_dict(), "resource_version": study.resource_version}
-                updates: dict[str, Any] = {}
-                if data.get("switch_mode_override"):
-                    updates["default_switch_mode"] = data["switch_mode_override"]
-                if updates:
-                    study = service.study_repo.update_study(study_id, expected_version=expected, updates=updates)
-                if study.status == StudyStatus.DRAFT:
-                    study = service.study_repo.transition_study(
+                scheduler = getattr(service, "study_scheduler", None)
+                if scheduler is not None:
+                    return scheduler.confirm_and_start(
                         study_id,
-                        expected_version=expected if not updates else study.resource_version,
-                        new_status=StudyStatus.PREFLIGHT,
+                        expected_version=expected,
+                        switch_mode_override=data.get("switch_mode_override"),
+                        auto_resume_if_idle=bool(data.get("auto_resume_if_idle", False)),
+                        actor=actor,
+                        lease_ttl_sec=lease_ttl,
                     )
-                    study = service.study_repo.transition_study(
-                        study_id, expected_version=study.resource_version, new_status=StudyStatus.RUNNING
-                    )
-                elif study.status == StudyStatus.PREFLIGHT:
-                    study = service.study_repo.transition_study(
-                        study_id, expected_version=study.resource_version, new_status=StudyStatus.RUNNING
-                    )
-                else:
-                    raise ValueError("confirm requires a DRAFT/PREFLIGHT study")
-                service._publish_event(
-                    {
-                        "event_type": "study.status_changed",
-                        "study_id": study_id,
-                        "from_status": from_status,
-                        "pending_gate_kind": pending_gate_kind,
-                        "to_status": "RUNNING",
-                        "resource_version": study.resource_version,
-                        "actor": actor,
-                        "lease_ttl_sec": lease_ttl,
-                    }
-                )
-                return {"study": study.to_dict(), "resource_version": study.resource_version, "status": "RUNNING"}
+                bundle = service.study_repo.get_study(study_id)
+                study = bundle.study
+                return {"study": study.to_dict(), "resource_version": study.resource_version, "status": study.status.value}
 
             def preconfirm() -> None:
                 bundle = service.study_repo.get_study(study_id)
@@ -236,15 +232,18 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
             lease_ttl = _lease_ttl(x_lease_ttl_seconds)
 
             def do_resume() -> dict[str, Any]:
-                study = service.study_orchestrator.resume(
-                    study_id,
-                    expected_version=expected,
-                    token=data.get("token") or request.headers.get("X-Gate-Token"),
-                    approved_wave_arms=data.get("approved_wave_arms"),
-                    target_arm_ref=data.get("target_arm_ref"),
-                    switch_mode_override=data.get("switch_mode_override"),
-                    actor_name=actor,
-                )
+                kwargs = {
+                    "expected_version": expected,
+                    "token": data.get("token") or request.headers.get("X-Gate-Token"),
+                    "approved_wave_arms": data.get("approved_wave_arms"),
+                    "target_arm_ref": data.get("target_arm_ref"),
+                    "switch_mode_override": data.get("switch_mode_override"),
+                    "confirm_mode": data.get("confirm_mode"),
+                    "expected_fingerprint_ack": data.get("expected_fingerprint_ack"),
+                    "actor_name": actor,
+                }
+                scheduler = getattr(service, "study_scheduler", None)
+                study = scheduler.resume_and_advance(study_id, **kwargs) if scheduler is not None else service.study_orchestrator.resume(study_id, **kwargs)
                 watcher = getattr(service, "study_gate_watcher", None)
                 if watcher is not None:
                     watcher.set_auto_resume(study_id, False)
@@ -265,17 +264,19 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 if cur.resource_version != expected:
                     raise OptimisticLockError("study resource_version mismatch")
                 token = data.get("token") or request.headers.get("X-Gate-Token")
+                confirm_mode = str(data.get("confirm_mode") or "").strip().lower()
                 if cur.pending_gate_kind == PendingGateKind.ARM_SWITCH:
                     arm = bundle.find_arm(data.get("target_arm_ref") or cur.pending_target_id or "")
                     if arm is None:
                         raise KeyError(data.get("target_arm_ref") or cur.pending_target_id or "")
-                    if not token or not cur.gate_token_hash:
-                        raise PermissionError("gate_token required for arm switch gate")
-                    fp = str((arm.preflight_report or {}).get("_gate_expected_fingerprint_hash", ""))
-                    if not service.study_orchestrator.verify_gate_token(
-                        token, study_id=study_id, arm_id=arm.arm_id, stored_hash=cur.gate_token_hash, expected_fingerprint_hash=fp,
-                    ):
-                        raise PermissionError("invalid or expired gate_token")
+                    if confirm_mode != "live_reprobe":
+                        if not token or not cur.gate_token_hash:
+                            raise PermissionError("gate_token required for arm switch gate")
+                        fp = str((arm.preflight_report or {}).get("_gate_expected_fingerprint_hash", ""))
+                        if not service.study_orchestrator.verify_gate_token(
+                            token, study_id=study_id, arm_id=arm.arm_id, stored_hash=cur.gate_token_hash, expected_fingerprint_hash=fp,
+                        ):
+                            raise PermissionError("invalid or expired gate_token")
                 elif cur.pending_gate_kind == PendingGateKind.WAIVER_REQUIRED:
                     target = {a.arm_id for a in bundle.arms if a.wave_id == cur.pending_target_id}
                     if not any(w.arm_id is None or w.arm_id in target for w in bundle.waivers):
@@ -283,6 +284,23 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 elif cur.pending_gate_kind == PendingGateKind.WAVE_APPROVAL:
                     if not any(a.wave_id == cur.pending_target_id for a in bundle.arms) and not data.get("approved_wave_arms"):
                         raise ValueError("approved_wave_arms is required for an empty proposed wave")
+
+            confirm_mode = str(data.get("confirm_mode") or "").strip().lower()
+            if confirm_mode == "live_reprobe":
+                from inferbench.domain.study import PendingGateKind
+
+                cur_bundle = service.study_repo.get_study(study_id)
+                cur_study = cur_bundle.study
+                if cur_study.status != StudyStatus.WAITING_GATE:
+                    raise ValueError("study is not WAITING_GATE")
+                if cur_study.resource_version != expected:
+                    raise OptimisticLockError("study resource_version mismatch")
+                if cur_study.pending_gate_kind == PendingGateKind.ARM_SWITCH:
+                    service.study_orchestrator.validate_live_reprobe(
+                        study_id,
+                        target_arm_ref=data.get("target_arm_ref"),
+                        expected_fingerprint_ack=data.get("expected_fingerprint_ack"),
+                    )
 
             return _run_job(service, study_id, "resume", idempotency_key, do_resume, actor=actor, lease_ttl_sec=lease_ttl, precheck=preresume,
                             request_fingerprint=_request_fingerprint({"if_match": expected, "body": data, "actor": actor, "token": data.get("token") or request.headers.get("X-Gate-Token")}))
@@ -307,7 +325,11 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 study_id,
                 "retry:" + arm_ref,
                 idempotency_key,
-                lambda: service.study_orchestrator.retry_arm(study_id, arm_ref, expected_version=expected, actor_name=actor),
+                lambda: (
+                    service.study_scheduler.retry_and_advance(study_id, arm_ref, expected_version=expected, actor_name=actor)
+                    if getattr(service, "study_scheduler", None) is not None
+                    else service.study_orchestrator.retry_arm(study_id, arm_ref, expected_version=expected, actor_name=actor)
+                ),
                 actor=actor,
                 request_fingerprint=_request_fingerprint({"if_match": expected, "arm_ref": arm_ref, "actor": actor}),
             )
@@ -325,6 +347,14 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
     ) -> dict[str, Any]:
         try:
             _require_study_control(service, study_id, request, action="skip")
+            if getattr(service, "study_scheduler", None) is not None:
+                return service.study_scheduler.skip_and_advance(
+                    study_id,
+                    arm_ref,
+                    expected_version=_if_match(if_match),
+                    reason=str(_json_body(body).get("reason") or ""),
+                    actor_name=_parse_actor(x_actor),
+                )
             return service.study_orchestrator.skip_arm(
                 study_id,
                 arm_ref,
@@ -365,7 +395,7 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
         try:
             _require_study_control(service, study_id, request, action="record waivers on")
             data = _json_body(body)
-            return service.study_orchestrator.record_waiver(
+            out = service.study_orchestrator.record_waiver(
                 study_id,
                 arm_ref=data.get("arm_ref"),
                 waiver_code=str(data.get("waiver_code") or ""),
@@ -374,6 +404,10 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
                 auto_resume=bool(data.get("auto_resume", False)),
                 expected_version=_if_match(if_match),
             )
+            if bool(data.get("auto_resume", False)) and out.get("auto_resumed") and getattr(service, "study_scheduler", None) is not None:
+                service.study_scheduler.advance_study(study_id, trigger="waiver_auto_resume")
+                out["study"] = service.study_repo.get_study(study_id).study.to_dict()
+            return out
         except Exception as exc:
             _fail(exc)
 
@@ -440,12 +474,18 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
             _require_study_control(service, study_id, request, action="assemble finals for")
             expected = _if_match(if_match)
             actor = _parse_actor(x_actor)
+            def do_finals() -> dict[str, Any]:
+                out = service.study_service.assemble_finals(study_id, expected_version=expected, actor_name=actor)
+                if getattr(service, "study_scheduler", None) is not None:
+                    service.study_scheduler.advance_study(study_id, trigger="finals_assembled")
+                return out
+
             return _run_job(
                 service,
                 study_id,
                 "finals",
                 idempotency_key,
-                lambda: service.study_service.assemble_finals(study_id, expected_version=expected, actor_name=actor),
+                do_finals,
                 actor=actor,
                 request_fingerprint=_request_fingerprint({"if_match": expected, "actor": actor}),
             )

@@ -17,7 +17,15 @@ except ImportError:  # pragma: no cover
 
 from inferbench.domain.models import ErrorEnvelope, ErrorLayer
 from inferbench.domain.study import ParetoAxisSpec, new_study_id
-from inferbench.ports.errors import LeaseConflictError, NodeDrainingError, OptimisticLockError
+from inferbench.ports.errors import (
+    EndpointUnreachableError,
+    ImportedStudyReadonlyError,
+    InvalidPreflightEndpointError,
+    LeaseConflictError,
+    NodeDrainingError,
+    OptimisticLockError,
+    ParamDriftError,
+)
 
 _JOB_LOCK = threading.RLock()
 
@@ -46,10 +54,24 @@ def _lease_ttl(raw: str | None) -> int | None:
 def _fail(exc: Exception) -> Any:
     from fastapi import HTTPException
 
+    extra_fields: dict[str, Any] = {}
     if isinstance(exc, HTTPException):
         raise exc
     if isinstance(exc, KeyError):
         status, code = 404, "NOT_FOUND"
+    elif isinstance(exc, ImportedStudyReadonlyError):
+        status, code = 409, "IMPORTED_STUDY_READONLY"
+    elif isinstance(exc, ParamDriftError):
+        status, code = 409, "PREFLIGHT_PARAM_DRIFT"
+        extra_fields = {
+            "param_diff": exc.param_diff,
+            "observed_fingerprint": exc.observed_fingerprint,
+            "expected_fingerprint": exc.expected_fingerprint,
+        }
+    elif isinstance(exc, EndpointUnreachableError):
+        status, code = 503, "NODE_UNAVAILABLE"
+    elif isinstance(exc, InvalidPreflightEndpointError):
+        status, code = 422, "INVALID_ENDPOINT"
     elif isinstance(exc, PermissionError):
         status, code = 403, "FORBIDDEN"
     elif isinstance(exc, NodeDrainingError):
@@ -93,7 +115,10 @@ def _fail(exc: Exception) -> Any:
         hint="refresh resource_version and inspect current Study state",
         trace_id="study-" + uuid.uuid4().hex[:12],
     )
-    raise HTTPException(status_code=status, detail=envelope.to_dict()) from exc
+    detail = envelope.to_dict()
+    if extra_fields:
+        detail.update(extra_fields)
+    raise HTTPException(status_code=status, detail=detail) from exc
 
 
 def _json_body(body: Any) -> dict[str, Any]:
@@ -208,10 +233,15 @@ def _run_job(
 
 
 def _require_study_control(service: Any, study_id: str, request: Request, *, action: str) -> None:
+    # Check imported read-only origin BEFORE admin bypass so even admins get 409.
+    bundle = service.study_repo.get_study(study_id)
+    if str(getattr(bundle.study, "origin", "local") or "local") == "imported":
+        raise ImportedStudyReadonlyError(
+            f"Imported study {study_id} is read-only for offline analysis and cannot be modified"
+        )
     principal = getattr(request.state, "principal", None)
     if principal is None or getattr(principal, "is_admin", False):
         return
-    bundle = service.study_repo.get_study(study_id)
     owner = str(bundle.study.owner_name or "").strip()
     caller = str(getattr(principal, "name", "") or "").strip()
     if owner and caller and hmac.compare_digest(owner.encode("utf-8"), caller.encode("utf-8")):
