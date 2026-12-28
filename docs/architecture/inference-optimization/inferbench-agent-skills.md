@@ -156,7 +156,7 @@ inferbench-operator（Agent-First 主控编排）
 | `activate_mirror_batch` | `POST /v1/mirrors/batches/{batch_id}/activate` | 本人/管理员 | `inferbench-operator` |
 | `delete_mirror_batch` | `DELETE /v1/mirrors/batches/{batch_id}` | 本人/管理员 | `inferbench-operator` |
 | `query_mirror_instance_metrics` | `GET /v1/mirrors/batches/{batch_id}/metrics/instances` | 个人 Token | `inferbench-analysis` |
-| `query_mirror_instance_series` | `GET /v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series` | 个人 Token | `inferbench-analysis` |
+| `query_mirror_instance_series` | `GET /v1/mirrors/batches/{batch_id}/metrics/instances/series` | 个人 Token | `inferbench-analysis` |
 | `list_services` | `GET /v1/services` | 个人 Token | `inferbench-topology` |
 | `get_service` | `GET /v1/services/{service_id}` | 个人 Token | `inferbench-topology` |
 | `create_service` | `POST /v1/services` | 管理员 | `inferbench-topology` |

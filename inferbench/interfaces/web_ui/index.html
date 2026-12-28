@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261228r8" />
+  <link rel="stylesheet" href="./styles.css?v=20261228r9" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -2501,40 +2501,41 @@
               <div class="offline-pane-toolbar">
                 <div class="offline-pane-heading">
                   <h3>分实例性能指标宽表</h3>
-                  <span class="offline-pane-sub">点击行首展开按钮可查看输出吞吐、TTFT 与 KV Cache 历史曲线</span>
+                  <span class="offline-pane-sub">点击行首展开按钮可查看输出吞吐、TTFT、TPOT 与 KV Cache 历史曲线</span>
                 </div>
                 <div class="offline-metrics-filters">
                   <input id="offline-metrics-q" type="search" placeholder="按实例 / 服务 / 节点筛选…" />
                   <select id="offline-metrics-sort" aria-label="排序指标">
                     <option value="output_tok_s_avg" selected>按平均输出吞吐排序</option>
-                    <option value="ttft_p95_ms">按 TTFT P95 排序</option>
-                    <option value="tpot_p95_ms">按 TPOT P95 排序</option>
+                    <option value="ttft_p95_ms">按 TTFT 延迟排序</option>
+                    <option value="tpot_p95_ms">按 TPOT 延迟排序</option>
                     <option value="kv_cache_pct_peak">按 KV Cache 峰值排序</option>
                     <option value="hbm_pct_peak">按 HBM 峰值排序</option>
                     <option value="retracted_delta">按 Retracted 增量排序</option>
                   </select>
                 </div>
               </div>
+              <div id="offline-metrics-coverage-bar" class="offline-coverage-bar" hidden role="status"></div>
               <div class="ledger-table-wrap">
                 <table class="ledger-table off-data-table offline-metrics-table">
                   <colgroup>
                     <col style="width:7%" />
                     <col style="width:22%" />
-                    <col style="width:16%" />
-                    <col style="width:13%" />
-                    <col style="width:10%" />
-                    <col style="width:10%" />
+                    <col style="width:15%" />
+                    <col style="width:12%" />
+                    <col style="width:11%" />
+                    <col style="width:11%" />
                     <col style="width:11%" />
                     <col style="width:11%" />
                   </colgroup>
                   <thead>
                     <tr>
-                      <th><span class="off-th-tip" title="展开查看该实例的吞吐、TTFT 与 KV Cache 历史时序曲线">曲线</span></th>
+                      <th><span class="off-th-tip" title="展开查看该实例的吞吐、TTFT、TPOT 与 KV Cache 历史时序曲线">曲线</span></th>
                       <th><span class="off-th-tip" title="推理实例 ID 与所属逻辑服务">实例</span></th>
                       <th><span class="off-th-tip" title="宿主机节点 ID 与实例角色（Prefill / Decode / Unified）">节点</span></th>
                       <th><span class="off-th-tip" title="窗口内平均输出吞吐（output_tok_s_avg，单位 tok/s），柱条按当前页最大值归一化">吞吐</span></th>
-                      <th><span class="off-th-tip" title="首字延迟 P95（ttft_p95_ms，单位 ms）；<200ms 正常 / ≥200ms 偏高 / ≥800ms 告警">TTFT</span></th>
-                      <th><span class="off-th-tip" title="每 Token 生成延迟 P95（tpot_p95_ms，单位 ms）；<30ms 正常 / ≥30ms 偏高 / ≥60ms 告警">TPOT</span></th>
+                      <th><span class="off-th-tip" title="首字延迟（优先压测实测 P95，其次回退引擎直方图窗口 P95 或窗口均值，带口径角标；<200ms 正常 / ≥200ms 偏高 / ≥800ms 告警）">TTFT</span></th>
+                      <th><span class="off-th-tip" title="每 Token 生成延迟（优先压测实测 P95，其次回退引擎直方图窗口 P95 或窗口均值，带口径角标；<30ms 正常 / ≥30ms 偏高 / ≥60ms 告警）">TPOT</span></th>
                       <th><span class="off-th-tip" title="KV Cache 占用峰值（kv_cache_pct_peak，单位 %）">KV</span></th>
                       <th><span class="off-th-tip" title="显存 HBM 占用峰值（hbm_pct_peak，单位 %）">HBM</span></th>
                     </tr>
@@ -3596,9 +3597,9 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261228r4"></script>
   <script src="./app-runs.js?v=20261228r2"></script>
-  <script src="./app-offline.js?v=20261228r3"></script>
-  <script src="./app-offline-metrics.js?v=20261228r2"></script>
-  <script src="./app-offline-readonly.js?v=20261228r2"></script>
+  <script src="./app-offline.js?v=20261228r4"></script>
+  <script src="./app-offline-metrics.js?v=20261228r3"></script>
+  <script src="./app-offline-readonly.js?v=20261228r3"></script>
   <script src="./app-offline-nodes.js?v=20261228r2"></script>
   <script src="./app-offline-services.js?v=20261228r2"></script>
   <script src="./app-offline-topology.js?v=20261228r3"></script>

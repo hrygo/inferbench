@@ -719,6 +719,10 @@ class TelemetrySample:
     engine_spec_accept_length: float | None = None
     engine_spec_accept_rate: float | None = None
     engine_kv_transfer_time_avg_ms: float | None = None
+    engine_ttft_sum_s: float | None = None
+    engine_ttft_count: int | None = None
+    engine_tpot_sum_s: float | None = None
+    engine_tpot_count: int | None = None
     collector_status: str = "ok"
     collector_error: str = ""
     cards: tuple[CardTelemetry, ...] = ()
@@ -745,6 +749,12 @@ class TelemetrySample:
             values["node_id"] = str(values["node_id"])
         if "vendor" in values:
             values["vendor"] = Vendor(str(values["vendor"]))
+        for fkey in ("engine_ttft_sum_s", "engine_tpot_sum_s"):
+            if fkey in values and values[fkey] is not None:
+                values[fkey] = float(values[fkey])
+        for ikey in ("engine_ttft_count", "engine_tpot_count"):
+            if ikey in values and values[ikey] is not None:
+                values[ikey] = int(values[ikey])
         raw_cards = values.get("cards")
         if raw_cards is not None:
             parsed_cards: list[CardTelemetry] = []

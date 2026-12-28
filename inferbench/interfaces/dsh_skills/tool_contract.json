@@ -1119,9 +1119,10 @@
     {
       "name": "query_mirror_instance_series",
       "method": "GET",
-      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series",
+      "path": "/v1/mirrors/batches/{batch_id}/metrics/instances/series",
       "skill": "inferbench-analysis",
       "query_params": {
+        "instance_id": "required instance ID (supports K8s slash IDs)",
         "service_id": "optional",
         "node_id": "optional",
         "role": "optional",

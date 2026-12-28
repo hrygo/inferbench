@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, TypeVar
-from urllib.parse import quote as _url_quote
 
+from inferbench.adapters.storage._mirror_ro_pool import MirrorReadOnlyConnPool
 from inferbench.adapters.storage.offline_snapshot_diff import compute_snapshot_diff
 from inferbench.domain.fleet_snapshot import ns_to_iso
 from inferbench.ports.fleet_snapshot import OfflineSnapshotNotFoundError
@@ -23,6 +23,7 @@ INSTANCE_METRICS_SORT_WHITELIST: frozenset[str] = frozenset(
     {
         "hbm_pct_peak", "input_tok_s_avg", "output_tok_s_avg", "output_tok_s_peak",
         "output_tok_s_per_gpu_avg", "spec_accept_rate", "ttft_p95_ms", "tpot_p95_ms",
+        "engine_ttft_win_p95_ms", "engine_tpot_win_p95_ms",
         "engine_ttft_win_avg_ms", "engine_tpot_win_avg_ms", "generation_tokens_total",
         "kv_cache_pct_peak", "retracted_delta",
     }
@@ -42,7 +43,7 @@ _WINDOW_SEC_MAP = {
     "90d": 90 * 86400,
 }
 
-_MIRROR_DDL = """
+_MIRROR_TABLES_DDL = """
 CREATE TABLE mirror_meta (key TEXT PRIMARY KEY, value_json TEXT NOT NULL);
 CREATE TABLE mirror_nodes (node_id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_node_runtime_snapshot (node_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL DEFAULT 0, payload_json TEXT NOT NULL);
@@ -59,10 +60,6 @@ CREATE TABLE mirror_service_telemetry_snapshot (service_id TEXT PRIMARY KEY, pay
 CREATE TABLE mirror_highlight_windows (window_id TEXT PRIMARY KEY, start_ts_ns INTEGER NOT NULL, end_ts_ns INTEGER NOT NULL, payload_json TEXT NOT NULL);
 CREATE TABLE mirror_observability_events (event_id TEXT PRIMARY KEY, ts_ns INTEGER NOT NULL, severity TEXT NOT NULL DEFAULT 'info', node_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
 CREATE TABLE mirror_linked_experiments (record_key TEXT PRIMARY KEY, experiment_id TEXT NOT NULL, run_id TEXT NOT NULL DEFAULT '', payload_json TEXT NOT NULL);
-CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
-CREATE INDEX idx_m_events_node_ts ON mirror_observability_events(node_id, ts_ns DESC);
-CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
-CREATE INDEX idx_m_topo_chg_node_ts ON mirror_topology_changes(node_id, ts DESC);
 CREATE TABLE mirror_instance_metrics_summary (
     service_id TEXT NOT NULL DEFAULT '',
     service_name TEXT NOT NULL DEFAULT '',
@@ -93,6 +90,8 @@ CREATE TABLE mirror_instance_metrics_summary (
     ttft_p50_ms REAL,
     ttft_p95_ms REAL,
     tpot_p95_ms REAL,
+    engine_ttft_win_p95_ms REAL,
+    engine_tpot_win_p95_ms REAL,
     engine_ttft_win_avg_ms REAL,
     engine_tpot_win_avg_ms REAL,
     engine_prefill_time_avg_ms REAL,
@@ -100,11 +99,40 @@ CREATE TABLE mirror_instance_metrics_summary (
     retracted_delta INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (service_id, instance_id, node_id, role)
 );
-CREATE INDEX idx_m_inst_metrics_service ON mirror_instance_metrics_summary(service_id, role);
+CREATE TABLE mirror_instance_metrics_series (
+    instance_id TEXT NOT NULL,
+    ts_ns INTEGER NOT NULL,
+    service_id TEXT NOT NULL DEFAULT '',
+    node_id TEXT NOT NULL DEFAULT '',
+    role TEXT NOT NULL DEFAULT 'unified',
+    output_tok_s REAL,
+    output_tok_s_per_gpu REAL,
+    ttft_p95_ms REAL,
+    tpot_p95_ms REAL,
+    engine_ttft_win_p95_ms REAL,
+    engine_tpot_win_p95_ms REAL,
+    engine_ttft_win_avg_ms REAL,
+    engine_tpot_win_avg_ms REAL,
+    inst_hbm_peak_pct REAL,
+    engine_kv_cache_usage_pct REAL,
+    PRIMARY KEY (instance_id, ts_ns, service_id, node_id, role)
+) WITHOUT ROWID;
 """
 
+_MIRROR_INDEXES_DDL = """
+CREATE INDEX idx_m_events_ts ON mirror_observability_events(ts_ns DESC);
+CREATE INDEX idx_m_events_node_ts ON mirror_observability_events(node_id, ts_ns DESC);
+CREATE INDEX idx_m_topo_chg_ts ON mirror_topology_changes(ts DESC);
+CREATE INDEX idx_m_topo_chg_node_ts ON mirror_topology_changes(node_id, ts DESC);
+CREATE INDEX idx_m_inst_metrics_service ON mirror_instance_metrics_summary(service_id, role);
+CREATE INDEX idx_m_inst_metrics_out_tps ON mirror_instance_metrics_summary(output_tok_s_avg DESC, instance_id ASC);
+CREATE INDEX idx_m_inst_metrics_hbm_peak ON mirror_instance_metrics_summary(hbm_pct_peak DESC, instance_id ASC);
+"""
+
+_MIRROR_DDL = _MIRROR_TABLES_DDL + "\n" + _MIRROR_INDEXES_DDL
+
 _T = TypeVar("_T")
-_INSERT_BATCH_SIZE = 2000
+_INSERT_BATCH_SIZE = 5000
 
 
 def _iter_batches(items: Iterable[_T], batch_size: int = _INSERT_BATCH_SIZE) -> Iterator[list[_T]]:
@@ -150,10 +178,14 @@ class SqliteOfflineSnapshotStore:
         self._mirrors_root.mkdir(parents=True, exist_ok=True)
         self._lock = threading.RLock()
         self._meta_cache: dict[str, dict[str, Any]] = {}
+        self._ro_pool = MirrorReadOnlyConnPool()
 
     @property
     def mirrors_root(self) -> Path:
         return self._mirrors_root
+
+    def close(self) -> None:
+        self._ro_pool.close_all()
 
     @contextmanager
     def _catalog_conn(self, *, write: bool = False) -> Iterator[sqlite3.Connection]:
@@ -176,14 +208,10 @@ class SqliteOfflineSnapshotStore:
         if not db_path.is_relative_to(self._mirrors_root) or not db_path.is_file():
             with self._lock:
                 self._meta_cache.pop(snapshot_id, None)
+            self._ro_pool.evict(snapshot_id)
             raise OfflineSnapshotNotFoundError(f"Offline snapshot mirror DB missing: {snapshot_id}")
-        uri = f"file:{_url_quote(db_path.as_posix(), safe='/:')}?mode=ro"
-        conn = sqlite3.connect(uri, uri=True, timeout=15.0, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        try:
+        with self._ro_pool.acquire(snapshot_id, db_path) as conn:
             yield conn, meta
-        finally:
-            conn.close()
 
     @staticmethod
     def _query_sampled_rows(
@@ -195,7 +223,7 @@ class SqliteOfflineSnapshotStore:
         params: Sequence[Any],
         limit: int,
     ) -> tuple[int, list[sqlite3.Row]]:
-        """Fetch at most ~2*limit rows from SQLite via ROW_NUMBER() stride sampling, then finalize downsample."""
+        """Stream-sample at most `limit` uniformly spaced rows in O(limit) memory without temp windowing."""
         cnt_row = conn.execute(f"SELECT COUNT(*) AS cnt FROM {table} WHERE {where_sql}", params).fetchone()
         total = int(cnt_row["cnt"] or 0) if cnt_row is not None else 0
         if total == 0:
@@ -213,18 +241,36 @@ class SqliteOfflineSnapshotStore:
                 params,
             ).fetchall()
             return total, list(rows)
-        stride = max(1, (total - 1) // (cap - 1))
-        rows = conn.execute(
-            f"WITH numbered AS ("
-            f"  SELECT *, ROW_NUMBER() OVER (ORDER BY {order_col} ASC) AS _ib_rn "
-            f"  FROM {table} WHERE {where_sql}"
-            f") "
-            f"SELECT * FROM numbered "
-            f"WHERE _ib_rn = 1 OR _ib_rn = ? OR ((_ib_rn - 1) % ? = 0) "
-            f"ORDER BY _ib_rn ASC",
-            [*params, total, stride],
-        ).fetchall()
-        return total, _downsample(rows, cap)
+        step = (total - 1) / (cap - 1)
+        targets = [int(round(i * step)) for i in range(cap)]
+        sampled: list[sqlite3.Row] = []
+        t_idx = 0
+        n_targets = len(targets)
+        next_target = targets[0]
+        cur = conn.execute(
+            f"SELECT * FROM {table} WHERE {where_sql} ORDER BY {order_col} ASC",
+            params,
+        )
+        try:
+            row_idx = 0
+            while t_idx < n_targets:
+                chunk = cur.fetchmany(1024)
+                if not chunk:
+                    break
+                for row in chunk:
+                    if row_idx == next_target:
+                        sampled.append(row)
+                        t_idx += 1
+                        while t_idx < n_targets and targets[t_idx] == row_idx:
+                            sampled.append(row)
+                            t_idx += 1
+                        if t_idx >= n_targets:
+                            break
+                        next_target = targets[t_idx]
+                    row_idx += 1
+        finally:
+            cur.close()
+        return total, sampled
 
     def _row_to_meta(self, row: sqlite3.Row) -> dict[str, Any]:
         keys = set(row.keys())
@@ -232,6 +278,11 @@ class SqliteOfflineSnapshotStore:
         sid = str(row["snapshot_id"])
         display_name = str(row["display_name"])
         captured_at = str(row["captured_at"])
+        raw_cov = stats.get("metrics_coverage") if isinstance(stats, Mapping) else None
+        if not isinstance(raw_cov, Mapping) and isinstance(stats, Mapping):
+            sub_summary = stats.get("summary")
+            if isinstance(sub_summary, Mapping) and isinstance(sub_summary.get("metrics_coverage"), Mapping):
+                raw_cov = sub_summary.get("metrics_coverage")
         return {
             "snapshot_id": sid,
             "batch_id": sid,
@@ -256,6 +307,7 @@ class SqliteOfflineSnapshotStore:
             "stats": stats,
             "summary": stats,
             "counts": stats,
+            "metrics_coverage": dict(raw_cov) if isinstance(raw_cov, Mapping) else None,
             "archive_sha256": str(row["archive_sha256"]),
             "source_filename": str(row["source_filename"]),
             "filename": str(row["source_filename"]),
@@ -349,7 +401,7 @@ class SqliteOfflineSnapshotStore:
         direction = direction.strip().lower()
         if col not in INSTANCE_METRICS_SORT_WHITELIST or direction not in ("asc", "desc"):
             raise ValueError(f"Invalid sort specification: {sort_raw}")
-        order_sql = f"{col} {'ASC' if direction == 'asc' else 'DESC'} NULLS LAST, instance_id ASC"
+        dir_sql = "ASC" if direction == "asc" else "DESC"
         clauses = ["1 = 1"]
         params: list[Any] = []
         if service_id:
@@ -368,6 +420,26 @@ class SqliteOfflineSnapshotStore:
         where = " AND ".join(clauses)
         offset = (safe_page - 1) * page_size
         with self._mirror_ro_conn(snapshot_id) as (conn, _meta):
+            summary_cols = {
+                str(r[1]) for r in conn.execute("PRAGMA table_info(mirror_instance_metrics_summary)").fetchall()
+            }
+            if col == "ttft_p95_ms":
+                sort_expr = (
+                    "COALESCE(ttft_p95_ms, engine_ttft_win_p95_ms, engine_ttft_win_avg_ms)"
+                    if "engine_ttft_win_p95_ms" in summary_cols
+                    else "COALESCE(ttft_p95_ms, engine_ttft_win_avg_ms)"
+                )
+            elif col == "tpot_p95_ms":
+                sort_expr = (
+                    "COALESCE(tpot_p95_ms, engine_tpot_win_p95_ms, engine_tpot_win_avg_ms)"
+                    if "engine_tpot_win_p95_ms" in summary_cols
+                    else "COALESCE(tpot_p95_ms, engine_tpot_win_avg_ms)"
+                )
+            elif col not in summary_cols:
+                sort_expr = "NULL"
+            else:
+                sort_expr = col
+            order_sql = f"CASE WHEN {sort_expr} IS NULL THEN 1 ELSE 0 END ASC, {sort_expr} {dir_sql}, instance_id ASC"
             total = int(
                 conn.execute(
                     f"SELECT COUNT(*) AS cnt FROM mirror_instance_metrics_summary WHERE {where}",
@@ -400,34 +472,110 @@ class SqliteOfflineSnapshotStore:
         to_ns: int | None = None,
         max_points: int = 300,
     ) -> dict[str, Any]:
-        from inferbench.adapters.export.cluster_metrics_io import query_series_from_wide_gz
+        from inferbench.adapters.export.cluster_metrics_io import (
+            downsample_instance_series,
+            query_series_from_wide_gz,
+        )
 
-        meta = self.get_snapshot(snapshot_id)
+        with self._mirror_ro_conn(snapshot_id) as (conn, meta):
+            manifest_row = conn.execute("SELECT value_json FROM mirror_meta WHERE key = 'manifest'").fetchone()
+            manifest_doc = _jloads(manifest_row["value_json"], {}) if manifest_row else {}
+            has_series_tbl = (
+                conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='mirror_instance_metrics_series'"
+                ).fetchone()
+                is not None
+            )
+            if has_series_tbl:
+                series_populated = bool(manifest_doc.get("has_wide_series")) or (
+                    conn.execute("SELECT 1 FROM mirror_instance_metrics_series LIMIT 1").fetchone() is not None
+                )
+                if series_populated:
+                    clauses = ["instance_id = ?"]
+                    params: list[Any] = [instance_id]
+                    if from_ns is not None:
+                        clauses.append("ts_ns >= ?")
+                        params.append(int(from_ns))
+                    if to_ns is not None:
+                        clauses.append("ts_ns <= ?")
+                        params.append(int(to_ns))
+                    if service_id:
+                        clauses.append("service_id = ?")
+                        params.append(service_id)
+                    if node_id:
+                        clauses.append("node_id = ?")
+                        params.append(node_id)
+                    if role:
+                        clauses.append("role = ?")
+                        params.append(role)
+                    rows = conn.execute(
+                        f"SELECT ts_ns, output_tok_s, output_tok_s_per_gpu, ttft_p95_ms, tpot_p95_ms, "
+                        f"engine_ttft_win_p95_ms, engine_tpot_win_p95_ms, engine_ttft_win_avg_ms, "
+                        f"engine_tpot_win_avg_ms, inst_hbm_peak_pct, engine_kv_cache_usage_pct "
+                        f"FROM mirror_instance_metrics_series WHERE {' AND '.join(clauses)} ORDER BY ts_ns ASC",
+                        tuple(params),
+                    ).fetchall()
+                    points = downsample_instance_series([dict(r) for r in rows], max_points=max_points)
+                    return {
+                        "batch_id": snapshot_id,
+                        "instance_id": instance_id,
+                        "service_id": service_id,
+                        "node_id": node_id,
+                        "role": role,
+                        "series_available": True,
+                        "unavailable_reason": None,
+                        "count": len(points),
+                        "points": points,
+                    }
+
         db_path = (self._state_dir / str(meta["db_relpath"])).resolve()
         snap_dir = db_path.parent
         candidates = [
             snap_dir / "metrics" / "instance_metrics_wide.jsonl.gz",
             snap_dir / "instance_metrics_wide.jsonl.gz",
         ]
-        wide_gz = next((p for p in candidates if p.is_file()), candidates[0])
-        points = query_series_from_wide_gz(
-            wide_gz,
-            instance_id=instance_id,
-            service_id=service_id,
-            node_id=node_id,
-            role=role,
-            from_ns=from_ns,
-            to_ns=to_ns,
-            max_points=max_points,
-        )
+        wide_gz = next((p for p in candidates if p.is_file()), None)
+        if wide_gz is not None:
+            points = query_series_from_wide_gz(
+                wide_gz,
+                instance_id=instance_id,
+                service_id=service_id,
+                node_id=node_id,
+                role=role,
+                from_ns=from_ns,
+                to_ns=to_ns,
+                max_points=max_points,
+            )
+            return {
+                "batch_id": snapshot_id,
+                "instance_id": instance_id,
+                "service_id": service_id,
+                "node_id": node_id,
+                "role": role,
+                "series_available": True,
+                "unavailable_reason": None,
+                "count": len(points),
+                "points": points,
+            }
+
+        profile_str = str(manifest_doc.get("profile") or meta.get("profile") or "").strip().lower()
+        scope_doc = manifest_doc.get("scope") if isinstance(manifest_doc.get("scope"), Mapping) else {}
+        if profile_str == "lightweight":
+            reason = "lightweight_profile"
+        elif isinstance(scope_doc, Mapping) and scope_doc.get("include_instance_wide_table") is False:
+            reason = "wide_table_excluded"
+        else:
+            reason = "wide_artifact_missing"
         return {
             "batch_id": snapshot_id,
             "instance_id": instance_id,
             "service_id": service_id,
             "node_id": node_id,
             "role": role,
-            "count": len(points),
-            "points": points,
+            "series_available": False,
+            "unavailable_reason": reason,
+            "count": 0,
+            "points": [],
         }
 
     def update_snapshot_meta(
@@ -454,6 +602,7 @@ class SqliteOfflineSnapshotStore:
         with self._lock, self._catalog_conn(write=True) as conn:
             conn.execute("DELETE FROM offline_snapshots WHERE snapshot_id = ?", (snapshot_id,))
             self._meta_cache.pop(snapshot_id, None)
+        self._ro_pool.evict(snapshot_id)
         if target_dir.is_relative_to(self._mirrors_root) and target_dir != self._mirrors_root and target_dir.exists():
             shutil.rmtree(target_dir, ignore_errors=False)
         return {"deleted": True, "snapshot_id": snapshot_id, "display_name": meta["display_name"]}
@@ -484,11 +633,14 @@ class SqliteOfflineSnapshotStore:
         linked_experiments: Sequence[Mapping[str, Any]],
         analysis_summary: Mapping[str, Any],
         instance_metrics_rows: Sequence[Mapping[str, Any]] = (),
+        wide_gz_path: Path | None = None,
         make_active: bool = False,
         display_name_override: str = "",
         source_cluster_override: str = "",
         notes: str = "",
     ) -> dict[str, Any]:
+        from inferbench.adapters.export.cluster_metrics_io import iter_series_tuples_from_wide_gz
+
         snap_dir = (self._mirrors_root / snapshot_id).resolve()
         if not snap_dir.is_relative_to(self._mirrors_root):
             raise ValueError(f"Unsafe snapshot_id path: {snapshot_id!r}")
@@ -498,17 +650,24 @@ class SqliteOfflineSnapshotStore:
         if tmp_db.exists():
             tmp_db.unlink()
 
+        has_wide = wide_gz_path is not None and Path(wide_gz_path).is_file()
+        manifest_to_store = {**dict(manifest), "has_wide_series": has_wide}
+
         conn = sqlite3.connect(str(tmp_db), timeout=30.0)
+        conn_closed = False
         try:
             conn.execute("PRAGMA page_size = 8192;")
-            conn.execute("PRAGMA journal_mode = DELETE;")
-            conn.execute("PRAGMA synchronous = NORMAL;")
-            conn.executescript(_MIRROR_DDL)
+            conn.execute("PRAGMA journal_mode = OFF;")
+            conn.execute("PRAGMA synchronous = OFF;")
+            conn.execute("PRAGMA locking_mode = EXCLUSIVE;")
+            conn.execute("PRAGMA temp_store = MEMORY;")
+            conn.execute("PRAGMA cache_size = -65536;")
+            conn.executescript(_MIRROR_TABLES_DDL)
             with conn:
                 conn.executemany(
                     "INSERT INTO mirror_meta(key, value_json) VALUES (?, ?)",
                     [
-                        ("manifest", _jdumps(dict(manifest))),
+                        ("manifest", _jdumps(manifest_to_store)),
                         ("analysis_summary", _jdumps(dict(analysis_summary))),
                     ],
                 )
@@ -686,9 +845,11 @@ class SqliteOfflineSnapshotStore:
                             input_tok_s_avg, input_tok_s_peak, output_tok_s_avg, output_tok_s_peak,
                             output_tok_s_per_gpu_avg, goodput_tok_s_per_gpu_avg, spec_accept_rate,
                             hbm_used_gib_peak, hbm_pct_avg, hbm_pct_peak, kv_cache_pct_peak,
-                            ttft_p50_ms, ttft_p95_ms, tpot_p95_ms, engine_ttft_win_avg_ms, engine_tpot_win_avg_ms,
+                            ttft_p50_ms, ttft_p95_ms, tpot_p95_ms,
+                            engine_ttft_win_p95_ms, engine_tpot_win_p95_ms,
+                            engine_ttft_win_avg_ms, engine_tpot_win_avg_ms,
                             engine_prefill_time_avg_ms, engine_decode_time_avg_ms, retracted_delta
-                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
                         [
                             (
                                 str(r.get("service_id", "")), str(r.get("service_name", "")),
@@ -703,20 +864,48 @@ class SqliteOfflineSnapshotStore:
                                 r.get("goodput_tok_s_per_gpu_avg"), r.get("spec_accept_rate"),
                                 r.get("hbm_used_gib_peak"), r.get("hbm_pct_avg"), r.get("hbm_pct_peak"),
                                 r.get("kv_cache_pct_peak"), r.get("ttft_p50_ms"), r.get("ttft_p95_ms"),
-                                r.get("tpot_p95_ms"), r.get("engine_ttft_win_avg_ms"), r.get("engine_tpot_win_avg_ms"),
+                                r.get("tpot_p95_ms"),
+                                r.get("engine_ttft_win_p95_ms"), r.get("engine_tpot_win_p95_ms"),
+                                r.get("engine_ttft_win_avg_ms"), r.get("engine_tpot_win_avg_ms"),
                                 r.get("engine_prefill_time_avg_ms"), r.get("engine_decode_time_avg_ms"),
                                 int(r.get("retracted_delta") or 0),
                             )
                             for r in instance_metrics_rows
                         ],
                     )
-        except Exception:
+                if has_wide and wide_gz_path is not None:
+                    series_sql = """INSERT OR REPLACE INTO mirror_instance_metrics_series (
+                        instance_id, service_id, node_id, role, ts_ns,
+                        output_tok_s, output_tok_s_per_gpu,
+                        ttft_p95_ms, engine_ttft_win_p95_ms, engine_ttft_win_avg_ms,
+                        tpot_p95_ms, engine_tpot_win_p95_ms, engine_tpot_win_avg_ms,
+                        inst_hbm_peak_pct, engine_kv_cache_usage_pct
+                    ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+                    for batch in _iter_batches(iter_series_tuples_from_wide_gz(Path(wide_gz_path))):
+                        conn.executemany(series_sql, batch)
+
+            conn.executescript(_MIRROR_INDEXES_DDL)
+            conn.execute("ANALYZE;")
+            conn.commit()
+            conn.execute("PRAGMA locking_mode = NORMAL;")
+            conn.execute("SELECT 1 FROM mirror_meta LIMIT 1;").fetchall()
             conn.close()
+            conn_closed = True
+        except Exception:
+            if not conn_closed:
+                conn.close()
+                conn_closed = True
             shutil.rmtree(snap_dir, ignore_errors=True)
             raise
         finally:
-            conn.close()
+            if not conn_closed:
+                conn.close()
 
+        fd = os.open(str(tmp_db), os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         os.replace(tmp_db, final_db)
         size_bytes = final_db.stat().st_size
         db_relpath = final_db.relative_to(self._state_dir).as_posix()
@@ -728,10 +917,14 @@ class SqliteOfflineSnapshotStore:
             or f"{source_cluster} · {str(manifest.get('generated_at') or now_iso)[:10]}"
         )
         counts = dict(manifest.get("counts") or {})
-        stats = {
+        stats: dict[str, Any] = {
             **counts,
             "summary": dict(analysis_summary),
         }
+        if isinstance(analysis_summary.get("metrics_coverage"), Mapping):
+            stats["metrics_coverage"] = dict(analysis_summary["metrics_coverage"])
+        elif isinstance(manifest.get("metrics_coverage"), Mapping):
+            stats["metrics_coverage"] = dict(manifest["metrics_coverage"])
         with self._lock, self._catalog_conn(write=True) as cconn:
             if make_active:
                 cconn.execute("UPDATE offline_snapshots SET is_active = 0 WHERE is_active = 1")

@@ -282,8 +282,33 @@ def build_mirrors_router(service: ControlPlaneService, *, auth_dependencies: lis
             )
         return data
 
-    @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series")
+    @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances/series")
     def query_mirror_instance_series(
+        batch_id: str,
+        instance_id: str = Query(..., min_length=1),
+        service_id: str | None = Query(default=None),
+        node_id: str | None = Query(default=None),
+        role: str | None = Query(default=None),
+        from_ns: int | None = Query(default=None),
+        to_ns: int | None = Query(default=None),
+        max_points: int = Query(default=300, ge=1, le=1000),
+    ) -> dict[str, Any]:
+        try:
+            return service.query_mirror_instance_series(
+                batch_id,
+                instance_id,
+                service_id=service_id,
+                node_id=node_id,
+                role=role,
+                from_ns=from_ns,
+                to_ns=to_ns,
+                max_points=max_points,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    @router.get("/v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id:path}/series")
+    def query_mirror_instance_series_compat(
         batch_id: str,
         instance_id: str,
         service_id: str | None = Query(default=None),

@@ -91,7 +91,7 @@ inferbench_mirror_<YYYYMMDD_HHMMSS>_<id8>.tar.gz
 | `POST /v1/mirrors/batches/{batch_id}/activate` | 切换当前激活批次（owner/admin） |
 | `DELETE /v1/mirrors/batches/{batch_id}` | 删除批次及只读台账副本（owner/admin） |
 | `GET /v1/mirrors/batches/{batch_id}/metrics/instances` | 分实例指标分页/排序/筛选/CSV；`page_size<=200`，排序列白名单 |
-| `GET /v1/mirrors/batches/{batch_id}/metrics/instances/{instance_id}/series` | 单实例时序曲线，`max_points<=1000` |
+| `GET /v1/mirrors/batches/{batch_id}/metrics/instances/series?instance_id=` | 单实例时序曲线（支持含 `/` 的 K8s 实例 ID，兼容 `/{instance_id:path}/series`），`max_points<=1000` |
 | `GET /v1/mirrors/compare?left=&right=` | 双批次只读差异对比 |
 | `GET /v1/mirrors/batches/{batch_id}/overview` | 批次只读总览与摘要 |
 | `GET /v1/mirrors/batches/{batch_id}/nodes` | 只读节点列表 |

@@ -38,6 +38,21 @@ class ImportMirrorBundleUseCase:
     ) -> MirrorStageResult:
         return self._importer.stage_stream(chunks, filename=filename)
 
+    def stage_file(
+        self,
+        source_path: Path,
+        *,
+        filename: str = "",
+        precomputed_sha256: str = "",
+        consume_source: bool = False,
+    ) -> MirrorStageResult:
+        return self._importer.stage_file(
+            source_path,
+            filename=filename,
+            precomputed_sha256=precomputed_sha256,
+            consume_source=consume_source,
+        )
+
     def delete_stage(self, staged_token: str) -> None:
         self._importer.delete_stage(staged_token)
 

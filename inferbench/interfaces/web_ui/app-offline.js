@@ -152,17 +152,15 @@ async function activateMirrorBatchById(batchId) {
   if (!batchId) return;
   try {
     await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId) + "/activate", { method: "POST" });
+    if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
     showToast("已切换活跃镜像批次：" + batchId, "ok");
     if (offlineState.staged) { offlineState.staged = null; renderStagedImportCard(); }
     if (state.offline) { state.offline.activeSnapshotId = String(batchId); state.offline.cache = {}; }
     Object.assign(offlineState.metrics, { batchId, page: 1, expanded: {}, seriesCache: {} });
-    if (typeof refreshAll === "function") await refreshAll();
-    await loadOfflineHistory();
-    if (typeof refreshOfflineReadonlyContext === "function") await refreshOfflineReadonlyContext();
+    await Promise.all([loadOfflineHistory(batchId), typeof refreshOfflineReadonlyContext === "function" ? refreshOfflineReadonlyContext() : null]);
+    if (typeof refreshAll === "function") void refreshAll();
     if (offlineState.tab === "import") setOfflineTab("history");
-  } catch (err) {
-    showToast("切换批次失败：" + friendlyError(err), "error");
-  }
+  } catch (err) { showToast("切换批次失败：" + friendlyError(err), "error"); }
 }
 function setOfflineTab(tabName) {
   const valid = ["export", "import", "history"];
@@ -554,14 +552,13 @@ async function commitStagedMirror() {
         conflict_policy: ($("offline-commit-policy") && $("offline-commit-policy").value) || "skip"
       })
     });
-    syncImportStepper(3);
-    offlineState.staged = null;
-    renderStagedImportCard();
+    if (typeof invalidateMirrorBatchesCache === "function") invalidateMirrorBatchesCache();
+    syncImportStepper(3); offlineState.staged = null; renderStagedImportCard();
     if (statusEl) statusEl.textContent = "导入完成，批次：" + (res.batch_id || "—");
     showToast("镜像导入成功：" + (res.batch_id || ""), "ok");
-    if (typeof refreshAll === "function") await refreshAll();
-    setOfflineBatchesDrawerOpen(false);
-    setOfflineTab("history");
+    if (res.batch_id) Object.assign(offlineState.metrics, { batchId: res.batch_id, page: 1, expanded: {}, seriesCache: {} });
+    if (typeof refreshAll === "function") void refreshAll();
+    setOfflineBatchesDrawerOpen(false); setOfflineTab("history");
   } catch (err) {
     if (statusEl) statusEl.textContent = "提交失败：" + friendlyError(err);
     showToast("提交失败：" + friendlyError(err), "error");
@@ -569,36 +566,29 @@ async function commitStagedMirror() {
   }
 }
 async function cancelStagedMirror() {
-  const st = offlineState.staged;
-  offlineState.staged = null;
-  renderStagedImportCard();
-  if (st && st.staged_token) {
-    try {
-      await fetchJson("/v1/mirrors/import/stage/" + encodeURIComponent(st.staged_token), { method: "DELETE" });
-    } catch (_err) {}
-  }
+  const st = offlineState.staged; offlineState.staged = null; renderStagedImportCard();
+  if (st && st.staged_token) { try { await fetchJson("/v1/mirrors/import/stage/" + encodeURIComponent(st.staged_token), { method: "DELETE" }); } catch (_err) {} }
 }
-async function loadOfflineHistory() {
+async function loadOfflineHistory(preferredBatchId) {
   try {
-    const [mirrorsResp, batchesResp] = await Promise.all([
-      fetchJson("/v1/mirrors?kind=all&limit=50"),
-      fetchJson("/v1/mirrors/batches?limit=50")
-    ]);
+    const activeHint = getActiveMirrorBatch();
+    const hintId = preferredBatchId || (activeHint && activeHint.batch_id) || offlineState.metrics.batchId || "";
+    if (hintId && hintId !== offlineState.metrics.batchId) Object.assign(offlineState.metrics, { batchId: hintId, page: 1, expanded: {}, seriesCache: {} });
+    const fetchBatches = typeof fetchMirrorBatchesShared === "function" ? fetchMirrorBatchesShared() : fetchJson("/v1/mirrors/batches?limit=50");
+    const [mirrorsResp, batchesResp] = await Promise.all([fetchJson("/v1/mirrors?kind=all&limit=50"), fetchBatches, hintId ? loadInstanceMetrics() : null]);
     offlineState.mirrors = (mirrorsResp && Array.isArray(mirrorsResp.items)) ? mirrorsResp.items : [];
     offlineState.batches = (batchesResp && Array.isArray(batchesResp.items)) ? batchesResp.items : [];
-    renderMirrorBanner();
-    renderOfflineBatchesList();
+    renderMirrorBanner(); renderOfflineBatchesList();
     const active = getActiveMirrorBatch();
-    const targetBatch = (active && active.batch_id) || (offlineState.batches[0] && offlineState.batches[0].batch_id) || "";
-    if (targetBatch !== offlineState.metrics.batchId) {
-      Object.assign(offlineState.metrics, { batchId: targetBatch, page: 1, expanded: {}, seriesCache: {} });
-    }
-    if (targetBatch) {
-      await loadInstanceMetrics();
-    } else {
-      Object.assign(offlineState.metrics, { batchId: "", items: [], total: 0, expanded: {}, seriesCache: {} });
+    const liveAct = offlineState.batches.find((b) => b && b.is_active);
+    const targetBatch = preferredBatchId || (liveAct && liveAct.batch_id) || (active && active.batch_id) || (offlineState.batches[0] && offlineState.batches[0].batch_id) || "";
+    if (!targetBatch) {
+      Object.assign(offlineState.metrics, { batchId: "", items: [], total: 0, loading: false, expanded: {}, seriesCache: {} });
       renderInstanceMetricsTable();
-    }
+    } else if (targetBatch !== hintId) {
+      Object.assign(offlineState.metrics, { batchId: targetBatch, page: 1, expanded: {}, seriesCache: {} });
+      await loadInstanceMetrics();
+    } else if (typeof renderMetricsCoverageBanner === "function") { renderMetricsCoverageBanner(); }
   } catch (err) {
     const listEl = $("offline-batches-list");
     if (listEl) listEl.innerHTML = '<p class="empty-note">加载批次历史失败：' + esc(friendlyError(err)) + '</p>';
@@ -606,31 +596,22 @@ async function loadOfflineHistory() {
 }
 async function loadInstanceMetrics() {
   const m = offlineState.metrics;
-  if (!m.batchId) {
-    m.items = [];
-    m.total = 0;
-    renderInstanceMetricsTable();
-    return;
-  }
+  if (!m.batchId) { m.items = []; m.total = 0; m.loading = false; renderInstanceMetricsTable(); return; }
   const reqSeq = (offlineState.metricsReqSeq = (offlineState.metricsReqSeq || 0) + 1);
-  const qs = new URLSearchParams({
-    sort_by: m.sortBy,
-    sort_dir: m.sortDir,
-    page: String(m.page),
-    page_size: String(m.pageSize)
-  });
+  m.loading = true; renderInstanceMetricsTable();
+  const qs = new URLSearchParams({ sort_by: m.sortBy, sort_dir: m.sortDir, page: String(m.page), page_size: String(m.pageSize) });
   if (m.q) qs.set("q", m.q);
   if (m.role) qs.set("role", m.role);
   try {
     const data = await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(m.batchId) + "/metrics/instances?" + qs.toString());
     if (reqSeq !== offlineState.metricsReqSeq) return;
-    m.items = Array.isArray(data.items) ? data.items : [];
-    m.total = Number(data.total || m.items.length || 0);
-    renderInstanceMetricsTable();
+    m.loading = false; m.items = Array.isArray(data.items) ? data.items : [];
+    m.total = Number(data.total || m.items.length || 0); renderInstanceMetricsTable();
   } catch (err) {
     if (reqSeq !== offlineState.metricsReqSeq) return;
+    m.loading = false;
     const tbody = $("offline-instance-tbody");
-    if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>';
+    if (tbody) { tbody.classList.remove("is-loading"); tbody.innerHTML = '<tr><td colspan="8" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>'; }
   }
 }
 function wireOfflineMirrorEvents() {

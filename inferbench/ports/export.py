@@ -258,6 +258,15 @@ class MirrorImporterPort(Protocol):
         filename: str,
     ) -> MirrorStageResult: ...
 
+    def stage_file(
+        self,
+        source_path: Path,
+        *,
+        filename: str = "",
+        precomputed_sha256: str = "",
+        consume_source: bool = False,
+    ) -> MirrorStageResult: ...
+
     def commit_staged(
         self,
         staged_token: str,

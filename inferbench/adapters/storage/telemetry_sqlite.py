@@ -76,6 +76,10 @@ class SqliteTelemetryStore:
         with self._write_lock, self._connect() as conn:
             conn.executescript(ddl)
             self._ensure_column(conn, "node_telemetry_raw", "engine_generation_tokens_total", "INTEGER")
+            self._ensure_column(conn, "node_telemetry_raw", "engine_ttft_sum_s", "REAL")
+            self._ensure_column(conn, "node_telemetry_raw", "engine_ttft_count", "INTEGER")
+            self._ensure_column(conn, "node_telemetry_raw", "engine_tpot_sum_s", "REAL")
+            self._ensure_column(conn, "node_telemetry_raw", "engine_tpot_count", "INTEGER")
             self._ensure_column(conn, "node_telemetry_raw", "per_instance_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "node_telemetry_rollup", "engine_prompt_tokens_delta", "INTEGER")
             self._ensure_column(conn, "node_telemetry_rollup", "engine_generation_tokens_delta", "INTEGER")
@@ -152,6 +156,10 @@ class SqliteTelemetryStore:
                     sample.engine_queue_time_avg_ms,
                     sample.engine_prefill_time_avg_ms,
                     sample.engine_decode_time_avg_ms,
+                    sample.engine_ttft_sum_s,
+                    sample.engine_ttft_count,
+                    sample.engine_tpot_sum_s,
+                    sample.engine_tpot_count,
                     sample.collector_status or "ok",
                     sample.collector_error or "",
                     cards_json,
@@ -175,6 +183,7 @@ class SqliteTelemetryStore:
                     engine_prompt_tokens_total, engine_generation_tokens_total, engine_cached_tokens_total,
                     engine_hicache_host_used_tokens, engine_hicache_load_back_tokens_total,
                     engine_queue_time_avg_ms, engine_prefill_time_avg_ms, engine_decode_time_avg_ms,
+                    engine_ttft_sum_s, engine_ttft_count, engine_tpot_sum_s, engine_tpot_count,
                     collector_status, collector_error, cards_json, per_instance_json
                 ) VALUES (
                     ?, ?, ?, ?, ?, ?, ?,
@@ -188,6 +197,7 @@ class SqliteTelemetryStore:
                     ?, ?, ?,
                     ?, ?,
                     ?, ?, ?,
+                    ?, ?, ?, ?,
                     ?, ?, ?, ?
                 )
                 ON CONFLICT(node_id, ts_ns) DO UPDATE SET
@@ -226,6 +236,10 @@ class SqliteTelemetryStore:
                     engine_queue_time_avg_ms = excluded.engine_queue_time_avg_ms,
                     engine_prefill_time_avg_ms = excluded.engine_prefill_time_avg_ms,
                     engine_decode_time_avg_ms = excluded.engine_decode_time_avg_ms,
+                    engine_ttft_sum_s = excluded.engine_ttft_sum_s,
+                    engine_ttft_count = excluded.engine_ttft_count,
+                    engine_tpot_sum_s = excluded.engine_tpot_sum_s,
+                    engine_tpot_count = excluded.engine_tpot_count,
                     collector_status = excluded.collector_status,
                     collector_error = excluded.collector_error,
                     cards_json = excluded.cards_json,
@@ -285,6 +299,10 @@ class SqliteTelemetryStore:
             "engine_queue_time_avg_ms": row["engine_queue_time_avg_ms"],
             "engine_prefill_time_avg_ms": row["engine_prefill_time_avg_ms"],
             "engine_decode_time_avg_ms": row["engine_decode_time_avg_ms"],
+            "engine_ttft_sum_s": row["engine_ttft_sum_s"] if "engine_ttft_sum_s" in row.keys() else None,
+            "engine_ttft_count": row["engine_ttft_count"] if "engine_ttft_count" in row.keys() else None,
+            "engine_tpot_sum_s": row["engine_tpot_sum_s"] if "engine_tpot_sum_s" in row.keys() else None,
+            "engine_tpot_count": row["engine_tpot_count"] if "engine_tpot_count" in row.keys() else None,
             "collector_status": row["collector_status"],
             "collector_error": row["collector_error"],
             "cards": _safe_json_loads(row["cards_json"], []),

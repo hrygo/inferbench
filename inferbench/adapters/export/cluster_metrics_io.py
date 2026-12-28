@@ -8,7 +8,7 @@ import io
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -45,12 +45,15 @@ SUMMARY_CSV_COLUMNS: tuple[str, ...] = (
     "ttft_p50_ms",
     "ttft_p95_ms",
     "tpot_p95_ms",
+    "engine_ttft_win_p95_ms",
+    "engine_tpot_win_p95_ms",
     "engine_ttft_win_avg_ms",
     "engine_tpot_win_avg_ms",
     "engine_prefill_time_avg_ms",
     "engine_decode_time_avg_ms",
     "retracted_delta",
 )
+
 
 def _safe_json(raw: Any, fallback: Any) -> Any:
     if raw is None:
@@ -61,6 +64,7 @@ def _safe_json(raw: Any, fallback: Any) -> Any:
         return json.loads(str(raw))
     except Exception:
         return fallback
+
 
 def write_summary_csv(path: Path, rows: Sequence[Mapping[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -100,7 +104,15 @@ def read_summary_csv(raw_bytes: bytes) -> list[dict[str, Any]]:
         for col in SUMMARY_CSV_COLUMNS:
             val = row.get(col)
             if val is None or val == "":
-                parsed[col] = "" if col in str_cols else (0 if col in ("card_count", "window_start_ns", "window_end_ns", "retracted_delta") else None)
+                parsed[col] = (
+                    ""
+                    if col in str_cols
+                    else (
+                        0
+                        if col in ("card_count", "window_start_ns", "window_end_ns", "retracted_delta")
+                        else None
+                    )
+                )
             elif col in str_cols:
                 parsed[col] = str(val)
             elif col in int_cols:
@@ -134,8 +146,20 @@ def downsample_instance_series(
         b_idx = min(cap - 1, int((int(pt["ts_ns"]) - t_min) / bucket_width))
         buckets[b_idx].append(pt)
 
-    max_fields = ("ttft_p95_ms", "tpot_p95_ms", "inst_hbm_peak_pct", "engine_kv_cache_usage_pct")
-    avg_fields = ("engine_ttft_win_avg_ms", "engine_tpot_win_avg_ms", "output_tok_s", "output_tok_s_per_gpu")
+    max_fields = (
+        "ttft_p95_ms",
+        "engine_ttft_win_p95_ms",
+        "tpot_p95_ms",
+        "engine_tpot_win_p95_ms",
+        "inst_hbm_peak_pct",
+        "engine_kv_cache_usage_pct",
+    )
+    avg_fields = (
+        "engine_ttft_win_avg_ms",
+        "engine_tpot_win_avg_ms",
+        "output_tok_s",
+        "output_tok_s_per_gpu",
+    )
 
     out: list[dict[str, Any]] = []
     for b_idx in sorted(buckets):
@@ -155,14 +179,53 @@ def _project_series_point(pt: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "ts_ns": int(pt.get("ts_ns") or 0),
         "ttft_p95_ms": _opt_float(pt.get("ttft_p95_ms")),
+        "engine_ttft_win_p95_ms": _opt_float(pt.get("engine_ttft_win_p95_ms")),
         "engine_ttft_win_avg_ms": _opt_float(pt.get("engine_ttft_win_avg_ms")),
         "tpot_p95_ms": _opt_float(pt.get("tpot_p95_ms")),
+        "engine_tpot_win_p95_ms": _opt_float(pt.get("engine_tpot_win_p95_ms")),
         "engine_tpot_win_avg_ms": _opt_float(pt.get("engine_tpot_win_avg_ms")),
         "inst_hbm_peak_pct": _opt_float(pt.get("inst_hbm_peak_pct")),
         "engine_kv_cache_usage_pct": _opt_float(pt.get("engine_kv_cache_usage_pct")),
         "output_tok_s": _opt_float(pt.get("output_tok_s")),
         "output_tok_s_per_gpu": _opt_float(pt.get("output_tok_s_per_gpu")),
     }
+
+
+def iter_series_tuples_from_wide_gz(wide_gz_path: Path) -> Iterator[tuple[Any, ...]]:
+    """Stream projected narrow series tuples from instance_metrics_wide.jsonl.gz for mirror.db clustering."""
+    if not wide_gz_path.is_file():
+        return
+    with gzip.open(wide_gz_path, mode="rt", encoding="utf-8") as fh:
+        for line in fh:
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, Mapping):
+                continue
+            inst_id = str(row.get("instance_id") or "")
+            ts_ns = int(row.get("ts_ns") or 0)
+            if not inst_id or ts_ns <= 0:
+                continue
+            yield (
+                inst_id,
+                str(row.get("service_id") or ""),
+                str(row.get("node_id") or ""),
+                str(row.get("role") or "unified"),
+                ts_ns,
+                _opt_float(row.get("output_tok_s")),
+                _opt_float(row.get("output_tok_s_per_gpu")),
+                _opt_float(row.get("ttft_p95_ms")),
+                _opt_float(row.get("engine_ttft_win_p95_ms")),
+                _opt_float(row.get("engine_ttft_win_avg_ms")),
+                _opt_float(row.get("tpot_p95_ms")),
+                _opt_float(row.get("engine_tpot_win_p95_ms")),
+                _opt_float(row.get("engine_tpot_win_avg_ms")),
+                _opt_float(row.get("inst_hbm_peak_pct")),
+                _opt_float(row.get("engine_kv_cache_usage_pct")),
+            )
 
 
 def query_series_from_wide_gz(
@@ -176,13 +239,22 @@ def query_series_from_wide_gz(
     to_ns: int | None = None,
     max_points: int = 300,
 ) -> list[dict[str, Any]]:
-    """Stream-scan instance_metrics_wide.jsonl.gz and downsample matching instance points."""
+    """Stream-scan instance_metrics_wide.jsonl.gz with JSON-encoded substring fast filter."""
     if not wide_gz_path.is_file():
         return []
+    # Pre-encode JSON string content of instance_id to skip 90%+ non-matching lines before json.loads.
+    needle = json.dumps(instance_id, ensure_ascii=False)[1:-1]
+    ascii_needle = json.dumps(instance_id, ensure_ascii=True)[1:-1]
+    check_identical = needle == ascii_needle
     matched: list[dict[str, Any]] = []
     with gzip.open(wide_gz_path, mode="rt", encoding="utf-8") as fh:
         for line in fh:
             if not line.strip():
+                continue
+            if check_identical:
+                if needle not in line:
+                    continue
+            elif needle not in line and ascii_needle not in line:
                 continue
             try:
                 row = json.loads(line)
@@ -203,6 +275,72 @@ def query_series_from_wide_gz(
                 continue
             matched.append(row)
     return downsample_instance_series(matched, max_points=max_points)
+
+
+def compute_metrics_coverage(
+    summary_rows: Sequence[Mapping[str, Any]],
+    *,
+    has_wide_series: bool,
+    profile: str = "standard",
+) -> dict[str, Any]:
+    """Compute zero-PII aggregate telemetry coverage counts for self-diagnosis UI banners."""
+    total = len(summary_rows)
+    throughput_cov = 0
+    client_p95_cov = 0
+    engine_p95_cov = 0
+    engine_avg_cov = 0
+    ttft_any = 0
+    tpot_any = 0
+    ttft_eng_p95 = 0
+    ttft_eng_avg = 0
+    node_fallback = 0
+    for r in summary_rows:
+        if r.get("output_tok_s_avg") is not None or r.get("input_tok_s_avg") is not None:
+            throughput_cov += 1
+        if r.get("ttft_p95_ms") is not None or r.get("tpot_p95_ms") is not None:
+            client_p95_cov += 1
+        if r.get("engine_ttft_win_p95_ms") is not None or r.get("engine_tpot_win_p95_ms") is not None:
+            engine_p95_cov += 1
+        if (
+            r.get("engine_ttft_win_avg_ms") is not None
+            or r.get("engine_tpot_win_avg_ms") is not None
+            or r.get("engine_ttft_win_p95_ms") is not None
+            or r.get("engine_tpot_win_p95_ms") is not None
+        ):
+            engine_avg_cov += 1
+        if (
+            r.get("ttft_p95_ms") is not None
+            or r.get("engine_ttft_win_p95_ms") is not None
+            or r.get("engine_ttft_win_avg_ms") is not None
+        ):
+            ttft_any += 1
+        if r.get("ttft_p95_ms") is None:
+            if r.get("engine_ttft_win_p95_ms") is not None:
+                ttft_eng_p95 += 1
+            elif r.get("engine_ttft_win_avg_ms") is not None:
+                ttft_eng_avg += 1
+        if (
+            r.get("tpot_p95_ms") is not None
+            or r.get("engine_tpot_win_p95_ms") is not None
+            or r.get("engine_tpot_win_avg_ms") is not None
+        ):
+            tpot_any += 1
+        if str(r.get("card_ownership") or "") == "node_fallback":
+            node_fallback += 1
+    return {
+        "total_instances": total,
+        "throughput_covered_instances": throughput_cov,
+        "client_p95_covered_instances": client_p95_cov,
+        "engine_p95_covered_instances": engine_p95_cov,
+        "engine_latency_covered_instances": engine_avg_cov,
+        "ttft_any_count": ttft_any,
+        "tpot_any_count": tpot_any,
+        "ttft_engine_p95_count": ttft_eng_p95,
+        "ttft_engine_avg_count": ttft_eng_avg,
+        "node_fallback_instances": node_fallback,
+        "has_wide_series": bool(has_wide_series),
+        "profile": str(profile or "standard"),
+    }
 
 
 def collect_cluster_state_payload(
@@ -257,7 +395,6 @@ def collect_cluster_state_payload(
         finally:
             tconn.close()
 
-    # Attach members to services for convenience while preserving flat table too
     members_by_svc: dict[str, list[dict[str, Any]]] = defaultdict(list)
     node_map = {str(n.get("node_id") or ""): n for n in nodes}
     for m in members:
