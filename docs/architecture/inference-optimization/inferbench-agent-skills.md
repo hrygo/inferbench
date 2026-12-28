@@ -75,7 +75,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 | `studies`（A/B/N 对照 · 实验评测） | `inferbench-study` / `inferbench-operator` | `/v1/studies` 系列 21 个工具（完整权限与字段见第 5.1 节与 `tool_contract.json`） |
 | `runs`（实验记录 · 实验评测） | `inferbench-operator` / `inferbench-observability` / `inferbench-qa` | `list_experiments`、`get_experiment`、`confirm_experiment`、`abort_experiment`、`get_run`、`get_run_environment`、`get_run_telemetry`、`get_job`、`wait_job`、`create_export`、`get_export`、`download_export` |
 | `nodes`（算力节点 · 算力资源） | `inferbench-fleet` / `inferbench-observability` / `inferbench-init` | `list_nodes`、`register_node`、`probe_node_models`、`collect_preflight`、`get_bootstrap_command`、`list_agent_packages`、`upload_agent_package`、`test_node_ssh`、`deploy_node_agent`、`get_node_agent_deploy`、`cancel_node_agent_deploy`、`create_enrollment_code`、`list_enrollment_codes`、`revoke_enrollment_code`、`delete_node`、`plan_agent_upgrades`、`create_upgrade_rollout`、`list_upgrade_rollouts`、`get_upgrade_rollout`、`upgrade_rollout_action`、`get_node_observability`、`get_node_telemetry`、`probe_node_processes`、`start_node_sampler`、`stop_node_sampler` |
-| `services`（推理服务 · 算力资源） | `inferbench-topology` / `inferbench-operator` | `list_services`、`get_service`、`create_service`、`update_service`、`delete_service`、`sync_services`、`rediscover_service` |
+| `services`（推理服务 · 算力资源） | `inferbench-topology` / `inferbench-operator` | `list_services`、`get_service`、`create_service`、`update_service`、`delete_service`、`sync_services`、`rediscover_service`、`flush_service_cache` |
 | `topology`（集群拓扑 · 算力资源） | `inferbench-topology` | `get_global_topology`、`list_topology_changes`、`refresh_all_topologies`、`get_node_topology`、`refresh_node_topology` |
 | `activity`（实时动态 · 观测审计） | `inferbench-observability` / `inferbench-topology` / `inferbench-qa` | `list_observability_events`、`list_topology_changes`、`get_job` |
 | `#offline`（集中式离线工作台） | `inferbench-observability` / `inferbench-topology` / `inferbench-analysis` / `inferbench-operator` | `list_mirrors`、`create_export`、`import_snapshot`、`commit_mirror_import`、`delete_mirror_stage`、`list_mirror_batches`、`activate_mirror_batch`、`delete_mirror_batch`、`compare_mirror_batches`、`get_mirror_*`、`list_mirror_*`、`query_mirror_instance_*` |
@@ -103,7 +103,7 @@ inferbench-operator（Agent-First 主控编排）
 
 `inferbench/interfaces/dsh_skills/tool_contract.json` 定义 **103 个 `tools` + 10 个 `node_deploy_tools` = 113 个工具**，全部带 `method`/`path`/`skill` 字段（无 `cli_subcommand` / `cli_wrapper`），由 `tests/inferbench/test_agent_skills_sync.py` 强制守护与 Control API 路由源码及实时鉴权 100% 同步。
 
-### 5.1 `tools`（101 个）
+### 5.1 `tools`（103 个）
 
 | 工具名 | HTTP | 权限 | 归属 Skill |
 |---|---|---|---|
@@ -164,8 +164,8 @@ inferbench-operator（Agent-First 主控编排）
 | `delete_service` | `DELETE /v1/services/{service_id}` | 管理员 | `inferbench-topology` |
 | `sync_services` | `POST /v1/services/sync` | 个人 Token | `inferbench-topology` |
 | `rediscover_service` | `POST /v1/services/{service_id}/rediscover` | 管理员 | `inferbench-topology` |
-| `flush_service_cache` | `POST /v1/services/{service_id}/flush-cache` | 个人 Token | `inferbench-fleet` |
-| `flush_node_cache` | `POST /v1/nodes/{node_id}/flush-cache` | 个人 Token | `inferbench-fleet` |
+| `flush_service_cache` | `POST /v1/services/{service_id}/flush-cache` | 个人 Token | `inferbench-operator` |
+| `flush_node_cache` | `POST /v1/nodes/{node_id}/flush-cache` | 个人 Token | `inferbench-operator` |
 | `create_study` | `POST /v1/studies` | 个人 Token | `inferbench-study` |
 | `aggregate_study` | `POST /v1/studies/aggregate` | 个人 Token | `inferbench-study` |
 | `list_studies` | `GET /v1/studies` | 个人 Token | `inferbench-study` |

@@ -566,7 +566,7 @@ class ControlPlaneService:
     ) -> None:
         now_iso = datetime.now(timezone.utc).isoformat(timespec="seconds")
         try:
-            self.repo.append_audit(
+            self.repo.append_audit_event(
                 AuditEvent(
                     event_id=generate_id("ev"),
                     ts=now_iso,

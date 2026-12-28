@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import math
 import threading
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from inferbench.domain.cache_cleanup import (
@@ -16,13 +19,15 @@ from inferbench.domain.cache_cleanup import (
     aggregate_cleanup_status,
 )
 from inferbench.domain.inference_service import InferenceService
-from inferbench.domain.models import ErrorEnvelope, ErrorLayer, LoadMode, Node, StageSpec
+from inferbench.domain.models import ErrorEnvelope, ErrorLayer, Lease, LoadMode, Node, StageSpec
+from inferbench.domain.protocol import generate_id
 from inferbench.domain.targeting import (
     normalize_endpoint_origin,
     validate_service_stage_target,
     validate_stage_target_urls,
 )
 from inferbench.ports.cache_cleanup import EngineCacheCleanerPort
+from inferbench.ports.errors import LeaseConflictError
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import LeaseRepoPort, NodeRepoPort
 from inferbench.ports.transport import NodeExecutionTransportPort, NodeTransportError
@@ -47,6 +52,19 @@ class CacheCleanupLeaseConflictError(RuntimeError):
         self.holder = holder
         self.run_id = run_id
         self.expires_at = expires_at
+
+
+def _is_lease_active(lease: Lease | None, now: datetime) -> bool:
+    if lease is None or not str(lease.expires_at or "").strip():
+        return False
+    raw = str(lease.expires_at).strip().replace("Z", "+00:00")
+    try:
+        exp = datetime.fromisoformat(raw)
+    except ValueError:
+        return False
+    if exp.tzinfo is None:
+        exp = exp.replace(tzinfo=timezone.utc)
+    return exp > now
 
 
 def _infer_service_engine(service: InferenceService) -> str:
@@ -144,20 +162,84 @@ class CacheCleanupService:
         self._transport = transport
         self._cleaner = cleaner
 
-    def _assert_nodes_unleased(self, node_ids: Sequence[str]) -> None:
-        if self._lease_repo is None:
+    @contextmanager
+    def _hold_manual_flush_leases(
+        self,
+        node_ids: Sequence[str],
+        *,
+        policy: CacheCleanupPolicy,
+        endpoint_count: int,
+        holder: str = "manual_cache_cleanup",
+    ) -> Iterator[None]:
+        ordered_ids = sorted({str(n).strip() for n in node_ids if str(n).strip()})
+        if self._lease_repo is None or not ordered_ids:
+            yield
             return
-        for nid in sorted({str(n).strip() for n in node_ids if str(n).strip()}):
-            lease = self._lease_repo.get_lease(nid)
-            if lease is not None:
-                raise CacheCleanupLeaseConflictError(
-                    f"Node {nid!r} is currently locked by active run {lease.run_id!r} "
-                    f"(holder={lease.holder!r}, expires_at={lease.expires_at!r})",
-                    node_id=nid,
-                    holder=lease.holder,
-                    run_id=lease.run_id,
-                    expires_at=lease.expires_at,
-                )
+        ttl_sec = max(
+            30,
+            min(600, int(math.ceil(policy.timeout_sec * max(1, endpoint_count) + policy.cooldown_sec + 30))),
+        )
+        flush_run_id = generate_id("flush")
+        now = datetime.now(timezone.utc)
+        now_iso = now.isoformat(timespec="seconds")
+        exp_iso = (now + timedelta(seconds=ttl_sec)).isoformat(timespec="seconds")
+        leases = [
+            Lease(
+                node_id=nid,
+                run_id=flush_run_id,
+                idempotency_key=flush_run_id,
+                holder=holder,
+                owner_name=holder,
+                experiment_id="flush_cache",
+                acquired_at=now_iso,
+                expires_at=exp_iso,
+            )
+            for nid in ordered_ids
+        ]
+        acquired_ids: list[str] = []
+        acquire_atomic = getattr(self._lease_repo, "acquire_leases_atomic", None)
+        try:
+            if callable(acquire_atomic):
+                acquire_atomic(leases)
+                acquired_ids = list(ordered_ids)
+            else:
+                for lease in leases:
+                    self._lease_repo.acquire_lease(lease)
+                    acquired_ids.append(lease.node_id)
+        except LeaseConflictError as exc:
+            for nid in acquired_ids:
+                try:
+                    self._lease_repo.release_lease(nid, run_id=flush_run_id)
+                except Exception:
+                    pass
+            conflict_node = ordered_ids[0]
+            conflict_holder = ""
+            conflict_run = ""
+            conflict_exp = ""
+            for nid in ordered_ids:
+                existing = self._lease_repo.get_lease(nid)
+                if _is_lease_active(existing, now):
+                    assert existing is not None
+                    conflict_node = nid
+                    conflict_holder = existing.holder
+                    conflict_run = existing.run_id
+                    conflict_exp = existing.expires_at
+                    break
+            raise CacheCleanupLeaseConflictError(
+                str(exc),
+                node_id=conflict_node,
+                holder=conflict_holder,
+                run_id=conflict_run,
+                expires_at=conflict_exp,
+            ) from exc
+        try:
+            yield
+        finally:
+            for nid in acquired_ids:
+                try:
+                    self._lease_repo.release_lease(nid, run_id=flush_run_id)
+                except Exception:
+                    pass
 
     def _execute_targets(
         self,
@@ -173,7 +255,7 @@ class CacheCleanupService:
 
         if load_mode == LoadMode.LOCAL_AGENT:
             if not nodes:
-                raise RuntimeError("local_agent cache cleanup requires at least one registered target node")
+                raise ValueError("local_agent cache cleanup requires at least one registered target node")
             if self._transport is None:
                 raise RuntimeError("NodeTransportPort is required for local_agent cache cleanup")
             if len(nodes) == 1:
@@ -281,10 +363,13 @@ class CacheCleanupService:
         if svc is None:
             raise KeyError(f"Service not found: {service_id}")
         member_ids = svc.member_node_ids()
-        if check_lease:
-            self._assert_nodes_unleased(member_ids)
         nodes = [n for nid in member_ids if (n := self._node_repo.get_node(nid)) is not None]
         mode = LoadMode(str(load_mode or LoadMode.REMOTE.value).strip().lower())
+        if mode == LoadMode.LOCAL_AGENT and not nodes:
+            raise ValueError(
+                f"Service {service_id!r} has no registered member nodes for local_agent cache cleanup; "
+                "use load_mode='remote'"
+            )
         eff_urls = (
             tuple(str(u).strip() for u in target_urls if str(u).strip())
             if target_urls
@@ -302,21 +387,48 @@ class CacheCleanupService:
         eff_engine = str(engine_hint or "").strip() or _infer_service_engine(svc)
 
         t0 = time.monotonic()
-        results = tuple(
-            self._execute_targets(
-                target_urls=eff_urls,
-                load_mode=mode,
-                nodes=nodes,
-                engine_hint=eff_engine,
+        lease_ctx = (
+            self._hold_manual_flush_leases(
+                member_ids,
                 policy=eff_policy,
+                endpoint_count=len(eff_urls),
             )
+            if check_lease
+            else None
         )
-        status, overall_ok = aggregate_cleanup_status(results)
-        cooldown_applied = (
-            _sleep_interruptible(eff_policy.cooldown_sec)
-            if overall_ok and eff_policy.cooldown_sec > 0
-            else 0.0
-        )
+        if lease_ctx is not None:
+            with lease_ctx:
+                results = tuple(
+                    self._execute_targets(
+                        target_urls=eff_urls,
+                        load_mode=mode,
+                        nodes=nodes,
+                        engine_hint=eff_engine,
+                        policy=eff_policy,
+                    )
+                )
+                status, overall_ok = aggregate_cleanup_status(results)
+                cooldown_applied = (
+                    _sleep_interruptible(eff_policy.cooldown_sec)
+                    if overall_ok and eff_policy.cooldown_sec > 0
+                    else 0.0
+                )
+        else:
+            results = tuple(
+                self._execute_targets(
+                    target_urls=eff_urls,
+                    load_mode=mode,
+                    nodes=nodes,
+                    engine_hint=eff_engine,
+                    policy=eff_policy,
+                )
+            )
+            status, overall_ok = aggregate_cleanup_status(results)
+            cooldown_applied = (
+                _sleep_interruptible(eff_policy.cooldown_sec)
+                if overall_ok and eff_policy.cooldown_sec > 0
+                else 0.0
+            )
         return CacheCleanupSummary(
             trigger="manual_service",
             status=status,
@@ -345,8 +457,6 @@ class CacheCleanupService:
         node = self._node_repo.get_node(node_id)
         if node is None:
             raise KeyError(f"Node not found: {node_id}")
-        if check_lease:
-            self._assert_nodes_unleased((node.node_id,))
         mode = LoadMode(str(load_mode or LoadMode.REMOTE.value).strip().lower())
         eff_urls = (
             tuple(str(u).strip() for u in target_urls if str(u).strip())
@@ -362,21 +472,43 @@ class CacheCleanupService:
         eff_policy = policy or CacheCleanupPolicy()
 
         t0 = time.monotonic()
-        results = tuple(
-            self._execute_targets(
-                target_urls=eff_urls,
-                load_mode=mode,
-                nodes=(node,),
-                engine_hint=str(engine_hint or "").strip(),
+        if check_lease:
+            with self._hold_manual_flush_leases(
+                (node.node_id,),
                 policy=eff_policy,
+                endpoint_count=len(eff_urls),
+            ):
+                results = tuple(
+                    self._execute_targets(
+                        target_urls=eff_urls,
+                        load_mode=mode,
+                        nodes=(node,),
+                        engine_hint=str(engine_hint or "").strip(),
+                        policy=eff_policy,
+                    )
+                )
+                status, overall_ok = aggregate_cleanup_status(results)
+                cooldown_applied = (
+                    _sleep_interruptible(eff_policy.cooldown_sec)
+                    if overall_ok and eff_policy.cooldown_sec > 0
+                    else 0.0
+                )
+        else:
+            results = tuple(
+                self._execute_targets(
+                    target_urls=eff_urls,
+                    load_mode=mode,
+                    nodes=(node,),
+                    engine_hint=str(engine_hint or "").strip(),
+                    policy=eff_policy,
+                )
             )
-        )
-        status, overall_ok = aggregate_cleanup_status(results)
-        cooldown_applied = (
-            _sleep_interruptible(eff_policy.cooldown_sec)
-            if overall_ok and eff_policy.cooldown_sec > 0
-            else 0.0
-        )
+            status, overall_ok = aggregate_cleanup_status(results)
+            cooldown_applied = (
+                _sleep_interruptible(eff_policy.cooldown_sec)
+                if overall_ok and eff_policy.cooldown_sec > 0
+                else 0.0
+            )
         return CacheCleanupSummary(
             trigger="manual_node",
             status=status,

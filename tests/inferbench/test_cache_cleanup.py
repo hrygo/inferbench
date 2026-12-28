@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import http.server
+import json
+import os
 import socketserver
 import tempfile
 import threading
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from inferbench.adapters.storage.artifact_store import LocalArtifactStore
 from inferbench.adapters.storage.sqlite_repo import SqliteExperimentRepo
@@ -54,6 +57,7 @@ from inferbench.domain.models import (
 from inferbench.interfaces.agent_api.app import NodeAgentService, create_agent_fastapi_app
 from inferbench.interfaces.control_api.app import create_control_fastapi_app
 from inferbench.interfaces.control_api.service import ControlPlaneService
+from inferbench.ports.errors import LeaseConflictError
 from inferbench.ports.loadgen import LoadGenExecutionResult
 
 
@@ -443,6 +447,88 @@ class TestHttpEngineCacheCleaner(unittest.TestCase):
         finally:
             srv.close()
 
+    def test_redirect_is_blocked_and_target_not_hit(self) -> None:
+        victim_hits = 0
+
+        class _VictimHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                nonlocal victim_hits
+                victim_hits += 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(b"hit")
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        victim = socketserver.TCPServer(("127.0.0.1", 0), _VictimHandler)
+        v_port = victim.server_address[1]
+        v_thread = threading.Thread(target=victim.serve_forever, daemon=True)
+        v_thread.start()
+
+        class _RedirectHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.send_response(302)
+                self.send_header("Location", f"http://127.0.0.1:{v_port}/flush_cache")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        redir = socketserver.TCPServer(("127.0.0.1", 0), _RedirectHandler)
+        r_port = redir.server_address[1]
+        r_thread = threading.Thread(target=redir.serve_forever, daemon=True)
+        r_thread.start()
+        try:
+            res = HttpEngineCacheCleaner().flush_targets(
+                [f"http://127.0.0.1:{r_port}"],
+                engine_hint="sglang",
+                verify_metrics=False,
+            )
+            self.assertEqual(res[0].status, CacheCleanupStatus.FAILED)
+            self.assertEqual(res[0].http_status, 302)
+            self.assertIsNotNone(res[0].error)
+            self.assertEqual(res[0].error.code, "CACHE_CLEANUP_REDIRECT_BLOCKED")
+            self.assertEqual(victim_hits, 0)
+        finally:
+            redir.shutdown()
+            redir.server_close()
+            victim.shutdown()
+            victim.server_close()
+
+    def test_proxy_env_is_bypassed_and_response_is_bounded(self) -> None:
+        oversized = b"x" * (128 * 1024)
+
+        class _BigHandler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(oversized)))
+                self.end_headers()
+                self.wfile.write(oversized)
+
+            def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+                return
+
+        big = socketserver.TCPServer(("127.0.0.1", 0), _BigHandler)
+        b_port = big.server_address[1]
+        b_thread = threading.Thread(target=big.serve_forever, daemon=True)
+        b_thread.start()
+        try:
+            with mock.patch.dict(os.environ, {"HTTP_PROXY": "http://127.0.0.1:1", "http_proxy": "http://127.0.0.1:1"}):
+                cleaner = HttpEngineCacheCleaner()
+                status, body, err = cleaner._http_call(
+                    "POST",
+                    f"http://127.0.0.1:{b_port}/flush_cache",
+                    payload={},
+                    timeout_sec=5.0,
+                )
+            self.assertEqual(err, "")
+            self.assertEqual(status, 200)
+            self.assertEqual(len(body), 64 * 1024)
+        finally:
+            big.shutdown()
+            big.server_close()
+
 
 class TestAgentAndControlApiFlush(unittest.TestCase):
     def test_agent_flush_endpoint_enforces_whitelist_and_flushes_loopback(self) -> None:
@@ -552,8 +638,99 @@ class TestAgentAndControlApiFlush(unittest.TestCase):
             )
             r_conflict = client.post("/v1/services/svc-dp4/flush-cache", headers=hdrs, json={})
             self.assertEqual(r_conflict.status_code, 409)
+            detail = r_conflict.json()["detail"]
+            self.assertEqual(detail["code"], "CACHE_CLEANUP_LEASE_CONFLICT")
+            self.assertEqual(detail["lease"]["node_id"], "node-a")
+            self.assertEqual(detail["lease"]["run_id"], "run_busy")
             with self.assertRaises(CacheCleanupLeaseConflictError):
                 svc.flush_node_cache("node-a")
+
+            # Release active lease and confirm manual flush writes an audit event.
+            svc.repo.release_lease("node-a", run_id="run_busy")
+            r_ok_again = client.post("/v1/services/svc-dp4/flush-cache", headers=hdrs, json={"load_mode": "remote"})
+            self.assertEqual(r_ok_again.status_code, 200, r_ok_again.text)
+            audits = svc.repo.list_audit_events(target_id="svc-dp4")
+            self.assertTrue(any(ev.action == "flush_engine_cache" for ev in audits))
+
+            # Expired legacy lease row must NOT permanently block manual flush.
+            with svc.repo._connect() as conn:
+                conn.execute(
+                    "INSERT OR REPLACE INTO leases "
+                    "(node_id, run_id, idempotency_key, holder, owner_name, experiment_id, acquired_at, expires_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        "node-a",
+                        "run_expired",
+                        "idem_expired",
+                        "bob",
+                        "bob",
+                        "exp_old",
+                        "2000-01-01T00:00:00+00:00",
+                        "2000-01-01T01:00:00+00:00",
+                    ),
+                )
+            r_expired = client.post("/v1/nodes/node-a/flush-cache", headers=hdrs, json={"load_mode": "remote"})
+            self.assertEqual(r_expired.status_code, 200, r_expired.text)
+
+            # External gateway with load_mode=local_agent must return 422 ErrorEnvelope (not 500).
+            svc.service_repo.upsert_service(
+                InferenceService(
+                    service_id="svc-gw",
+                    display_name="Gateway",
+                    source=ServiceSource.EXTERNAL_GATEWAY,
+                    target_kind=TargetKind.GATEWAY,
+                    entry_urls=("http://198.51.100.10:8000",),
+                    models=("DeepSeek-V4-Flash",),
+                    members=(),
+                    isolation_policy=IsolationPolicy.EXCLUSIVE_NODES,
+                )
+            )
+            r_gw = client.post("/v1/services/svc-gw/flush-cache", headers=hdrs, json={"load_mode": "local_agent"})
+            self.assertEqual(r_gw.status_code, 422, r_gw.text)
+            self.assertEqual(r_gw.json()["detail"]["code"], "CACHE_CLEANUP_INVALID_REQUEST")
+
+            # Synchronous manual endpoint rejects cooldown_sec > 30.
+            r_cd = client.post("/v1/nodes/node-a/flush-cache", headers=hdrs, json={"cooldown_sec": 31})
+            self.assertEqual(r_cd.status_code, 422, r_cd.text)
+
+            # Short exclusive lease is held while flush executes and released afterward.
+            observed_conflict = False
+
+            class _LeaseCheckingCleaner(_FakeCleaner):
+                def flush_targets(
+                    self,
+                    target_urls: Any,
+                    *,
+                    engine_hint: str = "",
+                    verify_metrics: bool = True,
+                    timeout_sec: float = 30.0,
+                ) -> list[CacheCleanupEndpointResult]:
+                    nonlocal observed_conflict
+                    try:
+                        svc.repo.acquire_lease(
+                            Lease(
+                                node_id="node-a",
+                                run_id="concurrent_run",
+                                idempotency_key="idem_concurrent",
+                                holder="carol",
+                                acquired_at="2026-12-28T00:00:00+00:00",
+                                expires_at="2099-01-01T00:00:00+00:00",
+                            )
+                        )
+                    except LeaseConflictError:
+                        observed_conflict = True
+                    return super().flush_targets(
+                        target_urls,
+                        engine_hint=engine_hint,
+                        verify_metrics=verify_metrics,
+                        timeout_sec=timeout_sec,
+                    )
+
+            svc.cache_cleanup._cleaner = _LeaseCheckingCleaner(status=CacheCleanupStatus.OK)
+            r_held = client.post("/v1/nodes/node-a/flush-cache", headers=hdrs, json={"load_mode": "remote"})
+            self.assertEqual(r_held.status_code, 200, r_held.text)
+            self.assertTrue(observed_conflict)
+            self.assertIsNone(svc.repo.get_lease("node-a"))
 
 
 class TestOrchestratorCacheCleanup(unittest.TestCase):
@@ -690,6 +867,52 @@ class TestOrchestratorCacheCleanup(unittest.TestCase):
             self.assertEqual(len(router2.executed_stages), 1)
             self.assertEqual(run_fail.summary["error"]["type"], "CacheCleanupError")
             self.assertTrue(any(ev.get("type") == "cache_cleanup_failed" for ev in events2))
+            ckpt_path = (
+                _artifacts2.init_run_dir(planned_fail.experiment.experiment_id, run_fail.run_id)
+                / "checkpoint.json"
+            )
+            self.assertTrue(ckpt_path.is_file())
+            ckpt = json.loads(ckpt_path.read_text(encoding="utf-8"))
+            self.assertEqual(len(ckpt.get("cache_cleanups") or []), 1)
+            self.assertEqual(ckpt["cache_cleanups"][0]["status"], "failed")
+
+    def test_explicit_cache_cleanup_fail_fast_not_bypassed_by_continue_or_ignore(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            _repo, _artifacts, planner, orch, cleaner, router, events = self._setup_env(
+                td,
+                cleaner_status=CacheCleanupStatus.FAILED,
+            )
+            spec = compose_experiment_spec(
+                node_id="n1",
+                atom_ids=["baseline_smoke", CACHE_CLEANUP_ATOM_ID, "prefix_cold_warm_pair"],
+                load_mode="remote",
+                engine="httpx",
+                execution_policy={
+                    "failure_policy": "continue_on_failure",
+                    "ignore_acceptance_criteria": True,
+                    "cache_cleanup_mode": "off",
+                    "cache_cleanup_on_failure": "fail_fast",
+                },
+            )
+            planned = planner.execute(
+                name=spec["name"],
+                stages=[StageSpec.from_dict(s) for s in spec["stages"]],
+                description=spec.get("description", ""),
+                actor=ActorKind.HUMAN,
+            )
+            run = orch.confirm_and_run(
+                planned.experiment.experiment_id,
+                expected_version=planned.experiment.resource_version,
+                idempotency_key="idem_explicit_ff",
+                actor=ActorKind.HUMAN,
+            )
+            self.assertEqual(run.status, ExperimentStatus.FAILED)
+            self.assertEqual(run.summary["error"]["type"], "CacheCleanupError")
+            self.assertEqual(len(cleaner.calls), 1)
+            # Only baseline_smoke ran; prefix_cold_warm_pair was blocked.
+            self.assertEqual(len(router.executed_stages), 1)
+            self.assertTrue(any(ev.get("type") == "cache_cleanup_started" for ev in events))
+            self.assertTrue(any(ev.get("type") == "cache_cleanup_failed" for ev in events))
 
     def test_execution_policy_strict_validation_for_cache_cleanup(self) -> None:
         ep = ExecutionPolicy.from_mapping(

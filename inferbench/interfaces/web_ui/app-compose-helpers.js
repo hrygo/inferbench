@@ -165,11 +165,13 @@ function readExecutionPolicy() {
     pol.ignore_acceptance_criteria = true;
   }
   const ccMode = ui.polCacheCleanupMode ? String(ui.polCacheCleanupMode.value || "off") : "off";
+  const ccFailure = ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue";
+  const ccVerify = ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true;
   const ccCooldown = parseBoundedInt(ui.polCacheCleanupCooldown, 0, 0, 120);
-  if (ccMode !== "off" || ccCooldown > 0) {
+  if (ccMode !== "off" || ccCooldown > 0 || ccFailure !== "warn_and_continue" || !ccVerify) {
     pol.cache_cleanup_mode = ccMode;
-    pol.cache_cleanup_on_failure = ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue";
-    pol.cache_cleanup_verify_metrics = ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true;
+    pol.cache_cleanup_on_failure = ccFailure;
+    pol.cache_cleanup_verify_metrics = ccVerify;
     pol.cache_cleanup_cooldown_sec = ccCooldown;
   }
   return pol;
@@ -343,7 +345,11 @@ function syncPolicyUi() {
   if (ccLabels[pol.cache_cleanup_mode]) {
     const cd = pol.cache_cleanup_cooldown_sec > 0 ? (" · 冷却 " + pol.cache_cleanup_cooldown_sec + "s") : "";
     polDiffs.push(ccLabels[pol.cache_cleanup_mode] + cd);
+  } else if (pol.cache_cleanup_cooldown_sec > 0) {
+    polDiffs.push("清缓存冷却 " + pol.cache_cleanup_cooldown_sec + "s");
   }
+  if (pol.cache_cleanup_on_failure === "fail_fast") polDiffs.push("清缓存失败即停");
+  if (pol.cache_cleanup_verify_metrics === false) polDiffs.push("跳过清缓存指标校验");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
     const bits = [];
@@ -495,8 +501,10 @@ function renderBlueprintList(stages, node, editable) {
     editable,
     atomOverrides: state.atomOverrides || {},
     fallbackUrl: derivePreviewEndpoint(node),
-    // Shared across the head slice and the expandable rest so edit controls render once per atom.
-    seenAtoms: new Set()
+    cleanupPolicy: readExecutionPolicy(),
+    // Shared across the head slice and the expandable rest so edit controls and dividers stay consistent.
+    seenAtoms: new Set(),
+    prevStageRef: { stage: null }
   };
   const maxGroups = 10;
   if (groups.length <= maxGroups) return renderBlueprintGroupItems(groups, opts);
@@ -528,7 +536,10 @@ function renderExecutionBlueprint() {
   }
   const atomMap = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, a]));
   const scale = INTENSITY_SCALES[composeIntensity] || 1.0;
+  const polNow = readExecutionPolicy();
+  const autoCleanCooldown = Number(polNow.cache_cleanup_cooldown_sec || 0);
   const stages = [];
+  let prevStage = null;
   let seq = 1;
   let totalSec = 0;
   for (const aid of getCheckedAtomIds()) {
@@ -543,13 +554,11 @@ function renderExecutionBlueprint() {
       const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
       const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
-      const polNow = readExecutionPolicy();
-      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? Number(polNow.cache_cleanup_cooldown_sec || 0) : 0;
+      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0;
       const dur = (ovDur > 0 ? ovDur : Number(defaultDur || 0)) + extraCleanCooldown;
-      totalSec += dur;
       const seqNo = seq++;
       const suffix = tmpl.stage_suffix || aid;
-      stages.push({
+      const stageObj = {
         seq_no: seqNo,
         stage_name: pad2(seqNo) + "_" + suffix,
         atom_id: aid,
@@ -560,7 +569,13 @@ function renderExecutionBlueprint() {
         concurrency: c,
         num_requests: n,
         estimated_duration_sec: dur
-      });
+      };
+      if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
+        totalSec += autoCleanCooldown;
+      }
+      totalSec += dur;
+      stages.push(stageObj);
+      prevStage = stageObj;
     }
   }
   if (!stages.length) {

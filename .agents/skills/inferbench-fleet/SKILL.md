@@ -102,11 +102,9 @@ curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "X-Actor: dsh_agent
 - **核心语义**：`upgrade-plan` 将节点分为 `eligible` / `up_to_date` / `ahead` / `co_located` / `offline` / `blocked`；`skip` 跳过忙节点、`drain_wait` 通过 CAS 排空锁拒新规划并等租约自然释放（禁止中断在途压测）；`canary_first` 首台成功才放开并发，失败立即 `paused`。`co_located` 同宿节点随控制面升级（不可独立 OTA）。
 - **状态机与验收**：以 `GET /v1/nodes` 的 `status=online` 且 `agent_version==target_version` 为准；完整分类、熔断、幂等键与 Web UI 看板说明见 [references/ssh-deploy-and-leases.md](references/ssh-deploy-and-leases.md)。
 
-## 6. 在线核验、臂间缓存清理与租约保护
+## 6. 在线核验与租约保护
 
-- **臂间独立清理缓存**（尊重独占租约互斥，遇活跃租约返回 `409`）：
-  - 服务级：`curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" -d '{"load_mode":"local_agent","verify_metrics":true,"cooldown_sec":0}' "$INFERBENCH_CONTROL_URL/v1/services/<service_id>/flush-cache"`
-  - 节点级：`curl -fsS -X POST -H "X-Cluster-Token: $INFERBENCH_TOKEN" -H "Content-Type: application/json" -d '{"load_mode":"local_agent","verify_metrics":true}' "$INFERBENCH_CONTROL_URL/v1/nodes/<node_id>/flush-cache"`
+- **臂间缓存清理入口**：手工 `POST /v1/services/{service_id}/flush-cache` 与 `POST /v1/nodes/{node_id}/flush-cache` 开放个人 Token，统一归属 `$inferbench-operator`；执行期间自动持有短独占租约（遇活跃运行返回 `409` `ErrorEnvelope`）。
 
 核验每个节点 `GET /v1/nodes` 返回字段（控制面本机 Agent 与所有远程节点都要逐条核对）：
 - `status == "online"`（心跳超 `90s` 自动收敛为 `offline`）

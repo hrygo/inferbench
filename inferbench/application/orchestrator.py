@@ -1078,6 +1078,35 @@ class AutonomousRunUseCase:
                         lease_guard=lease_guard,
                     )
                     cache_cleanup_records.append(cleanup_summary.to_dict())
+                    try:
+                        self._artifacts.write_json(
+                            run_dir,
+                            "checkpoint.json",
+                            {
+                                "run_id": run_id,
+                                "experiment_id": experiment_id,
+                                "completed_stage_count": len(stage_summaries),
+                                "total_stage_count": len(plan.stages),
+                                "stages": stage_summaries,
+                                "cache_cleanups": cache_cleanup_records,
+                                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            },
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Run monitor tick failed for run=%s node=%s: %s",
+                            run_id,
+                            primary_nid,
+                            exc,
+                        )
+                        self._report_storage_failure(
+                            component="run_monitor",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id="",
+                            node_id=primary_nid,
+                            exc=exc,
+                        )
                     if self._is_aborted(experiment_id):
                         aborted = True
                         overall_ok = False
@@ -1111,6 +1140,16 @@ class AutonomousRunUseCase:
                     stage_cc = ((stage_rec.metrics or {}).get("extra") or {}).get("cache_cleanup")
                     if isinstance(stage_cc, dict):
                         cache_cleanup_records.append(stage_cc)
+                        if (
+                            not stage_cc.get("overall_ok")
+                            and str(stage_cc.get("on_failure") or "")
+                            == CacheCleanupFailurePolicy.FAIL_FAST.value
+                        ):
+                            overall_ok = False
+                            cleanup_error_msg = (
+                                f"Explicit cache_cleanup stage {st_spec.stage_name!r} ended with "
+                                f"status={stage_cc.get('status')} (on_failure=fail_fast)"
+                            )
                 prev_st_spec = st_spec
                 try:
                     self._artifacts.write_json(
@@ -1142,6 +1181,9 @@ class AutonomousRunUseCase:
                     break
                 if lease_guard.lost_event.is_set():
                     lease_error = lease_guard.error or "Lease renewal failed during run"
+                    overall_ok = False
+                    break
+                if cleanup_error_msg:
                     overall_ok = False
                     break
                 if stage_rec.status != StageStatus.COMPLETED:
@@ -2521,6 +2563,35 @@ class AutonomousRunUseCase:
             if k in (spec.extra_params or {}):
                 merged_policy_raw[k] = spec.extra_params[k]
         policy = CacheCleanupPolicy.from_mapping(merged_policy_raw)
+        self._record_lifecycle_event(
+            severity=ObservabilitySeverity.INFO,
+            event_type="cache_cleanup_started",
+            title=f"显式缓存清理启动: {spec.stage_name}",
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            seq_no=spec.seq_no,
+            detail={
+                "trigger": "stage_atom",
+                "before_stage": spec.stage_name,
+                "after_stage": "",
+                "reason": f"stage_atom:{spec.stage_name}",
+                "policy": policy.to_dict(),
+            },
+        )
+        self._emit(
+            {
+                "type": "cache_cleanup_started",
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "node_id": node_id,
+                "seq_no": spec.seq_no,
+                "before_stage": spec.stage_name,
+                "after_stage": "",
+                "trigger": "stage_atom",
+                "reason": f"stage_atom:{spec.stage_name}",
+            }
+        )
         summary = self._cache_cleanup_service.flush_for_stage(
             spec,
             nodes=stage_nodes,
@@ -2559,6 +2630,10 @@ class AutonomousRunUseCase:
                 "cache_cleanup_degraded": (
                     not summary.overall_ok
                     and policy.on_failure == CacheCleanupFailurePolicy.WARN_AND_CONTINUE
+                ),
+                "cache_cleanup_fail_fast": (
+                    not summary.overall_ok
+                    and policy.on_failure == CacheCleanupFailurePolicy.FAIL_FAST
                 ),
             },
         )

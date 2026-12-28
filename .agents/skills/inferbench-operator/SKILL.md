@@ -82,6 +82,7 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
     "$INFERBENCH_CONTROL_URL/v1/mirrors/exports/<export_id>/download"
   ```
 - **分步控制与观测**：其余动作（中止 `POST /v1/experiments/{id}/abort`、运行详情与环境/遥测、镜像导出查询、Upload-Once 导入 `POST /v1/mirrors/import/stage` + `/import/commit`）均见包内 `tool_contract.json`。
+- **臂间独立清理缓存（个人 Token 可用，短独占租约保护）**：`POST /v1/services/<service_id>/flush-cache` 与 `POST /v1/nodes/<node_id>/flush-cache`（`cooldown_sec <= 30`、`timeout_sec <= 60`；执行期间自动持有短独占租约，遇活跃运行返回 `409` `ErrorEnvelope`；PD/Router 复合服务默认调用 `effective_entry_urls()`，若 router 未转发 `/flush_cache` 请显式传 `target_urls`）。
 
 ### 多臂 Study 编排（委托 `$inferbench-study`；`inferbench study` / `/v1/studies`）
 
@@ -103,4 +104,4 @@ description: InferBench Agent-First 主控编排与跨技能路由入口：脱�
 
 - 端到端无 UI 场景剧本与 9 视图 Web UI（含 `#offline`）↔ HTTP API 并行对照表：[references/agent-first-playbook.md](references/agent-first-playbook.md)
 - 远程 Agent HTTP 接入、个人 Token 与 `/v1/agent/*` 分发契约：[references/remote-agent-api.md](references/remote-agent-api.md)
-- 完整架构与 111 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`
+- 完整架构与 113 工具映射：`docs/architecture/inference-optimization/inferbench-agent-skills.md`

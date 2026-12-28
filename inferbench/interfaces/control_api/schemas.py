@@ -200,8 +200,8 @@ if BaseModel is not None:
         engine_hint: str = ""
         load_mode: str = "remote"
         verify_metrics: bool = True
-        cooldown_sec: int = 0
-        timeout_sec: float = 30.0
+        cooldown_sec: int = Field(default=0, ge=0, le=30)
+        timeout_sec: float = Field(default=30.0, ge=1.0, le=60.0)
         on_failure: str = "warn_and_continue"
 
 else:

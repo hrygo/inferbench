@@ -1252,15 +1252,15 @@
       "name": "flush_service_cache",
       "method": "POST",
       "path": "/v1/services/{service_id}/flush-cache",
-      "skill": "inferbench-fleet",
-      "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with optional cooldown and 409 lease conflict protection."
+      "skill": "inferbench-operator",
+      "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with short exclusive lease protection (409 ErrorEnvelope on active runs) and cooldown_sec up to 30s."
     },
     {
       "name": "flush_node_cache",
       "method": "POST",
       "path": "/v1/nodes/{node_id}/flush-cache",
-      "skill": "inferbench-fleet",
-      "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, cooldown, and 409 lease conflict protection."
+      "skill": "inferbench-operator",
+      "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, short exclusive lease protection (409 ErrorEnvelope on active runs), and cooldown_sec up to 30s."
     },
     {
       "name": "create_study",

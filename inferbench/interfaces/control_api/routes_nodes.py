@@ -372,7 +372,7 @@ def build_nodes_router(
         body: FlushCacheRequest | None = None,
         x_actor: str | None = Header(default=None, alias="X-Actor"),
     ) -> dict[str, Any]:
-        from inferbench.domain.models import ActorKind
+        from inferbench.domain.models import ActorKind, ErrorEnvelope, ErrorLayer
 
         actor = ActorKind.HUMAN
         if x_actor:
@@ -385,9 +385,28 @@ def build_nodes_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         except CacheCleanupLeaseConflictError as exc:
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
+            detail = ErrorEnvelope(
+                layer=ErrorLayer.CONTROL_PLANE,
+                code="CACHE_CLEANUP_LEASE_CONFLICT",
+                message=str(exc),
+                retryable=True,
+                hint="Wait for the active benchmark run to finish or abort it before flushing cache.",
+            ).to_dict()
+            detail["lease"] = {
+                "node_id": exc.node_id,
+                "holder": exc.holder,
+                "run_id": exc.run_id,
+                "expires_at": exc.expires_at,
+            }
+            raise HTTPException(status_code=409, detail=detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            detail = ErrorEnvelope(
+                layer=ErrorLayer.CONTROL_PLANE,
+                code="CACHE_CLEANUP_INVALID_REQUEST",
+                message=str(exc),
+                retryable=False,
+            ).to_dict()
+            raise HTTPException(status_code=422, detail=detail) from exc
 
     @router.get("/v1/nodes/{node_id}/models")
     def probe_node_models(node_id: str, ports: str = "") -> dict[str, Any]:

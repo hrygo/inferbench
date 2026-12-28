@@ -22,6 +22,15 @@ from inferbench.domain.policies import redact_text
 __all__ = ["HttpEngineCacheCleaner", "normalize_engine_origin"]
 
 _UNSUPPORTED_HTTP_CODES = frozenset({403, 404, 405, 501})
+_MAX_METRICS_BYTES = 2 * 1024 * 1024
+_MAX_FLUSH_RESPONSE_BYTES = 64 * 1024
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Block HTTP 3xx redirects so host whitelists cannot be bypassed."""
+
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
 
 
 def normalize_engine_origin(url: str) -> str:
@@ -51,6 +60,10 @@ class HttpEngineCacheCleaner:
 
     def __init__(self, *, user_agent: str = "inferbench-cache-cleaner/1.0") -> None:
         self._user_agent = user_agent
+        self._opener = urllib.request.build_opener(
+            urllib.request.ProxyHandler({}),
+            _NoRedirectHandler(),
+        )
 
     def _http_call(
         self,
@@ -59,6 +72,7 @@ class HttpEngineCacheCleaner:
         *,
         payload: dict[str, Any] | None = None,
         timeout_sec: float = 30.0,
+        max_bytes: int = _MAX_FLUSH_RESPONSE_BYTES,
     ) -> tuple[int | None, str, str]:
         """Return ``(http_status, body_text, error_text)`` without raising on HTTP/network errors."""
         headers = {"User-Agent": self._user_agent}
@@ -68,12 +82,12 @@ class HttpEngineCacheCleaner:
             data = json.dumps(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:  # noqa: S310
-                body = resp.read().decode("utf-8", errors="replace")
+            with self._opener.open(req, timeout=timeout_sec) as resp:  # noqa: S310
+                body = resp.read(max_bytes).decode("utf-8", errors="replace")
                 return int(resp.status), body, ""
         except urllib.error.HTTPError as exc:
             try:
-                body = exc.read().decode("utf-8", errors="replace")
+                body = exc.read(max_bytes).decode("utf-8", errors="replace")
             except Exception:
                 body = str(exc)
             return int(exc.code), body, ""
@@ -86,7 +100,12 @@ class HttpEngineCacheCleaner:
         *,
         timeout_sec: float,
     ) -> tuple[int | None, float | None, list[dict[str, Any]], float | None]:
-        status, text, err = self._http_call("GET", f"{origin}/metrics", timeout_sec=min(timeout_sec, 15.0))
+        status, text, err = self._http_call(
+            "GET",
+            f"{origin}/metrics",
+            timeout_sec=min(timeout_sec, 15.0),
+            max_bytes=_MAX_METRICS_BYTES,
+        )
         if err or status != 200:
             return status, None, [], None
         evictable_total, series = parse_kv_evictable_tokens(text)
@@ -205,6 +224,31 @@ class HttpEngineCacheCleaner:
                     message=f"Target {origin} rejected cache cleanup ({chosen_path} returned HTTP {flush_status}).",
                     retryable=False,
                     hint="Target engine may not expose cache flush APIs or an upstream gateway blocks management paths; try local_agent mode or warn_and_continue.",
+                ),
+            )
+
+        if flush_status is not None and 300 <= flush_status < 400:
+            return CacheCleanupEndpointResult(
+                target_url=origin,
+                engine=chosen_engine,
+                status=CacheCleanupStatus.FAILED,
+                endpoint_path=chosen_path,
+                http_status=flush_status,
+                evictable_tokens_before=evict_before,
+                kv_usage_pct_before=kv_before,
+                metrics_verified=False if verify_metrics else None,
+                series_before=tuple(series_before),
+                duration_sec=round(max(0.001, time.monotonic() - t0), 3),
+                response_preview=preview,
+                error=ErrorEnvelope(
+                    layer=ErrorLayer.TARGET_LLM,
+                    code="CACHE_CLEANUP_REDIRECT_BLOCKED",
+                    message=(
+                        f"Target {origin}{chosen_path} returned HTTP {flush_status}; "
+                        "HTTP redirects are blocked for security."
+                    ),
+                    retryable=False,
+                    hint="Configure the final direct inference engine URL without HTTP redirects.",
                 ),
             )
 
