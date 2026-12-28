@@ -104,6 +104,7 @@ CONTROL_PLANE_REQUIRED_PATHS: tuple[str, ...] = (
     "inferbench/interfaces/web_ui/app-refresh-scope.js",
     "inferbench/interfaces/web_ui/app-runs-helpers.js",
     "inferbench/interfaces/web_ui/app-runs.js",
+    "inferbench/interfaces/web_ui/app-studies-helpers.js",
     "inferbench/interfaces/web_ui/app-studies.js",
     "inferbench/interfaces/web_ui/app-services.js",
     "inferbench/interfaces/web_ui/app-topology-helpers.js",

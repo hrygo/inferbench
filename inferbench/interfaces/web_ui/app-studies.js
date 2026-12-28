@@ -50,13 +50,24 @@ function studyEsc(value) {
     .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
 }
 
-function studyErrMsg(err) { return typeof friendlyError === "function" ? friendlyError(err) : String((err && err.message) || err || "未知错误"); }
+function studyErrMsg(err) {
+  if (typeof friendlyError === "function") return friendlyError(err);
+  return String((err && err.message) || err || "未知错误");
+}
+
 function studySetMessage(text, tone) {
-  const el = $("study-message"); if (!el) return;
-  el.hidden = !text; el.textContent = text || "";
+  const el = $("study-message");
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text || "";
   if (text) el.dataset.tone = tone === true ? "error" : (tone === false ? "ok" : (tone || "info"));
 }
-function studyStatusMeta(status) { const hit = STUDY_STATUS_META[String(status || "DRAFT").toUpperCase()]; return hit ? { label: hit[0], tone: hit[1] } : { label: String(status || "DRAFT").toUpperCase(), tone: "draft" }; }
+
+function studyStatusMeta(status) {
+  const key = String(status || "DRAFT").toUpperCase();
+  const hit = STUDY_STATUS_META[key];
+  return hit ? { label: hit[0], tone: hit[1] } : { label: key, tone: "draft" };
+}
 
 function studyIdempotencyKey(action, studyId, version, body) {
   const text = [action, studyId, version, String(body || "")].join("|");
@@ -143,14 +154,7 @@ function studyParseYamlSubset(text) {
   return parseBlock(0, lines[0].search(/\S/)).value;
 }
 
-function studyCollectArms(study) {
-  const arms = [];
-  ((study && Array.isArray(study.tracks)) ? study.tracks : []).forEach((tr) => {
-    const tName = tr.name || tr.track_id || "default";
-    (tr.waves || []).forEach((w) => (w.arms || []).forEach((a) => arms.push(Object.assign({}, a, { _track: tName, _waveNo: w.wave_no || 1 }))));
-  });
-  return arms;
-}
+function studyCollectArms(study) { return collectStudyArms(study); }
 
 function studyUpdateNavBadge() {
   const badge = $("nav-studies-badge");
@@ -494,23 +498,11 @@ async function loadStudies() {
     renderStudyList();
     if (studyUi.current) await loadStudy(studyUi.current);
     else { studyUi.currentStudy = null; renderStudyDetail(); }
-  } catch (err) { studySetMessage("加载对照实验列表失败: " + studyErrMsg(err), "error"); }
+  } catch (err) {
+    studySetMessage("加载对照实验列表失败: " + studyErrMsg(err), "error");
+  }
 }
 
-function normalizeStudyBundle(data) {
-  if (!data || typeof data !== "object") return data;
-  const nested = (data.study && typeof data.study === "object") ? data.study : data;
-  const pick = (k) => Array.isArray(data[k]) ? data[k] : (Array.isArray(nested[k]) ? nested[k] : []);
-  const rawTracks = pick("tracks"), rawWaves = pick("waves"), rawArms = pick("arms");
-  const byOrder = (a, b) => Number(a.seq_no ?? a.wave_no ?? 0) - Number(b.seq_no ?? b.wave_no ?? 0);
-  const group = (rows, key) => rows.reduce((m, r) => (r && r[key] != null && m.set(r[key], (m.get(r[key]) || []).concat(r)), m), new Map());
-  const wMap = group(rawWaves, "track_id"), aMap = group(rawArms, "wave_id");
-  const tracks = rawTracks.map((tr) => Object.assign({}, tr, {
-    waves: (Array.isArray(tr.waves) && tr.waves.length ? tr.waves : (wMap.get(tr.track_id) || []).slice().sort(byOrder))
-      .map((w) => Object.assign({}, w, { arms: Array.isArray(w.arms) && w.arms.length ? w.arms : (aMap.get(w.wave_id) || []).slice().sort(byOrder) })),
-  }));
-  return Object.assign({}, nested, { tracks, waves: rawWaves, arms: rawArms, arm_runs: pick("arm_runs"), waivers: pick("waivers") });
-}
 async function loadStudy(studyId) {
   if (!studyId) return;
   studyUi.current = studyId;
@@ -519,11 +511,17 @@ async function loadStudy(studyId) {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
     const study = normalizeStudyBundle(data);
     studyUi.currentStudy = study;
-    if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) await loadStudyScorecard(studyId, true);
-    else studyUi.scorecard = null;
+    if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
+      await loadStudyScorecard(studyId, true);
+    } else {
+      studyUi.scorecard = null;
+    }
     renderStudyDetail();
-  } catch (err) { studySetMessage("加载 Study 详情失败: " + studyErrMsg(err), "error"); }
+  } catch (err) {
+    studySetMessage("加载 Study 详情失败: " + studyErrMsg(err), "error");
+  }
 }
+
 async function loadStudyScorecard(studyId, silent) {
   const sid = studyId || studyUi.current;
   if (!sid) return;
@@ -533,7 +531,9 @@ async function loadStudyScorecard(studyId, silent) {
     studyUi.scorecard = await fetchJson("/v1/studies/" + encodeURIComponent(sid) + "/scorecard" + (base ? ("?baseline_arm_ref=" + encodeURIComponent(base)) : ""));
     renderStudyScorecard(studyUi.scorecard);
     if (!silent) studySetMessage("记分卡已更新。", "ok");
-  } catch (err) { if (!silent) studySetMessage("记分卡计算失败: " + studyErrMsg(err), "error"); }
+  } catch (err) {
+    if (!silent) studySetMessage("记分卡计算失败: " + studyErrMsg(err), "error");
+  }
 }
 
 async function studyRunAction(action, payload) {
@@ -544,7 +544,7 @@ async function studyRunAction(action, payload) {
     let version = Number((studyUi.currentStudy && studyUi.currentStudy.resource_version) || 1);
     if (action !== "validate") {
       const latest = await fetchJson("/v1/studies/" + sid);
-      if (latest && latest.study) { studyUi.currentStudy = normalizeStudyBundle(latest); version = Number(studyUi.currentStudy.resource_version || version); }
+      if (latest && (latest.study || latest.study_id)) { studyUi.currentStudy = normalizeStudyBundle(latest); version = Number(studyUi.currentStudy.resource_version || version); }
     }
     const headers = { "Content-Type": "application/json", "X-Actor": "human", "If-Match": String(version) };
     let url = "", bodyObj = {};

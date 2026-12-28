@@ -224,25 +224,37 @@ class StudyService:
         out["resource_version"] = bundle.study.resource_version
         return out
 
-    def _backfill_summary(self, data: Mapping[str, Any], arm: Any) -> Mapping[str, Any] | None:
+    def _backfill_summaries(self, data: Mapping[str, Any], arm: Any) -> list[Mapping[str, Any]]:
         summaries = data.get("run_summaries") if isinstance(data.get("run_summaries"), Mapping) else {}
-        for key in (arm.label, arm.arm_id, arm.backfill_run_id):
+        for key in (arm.backfill_run_id, arm.arm_id, arm.label):
             value = summaries.get(key) if isinstance(summaries, Mapping) else None
-            if isinstance(value, Mapping):
-                return value
+            if isinstance(value, Mapping) and value:
+                return [value]
             if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
-                first = next((item for item in value if isinstance(item, Mapping)), None)
-                if first is not None:
-                    return first
+                seq = [item for item in value if isinstance(item, Mapping) and item]
+                if seq:
+                    return seq
         if self.run_repo is not None and arm.backfill_run_id:
             try:
                 run = self.run_repo.get_run(arm.backfill_run_id)
             except Exception:
                 run = None
             summary = getattr(run, "summary", None) if run is not None else None
-            if isinstance(summary, Mapping):
-                return dict(summary)
-        return None
+            if isinstance(summary, Mapping) and summary:
+                return [dict(summary)]
+        return []
+
+    def _backfill_summary(self, data: Mapping[str, Any], arm: Any) -> Mapping[str, Any] | None:
+        items = self._backfill_summaries(data, arm)
+        return items[0] if items else None
+
+    @staticmethod
+    def _has_run_summary(value: Any) -> bool:
+        if isinstance(value, Mapping):
+            return bool(value)
+        if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+            return any(isinstance(item, Mapping) and bool(item) for item in value)
+        return False
 
     def _apply_backfill(self, study_id: str, data: Mapping[str, Any]) -> None:
         bundle = self.repo.get_study(study_id)
@@ -256,9 +268,12 @@ class StudyService:
                 StudyArmRun(arm.arm_id, arm.backfill_run_id, 1, 1, "backfill", "COMPLETED", True),
                 expected_study_version=cur.resource_version,
             )
-            summary = self._backfill_summary(data, arm)
+            arm_summaries = self._backfill_summaries(data, arm)
+            summary = arm_summaries[0] if arm_summaries else None
             verdict = ArmVerdict.PENDING
             detail: dict[str, Any] = {"backfill_run_id": arm.backfill_run_id}
+            if arm_summaries:
+                detail["summaries"] = [dict(s) for s in arm_summaries]
             if summary is None:
                 verdict = ArmVerdict.INCOMPARABLE
                 detail["comparability_warnings"] = [
@@ -436,7 +451,7 @@ class StudyService:
                         "engine": str((item.get("engine") if isinstance(item, Mapping) else None) or "httpx"),
                     }
                 )
-                if isinstance(item, Mapping) and item.get("summary") is not None and label not in run_summaries:
+                if isinstance(item, Mapping) and item.get("summary") is not None and not self._has_run_summary(run_summaries.get(label)):
                     run_summaries[label] = item["summary"]
                 if "run_summaries" not in spec and self.run_repo is not None:
                     run = self.run_repo.get_run(run_id)

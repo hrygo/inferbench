@@ -263,6 +263,38 @@ def test_aggregate_scorecard_replay_keeps_replicates_and_saved_verdicts(tmp_path
     assert all(len(arm["verdict_detail"]["summaries"]) == 5 for arm in labeled["arms"])
     assert [row["replicas"] for row in labeled["scorecard"]["rows"]] == [5, 5]
 
+    empty_override = svc.study_service.aggregate({
+        "name": "empty-override-fallback",
+        "suite_spec": {"atoms": ["a"], "replicates": 1},
+        "arms": [
+            {"run_id": "r-a2", "label": "A0", "role": "control", "summary": a0_reps[0]},
+            {"run_id": "r-b2", "label": "B0", "role": "challenger", "summary": b0_reps[0]},
+        ],
+        "run_summaries": {"A0": [], "B0": None},
+    })
+    assert all(len(arm["verdict_detail"]["summaries"]) == 1 for arm in empty_override["arms"])
+    assert [row["replicas"] for row in empty_override["scorecard"]["rows"]] == [1, 1]
+
+    backfilled = svc.study_service.create({
+        "study_id": "STU-BF-REPLAY",
+        "name": "backfill-replay",
+        "suite_spec": {"atoms": ["a"], "replicates": 5},
+        "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+            {"label": "A0", "role": "control", "backfill_run_id": "bf-r-a0"},
+            {"label": "B0", "role": "challenger", "backfill_run_id": "bf-r-b0"},
+        ]}]}],
+        "run_summaries": {"bf-r-a0": a0_reps, "bf-r-b0": b0_reps},
+    })
+    assert all(len(arm["verdict_detail"]["summaries"]) == 5 for arm in backfilled["arms"])
+    bf_resp = client.get("/v1/studies/STU-BF-REPLAY/scorecard", headers={"X-Cluster-Token": "tok"})
+    assert bf_resp.status_code == 200
+    bf_card = bf_resp.json()
+    assert bf_card["final_verdict"] == "SINGLE_WINNER"
+    assert [(row["replicas"], row["verdict"]) for row in bf_card["rows"]] == [
+        (5, "PASS_GREEN"),
+        (5, "PASS_GREEN"),
+    ]
+
 
 
 def test_select_winner_and_finals_return_study_payloads_and_enforce_expected_version(tmp_path):

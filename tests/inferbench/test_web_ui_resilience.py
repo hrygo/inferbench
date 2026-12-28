@@ -349,7 +349,7 @@ process.stdout.write("OK");
             script = Path(td) / "study_publication_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-studies.js")],
+                ["node", str(script), str(_WEB_UI / "app-studies-helpers.js"), str(_WEB_UI / "app-studies.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1622,6 +1622,7 @@ process.stdout.write("OK");
             harness,
             _WEB_UI / "app-core.js",
             _WEB_UI / "app-workspace.js",
+            _WEB_UI / "app-studies-helpers.js",
             _WEB_UI / "app-studies.js",
         )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1632,7 +1633,7 @@ process.stdout.write("OK");
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const elements = {};
 const calls = [];
 let rejectPost = false;
@@ -1697,7 +1698,7 @@ const context = {
   document: { querySelectorAll: () => [], getElementById: () => null },
 };
 vm.createContext(context);
-vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyActionModal, studyRunAction };", context);
+vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyActionModal, studyRunAction, normalizeStudyBundle, studyCollectArms };", context);
 (async () => {
   await context.__study.loadStudy("STU-UAT-1");
   const study = context.__study.studyUi.currentStudy;
@@ -1724,12 +1725,27 @@ vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyAct
   check(reopenedFields.includes('value="A0"') && reopenedFields.includes('value="B0"'), "reopened modal lost arm options after failed action");
   check(context.__study.studyUi.scorecard && context.__study.studyUi.scorecard.final_verdict === "SINGLE_WINNER", "scorecard was not loaded");
   check(calls.includes("GET /v1/studies/STU-UAT-1") && calls.includes("GET /v1/studies/STU-UAT-1/scorecard"), "unexpected fetch sequence: " + calls.join(","));
+  context.__study.openStudyActionModal("preflight");
+  const preflightFields = elements["study-action-fields"].innerHTML;
+  const preflightSelect = preflightFields.match(/<select name="arm">([\s\S]*?)<\/select>/);
+  check(!!preflightSelect, "preflight modal missing arm select");
+  check(preflightSelect[1].includes('value="A0"') && preflightSelect[1].includes('value="B0"'), "preflight modal missing arm options");
+  const flatOnly = context.__study.normalizeStudyBundle({
+    study: { study_id: "STU-FLAT", status: "DRAFT" },
+    waves: [{ wave_id: "WAV-F", track_id: "TRK-F", wave_no: 2 }],
+    arms: [
+      { label: "C1", role: "challenger", wave_id: "WAV-F", seq_no: 2 },
+      { label: "C0", role: "control", wave_id: "WAV-F", seq_no: 1 },
+    ],
+  });
+  const collected = context.__study.studyCollectArms(flatOnly);
+  check(collected.length === 2 && collected[0].label === "C0" && collected[0]._waveNo === 2 && collected[0]._track === "TRK-F", "flat arms fallback failed: " + JSON.stringify(collected));
   await context.__study.loadStudy("STU-NESTED");
   check(context.__study.studyUi.currentStudy.tracks[0].waves[0].arms[0].label === "N0", "pre-nested bundle regressed");
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 """
-        result = _run_node_harness(harness, _WEB_UI / "app-studies.js")
+        result = _run_node_harness(harness, _WEB_UI / "app-studies-helpers.js", _WEB_UI / "app-studies.js")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
@@ -1738,7 +1754,7 @@ vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyAct
         harness = r"""
 const fs = require("fs");
 const vm = require("vm");
-const js = fs.readFileSync(process.argv[2], "utf8");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
 const elements = {};
 const check = (cond, msg) => { if (!cond) throw new Error(msg); };
 let response = {
