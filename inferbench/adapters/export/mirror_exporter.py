@@ -1402,12 +1402,21 @@ class MirrorExporter:
             domain_bundle = srepo.get_study(sid)
             run_summaries: dict[str, Any] = {}
             for arm in domain_bundle.arms:
+                vdet = arm.verdict_detail or {}
+                rep_map = vdet.get("replicate_runs") if isinstance(vdet.get("replicate_runs"), Mapping) else {}
+                arm_meta = vdet.get("summary") if isinstance(vdet.get("summary"), Mapping) else {}
+                meta_keys = ("suite_checksum", "total_allocated_gpus", "hardware_class_fingerprint", "node_identity", "extra")
                 for rn in domain_bundle.arm_runs_for(arm.arm_id):
-                    if rn.status == "COMPLETED":
-                        r_obj = self._repo.get_run(rn.run_id)
-                        if r_obj is not None and r_obj.summary:
-                            run_summaries[rn.run_id] = dict(r_obj.summary)
-            card = MultiArmComparator().evaluate_study(domain_bundle, run_summaries=run_summaries)
+                    if rn.status != "COMPLETED" or rn.run_kind not in ("primary", "retry", "backfill"):
+                        continue
+                    rep = rep_map.get(rn.run_id)
+                    if isinstance(rep, Mapping) and isinstance(rep.get("summary"), Mapping):
+                        run_summaries[rn.run_id] = dict(rep["summary"])
+                        continue
+                    r_obj = self._repo.get_run(rn.run_id)
+                    if r_obj is not None and isinstance(r_obj.summary, Mapping) and r_obj.summary:
+                        run_summaries[rn.run_id] = {**{k: arm_meta[k] for k in meta_keys if k in arm_meta}, **dict(r_obj.summary)}
+            card = MultiArmComparator().evaluate_study(domain_bundle, run_summaries=run_summaries or None)
             out = card.to_dict()
             out["source"] = "snapshot"
             return out

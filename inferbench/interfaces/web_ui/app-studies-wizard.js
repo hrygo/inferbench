@@ -156,23 +156,33 @@
       banner.textContent = "";
       return;
     }
+    const fmtSvc = (sid) => (typeof resolveServiceDisplayName === "function" ? resolveServiceDisplayName(sid, studyUi.services || []) : sid);
     banner.hidden = false;
-    banner.textContent = "检测到同服务多臂（" + shared.map(([s, n]) => s + " ×" + n).join("、") + "）：系统将自动串行调度。前一臂完成后将暂停在 WAITING_GATE（arm_switch）三步核验面板，供您切换配置并执行在线复探后放行下一臂。";
+    banner.textContent = "检测到同服务多臂（" + shared.map(([s, n]) => fmtSvc(s) + " ×" + n).join("、") + "）：系统将自动串行调度。前一臂完成后将暂停在同服务切臂核验面板，供您切换配置并执行在线复探后放行下一臂。";
+  }
+
+  function shortZhTitle(raw) {
+    return String(raw || "").replace(/\s*\([^)]*\)\s*$/, "").trim() || String(raw || "");
   }
 
   function renderAtomAndRecipeCatalog(catalog, selectedAtoms) {
     const atomHost = $("sc-atoms"), recipeHost = $("sc-recipes");
     const sel = new Set(selectedAtoms || ["baseline_smoke"]);
+    const excluded = new Set(["env_probe", "env_probe_and_liveness"]);
     if (recipeHost && catalog && Array.isArray(catalog.recipes) && catalog.recipes.length) {
       recipeHost.innerHTML = catalog.recipes.map((rc) => {
         const rid = rc.recipe_id || rc.id || "";
-        const label = rc.display_name || rc.name || rid;
-        const atoms = Array.isArray(rc.atom_ids || rc.atoms) ? (rc.atom_ids || rc.atoms).join(",") : "";
-        return '<button type="button" class="study-preset-chip" data-study-recipe="' + studyEsc(rid) + '" data-recipe-atoms="' + studyEsc(atoms) + '" title="' + studyEsc(rc.description || atoms) + '">' + studyEsc(label) + '</button>';
+        const fullTitle = rc.title || rc.display_name || rc.name || rid;
+        const atoms = Array.isArray(rc.atom_ids || rc.atoms)
+          ? (rc.atom_ids || rc.atoms).filter((id) => !excluded.has(String(id))).join(",")
+          : "";
+        const tip = fullTitle + (rc.description ? (" — " + rc.description) : "");
+        return '<button type="button" class="study-preset-chip" data-study-recipe="' + studyEsc(rid) + '" data-recipe-atoms="' + studyEsc(atoms) + '" title="' + studyEsc(tip) + '">' + studyEsc(shortZhTitle(fullTitle)) + '</button>';
       }).join("");
     }
     if (atomHost && catalog && Array.isArray(catalog.atoms) && catalog.atoms.length) {
-      const workload = catalog.atoms.filter((a) => String(a.atom_id || a.id || "") !== "env_probe");
+      const catNames = (catalog && catalog.categories && typeof catalog.categories === "object") ? catalog.categories : {};
+      const workload = catalog.atoms.filter((a) => !excluded.has(String(a.atom_id || a.id || "")));
       const groups = {};
       workload.forEach((a) => {
         const cat = String(a.category || "benchmark");
@@ -180,15 +190,18 @@
         groups[cat].push(a);
       });
       atomHost.innerHTML = Object.entries(groups).map(([cat, items]) =>
-        '<div class="study-atom-group"><div class="study-atom-group-title">' + studyEsc(cat) + '</div><div class="study-atom-chips">' +
+        '<div class="study-atom-group"><div class="study-atom-group-title">' + studyEsc(catNames[cat] || cat) + '</div><div class="study-atom-chips">' +
         items.map((a) => {
           const aid = String(a.atom_id || a.id || "");
-          const lbl = String(a.display_name || a.name || aid);
+          const fullTitle = String(a.title || a.display_name || a.name || aid);
+          const tip = fullTitle + (a.purpose ? (" — " + a.purpose) : "") + " (" + aid + ")";
           const on = sel.has(aid) ? " is-selected" : "";
-          return '<button type="button" class="study-chip' + on + '" data-atom="' + studyEsc(aid) + '" title="' + studyEsc(aid) + '">' + studyEsc(lbl) + '</button>';
+          return '<button type="button" class="study-chip' + on + '" data-atom="' + studyEsc(aid) + '" title="' + studyEsc(tip) + '">' + studyEsc(shortZhTitle(fullTitle)) + '</button>';
         }).join("") + '</div></div>'
       ).join("");
     }
+    const cntEl = $("sc-atoms-count");
+    if (cntEl) cntEl.textContent = "已选 " + document.querySelectorAll("#sc-atoms .study-chip.is-selected").length + " 项";
   }
 
   function renderAggregateRunsHtml(runs, selectedMap, searchText) {
@@ -198,7 +211,8 @@
       return `${r.run_id || ""} ${r.experiment_name || ""} ${r.experiment_id || ""} ${r.model || ""}`.toLowerCase().includes(q);
     });
     if (!list.length) return '<p class="study-muted">暂无符合条件的已完成运行记录。</p>';
-    return list.map((r) => {
+    const hdr = '<div class="study-agg-hdr"><span></span><span>实验名称与模型</span><span>臂标签</span><span>角色</span><span>判定</span></div>';
+    return hdr + list.map((r) => {
       const rid = String(r.run_id || "");
       const picked = selectedMap && selectedMap[rid];
       const lbl = picked ? picked.label : (r.suggested_label || rid.slice(-6));
@@ -208,8 +222,8 @@
         '<div><strong>' + studyEsc(r.experiment_name || r.experiment_id || rid) + '</strong><br><small class="study-muted" translate="no">' + studyEsc(rid) + ' · ' + studyEsc(r.model || "—") + '</small></div>' +
         '<input type="text" data-agg-label="' + studyEsc(rid) + '" value="' + studyEsc(lbl) + '" placeholder="臂标签" aria-label="臂标签" />' +
         '<select data-agg-role="' + studyEsc(rid) + '" aria-label="角色">' +
-          '<option value="control"' + (role === "control" ? " selected" : "") + '>基线 (control)</option>' +
-          '<option value="challenger"' + (role === "challenger" ? " selected" : "") + '>挑战 (challenger)</option>' +
+          '<option value="control"' + (role === "control" ? " selected" : "") + '>基线</option>' +
+          '<option value="challenger"' + (role === "challenger" ? " selected" : "") + '>挑战</option>' +
           '<option value="quality_anchor"' + (role === "quality_anchor" ? " selected" : "") + '>质量锚点</option>' +
         '</select>' +
         '<span class="study-muted">' + studyEsc(r.overall_verdict || "已完成") + '</span></div>';

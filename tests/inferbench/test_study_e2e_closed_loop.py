@@ -437,6 +437,11 @@ def test_scoped_study_export_and_isolated_mirror_studies_report(tmp_path: Path) 
         assert md.status_code == 200 and md.json()["readonly"] is True
         mc = client_src.get(f"/v1/mirrors/batches/{batch_id}/studies/STU-EXP/scorecard", headers=h)
         assert mc.status_code == 200 and mc.json()["readonly"] is True and len(mc.json()["rows"]) == 2
+        online_card = client_src.get("/v1/studies/STU-EXP/scorecard", headers=h).json()
+        online_gp = {r["label"]: (r.get("metrics") or {}).get("goodput_tok_s_per_gpu") for r in online_card["rows"]}
+        offline_gp = {r["label"]: (r.get("metrics") or {}).get("goodput_tok_s_per_gpu") for r in mc.json()["rows"]}
+        assert all(v is not None for v in online_gp.values()), online_gp
+        assert offline_gp == online_gp, f"offline {offline_gp} != online {online_gp}"
 
         # Online studies table is NOT polluted when importing into a fresh control plane
         arc = Path(svc_src.get_mirror_export(export_id)["archive_path"])

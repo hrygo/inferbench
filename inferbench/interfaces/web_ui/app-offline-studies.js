@@ -132,11 +132,31 @@ function wireOfflineStudiesUi() {
     const tog = el.closest("[data-toggle-detail]");
     if (tog) { const row = $(tog.dataset.toggleDetail); if (row) row.hidden = !row.hidden; return; }
     const stageBtn = el.closest("[data-stage-export-id]");
-    if (stageBtn) { void stageMirrorFromExportId(stageBtn.getAttribute("data-stage-export-id")); }
+    if (stageBtn) { void stageMirrorFromExportId(stageBtn.getAttribute("data-stage-export-id")); return; }
+    if (el.closest('[data-offline-tab="import"]')) { void loadRecentLocalExportsForStage(); }
   });
+  const refreshBtn = $("btn-refresh");
+  if (refreshBtn && !refreshBtn.dataset.offExportsRefreshWired) {
+    refreshBtn.dataset.offExportsRefreshWired = "1";
+    refreshBtn.addEventListener("click", () => { void loadRecentLocalExportsForStage(); });
+  }
   void loadRecentLocalExportsForStage();
 }
 
+async function handleOfflineCommitSuccess(res) {
+  if (res && res.batch_id && !res.is_active) {
+    try { await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(res.batch_id) + "/activate", { method: "POST" }); } catch (_) {}
+  }
+  if (typeof refreshAll === "function") await refreshAll();
+  if (typeof setOfflineBatchesDrawerOpen === "function") setOfflineBatchesDrawerOpen(false);
+  if (typeof setOfflineTab === "function") setOfflineTab("history");
+  const hasStudies = Boolean(
+    (res && res.counts && Number(res.counts.studies) > 0) ||
+    (res && Array.isArray(res.domains) && res.domains.includes("studies"))
+  );
+  if (hasStudies && typeof showOfflineReadonlyTab === "function") showOfflineReadonlyTab("studies");
+}
+
 if (typeof window !== "undefined") {
-  Object.assign(window, { loadOfflineStudiesView, loadOfflineStudyDetail, loadRecentLocalExportsForStage, stageMirrorFromExportId, wireOfflineStudiesUi });
+  Object.assign(window, { loadOfflineStudiesView, loadOfflineStudyDetail, loadRecentLocalExportsForStage, stageMirrorFromExportId, wireOfflineStudiesUi, handleOfflineCommitSuccess });
 }

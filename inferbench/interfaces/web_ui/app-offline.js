@@ -561,9 +561,8 @@ async function commitStagedMirror() {
     renderStagedImportCard();
     if (statusEl) statusEl.textContent = "导入完成，批次：" + (res.batch_id || "—");
     showToast("镜像导入成功：" + (res.batch_id || ""), "ok");
-    if (typeof refreshAll === "function") await refreshAll();
-    setOfflineBatchesDrawerOpen(false);
-    setOfflineTab("history");
+    if (typeof handleOfflineCommitSuccess === "function") await handleOfflineCommitSuccess(res);
+    else { if (typeof refreshAll === "function") await refreshAll(); setOfflineBatchesDrawerOpen(false); setOfflineTab("history"); }
   } catch (err) {
     if (statusEl) statusEl.textContent = "提交失败：" + friendlyError(err);
     showToast("提交失败：" + friendlyError(err), "error");

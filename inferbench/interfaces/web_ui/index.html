@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261228r9" />
+  <link rel="stylesheet" href="./styles.css?v=20261229r11" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -2070,11 +2070,11 @@
                 <svg class="ui-icon ui-icon--lg" viewBox="0 0 24 24"><use href="#ic-nav-studies"></use></svg>
               </div>
               <h2>开启受控 A/B/N 对照实验</h2>
-              <p>在一套闭环流程中完成多臂方案设计、环境预检、人工门禁审批、客观记分卡比对与线上采纳发布。</p>
+              <p>在一套闭环流程中完成多臂方案设计、环境预检、同服务切臂核验、客观帕累托记分卡与离线对比归档。</p>
               <div class="study-empty-steps">
                 <div class="study-empty-step"><span>1</span><strong>定义对照臂</strong><small>选择基准组与实验组，支持可视化配置或 YAML 导入</small></div>
                 <div class="study-empty-step"><span>2</span><strong>受控执行与门禁</strong><small>自动校验可比性，关键切臂节点人工确认放行</small></div>
-                <div class="study-empty-step"><span>3</span><strong>记分卡与采纳</strong><small>一键生成帕累托记分卡，两阶段封存发布或回滚</small></div>
+                <div class="study-empty-step"><span>3</span><strong>记分卡与离线归档</strong><small>一键生成置信区间与帕累托记分卡，导出离线对比镜像</small></div>
               </div>
               <button class="btn btn--primary" id="study-empty-create" type="button">
                 <svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-plus"></use></svg>
@@ -3448,14 +3448,21 @@
           <div class="study-field study-field--block">
             <span>场景配方快捷填充（Recipes）</span>
             <div class="study-recipe-bar" id="sc-recipes"></div>
-            <span>评测原子工作负载（从后端目录加载，不含 env_probe）</span>
-            <div class="study-atom-chips" id="sc-atoms">
-              <button type="button" class="study-chip is-selected" data-atom="baseline_smoke">冒烟基线 (baseline_smoke)</button>
-              <button type="button" class="study-chip" data-atom="ttft_cold_warm_matrix">首字冷热缓存矩阵 (ttft_cold_warm_matrix)</button>
-              <button type="button" class="study-chip" data-atom="decode_steady_state">解码稳态吞吐 (decode_steady_state)</button>
-              <button type="button" class="study-chip" data-atom="concurrency_sweep">并发阶梯扫描 (concurrency_sweep)</button>
-              <button type="button" class="study-chip" data-atom="long_context_ladder">长上下文阶梯 (long_context_ladder)</button>
-              <button type="button" class="study-chip" data-atom="coding_multiturn_session">多轮编码会话 (coding_multiturn_session)</button>
+            <div class="study-atoms-head">
+              <span>评测原子工作负载（已自动排除探活专用项）</span>
+              <span id="sc-atoms-count" class="study-count-pill">已选 1 项</span>
+            </div>
+            <div class="study-atoms-scroll">
+              <div class="study-atom-groups" id="sc-atoms">
+                <div class="study-atom-chips">
+                  <button type="button" class="study-chip is-selected" data-atom="baseline_smoke">基准冒烟测试</button>
+                  <button type="button" class="study-chip" data-atom="ttft_cold_warm_matrix">首字冷热缓存矩阵</button>
+                  <button type="button" class="study-chip" data-atom="decode_steady_state">解码稳态吞吐</button>
+                  <button type="button" class="study-chip" data-atom="concurrency_sweep">并发阶梯扫描</button>
+                  <button type="button" class="study-chip" data-atom="long_context_ladder">长上下文阶梯</button>
+                  <button type="button" class="study-chip" data-atom="coding_multiturn_session">多轮编码会话</button>
+                </div>
+              </div>
             </div>
           </div>
           <div id="sc-same-svc-banner" class="study-same-svc-banner" hidden></div>
@@ -3481,6 +3488,10 @@
               <span>筛选运行记录</span>
               <input id="sc-agg-search" type="search" placeholder="按实验名 / Run ID / 模型搜索…" autocomplete="off" />
             </label>
+          </div>
+          <div class="study-agg-head">
+            <span>勾选要参与对比的已完成运行记录</span>
+            <span id="sc-agg-count" class="study-count-pill">已选 0 条 · 至少 2 条</span>
           </div>
           <div id="sc-agg-runs-list" class="study-agg-list"><p class="study-muted">正在加载已完成运行记录…</p></div>
         </div>
@@ -3659,12 +3670,12 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261228r4"></script>
   <script src="./app-runs.js?v=20261228r2"></script>
-  <script src="./app-offline.js?v=20261228r3"></script>
+  <script src="./app-offline.js?v=20261228r4"></script>
   <script src="./app-offline-metrics.js?v=20261228r2"></script>
   <script src="./app-offline-readonly.js?v=20261228r2"></script>
   <script src="./app-offline-nodes.js?v=20261228r2"></script>
   <script src="./app-offline-services.js?v=20261228r2"></script>
-  <script src="./app-offline-studies.js?v=20261228r4"></script>
+  <script src="./app-offline-studies.js?v=20261229r6"></script>
   <script src="./app-offline-topology.js?v=20261228r3"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
@@ -3678,10 +3689,10 @@
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261228r1"></script>
   <script src="./app-studies-helpers.js?v=20261228r1"></script>
-  <script src="./app-studies-render.js?v=20261228r1"></script>
-  <script src="./app-studies-charts.js?v=20261228r2"></script>
-  <script src="./app-studies-wizard.js?v=20261228r1"></script>
-  <script src="./app-studies.js?v=20261228r5"></script>
+  <script src="./app-studies-render.js?v=20261229r3"></script>
+  <script src="./app-studies-charts.js?v=20261229r4"></script>
+  <script src="./app-studies-wizard.js?v=20261229r3"></script>
+  <script src="./app-studies.js?v=20261228r6"></script>
   <script src="./app.js?v=20261228r2"></script>
 </body>
 </html>

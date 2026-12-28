@@ -114,7 +114,7 @@ function synthesizeBundleEvents(study) {
 
 function renderStudyStepper(status) { const r = _studyRender(); if (r && $("study-stepper")) $("study-stepper").innerHTML = r.renderStudyStepperHtml(status); }
 function renderStudyCtaBar(study) { const r = _studyRender(); if (r && $("study-cta-bar")) $("study-cta-bar").innerHTML = r.renderStudyCtaBarHtml(study, studyCanMutate(study)); }
-function renderStudyGate(study) { const r = _studyRender(); if (r && $("study-gate")) { const html = r.renderStudyGateHtml(study, studyCanMutate(study)); $("study-gate").hidden = !html; $("study-gate").innerHTML = html; } }
+function renderStudyGate(study) { const r = _studyRender(); if (r && $("study-gate")) { const html = r.renderStudyGateHtml(study, studyCanMutate(study), studyUi.services); $("study-gate").hidden = !html; $("study-gate").innerHTML = html; } }
 function renderStudyTracks(study) { const r = _studyRender(); if (r && $("study-tracks-container")) $("study-tracks-container").innerHTML = r.renderStudyTracksHtml(study, studyUi.services, studyCanMutate(study)); }
 function renderStudyParetoSvg(card) { const c = _studyCharts(); if (c && $("study-svg")) $("study-svg").innerHTML = c.renderStudyParetoSvgHtml(card); }
 function renderStudyScorecard(card) {
@@ -169,9 +169,12 @@ function renderStudyDetail() {
   if (r && $("study-guidance")) {
     const [tone, msg] = r.getStudyGuidance(study);
     const pausedHtml = (typeof r.renderStudyPausedBannerHtml === "function") ? r.renderStudyPausedBannerHtml(study, studyCanMutate(study)) : "";
-    $("study-guidance").hidden = false;
-    $("study-guidance").dataset.tone = tone;
-    $("study-guidance").innerHTML = pausedHtml + "<span>" + studyEsc(msg) + "</span>";
+    const hideDupGateGuidance = String(study.status || "").toUpperCase() === "WAITING_GATE" && !pausedHtml;
+    $("study-guidance").hidden = hideDupGateGuidance;
+    if (!hideDupGateGuidance) {
+      $("study-guidance").dataset.tone = tone;
+      $("study-guidance").innerHTML = pausedHtml + "<span>" + studyEsc(msg) + "</span>";
+    }
   }
   renderStudyGate(study);
 
@@ -198,7 +201,12 @@ function renderStudyDetail() {
   if (stageSel) {
     const prevSt = stageSel.value;
     const atomSet = Array.isArray(study.suite_spec && study.suite_spec.atoms) ? study.suite_spec.atoms : [];
-    stageSel.innerHTML = '<option value="">全部阶段</option>' + atomSet.map((a) => '<option value="' + studyEsc(a) + '">' + studyEsc(a) + '</option>').join("");
+    const atomTitle = (id) => {
+      const hit = studyUi.atomCatalog && Array.isArray(studyUi.atomCatalog.atoms) ? studyUi.atomCatalog.atoms.find((x) => x.atom_id === id) : null;
+      const t = hit ? String(hit.title || hit.display_name || id) : id;
+      return t.replace(/\s*\([^)]*\)\s*$/, "").trim() || id;
+    };
+    stageSel.innerHTML = '<option value="">全部阶段</option>' + atomSet.map((a) => '<option value="' + studyEsc(a) + '">' + studyEsc(atomTitle(a)) + '</option>').join("");
     stageSel.value = atomSet.includes(prevSt) ? prevSt : "";
   }
   renderStudyTracks(study);
@@ -219,8 +227,10 @@ async function inspectArmTrace(arm) {
     const r = _studyRender();
     const stMeta = studyStatusMeta(a.status);
     const pfHtml = (r && typeof r.renderPreflightChecksHtml === "function") ? r.renderPreflightChecksHtml(a.preflight_report) : "";
+    const runKindLabels = { primary: "主测", retry: "重试", backfill: "历史归档", s4_verification: "S4 摸顶" };
+    const svcLabel = a.service_id ? (typeof resolveServiceDisplayName === "function" ? resolveServiceDisplayName(a.service_id, studyUi.services) : a.service_id) : "—";
     const runRows = runs.map((rn) =>
-      '<tr><td translate="no">' + studyEsc(rn.run_id) + '</td><td>' + studyEsc(rn.replicate_idx || 1) + '</td><td>' + studyEsc(rn.run_kind || "primary") + '</td><td>' + studyEsc(studyStatusMeta(rn.status).label) + '</td></tr>'
+      '<tr><td translate="no">' + studyEsc(rn.run_id) + '</td><td>' + studyEsc(rn.replicate_idx || 1) + '</td><td>' + studyEsc(runKindLabels[rn.run_kind] || rn.run_kind || "主测") + '</td><td>' + studyEsc(studyStatusMeta(rn.status).label) + '</td></tr>'
     ).join("");
     studyUi.pendingAction = null;
     if ($("study-action-title")) $("study-action-title").textContent = "方案臂诊断追踪 · " + (a.label || arm);
@@ -229,7 +239,7 @@ async function inspectArmTrace(arm) {
       $("study-action-fields").innerHTML =
         '<dl class="study-trace-grid">' +
           '<div><dt>状态与判定</dt><dd><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span> · ' + studyEsc((r && r.STUDY_VERDICT_LABELS[a.verdict]) || a.verdict || "—") + '</dd></div>' +
-          '<div><dt>目标服务 / 引擎</dt><dd translate="no">' + studyEsc((a.service_id || "—") + " · " + (a.engine || "—")) + '</dd></div>' +
+          '<div><dt>目标服务 / 引擎</dt><dd>' + studyEsc(svcLabel + " · " + (a.engine || "—")) + '</dd></div>' +
           '<div><dt>关联实验 ID</dt><dd translate="no">' + studyEsc(a.experiment_id || "尚未创建") + '</dd></div>' +
           '<div><dt>参数差异</dt><dd translate="no">' + studyEsc(Object.keys(a.cli_params || {}).length ? JSON.stringify(a.cli_params) : "无") + '</dd></div>' +
         '</dl>' +
@@ -372,7 +382,22 @@ async function studyRunAction(action, payload) {
       const bad = checks.filter((c) => !c.passed);
       studySetMessage(bad.length ? ("预检未通过：" + bad.map((c) => (c.name + " " + (c.code || "") + " " + (c.detail || ""))).join("；")) : ("预检全部通过（" + checks.length + " 项）"), bad.length ? "error" : "ok");
     } else {
-      studySetMessage("操作已完成。", "ok");
+      const doneLabels = {
+        confirm: "已启动受控对照实验，调度器正在推进。",
+        resume: "门禁复探通过，已放行继续执行。",
+        retry: "已重新排队重试该实验臂。",
+        skip: "已跳过该实验臂并继续推进。",
+        abort: "对照实验已中止，关联租约已释放。",
+        waiver: "已记录可比性豁免。",
+        "select-winner": "已锁定轨道胜出方案。",
+        finals: "已装配 Finals 决赛波次。",
+        s4: "已触发 S4 摸顶验证。",
+        "promote-seal": "已封存本地结论快照。",
+        "promote-publish": "已发布至外部调优门户。",
+        "promote-all": "已完成封存与发布。",
+        rollback: "已回滚至基准配置。",
+      };
+      studySetMessage(doneLabels[action] || "操作已完成。", "ok");
     }
     await loadStudies();
   } catch (err) {
@@ -423,6 +448,20 @@ function renderWizardArms() {
 
 function setCreateMode(mode) { const w = _studyWizard(); if (w) w.setCreateMode(mode, studyUi); }
 
+function _updateAggCountBadge() {
+  const el = $("sc-agg-count");
+  if (!el) return;
+  const n = Object.keys(studyUi.aggSelected || {}).length;
+  el.textContent = n >= 2 ? ("已选 " + n + " 条 · 可创建") : ("已选 " + n + " 条 · 至少 2 条");
+}
+
+function _updateAtomsCountBadge() {
+  const el = $("sc-atoms-count");
+  if (!el) return;
+  const n = document.querySelectorAll("#sc-atoms .study-chip.is-selected").length;
+  el.textContent = "已选 " + n + " 项";
+}
+
 async function loadAggregateRuns() {
   const host = $("sc-agg-runs-list"), w = _studyWizard();
   if (!host) return;
@@ -436,6 +475,7 @@ async function loadAggregateRuns() {
     }
     studyUi.aggRuns = runs;
     if (w && typeof w.renderAggregateRunsHtml === "function") host.innerHTML = w.renderAggregateRunsHtml(runs, studyUi.aggSelected, $("sc-agg-search") ? $("sc-agg-search").value : "");
+    _updateAggCountBadge();
   } catch (err) {
     host.innerHTML = '<p class="study-muted">加载运行记录失败：' + studyEsc(studyErrMsg(err)) + '</p>';
   }
@@ -447,6 +487,10 @@ async function openCreateStudyDialog(prefill) {
   const opts = prefill || {};
   studyUi.wizardDirtySource = "form";
   studyUi.aggSelected = {};
+  _updateAggCountBadge();
+  if (opts.service_id) {
+    studyUi.wizardArms.forEach((a) => { a.service_id = ""; });
+  }
   if ($("study-create-error")) { $("study-create-error").hidden = true; $("study-create-error").textContent = ""; }
   if (opts.topology_mode && $("sc-mode")) $("sc-mode").value = opts.topology_mode;
   setCreateMode("visual");
@@ -597,15 +641,31 @@ function wireStudiesEvents() {
     if (b.dataset.createMode === "aggregate") void loadAggregateRuns();
   }));
   document.querySelectorAll("[data-close-dialog]").forEach((b) => b.addEventListener("click", () => { const d = $(b.dataset.closeDialog); if (d && d.open) d.close(); }));
-  on("sc-atoms", "click", (e) => { const c = e.target.closest(".study-chip"); if (c) { c.classList.toggle("is-selected"); studyUi.wizardDirtySource = "form"; } });
+  const wireTabKeys = (sel) => {
+    const bar = document.querySelector(sel);
+    if (!bar) return;
+    bar.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+      const tabs = Array.from(bar.querySelectorAll('[role="tab"]'));
+      const i = tabs.indexOf(document.activeElement);
+      if (i < 0 || !tabs.length) return;
+      e.preventDefault();
+      const next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
+      next.focus(); next.click();
+    });
+  };
+  wireTabKeys("#view-studies .study-tabbar");
+  wireTabKeys("#create-study-dialog .study-create-mode-bar");
+  on("sc-atoms", "click", (e) => { const c = e.target.closest(".study-chip"); if (c) { c.classList.toggle("is-selected"); studyUi.wizardDirtySource = "form"; _updateAtomsCountBadge(); } });
   on("sc-recipes", "click", (e) => {
     const c = e.target.closest("[data-study-recipe]");
     if (!c) return;
     const set = new Set(String(c.dataset.recipeAtoms || "").split(",").filter(Boolean));
     document.querySelectorAll("#sc-atoms .study-chip").forEach((ch) => ch.classList.toggle("is-selected", set.has(ch.dataset.atom)));
     studyUi.wizardDirtySource = "form";
+    _updateAtomsCountBadge();
   });
-  on("sc-presets", "click", (e) => { const c = e.target.closest("[data-study-preset]"); const w = _studyWizard(); if (c && w) w.applyStudyPreset(c.dataset.studyPreset, studyUi, renderWizardArms); });
+  on("sc-presets", "click", (e) => { const c = e.target.closest("[data-study-preset]"); const w = _studyWizard(); if (c && w) { w.applyStudyPreset(c.dataset.studyPreset, studyUi, renderWizardArms); _updateAtomsCountBadge(); } });
   on("sc-add-arm", "click", () => { studyUi.wizardArms.push({ label: "B" + Math.max(0, studyUi.wizardArms.length - 1), role: "challenger", service_id: "", cli_params_text: "", notes: "", parent_label: "" }); studyUi.wizardDirtySource = "form"; renderWizardArms(); });
   const syncArm = (e) => {
     const r = e.target.closest("[data-arm-idx]");
@@ -629,6 +689,7 @@ function wireStudiesEvents() {
     const role = row.querySelector("[data-agg-role]");
     if (chk && chk.checked) studyUi.aggSelected[rid] = { label: (lbl && lbl.value.trim()) || rid.slice(-6), role: (role && role.value) || "challenger" };
     else delete studyUi.aggSelected[rid];
+    _updateAggCountBadge();
   });
   on("study-action-form", "click", (e) => {
     const openExp = e.target.closest("[data-open-exp]");

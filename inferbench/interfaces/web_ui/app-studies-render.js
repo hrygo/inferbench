@@ -55,6 +55,12 @@
     ABORTED: ["danger", "实验已中止，关联租约已释放，可在「动态与审计」查看完整记录。"],
   };
 
+  const PREFLIGHT_CHECK_LABELS = {
+    cooldown: "服务空闲检查", assert_arm: "参数指纹核验",
+    flush_cache: "引擎缓存清理", warmup: "压测预热", dispatch: "任务派发检查",
+  };
+  const STUDY_ICON = (id) => '<svg class="ui-icon ui-icon--xs" viewBox="0 0 24 24" aria-hidden="true"><use href="#ic-' + id + '"></use></svg>';
+
   function studyEsc(value) {
     if (typeof esc === "function") return esc(value);
     return String(value == null ? "" : value)
@@ -109,8 +115,8 @@
 
   function renderStudyStepperHtml(status) {
     const states = studyStepperStates(status);
-    return ["1. 方案就绪", "2. 预检与切臂压测", "3. 自动统计判定", "4. 对照结论与离线归档"].map((label, idx) =>
-      '<li class="study-step" data-state="' + states[idx] + '"><span class="study-step-num">' + (states[idx] === "done" ? "✓" : (idx + 1)) + '</span><span>' + label + '</span></li>'
+    return ["1. 方案就绪", "2. 预检切臂", "3. 统计判定", "4. 结论归档"].map((label, idx) =>
+      '<li class="study-step" data-state="' + states[idx] + '"><span class="study-step-num">' + (states[idx] === "done" ? STUDY_ICON("check") : (idx + 1)) + '</span><span>' + label + '</span></li>'
     ).join("");
   }
 
@@ -119,29 +125,29 @@
     const readonlyMirror = Boolean(options.readonlyMirror);
     const st = String(study.status || "DRAFT").toUpperCase();
     const portalReady = Boolean(study.adoption_portal_configured);
-    const b = (cls, attr, val, txt, extra) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '"' + (extra || "") + '>' + txt + '</button>';
+    const b = (cls, attr, val, txt, extra, icon) => '<button class="btn btn--' + cls + ' btn--small" type="button" ' + attr + '="' + val + '"' + (extra || "") + '>' + (icon ? (STUDY_ICON(icon) + ' ') : '') + '<span>' + txt + '</span></button>';
     if (readonlyMirror) {
       return '<span class="status-pill" data-tone="info">离线镜像只读报告</span>';
     }
     const expBtnHtml = st === "DRAFT"
-      ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">导出离线对比镜像</button>'
-      : b(st === "COMPLETED" ? "primary" : "secondary", "data-study-export", "1", "导出离线对比镜像");
+      ? '<button class="btn btn--secondary btn--small" type="button" disabled title="草稿状态暂无可导出的运行记录">' + STUDY_ICON("download") + ' <span>导出离线对比镜像</span></button>'
+      : b(st === "COMPLETED" ? "primary" : "secondary", "data-study-export", "1", "导出离线对比镜像", "", "download");
     if (!canMutate) {
-      return [b("secondary", "data-study-direct", "validate", "静态校验"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
+      return [b("secondary", "data-study-direct", "validate", "静态校验", "", "verify"), expBtnHtml, '<span class="detail-readonly-note">只读视角</span>'].join("");
     }
     const btns = [];
-    if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "静态校验"), b("secondary", "data-study-modal", "preflight", "执行预检"), b("primary", "data-study-direct", "confirm", "确认启动"));
-    else if (st === "PREFLIGHT" || st === "RUNNING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新进度"), b("danger", "data-study-modal", "abort", "中止实验"));
-    else if (st === "WAITING_GATE") btns.push(b("secondary", "data-study-modal", "waiver", "记录豁免"), b("primary", "data-study-focus-gate", "1", "核验并放行"));
-    else if (st === "ANALYZING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新状态"));
-    else if (st === "COMPLETED") btns.push(expBtnHtml, b("secondary", "data-study-modal", "select-winner", "锁定胜出方案"));
-    else if (st === "PROMOTED") btns.push(expBtnHtml, b("danger", "data-study-modal", "rollback", "一键回滚"));
-    else btns.push(b("secondary", "data-study-direct", "validate", "重新校验"), expBtnHtml);
+    if (st === "DRAFT") btns.push(b("secondary", "data-study-direct", "validate", "静态校验", "", "verify"), b("secondary", "data-study-modal", "preflight", "执行预检", "", "shield-check"), b("primary", "data-study-direct", "confirm", "确认启动", "", "play"));
+    else if (st === "PREFLIGHT" || st === "RUNNING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新进度", "", "refresh"), b("danger", "data-study-modal", "abort", "中止实验", "", "stop"));
+    else if (st === "WAITING_GATE") btns.push(b("secondary", "data-study-modal", "waiver", "记录豁免", "", "shield-check"), b("primary", "data-study-focus-gate", "1", "核验并放行", "", "verify"));
+    else if (st === "ANALYZING") btns.push(b("secondary", "data-study-direct", "refresh", "刷新状态", "", "refresh"));
+    else if (st === "COMPLETED") btns.push(expBtnHtml, b("secondary", "data-study-modal", "select-winner", "锁定胜出方案", "", "spark"));
+    else if (st === "PROMOTED") btns.push(expBtnHtml, b("danger", "data-study-modal", "rollback", "一键回滚", "", "refresh"));
+    else btns.push(b("secondary", "data-study-direct", "validate", "重新校验", "", "verify"), expBtnHtml);
     if (st !== "COMPLETED" && st !== "PROMOTED" && !["FAILED", "ABORTED", "ARCHIVED", "ROLLED_BACK"].includes(st)) btns.push(expBtnHtml);
     const portalDis = portalReady ? "" : ' disabled title="未配置外部调优发布门户（INFERBENCH_STUDY_ADOPTION_PORTAL_URL），仅支持本地封存或导出离线镜像"';
     const rbDis = st === "PROMOTED" ? "" : ' disabled title="仅已采纳上线（PROMOTED）的实验可执行回滚"';
     btns.push(
-      '<details class="study-more-menu"><summary>更多操作 ▾</summary><div class="study-more-popover">' +
+      '<details class="study-more-menu"><summary>' + STUDY_ICON("sliders") + ' <span>更多操作</span></summary><div class="study-more-popover">' +
         '<button type="button" data-study-direct="validate">静态校验</button>' +
         '<button type="button" data-study-modal="preflight">臂预检</button>' +
         '<button type="button" data-study-modal="waiver">记录可比性豁免</button>' +
@@ -161,13 +167,15 @@
   function renderPreflightChecksHtml(report) {
     const checks = (report && Array.isArray(report.checks)) ? report.checks : [];
     if (!checks.length) return "";
-    return '<div class="study-check-list">' + checks.map((c) =>
-      '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '">' +
-      '<span>' + (c.passed ? "✓" : "✕") + '</span>' +
-      '<div><strong>' + studyEsc(c.name || "check") + '</strong>' +
-      (c.code ? (' <code translate="no">' + studyEsc(c.code) + '</code>') : '') +
-      '<div class="study-muted">' + studyEsc(c.detail || "") + '</div></div></div>'
-    ).join("") + '</div>';
+    return '<div class="study-check-list">' + checks.map((c) => {
+      const nameRaw = String(c.name || "check");
+      const nameLbl = PREFLIGHT_CHECK_LABELS[nameRaw] || nameRaw;
+      return '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '">' +
+        '<span class="study-check-ico">' + STUDY_ICON(c.passed ? "check" : "alert") + '</span>' +
+        '<div><strong>' + studyEsc(nameLbl) + '</strong>' +
+        (c.code ? (' <code translate="no">' + studyEsc(c.code) + '</code>') : '') +
+        '<div class="study-muted">' + studyEsc(c.detail || "") + '</div></div></div>';
+    }).join("") + '</div>';
   }
 
   function renderStudyPausedBannerHtml(study, canMutate) {
@@ -183,7 +191,7 @@
         '<button class="btn btn--secondary btn--small" type="button" data-arm-act="skip" data-arm="' + studyEsc(lbl) + '">跳过</button></div>') : '') + '</div>';
   }
 
-  function renderStudyGateHtml(study, canMutate) {
+  function renderStudyGateHtml(study, canMutate, services) {
     if (String(study.status || "").toUpperCase() !== "WAITING_GATE") return "";
     const kind = String(study.pending_gate_kind || "manual_gate");
     const kindLbl = GATE_KIND_LABELS[kind] || kind;
@@ -191,6 +199,8 @@
     (study.tracks || []).forEach((t) => (t.waves || []).forEach((w) => (w.arms || []).forEach((a) => allArms.push(a))));
     const targetArm = allArms.find((a) => a.arm_id === study.pending_target_id || a.label === study.pending_target_id);
     const tLabel = targetArm ? (targetArm.label || targetArm.arm_id) : (study.pending_target_id || "");
+    const rawSid = (targetArm && targetArm.service_id) || "";
+    const svcDisp = rawSid ? (typeof resolveServiceDisplayName === "function" ? resolveServiceDisplayName(rawSid, services || []) : rawSid) : "—";
     const cliDiff = targetArm && targetArm.cli_params && Object.keys(targetArm.cli_params).length
       ? JSON.stringify(targetArm.cli_params)
       : "无显式参数差异";
@@ -198,14 +208,14 @@
     const isWave = kind.toLowerCase().includes("wave");
     return '<div class="study-gate-head"><div><strong>待确认 · ' + studyEsc(kindLbl) + (tLabel ? (' · 目标方案 ' + studyEsc(tLabel)) : '') + '</strong>' +
       (isSwitch
-        ? ('<ol class="study-reprobe-steps"><li>将服务 <code translate="no">' + studyEsc((targetArm && targetArm.service_id) || "—") + '</code> 按目标配置重启：<code>' + studyEsc(cliDiff) + '</code></li><li>确保服务恢复健康且 <code>/v1/models</code> 可达</li><li>点击下方「核验新配置并继续压测」，控制面将执行在线指纹复探（若发生参数漂移将返回 409 并引导记录豁免）</li></ol>')
+        ? ('<ol class="study-reprobe-steps"><li>将服务 <strong title="' + studyEsc(rawSid) + '">' + studyEsc(svcDisp) + '</strong>' + (rawSid && svcDisp !== rawSid ? (' <code translate="no">' + studyEsc(rawSid) + '</code>') : '') + ' 按目标配置重启：<code>' + studyEsc(cliDiff) + '</code></li><li>确保服务恢复健康且 <code>/v1/models</code> 可达</li><li>点击下方「核验新配置并继续压测」，控制面将执行在线指纹复探（若发生参数漂移将返回 409 并引导记录豁免）</li></ol>')
         : '<p>请确认当前阶段审批条件已满足，确认后放行继续。</p>') +
       '</div><span class="status-pill" data-tone="warn">' + studyEsc(kindLbl) + '</span></div>' +
       (canMutate ? (
         '<div class="study-gate-actions" style="margin-top:10px;">' +
-          (isSwitch ? '<button class="btn btn--primary btn--small" type="button" id="btn-gate-live-reprobe">核验新配置并继续压测</button>' : '') +
-          '<button class="btn btn--secondary btn--small" type="button" data-study-modal="waiver">记录环境差异豁免</button>' +
-          '<button class="btn btn--ghost btn--small" type="button" data-study-modal="abort">中止实验</button>' +
+          (isSwitch ? '<button class="btn btn--primary btn--small" type="button" id="btn-gate-live-reprobe">' + STUDY_ICON("verify") + ' <span>核验新配置并继续压测</span></button>' : '') +
+          '<button class="btn btn--secondary btn--small" type="button" data-study-modal="waiver">' + STUDY_ICON("shield-check") + ' <span>记录环境差异豁免</span></button>' +
+          '<button class="btn btn--ghost btn--small" type="button" data-study-modal="abort">' + STUDY_ICON("stop") + ' <span>中止实验</span></button>' +
         '</div>' +
         '<details style="margin-top:8px;"><summary class="study-muted" style="cursor:pointer;font-size:12px;">高级：使用回调令牌（gate_token）或波次审批 JSON 放行</summary>' +
         '<div class="study-gate-inputs" style="margin-top:8px;">' +
@@ -255,8 +265,8 @@
             '<div class="study-arm-meta" translate="no"' + (arm.service_id && !arm.experiment_id ? (' title="' + studyEsc(arm.service_id) + '"') : '') + '>' + studyEsc(expRef + repTxt) + '</div>' +
             (arm.purpose ? ('<div class="study-muted" style="font-size:12px;">' + studyEsc(arm.purpose) + '</div>') : '') +
             pfHtml +
-            '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">诊断追踪</button>' +
-            (arm.experiment_id ? ('<button class="btn btn--ghost btn--small" type="button" data-open-exp="' + studyEsc(arm.experiment_id) + '">查看运行</button>') : '') +
+            '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">' + STUDY_ICON("radar") + ' <span>诊断追踪</span></button>' +
+            (arm.experiment_id ? ('<button class="btn btn--ghost btn--small" type="button" data-open-exp="' + studyEsc(arm.experiment_id) + '">' + STUDY_ICON("chart") + ' <span>查看运行</span></button>') : '') +
             (showPreflight ? actBtn("preflight", "预检") : '') +
             (showRetry ? actBtn("retry", "重试") : '') +
             (showSkip ? actBtn("skip", "跳过") : '') +
@@ -282,47 +292,75 @@
     const rows = card.rows || [];
     const baseId = card.baseline_arm_id || (rows[0] && rows[0].arm_id);
     const base = rows.find((r) => r.arm_id === baseId) || rows[0];
-    const winners = (study && Array.isArray(study.winner_arm_ids) && study.winner_arm_ids.length)
-      ? rows.filter((r) => study.winner_arm_ids.includes(r.arm_id))
-      : rows.filter((r) => r.pareto_front && r.verdict === "PASS_GREEN" && r.arm_id !== base.arm_id);
-    const top = winners[0] || rows.reduce((best, r) => ((Number((r.metrics || {}).goodput_tok_s_per_gpu) || 0) > (Number((best.metrics || {}).goodput_tok_s_per_gpu) || 0) ? r : best), base);
-    const bm = base.metrics || {}, tm = top.metrics || {};
+    const cands = rows.filter((r) => r.arm_id !== base.arm_id);
+    const lockedWinners = (study && Array.isArray(study.winner_arm_ids) && study.winner_arm_ids.length)
+      ? rows.filter((r) => study.winner_arm_ids.includes(r.arm_id)) : [];
+    const greenRec = cands.filter((r) => r.pareto_front && r.verdict === "PASS_GREEN");
+    const yellowRec = cands.filter((r) => r.pareto_front && r.verdict === "PASS_YELLOW");
+    const metricOf = (r, key, fb) => {
+      const m = r.metrics || {};
+      const v = m[key] != null ? m[key] : (fb ? m[fb] : null);
+      return v == null ? NaN : Number(v);
+    };
+    let top = base, tone = "info", headline = "基线方案 " + (base.label || base.arm_id) + " 运行摘要";
+    if (lockedWinners.length) {
+      top = lockedWinners[0]; tone = "ok";
+      headline = "已锁定胜出方案 " + (top.label || top.arm_id) + "（对比基线 " + (base.label || base.arm_id) + "）";
+    } else if (greenRec.length) {
+      top = greenRec[0]; tone = "ok";
+      headline = "推荐优先考虑方案 " + (top.label || top.arm_id) + "（对比基线 " + (base.label || base.arm_id) + "）";
+    } else if (yellowRec.length) {
+      top = yellowRec[0]; tone = "warn";
+      headline = "候选方案 " + (top.label || top.arm_id) + " 告警达标（对比基线 " + (base.label || base.arm_id) + "）";
+    } else if (cands.length) {
+      top = cands.reduce((best, r) => ((metricOf(r, "goodput_tok_s_per_gpu", "agg_output_tps") || 0) > (metricOf(best, "goodput_tok_s_per_gpu", "agg_output_tps") || 0) ? r : best), cands[0]);
+      tone = "info";
+      headline = "方案对比：" + (top.label || top.arm_id) + " vs 基线 " + (base.label || base.arm_id) + "（暂无统计显著胜出）";
+    }
     const fmtDelta = (cur, ref, lowerGood) => {
       const a = Number(cur), b = Number(ref);
       if (!Number.isFinite(a) || !Number.isFinite(b) || b === 0) return "—";
       const pct = ((a - b) / Math.abs(b)) * 100;
-      const sign = pct > 0 ? "+" : "";
-      return sign + pct.toFixed(1) + "%" + ((lowerGood ? pct <= 0 : pct >= 0) ? " ✓" : "");
+      if (Math.abs(pct) < 0.05) return "持平 (0.0%)";
+      const better = lowerGood ? pct <= -0.5 : pct >= 0.5;
+      return (pct > 0 ? "+" : "") + pct.toFixed(1) + "%" + (better ? " ✓" : "");
     };
     const ciTier = STUDY_CI_LABELS[card.ci_tier || card.ci_status || "not_available"] || (card.ci_tier || card.ci_status || "—");
     const isSame = top.arm_id === base.arm_id;
-    const headline = isSame ? ("当前保持基线方案 " + (base.label || base.arm_id)) : ("推荐优先考虑方案 " + (top.label || top.arm_id) + "（对比基线 " + (base.label || base.arm_id) + "）");
-    const tone = isSame ? "info" : (top.verdict === "PASS_GREEN" ? "ok" : "warn");
-    const cta = (opts && opts.readonlyMirror) ? "" : '<button class="btn btn--primary btn--small" type="button" data-study-export="1">导出离线对比镜像</button>';
+    const kpiHtml = isSame
+      ? '<span class="study-l1-kpi">单卡吞吐<strong>' + studyEsc(Number.isFinite(metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps")) ? metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps").toFixed(1) : "—") + '</strong></span>' +
+        '<span class="study-l1-kpi">TTFT P95<strong>' + studyEsc(Number.isFinite(metricOf(base, "ttft_p95_ms")) ? metricOf(base, "ttft_p95_ms").toFixed(1) + " ms" : "—") + '</strong></span>' +
+        '<span class="study-l1-kpi">TPOT P95<strong>' + studyEsc(Number.isFinite(metricOf(base, "tpot_p95_ms")) ? metricOf(base, "tpot_p95_ms").toFixed(1) + " ms" : "—") + '</strong></span>'
+      : '<span class="study-l1-kpi">吞吐 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "goodput_tok_s_per_gpu", "agg_output_tps"), metricOf(base, "goodput_tok_s_per_gpu", "agg_output_tps"), false)) + '</strong></span>' +
+        '<span class="study-l1-kpi">TTFT P95 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "ttft_p95_ms"), metricOf(base, "ttft_p95_ms"), true)) + '</strong></span>' +
+        '<span class="study-l1-kpi">TPOT P95 Δ<strong>' + studyEsc(fmtDelta(metricOf(top, "tpot_p95_ms"), metricOf(base, "tpot_p95_ms"), true)) + '</strong></span>';
+    const cta = (opts && opts.readonlyMirror) ? "" : '<button class="btn btn--primary btn--small" type="button" data-study-export="1">' + STUDY_ICON("download") + ' <span>导出离线对比镜像</span></button>';
     return '<div class="study-l1-banner" data-tone="' + tone + '"><div><strong>' + studyEsc(headline) + '</strong>' +
-      '<div class="study-l1-kpis" style="margin-top:4px;">' +
-        '<span class="study-l1-kpi">吞吐 Δ<strong>' + studyEsc(fmtDelta(tm.goodput_tok_s_per_gpu, bm.goodput_tok_s_per_gpu, false)) + '</strong></span>' +
-        '<span class="study-l1-kpi">TTFT P95 Δ<strong>' + studyEsc(fmtDelta(tm.ttft_p95_ms, bm.ttft_p95_ms, true)) + '</strong></span>' +
-        '<span class="study-l1-kpi">TPOT P95 Δ<strong>' + studyEsc(fmtDelta(tm.tpot_p95_ms, bm.tpot_p95_ms, true)) + '</strong></span>' +
-        '<span class="study-ci-pill">' + studyEsc(ciTier) + '</span>' +
-      '</div></div>' + cta + '</div>';
+      '<div class="study-l1-kpis" style="margin-top:4px;">' + kpiHtml + '<span class="study-ci-pill">' + studyEsc(ciTier) + '</span></div></div>' + cta + '</div>';
   }
 
   function renderStudyScorecardHtml(card) {
     if (!card) return '<p class="study-muted">点击“重新计算记分卡”汇总各方案臂的吞吐、延迟与门禁结论。</p>';
     const rowsList = card.rows || [];
-    const maxGp = Math.max(0, ...rowsList.map((r) => Number((r.metrics || {}).goodput_tok_s_per_gpu) || 0));
+    const effGp = (r) => {
+      const m = r.metrics || {};
+      if (m.goodput_tok_s_per_gpu != null && Number.isFinite(Number(m.goodput_tok_s_per_gpu))) return [Number(m.goodput_tok_s_per_gpu), ""];
+      if (m.agg_output_tps != null && Number.isFinite(Number(m.agg_output_tps))) return [Number(m.agg_output_tps), "聚合"];
+      return [NaN, ""];
+    };
+    const maxGp = Math.max(0, ...rowsList.map((r) => { const [v] = effGp(r); return Number.isFinite(v) ? v : 0; }));
     const breakdown = Array.isArray(card.per_atom_breakdown) ? card.per_atom_breakdown : [];
     const baseRow = rowsList.find((r) => r.arm_id === card.baseline_arm_id) || rowsList[0];
-    const baseGp = baseRow ? Number((baseRow.metrics || {}).goodput_tok_s_per_gpu) : NaN;
+    const [baseGp] = baseRow ? effGp(baseRow) : [NaN];
     const rowsHtml = rowsList.map((row) => {
       const m = row.metrics || {};
-      const gpNum = Number(m.goodput_tok_s_per_gpu), hasGp = Number.isFinite(gpNum) && m.goodput_tok_s_per_gpu != null;
+      const [gpNum, gpTag] = effGp(row);
+      const hasGp = Number.isFinite(gpNum);
       const gpHtml = hasGp
-        ? ('<div class="study-gp-cell"><span>' + studyEsc(gpNum.toFixed(1)) + '</span><div class="study-gp-track"><div class="study-gp-bar" style="width:' + (maxGp > 0 ? Math.max(6, Math.round(gpNum / maxGp * 100)) : 0) + '%"></div></div></div>')
+        ? ('<div class="study-gp-cell"><span>' + studyEsc(gpNum.toFixed(1)) + (gpTag ? (' <small class="study-muted">' + gpTag + '</small>') : '') + '</span><div class="study-gp-track"><div class="study-gp-bar" style="width:' + (maxGp > 0 ? Math.max(6, Math.round(gpNum / maxGp * 100)) : 0) + '%"></div></div></div>')
         : '<span class="study-muted">未测</span>';
       const deltaTxt = (hasGp && Number.isFinite(baseGp) && baseGp > 0 && row.arm_id !== (baseRow && baseRow.arm_id))
-        ? (((gpNum - baseGp) / baseGp * 100 >= 0 ? "+" : "") + ((gpNum - baseGp) / baseGp * 100).toFixed(1) + "%")
+        ? (Math.abs((gpNum - baseGp) / baseGp * 100) < 0.05 ? "0.0%" : (((gpNum - baseGp) / baseGp * 100 > 0 ? "+" : "") + ((gpNum - baseGp) / baseGp * 100).toFixed(1) + "%"))
         : (row.arm_id === (baseRow && baseRow.arm_id) ? "基线" : "—");
       const ttft = m.ttft_p95_ms == null ? "—" : Number(m.ttft_p95_ms).toFixed(1);
       const tpotRaw = m.s2b_tpot_p95_ms == null ? m.tpot_p95_ms : m.s2b_tpot_p95_ms;
@@ -342,8 +380,8 @@
       const hasDetail = checks.length > 0 || armAtoms.length > 0;
       const detRow = hasDetail
         ? ('<tr class="study-arm-detail-row" id="' + studyEsc(detailId) + '" hidden><td colspan="9">' +
-          (checks.length ? ('<div class="study-check-list">' + checks.map((c) => '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '"><span>' + (c.passed ? "✓" : "✕") + '</span><div><strong>' + studyEsc(c.label || c.code) + '</strong> · 实测 ' + studyEsc(c.observed) + '（阈值 ' + studyEsc(c.threshold) + '）</div></div>').join("") + '</div>') : '') +
-          (armAtoms.length ? ('<div class="study-table-wrap"><table class="study-table"><thead><tr><th>评测阶段 (Atom)</th><th>单卡吞吐</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>错误率</th></tr></thead><tbody>' +
+          (checks.length ? ('<div class="study-check-list">' + checks.map((c) => '<div class="study-check-item" data-ok="' + (c.passed ? "true" : "false") + '"><span class="study-check-ico">' + STUDY_ICON(c.passed ? "check" : "alert") + '</span><div><strong>' + studyEsc(c.label || c.code) + '</strong> · 实测 ' + studyEsc(c.observed) + '（阈值 ' + studyEsc(c.threshold) + '）</div></div>').join("") + '</div>') : '') +
+          (armAtoms.length ? ('<div class="study-table-wrap"><table class="study-table"><thead><tr><th>评测阶段 (Atom)</th><th>吞吐 (tok/s)</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>错误率</th></tr></thead><tbody>' +
             armAtoms.map((ba) => '<tr><td>' + studyEsc(ba.stage_name || ba.atom_id) + '</td><td>' + studyEsc(ba.goodput_tok_s_per_gpu == null ? "—" : Number(ba.goodput_tok_s_per_gpu).toFixed(1)) + '</td><td>' + studyEsc(ba.ttft_p95_ms == null ? "—" : Number(ba.ttft_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.tpot_p95_ms == null ? "—" : Number(ba.tpot_p95_ms).toFixed(1)) + '</td><td>' + studyEsc(ba.error_rate == null ? "—" : (Number(ba.error_rate) * 100).toFixed(2) + "%") + '</td></tr>').join("") +
             '</tbody></table></div>') : '') +
           '</td></tr>')
@@ -359,7 +397,7 @@
     const ciLabel = STUDY_CI_LABELS[card.ci_status || "not_available"] || card.ci_status;
     return '<div class="study-card-head"><strong>综合裁决：' + studyEsc(finalVLabel) + '</strong>' +
       '<span>置信度：' + studyEsc(ciLabel) + '</span><span>基准方案：' + studyEsc(baseLabel) + '</span></div>' +
-      '<div class="study-table-wrap"><table class="study-table"><thead><tr><th>方案臂</th><th>角色</th><th>状态与判定</th><th>单卡有效吞吐 (tok/s/GPU)</th><th>TTFT P95 (ms)</th><th>TPOT P95 (ms)</th><th>相对基线 Δ%</th><th>95% 置信区间 / 波动</th><th>门禁核验</th></tr></thead><tbody>' +
+      '<div class="study-table-wrap" role="region" tabindex="0" aria-label="多臂记分卡对比表"><table class="study-table"><thead><tr><th>方案臂</th><th>角色</th><th>状态与判定</th><th>单卡有效吞吐<small>tok/s/GPU</small></th><th>TTFT P95<small>ms</small></th><th>TPOT P95<small>ms</small></th><th>相对 Δ%</th><th>95% CI / 波动</th><th>门禁</th></tr></thead><tbody>' +
       (rowsHtml || '<tr><td colspan="9">暂无方案臂数据</td></tr>') + '</tbody></table></div>';
   }
 
