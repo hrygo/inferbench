@@ -438,8 +438,28 @@ seed_full_platform_agent_bank() {
   done
 }
 
+export_host_arch_agent_package() {
+  local root="$1" dest_dir="$2" expected_version="${3:-}"
+  local py="${RUNTIME_PYTHON:-python3}"
+  if ! command -v "$py" >/dev/null 2>&1; then
+    echo "ERROR: python runtime is required to export the host-architecture agent package" >&2
+    return 1
+  fi
+  if ! mkdir -p "$dest_dir" 2>/dev/null; then
+    echo "ERROR: cannot create agent package directory ${dest_dir}" >&2
+    return 1
+  fi
+  if ! PYTHONPATH="${root}:${root}/pydeps${PYTHONPATH:+:${PYTHONPATH}}" PYTHONSAFEPATH=1 \
+      "$py" -m inferbench.adapters.packaging.agent_bank_export \
+      --payload-root "$root" --output-dir "$dest_dir" --expected-version "$expected_version"; then
+    echo "ERROR: failed to export the host-architecture agent package from the installer payload" >&2
+    return 1
+  fi
+}
+
 verify_platform_agent_coverage() {
-  local dest_dir="$1" path name arch found_x86=0 found_aarch64=0
+  local dest_dir="$1" expected_version="${2:-}"
+  local path name arch suffix found_x86=0 found_aarch64=0
   for path in "${dest_dir}"/*; do
     [[ -f "$path" && ! -L "$path" ]] || continue
     name="${path##*/}"
@@ -448,11 +468,22 @@ verify_platform_agent_coverage() {
       *) continue ;;
     esac
     arch="$(kit_arch_from_name "$name")"
+    [[ "$arch" == "x86_64" || "$arch" == "aarch64" ]] || continue
+    if [[ -n "$expected_version" ]]; then
+      suffix="${name#inferbench-agent-${arch}-${expected_version}-}"
+      if [[ "$suffix" == "$name" || ! "$suffix" =~ ^[0-9]{8}\.tar\.gz$ ]]; then
+        continue
+      fi
+    fi
     if [[ "$arch" == "x86_64" ]]; then found_x86=1; fi
     if [[ "$arch" == "aarch64" ]]; then found_aarch64=1; fi
   done
   if (( found_x86 == 0 || found_aarch64 == 0 )); then
-    echo "ERROR: agent package bank is not all-platform (x86_64=${found_x86}, aarch64=${found_aarch64}) in ${dest_dir}" >&2
+    if [[ -n "$expected_version" ]]; then
+      echo "ERROR: agent package bank is not all-platform for version ${expected_version} (x86_64=${found_x86}, aarch64=${found_aarch64}) in ${dest_dir}" >&2
+    else
+      echo "ERROR: agent package bank is not all-platform (x86_64=${found_x86}, aarch64=${found_aarch64}) in ${dest_dir}" >&2
+    fi
     return 1
   fi
 }
@@ -482,12 +513,20 @@ prune_control_releases() {
 
 finalize_control_assets() {
   local rel_dir="$1" agent_kits_dir="$2" require_bank="$3"
+  local expected_version="${EXPECTED_VERSION:-}"
+  local py="${RUNTIME_PYTHON:-python3}"
+  if [[ -z "$expected_version" && -f "${rel_dir}/kit_manifest.json" ]] && command -v "$py" >/dev/null 2>&1; then
+    expected_version="$("$py" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("inferbench_version", ""))' "${rel_dir}/kit_manifest.json" 2>/dev/null || true)"
+  fi
   if [[ "$require_bank" == "1" ]]; then
     seed_full_platform_agent_bank "$rel_dir" "$agent_kits_dir" || return 1
   fi
   seed_agent_kits "$agent_kits_dir" "$INSTALLER_SOURCE_DIR"
-  if [[ "$require_bank" == "1" ]] && ! verify_platform_agent_coverage "$agent_kits_dir"; then
-    echo "ERROR: installer did not seed complete x86_64 and aarch64 agent packages" >&2
+  if [[ "$require_bank" == "1" ]]; then
+    export_host_arch_agent_package "$rel_dir" "$agent_kits_dir" "$expected_version" || return 1
+  fi
+  if [[ "$require_bank" == "1" ]] && ! verify_platform_agent_coverage "$agent_kits_dir" "$expected_version"; then
+    echo "ERROR: installer did not seed complete x86_64 and aarch64 agent packages for version ${expected_version:-unknown}" >&2
     return 1
   fi
   prune_control_releases "$INSTALL_ROOT" "$CUR_LINK" "$rel_dir" "$PREV_TARGET" "$KEEP_RELEASES"

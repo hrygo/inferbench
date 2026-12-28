@@ -30,7 +30,7 @@
 
 `--kit-tar`、`--port`、`--token`、`--token-file`、`--install-root`、`--state-dir`、`--env-dir`、`--advertise-host`、`--service-manager`、`--dsh-group`、`--python-bin`、`--version`、`--allow-non-root`。
 
-canonical installer 安装成功后，会在任何 Control 状态变更之前自动验证并登记**全平台完整 Agent 种子**：当前安装归档自本机架构（计入 `self`），以及 `agent-packages/<opposite-arch>/inferbench-agent-<opposite-arch>-<version>-<date>.tar.gz` 的原始内嵌字节（计入 `embedded`）。它读取 `agent-packages/SHA256SUMS` 并逐包校验后复制/硬链到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项），在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`。manifest 的 `agent_packages` 若声明了种子但缺任一 x86_64/aarch64 完整包，严格安装以非零失败（`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅用于本地兼容调试，不应绕过生产门禁）。无须把另一架构角色归档手工放同目录，也无须上传后才可部署。
+canonical installer 安装时先校验完整 payload 与内嵌种子库（`agent-packages/SHA256SUMS`）：`agent-packages/<opposite-arch>/inferbench-agent-<opposite-arch>-<version>-<date>.tar.gz` 是原样内嵌的 opposite 架构完整 Agent（`embedded`），校验后复制/硬链到 `<install-root>/kits`（或 `INFERBENCH_AGENT_PACKAGES_DIR` 首项）。本机架构 Agent 归档不占用安装包体积，由 `agent_bank_export.py` 在 finalize 阶段从已安装 release 的完整 payload 现场导出（`kit=inferbench-agent`、`role=agent`、agent 版 `QUICKSTART.md`、无 `agent-packages/`、排除 `__pycache__`/`*.pyc`），文件名中的版本号与日期取自内嵌 opposite 包并与 manifest `inferbench_version` 校验一致；若目标目录已有同架构、同版本、清单合法的包则跳过导出。`verify_platform_agent_coverage` 按目标版本要求 x86_64 与 aarch64 两个完整包同时存在（仅缺架构、仅旧版本或版本号/日期不匹配均失败）。在 `control.env` 写入 `INFERBENCH_AGENT_PACKAGES_DIR`。manifest 的 `agent_packages` 若声明了种子但任一 x86_64/aarch64 目标版本完整包缺失，严格安装以非零失败（`INFERBENCH_REQUIRE_AGENT_BANK=0` 仅用于本地兼容调试，不应绕过生产门禁）。无须把另一架构角色归档手工放同目录，也无须上传后才可部署。
 
 ### `deploy/bootstrap-agent.sh`（Agent 单角色）
 
