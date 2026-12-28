@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261228r5" />
+  <link rel="stylesheet" href="./styles.css?v=20261228r6" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -1762,6 +1762,32 @@
                         <option value="2">2 进程（多核）</option>
                         <option value="4">4 进程（极限吞吐）</option>
                       </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-mode">臂间/阶段间缓存清理</label>
+                      <select id="pol-cache-cleanup-mode">
+                        <option value="off" selected>关闭（默认）</option>
+                        <option value="between_atoms">原子/臂切换间</option>
+                        <option value="between_stages">每阶段切换前</option>
+                        <option value="before_cold_stage">仅冷阶段前</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-failure">清缓存失败策略</label>
+                      <select id="pol-cache-cleanup-failure">
+                        <option value="warn_and_continue" selected>降级告警继续（默认）</option>
+                        <option value="fail_fast">失败立即中止（严格）</option>
+                      </select>
+                    </div>
+                    <div class="form-field">
+                      <label for="pol-cache-cleanup-cooldown">清理后冷却 (秒)</label>
+                      <input id="pol-cache-cleanup-cooldown" type="number" min="0" max="120" value="0" />
+                    </div>
+                    <div class="form-field">
+                      <label class="checkbox-inline" for="pol-cache-cleanup-verify">
+                        <input id="pol-cache-cleanup-verify" type="checkbox" checked />
+                        <span>校验 /metrics 可驱逐 KV 归零</span>
+                      </label>
                     </div>
                   </div>
                 </details>
@@ -3559,14 +3585,14 @@
   <script src="./app-core.js?v=20261224r35"></script>
   <script src="./app-refresh-dom.js?v=20261227r1"></script>
   <script src="./app-refresh-scope.js?v=20261225r2"></script>
-  <script src="./app-blueprint.js?v=20261228r1"></script>
-  <script src="./app-compose-helpers.js?v=20261225r2"></script>
-  <script src="./app-compose.js?v=20261228r1"></script>
+  <script src="./app-blueprint.js?v=20261228r2"></script>
+  <script src="./app-compose-helpers.js?v=20261228r1"></script>
+  <script src="./app-compose.js?v=20261228r2"></script>
   <script src="./app-observe.js?v=20261228r1"></script>
   <script src="./app-node-observe-alerts.js?v=20261224r1"></script>
   <script src="./app-node-observe.js?v=20261225r2"></script>
-  <script src="./app-runs-helpers.js?v=20261228r1"></script>
-  <script src="./app-runs.js?v=20261228r1"></script>
+  <script src="./app-runs-helpers.js?v=20261228r2"></script>
+  <script src="./app-runs.js?v=20261228r2"></script>
   <script src="./app-offline.js?v=20261228r3"></script>
   <script src="./app-offline-metrics.js?v=20261228r2"></script>
   <script src="./app-offline-readonly.js?v=20261228r2"></script>
@@ -3578,10 +3604,10 @@
   <script src="./app-node-cards.js?v=20261224r37"></script>
   <script src="./app-nodes.js?v=20261225r1"></script>
   <script src="./app-services-helpers.js?v=20261228r1"></script>
-  <script src="./app-services.js?v=20261228r1"></script>
+  <script src="./app-services.js?v=20261228r2"></script>
   <script src="./app-topology-helpers.js?v=20261224r1"></script>
   <script src="./app-topology.js?v=20261224r3"></script>
-  <script src="./app-activity.js?v=20261225r2"></script>
+  <script src="./app-activity.js?v=20261228r1"></script>
   <script src="./app-users.js?v=20261222r45"></script>
   <script src="./app-workspace.js?v=20261227r5"></script>
   <script src="./app-studies-helpers.js?v=20261228r1"></script>

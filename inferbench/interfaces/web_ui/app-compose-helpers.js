@@ -28,7 +28,7 @@ function setScenarioMode(mode) {
 }
 
 function resolveClientEngine(atom) {
-  if (!atom || atom.atom_id === "env_probe_and_liveness") return "httpx";
+  if (!atom || atom.atom_id === "env_probe_and_liveness" || atom.atom_id === "cache_cleanup") return "httpx";
   const compat = getCompatibleEnginesForAtom(atom);
   const ov = state.atomOverrides && state.atomOverrides[atom.atom_id];
   const ovEng = ov && ov.engine ? String(ov.engine).trim().toLowerCase() : "";
@@ -53,7 +53,7 @@ function getAvailableEnginesForMode() {
 }
 
 function getCompatibleEnginesForAtom(atom) {
-  if (!atom || atom.atom_id === "env_probe_and_liveness") return ["httpx"];
+  if (!atom || atom.atom_id === "env_probe_and_liveness" || atom.atom_id === "cache_cleanup") return ["httpx"];
   const matrix = catalogCache.atom_engine_matrix && catalogCache.atom_engine_matrix[atom.atom_id];
   const preferred = Array.isArray(atom.preferred_engines) ? atom.preferred_engines : [];
   if (matrix && typeof matrix === "object") {
@@ -163,6 +163,16 @@ function readExecutionPolicy() {
   }
   if (ui.critIgnore && ui.critIgnore.checked) {
     pol.ignore_acceptance_criteria = true;
+  }
+  const ccMode = ui.polCacheCleanupMode ? String(ui.polCacheCleanupMode.value || "off") : "off";
+  const ccFailure = ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue";
+  const ccVerify = ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true;
+  const ccCooldown = parseBoundedInt(ui.polCacheCleanupCooldown, 0, 0, 120);
+  if (ccMode !== "off" || ccCooldown > 0 || ccFailure !== "warn_and_continue" || !ccVerify) {
+    pol.cache_cleanup_mode = ccMode;
+    pol.cache_cleanup_on_failure = ccFailure;
+    pol.cache_cleanup_verify_metrics = ccVerify;
+    pol.cache_cleanup_cooldown_sec = ccCooldown;
   }
   return pol;
 }
@@ -331,6 +341,15 @@ function syncPolicyUi() {
   if (pol.hbm_abort_pct !== undefined && pol.hbm_abort_pct !== null) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
   if (pol.retracted_delta_abort_max !== undefined && pol.retracted_delta_abort_max !== null) polDiffs.push("驱逐熔断 >" + pol.retracted_delta_abort_max);
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
+  const ccLabels = { between_atoms: "原子间清缓存", between_stages: "每阶段清缓存", before_cold_stage: "冷阶段前清缓存" };
+  if (ccLabels[pol.cache_cleanup_mode]) {
+    const cd = pol.cache_cleanup_cooldown_sec > 0 ? (" · 冷却 " + pol.cache_cleanup_cooldown_sec + "s") : "";
+    polDiffs.push(ccLabels[pol.cache_cleanup_mode] + cd);
+  } else if (pol.cache_cleanup_cooldown_sec > 0) {
+    polDiffs.push("清缓存冷却 " + pol.cache_cleanup_cooldown_sec + "s");
+  }
+  if (pol.cache_cleanup_on_failure === "fail_fast") polDiffs.push("清缓存失败即停");
+  if (pol.cache_cleanup_verify_metrics === false) polDiffs.push("跳过清缓存指标校验");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
     const bits = [];
@@ -482,8 +501,10 @@ function renderBlueprintList(stages, node, editable) {
     editable,
     atomOverrides: state.atomOverrides || {},
     fallbackUrl: derivePreviewEndpoint(node),
-    // Shared across the head slice and the expandable rest so edit controls render once per atom.
-    seenAtoms: new Set()
+    cleanupPolicy: readExecutionPolicy(),
+    // Shared across the head slice and the expandable rest so edit controls and dividers stay consistent.
+    seenAtoms: new Set(),
+    prevStageRef: { stage: null }
   };
   const maxGroups = 10;
   if (groups.length <= maxGroups) return renderBlueprintGroupItems(groups, opts);
@@ -515,7 +536,10 @@ function renderExecutionBlueprint() {
   }
   const atomMap = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, a]));
   const scale = INTENSITY_SCALES[composeIntensity] || 1.0;
+  const polNow = readExecutionPolicy();
+  const autoCleanCooldown = Number(polNow.cache_cleanup_cooldown_sec || 0);
   const stages = [];
+  let prevStage = null;
   let seq = 1;
   let totalSec = 0;
   for (const aid of getCheckedAtomIds()) {
@@ -525,16 +549,16 @@ function renderExecutionBlueprint() {
     const ov = state.atomOverrides[aid] || {};
     const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
     for (const tmpl of tmpls) {
-      const isProbe = tmpl.profile === "env_probe";
+      const isProbe = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
       const c = ov.concurrency ?? (isProbe ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale)));
       const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
       const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
-      const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
-      totalSec += dur;
+      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0;
+      const dur = (ovDur > 0 ? ovDur : Number(defaultDur || 0)) + extraCleanCooldown;
       const seqNo = seq++;
       const suffix = tmpl.stage_suffix || aid;
-      stages.push({
+      const stageObj = {
         seq_no: seqNo,
         stage_name: pad2(seqNo) + "_" + suffix,
         atom_id: aid,
@@ -545,7 +569,13 @@ function renderExecutionBlueprint() {
         concurrency: c,
         num_requests: n,
         estimated_duration_sec: dur
-      });
+      };
+      if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
+        totalSec += autoCleanCooldown;
+      }
+      totalSec += dur;
+      stages.push(stageObj);
+      prevStage = stageObj;
     }
   }
   if (!stages.length) {

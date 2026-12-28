@@ -300,7 +300,7 @@ class AllAtomicExperimentsTest(unittest.TestCase):
         for atom_id, atom in ATOM_CATALOG.items():
             planned_by_atom[atom_id] = []
             for template in atom.stage_templates:
-                if template.profile == "env_probe":
+                if template.profile in ("env_probe", "cache_cleanup"):
                     continue
                 self.assertIn(template.profile, BUILTIN_PROFILES)
                 spec = _stage_spec(template, atom_id)
@@ -315,8 +315,8 @@ class AllAtomicExperimentsTest(unittest.TestCase):
                         self.assertGreaterEqual(ratio, 0.90, f"{atom_id}:{template.profile}:{ratio}")
                         self.assertLessEqual(ratio, 1.10, f"{atom_id}:{template.profile}:{ratio}")
 
-        self.assertEqual(len(ATOM_CATALOG), 25)
-        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 36)
+        self.assertEqual(len(ATOM_CATALOG), 26)
+        self.assertEqual(sum(len(atom.stage_templates) for atom in ATOM_CATALOG.values()), 37)
 
         # Cold -> Warm pair must preserve a high shared-prefix ratio without treating cold as warm.
         cold_reqs, warm_reqs = planned_by_atom["prefix_cold_warm_pair"]

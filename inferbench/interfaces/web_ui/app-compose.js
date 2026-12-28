@@ -57,6 +57,10 @@ function initComposeUi() {
   ui.polHbmAbort = $("pol-hbm-abort");
   ui.polRetractedAbort = $("pol-retracted-abort");
   ui.polWorkers = $("pol-workers");
+  ui.polCacheCleanupMode = $("pol-cache-cleanup-mode");
+  ui.polCacheCleanupFailure = $("pol-cache-cleanup-failure");
+  ui.polCacheCleanupCooldown = $("pol-cache-cleanup-cooldown");
+  ui.polCacheCleanupVerify = $("pol-cache-cleanup-verify");
   ui.criteriaDisclosure = $("criteria-disclosure");
   ui.criteriaSummaryChip = $("criteria-summary-chip");
   ui.criteriaPresetChips = $("criteria-preset-chips");
@@ -695,7 +699,10 @@ function wireComposeEvents() {
     state.atomOverrides.soak_endurance_stability = Object.assign({}, state.atomOverrides.soak_endurance_stability, { extra_params: Object.assign({}, (state.atomOverrides.soak_endurance_stability || {}).extra_params, { duration_sec: dur }) });
     resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint();
   });
-  if (ui.policyDisclosure) ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); });
+  if (ui.policyDisclosure) {
+    ui.policyDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });
+    ui.policyDisclosure.addEventListener("input", () => { resetFlowForChoiceChange(); syncPolicyUi(); renderExecutionBlueprint(); });
+  }
   if (ui.criteriaDisclosure) {
     ui.criteriaDisclosure.addEventListener("input", () => { resetFlowForChoiceChange(); syncCriteriaUi(); syncPolicyUi(); });
     ui.criteriaDisclosure.addEventListener("change", () => { resetFlowForChoiceChange(); syncCriteriaUi(); syncPolicyUi(); });

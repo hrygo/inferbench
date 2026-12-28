@@ -420,13 +420,14 @@ def compose_experiment_spec(
             extra.update(stage_extra_ov)
             extra.setdefault("atom_id", atom.atom_id)
             extra.setdefault("atom_category", atom.category)
+            is_utility = tmpl.profile in ("env_probe", "cache_cleanup")
             if atom.response_validator:
                 extra.setdefault("response_validator", atom.response_validator)
             if atom.capture_responses:
                 extra.setdefault("capture_responses", True)
-            extra["semantic_scope"] = "full" if tmpl.profile == "env_probe" else decision.semantic_scope
+            extra["semantic_scope"] = "full" if is_utility else decision.semantic_scope
             extra["engine_selection_reason"] = decision.reason
-            extra["telemetry_level"] = "per_request" if tmpl.profile == "env_probe" else decision.telemetry_level
+            extra["telemetry_level"] = "per_request" if is_utility else decision.telemetry_level
             extra["execution_policy"] = dict(policy)
             if criteria_diff:
                 extra["acceptance_criteria"] = dict(criteria_dict)
@@ -452,7 +453,7 @@ def compose_experiment_spec(
             if policy.get("flush_cache_between_stages") and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:
                 base_seed = int(extra.get("seed", 42) or 42)
                 extra["seed"] = base_seed + seq * 1009
-            if "request_rate" in policy and "request_rate" not in atom_extra_ov and "request_rate" not in stage_extra_ov and tmpl.profile != "env_probe":
+            if "request_rate" in policy and "request_rate" not in atom_extra_ov and "request_rate" not in stage_extra_ov and not is_utility:
                 extra["request_rate"] = policy["request_rate"]
             if "slo_ttft_ms" in policy:
                 extra["slo_ttft_ms"] = policy["slo_ttft_ms"]
@@ -476,7 +477,7 @@ def compose_experiment_spec(
             for _rk, _rv in resolved_routing_overrides.items():
                 extra.setdefault(_rk, _rv)
 
-            is_probe = tmpl.profile == "env_probe"
+            is_probe = tmpl.profile in ("env_probe", "cache_cleanup")
             def_conc = (
                 tmpl.concurrency
                 if (is_probe or not tmpl.allow_concurrency_scaling)
@@ -492,6 +493,8 @@ def compose_experiment_spec(
             if _CONCURRENCY_STAGE_SUFFIX.search(stage_suffix):
                 stage_suffix = f"{stage_suffix.rsplit('_c', 1)[0]}_c{effective_concurrency}"
             est_dur = int(merged_ov.get("estimated_duration_sec", tmpl.estimated_duration_sec))
+            if tmpl.profile == "cache_cleanup":
+                est_dur += int(policy.get("cache_cleanup_cooldown_sec", 0) or 0)
             if tmpl.profile == "soak_endurance" and "duration_sec" in extra:
                 est_dur = max(est_dur, int(extra["duration_sec"]))
 

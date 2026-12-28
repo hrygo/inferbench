@@ -194,6 +194,16 @@ if BaseModel is not None:
         staged_token: str
         conflict_policy: str = "skip"
 
+    class FlushCacheRequest(BaseModel):
+        target_urls: list[str] = Field(default_factory=list)
+        target_port: int | None = None
+        engine_hint: str = ""
+        load_mode: str = "remote"
+        verify_metrics: bool = True
+        cooldown_sec: int = Field(default=0, ge=0, le=30)
+        timeout_sec: float = Field(default=30.0, ge=1.0, le=60.0)
+        on_failure: str = "warn_and_continue"
+
 else:
     NodeRegisterRequest = dict  # type: ignore[misc,assignment]
     NodeHeartbeatRequest = dict  # type: ignore[misc,assignment]
@@ -209,6 +219,8 @@ else:
     ExperimentPlanRequest = dict  # type: ignore[misc,assignment]
     ExperimentComposeRequest = dict  # type: ignore[misc,assignment]
     WaitJobRequest = dict  # type: ignore[misc,assignment]
+    ExportCreateRequest = dict  # type: ignore[misc,assignment]
+    FlushCacheRequest = dict  # type: ignore[misc,assignment]
     MirrorExportCreateRequest = dict  # type: ignore[misc,assignment]
     MirrorImportCommitRequest = dict  # type: ignore[misc,assignment]
 

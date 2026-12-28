@@ -71,6 +71,8 @@ class TestCliAndSkills(unittest.TestCase):
                 "delete_service",
                 "sync_services",
                 "rediscover_service",
+                "flush_service_cache",
+                "flush_node_cache",
                 "get_job",
                 "wait_job",
                 "create_export",

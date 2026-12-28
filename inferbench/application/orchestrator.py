@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
+from inferbench.application.cache_cleanup import CacheCleanupService
 from inferbench.application.insight_extractors import extract_atomic_insights
 from inferbench.application.live_observer import LiveRunTracker
 from inferbench.application.service_leases import (
@@ -22,6 +23,13 @@ from inferbench.application.service_telemetry import (
     check_service_hbm_abort,
     collect_node_metrics_with_fallback,
     collect_service_telemetry,
+)
+from inferbench.domain.cache_cleanup import (
+    CACHE_CLEANUP_PROFILE,
+    CacheCleanupFailurePolicy,
+    CacheCleanupPolicy,
+    CacheCleanupSummary,
+    should_run_cache_cleanup,
 )
 from inferbench.domain.env_snapshot import ENV_SNAPSHOT_FILENAME, build_environment_snapshot
 from inferbench.domain.memory_policy import attribute_memory_pct, normalize_static_reserved_pct
@@ -58,6 +66,7 @@ from inferbench.domain.policies import (
 )
 from inferbench.domain.protocol import generate_id
 from inferbench.domain.targeting import validate_service_stage_target, validate_stage_target_urls
+from inferbench.ports.cache_cleanup import EngineCacheCleanerPort
 from inferbench.ports.loadgen import LoadGenRouterPort
 from inferbench.ports.services import InferenceServiceRepoPort
 from inferbench.ports.storage import ArtifactStorePort, ExperimentRepoPort, TelemetryStorePort
@@ -255,6 +264,7 @@ class AutonomousRunUseCase:
         loadgen_router: LoadGenRouterPort,
         telemetry_store: TelemetryStorePort | None = None,
         service_repo: InferenceServiceRepoPort | None = None,
+        cache_cleaner: EngineCacheCleanerPort | None = None,
         max_retries: int = DEFAULT_MAX_STAGE_RETRIES,
         retry_sleep_sec: float = 0.0,
         telemetry_interval_sec: float = 1.0,
@@ -267,6 +277,13 @@ class AutonomousRunUseCase:
         self._router = loadgen_router
         self._telemetry_store = telemetry_store
         self._service_repo = service_repo
+        self._cache_cleanup_service = CacheCleanupService(
+            node_repo=repo,
+            lease_repo=repo,
+            service_repo=service_repo,
+            transport=transport,
+            cleaner=cache_cleaner,
+        )
         self._max_retries = max_retries
         self._retry_sleep_sec = retry_sleep_sec
         self._telemetry_interval_sec = max(0.05, float(telemetry_interval_sec))
@@ -979,9 +996,11 @@ class AutonomousRunUseCase:
         self._emit({"type": "run_started", "run_id": run_id, "experiment_id": experiment_id})
 
         stage_summaries: list[dict[str, Any]] = []
+        cache_cleanup_records: list[dict[str, Any]] = []
         overall_ok = True
         aborted = False
         run_error: Exception | None = None
+        cleanup_error_msg = ""
 
         run_policy = dict(
             plan.execution_policy
@@ -989,6 +1008,7 @@ class AutonomousRunUseCase:
             or {}
         )
         failure_policy = str(run_policy.get("failure_policy") or "fail_fast").strip().lower()
+        run_cleanup_policy = CacheCleanupPolicy.from_mapping(run_policy)
         ignore_acceptance_criteria = bool(run_policy.get("ignore_acceptance_criteria", False))
         stage_cooldown_sec = max(0.0, min(300.0, float(run_policy.get("stage_cooldown_sec", 0.0) or 0.0)))
 
@@ -1003,6 +1023,7 @@ class AutonomousRunUseCase:
             device_scopes=device_scopes,
         )
         lease_error = ""
+        prev_st_spec: StageSpec | None = None
         try:
             for stage_idx, st_spec in enumerate(plan.stages):
                 if stage_idx > 0 and stage_cooldown_sec > 0:
@@ -1039,6 +1060,72 @@ class AutonomousRunUseCase:
                     stage_nodes.append(n_obj)
                 primary_nid = stage_nodes[0].node_id if stage_nodes else ""
 
+                should_clean, clean_reason = should_run_cache_cleanup(
+                    run_cleanup_policy,
+                    prev_stage=prev_st_spec,
+                    curr_stage=st_spec,
+                )
+                if should_clean:
+                    cleanup_summary = self._execute_inter_stage_cache_cleanup(
+                        experiment_id=experiment_id,
+                        run_id=run_id,
+                        spec=st_spec,
+                        prev_spec=prev_st_spec,
+                        node_id=primary_nid,
+                        stage_nodes=stage_nodes,
+                        policy=run_cleanup_policy,
+                        reason=clean_reason,
+                        lease_guard=lease_guard,
+                    )
+                    cache_cleanup_records.append(cleanup_summary.to_dict())
+                    try:
+                        self._artifacts.write_json(
+                            run_dir,
+                            "checkpoint.json",
+                            {
+                                "run_id": run_id,
+                                "experiment_id": experiment_id,
+                                "completed_stage_count": len(stage_summaries),
+                                "total_stage_count": len(plan.stages),
+                                "stages": stage_summaries,
+                                "cache_cleanups": cache_cleanup_records,
+                                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                            },
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Run monitor tick failed for run=%s node=%s: %s",
+                            run_id,
+                            primary_nid,
+                            exc,
+                        )
+                        self._report_storage_failure(
+                            component="run_monitor",
+                            run_id=run_id,
+                            experiment_id=experiment_id,
+                            stage_id="",
+                            node_id=primary_nid,
+                            exc=exc,
+                        )
+                    if self._is_aborted(experiment_id):
+                        aborted = True
+                        overall_ok = False
+                        break
+                    if lease_guard.lost_event.is_set():
+                        lease_error = lease_guard.error or f"Lease lost during cache cleanup before {st_spec.stage_name}"
+                        overall_ok = False
+                        break
+                    if (
+                        not cleanup_summary.overall_ok
+                        and run_cleanup_policy.on_failure == CacheCleanupFailurePolicy.FAIL_FAST
+                    ):
+                        overall_ok = False
+                        cleanup_error_msg = (
+                            f"Cache cleanup before stage {st_spec.stage_name!r} ended with "
+                            f"status={cleanup_summary.status.value} (on_failure=fail_fast)"
+                        )
+                        break
+
                 stage_rec = self._execute_stage_with_retry(
                     experiment_id=experiment_id,
                     run_id=run_id,
@@ -1049,6 +1136,21 @@ class AutonomousRunUseCase:
                     lease_guard=lease_guard,
                 )
                 stage_summaries.append(stage_rec.to_dict())
+                if st_spec.profile == CACHE_CLEANUP_PROFILE:
+                    stage_cc = ((stage_rec.metrics or {}).get("extra") or {}).get("cache_cleanup")
+                    if isinstance(stage_cc, dict):
+                        cache_cleanup_records.append(stage_cc)
+                        if (
+                            not stage_cc.get("overall_ok")
+                            and str(stage_cc.get("on_failure") or "")
+                            == CacheCleanupFailurePolicy.FAIL_FAST.value
+                        ):
+                            overall_ok = False
+                            cleanup_error_msg = (
+                                f"Explicit cache_cleanup stage {st_spec.stage_name!r} ended with "
+                                f"status={stage_cc.get('status')} (on_failure=fail_fast)"
+                            )
+                prev_st_spec = st_spec
                 try:
                     self._artifacts.write_json(
                         run_dir,
@@ -1059,6 +1161,7 @@ class AutonomousRunUseCase:
                             "completed_stage_count": len(stage_summaries),
                             "total_stage_count": len(plan.stages),
                             "stages": stage_summaries,
+                            "cache_cleanups": cache_cleanup_records,
                             "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         },
                     )
@@ -1078,6 +1181,9 @@ class AutonomousRunUseCase:
                     break
                 if lease_guard.lost_event.is_set():
                     lease_error = lease_guard.error or "Lease renewal failed during run"
+                    overall_ok = False
+                    break
+                if cleanup_error_msg:
                     overall_ok = False
                     break
                 if stage_rec.status != StageStatus.COMPLETED:
@@ -1113,12 +1219,15 @@ class AutonomousRunUseCase:
             overall_ok=overall_ok,
             stage_summaries=stage_summaries,
             primary_stage=primary_stage,
+            cache_cleanup_records=cache_cleanup_records,
             ignore_acceptance_criteria=ignore_acceptance_criteria,
         )
         if run_error is not None:
             summary["error"] = {"type": type(run_error).__name__, "message": str(run_error)}
         elif lease_error:
             summary["error"] = {"type": "LeaseRenewalError", "message": lease_error}
+        elif cleanup_error_msg:
+            summary["error"] = {"type": "CacheCleanupError", "message": cleanup_error_msg}
         self._artifacts.write_json(run_dir, "result_summary.json", summary)
         finished_run = self._repo.finish_run(run_id, status=final_status, summary=summary, ended_at=end_iso)
         try:
@@ -1919,6 +2028,16 @@ class AutonomousRunUseCase:
                         spec=spec,
                         sample_before=sample_before,
                     )
+                elif spec.profile == CACHE_CLEANUP_PROFILE:
+                    normalized, traces = self._run_cache_cleanup_stage(
+                        experiment_id=experiment_id,
+                        run_id=run_id,
+                        spec=spec,
+                        node_id=node_id,
+                        stage_nodes=eff_nodes,
+                        sample_before=sample_before,
+                        lease_guard=lease_guard,
+                    )
                 elif spec.load_mode == LoadMode.LOCAL_AGENT:
                     if node is None:
                         raise RuntimeError("local_agent mode requires a registered member node")
@@ -2317,6 +2436,209 @@ class AutonomousRunUseCase:
         )
         return norm, ()
 
+    def _emit_cache_cleanup_outcome(
+        self,
+        *,
+        experiment_id: str,
+        run_id: str,
+        node_id: str,
+        seq_no: int | None,
+        summary: CacheCleanupSummary,
+    ) -> None:
+        if summary.overall_ok:
+            ev_type = "cache_cleanup_completed"
+            severity = ObservabilitySeverity.INFO
+            title = f"缓存清理完成 ({summary.trigger})"
+        elif summary.on_failure == CacheCleanupFailurePolicy.WARN_AND_CONTINUE:
+            ev_type = "cache_cleanup_warning"
+            severity = ObservabilitySeverity.WARN
+            title = f"缓存清理降级告警 ({summary.status.value})"
+        else:
+            ev_type = "cache_cleanup_failed"
+            severity = ObservabilitySeverity.CRITICAL
+            title = f"缓存清理失败阻断 ({summary.status.value})"
+        payload = summary.to_dict()
+        self._record_lifecycle_event(
+            severity=severity,
+            event_type=ev_type,
+            title=title,
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            seq_no=seq_no,
+            detail=payload,
+        )
+        self._emit(
+            {
+                "type": ev_type,
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "node_id": node_id,
+                "seq_no": seq_no,
+                "cache_cleanup": payload,
+            }
+        )
+
+    def _execute_inter_stage_cache_cleanup(
+        self,
+        *,
+        experiment_id: str,
+        run_id: str,
+        spec: StageSpec,
+        prev_spec: StageSpec | None,
+        node_id: str,
+        stage_nodes: list[Any],
+        policy: CacheCleanupPolicy,
+        reason: str,
+        lease_guard: _LeaseRenewalGuard | None = None,
+    ) -> CacheCleanupSummary:
+        self._record_lifecycle_event(
+            severity=ObservabilitySeverity.INFO,
+            event_type="cache_cleanup_started",
+            title=f"阶段前缓存清理启动: {spec.stage_name}",
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            seq_no=spec.seq_no,
+            detail={
+                "trigger": policy.mode.value,
+                "before_stage": spec.stage_name,
+                "after_stage": prev_spec.stage_name if prev_spec is not None else "",
+                "reason": reason,
+                "policy": policy.to_dict(),
+            },
+        )
+        self._emit(
+            {
+                "type": "cache_cleanup_started",
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "node_id": node_id,
+                "seq_no": spec.seq_no,
+                "before_stage": spec.stage_name,
+                "after_stage": prev_spec.stage_name if prev_spec is not None else "",
+                "trigger": policy.mode.value,
+                "reason": reason,
+            }
+        )
+        summary = self._cache_cleanup_service.flush_for_stage(
+            spec,
+            nodes=stage_nodes,
+            trigger=policy.mode.value,
+            policy=policy,
+            before_stage=spec.stage_name,
+            after_stage=prev_spec.stage_name if prev_spec is not None else "",
+            reason=reason,
+            abort_check=lambda: self._is_aborted(experiment_id),
+            lease_lost_event=lease_guard.lost_event if lease_guard is not None else None,
+        )
+        self._emit_cache_cleanup_outcome(
+            experiment_id=experiment_id,
+            run_id=run_id,
+            node_id=node_id,
+            seq_no=spec.seq_no,
+            summary=summary,
+        )
+        return summary
+
+    def _run_cache_cleanup_stage(
+        self,
+        *,
+        experiment_id: str,
+        run_id: str,
+        spec: StageSpec,
+        node_id: str,
+        stage_nodes: list[Any],
+        sample_before: Any,
+        lease_guard: _LeaseRenewalGuard | None = None,
+    ) -> tuple[NormalizedBenchResult, tuple[RequestTraceRecord, ...]]:
+        merged_policy_raw: dict[str, Any] = dict((spec.extra_params or {}).get("execution_policy") or {})
+        for k in (
+            "cache_cleanup_mode",
+            "cache_cleanup_on_failure",
+            "cache_cleanup_verify_metrics",
+            "cache_cleanup_cooldown_sec",
+            "cache_cleanup_timeout_sec",
+        ):
+            if k in (spec.extra_params or {}):
+                merged_policy_raw[k] = spec.extra_params[k]
+        policy = CacheCleanupPolicy.from_mapping(merged_policy_raw)
+        self._record_lifecycle_event(
+            severity=ObservabilitySeverity.INFO,
+            event_type="cache_cleanup_started",
+            title=f"显式缓存清理启动: {spec.stage_name}",
+            node_id=node_id,
+            experiment_id=experiment_id,
+            run_id=run_id,
+            seq_no=spec.seq_no,
+            detail={
+                "trigger": "stage_atom",
+                "before_stage": spec.stage_name,
+                "after_stage": "",
+                "reason": f"stage_atom:{spec.stage_name}",
+                "policy": policy.to_dict(),
+            },
+        )
+        self._emit(
+            {
+                "type": "cache_cleanup_started",
+                "experiment_id": experiment_id,
+                "run_id": run_id,
+                "node_id": node_id,
+                "seq_no": spec.seq_no,
+                "before_stage": spec.stage_name,
+                "after_stage": "",
+                "trigger": "stage_atom",
+                "reason": f"stage_atom:{spec.stage_name}",
+            }
+        )
+        summary = self._cache_cleanup_service.flush_for_stage(
+            spec,
+            nodes=stage_nodes,
+            trigger="stage_atom",
+            policy=policy,
+            before_stage=spec.stage_name,
+            reason=f"stage_atom:{spec.stage_name}",
+            abort_check=lambda: self._is_aborted(experiment_id),
+            lease_lost_event=lease_guard.lost_event if lease_guard is not None else None,
+        )
+        self._emit_cache_cleanup_outcome(
+            experiment_id=experiment_id,
+            run_id=run_id,
+            node_id=node_id,
+            seq_no=spec.seq_no,
+            summary=summary,
+        )
+        stage_ok = summary.overall_ok or policy.on_failure == CacheCleanupFailurePolicy.WARN_AND_CONTINUE
+        hbm_pct = sample_before.hbm_peak_pct if sample_before is not None else None
+        ram_pct = sample_before.host_ram_pct if sample_before is not None else None
+        norm = NormalizedBenchResult(
+            engine=spec.engine,
+            profile=spec.profile,
+            load_mode=spec.load_mode,
+            model=spec.model,
+            concurrency=1,
+            total_requests=1,
+            ok_count=1 if stage_ok else 0,
+            error_count=0 if stage_ok else 1,
+            wall_sec=summary.total_duration_sec,
+            hbm_peak_pct=float(hbm_pct) if hbm_pct is not None else None,
+            ram_peak_pct=float(ram_pct) if ram_pct is not None else None,
+            extra={
+                "probe_type": CACHE_CLEANUP_PROFILE,
+                "cache_cleanup": summary.to_dict(),
+                "cache_cleanup_degraded": (
+                    not summary.overall_ok
+                    and policy.on_failure == CacheCleanupFailurePolicy.WARN_AND_CONTINUE
+                ),
+                "cache_cleanup_fail_fast": (
+                    not summary.overall_ok
+                    and policy.on_failure == CacheCleanupFailurePolicy.FAIL_FAST
+                ),
+            },
+        )
+        return norm, ()
+
     def _poll_local_bench(
         self,
         node: Any,
@@ -2383,6 +2705,7 @@ class AutonomousRunUseCase:
         overall_ok: bool,
         stage_summaries: list[dict[str, Any]],
         primary_stage: StageSpec,
+        cache_cleanup_records: list[dict[str, Any]] | None = None,
         ignore_acceptance_criteria: bool = False,
     ) -> dict[str, Any]:
         has_ignored_gate_fail = ignore_acceptance_criteria and any(
@@ -2424,6 +2747,8 @@ class AutonomousRunUseCase:
             "model": primary_stage.model,
             "stages": stage_summaries,
         }
+        if cache_cleanup_records:
+            summary["cache_cleanups"] = list(cache_cleanup_records)
         if ignore_acceptance_criteria:
             summary["ignore_acceptance_criteria"] = True
         if has_custom_criteria:

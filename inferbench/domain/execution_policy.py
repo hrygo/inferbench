@@ -32,10 +32,17 @@ KNOWN_EXECUTION_POLICY_KEYS: frozenset[str] = frozenset(
         "warmup_use_cache_salt",
         "flush_cache_between_stages",
         "allow_fallback_httpx",
+        "cache_cleanup_mode",
+        "cache_cleanup_on_failure",
+        "cache_cleanup_verify_metrics",
+        "cache_cleanup_cooldown_sec",
+        "cache_cleanup_timeout_sec",
     }
 )
 
 _FAILURE_POLICIES = ("fail_fast", "continue_on_failure")
+_CACHE_CLEANUP_MODES = ("off", "between_stages", "between_atoms", "before_cold_stage")
+_CACHE_CLEANUP_FAILURES = ("warn_and_continue", "fail_fast")
 
 _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("max_stage_retries", 0, 5),
@@ -45,6 +52,7 @@ _INT_BOUNDS: tuple[tuple[str, int, int], ...] = (
     ("worker_processes", 1, 8),
     ("soak_duration_sec", 60, 86400),
     ("retracted_delta_abort_max", 0, 100_000),
+    ("cache_cleanup_cooldown_sec", 0, 120),
 )
 
 _FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
@@ -52,6 +60,7 @@ _FLOAT_BOUNDS: tuple[tuple[str, float, float], ...] = (
     ("request_timeout_sec", 1.0, 3600.0),
     ("read_timeout_sec", 1.0, 3600.0),
     ("temperature", 0.0, 2.0),
+    ("cache_cleanup_timeout_sec", 1.0, 120.0),
 )
 
 _BOOL_KEYS: tuple[str, ...] = (
@@ -61,6 +70,7 @@ _BOOL_KEYS: tuple[str, ...] = (
     "warmup_use_cache_salt",
     "flush_cache_between_stages",
     "allow_fallback_httpx",
+    "cache_cleanup_verify_metrics",
 )
 
 
@@ -96,6 +106,11 @@ class ExecutionPolicy:
     warmup_use_cache_salt: bool | None = None
     flush_cache_between_stages: bool | None = None
     allow_fallback_httpx: bool | None = None
+    cache_cleanup_mode: str | None = None
+    cache_cleanup_on_failure: str | None = None
+    cache_cleanup_verify_metrics: bool | None = None
+    cache_cleanup_cooldown_sec: int | None = None
+    cache_cleanup_timeout_sec: float | None = None
 
     @classmethod
     def from_mapping(
@@ -184,6 +199,34 @@ class ExecutionPolicy:
         for bool_key in _BOOL_KEYS:
             if bool_key in src and src[bool_key] is not None:
                 kwargs[bool_key] = bool(src[bool_key])
+
+        if _is_present(src.get("cache_cleanup_mode")):
+            cc_mode = str(src["cache_cleanup_mode"]).strip().lower()
+            if cc_mode not in _CACHE_CLEANUP_MODES:
+                msg = (
+                    f"Invalid execution_policy.cache_cleanup_mode {src['cache_cleanup_mode']!r}; "
+                    f"supported={list(_CACHE_CLEANUP_MODES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["cache_cleanup_mode"] = cc_mode
+
+        if _is_present(src.get("cache_cleanup_on_failure")):
+            cc_fail = str(src["cache_cleanup_on_failure"]).strip().lower()
+            if cc_fail not in _CACHE_CLEANUP_FAILURES:
+                msg = (
+                    f"Invalid execution_policy.cache_cleanup_on_failure {src['cache_cleanup_on_failure']!r}; "
+                    f"supported={list(_CACHE_CLEANUP_FAILURES)}"
+                )
+                if strict:
+                    raise ValueError(msg)
+                if warnings_out is not None:
+                    warnings_out.append(msg)
+            else:
+                kwargs["cache_cleanup_on_failure"] = cc_fail
 
         if recipe_id == "soak_24h_unattended":
             kwargs.setdefault("soak_duration_sec", 86400)

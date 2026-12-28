@@ -99,7 +99,7 @@ class PlanExperimentUseCase:
     def _validate_engine(self, st: StageSpec, *, local_node: Node | None) -> None:
         if (
             st.engine == LoadGenEngine.HTTPX
-            and st.profile != "env_probe"
+            and st.profile not in ("env_probe", "cache_cleanup")
             and self._known_profiles is not None
             and st.profile not in self._known_profiles
         ):
