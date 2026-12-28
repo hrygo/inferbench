@@ -153,13 +153,13 @@ async function activateMirrorBatchById(batchId) {
   try {
     await fetchJson("/v1/mirrors/batches/" + encodeURIComponent(batchId) + "/activate", { method: "POST" });
     showToast("已切换活跃镜像批次：" + batchId, "ok");
-  if (typeof refreshAll === "function") await refreshAll();
-  await loadOfflineHistory();
-  if (typeof refreshOfflineReadonlyContext === "function") await refreshOfflineReadonlyContext();
-  offlineState.metrics.batchId = batchId;
-    offlineState.metrics.page = 1;
-    offlineState.metrics.expanded = {};
-    await loadInstanceMetrics();
+    if (offlineState.staged) { offlineState.staged = null; renderStagedImportCard(); }
+    if (state.offline) { state.offline.activeSnapshotId = String(batchId); state.offline.cache = {}; }
+    Object.assign(offlineState.metrics, { batchId, page: 1, expanded: {}, seriesCache: {} });
+    if (typeof refreshAll === "function") await refreshAll();
+    await loadOfflineHistory();
+    if (typeof refreshOfflineReadonlyContext === "function") await refreshOfflineReadonlyContext();
+    if (offlineState.tab === "import") setOfflineTab("history");
   } catch (err) {
     showToast("切换批次失败：" + friendlyError(err), "error");
   }
@@ -336,6 +336,23 @@ function jumpToExportOption(controlId) {
     el.focus();
   }
 }
+function formatMirrorBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "0 B";
+  if (n < 1024) return Math.round(n) + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KiB";
+  if (n < 1024 * 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+}
+function renderExportProgress(statusEl, pct, label) {
+  if (!statusEl) return;
+  const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
+  statusEl.innerHTML =
+    '<span class="offline-export-progress">' +
+      '<span class="offline-export-progress-text">' + esc(label) + ' <b>' + clamped + '%</b></span>' +
+      '<span class="offline-export-progress-track"><i class="offline-export-progress-fill" style="width:' + clamped + '%"></i></span>' +
+    '</span>';
+}
 async function runMirrorDryRun() {
   const box = $("offline-export-preview");
   if (!box) return;
@@ -354,16 +371,18 @@ async function runMirrorDryRun() {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(buildMirrorExportPayload(true))
     });
-    const estMb = res.estimated_size_bytes ? (res.estimated_size_bytes / (1024 * 1024)).toFixed(2) + " MiB" : "< 1 MiB";
+    const estBytes = Number(res.estimated_bytes ?? res.estimated_size_bytes ?? 0);
+    const estText = estBytes > 0 ? formatMirrorBytes(estBytes) : "< 1 KiB";
     const c = res.counts || {};
+    const metricRows = c.instance_metric_rows ?? res.instance_metric_rows ?? c.instances ?? 0;
     box.innerHTML =
-      '<div class="offline-preview-head"><strong>导出预估摘要</strong><span>以下为按当前范围与高级选项估算的打包规模</span></div>' +
+      '<div class="offline-preview-head"><strong>导出预估摘要</strong><span>以下为按当前范围采样估算的压缩包规模</span></div>' +
       '<div class="offline-preview-kpis">' +
         '<div class="offline-preview-kpi"><span>实验记录</span><b>' + esc(String(c.experiments ?? res.experiment_count ?? 0)) + '</b></div>' +
         '<div class="offline-preview-kpi"><span>算力节点</span><b>' + esc(String(c.nodes ?? res.node_count ?? 0)) + '</b></div>' +
         '<div class="offline-preview-kpi"><span>推理服务</span><b>' + esc(String(c.services ?? res.service_count ?? 0)) + '</b></div>' +
-        '<div class="offline-preview-kpi"><span>实例指标行</span><b>' + esc(String(c.instance_metric_rows ?? res.instance_metric_rows ?? 0)) + '</b></div>' +
-        '<div class="offline-preview-kpi is-highlight"><span>预计压缩体积</span><b>' + esc(estMb) + '</b></div>' +
+        '<div class="offline-preview-kpi"><span>实例指标行</span><b>' + esc(String(metricRows)) + '</b></div>' +
+        '<div class="offline-preview-kpi is-highlight"><span>预计压缩体积</span><b>' + esc(estText) + '</b></div>' +
       '</div>';
   } catch (err) {
     box.innerHTML = '<div class="offline-preview-error">预估失败：' + esc(friendlyError(err)) + '</div>';
@@ -381,7 +400,7 @@ async function runMirrorExportNow() {
   const btn = $("btn-offline-export-now");
   offlineState.exportBusy = true;
   if (btn) btn.disabled = true;
-  if (statusEl) statusEl.textContent = "正在后台打包全维镜像…";
+  renderExportProgress(statusEl, 0, "准备导出任务…");
   try {
     const job = await fetchJson("/v1/mirrors/export?async=true", {
       method: "POST",
@@ -390,18 +409,22 @@ async function runMirrorExportNow() {
     });
     const exportId = job.export_id;
     let rec = job;
-    for (let i = 0; i < 180; i++) {
+    for (let i = 0; i < 1200; i++) {
       if (rec.status === "completed" || rec.status === "failed") break;
-      if (statusEl) statusEl.textContent = "打包进度：" + (rec.stage_label || rec.stage || rec.status) + " (" + (rec.progress_pct || 0) + "%)";
+      renderExportProgress(statusEl, rec.progress_pct || 0, rec.stage_label || rec.stage || rec.status);
       await new Promise((r) => window.setTimeout(r, 500));
       rec = await fetchJson("/v1/mirrors/exports/" + encodeURIComponent(exportId));
     }
-    if (rec.status !== "completed") throw new Error(rec.error || "镜像导出失败");
+    if (rec.status !== "completed") {
+      throw new Error(rec.status === "running" || rec.status === "pending" ? "导出耗时较长，仍在后台打包中，请稍后在历史记录中查看" : (rec.error || "镜像导出失败"));
+    }
+    renderExportProgress(statusEl, 100, "镜像打包完成，开始下载");
     if (typeof downloadExport === "function") {
       await downloadExport(exportId, rec.filename || (exportId + ".tar.gz"));
+    } else {
+      showToast("镜像包已生成", "ok");
     }
-    if (statusEl) statusEl.textContent = "导出完成：" + (rec.filename || exportId);
-    showToast("镜像包已生成并开始下载", "ok");
+    if (statusEl) statusEl.textContent = "导出完成：" + (rec.filename || exportId) + (rec.size_bytes ? " (" + formatMirrorBytes(rec.size_bytes) + ")" : "");
     void loadOfflineHistory();
   } catch (err) {
     if (statusEl) statusEl.textContent = "导出失败：" + friendlyError(err);
@@ -458,9 +481,9 @@ function renderStagedImportCard() {
     dupBanner +
     '<div class="offline-stage-grid">' +
       '<div><span>镜像格式</span><b>' + esc(st.schema_version || meta.schema_version || "inferbench.mirror.v2") + '</b></div>' +
-      '<div><span>来源集群</span><b>' + esc(st.source_cluster_id || meta.source_cluster_id || "—") + '</b></div>' +
+      '<div><span>来源集群</span><b>' + esc(st.source_cluster_id || meta.source_cluster_id || meta.bundle_label || (meta.source_meta && meta.source_meta.inferbench_version ? "InferBench " + meta.source_meta.inferbench_version : "—")) + '</b></div>' +
       '<div><span>实验 / 对照</span><b>' + esc(String(counts.experiments ?? st.experiment_count ?? 0)) + ' / ' + esc(String(counts.studies ?? 0)) + '</b></div>' +
-      '<div><span>节点 / 服务 / 实例指标</span><b>' + esc(String(counts.nodes ?? 0)) + ' / ' + esc(String(counts.services ?? 0)) + ' / ' + esc(String(counts.instance_metrics ?? 0)) + '</b></div>' +
+      '<div><span>节点 / 服务 / 实例</span><b>' + esc(String(counts.nodes ?? 0)) + ' / ' + esc(String(counts.services ?? 0)) + ' / ' + esc(String(counts.instance_metrics ?? counts.instance_metric_rows ?? counts.instance_metrics_rows ?? counts.instances ?? 0)) + '</b></div>' +
     '</div>' +
     '<div class="offline-stage-footer">' +
       '<div class="offline-stage-controls">' +
@@ -567,10 +590,13 @@ async function loadOfflineHistory() {
     renderOfflineBatchesList();
     const active = getActiveMirrorBatch();
     const targetBatch = (active && active.batch_id) || (offlineState.batches[0] && offlineState.batches[0].batch_id) || "";
+    if (targetBatch !== offlineState.metrics.batchId) {
+      Object.assign(offlineState.metrics, { batchId: targetBatch, page: 1, expanded: {}, seriesCache: {} });
+    }
     if (targetBatch) {
-      offlineState.metrics.batchId = targetBatch;
       await loadInstanceMetrics();
     } else {
+      Object.assign(offlineState.metrics, { batchId: "", items: [], total: 0, expanded: {}, seriesCache: {} });
       renderInstanceMetricsTable();
     }
   } catch (err) {
@@ -604,7 +630,7 @@ async function loadInstanceMetrics() {
   } catch (err) {
     if (reqSeq !== offlineState.metricsReqSeq) return;
     const tbody = $("offline-instance-tbody");
-    if (tbody) tbody.innerHTML = '<tr><td colspan="7" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>';
+    if (tbody) tbody.innerHTML = '<tr><td colspan="8" class="empty-note">加载分实例指标失败：' + esc(friendlyError(err)) + '</td></tr>';
   }
 }
 function wireOfflineMirrorEvents() {

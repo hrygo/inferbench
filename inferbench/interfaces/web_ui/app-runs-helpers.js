@@ -343,10 +343,11 @@ async function downloadExport(exportId, filename, btn) {
 
 async function pollExportUntilReady(initialRes, statusEl) {
   let cur = initialRes;
-  const deadline = Date.now() + 180000;
+  const deadline = Date.now() + 600000;
   while (cur && (cur.status === "running" || cur.status === "pending") && Date.now() < deadline) {
-    if (statusEl) setFeedback(statusEl, "正在后台打包全维镜像…（" + (cur.progress_pct || 0) + "%）", null);
-    await new Promise((r) => window.setTimeout(r, 700));
+    const label = cur.stage_label || cur.stage || "正在后台打包全维镜像";
+    if (statusEl) setFeedback(statusEl, label + "…（" + (cur.progress_pct || 0) + "%）", null);
+    await new Promise((r) => window.setTimeout(r, 500));
     cur = await fetchJson("/v1/mirrors/exports/" + encodeURIComponent(cur.export_id));
   }
   if (cur && cur.status === "failed") throw new Error(cur.error || "后台导出任务失败。");

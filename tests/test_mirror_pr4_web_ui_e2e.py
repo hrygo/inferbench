@@ -103,6 +103,23 @@ def test_e03_sticky_banner_instance_metrics_pagination_mobile_tabbar_and_clean_r
         assert token in html, token
     assert 'wireOfflineReadonlyUi' in readonly_js
 
+    # 2b. Contract guard: sort options, summary row columns, and sparkline series keys match backend.
+    from inferbench.adapters.export.cluster_metrics_io import SUMMARY_CSV_COLUMNS, _project_series_point
+    from inferbench.adapters.storage.offline_snapshot_store import INSTANCE_METRICS_SORT_WHITELIST
+
+    sort_select = re.search(r'<select id="offline-metrics-sort"[^>]*>(.*?)</select>', html, re.S)
+    assert sort_select is not None
+    sort_values = re.findall(r'<option value="([^"]+)"', sort_select.group(1))
+    assert sort_values
+    for val in sort_values:
+        assert val in INSTANCE_METRICS_SORT_WHITELIST, f"Invalid sort option {val!r} not in INSTANCE_METRICS_SORT_WHITELIST"
+    summary_cols = set(SUMMARY_CSV_COLUMNS)
+    for field in re.findall(r'\brow\.([a-z0-9_]+)\b', metrics_js):
+        assert field in summary_cols, f"Unknown summary column row.{field} in app-offline-metrics.js"
+    series_keys = set(_project_series_point({"ts_ns": 0}).keys())
+    for field in re.findall(r'_buildSparklineCard\(\s*series\.points\s*,\s*"([^"]+)"', metrics_js):
+        assert field in series_keys, f"Unknown series key {field!r} in app-offline-metrics.js"
+
     # 3. Mobile tabbar has <= 5 tabs and includes offline
     m = re.search(r'<nav class="mobile-tabbar"[^>]*>(.*?)</nav>', html, re.S)
     assert m is not None

@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261227r9" />
+  <link rel="stylesheet" href="./styles.css?v=20261228r2" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -2478,23 +2478,36 @@
                   <input id="offline-metrics-q" type="search" placeholder="按实例 / 服务 / 节点筛选…" />
                   <select id="offline-metrics-sort" aria-label="排序指标">
                     <option value="output_tok_s_avg" selected>按平均输出吞吐排序</option>
-                    <option value="ttft_p99_ms_p95">按 TTFT P99 排序</option>
-                    <option value="kv_cache_pct_max">按 KV Cache 峰值排序</option>
-                    <option value="running_reqs_max">按并发峰值排序</option>
+                    <option value="ttft_p95_ms">按 TTFT P95 排序</option>
+                    <option value="tpot_p95_ms">按 TPOT P95 排序</option>
+                    <option value="kv_cache_pct_peak">按 KV Cache 峰值排序</option>
+                    <option value="hbm_pct_peak">按 HBM 峰值排序</option>
+                    <option value="retracted_delta">按 Retracted 增量排序</option>
                   </select>
                 </div>
               </div>
               <div class="ledger-table-wrap">
-                <table class="ledger-table offline-metrics-table">
+                <table class="ledger-table off-data-table offline-metrics-table">
+                  <colgroup>
+                    <col style="width:7%" />
+                    <col style="width:22%" />
+                    <col style="width:16%" />
+                    <col style="width:13%" />
+                    <col style="width:10%" />
+                    <col style="width:10%" />
+                    <col style="width:11%" />
+                    <col style="width:11%" />
+                  </colgroup>
                   <thead>
                     <tr>
-                      <th>曲线</th>
-                      <th>实例 / 服务</th>
-                      <th>节点 · 角色</th>
-                      <th>输出吞吐 (tok/s)</th>
-                      <th>TTFT P99 (ms)</th>
-                      <th>KV Cache 峰值</th>
-                      <th>运行 / 排队峰值</th>
+                      <th><span class="off-th-tip" title="展开查看该实例的吞吐、TTFT 与 KV Cache 历史时序曲线">曲线</span></th>
+                      <th><span class="off-th-tip" title="推理实例 ID 与所属逻辑服务">实例</span></th>
+                      <th><span class="off-th-tip" title="宿主机节点 ID 与实例角色（Prefill / Decode / Unified）">节点</span></th>
+                      <th><span class="off-th-tip" title="窗口内平均输出吞吐（output_tok_s_avg，单位 tok/s），柱条按当前页最大值归一化">吞吐</span></th>
+                      <th><span class="off-th-tip" title="首字延迟 P95（ttft_p95_ms，单位 ms）；<200ms 正常 / ≥200ms 偏高 / ≥800ms 告警">TTFT</span></th>
+                      <th><span class="off-th-tip" title="每 Token 生成延迟 P95（tpot_p95_ms，单位 ms）；<30ms 正常 / ≥30ms 偏高 / ≥60ms 告警">TPOT</span></th>
+                      <th><span class="off-th-tip" title="KV Cache 占用峰值（kv_cache_pct_peak，单位 %）">KV</span></th>
+                      <th><span class="off-th-tip" title="显存 HBM 占用峰值（hbm_pct_peak，单位 %）">HBM</span></th>
                     </tr>
                   </thead>
                   <tbody id="offline-instance-tbody"></tbody>
@@ -2517,8 +2530,16 @@
                 </div>
               </div>
               <div class="ledger-table-wrap">
-                <table class="ledger-table">
-                  <thead><tr><th>节点</th><th>IP</th><th>厂商/卡数</th><th>末态 HBM</th><th>末态 Util</th><th>状态</th></tr></thead>
+                <table class="ledger-table off-data-table offline-nodes-table">
+                  <colgroup>
+                    <col style="width:19%" />
+                    <col style="width:16%" />
+                    <col style="width:17%" />
+                    <col style="width:18%" />
+                    <col style="width:18%" />
+                    <col style="width:12%" />
+                  </colgroup>
+                  <thead><tr><th><span class="off-th-tip" title="算力节点唯一 ID，点击行查看硬件与时序详情">节点</span></th><th><span class="off-th-tip" title="节点管理或内网 IP（脱敏模式下已匿名化）">IP</span></th><th><span class="off-th-tip" title="芯片厂商与加速卡数量（如 Hygon / Ascend / NVIDIA × 卡数）">规格</span></th><th><span class="off-th-tip" title="快照采集末态显存 HBM 占用百分比">HBM</span></th><th><span class="off-th-tip" title="快照采集末态算力核心利用率百分比">利用率</span></th><th><span class="off-th-tip" title="快照采集时节点在线或离线状态">状态</span></th></tr></thead>
                   <tbody id="offline-nodes-table-body"></tbody>
                 </table>
               </div>
@@ -2533,8 +2554,16 @@
                 </div>
               </div>
               <div class="ledger-table-wrap">
-                <table class="ledger-table">
-                  <thead><tr><th>服务</th><th>模型</th><th>架构/DP</th><th>末态 HBM</th><th>KV Cache</th><th>状态</th></tr></thead>
+                <table class="ledger-table off-data-table offline-services-table">
+                  <colgroup>
+                    <col style="width:20%" />
+                    <col style="width:28%" />
+                    <col style="width:14%" />
+                    <col style="width:13%" />
+                    <col style="width:13%" />
+                    <col style="width:12%" />
+                  </colgroup>
+                  <thead><tr><th><span class="off-th-tip" title="逻辑推理服务名称与 ID">服务</span></th><th><span class="off-th-tip" title="服务对外提供的推理模型名称">模型</span></th><th><span class="off-th-tip" title="服务部署架构与数据并行度（PD / Router / Direct 与 DP 规模）">架构</span></th><th><span class="off-th-tip" title="成员节点末态显存 HBM 占用百分比">HBM</span></th><th><span class="off-th-tip" title="服务当前或峰值 KV Cache 占用百分比">KV</span></th><th><span class="off-th-tip" title="服务健康与活跃状态（active / stale / archived）">状态</span></th></tr></thead>
                   <tbody id="offline-services-table-body"></tbody>
                 </table>
               </div>
@@ -3538,12 +3567,12 @@
   <script src="./app-node-observe.js?v=20261225r2"></script>
   <script src="./app-runs-helpers.js?v=20261226r1"></script>
   <script src="./app-runs.js?v=20261226r1"></script>
-  <script src="./app-offline.js?v=20261227r4"></script>
-  <script src="./app-offline-metrics.js?v=20261227r4"></script>
-  <script src="./app-offline-readonly.js?v=20261227r5"></script>
-  <script src="./app-offline-nodes.js?v=20261227r4"></script>
-  <script src="./app-offline-services.js?v=20261227r4"></script>
-  <script src="./app-offline-topology.js?v=20261227r4"></script>
+  <script src="./app-offline.js?v=20261228r2"></script>
+  <script src="./app-offline-metrics.js?v=20261228r2"></script>
+  <script src="./app-offline-readonly.js?v=20261228r2"></script>
+  <script src="./app-offline-nodes.js?v=20261228r2"></script>
+  <script src="./app-offline-services.js?v=20261228r2"></script>
+  <script src="./app-offline-topology.js?v=20261228r2"></script>
   <script src="./app-upgrade.js?v=20261224r37"></script>
   <script src="./app-platform-upgrade.js?v=20261224r2"></script>
   <script src="./app-node-cards.js?v=20261224r37"></script>

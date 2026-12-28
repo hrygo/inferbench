@@ -229,14 +229,15 @@ async function loadOfflineTopologyView() {
         return v && Number(v) > 1 ? k.toUpperCase() + v : "";
       }).filter(Boolean).join("/") || "TP1";
       const ports = (i.listen_ports || []).join(", ") || "—";
+      const modelsStr = (i.models || []).join(", ") || "—";
       return '<tr>' +
-        '<td><button class="off-link-btn" type="button" data-off-jump-node="' + _offEsc(i.node_id) + '">' + _offEsc(i.node_id) + '</button></td>' +
-        '<td><span class="off-mono-text">' + _offEsc(i.host_ip || "—") + '</span></td>' +
+        '<td><button class="off-link-btn" type="button" data-off-jump-node="' + _offEsc(i.node_id) + '" title="' + _offEsc(i.node_id) + '">' + _offEsc(i.node_id) + '</button></td>' +
+        '<td><span class="off-mono-text off-cell-nowrap" title="' + _offEsc(i.host_ip || "—") + '">' + _offEsc(i.host_ip || "—") + '</span></td>' +
         '<td>' + _offEsc(i.engine || "—") + '</td>' +
         '<td><span class="off-status-pill off-status-pill--neutral">' + _offEsc(i.role || "unified") + '</span></td>' +
         '<td><span class="off-code-chip">' + _offEsc(parStr) + '</span></td>' +
-        '<td>' + _offEsc((i.models || []).join(", ") || "—") + '</td>' +
-        '<td><span class="off-mono-text">' + _offEsc(ports) + '</span></td>' +
+        '<td><span class="off-mono-text off-cell-clamp" title="' + _offEsc(modelsStr) + '">' + _offEsc(modelsStr) + '</span></td>' +
+        '<td><span class="off-mono-text off-cell-wrap" title="' + _offEsc(ports) + '">' + _offEsc(ports) + '</span></td>' +
       '</tr>';
     }).join("");
 
@@ -277,12 +278,12 @@ async function loadOfflineTopologyView() {
       '</div>' +
       '<div class="off-panel-card">' +
         '<div class="off-panel-card-head"><h4>合规推理实例</h4><span class="off-panel-meta">已剔除虚假监听 · 点击节点跳转详情</span></div>' +
-        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>节点</th><th>IP</th><th>引擎</th><th>角色</th><th>并行策略</th><th>模型</th><th>监听端口</th></tr></thead><tbody>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table off-data-table"><colgroup><col style="width:15%" /><col style="width:13%" /><col style="width:10%" /><col style="width:10%" /><col style="width:10%" /><col style="width:28%" /><col style="width:14%" /></colgroup><thead><tr><th><span class="off-th-tip" title="宿主机算力节点 ID，点击可跳转至节点详情">节点</span></th><th><span class="off-th-tip" title="节点管理或内网 IP（脱敏模式下已匿名化）">IP</span></th><th><span class="off-th-tip" title="推理框架引擎类型（vLLM / SGLang 等）">引擎</span></th><th><span class="off-th-tip" title="实例在 PD/DP 拓扑中的角色">角色</span></th><th><span class="off-th-tip" title="张量/流水线/数据并行度（TP / PP / DP）">并行</span></th><th><span class="off-th-tip" title="该实例加载的推理模型名称">模型</span></th><th><span class="off-th-tip" title="实例对外暴露的推理服务监听端口">端口</span></th></tr></thead><tbody>' +
         (instRows || '<tr><td colspan="7"><div class="off-chart-empty">无合规实例</div></td></tr>') + '</tbody></table></div>' +
       '</div>' +
       '<div class="off-panel-card">' +
         '<div class="off-panel-card-head"><h4>跨节点拓扑连接边</h4><span class="off-panel-meta">' + edges.length + ' 条连接</span></div>' +
-        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>源节点</th><th></th><th>目标节点</th><th>类型</th><th>协议</th><th>可信度</th></tr></thead><tbody>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table off-data-table"><colgroup><col style="width:26%" /><col style="width:4%" /><col style="width:26%" /><col style="width:15%" /><col style="width:14%" /><col style="width:15%" /></colgroup><thead><tr><th><span class="off-th-tip" title="跨节点调用或 KV 传输的发起节点">源</span></th><th class="off-col-center"></th><th><span class="off-th-tip" title="跨节点调用或 KV 传输的接收节点">目标</span></th><th><span class="off-th-tip" title="拓扑连接边语义类型（路由转发 / KV 传输等）">类型</span></th><th><span class="off-th-tip" title="底层通信协议（HTTP / RDMA / NCCL 等）">协议</span></th><th class="off-col-center"><span class="off-th-tip" title="拓扑连接边验证状态（verified 已实测验证 / inferred 拓扑推断）">可信度</span></th></tr></thead><tbody>' +
         (edgeRows || '<tr><td colspan="6"><div class="off-chart-empty">无跨节点连接边</div></td></tr>') + '</tbody></table></div>' +
       '</div>' +
       '<div class="off-panel-card">' +

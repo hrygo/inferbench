@@ -72,9 +72,11 @@ async function loadOfflineServicesView() {
       listEl.innerHTML = svcs.map((s) => {
         const snap = s.telemetry_snapshot || {};
         const active = s.service_id === _offSvcActiveId;
+        const svcName = s.display_name || s.service_id;
+        const modelsStr = (s.models || []).join(", ") || "—";
         return '<tr tabindex="0" aria-selected="' + (active ? "true" : "false") + '" class="' + (active ? "is-selected" : "") + '" data-off-svc-row="' + _offEsc(s.service_id) + '">' +
-          '<td><strong>' + _offEsc(s.display_name || s.service_id) + '</strong></td>' +
-          '<td><span class="off-mono-text">' + _offEsc((s.models || []).join(", ") || "—") + '</span></td>' +
+          '<td><strong class="off-cell-clamp" title="' + _offEsc(svcName) + '">' + _offEsc(svcName) + '</strong></td>' +
+          '<td><span class="off-mono-text off-cell-clamp" title="' + _offEsc(modelsStr) + '">' + _offEsc(modelsStr) + '</span></td>' +
           '<td><span class="off-code-chip">' + _offEsc(s.architecture || "—") + ' · DP=' + _offEsc(s.effective_dp_size || 1) + '</span></td>' +
           '<td>' + _offPercentBar(snap.hbm_peak_pct) + '</td>' +
           '<td>' + _offPercentBar(snap.engine_kv_cache_usage_pct) + '</td>' +
@@ -138,9 +140,10 @@ async function loadOfflineServiceDetail(sid, serviceId) {
     const exps = Array.isArray(linked.experiments) ? linked.experiments : [];
     const localExpIds = new Set((Array.isArray(state.experiments) ? state.experiments : []).map((x) => String(x.experiment_id || "")));
     const expHtml = exps.length
-      ? '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>实验</th><th>Run ID</th><th>引擎</th><th>归属</th><th>状态</th><th>时间</th><th>操作</th></tr></thead><tbody>' +
+      ? '<div class="ledger-table-wrap"><table class="ledger-table off-data-table"><colgroup><col style="width:24%" /><col style="width:18%" /><col style="width:10%" /><col style="width:11%" /><col style="width:11%" /><col style="width:16%" /><col style="width:10%" /></colgroup><thead><tr><th><span class="off-th-tip" title="关联实验名称与实验 ID">实验</span></th><th><span class="off-th-tip" title="对应执行轮次的 Run ID">Run</span></th><th><span class="off-th-tip" title="发压测试引擎">引擎</span></th><th><span class="off-th-tip" title="与当前服务的匹配方式（精确服务 / 同节点参考）">归属</span></th><th><span class="off-th-tip" title="实验执行状态">状态</span></th><th><span class="off-th-tip" title="实验运行完成或创建时间">时间</span></th><th class="off-col-center">操作</th></tr></thead><tbody>' +
         exps.slice(0, 20).map((e) => {
           const eid = String(e.experiment_id || "");
+          const expLabel = e.experiment_name || eid;
           const hasLocal = e.exists_locally !== undefined ? Boolean(e.exists_locally) : localExpIds.has(eid);
           const matchLabel = e.match_basis === "service_id" ? "精确服务" : "同节点参考";
           const matchTone = e.match_basis === "service_id" ? "ok" : "neutral";
@@ -148,10 +151,10 @@ async function loadOfflineServiceDetail(sid, serviceId) {
             ? '<button class="btn btn--secondary btn--small" type="button" data-off-open-exp="' + _offEsc(eid) + '">查看详情</button>'
             : '<span class="off-panel-meta">仅摘要</span>';
           const startedText = typeof _offFmtIso === "function" ? _offFmtIso(e.started_at) : String(e.started_at || "").slice(0, 19);
-          return '<tr><td><strong>' + _offEsc(e.experiment_name || eid) + '</strong></td><td><span class="off-code-chip">' + _offEsc(e.run_id) +
+          return '<tr><td><strong class="off-cell-clamp" title="' + _offEsc(expLabel) + '">' + _offEsc(expLabel) + '</strong></td><td><span class="off-code-chip" title="' + _offEsc(e.run_id) + '">' + _offEsc(e.run_id) +
             '</span></td><td>' + _offEsc(e.engine || "—") + '</td><td><span class="off-status-pill off-status-pill--' + matchTone + '">' + _offEsc(matchLabel) +
-            '</span></td><td>' + _offStatusPill(e.status || "—") + '</td><td class="off-mono-text">' +
-            _offEsc(startedText) + '</td><td>' + actionHtml + '</td></tr>';
+            '</span></td><td>' + _offStatusPill(e.status || "—") + '</td><td class="off-mono-text off-cell-nowrap" title="' + _offEsc(startedText) + '">' +
+            _offEsc(startedText) + '</td><td class="off-col-center">' + actionHtml + '</td></tr>';
         }).join("") + '</tbody></table></div>' +
         (exps.length > 20 ? '<div class="off-panel-note">仅显示前 20 / 共 ' + _offEsc(exps.length) + ' 条关联实验</div>' : "")
       : '<div class="off-chart-empty">当前时间窗无关联实验记录</div>';
@@ -198,7 +201,7 @@ async function loadOfflineServiceDetail(sid, serviceId) {
       '</div>' +
       '<div class="off-panel-card">' +
         '<div class="off-panel-card-head"><h4>成员节点与物理卡归属</h4><span class="off-panel-meta">' + members.length + ' 个成员</span></div>' +
-        '<div class="ledger-table-wrap"><table class="ledger-table"><thead><tr><th>节点</th><th>角色</th><th>物理卡槽位</th><th>归属来源</th></tr></thead><tbody>' + memberHtml + '</tbody></table></div>' +
+        '<div class="ledger-table-wrap"><table class="ledger-table off-data-table"><colgroup><col style="width:24%" /><col style="width:16%" /><col style="width:34%" /><col style="width:26%" /></colgroup><thead><tr><th><span class="off-th-tip" title="承载该推理服务成员的算力节点 ID">节点</span></th><th><span class="off-th-tip" title="实例在服务中的角色（Prefill / Decode / Unified / Router）">角色</span></th><th><span class="off-th-tip" title="该成员占用的物理 GPU/NPU 设备槽位编号">卡槽</span></th><th><span class="off-th-tip" title="物理卡归属探测的数据来源">来源</span></th></tr></thead><tbody>' + memberHtml + '</tbody></table></div>' +
       '</div>' +
       '<div class="off-panel-card">' +
         '<div class="off-panel-card-head"><h4>关联实验记录</h4><span class="off-panel-meta">' + exps.length + ' 条关联</span></div>' +
