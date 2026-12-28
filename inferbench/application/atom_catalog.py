@@ -224,6 +224,26 @@ def _record_override_issue(msg: str, *, strict: bool, warnings_out: list[str]) -
     warnings_out.append(msg)
 
 
+def _parse_positive_int_steps(raw: Any) -> list[int] | None:
+    if not isinstance(raw, (list, tuple)) or not raw:
+        return None
+    out: list[int] = []
+    seen: set[int] = set()
+    for item in raw:
+        if isinstance(item, bool):
+            return None
+        try:
+            val = int(item)
+        except (TypeError, ValueError):
+            return None
+        if val <= 0:
+            return None
+        if val not in seen:
+            seen.add(val)
+            out.append(val)
+    return out
+
+
 def _validate_override_fields(
     ov_key: str,
     ov_dict: Mapping[str, Any],
@@ -239,6 +259,22 @@ def _validate_override_fields(
             strict=strict,
             warnings_out=warnings_out,
         )
+    if "concurrency_steps" in ov_dict:
+        target_aid = ov_key.split(".", 1)[0]
+        if "." in ov_key or target_aid not in CONCURRENCY_SWEEPABLE_ATOMS:
+            _record_override_issue(
+                f"concurrency_steps is only supported on top-level sweepable atoms "
+                f"{sorted(CONCURRENCY_SWEEPABLE_ATOMS)}, got {ov_key!r}",
+                strict=strict,
+                warnings_out=warnings_out,
+            )
+        elif _parse_positive_int_steps(ov_dict["concurrency_steps"]) is None:
+            _record_override_issue(
+                f"concurrency_steps for {ov_key!r} must be a non-empty list of positive integers, "
+                f"got {ov_dict['concurrency_steps']!r}",
+                strict=strict,
+                warnings_out=warnings_out,
+            )
 
 
 def _scaled_step_requests(tmpl: Any, c: int) -> int:
@@ -279,12 +315,8 @@ def _expand_atom_stage_templates(
                 )
             templates = expanded
     had_concurrency_steps = False
-    if atom.atom_id in CONCURRENCY_SWEEPABLE_ATOMS and isinstance(
-        atom_ov.get("concurrency_steps"), (list, tuple)
-    ):
-        raw_steps = list(
-            dict.fromkeys(max(1, int(v)) for v in atom_ov.pop("concurrency_steps") if int(v) > 0)
-        )
+    if atom.atom_id in CONCURRENCY_SWEEPABLE_ATOMS and "concurrency_steps" in atom_ov:
+        raw_steps = _parse_positive_int_steps(atom_ov.pop("concurrency_steps"))
         if raw_steps:
             had_concurrency_steps = True
             atom_ov.pop("concurrency", None)
@@ -481,8 +513,7 @@ def compose_experiment_spec(
         raw_steps_peek = atom_ov.get("concurrency_steps")
         has_explicit_steps = (
             atom.atom_id in CONCURRENCY_SWEEPABLE_ATOMS
-            and isinstance(raw_steps_peek, (list, tuple))
-            and any(int(v) > 0 for v in raw_steps_peek)
+            and _parse_positive_int_steps(raw_steps_peek) is not None
         )
         has_stage_overrides = any(k.startswith(f"{atom.atom_id}.") for k in ov_map)
         effective_templates = _expand_atom_stage_templates(
@@ -569,7 +600,7 @@ def compose_experiment_spec(
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
             step_seed_offset = int(extra.pop("_step_seed_offset", 0) or 0)
-            if step_seed_offset and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:
+            if step_seed_offset and "seed" not in stage_extra_ov:
                 base_seed = int(extra.get("seed", 42) or 42)
                 extra["seed"] = base_seed + step_seed_offset
             if policy.get("flush_cache_between_stages") and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:

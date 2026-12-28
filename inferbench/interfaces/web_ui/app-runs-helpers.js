@@ -47,11 +47,16 @@ function renderInsightChip(label, valueText, desc, status) {
     '</div>';
 }
 
+const EXTRA_INSIGHT_DEFS = [
+  ["single_stream_prefill_tps_max", "单流首字吞吐", "tps", "单并发 Prefill 峰值速率"]
+];
+
 function renderInsightsSection(insights, latestRun, summaryErr, planStages) {
   if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无专项洞察指标。</p>';
   const chips = [];
   const seen = new Set();
-  for (const [key, label, kind, desc] of INSIGHT_DEFS) {
+  const defs = Array.isArray(INSIGHT_DEFS) ? INSIGHT_DEFS.concat(EXTRA_INSIGHT_DEFS) : EXTRA_INSIGHT_DEFS;
+  for (const [key, label, kind, desc] of defs) {
     if (insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
     seen.add(key);
     chips.push(renderInsightChip(label, formatInsightValue(insights[key], kind), desc, classifyInsight(key, insights[key])));

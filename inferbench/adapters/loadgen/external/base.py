@@ -504,7 +504,7 @@ def _apply_external_evidence_lineage(
                 "decode_tps": eff_single_stream_tps,
                 "e2e_output_tps": (
                     round(float(normalized.agg_output_tps), 2)
-                    if normalized.agg_output_tps is not None
+                    if normalized.agg_output_tps is not None and not agg_tps_includes_input
                     else None
                 ),
                 "ttft_p50_ms": normalized.ttft_p50_ms,
@@ -567,7 +567,7 @@ def _apply_external_evidence_lineage(
             "decode_tps": eff_single_stream_tps,
             "e2e_output_tps": (
                 round(float(normalized.agg_output_tps), 2)
-                if normalized.agg_output_tps is not None
+                if normalized.agg_output_tps is not None and not agg_tps_includes_input
                 else None
             ),
             "ttft_p50_ms": normalized.ttft_p50_ms,

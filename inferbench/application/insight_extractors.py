@@ -25,14 +25,24 @@ def _iter_stage_metrics(
     return rows
 
 
+_PROBE_PROFILES = frozenset({"env_probe", "cache_cleanup"})
+
+
 def extract_single_stream_tps(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     rows = _iter_stage_metrics(stage_summaries)
-    c1_rows = [
+    non_probe_rows = [
         (sname, m, ex)
         for sname, m, ex in rows
+        if str(m.get("profile") or "") not in _PROBE_PROFILES
+        and str(ex.get("probe_type") or "") not in _PROBE_PROFILES
+    ]
+    c1_rows = [
+        (sname, m, ex)
+        for sname, m, ex in non_probe_rows
         if int(m.get("concurrency") or 0) == 1
     ]
-    target_rows = c1_rows if c1_rows else rows
+    c1_with_tps = [row for row in c1_rows if row[1].get("single_stream_tps") is not None]
+    target_rows = c1_with_tps if c1_with_tps else non_probe_rows
     vals = [
         float(m["single_stream_tps"])
         for _sname, m, _ex in target_rows

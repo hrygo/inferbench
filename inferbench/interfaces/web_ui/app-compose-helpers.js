@@ -346,8 +346,11 @@ function scaledStepRequestsClient(tmpl, c) {
 }
 
 function resolveClonedComposeIntensity(data, nonProbe) {
-  const metaInt = data && data.plan && data.plan.metadata && data.plan.metadata.intensity;
+  const plan = data && data.plan;
+  const metaInt = plan && plan.metadata && plan.metadata.intensity;
   if (metaInt && Object.prototype.hasOwnProperty.call(INTENSITY_SCALES, metaInt)) return metaInt;
+  const notesMatch = plan && typeof plan.notes === "string" && plan.notes.match(/\bintensity=([a-z_]+)\b/);
+  if (notesMatch && Object.prototype.hasOwnProperty.call(INTENSITY_SCALES, notesMatch[1])) return notesMatch[1];
   if (
     nonProbe.length > 0 &&
     nonProbe.every((s) => Number(s.concurrency) === 1 && s.extra_params && s.extra_params.single_stream === true)
@@ -521,13 +524,16 @@ function renderAtomOverridePanel() {
     '<div class="override-actions">' + singleStreamBtn + '<button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
     '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
   $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
+  const isPureLadder = PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id);
   const btnSingleStream = $("btn-ov-single-stream");
   if (btnSingleStream) btnSingleStream.addEventListener("click", () => {
     forceSingleConc = true;
     const cEl = $("ov-conc");
     if (cEl) cEl.value = "1";
     const csEl = $("ov-conc-steps");
-    if (csEl) csEl.value = "";
+    if (csEl) csEl.value = isPureLadder ? "1" : "";
+    const reqEl = $("ov-reqs");
+    if (reqEl && !isPureLadder && !heteroReqs && defTmplConc > 1) reqEl.value = String(scaledStepRequestsClient(tmpl, 1));
     const tpEl = $("ov-tool-pause");
     if (tpEl) tpEl.value = "0";
   });
@@ -542,13 +548,13 @@ function renderAtomOverridePanel() {
     const next = { extra_params: {} };
     if (steps.length) {
       next.concurrency_steps = steps;
-      if (ov.num_requests !== undefined || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
+      if (reqsVal !== defTmplReqs) next.num_requests = reqsVal;
     } else {
-      if (!heteroConc || ov.concurrency !== undefined || concVal !== defTmplConc || forceSingleConc) next.concurrency = concVal;
-      if (!heteroReqs || ov.num_requests !== undefined || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
+      if (!heteroConc || concVal !== defTmplConc || forceSingleConc) next.concurrency = concVal;
+      if (!heteroReqs || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
     }
-    if (!heteroPtok || ov.prompt_tokens !== undefined || ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
-    if (!heteroMtok || ov.max_tokens !== undefined || mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
+    if (!heteroPtok || ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
+    if (!heteroMtok || mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
     const eEl = $("ov-engine");
     if (eEl && eEl.value) next.engine = eEl.value;
     const rVal = $("ov-rate").value.trim();

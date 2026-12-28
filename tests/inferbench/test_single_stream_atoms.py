@@ -922,7 +922,174 @@ class TestSingleStreamMetricsAndAdapters(unittest.TestCase):
                 vl_total_only, spec=spec, traces=(), trace_source=""
             )
             self.assertIsNone(vl_total_only_final.single_stream_tps)
+            self.assertIsNone(vl_total_only_final.extra["single_stream_summary"]["e2e_output_tps"])
             self.assertNotIn("agg_tps_includes_input", vl_total_only_final.extra)
+
+            # [R2-3] per-request branch must also withhold e2e_output_tps when agg_tps_includes_input is True.
+            vl_total_pr = _apply_external_evidence_lineage(
+                vl_total_only,
+                spec=spec,
+                traces=sg_traces,
+                trace_source="vllm_bench_detailed",
+            )
+            self.assertEqual(vl_total_pr.single_stream_tps, 50.0)
+            self.assertEqual(vl_total_pr.extra["single_stream_summary"]["decode_tps"], 50.0)
+            self.assertIsNone(vl_total_pr.extra["single_stream_summary"]["e2e_output_tps"])
+
+    def test_round2_httpx_guard_probe_filter_templates_and_catalog_validation(self) -> None:
+        # [R2-1] worker_processes=4 with concurrency=1 must stay single-process.
+        gen = HttpxAsyncLoadGen({}, worker_processes=4)
+        planned = [
+            PlannedRequest(
+                req_id="r0",
+                template_id="t0",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]},
+                prompt_tokens_est=8,
+            ),
+            PlannedRequest(
+                req_id="r1",
+                template_id="t1",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": "yo"}]},
+                prompt_tokens_est=8,
+            ),
+        ]
+        orig_mp = gen._execute_multiprocess
+        orig_sp = gen._execute_single_process
+        try:
+            def _fail_mp(*args: Any, **kwargs: Any) -> Any:
+                raise AssertionError("_execute_multiprocess must not be called for c=1 or single_stream")
+
+            gen._execute_multiprocess = _fail_mp  # type: ignore[method-assign]
+            gen._execute_single_process = lambda *a, **kw: ([], {})  # type: ignore[method-assign]
+
+            spec_c1 = StageSpec(
+                seq_no=1,
+                stage_name="01_c1",
+                node_id="node-ss",
+                profile="long_context",
+                concurrency=1,
+                num_requests=2,
+                extra_params={"worker_processes": 4},
+            )
+            _, meta_c1 = gen._execute_requests(planned, spec=spec_c1, stop_ev=threading.Event())
+            self.assertEqual(meta_c1["worker_processes"], 1)
+
+            spec_ss = StageSpec(
+                seq_no=2,
+                stage_name="02_ss",
+                node_id="node-ss",
+                profile="long_context",
+                concurrency=2,
+                num_requests=2,
+                extra_params={"worker_processes": 4, "single_stream": True},
+            )
+            _, meta_ss = gen._execute_requests(planned, spec=spec_ss, stop_ev=threading.Event())
+            self.assertEqual(meta_ss["worker_processes"], 1)
+        finally:
+            gen._execute_multiprocess = orig_mp  # type: ignore[method-assign]
+            gen._execute_single_process = orig_sp  # type: ignore[method-assign]
+
+        # [R2-2] env_probe / cache_cleanup at c=1 must not hide multi-concurrency single_stream_tps_max.
+        for probe_profile in ("env_probe", "cache_cleanup"):
+            insights = extract_single_stream_tps(
+                [
+                    {
+                        "stage_name": f"01_{probe_profile}",
+                        "metrics": {
+                            "profile": probe_profile,
+                            "concurrency": 1,
+                            "single_stream_tps": None,
+                            "extra": {"probe_type": probe_profile},
+                        },
+                    },
+                    {
+                        "stage_name": "02_baseline_c8",
+                        "metrics": {
+                            "profile": "baseline",
+                            "concurrency": 8,
+                            "single_stream_tps": 48.0,
+                        },
+                    },
+                ]
+            )
+            self.assertEqual(insights.get("single_stream_tps_max"), 48.0, probe_profile)
+
+        # [R2-6] Report templates tolerate tool_call_valid_rate=None and render 0.0 numeric insights.
+        report = AnalysisReport(
+            title="Round 2 Report",
+            generated_at="2026-12-28T00:00:00+00:00",
+            bundle_format="inferbench.mirror.v2",
+            perf_comparisons=(
+                {
+                    "run_id": "run_r2_01",
+                    "verdict": "PASS",
+                    "ttft_p95_ms": 500.0,
+                    "tpot_p95_ms": 25.0,
+                    "agg_output_tps": 40.0,
+                    "atomic_insights": {
+                        "best_goodput_rps": 0.0,
+                        "tool_call_valid_rate": None,
+                    },
+                },
+            ),
+            overall_verdict="PASS",
+        )
+        md = ReportRenderer().render_markdown(report)
+        html = ReportRenderer().render_html(report)
+        for rendered in (md, html):
+            self.assertIn("Goodput=0.0 rps", rendered)
+            self.assertNotIn("ToolCallValid=", rendered)
+
+        # [R2-7] Invalid concurrency_steps rejected cleanly; atom-level seed keeps step offset isolation.
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="node-ss",
+                atom_ids=("baseline_smoke",),
+                strict_policy=True,
+                overrides={"baseline_smoke": {"concurrency_steps": [None]}},
+            )
+        warn_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("baseline_smoke",),
+            strict_policy=False,
+            overrides={"baseline_smoke": {"concurrency_steps": [None]}},
+        )
+        self.assertTrue(any("concurrency_steps" in w for w in warn_spec["warnings"]))
+
+        with self.assertRaises(ValueError):
+            compose_experiment_spec(
+                node_id="node-ss",
+                atom_ids=("tool_call_structured_gate",),
+                strict_policy=True,
+                overrides={"tool_call_structured_gate": {"concurrency_steps": [1]}},
+            )
+        non_sweep_warn = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("tool_call_structured_gate",),
+            strict_policy=False,
+            overrides={"tool_call_structured_gate": {"concurrency_steps": [1]}},
+        )
+        self.assertTrue(any("concurrency_steps" in w for w in non_sweep_warn["warnings"]))
+
+        cw_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("prefix_cold_warm_pair",),
+            intensity="standard",
+            engine="httpx",
+            overrides={
+                "prefix_cold_warm_pair": {
+                    "concurrency_steps": [1, 4],
+                    "extra_params": {"seed": 99},
+                }
+            },
+        )
+        by_conc: dict[int, set[int]] = {}
+        for st in cw_spec["stages"]:
+            by_conc.setdefault(st["concurrency"], set()).add(st["extra_params"]["seed"])
+        self.assertEqual(by_conc[1], {99})
+        self.assertEqual(by_conc[4], {10106})
 
 
 class TestSingleStreamCliApiAndWebUi(unittest.TestCase):
@@ -972,6 +1139,19 @@ class TestSingleStreamCliApiAndWebUi(unittest.TestCase):
             self.assertTrue(all(s["concurrency"] == 1 for s in data["stages"]))
             self.assertEqual(data["stages"][1]["extra_params"]["tool_pause_ms"], 0)
 
+            bad_resp = client.post(
+                "/v1/experiments/compose",
+                headers={"X-Cluster-Token": "admin-tok", "X-Actor": "dsh_agent"},
+                json={
+                    "node_id": "node-ss",
+                    "atom_ids": ["baseline_smoke"],
+                    "strict_policy": True,
+                    "create_draft": False,
+                    "overrides": {"baseline_smoke": {"concurrency_steps": [None]}},
+                },
+            )
+            self.assertEqual(bad_resp.status_code, 400, bad_resp.text)
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI tests")
     def test_web_ui_single_stream_controls_and_stage_card(self) -> None:
         html = (_WEB_UI / "index.html").read_text(encoding="utf-8")
@@ -1014,6 +1194,8 @@ const context = {
   formatNumber: (v, d = 1) => Number(v).toFixed(d),
   formatDuration: (s) => String(s || 0) + "s",
   formatStageMetric: (k, v) => String(v),
+  formatInsightValue: (v, kind) => (kind === "tps" ? Number(v).toFixed(1) + " tok/s" : String(v)),
+  INSIGHT_DEFS: [["single_stream_tps_max", "单流峰值速度", "tps", "单并发生成速率"]],
   parseTargetUrls: () => [],
   iconSvg: () => "",
   cleanCatalogTitle: (t) => String(t),
@@ -1107,7 +1289,7 @@ context.readAcceptanceCriteriaOverrides = () => ({});
 context.syncPolicyUi = () => {};
 vm.createContext(context);
 vm.runInContext(
-  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, getIntensity: () => composeIntensity, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel, renderStageCard, syncJourneyStrategyNote, cloneExperimentToCompose };",
+  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, getIntensity: () => composeIntensity, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel, renderStageCard, renderInsightsSection, syncJourneyStrategyNote, cloneExperimentToCompose };",
   context,
 );
 context.__t.setIntensity("single_stream");
@@ -1147,8 +1329,32 @@ if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.concurrency !=
   throw new Error("unexpected override payload: " + JSON.stringify(ov));
 }
 btnSS.click();
-if (elements.get("ov-conc").value !== "1" || elements.get("ov-conc-steps").value !== "" || elements.get("ov-tool-pause").value !== "0") {
-  throw new Error("single-stream button did not reset fields");
+if (elements.get("ov-conc").value !== "1" || elements.get("ov-conc-steps").value !== "" || elements.get("ov-reqs").value !== "8" || elements.get("ov-tool-pause").value !== "0") {
+  throw new Error("single-stream button did not reset fields: reqs=" + elements.get("ov-reqs").value);
+}
+
+// [R2-4] Pure concurrency ladder single-stream button sets concurrency_steps="1" (not concurrency=1).
+elements.clear();
+for (const [id, val] of [
+  ["ov-conc", 4], ["ov-reqs", 12], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
+  ["ov-conc-steps", ""],
+]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+const btnGpSS = makeEl("btn-ov-single-stream");
+const btnGpApply = makeEl("btn-ov-apply");
+context.__t.setEditing("goodput_concurrency_sweep");
+context.__t.renderAtomOverridePanel();
+btnGpSS.click();
+if (elements.get("ov-conc-steps").value !== "1") {
+  throw new Error("goodput single-stream button did not set concurrency_steps=1");
+}
+btnGpApply.click();
+const gpOv = context.state.atomOverrides.goodput_concurrency_sweep;
+if (!gpOv || JSON.stringify(gpOv.concurrency_steps) !== "[1]" || gpOv.concurrency !== undefined) {
+  throw new Error("goodput single-stream override invalid: " + JSON.stringify(gpOv));
 }
 
 // [1] Multi-template context_length_ladder override must omit unchanged prompt_tokens / concurrency.
@@ -1171,7 +1377,28 @@ if (!ctxOv || JSON.stringify(ctxOv.concurrency_steps) !== "[1,4]" || ctxOv.promp
   throw new Error("context_length_ladder override clobbered multi-template fields: " + JSON.stringify(ctxOv));
 }
 
-// [6] cloneExperimentToCompose restores single_stream and resets back to standard for multi-concurrency.
+// [R2-4] Re-opening override panel after a prior concurrency=1 override must not keep sticky concurrency when reset to default 4.
+context.state.atomOverrides.context_length_ladder = { concurrency: 1 };
+elements.clear();
+for (const [id, val] of [
+  ["ov-conc", 4], ["ov-reqs", 8], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
+  ["ov-conc-steps", ""],
+]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+makeEl("btn-ov-single-stream");
+const btnApplyCtx2 = makeEl("btn-ov-apply");
+context.__t.setEditing("context_length_ladder");
+context.__t.renderAtomOverridePanel();
+btnApplyCtx2.click();
+const ctxOv2 = context.state.atomOverrides.context_length_ladder;
+if (!ctxOv2 || ctxOv2.concurrency !== undefined) {
+  throw new Error("sticky concurrency leaked on second override apply: " + JSON.stringify(ctxOv2));
+}
+
+// [6] & [R2-5] cloneExperimentToCompose restores single_stream / heavy from plan.notes without metadata.
 context.__t.cloneExperimentToCompose({
   experiment: { name: "ss-exp" },
   plan: {
@@ -1181,6 +1408,26 @@ context.__t.cloneExperimentToCompose({
 });
 if (context.__t.getIntensity() !== "single_stream" || !intensityRadios.find((r) => r.value === "single_stream").checked) {
   throw new Error("clone did not restore single_stream intensity");
+}
+context.__t.cloneExperimentToCompose({
+  experiment: { name: "ss-notes-exp" },
+  plan: {
+    notes: "Composed from atoms=['coding_multiturn_session']; intensity=single_stream; engine=httpx",
+    stages: [{ profile: "coding_long_horizon", concurrency: 1, engine: "httpx", extra_params: { atom_id: "coding_multiturn_session" } }],
+  },
+});
+if (context.__t.getIntensity() !== "single_stream" || !intensityRadios.find((r) => r.value === "single_stream").checked) {
+  throw new Error("clone did not restore single_stream intensity from plan.notes");
+}
+context.__t.cloneExperimentToCompose({
+  experiment: { name: "heavy-notes-exp" },
+  plan: {
+    notes: "Composed from atoms=['coding_multiturn_session']; intensity=heavy; engine=httpx",
+    stages: [{ profile: "coding_long_horizon", concurrency: 12, engine: "httpx", extra_params: { atom_id: "coding_multiturn_session" } }],
+  },
+});
+if (context.__t.getIntensity() !== "heavy" || !intensityRadios.find((r) => r.value === "heavy").checked) {
+  throw new Error("clone did not restore heavy intensity from plan.notes");
 }
 context.__t.cloneExperimentToCompose({
   experiment: { name: "std-exp" },
@@ -1193,6 +1440,12 @@ context.__t.cloneExperimentToCompose({
 });
 if (context.__t.getIntensity() !== "standard" || !intensityRadios.find((r) => r.value === "standard").checked) {
   throw new Error("clone did not reset intensity back to standard");
+}
+
+// [R2-6] renderInsightsSection renders single_stream_prefill_tps_max with localized label and tok/s unit.
+const insightsHtml = context.__t.renderInsightsSection({ single_stream_prefill_tps_max: 5120.5 }, {}, null, []);
+if (!insightsHtml.includes("单流首字吞吐") || !insightsHtml.includes("5120.5 tok/s")) {
+  throw new Error("missing localized single_stream_prefill_tps_max insight: " + insightsHtml);
 }
 
 const cardHtml = context.__t.renderStageCard(
@@ -1209,7 +1462,7 @@ const cardHtml = context.__t.renderStageCard(
 if (!cardHtml.includes("单流解码 45.2 tok/s") || !cardHtml.includes("Prefill 5120.5 tok/s")) {
   throw new Error("stage card missing single-stream metrics: " + cardHtml);
 }
-process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv }));
+process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv, gpOv }));
 """
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / "single_stream_ui_harness.js"
@@ -1251,6 +1504,16 @@ process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv }));
                 (4096, 4), (16384, 4), (32768, 4), (65536, 4),
             ],
         )
+        gp_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("goodput_concurrency_sweep",),
+            intensity="standard",
+            engine="httpx",
+            overrides={"goodput_concurrency_sweep": emitted["gpOv"]},
+        )
+        self.assertEqual(len(gp_spec["stages"]), 1)
+        self.assertTrue(gp_spec["stages"][0]["stage_name"].endswith("_goodput_c1"))
+        self.assertEqual(gp_spec["stages"][0]["concurrency"], 1)
 
 
 if __name__ == "__main__":

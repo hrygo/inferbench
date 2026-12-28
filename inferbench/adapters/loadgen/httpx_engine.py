@@ -356,11 +356,15 @@ class HttpxAsyncLoadGen:
         prepared_routing: PreparedRouting | None = None,
     ) -> tuple[list[RequestTraceRecord], dict[str, Any]]:
         prepared = prepared_routing or prepare_runtime_executor(spec, planned)
-        workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
+        raw_workers = max(1, int(spec.extra_params.get("worker_processes", self._worker_processes)))
+        conc_val = int(spec.concurrency or 0)
+        workers = min(raw_workers, max(1, conc_val))
         duration_sec = max(0.0, float(spec.extra_params.get("duration_sec", 0.0) or 0.0))
         request_rate = max(0.0, float(spec.extra_params.get("request_rate", 0.0) or 0.0))
         can_mp = (
             workers > 1
+            and conc_val > 1
+            and not bool(spec.extra_params.get("single_stream"))
             and len(planned) > 1
             and not stop_ev.is_set()
             and captured_responses is None
