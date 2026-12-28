@@ -224,6 +224,7 @@ class LiveAccumulator:
         self.error_count = 0
         self.in_flight = 0
         self.total_out_tokens = 0
+        self.total_e2e_ms: float = 0.0
         self.usage_token_count = 0
         self.chunk_fallback_count = 0
         self.tpot_bases: set[str] = set()
@@ -236,6 +237,7 @@ class LiveAccumulator:
         self.tpots = BoundedReservoir(capacity=10_000)
         self.itls = BoundedReservoir(capacity=10_000)
         self.e2es = BoundedReservoir(capacity=10_000)
+        self.prefill_tps = BoundedReservoir(capacity=10_000)
         self.cold_ttfts = BoundedReservoir(capacity=5_000)
         self.warm_ttfts = BoundedReservoir(capacity=5_000)
         self.first_trace_start_ns: int | None = None
@@ -280,6 +282,10 @@ class LiveAccumulator:
                 self.tpots.add(tr.tpot_ms)
                 self.itls.add(tr.itl_ms)
                 self.e2es.add(tr.e2e_ms)
+                if tr.e2e_ms is not None and tr.e2e_ms > 0:
+                    self.total_e2e_ms += float(tr.e2e_ms)
+                if tr.ttft_ms is not None and tr.ttft_ms > 0 and tr.prompt_tokens > 0:
+                    self.prefill_tps.add(tr.prompt_tokens / (tr.ttft_ms / 1000.0))
                 cache_is_cold = trace_cache_is_cold(tr)
                 if cache_is_cold is True:
                     self.cold_ttfts.add(tr.ttft_ms)
@@ -584,14 +590,17 @@ def aggregate_bench_result(
     tpot_p50_ms = round(percentile(tpots, 50.0), 2) if tpots else None
     if int(spec.concurrency or 0) == 1 and ok_cnt > 0:
         e2e_output_tps = round(total_out_tokens / effective_wall_sec, 2) if total_out_tokens else 0.0
-        active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
-        active_output_tps = (
-            round(total_out_tokens / max(0.001, active_e2e_sec), 2)
-            if (total_out_tokens and active_e2e_sec > 0)
-            else None
-        )
         prefill_tps_p50: float | None = None
-        if stream_stats is None:
+        if stream_stats is not None:
+            active_e2e_sec = float(getattr(stream_stats, "total_e2e_ms", 0.0) or 0.0) / 1000.0
+            if active_e2e_sec <= 0 and e2es and ok_cnt <= len(e2es):
+                active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
+            pf_res = getattr(stream_stats, "prefill_tps", None)
+            pf_vals = pf_res.values if pf_res is not None else []
+            if pf_vals:
+                prefill_tps_p50 = round(percentile(pf_vals, 50.0), 2)
+        else:
+            active_e2e_sec = sum(x for x in e2es if x > 0) / 1000.0
             prefill_rates = [
                 t.prompt_tokens / (t.ttft_ms / 1000.0)
                 for t in ok_traces
@@ -599,6 +608,11 @@ def aggregate_bench_result(
             ]
             if prefill_rates:
                 prefill_tps_p50 = round(percentile(prefill_rates, 50.0), 2)
+        active_output_tps = (
+            round(total_out_tokens / max(0.001, active_e2e_sec), 2)
+            if (total_out_tokens and active_e2e_sec > 0)
+            else None
+        )
         extra_out["single_stream_summary"] = {
             "concurrency": 1,
             "decode_tps": single_stream_tps,

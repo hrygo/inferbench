@@ -466,6 +466,8 @@ async def execute_httpx(
                         for _ in range(worker_n):
                             ready_q.put_nowait(None)
 
+                    drain_contiguous = conc <= 1 or bool((spec.extra_params or {}).get("single_stream"))
+
                     async def _causal_worker() -> None:
                         while not stop_ev.is_set() and not local_stop.is_set():
                             if remaining[0] <= 0:
@@ -484,6 +486,10 @@ async def execute_httpx(
                                 if not ok_cont or stop_ev.is_set() or local_stop.is_set() or remaining[0] <= 0:
                                     _signal_done()
                                     return
+                                if not drain_contiguous:
+                                    if q:
+                                        ready_q.put_nowait(gkey)
+                                    break
 
                     if worker_n > 0:
                         await asyncio.gather(*(_causal_worker() for _ in range(worker_n)))

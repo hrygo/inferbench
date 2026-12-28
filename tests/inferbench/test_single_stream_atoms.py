@@ -21,14 +21,21 @@ from inferbench.adapters.loadgen.external.evalscope_adapter import EvalScopeAdap
 from inferbench.adapters.loadgen.external.sglang_bench_adapter import SGLangBenchAdapter
 from inferbench.adapters.loadgen.external.vllm_bench_adapter import VLLMBenchAdapter
 from inferbench.adapters.loadgen.httpx_engine import HttpxAsyncLoadGen, PlannedRequest
-from inferbench.adapters.loadgen.profiles.atomic_profiles import build_coding_branching_tree_requests
+from inferbench.adapters.loadgen.profiles.atomic_profiles import (
+    build_coding_branching_tree_requests,
+    build_prefix_cold_warm_requests,
+)
 from inferbench.adapters.loadgen.profiles.coding_long_horizon import build_coding_long_horizon_requests
+from inferbench.adapters.loadgen.sse_metrics import LiveAccumulator, aggregate_bench_result
 from inferbench.application.atom_catalog import (
     ATOM_CATALOG,
     CONCURRENCY_SWEEPABLE_ATOMS,
     compose_experiment_spec,
 )
-from inferbench.application.insight_extractors import extract_single_stream_tps
+from inferbench.application.insight_extractors import (
+    extract_cold_warm_speedup,
+    extract_single_stream_tps,
+)
 from inferbench.domain.models import (
     LoadGenEngine,
     LoadMode,
@@ -173,6 +180,116 @@ class TestSingleStreamComposition(unittest.TestCase):
             overrides={"goodput_concurrency_sweep": {"concurrency_steps": [1, 4]}},
         )
         self.assertEqual([s["concurrency"] for s in gp_steps["stages"]], [1, 4])
+
+    def test_review_fixes_override_precedence_seed_isolation_and_single_high_conc(self) -> None:
+        # [1] Conflicting top-level concurrency alongside concurrency_steps must not collapse steps.
+        ov_steps = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("coding_multiturn_session",),
+            intensity="standard",
+            overrides={"coding_multiturn_session": {"concurrency": 6, "concurrency_steps": [1, 4]}},
+        )
+        self.assertEqual([s["concurrency"] for s in ov_steps["stages"]], [1, 4])
+        self.assertTrue(ov_steps["stages"][0]["extra_params"].get("single_stream"))
+        self.assertEqual(ov_steps["stages"][0]["extra_params"].get("tool_pause_ms"), 0)
+
+        # [3] prefix_cold_warm_pair concurrency_steps=[1, 4] isolates seeds per concurrency step
+        # while keeping cold/warm paired on the same seed, and never leaks _step_seed_offset.
+        pcw = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("prefix_cold_warm_pair",),
+            intensity="standard",
+            overrides={"prefix_cold_warm_pair": {"concurrency_steps": [1, 4]}},
+        )
+        c1_cold, c1_warm, c4_cold, c4_warm = pcw["stages"]
+        for st in pcw["stages"]:
+            self.assertNotIn("_step_seed_offset", st["extra_params"])
+        s_c1_cold = c1_cold["extra_params"].get("seed", 42)
+        s_c1_warm = c1_warm["extra_params"].get("seed", 42)
+        s_c4_cold = c4_cold["extra_params"].get("seed", 42)
+        s_c4_warm = c4_warm["extra_params"].get("seed", 42)
+        self.assertEqual(s_c1_cold, s_c1_warm)
+        self.assertEqual(s_c4_cold, s_c4_warm)
+        self.assertNotEqual(s_c1_cold, s_c4_cold)
+        r_c1 = build_prefix_cold_warm_requests(
+            StageSpec(
+                seq_no=1,
+                stage_name=c1_cold["stage_name"],
+                node_id="node-ss",
+                profile="prefix_cold_warm",
+                model="m",
+                concurrency=1,
+                num_requests=2,
+                prompt_tokens=256,
+                max_tokens=16,
+                target_urls=(_TARGET_URL,),
+                extra_params=c1_cold["extra_params"],
+            )
+        )
+        r_c4 = build_prefix_cold_warm_requests(
+            StageSpec(
+                seq_no=3,
+                stage_name=c4_cold["stage_name"],
+                node_id="node-ss",
+                profile="prefix_cold_warm",
+                model="m",
+                concurrency=4,
+                num_requests=2,
+                prompt_tokens=256,
+                max_tokens=16,
+                target_urls=(_TARGET_URL,),
+                extra_params=c4_cold["extra_params"],
+            )
+        )
+        p_c1 = {r.payload["messages"][0]["content"] for r in r_c1}
+        p_c4 = {r.payload["messages"][0]["content"] for r in r_c4}
+        self.assertTrue(p_c1.isdisjoint(p_c4))
+
+        # [3] extract_cold_warm_speedup does not mismatch c=1 cold against c=4 warm when c=4 cold_count==0.
+        cw_res = extract_cold_warm_speedup(
+            [
+                {
+                    "stage_name": "01_prefix_cold_c1",
+                    "metrics": {
+                        "ttft_cold_p95_ms": 1000.0,
+                        "extra": {"cold_warm_evidence": {"cold_count": 4, "warm_count": 0}},
+                    },
+                },
+                {
+                    "stage_name": "02_prefix_warm_c1",
+                    "metrics": {
+                        "ttft_warm_p95_ms": 250.0,
+                        "extra": {"cold_warm_evidence": {"cold_count": 0, "warm_count": 4}},
+                    },
+                },
+                {
+                    "stage_name": "03_prefix_cold_c4",
+                    "metrics": {
+                        "ttft_cold_p95_ms": 9999.0,
+                        "extra": {"cold_warm_evidence": {"cold_count": 0, "warm_count": 4}},
+                    },
+                },
+                {
+                    "stage_name": "04_prefix_warm_c4",
+                    "metrics": {
+                        "ttft_warm_p95_ms": 100.0,
+                        "extra": {"cold_warm_evidence": {"cold_count": 0, "warm_count": 4}},
+                    },
+                },
+            ]
+        )
+        self.assertEqual(cw_res["cold_vs_warm_speedup"], 4.0)
+
+        # [3] Single-element high concurrency_steps=[16] scales num_requests for all templates.
+        ctx_16 = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("context_length_ladder",),
+            intensity="standard",
+            overrides={"context_length_ladder": {"concurrency_steps": [16]}},
+        )
+        for st in ctx_16["stages"]:
+            self.assertEqual(st["concurrency"], 16)
+            self.assertGreaterEqual(st["num_requests"], 32, st["stage_name"])
 
 
 class TestSingleStreamExecutionSemantics(unittest.TestCase):
@@ -402,6 +519,121 @@ class TestSingleStreamExecutionSemantics(unittest.TestCase):
         self.assertEqual(len(traces), 6)
         self.assertEqual(order, ["s0:t0", "s0:t1", "s0:t2", "s1:t0", "s1:t1", "s1:t2"])
 
+    def test_multi_concurrency_causal_workers_preserve_round_robin_interleaving(self) -> None:
+        # [2] When concurrency > 1 and sessions > concurrency, both transports interleave turns.
+        httpx_order: list[str] = []
+
+        class _FakeStreamResp:
+            status_code = 200
+
+            async def __aenter__(self) -> _FakeStreamResp:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            async def aiter_lines(self):
+                yield 'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}'
+                yield "data: [DONE]"
+
+        class _FakeAsyncClient:
+            def __init__(self, timeout: Any = None, limits: Any = None) -> None:
+                pass
+
+            async def __aenter__(self) -> _FakeAsyncClient:
+                return self
+
+            async def __aexit__(self, *args: object) -> None:
+                return None
+
+            def stream(self, method: str, url: str, json: dict[str, Any], headers: dict[str, str]) -> _FakeStreamResp:
+                httpx_order.append(json["messages"][0]["content"])
+                return _FakeStreamResp()
+
+        class _FakeHttpx2:
+            Timeout = staticmethod(lambda **kw: kw)
+            Limits = staticmethod(lambda **kw: kw)
+            AsyncClient = _FakeAsyncClient
+
+        planned = [
+            PlannedRequest(
+                req_id=f"{sess}_t{turn}",
+                template_id="coding_long_horizon_snowball",
+                worker_url=_TARGET_URL,
+                payload={"model": "m", "stream": True, "messages": [{"role": "user", "content": f"{sess}:t{turn}"}]},
+                prompt_tokens_est=64,
+                user_id=sess,
+                turn_idx=turn,
+                causal_group_key=sess,
+            )
+            for turn in range(3)
+            for sess in ("s0", "s1", "s2", "s3")
+        ]
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="01_coding_c2",
+            node_id="node-ss",
+            profile="coding_long_horizon",
+            model="m",
+            concurrency=2,
+            num_requests=12,
+            target_urls=(_TARGET_URL,),
+        )
+        traces, _meta = asyncio.run(
+            httpx_transport.execute_httpx(
+                planned,
+                httpx2_mod=_FakeHttpx2,
+                spec=spec,
+                stop_ev=threading.Event(),
+            )
+        )
+        self.assertEqual(len(traces), 12)
+        self.assertEqual({item.split(":")[0] for item in httpx_order[:4]}, {"s0", "s1", "s2", "s3"})
+        self.assertTrue(all(item.endswith(":t0") for item in httpx_order[:4]), httpx_order)
+
+        urllib_order: list[str] = []
+        u_lock = threading.Lock()
+        barrier = threading.Barrier(2, timeout=2.0)
+
+        class _FakeResp:
+            status = 200
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def __iter__(self):
+                yield b'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}],"usage":{"completion_tokens":2}}\n'
+                yield b"data: [DONE]\n"
+
+        def _fake_urlopen(http_req: Any, timeout: float = 10.0) -> _FakeResp:
+            body = json.loads(http_req.data.decode("utf-8"))
+            tag = body["messages"][0]["content"]
+            with u_lock:
+                urllib_order.append(tag)
+                count = len(urllib_order)
+            if count <= 2:
+                with contextlib.suppress(threading.BrokenBarrierError):
+                    barrier.wait()
+            return _FakeResp()
+
+        orig_urlopen = httpx_engine.urllib.request.urlopen
+        httpx_engine.urllib.request.urlopen = _fake_urlopen  # type: ignore[assignment]
+        try:
+            engine = HttpxAsyncLoadGen({"coding_long_horizon": lambda _s: planned})
+            u_traces, _meta = engine._execute_urllib(
+                planned,
+                spec=spec,
+                stop_ev=threading.Event(),
+            )
+        finally:
+            httpx_engine.urllib.request.urlopen = orig_urlopen  # type: ignore[assignment]
+        self.assertEqual(len(u_traces), 12)
+        self.assertEqual({item.split(":")[0] for item in urllib_order[:4]}, {"s0", "s1", "s2", "s3"})
+        self.assertTrue(all(item.endswith(":t0") for item in urllib_order[:4]), urllib_order)
+
 
 class TestSingleStreamMetricsAndAdapters(unittest.TestCase):
     def test_httpx_aggregate_and_insight_extractor_and_report(self) -> None:
@@ -495,8 +727,46 @@ class TestSingleStreamMetricsAndAdapters(unittest.TestCase):
         )
         md = ReportRenderer().render_markdown(report)
         html = ReportRenderer().render_html(report)
-        self.assertIn("SingleStream=45.0 tok/s", md)
-        self.assertIn("SingleStream=45.0 tok/s", html)
+        # [5] Single-insight report uses ': ' separator without stray leading comma.
+        self.assertIn("Atomic Insights: SingleStream=45.0 tok/s", md)
+        self.assertNotIn("Atomic Insights:,", md)
+        self.assertIn("<strong>Atomic Insights</strong>: SingleStream=45.0 tok/s", html)
+        self.assertNotIn("</strong>,", html)
+
+    def test_live_accumulator_active_output_tps_not_inflated_above_reservoir_cap(self) -> None:
+        # [4] 12,000 requests exceed BoundedReservoir(10_000); total_e2e_ms prevents 1.2x inflation.
+        spec = StageSpec(
+            seq_no=1,
+            stage_name="01_soak_c1",
+            node_id="node-ss",
+            profile="soak_endurance",
+            concurrency=1,
+            num_requests=12_000,
+            prompt_tokens=1000,
+            max_tokens=100,
+        )
+        acc = LiveAccumulator(duration_sec=0.0, window_sec=60.0, total_est=12_000, progress_cb=None)
+        for i in range(12_000):
+            acc.record(
+                RequestTraceRecord(
+                    req_id=f"r_{i}",
+                    ts_start_ns=i * 2_000_000_000,
+                    ts_end_ns=i * 2_000_000_000 + 2_000_000_000,
+                    template_id="soak",
+                    prompt_sha256="a",
+                    prompt_tokens=1000,
+                    completion_tokens=100,
+                    ttft_ms=250.0,
+                    tpot_ms=20.0,
+                    itl_ms=20.0,
+                    e2e_ms=2000.0,
+                )
+            )
+        norm = aggregate_bench_result(spec=spec, traces=[], wall_sec=24_000.0, meta={}, stream_stats=acc)
+        ss = norm.extra["single_stream_summary"]
+        self.assertEqual(ss["active_output_tps"], 50.0)
+        self.assertEqual(ss["e2e_output_tps"], 50.0)
+        self.assertEqual(ss["prefill_tps_p50"], 4000.0)
 
     def test_external_adapters_emit_single_stream_metrics(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -594,6 +864,65 @@ class TestSingleStreamMetricsAndAdapters(unittest.TestCase):
                 ).single_stream_tps,
                 float,
             )
+
+            # [5] ok_count==0 must yield single_stream_tps=None even when throughput=0.0 is present.
+            zero_ok_ev = EvalScopeAdapter(runner=None).parse_output(  # type: ignore[arg-type]
+                spec,
+                stdout=json.dumps(
+                    {
+                        "Success Requests": 0,
+                        "Failed Requests": 2,
+                        "Total Requests": 2,
+                        "Test Duration (s)": 1.0,
+                        "Output Throughput (tok/s)": 0.0,
+                    }
+                ),
+                out_dir=out_dir,
+                wall_sec=1.0,
+            )
+            self.assertIsNone(zero_ok_ev.single_stream_tps)
+            self.assertIsNone(
+                _apply_external_evidence_lineage(zero_ok_ev, spec=spec, traces=(), trace_source="").single_stream_tps
+            )
+
+            zero_ok_sg = SGLangBenchAdapter(runner=None).parse_output(  # type: ignore[arg-type]
+                spec,
+                stdout=json.dumps(
+                    {
+                        "completed": 0,
+                        "failed": 2,
+                        "num_prompts": 2,
+                        "duration": 1.0,
+                        "output_throughput": 0.0,
+                        "median_tpot_ms": 25.0,
+                    }
+                ),
+                out_dir=out_dir,
+                wall_sec=1.0,
+            )
+            self.assertIsNone(zero_ok_sg.single_stream_tps)
+
+            # [5] vllm_bench total_token_throughput (includes prompt tokens) must not populate single_stream_tps.
+            vl_total_only = VLLMBenchAdapter(runner=None).parse_output(  # type: ignore[arg-type]
+                spec,
+                stdout=json.dumps(
+                    {
+                        "completed": 2,
+                        "failed": 0,
+                        "num_prompts": 2,
+                        "duration": 4.0,
+                        "total_token_throughput": 1200.0,
+                    }
+                ),
+                out_dir=out_dir,
+                wall_sec=4.0,
+            )
+            self.assertIsNone(vl_total_only.single_stream_tps)
+            vl_total_only_final = _apply_external_evidence_lineage(
+                vl_total_only, spec=spec, traces=(), trace_source=""
+            )
+            self.assertIsNone(vl_total_only_final.single_stream_tps)
+            self.assertNotIn("agg_tps_includes_input", vl_total_only_final.extra)
 
 
 class TestSingleStreamCliApiAndWebUi(unittest.TestCase):
@@ -705,8 +1034,15 @@ const context = {
     blueprintWarnings: bpWarnings,
     qpRecipe: { value: "" },
     qpModel: { value: "m" },
+    qpName: makeEl("qp-name"),
     qpTarget: { value: "" },
+    loadModeGroup: { querySelectorAll: () => [] },
+    loadModeHint: makeEl("load-mode-hint"),
+    engineGroup: { querySelectorAll: () => [] },
+    intensityGroup: null,
     journeyStrategyNote: makeEl("journey-strategy-note"),
+    composeStatus: makeEl("compose-status"),
+    detailPanel: { open: false },
   },
   state: {
     loadMode: "remote",
@@ -741,12 +1077,37 @@ const context = {
           { stage_suffix: "coding_multiturn", profile: "coding_long_horizon", concurrency: 6, num_requests: 24, min_requests: 4, prompt_tokens: 12288, max_tokens: 384, estimated_duration_sec: 180, extra_params: { turns_per_user: 4, tool_pause_ms: 250 } },
         ],
       },
+      {
+        atom_id: "context_length_ladder",
+        title: "上下文长度阶梯",
+        stage_templates: [
+          { stage_suffix: "ctx_4k", profile: "long_context", concurrency: 4, num_requests: 8, prompt_tokens: 4096, max_tokens: 256 },
+          { stage_suffix: "ctx_16k", profile: "long_context", concurrency: 4, num_requests: 8, prompt_tokens: 16384, max_tokens: 256 },
+          { stage_suffix: "ctx_32k", profile: "long_context", concurrency: 2, num_requests: 4, prompt_tokens: 32768, max_tokens: 256 },
+          { stage_suffix: "ctx_64k", profile: "long_context", concurrency: 1, num_requests: 2, prompt_tokens: 65536, max_tokens: 256 },
+        ],
+      },
     ],
   },
 };
+const intensityRadios = ["single_stream", "quick", "standard", "heavy"].map((v) => ({ value: v, checked: v === "standard" }));
+context.ui.intensityGroup = { querySelectorAll: () => intensityRadios };
+context.renderNodeSelect = () => {};
+context.renderRecipeCards = () => {};
+context.renderAtomCards = () => {};
+context.updateAtomSummary = () => {};
+context.syncJourney = () => {};
+context.setView = () => {};
+context.setFeedback = () => {};
+context.setScenarioMode = () => {};
+context.applyExecutionPolicyInputs = () => {};
+context.applyCriteriaInputs = () => {};
+context.getStandardCriteria = () => ({});
+context.readAcceptanceCriteriaOverrides = () => ({});
+context.syncPolicyUi = () => {};
 vm.createContext(context);
 vm.runInContext(
-  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel, renderStageCard, syncJourneyStrategyNote };",
+  files + "\n;globalThis.__t = { setIntensity: (v) => { composeIntensity = v; }, getIntensity: () => composeIntensity, renderExecutionBlueprint, setEditing: (id) => { editingOverrideAtomId = id; }, renderAtomOverridePanel, renderStageCard, syncJourneyStrategyNote, cloneExperimentToCompose };",
   context,
 );
 context.__t.setIntensity("single_stream");
@@ -782,12 +1143,56 @@ if (!panel.innerHTML.includes("并发阶梯") || !panel.innerHTML.includes("设�
 }
 btnApply.click();
 const ov = context.state.atomOverrides.coding_multiturn_session;
-if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== 250) {
+if (!ov || JSON.stringify(ov.concurrency_steps) !== "[1,4]" || ov.concurrency !== undefined || ov.num_requests !== undefined || ov.extra_params.sessions !== 2 || ov.extra_params.tool_pause_ms !== 250) {
   throw new Error("unexpected override payload: " + JSON.stringify(ov));
 }
 btnSS.click();
 if (elements.get("ov-conc").value !== "1" || elements.get("ov-conc-steps").value !== "" || elements.get("ov-tool-pause").value !== "0") {
   throw new Error("single-stream button did not reset fields");
+}
+
+// [1] Multi-template context_length_ladder override must omit unchanged prompt_tokens / concurrency.
+elements.clear();
+for (const [id, val] of [
+  ["ov-conc", 4], ["ov-reqs", 8], ["ov-ptok", 4096], ["ov-mtok", 256], ["ov-rate", ""],
+  ["ov-conc-steps", "1, 4"],
+]) {
+  makeEl(id, val);
+}
+makeEl("btn-ov-close");
+makeEl("btn-ov-reset");
+makeEl("btn-ov-single-stream");
+const btnApplyCtx = makeEl("btn-ov-apply");
+context.__t.setEditing("context_length_ladder");
+context.__t.renderAtomOverridePanel();
+btnApplyCtx.click();
+const ctxOv = context.state.atomOverrides.context_length_ladder;
+if (!ctxOv || JSON.stringify(ctxOv.concurrency_steps) !== "[1,4]" || ctxOv.prompt_tokens !== undefined || ctxOv.concurrency !== undefined) {
+  throw new Error("context_length_ladder override clobbered multi-template fields: " + JSON.stringify(ctxOv));
+}
+
+// [6] cloneExperimentToCompose restores single_stream and resets back to standard for multi-concurrency.
+context.__t.cloneExperimentToCompose({
+  experiment: { name: "ss-exp" },
+  plan: {
+    metadata: { intensity: "single_stream" },
+    stages: [{ profile: "coding_long_horizon", concurrency: 1, engine: "httpx", extra_params: { atom_id: "coding_multiturn_session", single_stream: true } }],
+  },
+});
+if (context.__t.getIntensity() !== "single_stream" || !intensityRadios.find((r) => r.value === "single_stream").checked) {
+  throw new Error("clone did not restore single_stream intensity");
+}
+context.__t.cloneExperimentToCompose({
+  experiment: { name: "std-exp" },
+  plan: {
+    stages: [
+      { profile: "cache_cleanup", concurrency: 1, engine: "httpx", extra_params: { atom_id: "cache_cleanup" } },
+      { profile: "coding_long_horizon", concurrency: 6, engine: "httpx", extra_params: { atom_id: "coding_multiturn_session" } },
+    ],
+  },
+});
+if (context.__t.getIntensity() !== "standard" || !intensityRadios.find((r) => r.value === "standard").checked) {
+  throw new Error("clone did not reset intensity back to standard");
 }
 
 const cardHtml = context.__t.renderStageCard(
@@ -804,7 +1209,7 @@ const cardHtml = context.__t.renderStageCard(
 if (!cardHtml.includes("单流解码 45.2 tok/s") || !cardHtml.includes("Prefill 5120.5 tok/s")) {
   throw new Error("stage card missing single-stream metrics: " + cardHtml);
 }
-process.stdout.write("OK");
+process.stdout.write(JSON.stringify({ codingOv: ov, ctxOv }));
 """
         with tempfile.TemporaryDirectory() as td:
             script = Path(td) / "single_stream_ui_harness.js"
@@ -823,7 +1228,29 @@ process.stdout.write("OK");
                 check=False,
             )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout, "OK")
+        emitted = json.loads(result.stdout)
+        # End-to-end contract: UI-emitted overrides passed directly into compose_experiment_spec.
+        coding_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("coding_multiturn_session",),
+            intensity="standard",
+            overrides={"coding_multiturn_session": emitted["codingOv"]},
+        )
+        self.assertEqual([s["concurrency"] for s in coding_spec["stages"]], [1, 4])
+        ctx_spec = compose_experiment_spec(
+            node_id="node-ss",
+            atom_ids=("context_length_ladder",),
+            intensity="standard",
+            engine="httpx",
+            overrides={"context_length_ladder": emitted["ctxOv"]},
+        )
+        self.assertEqual(
+            [(s["prompt_tokens"], s["concurrency"]) for s in ctx_spec["stages"]],
+            [
+                (4096, 1), (16384, 1), (32768, 1), (65536, 1),
+                (4096, 4), (16384, 4), (32768, 4), (65536, 4),
+            ],
+        )
 
 
 if __name__ == "__main__":

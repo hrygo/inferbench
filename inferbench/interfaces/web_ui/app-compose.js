@@ -251,6 +251,7 @@ function syncStrategyControls() {
     ? "节点本机环回发压，避免网络抖动，适合极限吞吐标定。"
     : "由控制面向目标端点发起压测，适合跨机对比。";
   ui.engineGroup.querySelectorAll('input[name="engine_choice"]').forEach((r) => { r.checked = r.value === engine; });
+  if (ui.intensityGroup) ui.intensityGroup.querySelectorAll('input[name="intensity_choice"]').forEach((r) => { r.checked = r.value === composeIntensity; });
   if (ui.engineModeHint) {
     ui.engineModeHint.textContent = engine === "httpx"
       ? "所有阶段统一使用内置 httpx（全逐请求明细与完整 DP 路由亲和），单原子手动覆写优先级更高。"
@@ -618,7 +619,8 @@ function cloneExperimentToCompose(data) {
   }
   syncPolicyUi();
   const atomIds = Array.from(new Set(stages.map((s) => s && s.extra_params && s.extra_params.atom_id).filter(Boolean).map(String)));
-  const nonProbe = stages.filter((s) => s && s.profile !== "env_probe");
+  const nonProbe = stages.filter((s) => s && s.profile !== "env_probe" && s.profile !== "cache_cleanup");
+  composeIntensity = resolveClonedComposeIntensity(data, nonProbe);
   const allHttpx = nonProbe.length > 0 && nonProbe.every((s) => s.engine === "httpx");
   const anyAutoDiff = nonProbe.some((s) => {
     const a = atomMap.get(s.extra_params && s.extra_params.atom_id);

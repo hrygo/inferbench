@@ -345,6 +345,18 @@ function scaledStepRequestsClient(tmpl, c) {
   return Math.max(baseReqs, c * 2);
 }
 
+function resolveClonedComposeIntensity(data, nonProbe) {
+  const metaInt = data && data.plan && data.plan.metadata && data.plan.metadata.intensity;
+  if (metaInt && Object.prototype.hasOwnProperty.call(INTENSITY_SCALES, metaInt)) return metaInt;
+  if (
+    nonProbe.length > 0 &&
+    nonProbe.every((s) => Number(s.concurrency) === 1 && s.extra_params && s.extra_params.single_stream === true)
+  ) {
+    return "single_stream";
+  }
+  return "standard";
+}
+
 function syncJourneyStrategyNote() {
   if (!ui.journeyStrategyNote) return;
   const critLabel = ui.criteriaSummaryChip ? (ui.criteriaSummaryChip.textContent || "").trim() : "标准";
@@ -425,8 +437,18 @@ function renderAtomOverridePanel() {
   if (!editingOverrideAtomId) { ui.atomOverridePanel.hidden = true; return; }
   const atom = (catalogCache.atoms || []).find((a) => a.atom_id === editingOverrideAtomId);
   if (!atom) { editingOverrideAtomId = null; ui.atomOverridePanel.hidden = true; return; }
-  const tmpl = (atom.stage_templates && atom.stage_templates[0]) || {};
+  const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{}];
+  const tmpl = tmpls[0] || {};
   const tmplEx = tmpl.extra_params || {};
+  const defTmplConc = Number(tmpl.concurrency ?? 4);
+  const defTmplReqs = Number(tmpl.num_requests ?? 8);
+  const defTmplPtok = Number(tmpl.prompt_tokens ?? 1024);
+  const defTmplMtok = Number(tmpl.max_tokens ?? 256);
+  const heteroConc = tmpls.length > 1 && tmpls.some((t) => t.concurrency !== tmpl.concurrency);
+  const heteroReqs = tmpls.length > 1 && tmpls.some((t) => t.num_requests !== tmpl.num_requests);
+  const heteroPtok = tmpls.length > 1 && tmpls.some((t) => t.prompt_tokens !== tmpl.prompt_tokens);
+  const heteroMtok = tmpls.length > 1 && tmpls.some((t) => t.max_tokens !== tmpl.max_tokens);
+  let forceSingleConc = false;
   const ov = state.atomOverrides[editingOverrideAtomId] || {};
   const ex = ov.extra_params || {};
   const isSoak = atom.atom_id === "soak_endurance_stability";
@@ -501,6 +523,7 @@ function renderAtomOverridePanel() {
   $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
   const btnSingleStream = $("btn-ov-single-stream");
   if (btnSingleStream) btnSingleStream.addEventListener("click", () => {
+    forceSingleConc = true;
     const cEl = $("ov-conc");
     if (cEl) cEl.value = "1";
     const csEl = $("ov-conc-steps");
@@ -510,18 +533,22 @@ function renderAtomOverridePanel() {
   });
   $("btn-ov-reset").addEventListener("click", () => { delete state.atomOverrides[editingOverrideAtomId]; editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint(); });
   $("btn-ov-apply").addEventListener("click", () => {
-    const next = {
-      concurrency: Math.max(1, Number($("ov-conc").value) || 1),
-      num_requests: Math.max(1, Number($("ov-reqs").value) || 1),
-      prompt_tokens: Math.max(0, Number($("ov-ptok").value) || 0),
-      max_tokens: Math.max(0, Number($("ov-mtok").value) || 0),
-      extra_params: {}
-    };
+    const concVal = Math.max(1, Number($("ov-conc").value) || 1);
+    const reqsVal = Math.max(1, Number($("ov-reqs").value) || 1);
+    const ptokVal = Math.max(0, Number($("ov-ptok").value) || 0);
+    const mtokVal = Math.max(0, Number($("ov-mtok").value) || 0);
     const csEl = $("ov-conc-steps");
-    if (csEl && String(csEl.value || "").trim()) {
-      const steps = parseConcurrencyStepsInput(csEl.value);
-      if (steps.length) next.concurrency_steps = steps;
+    const steps = (csEl && String(csEl.value || "").trim()) ? parseConcurrencyStepsInput(csEl.value) : [];
+    const next = { extra_params: {} };
+    if (steps.length) {
+      next.concurrency_steps = steps;
+      if (ov.num_requests !== undefined || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
+    } else {
+      if (!heteroConc || ov.concurrency !== undefined || concVal !== defTmplConc || forceSingleConc) next.concurrency = concVal;
+      if (!heteroReqs || ov.num_requests !== undefined || reqsVal !== defTmplReqs) next.num_requests = reqsVal;
     }
+    if (!heteroPtok || ov.prompt_tokens !== undefined || ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
+    if (!heteroMtok || ov.max_tokens !== undefined || mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
     const eEl = $("ov-engine");
     if (eEl && eEl.value) next.engine = eEl.value;
     const rVal = $("ov-rate").value.trim();
@@ -643,7 +670,7 @@ function renderExecutionBlueprint() {
             const c = steps[0];
             tmpls = baseTmpls.map((t) => Object.assign({}, t, {
               concurrency: c,
-              num_requests: c === 1 && ov.num_requests === undefined ? scaledStepRequestsClient(t, 1) : t.num_requests,
+              num_requests: ov.num_requests === undefined ? scaledStepRequestsClient(t, c) : t.num_requests,
               allow_concurrency_scaling: false
             }));
           } else {

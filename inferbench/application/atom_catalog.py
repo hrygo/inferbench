@@ -287,6 +287,7 @@ def _expand_atom_stage_templates(
         )
         if raw_steps:
             had_concurrency_steps = True
+            atom_ov.pop("concurrency", None)
             if atom.atom_id in _ORTHOGONAL_MULTI_TEMPLATE_ATOMS:
                 if len(raw_steps) == 1:
                     c = raw_steps[0]
@@ -295,8 +296,8 @@ def _expand_atom_stage_templates(
                             t,
                             concurrency=c,
                             num_requests=(
-                                _scaled_step_requests(t, 1)
-                                if c == 1 and "num_requests" not in atom_ov
+                                _scaled_step_requests(t, c)
+                                if "num_requests" not in atom_ov
                                 else t.num_requests
                             ),
                             allow_concurrency_scaling=False,
@@ -304,9 +305,12 @@ def _expand_atom_stage_templates(
                         for t in templates
                     ]
                 out: list[Any] = []
-                for c in raw_steps:
+                for step_idx, c in enumerate(raw_steps):
                     c_label = "单路 c=1" if c == 1 else f"并发 {c}"
                     for t in templates:
+                        extra_p = dict(t.extra_params)
+                        if atom.atom_id == "prefix_cold_warm_pair" and step_idx > 0:
+                            extra_p["_step_seed_offset"] = step_idx * 10007
                         out.append(
                             _replace(
                                 t,
@@ -315,6 +319,7 @@ def _expand_atom_stage_templates(
                                 concurrency=c,
                                 num_requests=_scaled_step_requests(t, c),
                                 allow_concurrency_scaling=False,
+                                extra_params=extra_p,
                             )
                         )
                 return out
@@ -563,6 +568,10 @@ def compose_experiment_spec(
             ):
                 if flat_key in policy:
                     extra.setdefault(flat_key, policy[flat_key])
+            step_seed_offset = int(extra.pop("_step_seed_offset", 0) or 0)
+            if step_seed_offset and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:
+                base_seed = int(extra.get("seed", 42) or 42)
+                extra["seed"] = base_seed + step_seed_offset
             if policy.get("flush_cache_between_stages") and "seed" not in atom_extra_ov and "seed" not in stage_extra_ov:
                 base_seed = int(extra.get("seed", 42) or 42)
                 extra["seed"] = base_seed + seq * 1009

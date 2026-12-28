@@ -55,20 +55,32 @@ def extract_single_stream_tps(stage_summaries: Sequence[Mapping[str, Any]]) -> d
 
 def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    cold_ttft: float | None = None
-    warm_ttft: float | None = None
+    cold_by_pair: dict[str, float] = {}
+    warm_by_pair: dict[str, float] = {}
+    direct_speedups: list[float] = []
     for sname, m, ex in _iter_stage_metrics(stage_summaries):
         evidence = ex.get("cold_warm_evidence") if isinstance(ex.get("cold_warm_evidence"), Mapping) else {}
+        parts = sname.split("_", 1)
+        norm_name = parts[1] if len(parts) == 2 and parts[0].isdigit() else sname
         if "prefix_cold" in sname:
+            pair_key = norm_name.replace("prefix_cold", "prefix_pair", 1)
             if int(evidence.get("cold_count") or 0) > 0 and m.get("ttft_cold_p95_ms") is not None:
-                cold_ttft = float(m["ttft_cold_p95_ms"])
+                cold_by_pair[pair_key] = float(m["ttft_cold_p95_ms"])
         elif "prefix_warm" in sname:
+            pair_key = norm_name.replace("prefix_warm", "prefix_pair", 1)
             if int(evidence.get("warm_count") or 0) > 0 and m.get("ttft_warm_p95_ms") is not None:
-                warm_ttft = float(m["ttft_warm_p95_ms"])
+                warm_by_pair[pair_key] = float(m["ttft_warm_p95_ms"])
         if ex.get("cold_vs_warm_speedup") is not None:
-            out["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
-    if cold_ttft is not None and warm_ttft is not None and warm_ttft > 0:
-        out["cold_vs_warm_speedup"] = round(cold_ttft / warm_ttft, 3)
+            direct_speedups.append(float(ex["cold_vs_warm_speedup"]))
+    pair_speedups = [
+        round(cold_by_pair[k] / warm_by_pair[k], 3)
+        for k in cold_by_pair
+        if k in warm_by_pair and warm_by_pair[k] > 0
+    ]
+    if pair_speedups:
+        out["cold_vs_warm_speedup"] = max(pair_speedups)
+    elif direct_speedups:
+        out["cold_vs_warm_speedup"] = round(max(direct_speedups), 3)
     return out
 
 

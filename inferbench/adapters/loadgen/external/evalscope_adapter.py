@@ -165,8 +165,10 @@ class EvalScopeAdapter(BaseExternalRunnerAdapter):
         if cache_hit is not None and cache_hit > 1.0:
             cache_hit /= 100.0
         ref_tpot_ms = pick_float(raw, "Average time per output token (ms)", "Mean TPOT (ms)") or tpot_p50
-        if ref_tpot_ms is not None and ref_tpot_ms > 0:
-            single_stream_tps: float | None = round(1000.0 / ref_tpot_ms, 2)
+        if ok_cnt <= 0:
+            single_stream_tps: float | None = None
+        elif ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps = round(1000.0 / ref_tpot_ms, 2)
         elif int(spec.concurrency or 0) == 1 and tps is not None:
             single_stream_tps = round(float(tps), 2)
         else:

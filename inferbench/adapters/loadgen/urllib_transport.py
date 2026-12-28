@@ -409,6 +409,8 @@ def execute_urllib(
                 for _ in range(worker_n):
                     ready_q.put(None)
 
+            drain_contiguous = int(spec.concurrency or 0) <= 1 or bool((spec.extra_params or {}).get("single_stream"))
+
             def _causal_urllib_worker() -> None:
                 while not stop_ev.is_set() and not local_stop.is_set():
                     with state_lock:
@@ -442,6 +444,10 @@ def execute_urllib(
                         if not ok_cont or stop_ev.is_set() or local_stop.is_set() or done_all:
                             _signal_done()
                             return
+                        if not drain_contiguous:
+                            if q:
+                                ready_q.put(gkey)
+                            break
 
             if worker_n > 0:
                 with ThreadPoolExecutor(max_workers=worker_n) as pool:

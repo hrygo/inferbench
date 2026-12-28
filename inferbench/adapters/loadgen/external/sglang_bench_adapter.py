@@ -126,8 +126,10 @@ class SGLangBenchAdapter(BaseExternalRunnerAdapter):
         tpot_p50 = pick_float(raw, "median_tpot_ms", "p50_tpot_ms")
         agg_tps = pick_float(raw, "output_throughput", "agg_output_tps")
         ref_tpot_ms = pick_float(raw, "mean_tpot_ms") or tpot_p50
-        if ref_tpot_ms is not None and ref_tpot_ms > 0:
-            single_stream_tps: float | None = round(1000.0 / ref_tpot_ms, 2)
+        if ok_cnt <= 0:
+            single_stream_tps: float | None = None
+        elif ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps = round(1000.0 / ref_tpot_ms, 2)
         elif int(spec.concurrency or 0) == 1 and agg_tps is not None:
             single_stream_tps = round(float(agg_tps), 2)
         else:

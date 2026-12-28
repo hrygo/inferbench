@@ -474,19 +474,26 @@ def _apply_external_evidence_lineage(
     """Attach unambiguous telemetry_level, semantic_scope, and unsupported_metrics lineage (Issue #22)."""
 
     extra = dict(normalized.extra or {})
+    agg_tps_includes_input = bool(extra.pop("agg_tps_includes_input", False))
     if traces:
         pos_tpots = [
             t.tpot_ms
             for t in traces
             if not t.error_code and 200 <= t.http_status < 300 and t.tpot_ms is not None and t.tpot_ms > 0
         ]
-        if pos_tpots:
-            eff_single_stream_tps: float | None = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2)
+        if normalized.ok_count <= 0:
+            eff_single_stream_tps: float | None = None
+        elif pos_tpots:
+            eff_single_stream_tps = round(sum(1000.0 / x for x in pos_tpots) / len(pos_tpots), 2)
         elif normalized.single_stream_tps is not None:
             eff_single_stream_tps = normalized.single_stream_tps
         elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
             eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
-        elif int(spec.concurrency or 0) == 1 and normalized.agg_output_tps is not None:
+        elif (
+            int(spec.concurrency or 0) == 1
+            and normalized.agg_output_tps is not None
+            and not agg_tps_includes_input
+        ):
             eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
         else:
             eff_single_stream_tps = None
@@ -539,11 +546,17 @@ def _apply_external_evidence_lineage(
             extra=extra,
         )
 
-    if normalized.single_stream_tps is not None:
+    if normalized.ok_count <= 0:
+        eff_single_stream_tps = None
+    elif normalized.single_stream_tps is not None:
         eff_single_stream_tps = normalized.single_stream_tps
     elif normalized.tpot_p50_ms is not None and normalized.tpot_p50_ms > 0:
         eff_single_stream_tps = round(1000.0 / normalized.tpot_p50_ms, 2)
-    elif int(spec.concurrency or 0) == 1 and normalized.agg_output_tps is not None:
+    elif (
+        int(spec.concurrency or 0) == 1
+        and normalized.agg_output_tps is not None
+        and not agg_tps_includes_input
+    ):
         eff_single_stream_tps = round(float(normalized.agg_output_tps), 2)
     else:
         eff_single_stream_tps = None
