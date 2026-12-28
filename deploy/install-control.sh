@@ -459,18 +459,19 @@ export_host_arch_agent_package() {
 
 verify_platform_agent_coverage() {
   local dest_dir="$1" expected_version="${2:-}"
-  local path name arch suffix found_x86=0 found_aarch64=0
+  local path name arch suffix prefix="" found_x86=0 found_aarch64=0
   for path in "${dest_dir}"/*; do
     [[ -f "$path" && ! -L "$path" ]] || continue
     name="${path##*/}"
     case "$name" in
-      *.tar.gz) ;;
+      inferbench-agent-*.tar.gz) ;;
       *) continue ;;
     esac
     arch="$(kit_arch_from_name "$name")"
     [[ "$arch" == "x86_64" || "$arch" == "aarch64" ]] || continue
     if [[ -n "$expected_version" ]]; then
-      suffix="${name#inferbench-agent-${arch}-${expected_version}-}"
+      prefix="inferbench-agent-${arch}-${expected_version}-"
+      suffix="${name#"$prefix"}"
       if [[ "$suffix" == "$name" || ! "$suffix" =~ ^[0-9]{8}\.tar\.gz$ ]]; then
         continue
       fi
@@ -516,7 +517,11 @@ finalize_control_assets() {
   local expected_version="${EXPECTED_VERSION:-}"
   local py="${RUNTIME_PYTHON:-python3}"
   if [[ -z "$expected_version" && -f "${rel_dir}/kit_manifest.json" ]] && command -v "$py" >/dev/null 2>&1; then
-    expected_version="$("$py" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("inferbench_version", ""))' "${rel_dir}/kit_manifest.json" 2>/dev/null || true)"
+    expected_version="$("$py" -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8")).get("inferbench_version") or "")' "${rel_dir}/kit_manifest.json" 2>/dev/null || true)"
+  fi
+  if [[ "$require_bank" == "1" && -z "$expected_version" ]]; then
+    echo "ERROR: cannot determine target version for all-platform agent package verification" >&2
+    return 1
   fi
   if [[ "$require_bank" == "1" ]]; then
     seed_full_platform_agent_bank "$rel_dir" "$agent_kits_dir" || return 1

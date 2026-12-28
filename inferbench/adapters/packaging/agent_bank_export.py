@@ -17,6 +17,7 @@ import platform
 import re
 import sys
 import tarfile
+import tempfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
@@ -250,9 +251,13 @@ def export_host_agent_archive(
     manifest_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
     quickstart_bytes = quickstart_md.encode("utf-8")
 
-    tmp = dest_dir / f".{archive_name}.part.{os.getpid()}"
+    with tempfile.NamedTemporaryFile(
+        dir=dest_dir,
+        prefix=f".{archive_name}.part.",
+        delete=False,
+    ) as handle:
+        tmp = Path(handle.name)
     try:
-        tmp.unlink(missing_ok=True)
         with tarfile.open(tmp, "w:gz") as archive:
             for path, rel in members:
                 archive.add(path, arcname=rel, recursive=False)
@@ -265,14 +270,12 @@ def export_host_agent_archive(
             manifest_info.mode = 0o644
             archive.addfile(manifest_info, io.BytesIO(manifest_bytes))
         os.chmod(tmp, 0o644)
+        if not _verify_agent_archive(tmp, host_arch=arch, version=version, archive_name=archive_name):
+            raise ValueError(f"exported host Agent archive failed self-verification: {dest}")
         os.replace(tmp, dest)
     except Exception:
         tmp.unlink(missing_ok=True)
         raise
-
-    if not _verify_agent_archive(dest, host_arch=arch, version=version, archive_name=archive_name):
-        dest.unlink(missing_ok=True)
-        raise ValueError(f"exported host Agent archive failed self-verification: {dest}")
     return dest, True
 
 

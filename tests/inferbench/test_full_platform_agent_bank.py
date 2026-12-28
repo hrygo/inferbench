@@ -16,6 +16,7 @@ import pytest
 
 from inferbench import PROTOCOL_VERSION, __version__
 from inferbench.adapters.packaging.agent_bank_export import (
+    _iter_payload_members,
     export_host_agent_archive,
     normalize_host_arch,
     resolve_embedded_identity,
@@ -272,6 +273,153 @@ def test_resolve_embedded_identity_matches_opposite_package_identity() -> None:
         )
 
 
+def test_resolve_embedded_identity_rejects_malformed_manifests() -> None:
+    host_arch = normalize_host_arch()
+    opposite = OPPOSITE_ARCH[host_arch]
+    with pytest.raises(ValueError, match="missing inferbench_version or agent_packages"):
+        resolve_embedded_identity({"agent_packages": []}, host_arch)
+    with pytest.raises(ValueError, match="missing inferbench_version or agent_packages"):
+        resolve_embedded_identity({"inferbench_version": __version__}, host_arch)
+    with pytest.raises(ValueError, match="not canonical"):
+        resolve_embedded_identity(
+            {
+                "inferbench_version": __version__,
+                "agent_packages": [
+                    {"source": "embedded", "path": f"agent-packages/{opposite}/agent.tar.gz"}
+                ],
+            },
+            host_arch,
+        )
+    with pytest.raises(ValueError, match="version mismatch"):
+        resolve_embedded_identity(
+            {
+                "inferbench_version": __version__,
+                "agent_packages": [
+                    {
+                        "source": "embedded",
+                        "path": (
+                            f"agent-packages/{opposite}/"
+                            f"inferbench-agent-{opposite}-9.9.9-20261223.tar.gz"
+                        ),
+                    }
+                ],
+            },
+            host_arch,
+        )
+    with pytest.raises(ValueError, match="does not declare an opposite-architecture embedded agent"):
+        resolve_embedded_identity(
+            {
+                "inferbench_version": __version__,
+                "agent_packages": [
+                    {"arch": host_arch, "source": "self"},
+                    {
+                        "arch": host_arch,
+                        "source": "embedded",
+                        "path": (
+                            f"agent-packages/{host_arch}/"
+                            f"inferbench-agent-{host_arch}-{__version__}-20261223.tar.gz"
+                        ),
+                    },
+                ],
+            },
+            host_arch,
+        )
+
+
+def test_iter_payload_members_preserves_symlinks_without_following_dirs(tmp_path: Path) -> None:
+    root = tmp_path / "payload"
+    (root / "real_dir").mkdir(parents=True)
+    _write(root / "app.txt", b"app")
+    _write(root / "real_dir" / "nested.txt", b"nested")
+    _write(root / "agent-packages" / "x86_64" / "a.tgz", b"skip")
+    _write(root / "__pycache__" / "junk.pyc", b"skip")
+    _write(root / "stale.pyo", b"skip")
+    _write(root / "QUICKSTART.md", b"skip")
+    _write(root / "kit_manifest.json", b"{}")
+    os.symlink("app.txt", root / "link_file.txt")
+    os.symlink("real_dir", root / "link_dir")
+
+    members = {rel: path for path, rel in _iter_payload_members(root)}
+    assert set(members) == {"app.txt", "link_file.txt", "link_dir", "real_dir/nested.txt"}
+    assert members["link_file.txt"].is_symlink()
+    assert members["link_dir"].is_symlink()
+    assert not any(rel.startswith("link_dir/") for rel in members)
+    assert not any(rel.startswith(("agent-packages/", "__pycache__/")) for rel in members)
+
+
+def test_export_host_agent_archive_recovers_invalid_destination_and_protects_existing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import inferbench.adapters.packaging.agent_bank_export as agent_bank_export
+
+    host_arch = normalize_host_arch()
+    payload = _make_installer_payload(tmp_path / "payload", host_arch=host_arch)
+    kits = tmp_path / "kits"
+    archive_path, created = export_host_agent_archive(
+        payload_root=payload,
+        output_dir=kits,
+        host_arch=host_arch,
+        expected_version=__version__,
+    )
+    assert created is True
+
+    # Corrupted existing destination is detected and rebuilt.
+    archive_path.write_bytes(b"corrupt")
+    recovered_path, recovered_created = export_host_agent_archive(
+        payload_root=payload,
+        output_dir=kits,
+        host_arch=host_arch,
+        expected_version=__version__,
+    )
+    assert recovered_created is True
+    assert recovered_path == archive_path
+    with tarfile.open(archive_path, "r:gz") as archive:
+        manifest = json.loads(archive.extractfile("kit_manifest.json").read().decode("utf-8"))
+    assert manifest["role"] == "agent"
+    assert manifest["arch"] == host_arch
+
+    # A manifest-mismatched existing destination is also replaced.
+    archive_path.write_bytes(_agent_archive(host_arch))
+    mismatch_path, mismatch_created = export_host_agent_archive(
+        payload_root=payload,
+        output_dir=kits,
+        host_arch=host_arch,
+        expected_version=__version__,
+    )
+    assert mismatch_created is True
+    assert mismatch_path == archive_path
+    with tarfile.open(archive_path, "r:gz") as archive:
+        manifest = json.loads(archive.extractfile("kit_manifest.json").read().decode("utf-8"))
+    assert manifest["kit"] == "inferbench-agent"
+    assert manifest["archive"] == archive_path.name
+
+    # If verification of the newly written temp file fails, the pre-existing
+    # destination must remain untouched and every temp file must be removed.
+    existing_bytes = b"pre-existing-package-bytes"
+    archive_path.write_bytes(existing_bytes)
+    tmp_names: list[str] = []
+
+    def _deny_verify(path: Path, **_kwargs: object) -> bool:
+        tmp_names.append(Path(path).name)
+        return False
+
+    monkeypatch.setattr(agent_bank_export, "_verify_agent_archive", _deny_verify)
+    for _ in range(2):
+        with pytest.raises(ValueError, match="failed self-verification"):
+            export_host_agent_archive(
+                payload_root=payload,
+                output_dir=kits,
+                host_arch=host_arch,
+                expected_version=__version__,
+            )
+    assert archive_path.read_bytes() == existing_bytes
+    assert sorted(p.name for p in kits.iterdir()) == [archive_path.name]
+    tmp_names = [name for name in tmp_names if ".part." in name]
+    assert len(tmp_names) == 2
+    assert tmp_names[0] != tmp_names[1]
+    assert all(name.startswith(f".{archive_path.name}.part.") for name in tmp_names)
+
+
 def test_export_host_agent_archive_from_installer_payload(tmp_path: Path) -> None:
     host_arch = normalize_host_arch()
     payload = _make_installer_payload(tmp_path / "payload", host_arch=host_arch)
@@ -422,6 +570,89 @@ def test_verify_platform_agent_coverage_requires_target_version(tmp_path: Path) 
         check=False,
     )
     assert complete.returncode == 0, complete.stderr
+
+
+def test_verify_platform_agent_coverage_rejects_installer_archives_and_empty_version(
+    tmp_path: Path,
+) -> None:
+    script = tmp_path / "verify.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + _seeding_block()
+        + '\nverify_platform_agent_coverage "$1" "$2"\n',
+        encoding="utf-8",
+    )
+
+    def _run(kits: Path, version: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["bash", str(script), str(kits), version],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    installer_kits = tmp_path / "installer-kits"
+    installer_kits.mkdir()
+    for arch in ("x86_64", "aarch64"):
+        (installer_kits / f"inferbench-installer-{arch}-{__version__}-20261223.tar.gz").write_bytes(b"x")
+    for version in ("", __version__):
+        result = _run(installer_kits, version)
+        assert result.returncode != 0
+        assert "not all-platform" in result.stderr
+
+    agent_kits = tmp_path / "agent-kits"
+    agent_kits.mkdir()
+    for arch in ("x86_64", "aarch64"):
+        (agent_kits / f"inferbench-agent-{arch}-{__version__}-20261223.tar.gz").write_bytes(b"x")
+    assert _run(agent_kits, "").returncode == 0
+    # Target version is matched literally, so glob metacharacters cannot widen it.
+    globbed = _run(agent_kits, "*")
+    assert globbed.returncode != 0
+    assert "not all-platform for version *" in globbed.stderr
+
+
+def _finalize_block() -> str:
+    text = CONTROL_INSTALLER.read_text(encoding="utf-8")
+    start = text.index("finalize_control_assets() {")
+    end = text.index("\nprune_control_backups() {", start)
+    return text[start:end]
+
+
+def test_finalize_control_assets_fails_closed_without_target_version(tmp_path: Path) -> None:
+    root = tmp_path / "install"
+    rel = root / "rel"
+    rel.mkdir(parents=True)
+    script = tmp_path / "finalize.sh"
+    script.write_text(
+        "#!/usr/bin/env bash\nset -euo pipefail\n"
+        + _seeding_block()
+        + "\n"
+        + _finalize_block()
+        + '\nRUNTIME_PYTHON="${RUNTIME_PYTHON:-python3}"\n'
+        + 'INSTALLER_SOURCE_DIR=""\n'
+        + 'INSTALL_ROOT="$1/root"\n'
+        + 'CUR_LINK="$1/current"\n'
+        + 'PREV_TARGET=""\n'
+        + 'KEEP_RELEASES=2\n'
+        + 'STATE_DIR="$1/state"\n'
+        + 'finalize_control_assets "$2/rel" "$2/kits" 1\n',
+        encoding="utf-8",
+    )
+    env = {key: value for key, value in os.environ.items() if key != "EXPECTED_VERSION"}
+    for manifest in (None, '{"inferbench_version": null}'):
+        if manifest is not None:
+            (rel / "kit_manifest.json").write_text(manifest, encoding="utf-8")
+        result = subprocess.run(
+            ["bash", str(script), str(root), str(root)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=False,
+        )
+        assert result.returncode != 0
+        assert "cannot determine target version" in result.stderr
+        assert "None" not in result.stderr
+        assert not (root / "kits").exists()
 
 
 def test_install_control_validates_bank_before_mutation_and_seeds_after_health() -> None:
