@@ -337,3 +337,47 @@ def test_recover_in_flight_resets_orphaned_arms_and_finalizes_analyzing(tmp_path
         assert svc.study_repo.get_study("STU-ANA").study.status == StudyStatus.COMPLETED
     finally:
         svc.shutdown()
+
+
+def test_ofat_unique_ids_same_service_validation_and_aggregate_404(tmp_path: Path) -> None:
+    state = _MockModelState("mock-model")
+    srv, url = _start_mock_openai_server(state)
+    svc, client = _make_svc(tmp_path / "stage2")
+    h = {"X-Cluster-Token": "tok", "X-Actor": "human"}
+    try:
+        _register_online_service(svc, "node-s2", "svc-s2", url, host_ip="203.0.113.51")
+        # B-02: OFAT 3-arm Study with duplicate arm_id must auto-deduplicate and succeed (201)
+        ofat = {
+            "name": "ofat-test", "topology_mode": "ofat_orthogonal",
+            "suite_spec": {"atoms": ["baseline_smoke"]},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"arm_id": "ARM-A0", "label": "A0", "role": "control", "service_id": "svc-s2", "cli_params": {"p": 0}},
+                {"arm_id": "ARM-A0", "label": "B0", "role": "challenger", "parent_label": "A0", "service_id": "svc-s2", "cli_params": {"p": 1}},
+                {"arm_id": "ARM-A0", "label": "B1", "role": "challenger", "parent_label": "A0", "service_id": "svc-s2", "cli_params": {"p": 2}},
+            ]}]}],
+        }
+        r_ofat = client.post("/v1/studies", headers=h, json={**ofat, "validate": True})
+        assert r_ofat.status_code == 201, r_ofat.text
+        arm_ids = [a["arm_id"] for a in r_ofat.json()["arms"]]
+        assert len(set(arm_ids)) == 3
+
+        # D-10: identical same-service arms rejected (400)
+        dup = {
+            "name": "dup-same-svc", "topology_mode": "two_arm_ab",
+            "suite_spec": {"atoms": ["baseline_smoke"]},
+            "tracks": [{"name": "T", "waves": [{"wave_no": 1, "arms": [
+                {"label": "A0", "role": "control", "service_id": "svc-s2"},
+                {"label": "B0", "role": "challenger", "service_id": "svc-s2"},
+            ]}]}],
+        }
+        r_dup = client.post("/v1/studies", headers=h, json={**dup, "validate": True})
+        assert r_dup.status_code == 400 and "IDENTICAL_SAME_SERVICE_ARMS" in r_dup.text
+
+        # B-03: aggregate nonexistent run_id without inline summaries -> 404
+        r_404 = client.post("/v1/studies/aggregate", headers=h, json={
+            "name": "missing-runs", "arms": [{"run_id": "run_does_not_exist_1", "label": "A0", "role": "control"}, {"run_id": "run_does_not_exist_2", "label": "B0", "role": "challenger"}],
+        })
+        assert r_404.status_code == 404 and r_404.json()["detail"]["code"] == "NOT_FOUND"
+    finally:
+        svc.shutdown()
+        srv.shutdown()

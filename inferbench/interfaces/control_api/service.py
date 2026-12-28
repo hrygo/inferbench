@@ -309,7 +309,8 @@ class ControlPlaneService:
                                           event_callback=lambda event, data: self._publish_event({"event_type": event, **data}))
         self.study_service = StudyService(self.study_repo, comparator=self.study_comparator,
                                           validator=self.study_validator, orchestrator=self.study_orchestrator,
-                                          promoter=self.wave_promoter, run_repo=self.repo)
+                                          promoter=self.wave_promoter, run_repo=self.repo,
+                                          service_registry=self.service_registry)
         self.study_scheduler = StudyScheduler(
             self.study_repo,
             orchestrator=self.study_orchestrator,

@@ -204,3 +204,61 @@ async function flushScopedRefreshes() {
   if (scopedServicePending) { scopedServicePending = false; tasks.push(refreshServiceScope()); }
   await Promise.all(tasks);
 }
+
+function parseHashQuery() {
+  const raw = String((typeof window !== "undefined" && window.location && window.location.hash) || "").replace(/^#/, "");
+  const qIdx = raw.indexOf("?");
+  const view = (qIdx >= 0 ? raw.slice(0, qIdx) : raw).trim();
+  const params = {};
+  if (qIdx >= 0) {
+    new URLSearchParams(raw.slice(qIdx + 1)).forEach((v, k) => { params[k] = v; });
+  }
+  return { view, params };
+}
+
+function navigateToCreateStudy(prefill) {
+  const opts = prefill || {};
+  if (typeof setView === "function") setView("studies");
+  if (typeof openCreateStudyDialog === "function") {
+    void openCreateStudyDialog(opts);
+  }
+}
+
+function openStudyExperimentInRuns(experimentId) {
+  const eid = String(experimentId || "").trim();
+  if (!eid) return;
+  if (typeof window !== "undefined" && window.history && window.history.replaceState) {
+    window.history.replaceState(null, "", "#runs?exp=" + encodeURIComponent(eid));
+  }
+  if (typeof setView === "function") setView("runs", { skipHistory: true });
+  if (typeof loadExperimentDetail === "function") void loadExperimentDetail(eid);
+}
+
+function openStudyNodeObserve(nodeId) {
+  const nid = String(nodeId || "").trim();
+  if (!nid) return;
+  if (typeof setView === "function") setView("nodes");
+  if (typeof openNodeObserveDialog === "function") void openNodeObserveDialog(nid);
+}
+
+function applyHashDeepLink() {
+  const parsed = parseHashQuery();
+  const p = parsed.params || {};
+  if (parsed.view === "runs" && p.exp && typeof loadExperimentDetail === "function") {
+    void loadExperimentDetail(p.exp);
+  } else if (parsed.view === "nodes" && p.observe && typeof openNodeObserveDialog === "function") {
+    void openNodeObserveDialog(p.observe);
+  } else if (parsed.view === "studies") {
+    if (p.create && typeof openCreateStudyDialog === "function") {
+      void openCreateStudyDialog({ service_id: p.service_id || "", topology_mode: p.topology_mode || "" });
+    } else if (p.study && typeof loadStudy === "function") {
+      void loadStudy(p.study);
+    }
+  } else if (parsed.view === "offline" && p.tab && typeof navigateToOffline === "function") {
+    navigateToOffline({ tab: p.tab });
+  }
+}
+
+if (typeof window !== "undefined") {
+  Object.assign(window, { parseHashQuery, navigateToCreateStudy, openStudyExperimentInRuns, openStudyNodeObserve, applyHashDeepLink });
+}

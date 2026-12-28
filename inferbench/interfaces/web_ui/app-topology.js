@@ -521,6 +521,7 @@ function renderTopoInspector() {
     '<div class="topo-ep-row"><div class="topo-ep-head"><span class="badge badge--running">发压</span><code title="' + esc(ep.url) + '">' + esc(ep.url) + '</code></div>' +
     '<div class="topo-ep-btns topo-ep-btns--pair">' +
       '<button class="btn btn--primary btn--small" type="button" data-topo-compose-url="' + esc(ep.url) + '" data-topo-compose-node="' + esc(inst.node_id) + '" data-topo-compose-model="' + esc(modelTitle) + '" data-topo-compose-cluster="' + esc(ownerClusterId) + '">带入新建实验</button>' +
+      '<button class="btn btn--secondary btn--small" type="button" data-topo-study-node="' + esc(inst.node_id) + '" data-topo-study-url="' + esc(ep.url) + '">发起对照</button>' +
       '<button class="btn btn--secondary btn--small" type="button" data-topo-copy="' + esc(ep.url) + '">复制</button>' +
     '</div></div>'
   ).join("");
@@ -718,6 +719,15 @@ function wireTopologyEvents() {
       if (cmp) {
         ev.stopPropagation();
         applyTopologyToCompose(cmp.getAttribute("data-topo-compose-url"), cmp.getAttribute("data-topo-compose-node"), cmp.getAttribute("data-topo-compose-model"), cmp.getAttribute("data-topo-compose-cluster"));
+        return;
+      }
+      const tStudy = el.closest("[data-topo-study-node]");
+      if (tStudy) {
+        const nid = String(tStudy.getAttribute("data-topo-study-node") || "");
+        const u = String(tStudy.getAttribute("data-topo-study-url") || "");
+        const pool = typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) ? SVC_STATE.items : [];
+        const match = pool.find((s) => (s.effective_entry_urls || s.entry_urls || []).some((x) => String(x).replace(/\/+$/, "") === u.replace(/\/+$/, "")) || (s.member_node_ids || []).includes(nid));
+        if (typeof navigateToCreateStudy === "function") navigateToCreateStudy({ service_id: match ? match.service_id : "" });
         return;
       }
       const cp = el.closest("[data-topo-copy]");

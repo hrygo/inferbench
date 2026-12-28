@@ -4117,6 +4117,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .study-list {
   display: flex; flex-direction: column; gap: var(--space-2);
+  max-height: calc(100vh - 250px);
   overflow-y: auto; padding-right: 2px; min-height: 120px;
 }
 .study-list-item {
@@ -4151,6 +4152,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .study-workbench { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
 .study-message {
+  scroll-margin-top: 16px;
   padding: var(--space-2-5) var(--space-3-5); border-radius: var(--radius-md);
   border: 1px solid var(--border-default); background: var(--surface-card);
   color: var(--ink-primary); font-size: var(--text-sm);
@@ -4354,7 +4356,43 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   background: var(--surface-subtle); border: 1px solid var(--border-subtle);
   font-family: var(--font-mono); font-size: var(--text-2xs); overflow: auto; max-height: 320px;
 }
-.study-create-dialog { width: min(740px, calc(100vw - 32px)); }
+.study-create-dialog { width: min(1040px, 94vw); max-height: 88vh; }
+.study-create-dialog .modal-shell { max-height: 88vh; display: flex; flex-direction: column; }
+.study-create-dialog .study-create-body { overflow-y: auto; max-height: calc(88vh - 190px); }
+.study-arm-edit-row { display: grid; grid-template-columns: 76px 124px minmax(170px, 1.3fr) minmax(130px, 1fr) minmax(120px, 1fr) auto; gap: 8px; align-items: center; }
+.study-arm-edit-row--ofat { grid-template-columns: 72px 118px minmax(140px, 1.1fr) 88px minmax(120px, 1fr) minmax(108px, 0.9fr) auto; }
+.study-arm-edit-hdr { display: grid; grid-template-columns: 76px 124px minmax(170px, 1.3fr) minmax(130px, 1fr) minmax(120px, 1fr) auto; gap: 8px; font-size: var(--text-2xs); color: var(--ink-tertiary); padding: 0 2px 4px; }
+.study-same-svc-banner { margin: 8px 0 12px; padding: 10px 12px; border-radius: var(--radius-md); border: 1px solid var(--warn-border); background: var(--warn-soft); color: var(--ink-primary); font-size: var(--text-xs); line-height: 1.5; }
+.study-agg-list { display: flex; flex-direction: column; gap: 6px; max-height: 300px; overflow-y: auto; border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: 8px; }
+.study-agg-row { display: grid; grid-template-columns: 28px minmax(150px, 1.4fr) 100px 124px 104px; gap: 8px; align-items: center; font-size: var(--text-xs); padding: 6px 8px; border-radius: var(--radius-sm); background: var(--surface-subtle); }
+.study-trace-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin-bottom: 12px; font-size: var(--text-xs); }
+.study-trace-grid dt { color: var(--ink-tertiary); font-weight: var(--weight-medium); }
+.study-trace-grid dd { margin: 2px 0 0; color: var(--ink-primary); word-break: break-all; }
+.study-check-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.study-check-item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 10px; border-radius: var(--radius-sm); font-size: var(--text-xs); border: 1px solid var(--border-default); background: var(--surface-subtle); }
+.study-check-item[data-ok="true"] { border-color: var(--success-border); }
+.study-check-item[data-ok="false"] { border-color: var(--danger-border); background: var(--danger-soft); }
+.study-dual-charts { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 14px; align-items: stretch; margin-top: 12px; }
+.study-chart-card { border: 1px solid var(--border-default); border-radius: var(--radius-md); padding: 12px; background: var(--surface-card); min-width: 0; }
+.study-chart-card h4 { margin: 0 0 8px; font-size: var(--text-xs); font-weight: var(--weight-bold); color: var(--ink-secondary); }
+.study-chart-card svg { width: 100%; height: auto; display: block; }
+.study-l1-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px; border-radius: var(--radius-md); border: 1px solid var(--border-strong); background: var(--surface-subtle); margin-bottom: 14px; }
+.study-l1-banner[data-tone="ok"] { border-color: var(--success-border); background: var(--success-soft); }
+.study-l1-banner[data-tone="warn"] { border-color: var(--warn-border); background: var(--warn-soft); }
+.study-l1-kpis { display: flex; flex-wrap: wrap; gap: 14px; font-size: var(--text-xs); }
+.study-l1-kpi strong { font-size: var(--text-sm); font-variant-numeric: tabular-nums; margin-left: 4px; }
+.study-arm-detail-row td { background: var(--surface-subtle); padding: 10px 14px; }
+.study-paused-banner { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-radius: var(--radius-md); border: 1px solid var(--danger-border); background: var(--danger-soft); margin-bottom: 12px; font-size: var(--text-xs); }
+.study-arm-row-hl, [data-arm-id].is-hovered { outline: 2px solid var(--accent); outline-offset: 1px; background: var(--accent-soft); }
+.study-inline-toggle { display: inline-flex; align-items: center; gap: 6px; font-size: var(--text-xs); color: var(--ink-secondary); cursor: pointer; }
+.study-reprobe-steps { margin: 8px 0 0; padding-left: 18px; font-size: var(--text-xs); line-height: 1.7; color: var(--ink-secondary); }
+.study-atom-group { margin-bottom: 8px; }
+.study-atom-group-title { font-size: var(--text-2xs); font-weight: var(--weight-semibold); color: var(--ink-tertiary); margin-bottom: 4px; }
+.study-recipe-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.study-more-popover button:disabled { opacity: 0.5; cursor: not-allowed; }
+.study-trace-actions { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.study-detail-expand-btn { padding: 2px 6px; font-size: var(--text-2xs); }
+.study-ci-pill { display: inline-block; padding: 1px 6px; border-radius: var(--radius-pill); font-size: var(--text-2xs); background: var(--surface-subtle); border: 1px solid var(--border-default); color: var(--ink-secondary); }
 .study-action-dialog { width: min(520px, calc(100vw - 32px)); }
 .study-create-mode-bar {
   display: inline-grid; grid-template-columns: repeat(2, 1fr); gap: 4px;
@@ -5402,10 +5440,21 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   min-width: 0;
 }
 .topo-inst-addr {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
   font-family: var(--font-mono);
   font-size: var(--text-xs);
   color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
+}
+.topo-inst-addr > code,
+.topo-inst-addr > span {
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

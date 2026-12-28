@@ -62,7 +62,11 @@ def build_studies_router(service: Any, *, auth_dependencies: list[Any], admin_de
     ) -> dict[str, Any]:
         try:
             principal = getattr(request.state, "principal", None)
-            aggregated = service.study_service.aggregate(body, owner_name=str(getattr(principal, "name", "") or ""))
+            aggregated = service.study_service.aggregate(
+                body,
+                owner_name=str(getattr(principal, "name", "") or ""),
+                require_existing_runs=True,
+            )
             service._publish_event({"event_type": "study.aggregated", "study_id": aggregated.get("study_id", ""), "actor": _parse_actor(x_actor)})
             return aggregated
         except Exception as exc:

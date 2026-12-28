@@ -541,6 +541,7 @@ async function attemptConnect(rawToken, auto) {
     if (typeof loadServices === "function") void loadServices();
     if (typeof loadGlobalTopology === "function") void loadGlobalTopology();
     void loadAtomCatalog();
+    if (typeof applyHashDeepLink === "function" && hasHash) applyHashDeepLink();
     connectSSE();
     return true;
   } catch (err) {
@@ -782,6 +783,8 @@ function wireWorkspaceEvents() {
   });
 
   window.addEventListener("hashchange", () => {
-    if (state.connected) setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
+    if (!state.connected) return;
+    setView(resolveInitialView(), { skipHistory: true, preserveScroll: true });
+    if (typeof applyHashDeepLink === "function") applyHashDeepLink();
   });
 }

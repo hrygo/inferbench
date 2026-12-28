@@ -350,6 +350,7 @@ function renderServices() {
           iconSvg("ic-play", "ui-icon--xs") + '<span class="btn-label">以此服务发起压测</span>' +
         '</button>' +
         '<div class="service-card-sub-actions">' +
+          '<button class="btn btn--secondary btn--small" type="button" data-svc-study="' + esc(sid) + '">发起对照</button>' +
           '<button class="btn btn--secondary btn--small" type="button" data-svc-flush-cache="' + esc(sid) + '">清理缓存</button>' +
           editBtn +
           actionBtn +
@@ -716,6 +717,12 @@ function wireServicesEvents() {
       if (copyIdBtn) {
         const val = copyIdBtn.getAttribute("data-svc-copy-id") || "";
         if (val && typeof copyTextWithToast === "function") copyTextWithToast(val, "服务 ID");
+        return;
+      }
+      const studyBtn = el.closest("[data-svc-study]");
+      if (studyBtn) {
+        const sid = String(studyBtn.getAttribute("data-svc-study") || "").trim();
+        if (sid && typeof navigateToCreateStudy === "function") navigateToCreateStudy({ service_id: sid });
         return;
       }
       const compBtn = el.closest("[data-svc-compose]");

@@ -100,6 +100,7 @@ def parse_study_spec(
     track_by_name: dict[str, StudyTrack] = {}
     arm_by_label: dict[str, StudyArm] = {}
     arm_parent_labels: dict[str, str] = {}
+    seen_arm_ids: set[str] = set()
     for ti, raw_track in enumerate(src.get("tracks") or []):
         if not isinstance(raw_track, Mapping):
             raise ValueError("track entries must be mappings")
@@ -136,8 +137,12 @@ def parse_study_spec(
                 if not isinstance(raw_arm, Mapping):
                     raise ValueError("arm entries must be mappings")
                 label = str(raw_arm.get("label") or f"ARM-{len(arms) + 1}")
+                raw_arm_id = str(raw_arm.get("arm_id") or "").strip()
+                arm_id = raw_arm_id if (raw_arm_id and raw_arm_id not in seen_arm_ids) else new_study_id("ARM")
+                seen_arm_ids.add(arm_id)
+                purpose_text = str(raw_arm.get("purpose") or raw_arm.get("notes") or "")
                 arm = StudyArm(
-                    arm_id=str(raw_arm.get("arm_id") or new_study_id("ARM")),
+                    arm_id=arm_id,
                     study_id=study_id,
                     wave_id=wave.wave_id,
                     seq_no=int(raw_arm.get("seq_no") or ai + 1),
@@ -155,7 +160,7 @@ def parse_study_spec(
                     routing_sensitivity_override=raw_arm.get("routing_sensitivity_override"),
                     lightweight_atoms=[str(a) for a in (raw_arm.get("lightweight_atoms") or [])],
                     backfill_run_id=raw_arm.get("backfill_run_id"),
-                    purpose=str(raw_arm.get("purpose") or ""),
+                    purpose=purpose_text,
                     expected_goal=str(raw_arm.get("expected_goal") or ""),
                     updated_at=now,
                 )
@@ -199,6 +204,7 @@ class StudyService:
         promoter: Any | None = None,
         run_repo: Any | None = None,
         publisher: Any | None = None,
+        service_registry: Any | None = None,
     ) -> None:
         self.repo = repo
         self.comparator = comparator
@@ -207,13 +213,70 @@ class StudyService:
         self.promoter = promoter
         self.run_repo = run_repo
         self.publisher = publisher
+        self.service_registry = service_registry
+
+    def _known_service_ids(self) -> set[str] | None:
+        if self.service_registry is None:
+            return None
+        try:
+            items = self.service_registry.list_services()
+        except Exception:
+            return None
+        rows = items.get("services") if isinstance(items, Mapping) else items
+        if not isinstance(rows, Sequence):
+            return None
+        out: set[str] = set()
+        for item in rows:
+            if isinstance(item, Mapping):
+                sid = str(item.get("service_id") or item.get("id") or "").strip()
+            else:
+                sid = str(getattr(item, "service_id", "") or "").strip()
+            if sid:
+                out.add(sid)
+        return out
+
+    def _resolve_arm_engines(self, data: Mapping[str, Any], arms: list[StudyArm]) -> list[StudyArm]:
+        if self.service_registry is None:
+            return arms
+        explicit_by_label: dict[str, bool] = {}
+        src = data.get("spec") if isinstance(data.get("spec"), Mapping) else data
+        for raw_track in src.get("tracks") or []:
+            if not isinstance(raw_track, Mapping):
+                continue
+            for raw_wave in raw_track.get("waves") or []:
+                if not isinstance(raw_wave, Mapping):
+                    continue
+                for raw_arm in raw_wave.get("arms") or []:
+                    if isinstance(raw_arm, Mapping):
+                        lbl = str(raw_arm.get("label") or "")
+                        explicit_by_label[lbl] = bool(str(raw_arm.get("engine") or "").strip())
+        resolved: list[StudyArm] = []
+        for arm in arms:
+            if arm.service_id and not explicit_by_label.get(arm.label, False):
+                try:
+                    svc = self.service_registry.get_service(arm.service_id)
+                    eng = str(svc.get("engine") or "").strip().lower()
+                    if eng and eng != "unknown":
+                        arm = StudyArm(**{**arm.__dict__, "engine": eng})
+                except Exception:
+                    pass
+            resolved.append(arm)
+        return resolved
 
     def create(self, data: Mapping[str, Any], *, owner_name: str = "", validate: bool = False) -> dict[str, Any]:
         study, tracks, waves, arms = parse_study_spec(data, owner_name=owner_name)
+        arms = self._resolve_arm_engines(data, arms)
         if validate and self.validator is not None:
             from inferbench.domain.study import StudyBundle
 
-            res = self.validator.validate(StudyBundle(study, tracks, waves, arms)).to_dict()
+            known = self._known_service_ids()
+            try:
+                res = self.validator.validate(
+                    StudyBundle(study, tracks, waves, arms),
+                    known_service_ids=known,
+                ).to_dict()
+            except TypeError:
+                res = self.validator.validate(StudyBundle(study, tracks, waves, arms)).to_dict()
             if not res["valid"]:
                 raise ValueError(f"study validation failed: {res['errors']}")
         self.repo.create_study(study, tracks, waves, arms)
@@ -422,7 +485,7 @@ class StudyService:
         )
         return card.to_dict() if hasattr(card, "to_dict") else dict(card)
 
-    def aggregate(self, payload: Mapping[str, Any], *, owner_name: str = "") -> dict[str, Any]:
+    def aggregate(self, payload: Mapping[str, Any], *, owner_name: str = "", require_existing_runs: bool = False) -> dict[str, Any]:
         spec = dict(payload)
         run_summaries: dict[str, Any] = dict(spec.get("run_summaries") or {})
         raw_arms = list(spec.get("arms") or [])
@@ -443,6 +506,24 @@ class StudyService:
                 if label in seen_labels:
                     raise ValueError(f"duplicate arm label in aggregate: {label}")
                 seen_labels.add(label)
+                db_run = self.run_repo.get_run(run_id) if self.run_repo is not None else None
+                if db_run is not None:
+                    status_val = getattr(db_run.status, "value", str(db_run.status or "")).upper()
+                    if require_existing_runs and (status_val != "COMPLETED" or not db_run.summary):
+                        raise ValueError(f"Run {run_id} must be COMPLETED with a non-empty summary")
+                    if db_run.summary:
+                        # Prefer authoritative persisted summary over any client-supplied value.
+                        run_summaries[label] = dict(db_run.summary)
+                else:
+                    has_inline = (
+                        self._has_run_summary(run_summaries.get(label))
+                        or self._has_run_summary(run_summaries.get(run_id))
+                        or (isinstance(item, Mapping) and self._has_run_summary(item.get("summary")))
+                    )
+                    if require_existing_runs and not has_inline:
+                        raise KeyError(f"Run not found: {run_id}")
+                    if isinstance(item, Mapping) and item.get("summary") is not None and not self._has_run_summary(run_summaries.get(label)):
+                        run_summaries[label] = item["summary"]
                 parsed_arms.append(
                     {
                         "label": label,
@@ -451,12 +532,6 @@ class StudyService:
                         "engine": str((item.get("engine") if isinstance(item, Mapping) else None) or "httpx"),
                     }
                 )
-                if isinstance(item, Mapping) and item.get("summary") is not None and not self._has_run_summary(run_summaries.get(label)):
-                    run_summaries[label] = item["summary"]
-                if "run_summaries" not in spec and self.run_repo is not None:
-                    run = self.run_repo.get_run(run_id)
-                    if run is not None and run.summary:
-                        run_summaries[label] = dict(run.summary)
             spec["tracks"] = [
                 {
                     "name": "exploration",
