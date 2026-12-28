@@ -1883,6 +1883,249 @@ vm.runInContext(js + "\n;globalThis.__offline = { loadOfflineStudies, offlineSta
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_create_service_dropdown_and_arm_label_readability(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeEl(id) {
+  return { id, innerHTML: "", textContent: "", value: "", hidden: false, open: false,
+    dataset: {}, showModal() { this.open = true; }, close() { this.open = false; } };
+}
+const elements = {};
+for (const id of [
+  "create-study-dialog", "study-create-error", "sc-arms-list", "sc-service",
+  "study-tracks-container", "study-empty-state", "study-active-view",
+  "study-status-badge", "study-id-chip", "study-mode-chip", "study-title",
+  "study-meta-line", "study-kpis", "study-baseline-select", "study-waivers-list",
+  "study-raw-json",
+]) {
+  elements[id] = makeEl(id);
+}
+const servicesPayload = {
+  services: [
+    {
+      service_id: "svc_stale_0001",
+      display_name: "Qwen3-32B-Stale",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Qwen3-32B"],
+      member_node_ids: ["node-b"],
+      members: [{ node_id: "node-b", physical_device_indices: [0, 1] }],
+      status: "stale",
+    },
+    {
+      service_id: "svc_arch_0002",
+      display_name: "Archived-Model",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Archived-Model"],
+      member_node_ids: ["node-z"],
+      status: "archived",
+    },
+    {
+      service_id: "svc_noise_0003",
+      display_name: "unknown-cluster-1",
+      source: "discovered",
+      target_kind: "router",
+      models: [],
+      member_node_ids: ["node-x"],
+      status: "active",
+    },
+    {
+      service_id: "svc_pd_0004",
+      display_name: "DeepSeek-R1-Prod",
+      source: "discovered",
+      target_kind: "router",
+      architecture: "pd_disaggregated",
+      models: ["deepseek-r1-671b"],
+      member_node_ids: ["node-p1", "node-d1"],
+      members: [{ node_id: "node-p1", role: "prefill" }, { node_id: "node-d1", role: "decode" }],
+      entry_urls: ["http://203.0.113.10:8000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_dup_0005",
+      display_name: "Llama-3-70B",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Llama-3-70B"],
+      member_node_ids: ["node-a"],
+      members: [{ node_id: "node-a", physical_device_indices: [0, 1, 2, 3] }],
+      entry_urls: ["http://203.0.113.20:8000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_dup_0006",
+      display_name: "Llama-3-70B",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Llama-3-70B"],
+      member_node_ids: ["node-a"],
+      members: [{ node_id: "node-a", physical_device_indices: [4, 5, 6, 7] }],
+      entry_urls: ["http://203.0.113.20:8001"],
+      status: "active",
+    },
+    {
+      service_id: "svc_gw_0007",
+      display_name: "External-GW",
+      source: "external_gateway",
+      target_kind: "gateway",
+      models: ["glm-5"],
+      entry_urls: ["https://api.example.invalid/v1"],
+      status: "active",
+    },
+    {
+      service_id: "svc_sameurl_0008",
+      display_name: "Shared-Proxy",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Shared-Proxy"],
+      member_node_ids: ["node-c"],
+      members: [{ node_id: "node-c", physical_device_indices: [0, 1] }],
+      entry_urls: ["http://203.0.113.30:8080"],
+      status: "active",
+    },
+    {
+      service_id: "svc_sameurl_0009",
+      display_name: "Shared-Proxy",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Shared-Proxy"],
+      member_node_ids: ["node-c"],
+      members: [{ node_id: "node-c", physical_device_indices: [2, 3] }],
+      entry_urls: ["http://203.0.113.30:8080"],
+      status: "active",
+    },
+  ],
+};
+const coldStudyBundle = {
+  study: { study_id: "STU-COLD", name: "Cold Study", status: "DRAFT", owner_name: "alice", topology_mode: "two_arm_ab" },
+  tracks: [{ track_id: "TRK-1", name: "exploration", seq_no: 1 }],
+  waves: [{ wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1 }],
+  arms: [{ arm_id: "ARM-1", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", service_id: "svc_pd_0004" }],
+};
+const fetchLog = [];
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set, Map,
+  encodeURIComponent, decodeURIComponent,
+  document: { getElementById: (id) => elements[id] || null, querySelectorAll: () => [] },
+  $: (id) => elements[id] || null,
+  fetchJson: async (url) => {
+    fetchLog.push(url);
+    if (url === "/v1/services") return servicesPayload;
+    if (url === "/v1/studies/STU-COLD") return coldStudyBundle;
+    return {};
+  },
+  state: { connected: true, currentUser: "alice", view: "studies" },
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p });
+}
+(async () => {
+  // 1. Cold-load of #studies detail should lazily fetch /v1/services and resolve arm service display_name.
+  await vm.runInContext('loadStudy("STU-COLD")', context);
+  if (!fetchLog.includes("/v1/services")) throw new Error("cold loadStudy did not fetch /v1/services");
+  const coldTracksHtml = elements["study-tracks-container"].innerHTML;
+  if (!coldTracksHtml.includes("服务: DeepSeek-R1-Prod") || !coldTracksHtml.includes('title="svc_pd_0004"')) {
+    throw new Error("cold-loaded arm card did not resolve service display name: " + coldTracksHtml);
+  }
+  // 2. When loadServices() completes while a study is displayed, arm cards re-render with resolved names.
+  vm.runInContext('studyUi.services = []; SVC_STATE.items = []; renderStudyTracks(studyUi.currentStudy);', context);
+  if (!elements["study-tracks-container"].innerHTML.includes("服务: svc_pd_0004")) {
+    throw new Error("expected raw fallback before loadServices()");
+  }
+  await vm.runInContext("loadServices()", context);
+  if (!elements["study-tracks-container"].innerHTML.includes("服务: DeepSeek-R1-Prod")) {
+    throw new Error("loadServices() did not refresh displayed study arm cards");
+  }
+  // 3. Create-study dialog service dropdown rendering, filtering, sorting, and disambiguation.
+  await vm.runInContext("openCreateStudyDialog()", context);
+  if (!elements["create-study-dialog"].open) throw new Error("dialog did not open");
+  const html = elements["sc-service"].innerHTML;
+  const opts = Array.from(html.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)).map((m) => ({ value: m[1], label: m[2] }));
+  if (opts[0].value !== "" || opts[0].label !== "不限定 / 按臂指定") throw new Error("missing default empty option");
+  const values = opts.map((o) => o.value);
+  if (values.includes("svc_arch_0002")) throw new Error("archived service should be filtered");
+  if (values.includes("svc_noise_0003")) throw new Error("noise service should be filtered");
+  if (opts.length !== 8) throw new Error("unexpected option count: " + opts.length + " " + JSON.stringify(opts));
+  // Active services must come before stale services.
+  if (opts[opts.length - 1].value !== "svc_stale_0001") throw new Error("stale service should sort after active services");
+  if (!opts[opts.length - 1].label.includes("[已过期]")) throw new Error("stale service missing status tag: " + opts[opts.length - 1].label);
+  const pdOpt = opts.find((o) => o.value === "svc_pd_0004");
+  if (!pdOpt || !pdOpt.label.includes("DeepSeek-R1-Prod") || !pdOpt.label.includes("deepseek-r1-671b") || !pdOpt.label.includes("PD分离") || !pdOpt.label.includes("node-p1,node-d1")) {
+    throw new Error("PD service label not readable: " + JSON.stringify(pdOpt));
+  }
+  const dupA = opts.find((o) => o.value === "svc_dup_0005");
+  const dupB = opts.find((o) => o.value === "svc_dup_0006");
+  if (!dupA || !dupB || dupA.label === dupB.label || !dupA.label.includes("203.0.113.20:8000") || !dupB.label.includes("203.0.113.20:8001")) {
+    throw new Error("duplicate services were not disambiguated by entry URL: " + JSON.stringify([dupA, dupB]));
+  }
+  // Colliding entry URLs must preserve the URL hint AND append service_id.
+  const sameA = opts.find((o) => o.value === "svc_sameurl_0008");
+  const sameB = opts.find((o) => o.value === "svc_sameurl_0009");
+  if (
+    !sameA || !sameB || sameA.label === sameB.label
+    || !sameA.label.includes("203.0.113.30:8080") || !sameA.label.includes("svc_sameurl_0008")
+    || !sameB.label.includes("203.0.113.30:8080") || !sameB.label.includes("svc_sameurl_0009")
+  ) {
+    throw new Error("same-URL collision lost URL hint or service_id: " + JSON.stringify([sameA, sameB]));
+  }
+  const gwOpt = opts.find((o) => o.value === "svc_gw_0007");
+  if (!gwOpt || !gwOpt.label.includes("External-GW") || !gwOpt.label.includes("外部网关") || !gwOpt.label.includes("api.example.invalid/v1")) {
+    throw new Error("gateway service label not readable: " + JSON.stringify(gwOpt));
+  }
+  for (const o of opts.slice(1)) {
+    if (/^svc_[0-9a-z_]+$/i.test(o.label)) throw new Error("option still displays raw service_id: " + JSON.stringify(o));
+  }
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-services-helpers.js",
+            _WEB_UI / "app-services.js",
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+        # Also verify standalone app-studies.js fallback uses display_name (not raw service_id).
+        fallback_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const sc = { innerHTML: "" };
+const dlg = { open: false, showModal() { this.open = true; } };
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set,
+  document: { querySelectorAll: () => [] },
+  $: (id) => (id === "create-study-dialog" ? dlg : (id === "sc-service" ? sc : null)),
+  fetchJson: async () => ({ services: [{ service_id: "svc_fb_001", display_name: "Fallback-Service" }] }),
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p });
+}
+(async () => {
+  await vm.runInContext("openCreateStudyDialog()", context);
+  if (!sc.innerHTML.includes('<option value="svc_fb_001">Fallback-Service</option>')) {
+    throw new Error("standalone fallback did not render display_name: " + sc.innerHTML);
+  }
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        fallback_result = _run_node_harness(
+            fallback_harness,
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(fallback_result.returncode, 0, fallback_result.stderr)
+        self.assertEqual(fallback_result.stdout, "OK")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_json_imported_study_preflight_lists_all_arms(self) -> None:
