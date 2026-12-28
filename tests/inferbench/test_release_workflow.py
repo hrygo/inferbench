@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fnmatch
 import hashlib
 import importlib.util
 import io
@@ -510,6 +511,26 @@ def test_downloaded_artifacts_extractor_verifies_count_and_blocks_traversal(
         helper.extract_downloaded_artifacts(
             bad_source, tmp_path / "bad-out", expected=1
         )
+
+
+def test_release_agent_download_pattern_selects_only_native_agent_artifacts() -> None:
+    workflow = (WORKFLOWS_DIR / "release.yml").read_text(encoding="utf-8")
+    installers_job = _job(workflow, "installers")
+    pattern = re.search(r"^\s+pattern:\s*(\S+)$", installers_job, re.MULTILINE)
+    assert pattern is not None
+    uploaded: set[str] = set()
+    for raw_name in re.findall(r"^\s+name:\s*(release-.+?)\s*$", workflow, re.MULTILINE):
+        if "${{ matrix.arch }}" in raw_name:
+            for arch in ("x86_64", "aarch64"):
+                uploaded.add(raw_name.replace("${{ matrix.arch }}", arch))
+        else:
+            uploaded.add(raw_name)
+    assert "release-skills" in uploaded
+    assert "release-agent-skills" not in uploaded
+    matched = sorted(
+        name for name in uploaded if fnmatch.fnmatchcase(name, pattern.group(1))
+    )
+    assert matched == ["release-agent-aarch64", "release-agent-x86_64"]
 
 
 def test_extractor_logs_every_nested_file_with_relative_name_and_size(
