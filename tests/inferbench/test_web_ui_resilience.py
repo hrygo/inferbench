@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -595,6 +596,87 @@ process.stdout.write("OK");
             ".obs-agg-summary",
         ):
             self.assertIn(token, css)
+
+    def test_study_more_popover_escapes_header_card_and_sits_above_stepper(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+
+        def _last_decl(rules: list[str], prop: str) -> str | None:
+            matches = [
+                match
+                for rule in rules
+                for match in re.finditer(rf"(?<![\w-]){prop}\s*:\s*([^;}}]+)", rule)
+            ]
+            return matches[-1].group(1).strip() if matches else None
+
+        header_rules = re.findall(r"\.study-header-card\s*\{([^}]*)\}", css)
+        self.assertTrue(header_rules, "study-header-card rules missing")
+        for rule in header_rules:
+            self.assertNotRegex(
+                rule,
+                r"overflow\s*:\s*hidden\b",
+                "study-header-card must never clip its popover with overflow: hidden",
+            )
+        self.assertEqual(
+            _last_decl(header_rules, "overflow"),
+            "visible",
+            "effective study-header-card overflow must stay visible",
+        )
+        self.assertEqual(
+            _last_decl(header_rules, "z-index"),
+            "5",
+            "study-header-card must reserve a stacking level above following cards",
+        )
+
+        empty_rules = re.findall(r"\.study-empty-hero\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(empty_rules, "overflow"),
+            "hidden",
+            "study-empty-hero keeps its own decorative clipping",
+        )
+
+        top_rules = re.findall(r"\.study-header-card\s*>\s*\.study-header-top\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(top_rules, "z-index"),
+            "2",
+            "dropdown parent must stack above .study-stepper",
+        )
+
+        popover_rules = re.findall(r"\.study-more-popover\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"position\s*:\s*absolute\b", rule)
+                and re.search(r"z-index\s*:\s*30\b", rule)
+                for rule in popover_rules
+            ),
+            "study-more-popover must be positioned and stack above the stepper",
+        )
+        self.assertTrue(
+            any(re.search(r"max-width\s*:\s*calc\(100vw\s*-\s*32px\)", rule) for rule in popover_rules),
+            "study-more-popover must not exceed the viewport on narrow screens",
+        )
+        self.assertTrue(
+            any(
+                re.search(r"\.study-more-menu\s*\{[^}]*position\s*:\s*static", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*left\s*:\s*0", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*right\s*:\s*0", block)
+                for block in re.findall(
+                    r"@media\s*\(max-width:\s*640px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css
+                )
+            ),
+            "narrow screens must anchor the popover to the full header width",
+        )
+
+        art_rules = re.findall(r"\.study-card-art\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"border-top-right-radius\s*:\s*inherit\b", rule)
+                and re.search(r"overflow\s*:\s*hidden\b", rule)
+                for rule in art_rules
+            ),
+            "decorative art must clip itself now that the header card no longer hides overflow",
+        )
+        self.assertEqual(_last_decl(art_rules, "max-width"), "100%")
+        self.assertEqual(_last_decl(art_rules, "max-height"), "100%")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_node_observe_filters_noise_and_aggregates_alerts(self) -> None:
