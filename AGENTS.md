@@ -92,12 +92,13 @@ git diff --check
 2. **模块体量与文本卫生**：受控模块（`main.py`、`atom_catalog.py`、`app*.js`、Study 与 Upgrade 模块等，见 `test_clean_architecture_boundaries.py`）不得超过 `800` LOC；全部文本文件保持纯 UTF-8 LF（无 BOM、无 CRLF），防止 `OfflineKitBuilder` 校验失败。
 3. **100% 离线单测**：`tests/inferbench/` 严禁依赖真实 GPU/NPU、固定端口或外网。
 4. **Canonical 发行边界**：Linux Release 仅发布 `x86_64`/`aarch64` 的 `inferbench-installer-*`（内嵌另一架构完整独立 Agent）与 `inferbench-agent-*`（均携带全平台能力、11 Skills 与双 `AGENTS.md`），外加 Apple Silicon `inferbench-analysis-macos-arm64-*`；legacy `offline-kit`/`.run` 仅保留本地兼容，不进入 Release。
+5. **Web UI 最小视口边界（≥ 13 寸桌面屏）**：Web UI 仅面向桌面端，支持的最小屏幕为 13 寸屏（典型逻辑宽度 `≥ 1280px`），不为更小屏幕或移动端设计；开发、审查与测试过程中不要为更小屏幕或移动端编写冗余响应式适配或测试用例。
 
 ### 5.2 Git、脱敏与协作卫生
 
-5. **敏感信息零提交**：严禁向代码、测试夹具、文档、commit message、PR、Issue 或评论提交真实 IP、主机名/节点名、内网 URL、服务/集群 ID、账号、密码、Token、私钥、证书、`.env` 或业务数据；示例与夹具仅用 RFC 5737（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用占位符（如 `<node-ip>`）。
-6. **非破坏性协作**：保留工作区无关未提交改动；未获明确授权禁止执行破坏性 git 命令（`reset --hard`、`clean -fd`、强制覆盖他人分支）。
-7. **PR 合并清理**：PR 合并后删除对应远端分支（若平台未自动删除），并在确认 PR 已合并、目标分支已同步且工作树无未提交/未合入改动后，用 `wt remove --foreground <分支>` 清理本地 worktree 与分支；无法确认或清理失败时保留现场并说明原因，禁止用 `-f`/`-D` 丢弃改动。
+6. **敏感信息零提交**：严禁向代码、测试夹具、文档、commit message、PR、Issue 或评论提交真实 IP、主机名/节点名、内网 URL、服务/集群 ID、账号、密码、Token、私钥、证书、`.env` 或业务数据；示例与夹具仅用 RFC 5737（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用占位符（如 `<node-ip>`）。
+7. **非破坏性协作**：保留工作区无关未提交改动；未获明确授权禁止执行破坏性 git 命令（`reset --hard`、`clean -fd`、强制覆盖他人分支）。
+8. **PR 合并清理**：PR 合并后删除对应远端分支（若平台未自动删除），并在确认 PR 已合并、目标分支已同步且工作树无未提交/未合入改动后，用 `wt remove --foreground <分支>` 清理本地 worktree 与分支；无法确认或清理失败时保留现场并说明原因，禁止用 `-f`/`-D` 丢弃改动。
 
 ## 6. 变更同步矩阵
 
@@ -111,7 +112,7 @@ git diff --check
 | 多臂 Study 领域 / 编排 / Web UI | `inferbench/EGM.md`、`inferbench-study`、`tool_contract.json`（若改接口） | `test_clean_architecture_boundaries.py`、`test_study_workflow.py` |
 | 控制面原地升级 / Agent OTA / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` / `inferbench-fleet`、`.agents/AGENTS.md`（若改运维流） | `bash -n`、`test_inplace_upgrade_and_ota.py`、`test_out_of_box_installer.py` |
 | `OFFLINE_KIT_ALLOWLIST` / 打包与 profile | `offline_kit_builder.py`、`artifact_profiles.py`、`payload_policy.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_artifact_profiles.py`、`test_artifact_payload_policy.py`、`test_full_platform_agent_bank.py` |
-| Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
+| Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`；仅面向 ≥ 13 寸桌面屏，不做更小屏幕/移动端冗余适配） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
 | 运行时指引或 Agent Skills | `.agents/AGENTS.md`、`.agents/skills/<name>/SKILL.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_agent_remote_api.py` |
 | 跨层依赖或新增模块 | `pyproject.toml`（若新增包/依赖）、`inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
 
