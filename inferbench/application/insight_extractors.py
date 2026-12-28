@@ -25,31 +25,72 @@ def _iter_stage_metrics(
     return rows
 
 
+_PROBE_PROFILES = frozenset({"env_probe", "cache_cleanup"})
+
+
 def extract_single_stream_tps(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    rows = _iter_stage_metrics(stage_summaries)
+    non_probe_rows = [
+        (sname, m, ex)
+        for sname, m, ex in rows
+        if str(m.get("profile") or "") not in _PROBE_PROFILES
+        and str(ex.get("probe_type") or "") not in _PROBE_PROFILES
+    ]
+    c1_rows = [
+        (sname, m, ex)
+        for sname, m, ex in non_probe_rows
+        if int(m.get("concurrency") or 0) == 1
+    ]
+    c1_with_tps = [row for row in c1_rows if row[1].get("single_stream_tps") is not None]
+    target_rows = c1_with_tps if c1_with_tps else non_probe_rows
     vals = [
         float(m["single_stream_tps"])
-        for _sname, m, _ex in _iter_stage_metrics(stage_summaries)
+        for _sname, m, _ex in target_rows
         if m.get("single_stream_tps") is not None
     ]
-    return {"single_stream_tps_max": round(max(vals), 2)} if vals else {}
+    out: dict[str, Any] = {}
+    if vals:
+        out["single_stream_tps_max"] = round(max(vals), 2)
+    prefill_vals = []
+    for _sname, _m, ex in c1_rows:
+        ss = ex.get("single_stream_summary")
+        if isinstance(ss, Mapping) and ss.get("prefill_tps_p50") is not None:
+            pv = float(ss["prefill_tps_p50"])
+            if pv > 0:
+                prefill_vals.append(pv)
+    if prefill_vals:
+        out["single_stream_prefill_tps_max"] = round(max(prefill_vals), 2)
+    return out
 
 
 def extract_cold_warm_speedup(stage_summaries: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    cold_ttft: float | None = None
-    warm_ttft: float | None = None
+    cold_by_pair: dict[str, float] = {}
+    warm_by_pair: dict[str, float] = {}
+    direct_speedups: list[float] = []
     for sname, m, ex in _iter_stage_metrics(stage_summaries):
         evidence = ex.get("cold_warm_evidence") if isinstance(ex.get("cold_warm_evidence"), Mapping) else {}
+        parts = sname.split("_", 1)
+        norm_name = parts[1] if len(parts) == 2 and parts[0].isdigit() else sname
         if "prefix_cold" in sname:
+            pair_key = norm_name.replace("prefix_cold", "prefix_pair", 1)
             if int(evidence.get("cold_count") or 0) > 0 and m.get("ttft_cold_p95_ms") is not None:
-                cold_ttft = float(m["ttft_cold_p95_ms"])
+                cold_by_pair[pair_key] = float(m["ttft_cold_p95_ms"])
         elif "prefix_warm" in sname:
+            pair_key = norm_name.replace("prefix_warm", "prefix_pair", 1)
             if int(evidence.get("warm_count") or 0) > 0 and m.get("ttft_warm_p95_ms") is not None:
-                warm_ttft = float(m["ttft_warm_p95_ms"])
+                warm_by_pair[pair_key] = float(m["ttft_warm_p95_ms"])
         if ex.get("cold_vs_warm_speedup") is not None:
-            out["cold_vs_warm_speedup"] = float(ex["cold_vs_warm_speedup"])
-    if cold_ttft is not None and warm_ttft is not None and warm_ttft > 0:
-        out["cold_vs_warm_speedup"] = round(cold_ttft / warm_ttft, 3)
+            direct_speedups.append(float(ex["cold_vs_warm_speedup"]))
+    pair_speedups = [
+        round(cold_by_pair[k] / warm_by_pair[k], 3)
+        for k in cold_by_pair
+        if k in warm_by_pair and warm_by_pair[k] > 0
+    ]
+    if pair_speedups:
+        out["cold_vs_warm_speedup"] = max(pair_speedups)
+    elif direct_speedups:
+        out["cold_vs_warm_speedup"] = round(max(direct_speedups), 3)
     return out
 
 

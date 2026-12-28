@@ -44,7 +44,7 @@ def cmd_compose(args: argparse.Namespace) -> int:
         target_urls=tuple(args.target_url or ()),
         name=args.name or None,
         overrides=overrides,
-        intensity=args.intensity,
+        intensity="single_stream" if args.single_stream else args.intensity,
         concurrency_scale=args.concurrency_scale,
         sample_scale=args.sample_scale,
         execution_policy=execution_policy,
@@ -99,7 +99,17 @@ def register_atoms_subparsers(sub: argparse._SubParsersAction[argparse.ArgumentP
     p_comp.add_argument("--target-port", type=int, default=8000)
     p_comp.add_argument("--target-url", action="append", default=[])
     p_comp.add_argument("--name", default="")
-    p_comp.add_argument("--intensity", choices=["quick", "standard", "heavy"], default="standard")
+    p_comp.add_argument(
+        "--intensity",
+        choices=["single_stream", "quick", "standard", "heavy"],
+        default="standard",
+        help="Execution intensity preset; single_stream locks non-probe stages to concurrency=1 and folds pure concurrency ladders.",
+    )
+    p_comp.add_argument(
+        "--single-stream",
+        action="store_true",
+        help="Shortcut for --intensity single_stream (single-concurrency decode/prefill baseline).",
+    )
     p_comp.add_argument("--concurrency-scale", type=float, default=None)
     p_comp.add_argument("--sample-scale", type=float, default=None)
     p_comp.add_argument("--overrides-json", default="", help="JSON mapping of atom_id or atom_id.stage_suffix overrides")

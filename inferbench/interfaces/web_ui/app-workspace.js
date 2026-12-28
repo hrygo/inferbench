@@ -16,6 +16,7 @@ const VIEW_META = {
 function initWorkspaceUi() {
   ui.healthPill = $("health-pill");
   ui.healthPillText = $("health-pill-text");
+  ui.healthPillLive = $("health-pill-live");
   ui.btnRefresh = $("btn-refresh");
   ui.btnOpenConnect = $("btn-open-connect");
   ui.connectScreen = $("connect-screen");
@@ -160,6 +161,11 @@ function syncSidebarRuntime(mode, title, sub) {
   ui.sidebarRuntimeCard.setAttribute("data-tooltip", title + (sub ? " · " + sub : ""));
 }
 
+function setHealthStatusText(text) {
+  if (ui.healthPillText) ui.healthPillText.textContent = text;
+  if (ui.healthPillLive && ui.healthPillLive.textContent !== text) ui.healthPillLive.textContent = text;
+}
+
 function renderHealthFromState() {
   if (!state.connected) { setHealthIdle("未连接"); return; }
   const h = state.health || {};
@@ -174,9 +180,9 @@ function renderHealthFromState() {
     ? (h.active_mirror_batch.bundle_label || h.active_mirror_batch.batch_id)
     : "待导入镜像";
   ui.healthPill.className = "status-pill " + (isOk ? "status-pill--ok" : "status-pill--fail");
-  ui.healthPillText.textContent = isOffline
+  setHealthStatusText(isOffline
     ? ("离线分析 · " + mirrorLabel)
-    : (isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知")));
+    : (isOk ? ("在线 · " + nodeCount + " 节点") : ("降级 · " + (h.status || "未知"))));
   if (isOffline) {
     syncSidebarRuntime("offline", "离线镜像模式", mirrorLabel);
   } else if (isOk) {
@@ -208,7 +214,7 @@ function renderHealthFromState() {
 
 function setHealthIdle(text) {
   ui.healthPill.className = "status-pill status-pill--idle";
-  ui.healthPillText.textContent = text;
+  setHealthStatusText(text);
   syncSidebarRuntime("idle", text, "等待接入控制面");
   if (ui.btnOpenConnect) {
     setBtnLabel(ui.btnOpenConnect, "连接");
@@ -227,7 +233,7 @@ function setHealthIdle(text) {
 
 function setHealthFailure(message) {
   ui.healthPill.className = "status-pill status-pill--fail";
-  ui.healthPillText.textContent = "连接异常";
+  setHealthStatusText("连接异常");
   ui.healthPill.title = message;
   syncSidebarRuntime("degraded", "连接异常", message || "控制面不可达");
 

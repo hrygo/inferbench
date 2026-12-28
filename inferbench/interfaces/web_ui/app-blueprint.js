@@ -220,6 +220,68 @@ function renderBlueprintSingleCard(entry, opts) {
     '</div></li>';
 }
 
+function blueprintParseBool(value) {
+  if (typeof value === "boolean") return value;
+  const text = String(value || "").trim().toLowerCase();
+  return text === "1" || text === "true" || text === "yes" || text === "on";
+}
+
+function blueprintIsColdStage(stage) {
+  const st = stage && typeof stage === "object" ? stage : {};
+  const extra = st.extra_params && typeof st.extra_params === "object" ? st.extra_params : {};
+  const phase = String(extra.phase || "").trim().toLowerCase();
+  if (phase === "warm") return false;
+  if (phase === "cold") return true;
+  if (Object.prototype.hasOwnProperty.call(extra, "is_cold")) return blueprintParseBool(extra.is_cold);
+  if (blueprintParseBool(extra.nocache)) return true;
+  const nameLow = String(st.stage_name || st.name || "").toLowerCase();
+  return nameLow.includes("cold") && !nameLow.includes("warm");
+}
+
+function blueprintStageAtomKey(stage) {
+  const st = stage && typeof stage === "object" ? stage : {};
+  const extra = st.extra_params && typeof st.extra_params === "object" ? st.extra_params : {};
+  const atomId = String(st.atom_id || extra.atom_id || "").trim();
+  return atomId || String(st.profile || "").trim();
+}
+
+function shouldShowBlueprintCleanup(policy, prevStage, currStage) {
+  const pol = policy && typeof policy === "object" ? policy : {};
+  const mode = String(pol.cache_cleanup_mode || "off").trim().toLowerCase();
+  if (!mode || mode === "off") return false;
+  const curr = currStage && typeof currStage === "object" ? currStage : {};
+  const currProf = String(curr.profile || "").trim();
+  if (currProf === "env_probe" || currProf === "cache_cleanup") return false;
+  const prev = prevStage && typeof prevStage === "object" ? prevStage : null;
+  if (prev && String(prev.profile || "").trim() === "cache_cleanup") return false;
+  if (mode === "between_stages") {
+    return Boolean(prev && String(prev.profile || "").trim() !== "env_probe");
+  }
+  if (mode === "between_atoms") {
+    if (!prev || String(prev.profile || "").trim() === "env_probe") return false;
+    return blueprintStageAtomKey(prev) !== blueprintStageAtomKey(curr);
+  }
+  if (mode === "before_cold_stage") {
+    return blueprintIsColdStage(curr);
+  }
+  return false;
+}
+
+function renderBlueprintCleanupDivider(policy) {
+  const pol = policy && typeof policy === "object" ? policy : {};
+  const mode = String(pol.cache_cleanup_mode || "off").trim().toLowerCase();
+  const modeLabels = {
+    between_atoms: "原子/臂切换间",
+    between_stages: "每阶段切换前",
+    before_cold_stage: "冷阶段前",
+  };
+  const parts = [modeLabels[mode] || mode];
+  if (String(pol.cache_cleanup_on_failure || "") === "fail_fast") parts.push("fail_fast");
+  const cd = Number(pol.cache_cleanup_cooldown_sec || 0);
+  if (cd > 0) parts.push("冷却 " + cd + "s");
+  return '<li class="bp-cleanup-divider"><span>⚡ 自动清理推理引擎缓存</span><em>' + esc(parts.join(" · ")) + '</em></li>';
+}
+
 function renderBlueprintGroupCard(group, opts) {
   const entries = group.entries || [];
   const first = entries[0];
@@ -240,7 +302,7 @@ function renderBlueprintGroupCard(group, opts) {
   ].filter(Boolean).join(" · ");
   const tuned = blueprintTunedTag(view, opts);
   const controls = blueprintAtomControls(view, opts);
-  const children = entries.map((entry) => {
+  const children = entries.map((entry, idx) => {
     const v = entry.view;
     const childUrls = blueprintUrlsForEntries([entry], opts.fallbackUrl);
     const childTooltip = blueprintStageTooltip(v, entry.seq) + (childUrls.length ? " · " + childUrls.join(", ") : "");
@@ -249,7 +311,10 @@ function renderBlueprintGroupCard(group, opts) {
     if (v.stageLabel) childMeta.push(v.rawName);
     if (opts.includeNode && v.nodeId) childMeta.push(v.nodeId);
     childMeta.push(blueprintParamText(v));
-    return '<li class="bp-child">' +
+    const divider = idx > 0 && shouldShowBlueprintCleanup(opts.cleanupPolicy, entries[idx - 1].stage, entry.stage)
+      ? renderBlueprintCleanupDivider(opts.cleanupPolicy)
+      : "";
+    return divider + '<li class="bp-child">' +
       '<span class="bp-seq bp-seq--sub">' + pad2(entry.seq) + '</span>' +
       '<div class="bp-body">' +
         '<div class="bp-child-row"><strong tabindex="0" title="' + esc(childTooltip) + '">' + esc(label) + '</strong>' +
@@ -277,13 +342,24 @@ function renderBlueprintGroupCard(group, opts) {
 function renderBlueprintGroupItems(groups, opts) {
   const options = opts || {};
   const seenAtoms = options.seenAtoms || new Set();
-  const renderOpts = Object.assign({}, options, { seenAtoms });
+  const prevStageRef = options.prevStageRef || { stage: null };
+  const renderOpts = Object.assign({}, options, { seenAtoms, prevStageRef });
   return (Array.isArray(groups) ? groups : []).map((group) => {
     const entries = group && Array.isArray(group.entries) ? group.entries : [];
     if (!entries.length) return "";
     if (entries.length === 1 || !group.atomTitle) {
-      return entries.map((entry) => renderBlueprintSingleCard(entry, renderOpts)).join("");
+      return entries.map((entry) => {
+        const divider = shouldShowBlueprintCleanup(renderOpts.cleanupPolicy, prevStageRef.stage, entry.stage)
+          ? renderBlueprintCleanupDivider(renderOpts.cleanupPolicy)
+          : "";
+        prevStageRef.stage = entry.stage;
+        return divider + renderBlueprintSingleCard(entry, renderOpts);
+      }).join("");
     }
-    return renderBlueprintGroupCard(group, renderOpts);
+    const divider = shouldShowBlueprintCleanup(renderOpts.cleanupPolicy, prevStageRef.stage, entries[0].stage)
+      ? renderBlueprintCleanupDivider(renderOpts.cleanupPolicy)
+      : "";
+    prevStageRef.stage = entries[entries.length - 1].stage;
+    return divider + renderBlueprintGroupCard(group, renderOpts);
   }).join("");
 }

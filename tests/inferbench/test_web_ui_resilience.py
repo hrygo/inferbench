@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -595,6 +596,87 @@ process.stdout.write("OK");
             ".obs-agg-summary",
         ):
             self.assertIn(token, css)
+
+    def test_study_more_popover_escapes_header_card_and_sits_above_stepper(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+
+        def _last_decl(rules: list[str], prop: str) -> str | None:
+            matches = [
+                match
+                for rule in rules
+                for match in re.finditer(rf"(?<![\w-]){prop}\s*:\s*([^;}}]+)", rule)
+            ]
+            return matches[-1].group(1).strip() if matches else None
+
+        header_rules = re.findall(r"\.study-header-card\s*\{([^}]*)\}", css)
+        self.assertTrue(header_rules, "study-header-card rules missing")
+        for rule in header_rules:
+            self.assertNotRegex(
+                rule,
+                r"overflow\s*:\s*hidden\b",
+                "study-header-card must never clip its popover with overflow: hidden",
+            )
+        self.assertEqual(
+            _last_decl(header_rules, "overflow"),
+            "visible",
+            "effective study-header-card overflow must stay visible",
+        )
+        self.assertEqual(
+            _last_decl(header_rules, "z-index"),
+            "5",
+            "study-header-card must reserve a stacking level above following cards",
+        )
+
+        empty_rules = re.findall(r"\.study-empty-hero\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(empty_rules, "overflow"),
+            "hidden",
+            "study-empty-hero keeps its own decorative clipping",
+        )
+
+        top_rules = re.findall(r"\.study-header-card\s*>\s*\.study-header-top\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(top_rules, "z-index"),
+            "2",
+            "dropdown parent must stack above .study-stepper",
+        )
+
+        popover_rules = re.findall(r"\.study-more-popover\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"position\s*:\s*absolute\b", rule)
+                and re.search(r"z-index\s*:\s*30\b", rule)
+                for rule in popover_rules
+            ),
+            "study-more-popover must be positioned and stack above the stepper",
+        )
+        self.assertTrue(
+            any(re.search(r"max-width\s*:\s*calc\(100vw\s*-\s*32px\)", rule) for rule in popover_rules),
+            "study-more-popover must not exceed the viewport on narrow screens",
+        )
+        self.assertTrue(
+            any(
+                re.search(r"\.study-more-menu\s*\{[^}]*position\s*:\s*static", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*left\s*:\s*0", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*right\s*:\s*0", block)
+                for block in re.findall(
+                    r"@media\s*\(max-width:\s*640px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css
+                )
+            ),
+            "narrow screens must anchor the popover to the full header width",
+        )
+
+        art_rules = re.findall(r"\.study-card-art\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"border-top-right-radius\s*:\s*inherit\b", rule)
+                and re.search(r"overflow\s*:\s*hidden\b", rule)
+                for rule in art_rules
+            ),
+            "decorative art must clip itself now that the header card no longer hides overflow",
+        )
+        self.assertEqual(_last_decl(art_rules, "max-width"), "100%")
+        self.assertEqual(_last_decl(art_rules, "max-height"), "100%")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_node_observe_filters_noise_and_aggregates_alerts(self) -> None:
@@ -1800,6 +1882,951 @@ vm.runInContext(js + "\n;globalThis.__offline = { loadOfflineStudies, offlineSta
         result = _run_node_harness(harness, _WEB_UI / "app-offline.js")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_create_service_dropdown_and_arm_label_readability(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+
+function makeEl(id) {
+  return { id, innerHTML: "", textContent: "", value: "", hidden: false, open: false,
+    dataset: {}, showModal() { this.open = true; }, close() { this.open = false; } };
+}
+const elements = {};
+for (const id of [
+  "create-study-dialog", "study-create-error", "sc-arms-list", "sc-service",
+  "study-tracks-container", "study-empty-state", "study-active-view",
+  "study-status-badge", "study-id-chip", "study-mode-chip", "study-title",
+  "study-meta-line", "study-kpis", "study-baseline-select", "study-waivers-list",
+  "study-raw-json",
+]) {
+  elements[id] = makeEl(id);
+}
+const servicesPayload = {
+  services: [
+    {
+      service_id: "svc_stale_0001",
+      display_name: "Qwen3-32B-Stale",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Qwen3-32B"],
+      member_node_ids: ["node-b"],
+      members: [{ node_id: "node-b", physical_device_indices: [0, 1] }],
+      status: "stale",
+    },
+    {
+      service_id: "svc_arch_0002",
+      display_name: "Archived-Model",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Archived-Model"],
+      member_node_ids: ["node-z"],
+      status: "archived",
+    },
+    {
+      service_id: "svc_noise_0003",
+      display_name: "unknown-cluster-1",
+      source: "discovered",
+      target_kind: "router",
+      models: [],
+      member_node_ids: ["node-x"],
+      status: "active",
+    },
+    {
+      service_id: "svc_pd_0004",
+      display_name: "DeepSeek-R1-Prod",
+      source: "discovered",
+      target_kind: "router",
+      architecture: "pd_disaggregated",
+      models: ["deepseek-r1-671b"],
+      member_node_ids: ["node-p1", "node-d1"],
+      members: [{ node_id: "node-p1", role: "prefill" }, { node_id: "node-d1", role: "decode" }],
+      entry_urls: ["http://203.0.113.10:8000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_dup_0005",
+      display_name: "Llama-3-70B",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Llama-3-70B"],
+      member_node_ids: ["node-a"],
+      members: [{ node_id: "node-a", physical_device_indices: [0, 1, 2, 3] }],
+      entry_urls: ["http://203.0.113.20:8000"],
+      status: "active",
+    },
+    {
+      service_id: "svc_dup_0006",
+      display_name: "Llama-3-70B",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Llama-3-70B"],
+      member_node_ids: ["node-a"],
+      members: [{ node_id: "node-a", physical_device_indices: [4, 5, 6, 7] }],
+      entry_urls: ["http://203.0.113.20:8001"],
+      status: "active",
+    },
+    {
+      service_id: "svc_gw_0007",
+      display_name: "External-GW",
+      source: "external_gateway",
+      target_kind: "gateway",
+      models: ["glm-5"],
+      entry_urls: ["https://api.example.invalid/v1"],
+      status: "active",
+    },
+    {
+      service_id: "svc_sameurl_0008",
+      display_name: "Shared-Proxy",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Shared-Proxy"],
+      member_node_ids: ["node-c"],
+      members: [{ node_id: "node-c", physical_device_indices: [0, 1] }],
+      entry_urls: ["http://203.0.113.30:8080"],
+      status: "active",
+    },
+    {
+      service_id: "svc_sameurl_0009",
+      display_name: "Shared-Proxy",
+      source: "discovered",
+      target_kind: "direct",
+      models: ["Shared-Proxy"],
+      member_node_ids: ["node-c"],
+      members: [{ node_id: "node-c", physical_device_indices: [2, 3] }],
+      entry_urls: ["http://203.0.113.30:8080"],
+      status: "active",
+    },
+  ],
+};
+const coldStudyBundle = {
+  study: { study_id: "STU-COLD", name: "Cold Study", status: "DRAFT", owner_name: "alice", topology_mode: "two_arm_ab" },
+  tracks: [{ track_id: "TRK-1", name: "exploration", seq_no: 1 }],
+  waves: [{ wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1 }],
+  arms: [{ arm_id: "ARM-1", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", service_id: "svc_pd_0004" }],
+};
+const fetchLog = [];
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set, Map,
+  encodeURIComponent, decodeURIComponent,
+  document: { getElementById: (id) => elements[id] || null, querySelectorAll: () => [] },
+  $: (id) => elements[id] || null,
+  fetchJson: async (url) => {
+    fetchLog.push(url);
+    if (url === "/v1/services") return servicesPayload;
+    if (url === "/v1/studies/STU-COLD") return coldStudyBundle;
+    return {};
+  },
+  state: { connected: true, currentUser: "alice", view: "studies" },
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p });
+}
+(async () => {
+  // 1. Cold-load of #studies detail should lazily fetch /v1/services and resolve arm service display_name.
+  await vm.runInContext('loadStudy("STU-COLD")', context);
+  if (!fetchLog.includes("/v1/services")) throw new Error("cold loadStudy did not fetch /v1/services");
+  const coldTracksHtml = elements["study-tracks-container"].innerHTML;
+  if (!coldTracksHtml.includes("服务: DeepSeek-R1-Prod") || !coldTracksHtml.includes('title="svc_pd_0004"')) {
+    throw new Error("cold-loaded arm card did not resolve service display name: " + coldTracksHtml);
+  }
+  // 2. When loadServices() completes while a study is displayed, arm cards re-render with resolved names.
+  vm.runInContext('studyUi.services = []; SVC_STATE.items = []; renderStudyTracks(studyUi.currentStudy);', context);
+  if (!elements["study-tracks-container"].innerHTML.includes("服务: svc_pd_0004")) {
+    throw new Error("expected raw fallback before loadServices()");
+  }
+  await vm.runInContext("loadServices()", context);
+  if (!elements["study-tracks-container"].innerHTML.includes("服务: DeepSeek-R1-Prod")) {
+    throw new Error("loadServices() did not refresh displayed study arm cards");
+  }
+  // 3. Create-study dialog service dropdown rendering, filtering, sorting, and disambiguation.
+  await vm.runInContext("openCreateStudyDialog()", context);
+  if (!elements["create-study-dialog"].open) throw new Error("dialog did not open");
+  const html = elements["sc-service"].innerHTML;
+  const opts = Array.from(html.matchAll(/<option value="([^"]*)">([^<]*)<\/option>/g)).map((m) => ({ value: m[1], label: m[2] }));
+  if (opts[0].value !== "" || opts[0].label !== "不限定 / 按臂指定") throw new Error("missing default empty option");
+  const values = opts.map((o) => o.value);
+  if (values.includes("svc_arch_0002")) throw new Error("archived service should be filtered");
+  if (values.includes("svc_noise_0003")) throw new Error("noise service should be filtered");
+  if (opts.length !== 8) throw new Error("unexpected option count: " + opts.length + " " + JSON.stringify(opts));
+  // Active services must come before stale services.
+  if (opts[opts.length - 1].value !== "svc_stale_0001") throw new Error("stale service should sort after active services");
+  if (!opts[opts.length - 1].label.includes("[已过期]")) throw new Error("stale service missing status tag: " + opts[opts.length - 1].label);
+  const pdOpt = opts.find((o) => o.value === "svc_pd_0004");
+  if (!pdOpt || !pdOpt.label.includes("DeepSeek-R1-Prod") || !pdOpt.label.includes("deepseek-r1-671b") || !pdOpt.label.includes("PD分离") || !pdOpt.label.includes("node-p1,node-d1")) {
+    throw new Error("PD service label not readable: " + JSON.stringify(pdOpt));
+  }
+  const dupA = opts.find((o) => o.value === "svc_dup_0005");
+  const dupB = opts.find((o) => o.value === "svc_dup_0006");
+  if (!dupA || !dupB || dupA.label === dupB.label || !dupA.label.includes("203.0.113.20:8000") || !dupB.label.includes("203.0.113.20:8001")) {
+    throw new Error("duplicate services were not disambiguated by entry URL: " + JSON.stringify([dupA, dupB]));
+  }
+  // Colliding entry URLs must preserve the URL hint AND append service_id.
+  const sameA = opts.find((o) => o.value === "svc_sameurl_0008");
+  const sameB = opts.find((o) => o.value === "svc_sameurl_0009");
+  if (
+    !sameA || !sameB || sameA.label === sameB.label
+    || !sameA.label.includes("203.0.113.30:8080") || !sameA.label.includes("svc_sameurl_0008")
+    || !sameB.label.includes("203.0.113.30:8080") || !sameB.label.includes("svc_sameurl_0009")
+  ) {
+    throw new Error("same-URL collision lost URL hint or service_id: " + JSON.stringify([sameA, sameB]));
+  }
+  const gwOpt = opts.find((o) => o.value === "svc_gw_0007");
+  if (!gwOpt || !gwOpt.label.includes("External-GW") || !gwOpt.label.includes("外部网关") || !gwOpt.label.includes("api.example.invalid/v1")) {
+    throw new Error("gateway service label not readable: " + JSON.stringify(gwOpt));
+  }
+  for (const o of opts.slice(1)) {
+    if (/^svc_[0-9a-z_]+$/i.test(o.label)) throw new Error("option still displays raw service_id: " + JSON.stringify(o));
+  }
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-services-helpers.js",
+            _WEB_UI / "app-services.js",
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+        # Also verify standalone app-studies.js fallback uses display_name (not raw service_id).
+        fallback_harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const sc = { innerHTML: "" };
+const dlg = { open: false, showModal() { this.open = true; } };
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Boolean, RegExp, Error, Set,
+  document: { querySelectorAll: () => [] },
+  $: (id) => (id === "create-study-dialog" ? dlg : (id === "sc-service" ? sc : null)),
+  fetchJson: async () => ({ services: [{ service_id: "svc_fb_001", display_name: "Fallback-Service" }] }),
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  vm.runInContext(fs.readFileSync(p, "utf8"), context, { filename: p });
+}
+(async () => {
+  await vm.runInContext("openCreateStudyDialog()", context);
+  if (!sc.innerHTML.includes('<option value="svc_fb_001">Fallback-Service</option>')) {
+    throw new Error("standalone fallback did not render display_name: " + sc.innerHTML);
+  }
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        fallback_result = _run_node_harness(
+            fallback_harness,
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(fallback_result.returncode, 0, fallback_result.stderr)
+        self.assertEqual(fallback_result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_json_imported_study_preflight_lists_all_arms(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+const elements = {};
+const calls = [];
+const preflightPosts = [];
+const yamlSource = JSON.stringify({
+  name: "JSON 导入正交实验",
+  topology_mode: "ofat_orthogonal",
+  suite_spec: { atoms: ["a"] },
+  tracks: [{ name: "exploration", waves: [{ wave_no: 1, arms: [
+    { label: "A0", role: "control" },
+    { label: "B1", role: "challenger" },
+    { label: "B2", role: "challenger" },
+    { label: "B3", role: "challenger" },
+  ] }] }],
+});
+const detailBundle = () => ({
+  study: { study_id: "STU-JSON-1", name: "JSON 导入正交实验", status: "DRAFT", topology_mode: "ofat_orthogonal",
+    owner_name: "admin", resource_version: 7 },
+  tracks: [{ track_id: "TRK-1", study_id: "STU-JSON-1", seq_no: 1, name: "exploration", track_kind: "exploration" }],
+  waves: [{ wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1, name: "Wave 1" }],
+  arms: [
+    { arm_id: "ARM-A0", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", status: "PENDING" },
+    { arm_id: "ARM-B1", wave_id: "WAV-1", seq_no: 2, label: "B1", role: "challenger", status: "PENDING" },
+    { arm_id: "ARM-B2", wave_id: "WAV-1", seq_no: 3, label: "B2", role: "challenger", status: "PENDING" },
+    { arm_id: "ARM-B3", wave_id: "WAV-1", seq_no: 4, label: "B3", role: "challenger", status: "PENDING" },
+  ],
+  arm_runs: [], waivers: [],
+});
+const makeEl = (id) => ({
+  id, innerHTML: "", textContent: "", hidden: false, value: "", checked: false, dataset: {}, style: {}, open: false,
+  addEventListener() {}, setAttribute() {}, getAttribute() { return null; },
+  querySelectorAll() { return []; }, querySelector() { return null; },
+  showModal() {}, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {} },
+});
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp,
+  state: { currentUser: "admin" },
+  isAdmin: () => true,
+  fetchJson: async (url, opts) => {
+    const method = (opts && opts.method) || "GET";
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    calls.push({ method, url, body, headers: (opts && opts.headers) || {} });
+    if (method === "POST" && url === "/v1/studies") {
+      check(body && body.tracks && body.tracks[0].waves[0].arms.length === 4, "JSON import was not parsed into tracks/waves/arms");
+      return { study: { study_id: "STU-JSON-1", name: body.name, status: "DRAFT", owner_name: "admin", resource_version: 7 } };
+    }
+    if (method === "GET" && url === "/v1/studies") {
+      return { studies: [{ study_id: "STU-JSON-1", name: "JSON 导入正交实验", status: "DRAFT", topology_mode: "ofat_orthogonal" }], count: 1 };
+    }
+    if (method === "GET" && url === "/v1/studies/STU-JSON-1") return detailBundle();
+    if (method === "POST" && url.startsWith("/v1/studies/STU-JSON-1/arms/B1/preflight")) {
+      preflightPosts.push({ url, body, headers: (opts && opts.headers) || {} });
+      return { ok: true, arm: "B1" };
+    }
+    if (method === "GET" && url.endsWith("/scorecard")) return { study_id: "STU-JSON-1", rows: [] };
+    throw new Error("unexpected fetch " + method + " " + url);
+  },
+  $: (id) => elements[id] || (elements[id] = makeEl(id)),
+  document: { querySelectorAll: () => [], getElementById: () => null },
+};
+vm.createContext(context);
+const sources = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+vm.runInContext(sources + "\n;globalThis.__study = { studyUi, submitCreateStudy, openStudyActionModal, studyRunAction, normalizeStudyBundle, studyCollectArms };", context);
+(async () => {
+  const api = context.__study;
+  api.studyUi.createMode = "yaml";
+  context.$("study-yaml").value = yamlSource;
+  await api.submitCreateStudy();
+  check(api.studyUi.current === "STU-JSON-1", "created study not selected");
+  const study = api.studyUi.currentStudy;
+  check(study && study.tracks.length === 1 && study.tracks[0].waves[0].arms.length === 4, "loadStudy dropped StudyBundle tracks/waves/arms");
+  check(elements["study-kpis"].innerHTML.includes("1 轨 · 4 臂"), "KPI did not show imported tracks/arms");
+  api.openStudyActionModal("preflight");
+  const fields = elements["study-action-fields"].innerHTML;
+  const selectMatch = fields.match(/<select name="arm">([\s\S]*?)<\/select>/);
+  check(!!selectMatch, "preflight modal missing arm select");
+  for (const label of ["A0", "B1", "B2", "B3"]) {
+    check(selectMatch[1].includes('value="' + label + '"'), "preflight arm select missing " + label + ": " + selectMatch[1]);
+  }
+  check(selectMatch[1].includes("A0 (control)") && selectMatch[1].includes("B1 (challenger)"), "arm role labels missing");
+  await api.studyRunAction("preflight", { arm: "B1", dry_run: true });
+  check(preflightPosts.length === 1, "preflight POST was not sent");
+  const post = preflightPosts[0];
+  check(post.url === "/v1/studies/STU-JSON-1/arms/B1/preflight?dry_run=true", "unexpected preflight url: " + post.url);
+  check(String(post.headers["If-Match"]) === "7", "If-Match version missing");
+  check(Array.isArray(post.body.node_ids) && post.body.node_ids.length === 0, "preflight body node_ids missing");
+  api.openStudyActionModal("preflight");
+  const fieldsAfter = elements["study-action-fields"].innerHTML;
+  for (const label of ["A0", "B1", "B2", "B3"]) check(fieldsAfter.includes('value="' + label + '"'), "post-action preflight select missing " + label);
+  const flatOnly = api.normalizeStudyBundle({ study: { study_id: "STU-FLAT", status: "DRAFT" },
+    waves: [{ wave_id: "WAV-F", track_id: "TRK-F", wave_no: 2 }],
+    arms: [{ label: "C0", role: "control", wave_id: "WAV-F" }, { label: "C1", role: "challenger", wave_id: "WAV-F" }] });
+  check(flatOnly.tracks.length === 0, "no synthetic track expected without tracks");
+  const collected = api.studyCollectArms(flatOnly);
+  check(collected.length === 2 && collected[0]._waveNo === 2 && collected[0]._track === "TRK-F", "flat arms fallback failed: " + JSON.stringify(collected));
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    def test_offline_container_reflow_and_overview_contrast_css_contracts(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        tokens = (_WEB_UI / "tokens.css").read_text(encoding="utf-8")
+
+        # #181: offline subtabs and CTA bar wrap intrinsically without overflowing containers.
+        subtabs_rule = re.search(r"\.offline-subtabs\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(subtabs_rule)
+        assert subtabs_rule is not None
+        self.assertIn("flex-wrap: wrap", subtabs_rule.group(1))
+        self.assertIn("max-width: 100%", subtabs_rule.group(1))
+
+        cta_rule = re.search(r"\.offline-cta-bar\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(cta_rule)
+        assert cta_rule is not None
+        self.assertIn("flex-wrap: wrap", cta_rule.group(1))
+        self.assertIn("max-width: 100%", cta_rule.group(1))
+        self.assertIn(".offline-cta-bar > .inline-feedback:empty { display: none; }", css)
+
+        # #182: overview pipeline step numbers and cyan recipe meta meet WCAG AA >= 4.5:1.
+        step_num_rule = re.search(r"\.pipeline-step-num\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(step_num_rule)
+        assert step_num_rule is not None
+        self.assertNotIn("opacity:", step_num_rule.group(1))
+        self.assertIn("color: var(--ink-tertiary)", step_num_rule.group(1))
+
+        self.assertRegex(
+            css,
+            r'\.quick-recipe-card\[data-recipe-tone="cyan"\]\s*\{[^}]*--recipe-text:\s*var\(--cyan-text\)',
+        )
+        self.assertRegex(
+            css,
+            r"\.quick-recipe-meta\s*>\s*span:last-child\s*\{[^}]*color:\s*var\(--recipe-text",
+        )
+
+        def _contrast(fg_hex: str, bg_hex: str) -> float:
+            def _lum(hx: str) -> float:
+                h = hx.lstrip("#")
+                ch = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+                lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+                return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+            l1, l2 = _lum(fg_hex), _lum(bg_hex)
+            hi, lo = max(l1, l2), min(l1, l2)
+            return (hi + 0.05) / (lo + 0.05)
+
+        def _resolve_var(block: str, name: str, root_block: str) -> str:
+            m = re.search(rf"{re.escape(name)}:\s*([^;]+);", block)
+            if not m:
+                m = re.search(rf"{re.escape(name)}:\s*([^;]+);", root_block)
+            self.assertIsNotNone(m, f"missing CSS token {name}")
+            assert m is not None
+            val = m.group(1).strip()
+            if val.startswith("var("):
+                inner = val[4 : val.index(")")].strip()
+                return _resolve_var(block, inner, root_block)
+            return val
+
+        dark_split = tokens.split('html[data-theme="dark"]', 1)
+        light_block, dark_block = dark_split[0], dark_split[1]
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(light_block, "--ink-tertiary", light_block), _resolve_var(light_block, "--surface-card", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(dark_block, "--ink-tertiary", light_block), _resolve_var(dark_block, "--surface-card", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(light_block, "--cyan-text", light_block), _resolve_var(light_block, "--surface-subtle", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(dark_block, "--cyan-text", light_block), _resolve_var(dark_block, "--surface-subtle", light_block)),
+            4.5,
+        )
+
+    def test_web_ui_aria_tablist_health_pill_and_offline_heading_semantics(self) -> None:
+        html = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+
+        # #183: Create Study dialog mode bar has valid tablist -> tab -> tabpanel ARIA semantics.
+        for mode, active in (("visual", True), ("yaml", False)):
+            tab_tag = re.search(rf'<button[^>]*id="study-create-tab-{mode}"[^>]*>', html)
+            self.assertIsNotNone(tab_tag, f"missing create-study tab {mode}")
+            assert tab_tag is not None
+            tag_str = tab_tag.group(0)
+            self.assertIn('role="tab"', tag_str)
+            self.assertIn(f'aria-controls="study-create-{mode}"', tag_str)
+            self.assertIn(f'aria-selected="{"true" if active else "false"}"', tag_str)
+            self.assertIn(f'tabindex="{"0" if active else "-1"}"', tag_str)
+            pane_tag = re.search(rf'<div[^>]*id="study-create-{mode}"[^>]*>', html)
+            self.assertIsNotNone(pane_tag, f"missing create-study panel {mode}")
+            assert pane_tag is not None
+            self.assertIn('role="tabpanel"', pane_tag.group(0))
+            self.assertIn(f'aria-labelledby="study-create-tab-{mode}"', pane_tag.group(0))
+
+        # #184: Study detail tabs have complete tab/tabpanel ARIA linkage and roving tabindex.
+        for tab_name, active in (("tracks", True), ("scorecard", False), ("events", False)):
+            tab_tag = re.search(rf'<button[^>]*id="study-tab-{tab_name}"[^>]*>', html)
+            self.assertIsNotNone(tab_tag, f"missing study detail tab {tab_name}")
+            assert tab_tag is not None
+            tag_str = tab_tag.group(0)
+            self.assertIn('role="tab"', tag_str)
+            self.assertIn(f'aria-controls="study-pane-{tab_name}"', tag_str)
+            self.assertIn(f'tabindex="{"0" if active else "-1"}"', tag_str)
+            pane_tag = re.search(rf'<div[^>]*id="study-pane-{tab_name}"[^>]*>', html)
+            self.assertIsNotNone(pane_tag, f"missing study detail pane {tab_name}")
+            assert pane_tag is not None
+            self.assertIn('role="tabpanel"', pane_tag.group(0))
+            self.assertIn(f'aria-labelledby="study-tab-{tab_name}"', pane_tag.group(0))
+
+        # #186: health-pill keeps native button role; sibling live region carries role="status".
+        pill_tag = re.search(r'<button[^>]*id="health-pill"[^>]*>', html)
+        self.assertIsNotNone(pill_tag)
+        assert pill_tag is not None
+        self.assertNotIn('role="status"', pill_tag.group(0))
+        self.assertNotIn("aria-live=", pill_tag.group(0))
+
+        live_tag = re.search(r'<span[^>]*id="health-pill-live"[^>]*>', html)
+        self.assertIsNotNone(live_tag)
+        assert live_tag is not None
+        self.assertIn('role="status"', live_tag.group(0))
+        self.assertIn('aria-live="polite"', live_tag.group(0))
+        self.assertIn("visually-hidden", live_tag.group(0))
+
+        # #186: offline view does not jump directly from h1 to h3.
+        offline_start = html.index('id="view-offline"')
+        offline_end = html.index('</section>', offline_start)
+        offline_html = html[offline_start:offline_end]
+        self.assertIn("<h2>导出范围与默认约定</h2>", offline_html)
+        self.assertNotIn("<h3>导出范围与默认约定</h3>", offline_html)
+        history_start = offline_html.index('data-offline-pane="history"')
+        history_html = offline_html[history_start:]
+        first_h2 = history_html.find("<h2")
+        first_h3 = history_html.find("<h3")
+        self.assertGreaterEqual(first_h2, 0)
+        self.assertLess(first_h2, first_h3)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_tablist_keyboard_dialog_focus_trap_and_health_live_sync(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+class FakeElement {
+  constructor(tag, id, attrs) {
+    this.nodeType = 1;
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id || "";
+    this.attrs = Object.assign({}, attrs || {});
+    this.dataset = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.value = "";
+    this.textContent = "";
+    this.innerHTML = "";
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.classes = new Set();
+    this.classList = {
+      toggle: (cls, on) => { const flag = on === undefined ? !this.classes.has(cls) : Boolean(on); if (flag) this.classes.add(cls); else this.classes.delete(cls); },
+      add: (cls) => this.classes.add(cls),
+      remove: (cls) => this.classes.delete(cls),
+      contains: (cls) => this.classes.has(cls),
+    };
+  }
+  get tabIndex() { return this.hasAttribute("tabindex") ? Number(this.getAttribute("tabindex")) : 0; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatch(ev, payload) { (this.listeners[ev] || []).forEach((fn) => fn(payload)); }
+  click() { this.dispatch("click", { target: this }); }
+  focus() { doc.activeElement = this; }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  matches(sel) {
+    if (sel === ":disabled") return this.disabled;
+    if (sel === '[role="tab"]') return this.getAttribute("role") === "tab";
+    if (sel === '[role="tablist"]') return this.getAttribute("role") === "tablist";
+    if (sel === "[hidden], [inert]") return this.hidden || this.hasAttribute("inert");
+    if (sel === "[hidden]") return this.hidden;
+    if (sel === "[data-study-tab]") return Boolean(this.dataset.studyTab);
+    if (sel === "details:not([open])") return this.tagName === "DETAILS" && !this.open;
+    if (sel === "dialog[open]") return this.tagName === "DIALOG" && this.open;
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel.split(",").some((part) => cur.matches(part.trim()))) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (sel === '[role="tab"]' && ch.getAttribute("role") === "tab") out.push(ch);
+        else if (sel === "[data-study-tab]" && ch.dataset.studyTab) out.push(ch);
+        else if (sel === "[data-study-pane]" && ch.dataset.studyPane) out.push(ch);
+        else if (sel.includes("button") && ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY"].includes(ch.tagName)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  getBoundingClientRect() { return this.hidden ? { width: 0, height: 0 } : { width: 80, height: 32 }; }
+  compareDocumentPosition(other) {
+    const order = [];
+    const walk = (n) => { order.push(n); n.children.forEach(walk); };
+    walk(root);
+    const a = order.indexOf(this), b = order.indexOf(other);
+    return a < b ? 4 : (a > b ? 2 : 0);
+  }
+}
+
+const root = new FakeElement("BODY", "body");
+const docListeners = {};
+const byId = {};
+const reg = (el) => { if (el.id) byId[el.id] = el; return el; };
+
+const viewStudies = reg(new FakeElement("SECTION", "view-studies"));
+const tablist = reg(new FakeElement("DIV", "study-tabbar", { role: "tablist" }));
+const tabTracks = reg(new FakeElement("BUTTON", "study-tab-tracks", { role: "tab", "aria-selected": "true", tabindex: "0" }));
+const tabScore = reg(new FakeElement("BUTTON", "study-tab-scorecard", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+const tabEvents = reg(new FakeElement("BUTTON", "study-tab-events", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+tabTracks.dataset.studyTab = "tracks";
+tabScore.dataset.studyTab = "scorecard";
+tabEvents.dataset.studyTab = "events";
+const paneTracks = reg(new FakeElement("DIV", "study-pane-tracks", { role: "tabpanel" }));
+const paneScore = reg(new FakeElement("DIV", "study-pane-scorecard", { role: "tabpanel" })); paneScore.hidden = true;
+const paneEvents = reg(new FakeElement("DIV", "study-pane-events", { role: "tabpanel" })); paneEvents.hidden = true;
+paneTracks.dataset.studyPane = "tracks";
+paneScore.dataset.studyPane = "scorecard";
+paneEvents.dataset.studyPane = "events";
+const clickedTabs = [];
+[tabTracks, tabScore, tabEvents].forEach((t) => {
+  tablist.appendChild(t);
+  t.addEventListener("click", () => {
+    clickedTabs.push(t.dataset.studyTab);
+    viewStudies.dispatch("click", { target: t });
+  });
+});
+viewStudies.appendChild(tablist);
+[paneTracks, paneScore, paneEvents].forEach((p) => viewStudies.appendChild(p));
+root.appendChild(viewStudies);
+
+const dlg = reg(new FakeElement("DIALOG", "create-study-dialog"));
+dlg.open = true;
+const bFirst = reg(new FakeElement("BUTTON", "dlg-close"));
+const bHidden = reg(new FakeElement("BUTTON", "dlg-hidden")); bHidden.hidden = true;
+const bDisabled = reg(new FakeElement("BUTTON", "dlg-disabled")); bDisabled.disabled = true;
+const closedDetails = reg(new FakeElement("DETAILS", "dlg-details")); closedDetails.open = false;
+const bInsideClosed = reg(new FakeElement("BUTTON", "dlg-inside-closed"));
+closedDetails.appendChild(bInsideClosed);
+const bLast = reg(new FakeElement("BUTTON", "dlg-submit"));
+[bFirst, bHidden, bDisabled, closedDetails, bLast].forEach((el) => dlg.appendChild(el));
+root.appendChild(dlg);
+
+const modeVisual = reg(new FakeElement("BUTTON", "study-create-tab-visual", { role: "tab", "aria-selected": "true", tabindex: "0" }));
+modeVisual.dataset.createMode = "visual";
+const modeYaml = reg(new FakeElement("BUTTON", "study-create-tab-yaml", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+modeYaml.dataset.createMode = "yaml";
+const panelVisual = reg(new FakeElement("DIV", "study-create-visual"));
+const panelYaml = reg(new FakeElement("DIV", "study-create-yaml")); panelYaml.hidden = true;
+const yamlEditor = reg(new FakeElement("TEXTAREA", "study-yaml"));
+
+const healthPill = reg(new FakeElement("BUTTON", "health-pill"));
+const healthText = reg(new FakeElement("SPAN", "health-pill-text"));
+const healthLive = reg(new FakeElement("SPAN", "health-pill-live", { role: "status", "aria-live": "polite" }));
+const diagStatus = reg(new FakeElement("DD", "diagnostics-status"));
+const diagVer = reg(new FakeElement("DD", "diagnostics-version"));
+const diagProto = reg(new FakeElement("DD", "diagnostics-protocol"));
+const diagCounts = reg(new FakeElement("DD", "diagnostics-counts"));
+
+let extraOpenDialogs = [];
+const doc = {
+  body: root,
+  documentElement: { dataset: {} },
+  activeElement: root,
+  getElementById: (id) => byId[id] || null,
+  querySelector: (sel) => (sel === "dialog[open]" && dlg.open ? dlg : null),
+  querySelectorAll: (sel) => {
+    if (sel === "dialog[open]") return (dlg.open ? [dlg] : []).concat(extraOpenDialogs.filter((d) => d.open));
+    if (sel === "[data-create-mode]") return [modeVisual, modeYaml];
+    return [];
+  },
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+};
+const fireKey = (target, key, extra) => {
+  let prevented = false;
+  const ev = Object.assign({ target, key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { prevented = true; } }, extra || {});
+  (docListeners.keydown || []).forEach((fn) => fn(ev));
+  return prevented;
+};
+
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Set, Map, RegExp, Error,
+  Element: FakeElement,
+  document: doc,
+  state: { connected: true, health: { status: "ok", version: "2.1.0", protocol_version: "1.0", node_count: 2 }, nodes: [], experiments: [] },
+  ui: { healthPill, healthPillText: healthText, healthPillLive: healthLive, diagnosticsStatus: diagStatus, diagnosticsVersion: diagVer, diagnosticsProtocol: diagProto, diagnosticsCounts: diagCounts },
+  $: (id) => byId[id] || null,
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+  setTimeout, clearTimeout,
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  const src = fs.readFileSync(p, "utf8");
+  const patched = p.endsWith("app.js") ? src.replace('if (typeof document !== "undefined" && typeof ui !== "undefined") init();', "") : src;
+  vm.runInContext(patched, context, { filename: p });
+}
+
+// 1. Test wireStudiesEvents + wireTablistKeyboard (ArrowRight, ArrowLeft, Home, End wrap & roving tabindex)
+vm.runInContext("wireStudiesEvents();", context);
+context.__appA11yTest.wireTablistKeyboard();
+tabTracks.focus();
+check(fireKey(tabTracks, "ArrowRight") === true, "ArrowRight did not preventDefault");
+check(doc.activeElement === tabScore && tabScore.getAttribute("aria-selected") === "true" && tabScore.getAttribute("tabindex") === "0" && tabTracks.getAttribute("tabindex") === "-1" && paneScore.hidden === false && paneTracks.hidden === true, "ArrowRight did not move to scorecard");
+check(fireKey(tabScore, "End") === true && doc.activeElement === tabEvents && paneEvents.hidden === false, "End did not move to last tab");
+check(fireKey(tabEvents, "ArrowRight") === true && doc.activeElement === tabTracks && paneTracks.hidden === false, "ArrowRight did not wrap to first tab");
+check(fireKey(tabTracks, "ArrowLeft") === true && doc.activeElement === tabEvents && paneEvents.hidden === false, "ArrowLeft did not wrap to last tab");
+check(fireKey(tabEvents, "Home") === true && doc.activeElement === tabTracks && paneTracks.hidden === false, "Home did not move to first tab");
+check(clickedTabs.join(",") === "scorecard,events,tracks,events,tracks", "unexpected click sequence: " + clickedTabs.join(","));
+
+// 2. Test setCreateMode roving tabindex + panel toggle
+vm.runInContext('setCreateMode("yaml");', context);
+check(modeYaml.getAttribute("aria-selected") === "true" && modeYaml.getAttribute("tabindex") === "0", "yaml tab not activated");
+check(modeVisual.getAttribute("aria-selected") === "false" && modeVisual.getAttribute("tabindex") === "-1", "visual tab tabindex not -1");
+check(panelYaml.hidden === false && panelVisual.hidden === true && yamlEditor.value.length > 20, "yaml panel or content not synced");
+
+// 3. Test wireDialogFocusTrap (forward wrap, reverse wrap, escaped focus recovery, skip hidden/disabled/closed-details)
+context.__appA11yTest.wireDialogFocusTrap();
+const tabbables = context.__appA11yTest.getDialogTabbables(dlg);
+check(tabbables.length === 2 && tabbables[0] === bFirst && tabbables[1] === bLast, "unexpected tabbables: " + tabbables.map((x) => x.id));
+bLast.focus();
+check(fireKey(bLast, "Tab") === true && doc.activeElement === bFirst, "Tab at last element did not wrap to first");
+bFirst.focus();
+check(fireKey(bFirst, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "Shift+Tab at first element did not wrap to last");
+doc.activeElement = root;
+check(fireKey(root, "Tab") === true && doc.activeElement === bFirst, "Tab from outside dialog did not recover to first");
+doc.activeElement = root;
+check(fireKey(root, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "Shift+Tab from outside dialog did not recover to last");
+
+// 4. Test health-pill live region sync across ok / idle / failure states
+vm.runInContext('renderHealthFromState();', context);
+check(healthText.textContent === "在线 · 2 节点" && healthLive.textContent === "在线 · 2 节点", "health live region not synced on ok: " + healthLive.textContent);
+vm.runInContext('setHealthIdle("未连接");', context);
+check(healthLive.textContent === "未连接", "health live region not synced on idle");
+vm.runInContext('setHealthFailure("timeout");', context);
+check(healthLive.textContent === "连接异常", "health live region not synced on failure");
+
+// 5. Test wireTablistKeyboard preserves focus when click() re-renders tablist (detaches clicked tab)
+const rerenderList = reg(new FakeElement("DIV", "rerender-tabs", { role: "tablist" }));
+let rerenderGen = 0;
+let rerenderSelected = "all";
+const mountRerenderTabs = () => {
+  rerenderGen += 1;
+  rerenderList.children.forEach((old) => { old.parentElement = null; });
+  rerenderList.children = [];
+  ["all", "throughput"].forEach((key) => {
+    const active = key === rerenderSelected;
+    const btn = new FakeElement("BUTTON", `rr-${rerenderGen}-${key}`, {
+      role: "tab",
+      "aria-selected": active ? "true" : "false",
+      tabindex: active ? "0" : "-1",
+    });
+    btn.addEventListener("click", () => {
+      rerenderSelected = key;
+      mountRerenderTabs();
+    });
+    rerenderList.appendChild(btn);
+  });
+};
+root.appendChild(rerenderList);
+mountRerenderTabs();
+const oldFirst = rerenderList.children[0];
+const oldSecond = rerenderList.children[1];
+oldFirst.focus();
+check(fireKey(oldFirst, "ArrowRight") === true, "rerender tablist ArrowRight did not preventDefault");
+const freshSecond = rerenderList.children[1];
+check(freshSecond !== oldSecond && rerenderList.contains(freshSecond), "rerender tablist did not replace tab nodes");
+check(doc.activeElement === freshSecond, "rerender tablist lost focus to " + (doc.activeElement && doc.activeElement.id));
+check(freshSecond.getAttribute("tabindex") === "0" && rerenderList.children[0].getAttribute("tabindex") === "-1", "rerender tablist roving tabindex not synced");
+
+// 6. Test wireDialogFocusTrap prefers the open dialog containing activeElement over DOM-last dialog
+const dlgLater = reg(new FakeElement("DIALOG", "later-open-dialog"));
+dlgLater.open = true;
+const laterBtn = reg(new FakeElement("BUTTON", "later-btn"));
+dlgLater.appendChild(laterBtn);
+root.appendChild(dlgLater);
+extraOpenDialogs = [dlgLater];
+bLast.focus();
+check(fireKey(bLast, "Tab") === true && doc.activeElement === bFirst, "stacked dialogs Tab did not stay in focused earlier dialog");
+bFirst.focus();
+check(fireKey(bFirst, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "stacked dialogs Shift+Tab did not stay in focused earlier dialog");
+extraOpenDialogs = [];
+dlgLater.open = false;
+
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-workspace.js",
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+            _WEB_UI / "app.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_cache_cleanup_policy_blueprint_runs_and_services_button(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+const files = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const context = {
+  console, Number, Math, String, Array, Object, Set, Map, JSON, RegExp, Date, encodeURIComponent,
+  esc: (v) => String(v === null || v === undefined ? "" : v).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;"),
+  iconSvg: () => "",
+  formatDuration: (s) => (s || 0) + "s",
+  formatNumber: (v) => String(v),
+  pad2: (n) => String(n).padStart(2, "0"),
+  parseBoundedInt: (el, d, min, max) => {
+    const n = el && el.value !== "" ? parseInt(el.value, 10) : d;
+    return Number.isFinite(n) ? Math.max(min, Math.min(max, n)) : d;
+  },
+  parseOptionalBoundedNumber: () => null,
+  DEFAULT_EXECUTION_POLICY: { failure_policy: "fail_fast", max_stage_retries: 1, transient_retry_max: 2, circuit_breaker_threshold: 10, warmup_requests: 0, worker_processes: 1 },
+  INTENSITY_SCALES: { balanced: 1.0 },
+  SOAK_DUR_LABELS: {},
+  STAGE_METRICS: [],
+  catalogCache: { atoms: [], recipes: [] },
+  state: { nodes: [], atomOverrides: {}, selectedNode: "", loadMode: "remote" },
+  SVC_STATE: { items: [{ service_id: "svc-1", display_name: "Svc 1", source: "composite", target_kind: "direct", entry_urls: ["http://203.0.113.10:8000"], models: ["m1"], members: [], status: "online" }], filter: "all", loaded: true },
+  ui: {
+    polCacheCleanupMode: { value: "off" },
+    polCacheCleanupFailure: { value: "fail_fast" },
+    polCacheCleanupVerify: { checked: false },
+    polCacheCleanupCooldown: { value: "0" },
+  },
+  isAdmin: () => false,
+  formatBoundedList: (arr) => ({ text: arr.join(", "), fullText: arr.join(", ") }),
+  cleanCatalogTitle: (t) => String(t || ""),
+  renderErrorCallout: () => "",
+  parseErrorEnvelope: () => null,
+  renderStageGateChecks: () => "",
+  runStageDisplayForCard: (s) => ({ title: s.stage_name, rawName: s.stage_name, renamed: false, tooltip: "" }),
+  runStageTitleHtml: (d) => d.title,
+  detailStageKey: (s, i) => "st:" + (s.stage_name || i),
+  expBadge: (s) => "<span>" + s + "</span>",
+  formatStageMetric: (k, v) => String(v),
+  findPlanStage: () => null,
+  gateTone: () => "completed",
+  document: { getElementById: () => null, querySelectorAll: () => [] },
+};
+vm.createContext(context);
+vm.runInContext(
+  files + "\n;globalThis.__cc = { readExecutionPolicy, groupBlueprintStages, renderBlueprintGroupItems, shouldShowBlueprintCleanup, buildRunDetailStageCards, renderCacheCleanupBar };",
+  context,
+);
+const cc = context.__cc;
+
+// 1) readExecutionPolicy keeps fail_fast & verify_metrics=false even when mode=off and cooldown=0.
+const pol = cc.readExecutionPolicy();
+check(pol.cache_cleanup_mode === "off", "expected mode=off");
+check(pol.cache_cleanup_on_failure === "fail_fast", "fail_fast dropped when mode=off");
+check(pol.cache_cleanup_verify_metrics === false, "verify_metrics=false dropped when mode=off");
+
+// 2) Blueprint dividers for between_atoms / between_stages / before_cold_stage, and dedup after explicit cache_cleanup.
+const s1 = { seq_no: 1, stage_name: "01_smoke", atom_id: "baseline_smoke", atom_title: "Smoke", profile: "smoke", engine: "httpx" };
+const s2 = { seq_no: 2, stage_name: "02_cold", atom_id: "prefix_cold_warm_pair", atom_title: "ColdWarm", profile: "prefix_cold", engine: "httpx", extra_params: { phase: "cold" } };
+const s3 = { seq_no: 3, stage_name: "03_warm", atom_id: "prefix_cold_warm_pair", atom_title: "ColdWarm", profile: "prefix_warm", engine: "httpx", extra_params: { phase: "warm" } };
+const sClean = { seq_no: 2, stage_name: "02_cache_cleanup", atom_id: "cache_cleanup", atom_title: "Cleanup", profile: "cache_cleanup", engine: "httpx" };
+
+const gAtoms = cc.groupBlueprintStages([s1, s2, s3], new Map());
+const htmlAtoms = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "between_atoms", cache_cleanup_cooldown_sec: 5 }, prevStageRef: { stage: null } });
+check((htmlAtoms.match(/bp-cleanup-divider/g) || []).length === 1, "between_atoms should emit 1 divider: " + htmlAtoms);
+
+const htmlStages = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "between_stages" }, prevStageRef: { stage: null } });
+check((htmlStages.match(/bp-cleanup-divider/g) || []).length === 2, "between_stages should emit 2 dividers: " + htmlStages);
+
+const htmlCold = cc.renderBlueprintGroupItems(gAtoms, { cleanupPolicy: { cache_cleanup_mode: "before_cold_stage" }, prevStageRef: { stage: null } });
+check((htmlCold.match(/bp-cleanup-divider/g) || []).length === 1, "before_cold_stage should emit 1 divider: " + htmlCold);
+
+check(!cc.shouldShowBlueprintCleanup({ cache_cleanup_mode: "between_atoms" }, sClean, s2), "must skip auto-cleanup right after explicit cache_cleanup atom");
+
+// 3) buildRunDetailStageCards yields separate single-root data-stage-key cards and trailing failed cleanup bars.
+const cards = cc.buildRunDetailStageCards(
+  [{ stage_name: "01_smoke", status: "COMPLETED", seq_no: 1 }],
+  [],
+  { ttft: 0, tps: 0 },
+  { cache_cleanups: [{ trigger: "between_atoms", status: "failed", before_stage: "02_cold", total_duration_sec: 0.5, results: [] }] },
+  false,
+);
+check(cards.length === 2, "expected stage card + trailing cleanup card, got " + cards.length);
+check(cards[0].key === "1|01_smoke", "first card should be stage 01_smoke, got " + cards[0].key);
+check(cards[1].key === "cleanup:0" && cards[1].html.includes('data-stage-key="cleanup:0"'), "second card should be standalone cleanup bar with data-stage-key");
+
+const emptyStageCards = cc.buildRunDetailStageCards(
+  [],
+  [],
+  { ttft: 0, tps: 0 },
+  { cache_cleanups: [{ trigger: "before_cold_stage", status: "failed", before_stage: "01_cold", total_duration_sec: 0.2, results: [] }] },
+  false,
+);
+check(emptyStageCards.length === 1 && emptyStageCards[0].html.includes("01_cold"), "failed cleanup before stage 0 should still render");
+
+// 4) app-services.js includes flush-cache action button.
+const svcSrc = fs.readFileSync(process.argv[process.argv.length - 1], "utf8");
+check(svcSrc.includes("data-svc-flush-cache="), "app-services.js missing data-svc-flush-cache button");
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-blueprint.js",
+            _WEB_UI / "app-compose-helpers.js",
+            _WEB_UI / "app-runs-helpers.js",
+            _WEB_UI / "app-services.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    def test_study_status_pill_flex_shrink_centering_and_truncation_css_contracts(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+
+        def _rule_body(selector_pattern: str) -> str:
+            m = re.search(rf"^{selector_pattern}\s*\{{([^}}]+)\}}", css, re.MULTILINE)
+            self.assertIsNotNone(m, f"missing CSS rule for {selector_pattern}")
+            assert m is not None
+            return m.group(1)
+
+        pill = _rule_body(r"\.status-pill")
+        self.assertIn("flex-shrink: 0", pill)
+        self.assertIn("justify-content: center", pill)
+        self.assertIn("align-items: center", pill)
+
+        pill_text = _rule_body(r"\.status-pill \.status-text")
+        for decl in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, pill_text)
+
+        item = _rule_body(r"\.study-list-item")
+        self.assertIn("min-width: 0", item)
+
+        item_top = _rule_body(r"\.study-list-item-top")
+        self.assertIn("width: 100%", item_top)
+        self.assertIn("min-width: 0", item_top)
+
+        item_name = _rule_body(r"\.study-list-item-name")
+        for decl in ("flex: 1 1 auto", "min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, item_name)
+
+        compact_pill = _rule_body(r"\.study-list-item-top \.status-pill")
+        self.assertIn("min-height: 24px", compact_pill)
+        self.assertIn("padding: 0 var(--space-2)", compact_pill)
+
+        arm_top = _rule_body(r"\.study-arm-top")
+        self.assertIn("width: 100%", arm_top)
+        self.assertIn("min-width: 0", arm_top)
+
+        arm_label = _rule_body(r"\.study-arm-label")
+        self.assertIn("min-width: 0", arm_label)
+        self.assertIn("flex: 1 1 auto", arm_label)
+        self.assertIn("flex-wrap: wrap", arm_label)
+
+        arm_name = _rule_body(r"\.study-arm-label > span:first-child")
+        for decl in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, arm_name)
+
+        gate_head = _rule_body(r"\.study-gate-head")
+        self.assertIn("min-width: 0", gate_head)
+
+        gate_copy = _rule_body(r"\.study-gate-head > div")
+        self.assertIn("min-width: 0", gate_copy)
 
 
 if __name__ == "__main__":

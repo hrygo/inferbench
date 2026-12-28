@@ -90,13 +90,120 @@ function wireKeyboardShortcuts() {
   document.addEventListener("keydown", (ev) => {
     if ((ev.metaKey || ev.ctrlKey) && ev.key.toLowerCase() === "k") {
       if (!state.connected) return;
-      const observeDialog = $("node-observe-dialog");
-      const usersDialog = $("users-dialog");
-      if (ui.addNodeDialog.open || ui.actionDialog.open || ui.detailPanel.open || ui.nodeDeleteDialog.open || (observeDialog && observeDialog.open) || (usersDialog && usersDialog.open)) return;
+      if (document.querySelector("dialog[open]")) return;
       ev.preventDefault();
       setView("runs", { preserveScroll: true });
       ui.expSearch.focus({ preventScroll: true });
       ui.expSearch.select();
+    }
+  });
+}
+
+function wireTablistKeyboard() {
+  document.addEventListener("keydown", (ev) => {
+    if (!["ArrowRight", "ArrowLeft", "Home", "End"].includes(ev.key) || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    const tab = ev.target instanceof Element ? ev.target.closest('[role="tab"]') : null;
+    const list = tab ? tab.closest('[role="tablist"]') : null;
+    if (!tab || !list) return;
+    const tabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((el) => !el.disabled && !el.hidden && !(typeof el.closest === "function" && el.closest("[hidden]")));
+    const idx = tabs.indexOf(tab);
+    if (idx < 0 || tabs.length < 2) return;
+    let nextIdx = idx;
+    if (ev.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+    else if (ev.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+    else if (ev.key === "Home") nextIdx = 0;
+    else if (ev.key === "End") nextIdx = tabs.length - 1;
+    ev.preventDefault();
+    const nextTab = tabs[nextIdx];
+    const useRoving = tabs.some((el) => typeof el.hasAttribute === "function" && el.hasAttribute("tabindex"));
+    if (useRoving) {
+      tabs.forEach((el) => el.setAttribute("tabindex", el === nextTab ? "0" : "-1"));
+    }
+    if (typeof nextTab.click === "function") nextTab.click();
+    let focusTarget = nextTab;
+    const detached = nextTab.isConnected === false || (typeof list.contains === "function" && !list.contains(nextTab));
+    if (detached) {
+      const freshTabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((el) => !el.disabled && !el.hidden && !(typeof el.closest === "function" && el.closest("[hidden]")));
+      focusTarget = freshTabs.find((el) => typeof el.getAttribute === "function" && el.getAttribute("aria-selected") === "true") || freshTabs[nextIdx] || null;
+      if (useRoving && focusTarget) {
+        freshTabs.forEach((el) => el.setAttribute("tabindex", el === focusTarget ? "0" : "-1"));
+      }
+    }
+    if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
+  });
+}
+
+function isDialogElementTabbable(el, dlg) {
+  if (!el || el.disabled || (typeof el.matches === "function" && el.matches(":disabled"))) return false;
+  if (el.tagName === "INPUT" && String(el.type || "").toLowerCase() === "hidden") return false;
+  const ti = typeof el.tabIndex === "number" ? el.tabIndex : Number((typeof el.getAttribute === "function" && el.getAttribute("tabindex")) || 0);
+  if (ti < 0) return false;
+  if (typeof el.closest === "function") {
+    if (el.closest("[hidden], [inert]")) return false;
+    const closedDetails = el.closest("details:not([open])");
+    if (closedDetails && (!dlg.contains || dlg.contains(closedDetails))) {
+      const summary = typeof closedDetails.querySelector === "function" ? closedDetails.querySelector(":scope > summary") : null;
+      if (el !== summary && !(summary && typeof summary.contains === "function" && summary.contains(el))) return false;
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.getComputedStyle === "function") {
+    let cur = el;
+    while (cur && cur !== dlg && cur.nodeType === 1) {
+      const cs = window.getComputedStyle(cur);
+      if (cs.display === "none" || cs.visibility === "hidden") return false;
+      cur = cur.parentElement;
+    }
+  }
+  if (typeof el.getBoundingClientRect === "function") {
+    const r = el.getBoundingClientRect();
+    if (r.width <= 0 && r.height <= 0) return false;
+  }
+  if (el.tagName === "INPUT" && String(el.type || "").toLowerCase() === "radio" && el.name) {
+    const scope = el.form || dlg;
+    if (scope && typeof scope.querySelectorAll === "function") {
+      const checked = Array.from(scope.querySelectorAll('input[type="radio"]')).find((r) => r.name === el.name && r.checked && !r.disabled);
+      if (checked && checked !== el) return false;
+    }
+  }
+  return true;
+}
+
+function getDialogTabbables(dlg) {
+  if (!dlg || typeof dlg.querySelectorAll !== "function") return [];
+  const raw = Array.from(dlg.querySelectorAll("a[href], button, input, select, textarea, summary, [tabindex]"));
+  return raw.filter((el) => isDialogElementTabbable(el, dlg));
+}
+
+function wireDialogFocusTrap() {
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Tab" || ev.altKey || ev.ctrlKey || ev.metaKey) return;
+    const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
+    if (!openDialogs.length) return;
+    const active = document.activeElement;
+    const activeDlg = active instanceof Element && typeof active.closest === "function" ? active.closest("dialog[open]") : null;
+    const dlg = (activeDlg && openDialogs.includes(activeDlg)) ? activeDlg : openDialogs[openDialogs.length - 1];
+    const tabbables = getDialogTabbables(dlg);
+    if (!tabbables.length) {
+      ev.preventDefault();
+      if (typeof dlg.focus === "function") dlg.focus();
+      return;
+    }
+    const first = tabbables[0];
+    const last = tabbables[tabbables.length - 1];
+    const inside = Boolean(active && typeof dlg.contains === "function" && dlg.contains(active));
+    if (!inside) {
+      ev.preventDefault();
+      (ev.shiftKey ? last : first).focus();
+      return;
+    }
+    if (ev.shiftKey) {
+      if (active === first || active === dlg || (!tabbables.includes(active) && typeof first.compareDocumentPosition === "function" && !(first.compareDocumentPosition(active) & 4))) {
+        ev.preventDefault();
+        last.focus();
+      }
+    } else if (active === last || (active !== dlg && !tabbables.includes(active) && typeof active.compareDocumentPosition === "function" && !(active.compareDocumentPosition(last) & 4))) {
+      ev.preventDefault();
+      first.focus();
     }
   });
 }
@@ -136,6 +243,8 @@ function init() {
   wireActivityEvents();
   if (typeof wireStudiesEvents === "function") wireStudiesEvents();
   wireKeyboardShortcuts();
+  wireTablistKeyboard();
+  wireDialogFocusTrap();
   if (typeof wireLiveRefreshVisibility === "function") wireLiveRefreshVisibility();
   window.addEventListener("inferbench:auth-expired", () => {
     sseGeneration += 1;
@@ -175,4 +284,5 @@ function init() {
   });
 }
 
-init();
+if (typeof globalThis !== "undefined") globalThis.__appA11yTest = { wireTablistKeyboard, wireDialogFocusTrap, getDialogTabbables };
+if (typeof document !== "undefined" && typeof ui !== "undefined") init();

@@ -28,7 +28,7 @@ function setScenarioMode(mode) {
 }
 
 function resolveClientEngine(atom) {
-  if (!atom || atom.atom_id === "env_probe_and_liveness") return "httpx";
+  if (!atom || atom.atom_id === "env_probe_and_liveness" || atom.atom_id === "cache_cleanup") return "httpx";
   const compat = getCompatibleEnginesForAtom(atom);
   const ov = state.atomOverrides && state.atomOverrides[atom.atom_id];
   const ovEng = ov && ov.engine ? String(ov.engine).trim().toLowerCase() : "";
@@ -53,7 +53,7 @@ function getAvailableEnginesForMode() {
 }
 
 function getCompatibleEnginesForAtom(atom) {
-  if (!atom || atom.atom_id === "env_probe_and_liveness") return ["httpx"];
+  if (!atom || atom.atom_id === "env_probe_and_liveness" || atom.atom_id === "cache_cleanup") return ["httpx"];
   const matrix = catalogCache.atom_engine_matrix && catalogCache.atom_engine_matrix[atom.atom_id];
   const preferred = Array.isArray(atom.preferred_engines) ? atom.preferred_engines : [];
   if (matrix && typeof matrix === "object") {
@@ -163,6 +163,16 @@ function readExecutionPolicy() {
   }
   if (ui.critIgnore && ui.critIgnore.checked) {
     pol.ignore_acceptance_criteria = true;
+  }
+  const ccMode = ui.polCacheCleanupMode ? String(ui.polCacheCleanupMode.value || "off") : "off";
+  const ccFailure = ui.polCacheCleanupFailure ? String(ui.polCacheCleanupFailure.value || "warn_and_continue") : "warn_and_continue";
+  const ccVerify = ui.polCacheCleanupVerify ? Boolean(ui.polCacheCleanupVerify.checked) : true;
+  const ccCooldown = parseBoundedInt(ui.polCacheCleanupCooldown, 0, 0, 120);
+  if (ccMode !== "off" || ccCooldown > 0 || ccFailure !== "warn_and_continue" || !ccVerify) {
+    pol.cache_cleanup_mode = ccMode;
+    pol.cache_cleanup_on_failure = ccFailure;
+    pol.cache_cleanup_verify_metrics = ccVerify;
+    pol.cache_cleanup_cooldown_sec = ccCooldown;
   }
   return pol;
 }
@@ -298,12 +308,67 @@ function syncCriteriaUi() {
   syncJourneyStrategyNote();
 }
 
+const SWEEPABLE_SINGLE_STREAM_ATOMS = new Set([
+  "baseline_smoke",
+  "goodput_concurrency_sweep",
+  "context_length_ladder",
+  "prefix_cold_warm_pair",
+  "reasoning_cot_asymmetric",
+  "coding_multiturn_session",
+  "coding_branching_tree",
+  "spec_decode_code_edit"
+]);
+const PURE_CONCURRENCY_LADDER_ATOMS = new Set(["goodput_concurrency_sweep", "spec_decode_code_edit"]);
+const ORTHOGONAL_MULTI_TEMPLATE_ATOMS = new Set(["prefix_cold_warm_pair", "context_length_ladder"]);
+
+function parseConcurrencyStepsInput(raw) {
+  const seen = new Set();
+  const out = [];
+  for (const part of String(raw || "").split(/[\s,，]+/)) {
+    const n = Number(part.trim());
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const v = Math.max(1, Math.round(n));
+    if (!seen.has(v)) { seen.add(v); out.push(v); }
+  }
+  return out;
+}
+
+function scaledStepRequestsClient(tmpl, c) {
+  const baseReqs = Number(tmpl.num_requests || 1);
+  const baseConc = Number(tmpl.concurrency || 1);
+  const minReqs = Number(tmpl.min_requests || 1);
+  if (c === 1 && baseConc > 1) {
+    const turns = Number((tmpl.extra_params && tmpl.extra_params.turns_per_user) || 0);
+    const target = turns > 0 ? Math.max(4, turns * 2) : 4;
+    return Math.max(minReqs, Math.min(baseReqs, target));
+  }
+  return Math.max(baseReqs, c * 2);
+}
+
+function resolveClonedComposeIntensity(data, nonProbe) {
+  const plan = data && data.plan;
+  const metaInt = plan && plan.metadata && plan.metadata.intensity;
+  if (metaInt && Object.prototype.hasOwnProperty.call(INTENSITY_SCALES, metaInt)) return metaInt;
+  const notesMatch = plan && typeof plan.notes === "string" && plan.notes.match(/\bintensity=([a-z_]+)\b/);
+  if (notesMatch && Object.prototype.hasOwnProperty.call(INTENSITY_SCALES, notesMatch[1])) return notesMatch[1];
+  if (
+    nonProbe.length > 0 &&
+    nonProbe.every((s) => Number(s.concurrency) === 1 && s.extra_params && s.extra_params.single_stream === true)
+  ) {
+    return "single_stream";
+  }
+  return "standard";
+}
+
 function syncJourneyStrategyNote() {
   if (!ui.journeyStrategyNote) return;
   const critLabel = ui.criteriaSummaryChip ? (ui.criteriaSummaryChip.textContent || "").trim() : "标准";
   const engineLabel = state.engine === "httpx" ? "统一 httpx" : "按原子最佳";
   const modeLabel = state.loadMode === "local_agent" ? "本地" : "远端";
-  ui.journeyStrategyNote.textContent = (critLabel || "标准") + " · " + engineLabel + " · " + modeLabel;
+  const parts = [];
+  if (typeof composeIntensity !== "undefined" && composeIntensity === "single_stream") parts.push("单路 c=1");
+  parts.push(critLabel || "标准", engineLabel, modeLabel);
+  ui.journeyStrategyNote.textContent = parts.join(" · ");
 }
 
 function hasSoakAtomSelected() {
@@ -331,6 +396,15 @@ function syncPolicyUi() {
   if (pol.hbm_abort_pct !== undefined && pol.hbm_abort_pct !== null) polDiffs.push("HBM 动态熔断 " + pol.hbm_abort_pct + "%");
   if (pol.retracted_delta_abort_max !== undefined && pol.retracted_delta_abort_max !== null) polDiffs.push("驱逐熔断 >" + pol.retracted_delta_abort_max);
   if (pol.worker_processes > DEFAULT_EXECUTION_POLICY.worker_processes) polDiffs.push(pol.worker_processes + " 进程");
+  const ccLabels = { between_atoms: "原子间清缓存", between_stages: "每阶段清缓存", before_cold_stage: "冷阶段前清缓存" };
+  if (ccLabels[pol.cache_cleanup_mode]) {
+    const cd = pol.cache_cleanup_cooldown_sec > 0 ? (" · 冷却 " + pol.cache_cleanup_cooldown_sec + "s") : "";
+    polDiffs.push(ccLabels[pol.cache_cleanup_mode] + cd);
+  } else if (pol.cache_cleanup_cooldown_sec > 0) {
+    polDiffs.push("清缓存冷却 " + pol.cache_cleanup_cooldown_sec + "s");
+  }
+  if (pol.cache_cleanup_on_failure === "fail_fast") polDiffs.push("清缓存失败即停");
+  if (pol.cache_cleanup_verify_metrics === false) polDiffs.push("跳过清缓存指标校验");
   const hasCustomPolicy = polDiffs.length > 0;
   if (ui.policySummaryChip) {
     const bits = [];
@@ -366,21 +440,45 @@ function renderAtomOverridePanel() {
   if (!editingOverrideAtomId) { ui.atomOverridePanel.hidden = true; return; }
   const atom = (catalogCache.atoms || []).find((a) => a.atom_id === editingOverrideAtomId);
   if (!atom) { editingOverrideAtomId = null; ui.atomOverridePanel.hidden = true; return; }
-  const tmpl = (atom.stage_templates && atom.stage_templates[0]) || {};
+  const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{}];
+  const tmpl = tmpls[0] || {};
   const tmplEx = tmpl.extra_params || {};
+  const defTmplConc = Number(tmpl.concurrency ?? 4);
+  const defTmplReqs = Number(tmpl.num_requests ?? 8);
+  const defTmplPtok = Number(tmpl.prompt_tokens ?? 1024);
+  const defTmplMtok = Number(tmpl.max_tokens ?? 256);
+  const heteroReqs = tmpls.length > 1 && tmpls.some((t) => t.num_requests !== tmpl.num_requests);
+  const isSingleMode = typeof composeIntensity !== "undefined" && composeIntensity === "single_stream";
+  const isProbeTmpl = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
+  const ssScale = (typeof INTENSITY_SCALES !== "undefined" && INTENSITY_SCALES.single_stream) || 0.25;
+  const baseDispConc = (isSingleMode && !isProbeTmpl) ? 1 : defTmplConc;
+  const baseDispReqs = (isSingleMode && !isProbeTmpl)
+    ? (PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id)
+      ? scaledStepRequestsClient(tmpl, 1)
+      : Math.max(Number(tmpl.min_requests || 1), Math.min(4, defTmplReqs), Math.round(defTmplReqs * ssScale)))
+    : defTmplReqs;
+  const baseDispToolPause = isSingleMode ? 0 : Number(tmplEx.tool_pause_ms ?? 250);
+  let forceSingleConc = false;
   const ov = state.atomOverrides[editingOverrideAtomId] || {};
   const ex = ov.extra_params || {};
   const isSoak = atom.atom_id === "soak_endurance_stability";
   const isKvEvict = atom.atom_id === "kv_cache_eviction_thrash";
   const isCodingMulti = atom.atom_id === "coding_multiturn_session";
+  const isCodingTree = atom.atom_id === "coding_branching_tree";
+  const isSweepable = SWEEPABLE_SINGLE_STREAM_ATOMS.has(atom.atom_id);
   const recipeDefaultDur = (isSoak && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : 0;
   const defDur = Number(ex.duration_sec || recipeDefaultDur || tmplEx.duration_sec || (isSoak ? 300 : 0));
   const defRate = ex.request_rate !== undefined ? ex.request_rate : (tmplEx.request_rate !== undefined ? tmplEx.request_rate : "");
+  const defConcSteps = Array.isArray(ov.concurrency_steps) ? ov.concurrency_steps.join(", ") : "";
   const defPoolCount = Number(ex.pool_count ?? tmplEx.pool_count ?? 3);
   const defPrefixRatio = Number(ex.shared_prefix_ratio ?? tmplEx.shared_prefix_ratio ?? (isCodingMulti ? 0.65 : 0.80));
   const defPrefixMode = String(ex.session_prefix_mode ?? tmplEx.session_prefix_mode ?? "shared_root");
   const defSysTokens = Number(ex.shared_system_tokens ?? tmplEx.shared_system_tokens ?? 0);
   const defTurns = Number(ex.turns_per_user ?? tmplEx.turns_per_user ?? 4);
+  const defSessions = ex.sessions !== undefined ? ex.sessions : (tmplEx.sessions !== undefined ? tmplEx.sessions : "");
+  const defToolPause = ex.tool_pause_ms !== undefined ? ex.tool_pause_ms : baseDispToolPause;
+  const defBranchFactor = Number(ex.branch_factor ?? tmplEx.branch_factor ?? 4);
+  const defBranchDepth = Number(ex.branch_depth ?? tmplEx.branch_depth ?? 2);
   const extraFields = isSoak
     ? '<label><span>时长 (秒)</span><input id="ov-dur" type="number" min="60" max="86400" value="' + esc(defDur || 300) + '" /></label>'
     : isKvEvict
@@ -393,8 +491,19 @@ function renderAtomOverridePanel() {
           '</select></label>' +
           '<label><span>前缀复用比例</span><input id="ov-prefix-ratio" type="number" min="0.10" max="0.95" step="0.05" value="' + esc(defPrefixRatio) + '" /></label>' +
           '<label><span>公共系统前缀 Tokens</span><input id="ov-sys-tokens" type="number" min="0" max="32768" step="256" value="' + esc(defSysTokens) + '" /></label>' +
-          '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(defTurns) + '" /></label>'
-        : '<div></div>';
+          '<label><span>单会话轮数</span><input id="ov-turns" type="number" min="1" max="50" value="' + esc(defTurns) + '" /></label>' +
+          '<label><span>并发会话数 (可选)</span><input id="ov-sessions" type="number" min="1" max="256" placeholder="自动" value="' + esc(defSessions) + '" /></label>' +
+          '<label><span>工具停顿 (ms)</span><input id="ov-tool-pause" type="number" min="0" max="5000" step="50" value="' + esc(defToolPause) + '" /></label>'
+        : isCodingTree
+          ? '<label><span>分支数</span><input id="ov-branch-factor" type="number" min="1" max="32" value="' + esc(defBranchFactor) + '" /></label>' +
+            '<label><span>分支深度</span><input id="ov-branch-depth" type="number" min="1" max="16" value="' + esc(defBranchDepth) + '" /></label>'
+          : '<div></div>';
+  const concStepsField = isSweepable
+    ? '<label><span>并发阶梯 (可选)</span><input id="ov-conc-steps" type="text" placeholder="如 1, 4, 8" value="' + esc(defConcSteps) + '" /></label>'
+    : "";
+  const singleStreamBtn = isSweepable
+    ? '<button class="btn btn--ghost btn--small" type="button" id="btn-ov-single-stream">设为单路 (c=1)</button>'
+    : "";
   const compat = getCompatibleEnginesForAtom(atom);
   const avail = getAvailableEnginesForMode();
   const baseEng = state.engine === "httpx" ? "httpx" : resolveAutoEngineForAtom(atom);
@@ -412,25 +521,47 @@ function renderAtomOverridePanel() {
     '<div class="override-head"><strong>' + iconSvg("ic-tune", "ui-icon--xs") + ' 调参：' + esc(cleanCatalogTitle(atom.title || atom.atom_id)) + '</strong>' +
     '<button class="dialog-close-btn" type="button" id="btn-ov-close" aria-label="关闭调参">' + iconSvg("ic-close", "ui-icon--xs") + '</button></div>' +
     '<div class="override-grid">' +
-      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? tmpl.concurrency ?? 4) + '" /></label>' +
-      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? tmpl.num_requests ?? 8) + '" /></label>' +
+      '<label><span>并发</span><input id="ov-conc" type="number" min="1" max="512" value="' + esc(ov.concurrency ?? baseDispConc) + '" /></label>' +
+      '<label><span>请求数</span><input id="ov-reqs" type="number" min="1" max="50000" value="' + esc(ov.num_requests ?? baseDispReqs) + '" /></label>' +
       '<label><span>Prompt Tokens</span><input id="ov-ptok" type="number" min="0" max="262144" value="' + esc(ov.prompt_tokens ?? tmpl.prompt_tokens ?? 1024) + '" /></label>' +
       '<label><span>Max Tokens</span><input id="ov-mtok" type="number" min="0" max="32768" value="' + esc(ov.max_tokens ?? tmpl.max_tokens ?? 256) + '" /></label>' +
       '<label><span>到达率 RPS</span><input id="ov-rate" type="number" min="0" step="0.1" placeholder="闭环" value="' + esc(defRate) + '" /></label>' +
-      extraFields + engineField +
+      concStepsField + extraFields + engineField +
     '</div>' +
-    '<div class="override-actions"><button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
+    '<div class="override-actions">' + singleStreamBtn + '<button class="btn btn--ghost btn--small" type="button" id="btn-ov-reset">恢复默认</button>' +
     '<button class="btn btn--primary btn--small" type="button" id="btn-ov-apply">应用</button></div>';
   $("btn-ov-close").addEventListener("click", () => { editingOverrideAtomId = null; renderAtomOverridePanel(); });
+  const isPureLadder = PURE_CONCURRENCY_LADDER_ATOMS.has(atom.atom_id);
+  const btnSingleStream = $("btn-ov-single-stream");
+  if (btnSingleStream) btnSingleStream.addEventListener("click", () => {
+    forceSingleConc = true;
+    const cEl = $("ov-conc");
+    if (cEl) cEl.value = "1";
+    const csEl = $("ov-conc-steps");
+    if (csEl) csEl.value = isPureLadder ? "1" : "";
+    const reqEl = $("ov-reqs");
+    if (reqEl && !isPureLadder && !heteroReqs && defTmplConc > 1) reqEl.value = String(scaledStepRequestsClient(tmpl, 1));
+    const tpEl = $("ov-tool-pause");
+    if (tpEl) tpEl.value = "0";
+  });
   $("btn-ov-reset").addEventListener("click", () => { delete state.atomOverrides[editingOverrideAtomId]; editingOverrideAtomId = null; resetFlowForChoiceChange(); renderAtomOverridePanel(); syncPolicyUi(); renderExecutionBlueprint(); });
   $("btn-ov-apply").addEventListener("click", () => {
-    const next = {
-      concurrency: Math.max(1, Number($("ov-conc").value) || 1),
-      num_requests: Math.max(1, Number($("ov-reqs").value) || 1),
-      prompt_tokens: Math.max(0, Number($("ov-ptok").value) || 0),
-      max_tokens: Math.max(0, Number($("ov-mtok").value) || 0),
-      extra_params: {}
-    };
+    const concVal = Math.max(1, Number($("ov-conc").value) || 1);
+    const reqsVal = Math.max(1, Number($("ov-reqs").value) || 1);
+    const ptokVal = Math.max(0, Number($("ov-ptok").value) || 0);
+    const mtokVal = Math.max(0, Number($("ov-mtok").value) || 0);
+    const csEl = $("ov-conc-steps");
+    const steps = (csEl && String(csEl.value || "").trim()) ? parseConcurrencyStepsInput(csEl.value) : [];
+    const next = { extra_params: {} };
+    if (steps.length) {
+      next.concurrency_steps = steps;
+      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
+    } else {
+      if (concVal !== baseDispConc || (forceSingleConc && concVal === 1)) next.concurrency = concVal;
+      if (reqsVal !== baseDispReqs) next.num_requests = reqsVal;
+    }
+    if (ptokVal !== defTmplPtok) next.prompt_tokens = ptokVal;
+    if (mtokVal !== defTmplMtok) next.max_tokens = mtokVal;
     const eEl = $("ov-engine");
     if (eEl && eEl.value) next.engine = eEl.value;
     const rVal = $("ov-rate").value.trim();
@@ -452,6 +583,19 @@ function renderAtomOverridePanel() {
     }
     const tEl = $("ov-turns");
     if (tEl && Number(tEl.value) >= 1) next.extra_params.turns_per_user = Math.max(1, Math.min(50, Math.round(Number(tEl.value))));
+    const sessEl = $("ov-sessions");
+    if (sessEl && String(sessEl.value || "").trim() && Number(sessEl.value) >= 1) {
+      next.extra_params.sessions = Math.max(1, Math.min(256, Math.round(Number(sessEl.value))));
+    }
+    const tpEl = $("ov-tool-pause");
+    if (tpEl && String(tpEl.value || "").trim() !== "" && Number.isFinite(Number(tpEl.value))) {
+      const tpVal = Math.max(0, Math.min(5000, Math.round(Number(tpEl.value))));
+      if (tpVal !== baseDispToolPause) next.extra_params.tool_pause_ms = tpVal;
+    }
+    const bfEl = $("ov-branch-factor");
+    if (bfEl && Number(bfEl.value) >= 1) next.extra_params.branch_factor = Math.max(1, Math.min(32, Math.round(Number(bfEl.value))));
+    const bdEl = $("ov-branch-depth");
+    if (bdEl && Number(bdEl.value) >= 1) next.extra_params.branch_depth = Math.max(1, Math.min(16, Math.round(Number(bdEl.value))));
     state.atomOverrides[editingOverrideAtomId] = next;
     editingOverrideAtomId = null;
     resetFlowForChoiceChange();
@@ -482,8 +626,10 @@ function renderBlueprintList(stages, node, editable) {
     editable,
     atomOverrides: state.atomOverrides || {},
     fallbackUrl: derivePreviewEndpoint(node),
-    // Shared across the head slice and the expandable rest so edit controls render once per atom.
-    seenAtoms: new Set()
+    cleanupPolicy: readExecutionPolicy(),
+    // Shared across the head slice and the expandable rest so edit controls and dividers stay consistent.
+    seenAtoms: new Set(),
+    prevStageRef: { stage: null }
   };
   const maxGroups = 10;
   if (groups.length <= maxGroups) return renderBlueprintGroupItems(groups, opts);
@@ -514,8 +660,12 @@ function renderExecutionBlueprint() {
     return;
   }
   const atomMap = new Map((catalogCache.atoms || []).map((a) => [a.atom_id, a]));
+  const isSingleStream = composeIntensity === "single_stream";
   const scale = INTENSITY_SCALES[composeIntensity] || 1.0;
+  const polNow = readExecutionPolicy();
+  const autoCleanCooldown = Number(polNow.cache_cleanup_cooldown_sec || 0);
   const stages = [];
+  let prevStage = null;
   let seq = 1;
   let totalSec = 0;
   for (const aid of getCheckedAtomIds()) {
@@ -523,18 +673,81 @@ function renderExecutionBlueprint() {
     if (!atom) continue;
     const eng = resolveClientEngine(atom);
     const ov = state.atomOverrides[aid] || {};
-    const tmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
+    const baseTmpls = Array.isArray(atom.stage_templates) && atom.stage_templates.length ? atom.stage_templates : [{ stage_suffix: aid, profile: aid, concurrency: 1, num_requests: 1, estimated_duration_sec: 30 }];
+    const hasSteps = SWEEPABLE_SINGLE_STREAM_ATOMS.has(aid) && Array.isArray(ov.concurrency_steps) && ov.concurrency_steps.length > 0;
+    let tmpls = baseTmpls;
+    if (hasSteps) {
+      const steps = parseConcurrencyStepsInput(ov.concurrency_steps.join(","));
+      if (steps.length) {
+        if (ORTHOGONAL_MULTI_TEMPLATE_ATOMS.has(aid)) {
+          if (steps.length === 1) {
+            const c = steps[0];
+            tmpls = baseTmpls.map((t) => Object.assign({}, t, {
+              concurrency: c,
+              num_requests: ov.num_requests === undefined ? scaledStepRequestsClient(t, c) : t.num_requests,
+              allow_concurrency_scaling: false
+            }));
+          } else {
+            tmpls = [];
+            for (const c of steps) {
+              const cLabel = c === 1 ? "单路 c=1" : ("并发 " + c);
+              for (const t of baseTmpls) {
+                tmpls.push(Object.assign({}, t, {
+                  stage_suffix: (t.stage_suffix || aid) + "_c" + c,
+                  stage_label: (t.stage_label || t.stage_suffix || aid) + " · " + cLabel,
+                  concurrency: c,
+                  num_requests: scaledStepRequestsClient(t, c),
+                  allow_concurrency_scaling: false
+                }));
+              }
+            }
+          }
+        } else {
+          const base = baseTmpls[0];
+          const prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
+          tmpls = steps.map((c) => Object.assign({}, base, {
+            stage_suffix: prefix + "_c" + c,
+            stage_label: c === 1 ? "单路 (c=1)" : ("并发 " + c),
+            concurrency: c,
+            num_requests: scaledStepRequestsClient(base, c),
+            allow_concurrency_scaling: false
+          }));
+        }
+      }
+    } else if (isSingleStream && ov.concurrency === undefined && PURE_CONCURRENCY_LADDER_ATOMS.has(aid)) {
+      const base = baseTmpls[0];
+      const prefix = String(base.stage_suffix || aid).replace(/_c\d+$/, "");
+      tmpls = [Object.assign({}, base, {
+        stage_suffix: prefix + "_c1",
+        stage_label: "单路 (c=1)",
+        concurrency: 1,
+        num_requests: scaledStepRequestsClient(base, 1),
+        allow_concurrency_scaling: false
+      })];
+    }
     for (const tmpl of tmpls) {
-      const isProbe = tmpl.profile === "env_probe";
-      const c = ov.concurrency ?? (isProbe ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale)));
-      const n = ov.num_requests ?? (isProbe ? tmpl.num_requests : Math.max(1, Math.round(tmpl.num_requests * scale)));
+      const isProbe = tmpl.profile === "env_probe" || tmpl.profile === "cache_cleanup";
+      const minReqs = Number(tmpl.min_requests || 1);
+      const rawConc = hasSteps
+        ? tmpl.concurrency
+        : (isSingleStream && !isProbe
+          ? 1
+          : (isProbe || tmpl.allow_concurrency_scaling === false ? tmpl.concurrency : Math.max(1, Math.round(tmpl.concurrency * scale))));
+      const c = isProbe ? tmpl.concurrency : (hasSteps ? tmpl.concurrency : (ov.concurrency ?? rawConc));
+      const rawReqs = isProbe || hasSteps
+        ? tmpl.num_requests
+        : (isSingleStream
+          ? Math.max(minReqs, Math.min(4, tmpl.num_requests || 1), Math.round((tmpl.num_requests || 1) * scale))
+          : Math.max(minReqs, Math.round((tmpl.num_requests || 1) * scale)));
+      const n = ov.num_requests ?? rawReqs;
       const ovDur = ov.extra_params && ov.extra_params.duration_sec ? Number(ov.extra_params.duration_sec) : 0;
       const defaultDur = (tmpl.profile === "soak_endurance" && ui.qpRecipe && ui.qpRecipe.value === "soak_24h_unattended") ? 86400 : tmpl.estimated_duration_sec;
-      const dur = ovDur > 0 ? ovDur : Number(defaultDur || 0);
-      totalSec += dur;
+      const extraCleanCooldown = tmpl.profile === "cache_cleanup" ? autoCleanCooldown : 0;
+      const dur = (ovDur > 0 ? ovDur : Number(defaultDur || 0)) + extraCleanCooldown;
       const seqNo = seq++;
-      const suffix = tmpl.stage_suffix || aid;
-      stages.push({
+      const suffixRaw = tmpl.stage_suffix || aid;
+      const suffix = /_c\d+$/.test(suffixRaw) ? (suffixRaw.replace(/_c\d+$/, "") + "_c" + c) : suffixRaw;
+      const stageObj = {
         seq_no: seqNo,
         stage_name: pad2(seqNo) + "_" + suffix,
         atom_id: aid,
@@ -545,7 +758,13 @@ function renderExecutionBlueprint() {
         concurrency: c,
         num_requests: n,
         estimated_duration_sec: dur
-      });
+      };
+      if (autoCleanCooldown > 0 && typeof shouldShowBlueprintCleanup === "function" && shouldShowBlueprintCleanup(polNow, prevStage, stageObj)) {
+        totalSec += autoCleanCooldown;
+      }
+      totalSec += dur;
+      stages.push(stageObj);
+      prevStage = stageObj;
     }
   }
   if (!stages.length) {

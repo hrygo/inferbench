@@ -47,11 +47,16 @@ function renderInsightChip(label, valueText, desc, status) {
     '</div>';
 }
 
+const EXTRA_INSIGHT_DEFS = [
+  ["single_stream_prefill_tps_max", "单流首字吞吐", "tps", "单并发 Prefill 峰值速率"]
+];
+
 function renderInsightsSection(insights, latestRun, summaryErr, planStages) {
   if (!insights || typeof insights !== "object") return '<p class="insight-empty">暂无专项洞察指标。</p>';
   const chips = [];
   const seen = new Set();
-  for (const [key, label, kind, desc] of INSIGHT_DEFS) {
+  const defs = Array.isArray(INSIGHT_DEFS) ? INSIGHT_DEFS.concat(EXTRA_INSIGHT_DEFS) : EXTRA_INSIGHT_DEFS;
+  for (const [key, label, kind, desc] of defs) {
     if (insights[key] === null || insights[key] === undefined || insights[key] === "") continue;
     seen.add(key);
     chips.push(renderInsightChip(label, formatInsightValue(insights[key], kind), desc, classifyInsight(key, insights[key])));
@@ -114,6 +119,59 @@ function renderErrorCallout(prefix, errVal) {
   '</div>';
 }
 
+function renderCacheCleanupBar(rec, opts) {
+  if (!rec || typeof rec !== "object") return "";
+  const options = opts && typeof opts === "object" ? opts : {};
+  const st = String(rec.status || "ok").toLowerCase();
+  const tone = st === "ok" ? "completed" : (st === "unsupported" ? "draft" : "failed");
+  const label = st === "ok" ? "已清空" : (st === "unsupported" ? "引擎不支持（已降级）" : "清理失败");
+  const beforeStage = rec.before_stage ? (" · 阶段 " + String(rec.before_stage) + " 前") : "";
+  const eps = Array.isArray(rec.results) ? rec.results : [];
+  const epBits = eps.slice(0, 4).map((e) => {
+    const before = e.evictable_tokens_before;
+    const after = e.evictable_tokens_after;
+    const tok = before !== null && before !== undefined && after !== null && after !== undefined
+      ? (" · evictable " + before + "→" + after)
+      : (e.http_status ? (" · HTTP " + e.http_status) : "");
+    return String(e.engine || "engine") + " " + String(e.endpoint_path || "") + tok;
+  });
+  const cd = Number(rec.cooldown_applied_sec || 0) > 0 ? (" · 冷却 " + formatDuration(rec.cooldown_applied_sec)) : "";
+  const keyAttr = options.stageKey ? (' data-stage-key="' + esc(options.stageKey) + '"') : "";
+  return '<div class="cleanup-bar cleanup-bar--' + esc(tone) + '"' + keyAttr + '>' +
+    '<div class="cleanup-bar-head"><strong>⚡ 臂间/阶段间缓存清理 · ' + esc(label) + esc(beforeStage) + '</strong>' +
+    '<span class="badge badge--' + esc(tone) + '">' + esc(st.toUpperCase()) + ' · ' + esc(formatDuration(rec.total_duration_sec)) + '</span></div>' +
+    '<div class="cleanup-bar-sub">' + esc((epBits.length ? epBits.join(" | ") : (rec.reason || rec.trigger || "")) + cd) + '</div>' +
+  '</div>';
+}
+
+function buildRunDetailStageCards(stages, planStages, maxVals, summary, collapsible) {
+  const autoCleanups = summary && Array.isArray(summary.cache_cleanups)
+    ? summary.cache_cleanups.filter((c) => c && c.trigger !== "stage_atom")
+    : [];
+  const shownCleanups = new Set();
+  const cards = [];
+  (Array.isArray(stages) ? stages : []).forEach((st, idx) => {
+    const sname = String(st.stage_name || "");
+    autoCleanups.forEach((c, cIdx) => {
+      if (!shownCleanups.has(cIdx) && String(c.before_stage || "") === sname) {
+        shownCleanups.add(cIdx);
+        const cKey = "cleanup:" + cIdx;
+        cards.push({ key: cKey, html: renderCacheCleanupBar(c, { stageKey: cKey }) });
+      }
+    });
+    const key = detailStageKey(st, idx);
+    cards.push({ key, html: renderStageCard(st, findPlanStage(st, planStages), maxVals, { collapsible, key }) });
+  });
+  autoCleanups.forEach((c, cIdx) => {
+    if (!shownCleanups.has(cIdx)) {
+      shownCleanups.add(cIdx);
+      const cKey = "cleanup:" + cIdx;
+      cards.push({ key: cKey, html: renderCacheCleanupBar(c, { stageKey: cKey }) });
+    }
+  });
+  return cards;
+}
+
 function renderStageCard(stage, planStage, maxVals, opts) {
   const options = opts || {};
   const st = String(stage.status || "UNKNOWN");
@@ -147,6 +205,13 @@ function renderStageCard(stage, planStage, maxVals, opts) {
   }).join("");
 
   const teleBits = [];
+  if (Number(metrics.concurrency) === 1 && metrics.single_stream_tps !== undefined && metrics.single_stream_tps !== null && Number.isFinite(Number(metrics.single_stream_tps))) {
+    teleBits.push("单流解码 " + formatNumber(metrics.single_stream_tps, 1) + " tok/s");
+    const ssSum = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.single_stream_summary : null;
+    if (ssSum && ssSum.prefill_tps_p50 !== undefined && ssSum.prefill_tps_p50 !== null && Number.isFinite(Number(ssSum.prefill_tps_p50))) {
+      teleBits.push("Prefill " + formatNumber(ssSum.prefill_tps_p50, 1) + " tok/s");
+    }
+  }
   if (metrics.hbm_peak_pct !== undefined && metrics.hbm_peak_pct !== null) teleBits.push("HBM 峰值 " + formatNumber(metrics.hbm_peak_pct, 1) + "%");
   if (metrics.ram_peak_pct !== undefined && metrics.ram_peak_pct !== null) teleBits.push("RAM 峰值 " + formatNumber(metrics.ram_peak_pct, 1) + "%");
   if (metrics.wall_sec !== undefined && metrics.wall_sec !== null) teleBits.push("耗时 " + formatDuration(metrics.wall_sec));
@@ -154,8 +219,11 @@ function renderStageCard(stage, planStage, maxVals, opts) {
   const gateHtml = stage.gate_verdict
     ? '<span class="badge badge--' + gateClass + '">门禁 ' + esc(stage.gate_verdict) + '</span>' : "";
   const gateChecksHtml = typeof renderStageGateChecks === "function" ? renderStageGateChecks(metrics.gate_checks) : "";
+  const stageCleanup = metrics.extra && typeof metrics.extra === "object" ? metrics.extra.cache_cleanup : null;
+  const cleanupHtml = stageCleanup ? renderCacheCleanupBar(stageCleanup) : "";
   const bodyHtml =
     '<p class="stage-sub">' + rawSubPrefix + esc(stage.node_id || "—") + ' · ' + esc(engine) + ' / ' + esc(profile) + (teleBits.length ? ' · ' + esc(teleBits.join(" · ")) : "") + '</p>' +
+    cleanupHtml +
     gateChecksHtml +
     renderErrorCallout("阶段错误", stage.error) +
     '<dl class="stage-metric-grid">' + metricHtml + '</dl>';
@@ -174,6 +242,9 @@ function renderStageCard(stage, planStage, maxVals, opts) {
 
   const autoOpen = Boolean(stage.error) || stUp === "FAILED" || stUp === "RUNNING" || gateVerdict === "FAIL" || gateVerdict === "WARN";
   const quickBits = [];
+  if (Number(metrics.concurrency) === 1 && metrics.single_stream_tps !== undefined && metrics.single_stream_tps !== null && Number.isFinite(Number(metrics.single_stream_tps))) {
+    quickBits.push("单流解码 " + formatNumber(metrics.single_stream_tps, 1) + " tok/s");
+  }
   if (metrics.ttft_p95_ms !== undefined && metrics.ttft_p95_ms !== null) quickBits.push("TTFT " + formatNumber(metrics.ttft_p95_ms, 0) + "ms");
   if (metrics.tpot_p95_ms !== undefined && metrics.tpot_p95_ms !== null) quickBits.push("TPOT " + formatNumber(metrics.tpot_p95_ms, 1) + "ms");
   if (metrics.agg_output_tps !== undefined && metrics.agg_output_tps !== null) quickBits.push("TPS " + formatNumber(metrics.agg_output_tps, 1));

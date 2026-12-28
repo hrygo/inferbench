@@ -22,12 +22,12 @@ InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU�
 
 ### 1.3 六大核心能力
 
-1. **双模四引擎压测**：`remote` / `local_agent` × `httpx`（基于 `httpx2` 异步 SSE）/ `evalscope` / `sglang_bench` / `vllm_bench`；内置 24 Profile（+ `env_probe`，100% MECE 映射，含真实 `/v1/embeddings` `/v1/rerank`、多轮对话回放 `conversation_replay`、成对 `logprobs` Parity、分离式 P/D 传输、SLO 拐点搜索与多 LoRA）、25 原子实验、8 套场景配方、5 个预设。
+1. **双模四引擎压测**：`remote` / `local_agent` × `httpx`（基于 `httpx2` 异步 SSE）/ `evalscope` / `sglang_bench` / `vllm_bench`；内置 24 Profile（+ `env_probe`/`cache_cleanup`，100% MECE 映射，含真实 `/v1/embeddings` `/v1/rerank`、多轮对话回放 `conversation_replay`、成对 `logprobs` Parity、分离式 P/D 传输、SLO 拐点搜索与多 LoRA）、26 原子实验、8 套场景配方、5 个预设。
 2. **多臂 A/B/N 对照（Study）**：支持 `two_arm_ab` / `multi_arm_matrix` / `ofat_orthogonal` / `multi_track_tournament`，涵盖声明式校验、Gate-0 Preflight、签名 `gate_token` 切臂门禁、Pareto/记分卡/Finals 及两阶段幂等采纳与回滚。
 3. **自动拓扑与全栈遥测**：Hygon/Ascend/NVIDIA 单卡传感器 + 引擎 `/metrics` + K8s/CRI/Docker/多端口 PID 聚合 + SGLang/vLLM/MindIE 并行与 PD 角色识别 + Union-Find 全局图 + `raw`/`1m`/`15m` 降采样与 15s 滑窗。
 4. **离线评测与防降智证据仓**：S0 环境审计、S1 六门禁、统一 500 题 8 维度智能评测、TP4 H1–H6 质量退化根因分诊与不可变证据发布。
 5. **内网离线交付与生命周期运维**：`x86_64`/`aarch64` 统一 `installer`（原样内嵌另一架构完整独立 Agent）与独立 `agent` 包、Apple Silicon 离线分析包、原地升级（静态备份 + 60s 自动回滚）与免 SSH 批量 Agent OTA（金丝雀/并发/CAS 排空/熔断）。
-6. **Agent-First 全入口对齐**：8 生产视图 + 单一集中式 `#offline` 离线工作台、`inferbench` CLI、Control API 与 `tool_contract.json`（111 个工具）及 11 个 Agent Skills 100% 能力对齐。
+6. **Agent-First 全入口对齐**：8 生产视图 + 单一集中式 `#offline` 离线工作台、`inferbench` CLI、Control API 与 `tool_contract.json`（113 个工具）及 11 个 Agent Skills 100% 能力对齐。
 
 ## 2. 核心主流程（端到端状态与数据流）
 
@@ -43,7 +43,7 @@ InferBench 是面向异构算力集群（Hygon DCU / Ascend 910B3 / NVIDIA GPU�
 | `inferbench/domain/`, `ports/` | 领域模型、状态机、安全阈值、Study/Upgrade/Topology/Evidence 契约与 Protocol | [inferbench/EGM.md](inferbench/EGM.md) |
 | `inferbench/application/` | 舰队、规划、执行编排、原子目录、Study 编排、拓扑/可观测、Agent OTA、离线分析用例 | [docs/architecture.md](docs/architecture.md) |
 | `inferbench/adapters/` | SQLite WAL 与迁移、多厂商/K8s 采集器、四引擎发压、导出、Vault/Warehouse、v2 发布桥、打包与 SSH 部署 | [inferbench/EGM.md](inferbench/EGM.md) |
-| `inferbench/interfaces/` | Control API（HTTP/SSE）、Node Agent API、CLI、8 生产视图 + `#offline` 集中式离线工作台、`dsh_skills/tool_contract.json`（111 个工具） | [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) |
+| `inferbench/interfaces/` | Control API（HTTP/SSE）、Node Agent API、CLI、8 生产视图 + `#offline` 集中式离线工作台、`dsh_skills/tool_contract.json`（113 个工具） | [inferbench-agent-skills.md](docs/architecture/inference-optimization/inferbench-agent-skills.md) |
 | `.agents/` | 独立运行时指南 `.agents/AGENTS.md` 与 11 个 Agent Skills（`.agents/skills/`） | [.agents/AGENTS.md](.agents/AGENTS.md) |
 | `deploy/` | 统一安装器、控制面/节点安装与原地升级脚本、`inferbench-service.sh`、systemd 与 `deploy/k8s/` 本地仿真 | [deploy/EGM.md](deploy/EGM.md) · [docs/deployment.md](docs/deployment.md) |
 | `tests/inferbench/` | 111 个 100% 离线测试模块、Clean Architecture 边界门禁、契约/Skills 同步与打包/升级回归 | [CONTRIBUTING.md](CONTRIBUTING.md) |
@@ -92,12 +92,13 @@ git diff --check
 2. **模块体量与文本卫生**：受控模块（`main.py`、`atom_catalog.py`、`app*.js`、Study 与 Upgrade 模块等，见 `test_clean_architecture_boundaries.py`）不得超过 `800` LOC；全部文本文件保持纯 UTF-8 LF（无 BOM、无 CRLF），防止 `OfflineKitBuilder` 校验失败。
 3. **100% 离线单测**：`tests/inferbench/` 严禁依赖真实 GPU/NPU、固定端口或外网。
 4. **Canonical 发行边界**：Linux Release 仅发布 `x86_64`/`aarch64` 的 `inferbench-installer-*`（内嵌另一架构完整独立 Agent）与 `inferbench-agent-*`（均携带全平台能力、11 Skills 与双 `AGENTS.md`），外加 Apple Silicon `inferbench-analysis-macos-arm64-*`；legacy `offline-kit`/`.run` 仅保留本地兼容，不进入 Release。
+5. **Web UI 最小视口边界（≥ 13 寸桌面屏）**：Web UI 仅面向桌面端，支持的最小屏幕为 13 寸屏（典型逻辑宽度 `≥ 1280px`），不为更小屏幕或移动端设计；开发、审查与测试过程中不要为更小屏幕或移动端编写冗余响应式适配或测试用例。
 
 ### 5.2 Git、脱敏与协作卫生
 
-5. **敏感信息零提交**：严禁向代码、测试夹具、文档、commit message、PR、Issue 或评论提交真实 IP、主机名/节点名、内网 URL、服务/集群 ID、账号、密码、Token、私钥、证书、`.env` 或业务数据；示例与夹具仅用 RFC 5737（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用占位符（如 `<node-ip>`）。
-6. **非破坏性协作**：保留工作区无关未提交改动；未获明确授权禁止执行破坏性 git 命令（`reset --hard`、`clean -fd`、强制覆盖他人分支）。
-7. **PR 合并清理**：PR 合并后删除对应远端分支（若平台未自动删除），并在确认 PR 已合并、目标分支已同步且工作树无未提交/未合入改动后，用 `wt remove --foreground <分支>` 清理本地 worktree 与分支；无法确认或清理失败时保留现场并说明原因，禁止用 `-f`/`-D` 丢弃改动。
+6. **敏感信息零提交**：严禁向代码、测试夹具、文档、commit message、PR、Issue 或评论提交真实 IP、主机名/节点名、内网 URL、服务/集群 ID、账号、密码、Token、私钥、证书、`.env` 或业务数据；示例与夹具仅用 RFC 5737（`203.0.113.0/24`、`198.51.100.0/24`）、`example.invalid`、`127.0.0.1` 或通用占位符（如 `<node-ip>`）。
+7. **非破坏性协作**：保留工作区无关未提交改动；未获明确授权禁止执行破坏性 git 命令（`reset --hard`、`clean -fd`、强制覆盖他人分支）。
+8. **PR 合并清理**：PR 合并后删除对应远端分支（若平台未自动删除），并在确认 PR 已合并、目标分支已同步且工作树无未提交/未合入改动后，用 `wt remove --foreground <分支>` 清理本地 worktree 与分支；无法确认或清理失败时保留现场并说明原因，禁止用 `-f`/`-D` 丢弃改动。
 
 ## 6. 变更同步矩阵
 
@@ -111,7 +112,7 @@ git diff --check
 | 多臂 Study 领域 / 编排 / Web UI | `inferbench/EGM.md`、`inferbench-study`、`tool_contract.json`（若改接口） | `test_clean_architecture_boundaries.py`、`test_study_workflow.py` |
 | 控制面原地升级 / Agent OTA / `deploy/*.sh` | `deploy/EGM.md`、`docs/deployment.md`、`inferbench-init` / `inferbench-fleet`、`.agents/AGENTS.md`（若改运维流） | `bash -n`、`test_inplace_upgrade_and_ota.py`、`test_out_of_box_installer.py` |
 | `OFFLINE_KIT_ALLOWLIST` / 打包与 profile | `offline_kit_builder.py`、`artifact_profiles.py`、`payload_policy.py`、`inferbench-qa`、`inferbench/EGM.md` | `test_dsh_closed_loop.py`、`test_artifact_profiles.py`、`test_artifact_payload_policy.py`、`test_full_platform_agent_bank.py` |
-| Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
+| Web UI（`inferbench/interfaces/web_ui/`） | 对应 `app*.js` / `index.html`（严守 `<= 800` LOC、`sessionStorage`、`escapeHtml`；仅面向 ≥ 13 寸桌面屏，不做更小屏幕/移动端冗余适配） | `node --check`、`test_web_ui_resilience.py`、`test_blueprint_stage_labels.py` |
 | 运行时指引或 Agent Skills | `.agents/AGENTS.md`、`.agents/skills/<name>/SKILL.md`、`inferbench-agent-skills.md` | `test_agent_skills_sync.py`、`test_agent_remote_api.py` |
 | 跨层依赖或新增模块 | `pyproject.toml`（若新增包/依赖）、`inferbench/EGM.md`、`docs/architecture.md` | `test_clean_architecture_boundaries.py` |
 

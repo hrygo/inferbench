@@ -99,7 +99,7 @@ flowchart LR
 
 ## 3. 项目背景与运行时架构
 
-**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（111 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
+**InferBench** 是面向内网离线与异构算力集群（Hygon DCU、Ascend NPU、GPU 等）的分布式大模型推理压测、多臂对照实验（Study）、集群拓扑与可观测性及离线分析平台。全部控制面与执行面能力通过 Control API（HTTP/SSE）与 `tool_contract.json`（113 个工具）暴露；客户端可请求 `GET $INFERBENCH_CONTROL_URL/v1/agent/manifest` 发现契约与技能。
 
 - **Control Plane（控制面）**：HTTP/SSE Control API、Web UI（含生产视图与物理隔离离线镜像视图）、SQLite WAL 存储、租约互斥与作业编排。
 - **Node Agent（节点执行面）**：心跳上报、硬件互连/NUMA/K8s 与推理服务（SGLang/vLLM/MindIE 等）拓扑发现、遥测采集，以及 `remote` / `local_agent` 多引擎发压。
@@ -111,7 +111,7 @@ flowchart LR
 |---|---|---|---|
 | 首次接入、`client.env`（`0600`）环境变量初始化、`/v1/me` 身份核验与 Skills 配置 | `inferbench-onboarding` | 非管理员 / 新用户 | `/v1/me` 返回身份并按角色进入后续技能 |
 | 主控编排、两阶段人工确认、`confirm` + `wait_job` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（确认/中止限创建人或管理员） | 实验完成或续接命令明确，产出可下载 `inferbench.mirror.v2` 离线镜像 |
-| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/25 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
+| `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`/`cache_cleanup`）/26 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
 | 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（创建/聚合与读取开放；变更操作仅限创建人或管理员） | 静态校验通过的 DRAFT Study 或完整记分卡/采纳结论 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图及离线镜像只读服务/拓扑查询（强制刷新仅管理员） | `inferbench-topology` | 通用（刷新写操作仅管理员） | `topology-global` / `topology-changes` 或离线拓扑证据 |

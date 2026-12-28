@@ -573,11 +573,13 @@
           "intensity": {
             "type": "string",
             "enum": [
+              "single_stream",
               "quick",
               "standard",
               "heavy"
             ],
-            "default": "standard"
+            "default": "standard",
+            "description": "Preset scaling mode. 'single_stream' locks all non-probe stages to concurrency=1, folds pure concurrency ladders (goodput_concurrency_sweep, spec_decode_code_edit) to one c=1 stage, and defaults coding_long_horizon tool_pause_ms to 0."
           },
           "concurrency_scale": {
             "type": "number",
@@ -589,7 +591,7 @@
           },
           "execution_policy": {
             "type": "object",
-            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos, temperature, seed, disable_thinking, chat_template_kwargs, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
+            "description": "Strongly typed ExecutionPolicy (failure_policy, stage_cooldown_sec, flush_cache_between_stages, cache_cleanup_mode, cache_cleanup_on_failure, cache_cleanup_verify_metrics, cache_cleanup_cooldown_sec, cache_cleanup_timeout_sec, warmup_requests, request_timeout_sec, read_timeout_sec, ignore_eos, temperature, seed, disable_thinking, chat_template_kwargs, allow_fallback_httpx, hbm_abort_pct, retracted_delta_abort_max, etc.)."
           },
           "strict_policy": {
             "type": "boolean",
@@ -653,6 +655,7 @@
                   "type": "string",
                   "enum": [
                     "env_probe",
+                    "cache_cleanup",
                     "smoke",
                     "ab",
                     "coding_long_horizon",
@@ -1246,6 +1249,20 @@
           }
         }
       }
+    },
+    {
+      "name": "flush_service_cache",
+      "method": "POST",
+      "path": "/v1/services/{service_id}/flush-cache",
+      "skill": "inferbench-operator",
+      "description": "Clear inference engine KV/prefix caches across a logical InferenceService (SGLang /flush_cache + optional /metrics zero verification, vLLM /reset_prefix_cache, or structured unsupported result for MindIE) with short exclusive lease protection (409 ErrorEnvelope on active runs) and cooldown_sec up to 30s."
+    },
+    {
+      "name": "flush_node_cache",
+      "method": "POST",
+      "path": "/v1/nodes/{node_id}/flush-cache",
+      "skill": "inferbench-operator",
+      "description": "Clear inference engine KV/prefix caches on a specific node's whitelisted target endpoints (supporting remote or local_agent Node Agent proxy) with optional /metrics verification, short exclusive lease protection (409 ErrorEnvelope on active runs), and cooldown_sec up to 30s."
     },
     {
       "name": "create_study",

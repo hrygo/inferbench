@@ -292,11 +292,12 @@ function renderStudyTracks(study) {
       const arms = w.arms || [], armsHtml = arms.map((arm) => {
         const label = arm.label || arm.arm_id || "—", role = String(arm.role || "challenger").toLowerCase();
         const isWin = winner && (winner === label || winner === arm.arm_id), stMeta = studyStatusMeta(arm.status || "PENDING");
-        const expRef = arm.experiment_id ? ("exp: " + arm.experiment_id) : (arm.service_id ? ("svc: " + arm.service_id) : "待绑定执行");
+        const svcName = arm.service_id ? (typeof resolveServiceDisplayName === "function" ? resolveServiceDisplayName(arm.service_id, studyUi.services) : arm.service_id) : "";
+        const expRef = arm.experiment_id ? ("exp: " + arm.experiment_id) : (arm.service_id ? ("服务: " + svcName) : "待绑定执行");
         const actBtn = (act, txt, extra) => '<button class="btn btn--ghost btn--small" type="button" data-arm-act="' + act + '" data-arm="' + studyEsc(label) + '"' + (extra || "") + '>' + txt + '</button>';
         return '<div class="study-arm-card' + (isWin ? " is-winner" : "") + '"><div class="study-arm-top"><div class="study-arm-label"><span>' + studyEsc(label) + '</span>' +
           '<span class="study-role-tag' + (role === "control" ? " study-role-tag--control" : "") + '">' + (role === "control" ? "基准组" : role) + '</span>' + (isWin ? '<span class="study-role-tag study-role-tag--winner">胜出</span>' : '') +
-          '</div><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div><div class="study-arm-meta" translate="no">' + studyEsc(expRef) + '</div>' +
+          '</div><span class="status-pill" data-tone="' + studyEsc(stMeta.tone) + '">' + studyEsc(stMeta.label) + '</span></div><div class="study-arm-meta" translate="no"' + (arm.service_id && !arm.experiment_id ? (' title="' + studyEsc(arm.service_id) + '"') : '') + '>' + studyEsc(expRef) + '</div>' +
           '<div class="study-arm-actions"><button class="btn btn--ghost btn--small" type="button" data-arm-trace="' + studyEsc(label) + '">追踪</button>' +
           (canMutate ? (actBtn("preflight", "预检") + actBtn("retry", "重试") + actBtn("skip", "跳过") + actBtn("select-winner", "选为胜者", ' data-track="' + studyEsc(tName) + '"')) : '') + '</div></div>';
       }).join("");
@@ -511,6 +512,13 @@ async function loadStudy(studyId) {
     const data = await fetchJson("/v1/studies/" + encodeURIComponent(studyId));
     const study = normalizeStudyBundle(data);
     studyUi.currentStudy = study;
+    const hasSvcCache = studyUi.services.length > 0 || (typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items) && SVC_STATE.items.length > 0);
+    if (!hasSvcCache && studyCollectArms(study).some((a) => a && a.service_id && !a.experiment_id)) {
+      try {
+        const res = await fetchJson("/v1/services");
+        studyUi.services = Array.isArray(res && res.services) ? res.services : (Array.isArray(res && res.items) ? res.items : []);
+      } catch (_) {}
+    }
     if (["ANALYZING", "COMPLETED", "PROMOTED", "ROLLED_BACK"].includes(String(study.status || "").toUpperCase())) {
       await loadStudyScorecard(studyId, true);
     } else {
@@ -663,18 +671,18 @@ async function openCreateStudyDialog() {
   const dlg = $("create-study-dialog");
   if (!dlg) return;
   if ($("study-create-error")) { $("study-create-error").hidden = true; $("study-create-error").textContent = ""; }
-  renderWizardArms();
+  renderWizardArms(); setCreateMode(studyUi.createMode || "visual");
   try {
     const res = await fetchJson("/v1/services");
     studyUi.services = Array.isArray(res && res.services) ? res.services : (Array.isArray(res && res.items) ? res.items : []);
-    if ($("sc-service")) $("sc-service").innerHTML = '<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.name || s.service_id) + '</option>').join("");
-  } catch (_) {}
+  } catch (_) { if (!studyUi.services.length && typeof SVC_STATE !== "undefined" && Array.isArray(SVC_STATE.items)) studyUi.services = SVC_STATE.items; }
+  if ($("sc-service")) $("sc-service").innerHTML = typeof buildServiceSelectOptionsHtml === "function" ? buildServiceSelectOptionsHtml(studyUi.services, "不限定 / 按臂指定") : ('<option value="">不限定 / 按臂指定</option>' + studyUi.services.map((s) => '<option value="' + studyEsc(s.service_id || s.id) + '">' + studyEsc(s.display_name || s.name || s.service_id) + '</option>').join(""));
   dlg.showModal();
 }
 
 function setCreateMode(mode) {
   studyUi.createMode = mode;
-  document.querySelectorAll("[data-create-mode]").forEach((b) => { const on = b.dataset.createMode === mode; b.classList.toggle("is-active", on); b.setAttribute("aria-selected", on ? "true" : "false"); });
+  document.querySelectorAll("[data-create-mode]").forEach((b) => { const on = b.dataset.createMode === mode; b.classList.toggle("is-active", on); b.setAttribute("aria-selected", on ? "true" : "false"); b.setAttribute("tabindex", on ? "0" : "-1"); });
   if ($("study-create-visual")) $("study-create-visual").hidden = mode !== "visual";
   if ($("study-create-yaml")) $("study-create-yaml").hidden = mode !== "yaml";
   if (mode === "yaml" && $("study-yaml")) $("study-yaml").value = JSON.stringify(buildSpecFromWizard(), null, 2);
@@ -740,7 +748,7 @@ function wireStudiesEvents() {
     const view = $("view-studies"), tab = e.target.closest("[data-study-tab]");
     if (tab) {
       studyUi.activeTab = tab.dataset.studyTab;
-      view.querySelectorAll("[data-study-tab]").forEach((t) => { const active = t === tab; t.classList.toggle("is-active", active); t.setAttribute("aria-selected", active ? "true" : "false"); });
+      view.querySelectorAll("[data-study-tab]").forEach((t) => { const active = t === tab; t.classList.toggle("is-active", active); t.setAttribute("aria-selected", active ? "true" : "false"); t.setAttribute("tabindex", active ? "0" : "-1"); });
       view.querySelectorAll("[data-study-pane]").forEach((p) => { p.hidden = p.dataset.studyPane !== studyUi.activeTab; });
       if (studyUi.activeTab === "scorecard" && !studyUi.scorecard && studyUi.current) void loadStudyScorecard(studyUi.current, false);
       return;

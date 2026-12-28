@@ -116,6 +116,21 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
         failed_value = pick_int(raw, "failed", "failed_requests", "error_count")
         err_cnt = max(0, failed_value) if failed_value is not None else max(0, total - ok_cnt)
         duration = pick_float(raw, "duration", "wall_sec")
+        tpot_p50 = pick_float(raw, "median_tpot_ms", "p50_tpot_ms")
+        out_tps = pick_float(raw, "output_throughput")
+        agg_tps = out_tps if out_tps is not None else pick_float(raw, "total_token_throughput")
+        ref_tpot_ms = pick_float(raw, "mean_tpot_ms") or tpot_p50
+        if ok_cnt <= 0:
+            single_stream_tps: float | None = None
+        elif ref_tpot_ms is not None and ref_tpot_ms > 0:
+            single_stream_tps = round(1000.0 / ref_tpot_ms, 2)
+        elif int(spec.concurrency or 0) == 1 and out_tps is not None:
+            single_stream_tps = round(float(out_tps), 2)
+        else:
+            single_stream_tps = None
+        extra_meta: dict[str, object] = {}
+        if out_tps is None and agg_tps is not None:
+            extra_meta["agg_tps_includes_input"] = True
         return NormalizedBenchResult(
             engine=LoadGenEngine.VLLM_BENCH,
             profile=spec.profile,
@@ -129,12 +144,14 @@ class VLLMBenchAdapter(BaseExternalRunnerAdapter):
             ttft_p50_ms=pick_float(raw, "median_ttft_ms", "p50_ttft_ms"),
             ttft_p95_ms=pick_float(raw, "p95_ttft_ms"),
             ttft_p99_ms=pick_float(raw, "p99_ttft_ms"),
-            tpot_p50_ms=pick_float(raw, "median_tpot_ms"),
+            tpot_p50_ms=tpot_p50,
             tpot_p95_ms=pick_float(raw, "p95_tpot_ms"),
             tpot_p99_ms=pick_float(raw, "p99_tpot_ms"),
             itl_p95_ms=pick_float(raw, "p95_itl_ms"),
             e2e_p95_ms=pick_float(raw, "p95_e2el_ms", "p95_e2e_latency_ms", "e2e_p95_ms"),
-            agg_output_tps=pick_float(raw, "output_throughput", "total_token_throughput"),
+            agg_output_tps=agg_tps,
+            single_stream_tps=single_stream_tps,
+            extra=extra_meta,
         )
 
     def parse_traces(

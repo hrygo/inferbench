@@ -103,6 +103,8 @@ class ReportRenderer:
                 extras.append(f"Cold/Warm={ai['cold_vs_warm_speedup']}x")
             if ai.get("best_goodput_rps") is not None:
                 extras.append(f"Goodput={ai['best_goodput_rps']} rps")
+            if ai.get("single_stream_tps_max") is not None:
+                extras.append(f"SingleStream={ai['single_stream_tps_max']} tok/s")
             if ai.get("bg_decode_itl_p95_ms") is not None:
                 extras.append(f"BG ITL P95={ai['bg_decode_itl_p95_ms']}ms")
             if ai.get("burst_prefill_ttft_p95_ms") is not None:
