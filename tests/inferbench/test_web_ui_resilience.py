@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -595,6 +596,87 @@ process.stdout.write("OK");
             ".obs-agg-summary",
         ):
             self.assertIn(token, css)
+
+    def test_study_more_popover_escapes_header_card_and_sits_above_stepper(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+
+        def _last_decl(rules: list[str], prop: str) -> str | None:
+            matches = [
+                match
+                for rule in rules
+                for match in re.finditer(rf"(?<![\w-]){prop}\s*:\s*([^;}}]+)", rule)
+            ]
+            return matches[-1].group(1).strip() if matches else None
+
+        header_rules = re.findall(r"\.study-header-card\s*\{([^}]*)\}", css)
+        self.assertTrue(header_rules, "study-header-card rules missing")
+        for rule in header_rules:
+            self.assertNotRegex(
+                rule,
+                r"overflow\s*:\s*hidden\b",
+                "study-header-card must never clip its popover with overflow: hidden",
+            )
+        self.assertEqual(
+            _last_decl(header_rules, "overflow"),
+            "visible",
+            "effective study-header-card overflow must stay visible",
+        )
+        self.assertEqual(
+            _last_decl(header_rules, "z-index"),
+            "5",
+            "study-header-card must reserve a stacking level above following cards",
+        )
+
+        empty_rules = re.findall(r"\.study-empty-hero\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(empty_rules, "overflow"),
+            "hidden",
+            "study-empty-hero keeps its own decorative clipping",
+        )
+
+        top_rules = re.findall(r"\.study-header-card\s*>\s*\.study-header-top\s*\{([^}]*)\}", css)
+        self.assertEqual(
+            _last_decl(top_rules, "z-index"),
+            "2",
+            "dropdown parent must stack above .study-stepper",
+        )
+
+        popover_rules = re.findall(r"\.study-more-popover\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"position\s*:\s*absolute\b", rule)
+                and re.search(r"z-index\s*:\s*30\b", rule)
+                for rule in popover_rules
+            ),
+            "study-more-popover must be positioned and stack above the stepper",
+        )
+        self.assertTrue(
+            any(re.search(r"max-width\s*:\s*calc\(100vw\s*-\s*32px\)", rule) for rule in popover_rules),
+            "study-more-popover must not exceed the viewport on narrow screens",
+        )
+        self.assertTrue(
+            any(
+                re.search(r"\.study-more-menu\s*\{[^}]*position\s*:\s*static", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*left\s*:\s*0", block)
+                and re.search(r"\.study-more-popover\s*\{[^}]*right\s*:\s*0", block)
+                for block in re.findall(
+                    r"@media\s*\(max-width:\s*640px\)\s*\{((?:[^{}]|\{[^{}]*\})*)\}", css
+                )
+            ),
+            "narrow screens must anchor the popover to the full header width",
+        )
+
+        art_rules = re.findall(r"\.study-card-art\s*\{([^}]*)\}", css)
+        self.assertTrue(
+            any(
+                re.search(r"border-top-right-radius\s*:\s*inherit\b", rule)
+                and re.search(r"overflow\s*:\s*hidden\b", rule)
+                for rule in art_rules
+            ),
+            "decorative art must clip itself now that the header card no longer hides overflow",
+        )
+        self.assertEqual(_last_decl(art_rules, "max-width"), "100%")
+        self.assertEqual(_last_decl(art_rules, "max-height"), "100%")
 
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_node_observe_filters_noise_and_aggregates_alerts(self) -> None:
@@ -2044,6 +2126,118 @@ for (const p of process.argv.slice(2)) {
         )
         self.assertEqual(fallback_result.returncode, 0, fallback_result.stderr)
         self.assertEqual(fallback_result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_json_imported_study_preflight_lists_all_arms(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+const elements = {};
+const calls = [];
+const preflightPosts = [];
+const yamlSource = JSON.stringify({
+  name: "JSON 导入正交实验",
+  topology_mode: "ofat_orthogonal",
+  suite_spec: { atoms: ["a"] },
+  tracks: [{ name: "exploration", waves: [{ wave_no: 1, arms: [
+    { label: "A0", role: "control" },
+    { label: "B1", role: "challenger" },
+    { label: "B2", role: "challenger" },
+    { label: "B3", role: "challenger" },
+  ] }] }],
+});
+const detailBundle = () => ({
+  study: { study_id: "STU-JSON-1", name: "JSON 导入正交实验", status: "DRAFT", topology_mode: "ofat_orthogonal",
+    owner_name: "admin", resource_version: 7 },
+  tracks: [{ track_id: "TRK-1", study_id: "STU-JSON-1", seq_no: 1, name: "exploration", track_kind: "exploration" }],
+  waves: [{ wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1, name: "Wave 1" }],
+  arms: [
+    { arm_id: "ARM-A0", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", status: "PENDING" },
+    { arm_id: "ARM-B1", wave_id: "WAV-1", seq_no: 2, label: "B1", role: "challenger", status: "PENDING" },
+    { arm_id: "ARM-B2", wave_id: "WAV-1", seq_no: 3, label: "B2", role: "challenger", status: "PENDING" },
+    { arm_id: "ARM-B3", wave_id: "WAV-1", seq_no: 4, label: "B3", role: "challenger", status: "PENDING" },
+  ],
+  arm_runs: [], waivers: [],
+});
+const makeEl = (id) => ({
+  id, innerHTML: "", textContent: "", hidden: false, value: "", checked: false, dataset: {}, style: {}, open: false,
+  addEventListener() {}, setAttribute() {}, getAttribute() { return null; },
+  querySelectorAll() { return []; }, querySelector() { return null; },
+  showModal() {}, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {} },
+});
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp,
+  state: { currentUser: "admin" },
+  isAdmin: () => true,
+  fetchJson: async (url, opts) => {
+    const method = (opts && opts.method) || "GET";
+    const body = opts && opts.body ? JSON.parse(opts.body) : null;
+    calls.push({ method, url, body, headers: (opts && opts.headers) || {} });
+    if (method === "POST" && url === "/v1/studies") {
+      check(body && body.tracks && body.tracks[0].waves[0].arms.length === 4, "JSON import was not parsed into tracks/waves/arms");
+      return { study: { study_id: "STU-JSON-1", name: body.name, status: "DRAFT", owner_name: "admin", resource_version: 7 } };
+    }
+    if (method === "GET" && url === "/v1/studies") {
+      return { studies: [{ study_id: "STU-JSON-1", name: "JSON 导入正交实验", status: "DRAFT", topology_mode: "ofat_orthogonal" }], count: 1 };
+    }
+    if (method === "GET" && url === "/v1/studies/STU-JSON-1") return detailBundle();
+    if (method === "POST" && url.startsWith("/v1/studies/STU-JSON-1/arms/B1/preflight")) {
+      preflightPosts.push({ url, body, headers: (opts && opts.headers) || {} });
+      return { ok: true, arm: "B1" };
+    }
+    if (method === "GET" && url.endsWith("/scorecard")) return { study_id: "STU-JSON-1", rows: [] };
+    throw new Error("unexpected fetch " + method + " " + url);
+  },
+  $: (id) => elements[id] || (elements[id] = makeEl(id)),
+  document: { querySelectorAll: () => [], getElementById: () => null },
+};
+vm.createContext(context);
+const sources = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+vm.runInContext(sources + "\n;globalThis.__study = { studyUi, submitCreateStudy, openStudyActionModal, studyRunAction, normalizeStudyBundle, studyCollectArms };", context);
+(async () => {
+  const api = context.__study;
+  api.studyUi.createMode = "yaml";
+  context.$("study-yaml").value = yamlSource;
+  await api.submitCreateStudy();
+  check(api.studyUi.current === "STU-JSON-1", "created study not selected");
+  const study = api.studyUi.currentStudy;
+  check(study && study.tracks.length === 1 && study.tracks[0].waves[0].arms.length === 4, "loadStudy dropped StudyBundle tracks/waves/arms");
+  check(elements["study-kpis"].innerHTML.includes("1 轨 · 4 臂"), "KPI did not show imported tracks/arms");
+  api.openStudyActionModal("preflight");
+  const fields = elements["study-action-fields"].innerHTML;
+  const selectMatch = fields.match(/<select name="arm">([\s\S]*?)<\/select>/);
+  check(!!selectMatch, "preflight modal missing arm select");
+  for (const label of ["A0", "B1", "B2", "B3"]) {
+    check(selectMatch[1].includes('value="' + label + '"'), "preflight arm select missing " + label + ": " + selectMatch[1]);
+  }
+  check(selectMatch[1].includes("A0 (control)") && selectMatch[1].includes("B1 (challenger)"), "arm role labels missing");
+  await api.studyRunAction("preflight", { arm: "B1", dry_run: true });
+  check(preflightPosts.length === 1, "preflight POST was not sent");
+  const post = preflightPosts[0];
+  check(post.url === "/v1/studies/STU-JSON-1/arms/B1/preflight?dry_run=true", "unexpected preflight url: " + post.url);
+  check(String(post.headers["If-Match"]) === "7", "If-Match version missing");
+  check(Array.isArray(post.body.node_ids) && post.body.node_ids.length === 0, "preflight body node_ids missing");
+  api.openStudyActionModal("preflight");
+  const fieldsAfter = elements["study-action-fields"].innerHTML;
+  for (const label of ["A0", "B1", "B2", "B3"]) check(fieldsAfter.includes('value="' + label + '"'), "post-action preflight select missing " + label);
+  const flatOnly = api.normalizeStudyBundle({ study: { study_id: "STU-FLAT", status: "DRAFT" },
+    waves: [{ wave_id: "WAV-F", track_id: "TRK-F", wave_no: 2 }],
+    arms: [{ label: "C0", role: "control", wave_id: "WAV-F" }, { label: "C1", role: "challenger", wave_id: "WAV-F" }] });
+  check(flatOnly.tracks.length === 0, "no synthetic track expected without tracks");
+  const collected = api.studyCollectArms(flatOnly);
+  check(collected.length === 2 && collected[0]._waveNo === 2 && collected[0]._track === "TRK-F", "flat arms fallback failed: " + JSON.stringify(collected));
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
 
 if __name__ == "__main__":
     unittest.main()
