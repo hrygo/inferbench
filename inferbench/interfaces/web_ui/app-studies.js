@@ -671,7 +671,7 @@ async function openCreateStudyDialog() {
   const dlg = $("create-study-dialog");
   if (!dlg) return;
   if ($("study-create-error")) { $("study-create-error").hidden = true; $("study-create-error").textContent = ""; }
-  renderWizardArms();
+  renderWizardArms(); setCreateMode(studyUi.createMode || "visual");
   try {
     const res = await fetchJson("/v1/services");
     studyUi.services = Array.isArray(res && res.services) ? res.services : (Array.isArray(res && res.items) ? res.items : []);
@@ -682,7 +682,7 @@ async function openCreateStudyDialog() {
 
 function setCreateMode(mode) {
   studyUi.createMode = mode;
-  document.querySelectorAll("[data-create-mode]").forEach((b) => { const on = b.dataset.createMode === mode; b.classList.toggle("is-active", on); b.setAttribute("aria-selected", on ? "true" : "false"); });
+  document.querySelectorAll("[data-create-mode]").forEach((b) => { const on = b.dataset.createMode === mode; b.classList.toggle("is-active", on); b.setAttribute("aria-selected", on ? "true" : "false"); b.setAttribute("tabindex", on ? "0" : "-1"); });
   if ($("study-create-visual")) $("study-create-visual").hidden = mode !== "visual";
   if ($("study-create-yaml")) $("study-create-yaml").hidden = mode !== "yaml";
   if (mode === "yaml" && $("study-yaml")) $("study-yaml").value = JSON.stringify(buildSpecFromWizard(), null, 2);
@@ -748,7 +748,7 @@ function wireStudiesEvents() {
     const view = $("view-studies"), tab = e.target.closest("[data-study-tab]");
     if (tab) {
       studyUi.activeTab = tab.dataset.studyTab;
-      view.querySelectorAll("[data-study-tab]").forEach((t) => { const active = t === tab; t.classList.toggle("is-active", active); t.setAttribute("aria-selected", active ? "true" : "false"); });
+      view.querySelectorAll("[data-study-tab]").forEach((t) => { const active = t === tab; t.classList.toggle("is-active", active); t.setAttribute("aria-selected", active ? "true" : "false"); t.setAttribute("tabindex", active ? "0" : "-1"); });
       view.querySelectorAll("[data-study-pane]").forEach((p) => { p.hidden = p.dataset.studyPane !== studyUi.activeTab; });
       if (studyUi.activeTab === "scorecard" && !studyUi.scorecard && studyUi.current) void loadStudyScorecard(studyUi.current, false);
       return;

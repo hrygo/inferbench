@@ -1499,7 +1499,7 @@ input::placeholder { color: var(--ink-tertiary); opacity: 0.78; }
 .pipeline-step:active { transform: scale(0.985); }
 .pipeline-step-num {
   font-family: var(--font-mono); font-size: var(--text-2xs); font-weight: var(--weight-bold);
-  color: var(--ink-tertiary); opacity: 0.7; flex: none;
+  color: var(--ink-tertiary); flex: none;
 }
 .pipeline-step-icon {
   display: inline-grid; place-items: center; flex: none;
@@ -1526,6 +1526,7 @@ input::placeholder { color: var(--ink-tertiary); opacity: 0.78; }
 @media (max-width: 580px) { .quick-recipe-grid { grid-template-columns: 1fr; } }
 .quick-recipe-card {
   --recipe-tone: var(--accent);
+  --recipe-text: var(--accent-text);
   --recipe-soft: var(--accent-soft);
   display: flex; flex-direction: column; justify-content: space-between; gap: var(--space-2-5);
   padding: var(--space-3-5); border-radius: var(--radius-lg);
@@ -1533,9 +1534,9 @@ input::placeholder { color: var(--ink-tertiary); opacity: 0.78; }
   text-align: left;
   transition: border-color var(--dur-fast) ease, background-color var(--dur-fast) ease, box-shadow var(--dur-fast) ease, transform var(--dur-fast) var(--ease-snappy);
 }
-.quick-recipe-card[data-recipe-tone="cyan"] { --recipe-tone: var(--cyan); --recipe-soft: var(--cyan-soft); }
-.quick-recipe-card[data-recipe-tone="indigo"] { --recipe-tone: var(--indigo); --recipe-soft: var(--indigo-soft); }
-.quick-recipe-card[data-recipe-tone="success"] { --recipe-tone: var(--success-solid); --recipe-soft: var(--success-soft); }
+.quick-recipe-card[data-recipe-tone="cyan"] { --recipe-tone: var(--cyan); --recipe-text: var(--cyan-text); --recipe-soft: var(--cyan-soft); }
+.quick-recipe-card[data-recipe-tone="indigo"] { --recipe-tone: var(--indigo); --recipe-text: var(--indigo); --recipe-soft: var(--indigo-soft); }
+.quick-recipe-card[data-recipe-tone="success"] { --recipe-tone: var(--success-solid); --recipe-text: var(--success); --recipe-soft: var(--success-soft); }
 .quick-recipe-card:hover {
   border-color: var(--recipe-tone); background: var(--surface-card);
   box-shadow: var(--shadow-sm); transform: translateY(-2px);
@@ -1568,7 +1569,7 @@ input::placeholder { color: var(--ink-tertiary); opacity: 0.78; }
 }
 .quick-recipe-meta > span:last-child {
   display: inline-flex; align-items: center; gap: 2px;
-  color: var(--recipe-tone); font-weight: var(--weight-semibold);
+  color: var(--recipe-text, var(--recipe-tone)); font-weight: var(--weight-semibold);
 }
 
 .overview-grid { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(300px, 0.85fr); gap: var(--space-4); align-items: stretch; }
@@ -6548,11 +6549,12 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 
 /* Workspace Segmented Sub-Navigation */
 .offline-workspace-bar {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
-  margin-bottom: var(--space-4);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-4);
+  margin-bottom: var(--space-4); min-width: 0;
 }
 .offline-subtabs {
-  display: inline-flex; align-items: center; gap: var(--space-1);
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1);
+  max-width: 100%; min-width: 0;
   padding: var(--space-1);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
@@ -6560,6 +6562,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 .offline-subtab {
   display: inline-flex; align-items: center; gap: var(--space-2);
+  max-width: 100%;
   padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-sm);
   border: 1px solid transparent;
@@ -6660,6 +6663,7 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   margin-bottom: var(--space-4);
   display: flex; flex-direction: column; gap: var(--space-4);
 }
+.offline-panel-head h2,
 .offline-panel-head h3 {
   margin: 0; font-size: var(--text-base); font-weight: var(--weight-semibold);
   color: var(--ink-primary); letter-spacing: var(--tracking-tight);
@@ -6743,8 +6747,9 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
   color: var(--accent-text);
 }
 .offline-cta-bar {
-  display: flex; align-items: center; gap: var(--space-2-5); flex-shrink: 0;
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2-5); max-width: 100%; min-width: 0;
 }
+.offline-cta-bar > .inline-feedback:empty { display: none; }
 .offline-cta-bar .btn { display: inline-flex; align-items: center; gap: var(--space-1-5); }
 
 /* Export Dry-Run KPI Preview Box */
@@ -7176,6 +7181,8 @@ dialog[open]:not([data-closing])::backdrop { background-color: var(--surface-bac
 }
 
 /* === Keyboard Focus Rings & Numeric Table Alignment === */
+.study-tab:focus-visible,
+.study-seg-btn:focus-visible,
 .offline-subtab:focus-visible,
 .offline-detail-tab:focus-visible,
 .offline-mode-card:focus-visible,

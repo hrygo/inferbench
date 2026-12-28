@@ -2238,6 +2238,430 @@ vm.runInContext(sources + "\n;globalThis.__study = { studyUi, submitCreateStudy,
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 
+    def test_offline_container_reflow_and_overview_contrast_css_contracts(self) -> None:
+        css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
+        tokens = (_WEB_UI / "tokens.css").read_text(encoding="utf-8")
+
+        # #181: offline subtabs and CTA bar wrap intrinsically without overflowing containers.
+        subtabs_rule = re.search(r"\.offline-subtabs\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(subtabs_rule)
+        assert subtabs_rule is not None
+        self.assertIn("flex-wrap: wrap", subtabs_rule.group(1))
+        self.assertIn("max-width: 100%", subtabs_rule.group(1))
+
+        cta_rule = re.search(r"\.offline-cta-bar\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(cta_rule)
+        assert cta_rule is not None
+        self.assertIn("flex-wrap: wrap", cta_rule.group(1))
+        self.assertIn("max-width: 100%", cta_rule.group(1))
+        self.assertIn(".offline-cta-bar > .inline-feedback:empty { display: none; }", css)
+
+        # #182: overview pipeline step numbers and cyan recipe meta meet WCAG AA >= 4.5:1.
+        step_num_rule = re.search(r"\.pipeline-step-num\s*\{([^}]+)\}", css)
+        self.assertIsNotNone(step_num_rule)
+        assert step_num_rule is not None
+        self.assertNotIn("opacity:", step_num_rule.group(1))
+        self.assertIn("color: var(--ink-tertiary)", step_num_rule.group(1))
+
+        self.assertRegex(
+            css,
+            r'\.quick-recipe-card\[data-recipe-tone="cyan"\]\s*\{[^}]*--recipe-text:\s*var\(--cyan-text\)',
+        )
+        self.assertRegex(
+            css,
+            r"\.quick-recipe-meta\s*>\s*span:last-child\s*\{[^}]*color:\s*var\(--recipe-text",
+        )
+
+        def _contrast(fg_hex: str, bg_hex: str) -> float:
+            def _lum(hx: str) -> float:
+                h = hx.lstrip("#")
+                ch = [int(h[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+                lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in ch]
+                return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+            l1, l2 = _lum(fg_hex), _lum(bg_hex)
+            hi, lo = max(l1, l2), min(l1, l2)
+            return (hi + 0.05) / (lo + 0.05)
+
+        def _resolve_var(block: str, name: str, root_block: str) -> str:
+            m = re.search(rf"{re.escape(name)}:\s*([^;]+);", block)
+            if not m:
+                m = re.search(rf"{re.escape(name)}:\s*([^;]+);", root_block)
+            self.assertIsNotNone(m, f"missing CSS token {name}")
+            assert m is not None
+            val = m.group(1).strip()
+            if val.startswith("var("):
+                inner = val[4 : val.index(")")].strip()
+                return _resolve_var(block, inner, root_block)
+            return val
+
+        dark_split = tokens.split('html[data-theme="dark"]', 1)
+        light_block, dark_block = dark_split[0], dark_split[1]
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(light_block, "--ink-tertiary", light_block), _resolve_var(light_block, "--surface-card", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(dark_block, "--ink-tertiary", light_block), _resolve_var(dark_block, "--surface-card", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(light_block, "--cyan-text", light_block), _resolve_var(light_block, "--surface-subtle", light_block)),
+            4.5,
+        )
+        self.assertGreaterEqual(
+            _contrast(_resolve_var(dark_block, "--cyan-text", light_block), _resolve_var(dark_block, "--surface-subtle", light_block)),
+            4.5,
+        )
+
+    def test_web_ui_aria_tablist_health_pill_and_offline_heading_semantics(self) -> None:
+        html = (_WEB_UI / "index.html").read_text(encoding="utf-8")
+
+        # #183: Create Study dialog mode bar has valid tablist -> tab -> tabpanel ARIA semantics.
+        for mode, active in (("visual", True), ("yaml", False)):
+            tab_tag = re.search(rf'<button[^>]*id="study-create-tab-{mode}"[^>]*>', html)
+            self.assertIsNotNone(tab_tag, f"missing create-study tab {mode}")
+            assert tab_tag is not None
+            tag_str = tab_tag.group(0)
+            self.assertIn('role="tab"', tag_str)
+            self.assertIn(f'aria-controls="study-create-{mode}"', tag_str)
+            self.assertIn(f'aria-selected="{"true" if active else "false"}"', tag_str)
+            self.assertIn(f'tabindex="{"0" if active else "-1"}"', tag_str)
+            pane_tag = re.search(rf'<div[^>]*id="study-create-{mode}"[^>]*>', html)
+            self.assertIsNotNone(pane_tag, f"missing create-study panel {mode}")
+            assert pane_tag is not None
+            self.assertIn('role="tabpanel"', pane_tag.group(0))
+            self.assertIn(f'aria-labelledby="study-create-tab-{mode}"', pane_tag.group(0))
+
+        # #184: Study detail tabs have complete tab/tabpanel ARIA linkage and roving tabindex.
+        for tab_name, active in (("tracks", True), ("scorecard", False), ("events", False)):
+            tab_tag = re.search(rf'<button[^>]*id="study-tab-{tab_name}"[^>]*>', html)
+            self.assertIsNotNone(tab_tag, f"missing study detail tab {tab_name}")
+            assert tab_tag is not None
+            tag_str = tab_tag.group(0)
+            self.assertIn('role="tab"', tag_str)
+            self.assertIn(f'aria-controls="study-pane-{tab_name}"', tag_str)
+            self.assertIn(f'tabindex="{"0" if active else "-1"}"', tag_str)
+            pane_tag = re.search(rf'<div[^>]*id="study-pane-{tab_name}"[^>]*>', html)
+            self.assertIsNotNone(pane_tag, f"missing study detail pane {tab_name}")
+            assert pane_tag is not None
+            self.assertIn('role="tabpanel"', pane_tag.group(0))
+            self.assertIn(f'aria-labelledby="study-tab-{tab_name}"', pane_tag.group(0))
+
+        # #186: health-pill keeps native button role; sibling live region carries role="status".
+        pill_tag = re.search(r'<button[^>]*id="health-pill"[^>]*>', html)
+        self.assertIsNotNone(pill_tag)
+        assert pill_tag is not None
+        self.assertNotIn('role="status"', pill_tag.group(0))
+        self.assertNotIn("aria-live=", pill_tag.group(0))
+
+        live_tag = re.search(r'<span[^>]*id="health-pill-live"[^>]*>', html)
+        self.assertIsNotNone(live_tag)
+        assert live_tag is not None
+        self.assertIn('role="status"', live_tag.group(0))
+        self.assertIn('aria-live="polite"', live_tag.group(0))
+        self.assertIn("visually-hidden", live_tag.group(0))
+
+        # #186: offline view does not jump directly from h1 to h3.
+        offline_start = html.index('id="view-offline"')
+        offline_end = html.index('</section>', offline_start)
+        offline_html = html[offline_start:offline_end]
+        self.assertIn("<h2>导出范围与默认约定</h2>", offline_html)
+        self.assertNotIn("<h3>导出范围与默认约定</h3>", offline_html)
+        history_start = offline_html.index('data-offline-pane="history"')
+        history_html = offline_html[history_start:]
+        first_h2 = history_html.find("<h2")
+        first_h3 = history_html.find("<h3")
+        self.assertGreaterEqual(first_h2, 0)
+        self.assertLess(first_h2, first_h3)
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_tablist_keyboard_dialog_focus_trap_and_health_live_sync(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+
+class FakeElement {
+  constructor(tag, id, attrs) {
+    this.nodeType = 1;
+    this.tagName = String(tag || "DIV").toUpperCase();
+    this.id = id || "";
+    this.attrs = Object.assign({}, attrs || {});
+    this.dataset = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.open = false;
+    this.value = "";
+    this.textContent = "";
+    this.innerHTML = "";
+    this.children = [];
+    this.parentElement = null;
+    this.listeners = {};
+    this.classes = new Set();
+    this.classList = {
+      toggle: (cls, on) => { const flag = on === undefined ? !this.classes.has(cls) : Boolean(on); if (flag) this.classes.add(cls); else this.classes.delete(cls); },
+      add: (cls) => this.classes.add(cls),
+      remove: (cls) => this.classes.delete(cls),
+      contains: (cls) => this.classes.has(cls),
+    };
+  }
+  get tabIndex() { return this.hasAttribute("tabindex") ? Number(this.getAttribute("tabindex")) : 0; }
+  setAttribute(k, v) { this.attrs[k] = String(v); }
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k) ? this.attrs[k] : null; }
+  hasAttribute(k) { return Object.prototype.hasOwnProperty.call(this.attrs, k); }
+  removeAttribute(k) { delete this.attrs[k]; }
+  appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
+  addEventListener(ev, fn) { (this.listeners[ev] = this.listeners[ev] || []).push(fn); }
+  dispatch(ev, payload) { (this.listeners[ev] || []).forEach((fn) => fn(payload)); }
+  click() { this.dispatch("click", { target: this }); }
+  focus() { doc.activeElement = this; }
+  contains(node) {
+    let cur = node;
+    while (cur) { if (cur === this) return true; cur = cur.parentElement; }
+    return false;
+  }
+  matches(sel) {
+    if (sel === ":disabled") return this.disabled;
+    if (sel === '[role="tab"]') return this.getAttribute("role") === "tab";
+    if (sel === '[role="tablist"]') return this.getAttribute("role") === "tablist";
+    if (sel === "[hidden], [inert]") return this.hidden || this.hasAttribute("inert");
+    if (sel === "[hidden]") return this.hidden;
+    if (sel === "[data-study-tab]") return Boolean(this.dataset.studyTab);
+    if (sel === "details:not([open])") return this.tagName === "DETAILS" && !this.open;
+    if (sel === "dialog[open]") return this.tagName === "DIALOG" && this.open;
+    return false;
+  }
+  closest(sel) {
+    let cur = this;
+    while (cur) {
+      if (sel.split(",").some((part) => cur.matches(part.trim()))) return cur;
+      cur = cur.parentElement;
+    }
+    return null;
+  }
+  querySelectorAll(sel) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (sel === '[role="tab"]' && ch.getAttribute("role") === "tab") out.push(ch);
+        else if (sel === "[data-study-tab]" && ch.dataset.studyTab) out.push(ch);
+        else if (sel === "[data-study-pane]" && ch.dataset.studyPane) out.push(ch);
+        else if (sel.includes("button") && ["A", "BUTTON", "INPUT", "SELECT", "TEXTAREA", "SUMMARY"].includes(ch.tagName)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+  getBoundingClientRect() { return this.hidden ? { width: 0, height: 0 } : { width: 80, height: 32 }; }
+  compareDocumentPosition(other) {
+    const order = [];
+    const walk = (n) => { order.push(n); n.children.forEach(walk); };
+    walk(root);
+    const a = order.indexOf(this), b = order.indexOf(other);
+    return a < b ? 4 : (a > b ? 2 : 0);
+  }
+}
+
+const root = new FakeElement("BODY", "body");
+const docListeners = {};
+const byId = {};
+const reg = (el) => { if (el.id) byId[el.id] = el; return el; };
+
+const viewStudies = reg(new FakeElement("SECTION", "view-studies"));
+const tablist = reg(new FakeElement("DIV", "study-tabbar", { role: "tablist" }));
+const tabTracks = reg(new FakeElement("BUTTON", "study-tab-tracks", { role: "tab", "aria-selected": "true", tabindex: "0" }));
+const tabScore = reg(new FakeElement("BUTTON", "study-tab-scorecard", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+const tabEvents = reg(new FakeElement("BUTTON", "study-tab-events", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+tabTracks.dataset.studyTab = "tracks";
+tabScore.dataset.studyTab = "scorecard";
+tabEvents.dataset.studyTab = "events";
+const paneTracks = reg(new FakeElement("DIV", "study-pane-tracks", { role: "tabpanel" }));
+const paneScore = reg(new FakeElement("DIV", "study-pane-scorecard", { role: "tabpanel" })); paneScore.hidden = true;
+const paneEvents = reg(new FakeElement("DIV", "study-pane-events", { role: "tabpanel" })); paneEvents.hidden = true;
+paneTracks.dataset.studyPane = "tracks";
+paneScore.dataset.studyPane = "scorecard";
+paneEvents.dataset.studyPane = "events";
+const clickedTabs = [];
+[tabTracks, tabScore, tabEvents].forEach((t) => {
+  tablist.appendChild(t);
+  t.addEventListener("click", () => {
+    clickedTabs.push(t.dataset.studyTab);
+    viewStudies.dispatch("click", { target: t });
+  });
+});
+viewStudies.appendChild(tablist);
+[paneTracks, paneScore, paneEvents].forEach((p) => viewStudies.appendChild(p));
+root.appendChild(viewStudies);
+
+const dlg = reg(new FakeElement("DIALOG", "create-study-dialog"));
+dlg.open = true;
+const bFirst = reg(new FakeElement("BUTTON", "dlg-close"));
+const bHidden = reg(new FakeElement("BUTTON", "dlg-hidden")); bHidden.hidden = true;
+const bDisabled = reg(new FakeElement("BUTTON", "dlg-disabled")); bDisabled.disabled = true;
+const closedDetails = reg(new FakeElement("DETAILS", "dlg-details")); closedDetails.open = false;
+const bInsideClosed = reg(new FakeElement("BUTTON", "dlg-inside-closed"));
+closedDetails.appendChild(bInsideClosed);
+const bLast = reg(new FakeElement("BUTTON", "dlg-submit"));
+[bFirst, bHidden, bDisabled, closedDetails, bLast].forEach((el) => dlg.appendChild(el));
+root.appendChild(dlg);
+
+const modeVisual = reg(new FakeElement("BUTTON", "study-create-tab-visual", { role: "tab", "aria-selected": "true", tabindex: "0" }));
+modeVisual.dataset.createMode = "visual";
+const modeYaml = reg(new FakeElement("BUTTON", "study-create-tab-yaml", { role: "tab", "aria-selected": "false", tabindex: "-1" }));
+modeYaml.dataset.createMode = "yaml";
+const panelVisual = reg(new FakeElement("DIV", "study-create-visual"));
+const panelYaml = reg(new FakeElement("DIV", "study-create-yaml")); panelYaml.hidden = true;
+const yamlEditor = reg(new FakeElement("TEXTAREA", "study-yaml"));
+
+const healthPill = reg(new FakeElement("BUTTON", "health-pill"));
+const healthText = reg(new FakeElement("SPAN", "health-pill-text"));
+const healthLive = reg(new FakeElement("SPAN", "health-pill-live", { role: "status", "aria-live": "polite" }));
+const diagStatus = reg(new FakeElement("DD", "diagnostics-status"));
+const diagVer = reg(new FakeElement("DD", "diagnostics-version"));
+const diagProto = reg(new FakeElement("DD", "diagnostics-protocol"));
+const diagCounts = reg(new FakeElement("DD", "diagnostics-counts"));
+
+let extraOpenDialogs = [];
+const doc = {
+  body: root,
+  documentElement: { dataset: {} },
+  activeElement: root,
+  getElementById: (id) => byId[id] || null,
+  querySelector: (sel) => (sel === "dialog[open]" && dlg.open ? dlg : null),
+  querySelectorAll: (sel) => {
+    if (sel === "dialog[open]") return (dlg.open ? [dlg] : []).concat(extraOpenDialogs.filter((d) => d.open));
+    if (sel === "[data-create-mode]") return [modeVisual, modeYaml];
+    return [];
+  },
+  addEventListener: (ev, fn) => { (docListeners[ev] = docListeners[ev] || []).push(fn); },
+};
+const fireKey = (target, key, extra) => {
+  let prevented = false;
+  const ev = Object.assign({ target, key, shiftKey: false, altKey: false, ctrlKey: false, metaKey: false, preventDefault() { prevented = true; } }, extra || {});
+  (docListeners.keydown || []).forEach((fn) => fn(ev));
+  return prevented;
+};
+
+const context = {
+  console, Promise, Date, Math, JSON, Number, String, Array, Object, Set, Map, RegExp, Error,
+  Element: FakeElement,
+  document: doc,
+  state: { connected: true, health: { status: "ok", version: "2.1.0", protocol_version: "1.0", node_count: 2 }, nodes: [], experiments: [] },
+  ui: { healthPill, healthPillText: healthText, healthPillLive: healthLive, diagnosticsStatus: diagStatus, diagnosticsVersion: diagVer, diagnosticsProtocol: diagProto, diagnosticsCounts: diagCounts },
+  $: (id) => byId[id] || null,
+  localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
+  getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+  setTimeout, clearTimeout,
+};
+context.window = context;
+vm.createContext(context);
+for (const p of process.argv.slice(2)) {
+  const src = fs.readFileSync(p, "utf8");
+  const patched = p.endsWith("app.js") ? src.replace('if (typeof document !== "undefined" && typeof ui !== "undefined") init();', "") : src;
+  vm.runInContext(patched, context, { filename: p });
+}
+
+// 1. Test wireStudiesEvents + wireTablistKeyboard (ArrowRight, ArrowLeft, Home, End wrap & roving tabindex)
+vm.runInContext("wireStudiesEvents();", context);
+context.__appA11yTest.wireTablistKeyboard();
+tabTracks.focus();
+check(fireKey(tabTracks, "ArrowRight") === true, "ArrowRight did not preventDefault");
+check(doc.activeElement === tabScore && tabScore.getAttribute("aria-selected") === "true" && tabScore.getAttribute("tabindex") === "0" && tabTracks.getAttribute("tabindex") === "-1" && paneScore.hidden === false && paneTracks.hidden === true, "ArrowRight did not move to scorecard");
+check(fireKey(tabScore, "End") === true && doc.activeElement === tabEvents && paneEvents.hidden === false, "End did not move to last tab");
+check(fireKey(tabEvents, "ArrowRight") === true && doc.activeElement === tabTracks && paneTracks.hidden === false, "ArrowRight did not wrap to first tab");
+check(fireKey(tabTracks, "ArrowLeft") === true && doc.activeElement === tabEvents && paneEvents.hidden === false, "ArrowLeft did not wrap to last tab");
+check(fireKey(tabEvents, "Home") === true && doc.activeElement === tabTracks && paneTracks.hidden === false, "Home did not move to first tab");
+check(clickedTabs.join(",") === "scorecard,events,tracks,events,tracks", "unexpected click sequence: " + clickedTabs.join(","));
+
+// 2. Test setCreateMode roving tabindex + panel toggle
+vm.runInContext('setCreateMode("yaml");', context);
+check(modeYaml.getAttribute("aria-selected") === "true" && modeYaml.getAttribute("tabindex") === "0", "yaml tab not activated");
+check(modeVisual.getAttribute("aria-selected") === "false" && modeVisual.getAttribute("tabindex") === "-1", "visual tab tabindex not -1");
+check(panelYaml.hidden === false && panelVisual.hidden === true && yamlEditor.value.length > 20, "yaml panel or content not synced");
+
+// 3. Test wireDialogFocusTrap (forward wrap, reverse wrap, escaped focus recovery, skip hidden/disabled/closed-details)
+context.__appA11yTest.wireDialogFocusTrap();
+const tabbables = context.__appA11yTest.getDialogTabbables(dlg);
+check(tabbables.length === 2 && tabbables[0] === bFirst && tabbables[1] === bLast, "unexpected tabbables: " + tabbables.map((x) => x.id));
+bLast.focus();
+check(fireKey(bLast, "Tab") === true && doc.activeElement === bFirst, "Tab at last element did not wrap to first");
+bFirst.focus();
+check(fireKey(bFirst, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "Shift+Tab at first element did not wrap to last");
+doc.activeElement = root;
+check(fireKey(root, "Tab") === true && doc.activeElement === bFirst, "Tab from outside dialog did not recover to first");
+doc.activeElement = root;
+check(fireKey(root, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "Shift+Tab from outside dialog did not recover to last");
+
+// 4. Test health-pill live region sync across ok / idle / failure states
+vm.runInContext('renderHealthFromState();', context);
+check(healthText.textContent === "在线 · 2 节点" && healthLive.textContent === "在线 · 2 节点", "health live region not synced on ok: " + healthLive.textContent);
+vm.runInContext('setHealthIdle("未连接");', context);
+check(healthLive.textContent === "未连接", "health live region not synced on idle");
+vm.runInContext('setHealthFailure("timeout");', context);
+check(healthLive.textContent === "连接异常", "health live region not synced on failure");
+
+// 5. Test wireTablistKeyboard preserves focus when click() re-renders tablist (detaches clicked tab)
+const rerenderList = reg(new FakeElement("DIV", "rerender-tabs", { role: "tablist" }));
+let rerenderGen = 0;
+let rerenderSelected = "all";
+const mountRerenderTabs = () => {
+  rerenderGen += 1;
+  rerenderList.children.forEach((old) => { old.parentElement = null; });
+  rerenderList.children = [];
+  ["all", "throughput"].forEach((key) => {
+    const active = key === rerenderSelected;
+    const btn = new FakeElement("BUTTON", `rr-${rerenderGen}-${key}`, {
+      role: "tab",
+      "aria-selected": active ? "true" : "false",
+      tabindex: active ? "0" : "-1",
+    });
+    btn.addEventListener("click", () => {
+      rerenderSelected = key;
+      mountRerenderTabs();
+    });
+    rerenderList.appendChild(btn);
+  });
+};
+root.appendChild(rerenderList);
+mountRerenderTabs();
+const oldFirst = rerenderList.children[0];
+const oldSecond = rerenderList.children[1];
+oldFirst.focus();
+check(fireKey(oldFirst, "ArrowRight") === true, "rerender tablist ArrowRight did not preventDefault");
+const freshSecond = rerenderList.children[1];
+check(freshSecond !== oldSecond && rerenderList.contains(freshSecond), "rerender tablist did not replace tab nodes");
+check(doc.activeElement === freshSecond, "rerender tablist lost focus to " + (doc.activeElement && doc.activeElement.id));
+check(freshSecond.getAttribute("tabindex") === "0" && rerenderList.children[0].getAttribute("tabindex") === "-1", "rerender tablist roving tabindex not synced");
+
+// 6. Test wireDialogFocusTrap prefers the open dialog containing activeElement over DOM-last dialog
+const dlgLater = reg(new FakeElement("DIALOG", "later-open-dialog"));
+dlgLater.open = true;
+const laterBtn = reg(new FakeElement("BUTTON", "later-btn"));
+dlgLater.appendChild(laterBtn);
+root.appendChild(dlgLater);
+extraOpenDialogs = [dlgLater];
+bLast.focus();
+check(fireKey(bLast, "Tab") === true && doc.activeElement === bFirst, "stacked dialogs Tab did not stay in focused earlier dialog");
+bFirst.focus();
+check(fireKey(bFirst, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "stacked dialogs Shift+Tab did not stay in focused earlier dialog");
+extraOpenDialogs = [];
+dlgLater.open = false;
+
+process.stdout.write("OK");
+"""
+        result = _run_node_harness(
+            harness,
+            _WEB_UI / "app-workspace.js",
+            _WEB_UI / "app-studies-helpers.js",
+            _WEB_UI / "app-studies.js",
+            _WEB_UI / "app.js",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
     @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
     def test_cache_cleanup_policy_blueprint_runs_and_services_button(self) -> None:
         harness = r"""
