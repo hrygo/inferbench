@@ -370,6 +370,7 @@ async function loadServices() {
     const items = res && Array.isArray(res.services) ? res.services : (Array.isArray(res) ? res : []);
     SVC_STATE.items = items;
     SVC_STATE.error = "";
+    if (typeof studyUi !== "undefined" && studyUi.currentStudy && typeof renderStudyTracks === "function") renderStudyTracks(studyUi.currentStudy);
     return true;
   } catch (err) {
     SVC_STATE.error = friendlyError(err);

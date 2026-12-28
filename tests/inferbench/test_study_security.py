@@ -62,6 +62,7 @@ def test_offline_kit_allowlist_contains_study_delivery_assets():
     required = set(CONTROL_PLANE_REQUIRED_PATHS)
     assert "inferbench/interfaces/web_ui/app-studies.js" in required
     assert "inferbench/interfaces/web_ui/app-studies-helpers.js" in required
+    assert "inferbench/interfaces/web_ui/app-services-helpers.js" in required
     assert "inferbench/adapters/storage/migrations/006_multi_arm_studies.sql" in required
 
 
