@@ -2780,7 +2780,7 @@ process.stdout.write("OK");
         css = (_WEB_UI / "styles.css").read_text(encoding="utf-8")
 
         def _rule_body(selector_pattern: str) -> str:
-            m = re.search(rf"{selector_pattern}\s*\{{([^}}]+)\}}", css)
+            m = re.search(rf"^{selector_pattern}\s*\{{([^}}]+)\}}", css, re.MULTILINE)
             self.assertIsNotNone(m, f"missing CSS rule for {selector_pattern}")
             assert m is not None
             return m.group(1)
@@ -2817,6 +2817,10 @@ process.stdout.write("OK");
         self.assertIn("min-width: 0", arm_label)
         self.assertIn("flex: 1 1 auto", arm_label)
         self.assertIn("flex-wrap: wrap", arm_label)
+
+        arm_name = _rule_body(r"\.study-arm-label > span:first-child")
+        for decl in ("min-width: 0", "overflow: hidden", "text-overflow: ellipsis", "white-space: nowrap"):
+            self.assertIn(decl, arm_name)
 
         gate_head = _rule_body(r"\.study-gate-head")
         self.assertIn("min-width: 0", gate_head)
