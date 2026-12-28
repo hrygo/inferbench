@@ -230,6 +230,10 @@ class StudyService:
             value = summaries.get(key) if isinstance(summaries, Mapping) else None
             if isinstance(value, Mapping):
                 return value
+            if isinstance(value, Sequence) and not isinstance(value, (str, bytes)):
+                first = next((item for item in value if isinstance(item, Mapping)), None)
+                if first is not None:
+                    return first
         if self.run_repo is not None and arm.backfill_run_id:
             try:
                 run = self.run_repo.get_run(arm.backfill_run_id)
@@ -432,7 +436,7 @@ class StudyService:
                         "engine": str((item.get("engine") if isinstance(item, Mapping) else None) or "httpx"),
                     }
                 )
-                if isinstance(item, Mapping) and item.get("summary") is not None:
+                if isinstance(item, Mapping) and item.get("summary") is not None and label not in run_summaries:
                     run_summaries[label] = item["summary"]
                 if "run_summaries" not in spec and self.run_repo is not None:
                     run = self.run_repo.get_run(run_id)
@@ -466,7 +470,7 @@ class StudyService:
                 continue
             latest = current.study
             detail: dict[str, Any] = {"scorecard": row, "metrics": row.get("metrics", {})}
-            arm_summaries = self.comparator._arm_summaries(current, arm, run_summaries)
+            arm_summaries = self.comparator.resolve_arm_summaries(current, arm, run_summaries)
             detail["summaries"] = [dict(s) for s in arm_summaries]
             if arm.verdict == ArmVerdict.INCOMPARABLE:
                 detail.update({k: v for k, v in (arm.verdict_detail or {}).items() if k.startswith("comparability")})

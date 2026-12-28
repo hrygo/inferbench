@@ -210,8 +210,8 @@ def test_aggregate_scorecard_replay_keeps_replicates_and_saved_verdicts(tmp_path
         "name": "replay",
         "suite_spec": {"atoms": ["a"], "replicates": 5},
         "arms": [
-            {"run_id": "r-a0", "label": "A0", "role": "control", "summary": a0_reps[0]},
-            {"run_id": "r-b0", "label": "B0", "role": "challenger", "summary": b0_reps[0]},
+            {"run_id": "r-a0", "label": "A0", "role": "control"},
+            {"run_id": "r-b0", "label": "B0", "role": "challenger"},
         ],
         "run_summaries": {"r-a0": a0_reps, "r-b0": b0_reps},
     })
@@ -240,6 +240,28 @@ def test_aggregate_scorecard_replay_keeps_replicates_and_saved_verdicts(tmp_path
         assert replay_row["stat_status"] == saved_row["stat_status"]
         assert replay_row["ci_status"] == saved_row["ci_status"] == "available"
         assert replay_row["metrics"] == saved_row["metrics"]
+
+    selected = svc.study_service.select_winner(
+        aggregated["study"]["study_id"],
+        "exploration",
+        winner_arm_refs=["B0"],
+        expected_version=aggregated["resource_version"],
+        reason="statistically separated winner",
+    )
+    assert selected["study"]["final_verdict_type"] == "SINGLE_WINNER"
+
+    labeled = svc.study_service.aggregate({
+        "name": "replay-by-label",
+        "suite_spec": {"atoms": ["a"], "replicates": 5},
+        "arms": [
+            {"run_id": "r-a1", "label": "A0", "role": "control", "summary": a0_reps[0]},
+            {"run_id": "r-b1", "label": "B0", "role": "challenger", "summary": b0_reps[0]},
+        ],
+        "run_summaries": {"A0": a0_reps, "B0": b0_reps},
+    })
+    assert {arm["verdict"] for arm in labeled["arms"]} == {"PASS_GREEN"}
+    assert all(len(arm["verdict_detail"]["summaries"]) == 5 for arm in labeled["arms"])
+    assert [row["replicas"] for row in labeled["scorecard"]["rows"]] == [5, 5]
 
 
 

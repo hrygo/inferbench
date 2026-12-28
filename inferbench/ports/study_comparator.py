@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Mapping, Protocol, runtime_checkable
 
-from inferbench.domain.study import ParetoAxisSpec, StudyBundle, StudyScorecard
+from inferbench.domain.study import ParetoAxisSpec, StudyArm, StudyBundle, StudyScorecard
 
 
 @runtime_checkable
@@ -21,3 +21,10 @@ class StudyComparatorPort(Protocol):
         request_traces: Mapping[str, Any] | None = None,
         traces: Mapping[str, Any] | None = None,
     ) -> StudyScorecard: ...
+
+    def resolve_arm_summaries(
+        self,
+        bundle: StudyBundle,
+        arm: StudyArm,
+        run_summaries: Mapping[str, Any] | None = None,
+    ) -> list[Mapping[str, Any]]: ...

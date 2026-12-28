@@ -1635,29 +1635,45 @@ const vm = require("vm");
 const js = fs.readFileSync(process.argv[2], "utf8");
 const elements = {};
 const calls = [];
+let rejectPost = false;
 const check = (cond, msg) => { if (!cond) throw new Error(msg); };
-const bundle = {
+const flatBundle = {
   study: {
     study_id: "STU-UAT-1", name: "AB Study", status: "COMPLETED",
     topology_mode: "two_arm_ab", owner_name: "admin", resource_version: 5,
   },
-  tracks: [{
-    track_id: "TRK-1", name: "main", track_kind: "exploration",
-    waves: [{ wave_id: "WAV-1", wave_no: 1, arms: [
-      { arm_id: "ARM-A0", label: "A0", role: "control", status: "COMPLETED", verdict: "PASS_GREEN" },
-      { arm_id: "ARM-B0", label: "B0", role: "challenger", status: "COMPLETED", verdict: "PASS_GREEN" },
-    ] }],
-  }],
-  waves: [{ wave_id: "WAV-1", wave_no: 1, track_id: "TRK-1" }],
-  arms: [{ arm_id: "ARM-A0", label: "A0" }, { arm_id: "ARM-B0", label: "B0" }],
+  resource_version: 5,
+  tracks: [{ track_id: "TRK-1", study_id: "STU-UAT-1", seq_no: 1, name: "main", track_kind: "exploration" }],
+  waves: [
+    { wave_id: "WAV-2", track_id: "TRK-1", wave_no: 2, name: "Wave 2" },
+    { wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1, name: "Wave 1" },
+  ],
+  arms: [
+    { arm_id: "ARM-B0", wave_id: "WAV-1", seq_no: 2, label: "B0", role: "challenger", status: "COMPLETED", verdict: "PASS_GREEN" },
+    { arm_id: "ARM-A0", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", status: "COMPLETED", verdict: "PASS_GREEN" },
+  ],
   arm_runs: [{ arm_id: "ARM-A0", run_id: "RUN-1" }],
   waivers: [{ waiver_code: "COMPARABILITY_ENV_MISMATCH", reason: "kept" }],
 };
+const nestedBundle = {
+  study: {
+    study_id: "STU-NESTED", name: "Nested Study", status: "DRAFT",
+    topology_mode: "two_arm_ab", owner_name: "admin", resource_version: 2,
+  },
+  tracks: [{
+    track_id: "TRK-N1", name: "nested", track_kind: "exploration",
+    waves: [{ wave_id: "WAV-N1", wave_no: 1, arms: [
+      { arm_id: "ARM-N1", label: "N0", role: "control", status: "PENDING" },
+    ] }],
+  }],
+};
 const context = {
   console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp,
-  fetchJson: async (url) => {
-    calls.push(url);
-    if (url === "/v1/studies/STU-UAT-1") return bundle;
+  fetchJson: async (url, opts) => {
+    calls.push((opts && opts.method || "GET") + " " + url);
+    if (opts && opts.method === "POST" && rejectPost) throw new Error("mock post failure");
+    if (url === "/v1/studies/STU-UAT-1") return flatBundle;
+    if (url === "/v1/studies/STU-NESTED") return nestedBundle;
     if (url.endsWith("/scorecard")) {
       return {
         study_id: "STU-UAT-1", baseline_arm_id: "ARM-A0",
@@ -1676,19 +1692,19 @@ const context = {
     id, innerHTML: "", textContent: "", hidden: false, value: "", checked: false,
     dataset: {}, style: {},
     addEventListener() {}, setAttribute() {}, getAttribute() { return null; },
-    querySelectorAll() { return []; },
+    querySelectorAll() { return []; }, showModal() {}, close() {},
   }),
   document: { querySelectorAll: () => [], getElementById: () => null },
 };
 vm.createContext(context);
-vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi };", context);
+vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyActionModal, studyRunAction };", context);
 (async () => {
   await context.__study.loadStudy("STU-UAT-1");
   const study = context.__study.studyUi.currentStudy;
   check(study.tracks.length === 1, "bundle tracks were not merged");
-  check(study.tracks[0].waves[0].arms.length === 2, "track arms were dropped");
-  check(study.waves.length === 1, "bundle waves were dropped");
-  check(study.arms.length === 2, "bundle arms were dropped");
+  check(study.tracks[0].waves.length === 2 && study.tracks[0].waves[0].wave_id === "WAV-1", "flat waves were not grouped/sorted");
+  check(study.tracks[0].waves[0].arms.length === 2 && study.tracks[0].waves[0].arms[0].label === "A0", "flat arms were not grouped/sorted");
+  check(study.waves.length === 2 && study.arms.length === 2, "bundle sibling waves/arms were dropped");
   check(study.arm_runs.length === 1 && study.waivers.length === 1, "bundle sibling fields were dropped");
   const tracksHtml = elements["study-tracks-container"].innerHTML;
   check((tracksHtml.match(/study-arm-card/g) || []).length === 2, "arm cards were not rendered: " + tracksHtml);
@@ -1696,8 +1712,20 @@ vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi };", context)
   check(elements["study-kpis"].innerHTML.includes("1 轨 · 2 臂"), "KPI did not show track/arm counts");
   const options = elements["study-baseline-select"].innerHTML;
   check(options.includes('value="A0"') && options.includes('value="B0"'), "baseline selector missing arms");
+  context.__study.openStudyActionModal("select-winner");
+  const modalFields = elements["study-action-fields"].innerHTML;
+  check(modalFields.includes('<select name="track">') && modalFields.includes('value="main"'), "select-winner modal missing track option");
+  check(modalFields.includes('<select name="winner">') && modalFields.includes('value="A0"') && modalFields.includes('value="B0"'), "select-winner modal missing arm options");
+  rejectPost = true;
+  await context.__study.studyRunAction("select-winner", { track: "main", winner: "B0" });
+  check(context.__study.studyUi.currentStudy.tracks[0].waves[0].arms.length === 2, "failed action wiped normalized tracks/arms");
+  context.__study.openStudyActionModal("select-winner");
+  const reopenedFields = elements["study-action-fields"].innerHTML;
+  check(reopenedFields.includes('value="A0"') && reopenedFields.includes('value="B0"'), "reopened modal lost arm options after failed action");
   check(context.__study.studyUi.scorecard && context.__study.studyUi.scorecard.final_verdict === "SINGLE_WINNER", "scorecard was not loaded");
-  check(calls.includes("/v1/studies/STU-UAT-1") && calls.includes("/v1/studies/STU-UAT-1/scorecard"), "unexpected fetch sequence: " + calls.join(","));
+  check(calls.includes("GET /v1/studies/STU-UAT-1") && calls.includes("GET /v1/studies/STU-UAT-1/scorecard"), "unexpected fetch sequence: " + calls.join(","));
+  await context.__study.loadStudy("STU-NESTED");
+  check(context.__study.studyUi.currentStudy.tracks[0].waves[0].arms[0].label === "N0", "pre-nested bundle regressed");
   process.stdout.write("OK");
 })().catch((err) => { console.error(err); process.exit(1); });
 """

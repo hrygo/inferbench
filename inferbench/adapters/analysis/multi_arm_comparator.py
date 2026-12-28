@@ -225,6 +225,14 @@ class MultiArmComparator:
                     return arm
         return bundle.arms[0] if bundle.arms else None
 
+    def resolve_arm_summaries(
+        self,
+        bundle: StudyBundle,
+        arm: Any,
+        run_summaries: Mapping[str, Any] | None = None,
+    ) -> list[Mapping[str, Any]]:
+        return self._arm_summaries(bundle, arm, run_summaries or {})
+
     @staticmethod
     def _arm_summaries(bundle: StudyBundle, arm: Any, summaries_map: Mapping[str, Any]) -> list[Mapping[str, Any]]:
         keys = [r.run_id for r in bundle.arm_runs_for(arm.arm_id) if r.status == "COMPLETED" and r.is_active]
