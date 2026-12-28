@@ -7,7 +7,7 @@ description: InferBench 推理拓扑与逻辑服务治理：查询/刷新硬件�
 
 对应 Web UI 的 `topology` 与 `services` 视图，**全部动作均可通过 Control Plane HTTP API 完成**（统一以 `tool_contract.json` 为契约），作为实验规划前核验“服务器真实部署形态”的事实依据。
 
-> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。拓扑查询使用个人 Token；**刷新拓扑、拓扑上报与逻辑服务变更**会修改共享拓扑图，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
+> **远程执行（任意 Agent，无需本机 CLI）**：配置 `INFERBENCH_CONTROL_URL` 与**自己的个人 Token** `INFERBENCH_TOKEN`；请求头带 `X-Cluster-Token: $INFERBENCH_TOKEN`（或 `Authorization: Bearer $INFERBENCH_TOKEN`）与 `X-Actor: dsh_agent`。先 `GET /v1/agent/manifest` 发现 skills 与契约。拓扑查询与从全局拓扑同步服务（`POST /v1/services/sync`）使用个人 Token 即可；**刷新拓扑、拓扑上报、手工登记/修改/删除逻辑服务与 `rediscover`** 会修改共享拓扑或主动探活外部入口，必须使用**管理员个人 Token（`is_admin=true`）或 `INFERBENCH_CLUSTER_TOKEN`**（普通 `user` 个人 Token 返回 `403`）。
 
 ## 1. 核心 HTTP API（单真源）
 
@@ -22,7 +22,7 @@ description: InferBench 推理拓扑与逻辑服务治理：查询/刷新硬件�
 | 查看单个逻辑服务 | `GET /v1/services/{service_id}` | 个人 Token |
 | 重新发现服务路由拓扑 | `POST /v1/services/{service_id}/rediscover` | 管理员 Token |
 | 登记 / 更新 / 删除逻辑服务 | `POST /v1/services` · `PATCH|DELETE /v1/services/{service_id}` | 管理员 Token |
-| 从全局拓扑同步服务 | `POST /v1/services/sync` | 管理员 Token |
+| 从全局拓扑同步服务 | `POST /v1/services/sync` | 个人 Token |
 
 > 全部参数与请求/响应 schema 见包内 `tool_contract.json`。
 

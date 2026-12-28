@@ -16,7 +16,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 | **`inferbench-init`** | Day-0 初始化 | `.agents/skills/inferbench-init/SKILL.md` | **全环境 canonical Day-0 初始化与升级交付**：双架构 `inferbench-installer-*.tar.gz`（内嵌另一架构完整 Agent）、两个完整独立 `inferbench-agent-*.tar.gz`、控制面原地升级与 60s 回滚、wheel/sdist、源码 loopback、非 root/容器/K8s、macOS 分析包、`dsh-client.env` 与 `inferbench doctor --strict` 6/6 门禁 | 批量 SSH 扩节点执行、实验矩阵规划 |
 | **`inferbench-fleet`** | 舰队与租约 | `.agents/skills/inferbench-fleet/SKILL.md` | **节点舰队与租约治理**：节点列表/注册/删除、双架构完整 `agent-packages` 种子库、SSH 预检、一键部署（零明文密码）、自举命令、注册码、版本漂移扫描、免 SSH 批量 OTA（金丝雀/受控并发/失败熔断）、心跳/时钟漂移（`< 100 ms`）、S0 预检与独占租约 | 实时曲线分析、实验矩阵设计、离线判分 |
 | **`inferbench-loadgen`** | 发压与配方 | `.agents/skills/inferbench-loadgen/SKILL.md` | **双模 × 四引擎路由**：`remote`/`local_agent` × `httpx`/`evalscope`/`sglang_bench`/`vllm_bench`、24 个内置 profile（+ `env_probe`）、25 原子 / 8 配方 / 5 预设与离线输入边界；**导出快照口径审计**（见 [`references/metric-audit.md`](../../../.agents/skills/inferbench-loadgen/references/metric-audit.md)） | 节点部署、离线报告渲染、证据入库/判分 |
-| **`inferbench-study`** | 多臂 Study | `.agents/skills/inferbench-study/SKILL.md` | **多臂 A/B/N Study 交互式创建与编排**：实验想法（Idea-First）与 Markdown 方案（Doc-First）双模式收敛、实时服务对齐、静态/OFAT/引擎规则预检、`DRAFT` 创建（写操作需管理员）及预检/门禁/记分卡/Finals/发布回滚 | 单实验规划（转 `inferbench-loadgen`）、节点纳管（转 `inferbench-fleet`） |
+| **`inferbench-study`** | 多臂 Study | `.agents/skills/inferbench-study/SKILL.md` | **多臂 A/B/N Study 交互式创建与编排**：实验想法（Idea-First）与 Markdown 方案（Doc-First）双模式收敛、实时服务对齐、静态/OFAT/引擎规则预检、`DRAFT` 创建/事后聚合（个人 Token 可用；后续变更限创建人或管理员）及预检/门禁/记分卡/Finals/发布回滚 | 单实验规划（转 `inferbench-loadgen`）、节点纳管（转 `inferbench-fleet`） |
 | **`inferbench-observability`** | 可观测性 | `.agents/skills/inferbench-observability/SKILL.md` | **全栈可观测性与离线镜像**：集群总览、单卡矩阵、降采样遥测（`raw`/`1m`/`15m`）、15s 滑窗进度、脱敏进程指纹、采样器启停、告警事件，以及 `inferbench.mirror.v2` 导出、Upload-Once 导入、隔离查询与双快照对比 | 拓扑拼接、本地证据仓入库判分 |
 | **`inferbench-topology`** | 拓扑发现 | `.agents/skills/inferbench-topology/SKILL.md` | **自动推理拓扑图与服务治理**：硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色解析、逻辑服务管理、Union-Find 全局图、revision 变更审计与离线镜像只读拓扑查询 | SSH 部署、实时/离线遥测曲线与镜像导入导出 |
 | **`inferbench-qa`** | 质量门禁 | `.agents/skills/inferbench-qa/SKILL.md` | **构建、门禁与故障分诊**：`ruff` + 回归单测、canonical 两阶段 `build-kit --artifact-profile agent` → `installer` 构建、默认 8 个发行资产（启用 macOS 后 9 个）校验、双向 QEMU/Docker 异构交付、`ErrorEnvelope` 与外部引擎失败分诊、防黑洞等待（`<= 95s`）与本地 K8s 仿真 | 替代人工确认实验计划、性能/并发指标口径复核（转 `inferbench-loadgen`） |
@@ -28,7 +28,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 
 `inferbench-operator` 负责把任何用户场景路由到唯一主责 Skill；`inferbench-init` 是 Day-0 安装/初始化/升级/回滚的唯一入口，覆盖「环境 → 安装包 → 角色 → 托管方式」四问决策，并通过 [`.agents/skills/inferbench-init/references/installation-scenario-matrix.md`](../../../.agents/skills/inferbench-init/references/installation-scenario-matrix.md) 把全部官方发行物映射到初始化命令、验收门禁与回滚边界。
 
-- **Linux 生产**：两架构 `inferbench-installer-<arch>-<version>-<date>.tar.gz` 统一安装包（`--mode all|control|agent`，每个内嵌另一架构完整 Agent）与两架构完整独立 `inferbench-agent-<arch>-<version>-<date>.tar.gz`（均可单独安装，同架构 Agent 字节与对应 installer 内嵌副本一致）；支持 systemd / process / none 托管、非 root 自定义目录、容器与 K8s。Release 不发布 legacy offline-kit、独立 control 归档或 `.run`。
+- **Linux 生产**：两架构 `inferbench-installer-<arch>-<version>-<date>.tar.gz` 统一安装包（`--mode all|control|agent`，每个内嵌另一架构完整 Agent）与两架构完整独立 `inferbench-agent-<arch>-<version>-<date>.tar.gz`（均可单独安装，同架构 Agent 字节与对应 installer 内嵌副本一致；Control 安装时另由完整 payload 现场导出本机架构 Agent 归档，版本号/日期与内嵌包一致）；支持 systemd / process / none 托管、非 root 自定义目录、容器与 K8s。Release 不发布 legacy offline-kit、独立 control 归档或 `.run`。
 - **异构节点纳管**：Control installer 安装后自动校验并预置 x86_64 + aarch64 两个完整 Agent 到 `agent-packages` 目录，每架构 Control→另一架构 Agent 可直接部署；`--mode all` 仍只启动控制面本机 Agent，每个远程算力节点由 `inferbench-fleet` 通过 `GET /v1/nodes/agent-packages` / `POST /v1/nodes/ssh-test` / `POST /v1/nodes/deploy-agent`（传目标 `arch` 与可达 `control_url`）/ `POST /v1/nodes/bootstrap-command` 逐个纳管，普通路径无需上传；仅替换种子时上传完整独立 Agent。独立 Agent 安装也会生成 `dsh-client.env`（`0640`，支持 `--dsh-group`）。
 - **Python 集成**：wheel/sdist 与 `[control]` / `[agent]` / `[analysis]` / `[dev]` extras 由 `inferbench-init` 路径 C 覆盖，但不承诺气隙全功能或 `doctor --strict` 6/6。
 - **Apple Silicon macOS**：`inferbench-analysis-macos-arm64-<version>-<date>.tar.gz`（路径 E），携带 5 个 Skills（`inferbench-analysis`、`inferbench-loadgen`、`inferbench-observability`、`inferbench-qa`、`inferbench-topology`）与 `.agents/AGENTS.md`，做离线分析与 Docker Desktop 本机 K8s 仿真宿主；不提供原生控制面、`.run` 或 launchd/systemd。
@@ -49,7 +49,7 @@ InferBench 采用 **1 个主控编排 Skill + 10 个职责正交的专业 Skill*
 认证头支持 `X-Cluster-Token: <token>` 与 `Authorization: Bearer <token>`；`X-Actor` 仅表示 `human` / `dsh_agent` / `scheduler`。控制面按 Token 解析显示名并写入 `experiments.owner_name`、`plan_targets.owner_name`、`leases.owner_name` 与事件 `actor_name`。
 
 - **个人 Token**：`INFERBENCH_TOKEN` 是使用者个人 Token 的首选环境变量；CLI 优先级为显式 `--token-file`（`--cluster-token` 仅兼容）→ `INFERBENCH_TOKEN`（环境变量 → env 文件）→ `INFERBENCH_CLUSTER_TOKEN`（仅进程环境变量）。共享 `dsh-client.env` 不写入管理员 Token。
-- **管理员/服务 Token 与权限分层**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。**50 个 `admin_only_tools`**（用户管理、节点纳管/部署/注册码/OTA/删除、服务与拓扑变更刷新、采样器启停、控制面升级、**以及 15 个 Study 写操作**）仅接受管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）；**4 个 `owner_or_admin_tools`**（`confirm_experiment`、`abort_experiment`、`activate_mirror_batch`、`delete_mirror_batch`）仅限创建人/导入者或管理员。显示名必须唯一且不能与管理员显示名相同。
+- **管理员/服务 Token 与权限分层**：`INFERBENCH_CLUSTER_TOKEN` 保留给管理员与 Control Plane → Node Agent 认证；普通使用者不要复用。**34 个 `admin_only_tools`**（用户管理、节点纳管/部署/注册码/OTA/删除、手工服务增删改与 `rediscover`、拓扑强制刷新、采样器启停、控制面与节点升级）仅接受管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）；**17 个 `owner_or_admin_tools`**（`confirm_experiment`、`abort_experiment`、`activate_mirror_batch`、`delete_mirror_batch` 及 13 个 Study 生命周期变更工具）仅限创建人/导入者或管理员。`sync_services`、`create_study` 与 `aggregate_study` 接受普通个人 Token。显示名必须唯一且不能与管理员显示名相同。
 - **SSE 认证**：浏览器 `EventSource` 不能自定义请求头，Web UI 先用认证头调用 `POST /v1/events/ticket` 换取 120s 短期票据，再连接 `GET /v1/events?ticket=<ticket>`；个人 Token 不进入 URL 或访问日志。
 - **技能目录发现**：控制面依次查找 `--skills-dir`、`INFERBENCH_SKILLS_DIR`、安装根 `.agents/skills` 与 `inferbench/interfaces/dsh_skills/skills`；缺失时 `manifest.skills_available=false` 并在 skill 端点返回 404。
 
@@ -64,7 +64,7 @@ curl -sS -H "Authorization: Bearer $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v
 
 ### 2.1 多臂 Study 控制面工具
 
-路线 `/v1/studies` 提供 21 个 HTTP 工具。其中 **6 个只读/静态校验工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`）接受普通个人 Token；其余 **15 个写操作工具**均需管理员 Token。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记通过 **JSON body**（`{"validate": true}`）传入。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
+路线 `/v1/studies` 提供 21 个 HTTP 工具。其中 **8 个工具**（`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study`）接受普通个人 Token；其余 **13 个生命周期变更工具**采用 **Owner-or-Admin** 权限（仅 Study 创建人或管理员可操作）。写操作支持 `If-Match` 乐观锁、`X-Actor` 审计归属，异步动作返回 `job_id`；`POST /v1/studies` 的 `validate` 标记同时支持 **JSON body**（`{"validate": true}`）与 query 参数。`inferbench study ...` 保留为本地直接操作入口，远程统一走 `/v1/studies` HTTP API。
 
 ## 3. Web UI 视图（含 `#offline` 工作台）↔ Agent-First 并行对照
 
@@ -162,28 +162,28 @@ inferbench-operator（Agent-First 主控编排）
 | `create_service` | `POST /v1/services` | 管理员 | `inferbench-topology` |
 | `update_service` | `PATCH /v1/services/{service_id}` | 管理员 | `inferbench-topology` |
 | `delete_service` | `DELETE /v1/services/{service_id}` | 管理员 | `inferbench-topology` |
-| `sync_services` | `POST /v1/services/sync` | 管理员 | `inferbench-topology` |
+| `sync_services` | `POST /v1/services/sync` | 个人 Token | `inferbench-topology` |
 | `rediscover_service` | `POST /v1/services/{service_id}/rediscover` | 管理员 | `inferbench-topology` |
-| `create_study` | `POST /v1/studies` | 管理员 | `inferbench-study` |
-| `aggregate_study` | `POST /v1/studies/aggregate` | 管理员 | `inferbench-study` |
+| `create_study` | `POST /v1/studies` | 个人 Token | `inferbench-study` |
+| `aggregate_study` | `POST /v1/studies/aggregate` | 个人 Token | `inferbench-study` |
 | `list_studies` | `GET /v1/studies` | 个人 Token | `inferbench-study` |
 | `get_study` | `GET /v1/studies/{study_id}` | 个人 Token | `inferbench-study` |
-| `patch_study` | `PATCH /v1/studies/{study_id}` | 管理员 | `inferbench-study` |
+| `patch_study` | `PATCH /v1/studies/{study_id}` | 创建人/管理员 | `inferbench-study` |
 | `validate_study` | `POST /v1/studies/{study_id}/validate` | 个人 Token | `inferbench-study` |
-| `preflight_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/preflight` | 管理员 | `inferbench-study` |
-| `confirm_study` | `POST /v1/studies/{study_id}/confirm` | 管理员 | `inferbench-study` |
-| `resume_study` | `POST /v1/studies/{study_id}/resume` | 管理员 | `inferbench-study` |
-| `retry_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/retry` | 管理员 | `inferbench-study` |
-| `skip_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/skip` | 管理员 | `inferbench-study` |
-| `abort_study` | `POST /v1/studies/{study_id}/abort` | 管理员 | `inferbench-study` |
-| `record_study_waiver` | `POST /v1/studies/{study_id}/waivers` | 管理员 | `inferbench-study` |
+| `preflight_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/preflight` | 创建人/管理员 | `inferbench-study` |
+| `confirm_study` | `POST /v1/studies/{study_id}/confirm` | 创建人/管理员 | `inferbench-study` |
+| `resume_study` | `POST /v1/studies/{study_id}/resume` | 创建人/管理员 | `inferbench-study` |
+| `retry_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/retry` | 创建人/管理员 | `inferbench-study` |
+| `skip_study_arm` | `POST /v1/studies/{study_id}/arms/{arm_ref}/skip` | 创建人/管理员 | `inferbench-study` |
+| `abort_study` | `POST /v1/studies/{study_id}/abort` | 创建人/管理员 | `inferbench-study` |
+| `record_study_waiver` | `POST /v1/studies/{study_id}/waivers` | 创建人/管理员 | `inferbench-study` |
 | `list_study_waivers` | `GET /v1/studies/{study_id}/waivers` | 个人 Token | `inferbench-study` |
 | `get_study_scorecard` | `GET /v1/studies/{study_id}/scorecard` | 个人 Token | `inferbench-study` |
-| `select_study_winner` | `POST /v1/studies/{study_id}/tracks/{track_ref}/select-winner` | 管理员 | `inferbench-study` |
-| `assemble_study_finals` | `POST /v1/studies/{study_id}/finals` | 管理员 | `inferbench-study` |
-| `start_study_s4` | `POST /v1/studies/{study_id}/s4` | 管理员 | `inferbench-study` |
-| `promote_study` | `POST /v1/studies/{study_id}/promote` | 管理员 | `inferbench-study` |
-| `rollback_study` | `POST /v1/studies/{study_id}/rollback` | 管理员 | `inferbench-study` |
+| `select_study_winner` | `POST /v1/studies/{study_id}/tracks/{track_ref}/select-winner` | 创建人/管理员 | `inferbench-study` |
+| `assemble_study_finals` | `POST /v1/studies/{study_id}/finals` | 创建人/管理员 | `inferbench-study` |
+| `start_study_s4` | `POST /v1/studies/{study_id}/s4` | 创建人/管理员 | `inferbench-study` |
+| `promote_study` | `POST /v1/studies/{study_id}/promote` | 创建人/管理员 | `inferbench-study` |
+| `rollback_study` | `POST /v1/studies/{study_id}/rollback` | 创建人/管理员 | `inferbench-study` |
 | `get_study_arm_trace` | `GET /v1/studies/{study_id}/arms/{arm_ref}/trace` | 个人 Token | `inferbench-study` |
 | `plan_agent_upgrades` | `GET /v1/nodes/upgrade-plan` | 管理员 | `inferbench-fleet` |
 | `create_upgrade_rollout` | `POST /v1/nodes/upgrade-rollouts` | 管理员 | `inferbench-fleet` |

@@ -128,7 +128,7 @@ INFERBENCH_INSTALLER_ARCHIVE=$PWD/release-assets/inferbench-installer-aarch64-<v
 
 脚本会创建并清理专属测试 namespace；运行前确认当前 kubectl context 归属。
 
-`verify-installer-k8s.sh` 需要真实 K8s 集群并会操作当前 kube context；不操作集群的 Docker 冒烟统一使用 `.github/scripts/verify_installer_docker.sh`。canonical 模式检查三个 Deployment 就绪、两节点 `online`、独立 Control 与 all-in-one 的 `doctor --strict` 6/6 `PASS`、Web UI 200，并校验 Control 预置的两架构 Agent 种子哈希与安装包内嵌字节一致；脚本内 CLI 调用显式加载 `/etc/inferbench/control.env`。
+`verify-installer-k8s.sh` 需要真实 K8s 集群并会操作当前 kube context；不操作集群的 Docker 冒烟统一使用 `.github/scripts/verify_installer_docker.sh`。canonical 模式检查三个 Deployment 就绪、两节点 `online`、独立 Control 与 all-in-one 的 `doctor --strict` 6/6 `PASS`、Web UI 200，并校验 Control 预置的两架构 Agent 种子：内嵌 opposite 包哈希与安装包内嵌字节一致，本机架构现场导出包版本号/日期与 installer 一致且哈希与 API 记录自洽；脚本内 CLI 调用显式加载 `/etc/inferbench/control.env`。
 
 ## 5. 分层错误信封与防黑洞等待
 

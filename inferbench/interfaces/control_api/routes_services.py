@@ -34,7 +34,7 @@ def build_services_router(
         )
         return {"services": items, "count": len(items)}
 
-    @router.post("/v1/services/sync", dependencies=admin_deps)
+    @router.post("/v1/services/sync")
     def sync_services() -> dict[str, Any]:
         return service.sync_services_from_topology()
 

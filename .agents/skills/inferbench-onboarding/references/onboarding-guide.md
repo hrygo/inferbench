@@ -23,7 +23,7 @@ set -a; source ~/.config/inferbench/client.env; set +a
 
 - **`GET /v1/me` 返回 `401 Unauthorized`**：检查 `INFERBENCH_TOKEN` 是否存在尾随空白，或是否已被管理员轮换/禁用。
 - **连接 `127.0.0.1:8800` 被拒**：控制面运行在独立主机上，请改为可从当前机器访问的内网地址（管理员可通过 `INFERBENCH_ADVERTISED_CONTROL_URL` 让 Web UI 自动生成可达地址）。
-- **确认/中止实验返回 `403 Forbidden`**：普通用户仅可确认或中止自己创建的实验；节点管理、服务/拓扑刷新、Study 写操作或干预他人实验需管理员权限。
+- **确认/中止实验或变更 Study 返回 `403 Forbidden`**：普通用户仅可确认/中止自己创建的实验、变更自己创建的 Study；节点管理、手工服务变更/拓扑刷新或干预他人实验/Study 需管理员权限。
 
 ## 按需 CLI 探测与下载矩阵
 

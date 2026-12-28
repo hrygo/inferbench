@@ -47,7 +47,7 @@ flowchart TD
   set -a; source ~/.config/inferbench/client.env; set +a
   ```
 - **自然角色识别（`GET /v1/me`）**：`curl -fsS -H "X-Cluster-Token: $INFERBENCH_TOKEN" "$INFERBENCH_CONTROL_URL/v1/me"`，按 `role`（`admin` / `user`）与 `is_admin` 自动切换权限边界：
-  - **普通用户（`role == "user"`）**：具备单次/配方压测闭环（仅限自己创建的实验可确认/中止）、实时观测与拓扑只读查询、Study 只读查看/记分卡/静态校验（`GET /v1/studies*`、`POST /v1/studies/{id}/validate`）、统一离线镜像导出 `inferbench.mirror.v2`（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` + `/v1/mirrors/import/commit`）与物理隔离离线镜像只读分析/双快照对比（`/v1/mirrors/batches/*`、`/v1/mirrors/compare`；激活/删除批次仅限导入者本人或管理员）、QA 故障分诊及本地离线分析/证据仓发布能力；**不具备管理员写操作**（用户/Token 管理、节点纳管/部署/OTA/删除、服务注册变更、拓扑强制刷新、采样器启停、控制面安装/升级、Study 创建/执行/切臂/晋级/回滚等写操作，以及干预他人实验）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
+  - **普通用户（`role == "user"`）**：具备单次/配方压测闭环（仅限自己创建的实验可确认/中止）、实时观测与拓扑只读查询（含 `POST /v1/services/sync` 从全局拓扑同步服务）、多臂 A/B/N 对照实验（Study）完整闭环（可创建/聚合，变更/执行/采纳/回滚仅限自己创建的 Study 或管理员）、统一离线镜像导出 `inferbench.mirror.v2`（`POST /v1/mirrors/export`）、Upload-Once 暂存导入（`POST /v1/mirrors/import/stage` + `/v1/mirrors/import/commit`）与物理隔离离线镜像只读分析/双快照对比（`/v1/mirrors/batches/*`、`/v1/mirrors/compare`；激活/删除批次仅限导入者本人或管理员）、QA 故障分诊及本地离线分析/证据仓发布能力；**不具备管理员写操作**（用户/Token 管理、节点纳管/部署/OTA/删除、手工服务增删改与 `rediscover`、拓扑强制刷新、采样器启停、控制面安装/升级，以及干预他人实验或 Study）。遇越权诉求时前置说明边界并给出只读核查或可转交管理员的清单，不盲调 `403`，也不索要 `INFERBENCH_CLUSTER_TOKEN`。
   - **管理员（`role == "admin"`）**：在普通用户完整实验闭环能力之上，叠加**用户/Token 管理**与**算力节点及控制面全生命周期治理**；管理员个人 Token（`is_admin == true`）与 `INFERBENCH_CLUSTER_TOKEN` 均可调用管理 API。
 
 ## 2. 场景化 Skills 组合编排图
@@ -75,7 +75,7 @@ flowchart LR
 flowchart LR
     Sense["inferbench-topology<br/>+ inferbench-observability<br/>实时核验节点/模型/HBM基线"] --> Choose{"实验形态"}
     Choose -- 单次/配方压测 --> Single["inferbench-operator<br/>+ inferbench-loadgen<br/>compose/plan -> 人工确认 -> confirm/wait_job"]
-    Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study (写操作需管理员) -> preflight -> 门禁执行 -> 记分卡/采纳"]
+    Choose -- 多臂 A/B/N 对照 --> Study["inferbench-study<br/>交互式建 Study (创建人/管理员可变更) -> preflight -> 门禁执行 -> 记分卡/采纳"]
     Single --> Export["脱敏离线镜像导出<br/>POST /v1/mirrors/export (inferbench.mirror.v2)"]
     Study --> Export
     Export --> Post{"后续目标"}
@@ -112,7 +112,7 @@ flowchart LR
 | 首次接入、`client.env`（`0600`）环境变量初始化、`/v1/me` 身份核验与 Skills 配置 | `inferbench-onboarding` | 非管理员 / 新用户 | `/v1/me` 返回身份并按角色进入后续技能 |
 | 主控编排、两阶段人工确认、`confirm` + `wait_job` 闭环、异步导出与跨技能路由 | `inferbench-operator` | 通用（确认/中止限创建人或管理员） | 实验完成或续接命令明确，产出可下载 `inferbench.mirror.v2` 离线镜像 |
 | `remote`/`local_agent` × 四引擎选型、24 Profile（+ `env_probe`）/25 原子/8 配方/5 预设与离线边界 | `inferbench-loadgen` | 通用（完整实验闭环） | 产出可 `plan` 规格与 `warnings`，或口径复算表 |
-| 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 查询/记分卡/校验通用；创建与执行等写操作仅管理员 | 静态校验通过的 DRAFT Study 或完整记分卡/采纳结论 |
+| 多臂 A/B/N 对照实验（Study）交互式追问与创建、静态校验、切臂门禁、记分卡、Finals 与两阶段采纳/回滚 | `inferbench-study` | 通用（创建/聚合与读取开放；变更操作仅限创建人或管理员） | 静态校验通过的 DRAFT Study 或完整记分卡/采纳结论 |
 | 集群总览、单卡矩阵、降采样遥测、15s 滑动窗口、脱敏进程指纹、告警事件，以及统一离线镜像导出（`/v1/mirrors/export`）、Upload-Once 暂存导入（`/v1/mirrors/import/stage` + `/commit`）、隔离离线镜像查询与双快照对比（采样器启停仅管理员） | `inferbench-observability` | 通用（采样器写操作仅管理员） | 实时 HBM/KV/吞吐结论或隔离离线镜像分析/对比报告 |
 | 硬件互连/NUMA、K8s 与多端口 PID 聚合、SGLang/vLLM/MindIE 并行与 PD 角色、Union-Find 全局图及离线镜像只读服务/拓扑查询（强制刷新仅管理员） | `inferbench-topology` | 通用（刷新写操作仅管理员） | `topology-global` / `topology-changes` 或离线拓扑证据 |
 | 已有实验导出快照的事后并发、吞吐/延迟口径复核与运行失败归因 | `inferbench-loadgen`（指标口径）+ `inferbench-qa`（ErrorEnvelope/失败分诊）；需入库/判分时叠加 `inferbench-analysis` | 通用（完整实验闭环） | 脱敏证据表 + 口径复算与根因分层结论 |

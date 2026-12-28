@@ -201,7 +201,7 @@ tracks:
 
 ## 3. 21 个 Study 工具双轨速查表（HTTP API / 本地 CLI）
 
-> **权限说明**：`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace` 接受普通个人 Token；其余全部 Study 写操作（`create`/`aggregate`/`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）需管理员 Token（`is_admin=true` 或 `INFERBENCH_CLUSTER_TOKEN`）。
+> **权限说明**：`list_studies`、`get_study`、`validate_study`、`list_study_waivers`、`get_study_scorecard`、`get_study_arm_trace`、`create_study`、`aggregate_study` 接受普通个人 Token；其余 13 个生命周期变更操作（`patch`/`preflight`/`confirm`/`resume`/`retry`/`skip`/`abort`/`waivers`/`select-winner`/`finals`/`s4`/`promote`/`rollback`）仅限 Study 创建人（Owner）或管理员（`is_admin=true` / `INFERBENCH_CLUSTER_TOKEN`）。
 
 | 阶段 | `tool_contract.json` 工具名 | HTTP 路由 | `inferbench study` | 关键头 / 说明 |
 |---|---|---|---|---|
