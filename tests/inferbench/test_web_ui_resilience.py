@@ -349,7 +349,7 @@ process.stdout.write("OK");
             script = Path(td) / "study_publication_harness.js"
             script.write_text(harness, encoding="utf-8")
             result = subprocess.run(
-                ["node", str(script), str(_WEB_UI / "app-studies.js")],
+                ["node", str(script), str(_WEB_UI / "app-studies-helpers.js"), str(_WEB_UI / "app-studies.js")],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -1622,8 +1622,182 @@ process.stdout.write("OK");
             harness,
             _WEB_UI / "app-core.js",
             _WEB_UI / "app-workspace.js",
+            _WEB_UI / "app-studies-helpers.js",
             _WEB_UI / "app-studies.js",
         )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_study_detail_merges_bundle_tracks_and_arms(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const elements = {};
+const calls = [];
+let rejectPost = false;
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+const flatBundle = {
+  study: {
+    study_id: "STU-UAT-1", name: "AB Study", status: "COMPLETED",
+    topology_mode: "two_arm_ab", owner_name: "admin", resource_version: 5,
+  },
+  resource_version: 5,
+  tracks: [{ track_id: "TRK-1", study_id: "STU-UAT-1", seq_no: 1, name: "main", track_kind: "exploration" }],
+  waves: [
+    { wave_id: "WAV-2", track_id: "TRK-1", wave_no: 2, name: "Wave 2" },
+    { wave_id: "WAV-1", track_id: "TRK-1", wave_no: 1, name: "Wave 1" },
+  ],
+  arms: [
+    { arm_id: "ARM-B0", wave_id: "WAV-1", seq_no: 2, label: "B0", role: "challenger", status: "COMPLETED", verdict: "PASS_GREEN" },
+    { arm_id: "ARM-A0", wave_id: "WAV-1", seq_no: 1, label: "A0", role: "control", status: "COMPLETED", verdict: "PASS_GREEN" },
+  ],
+  arm_runs: [{ arm_id: "ARM-A0", run_id: "RUN-1" }],
+  waivers: [{ waiver_code: "COMPARABILITY_ENV_MISMATCH", reason: "kept" }],
+};
+const nestedBundle = {
+  study: {
+    study_id: "STU-NESTED", name: "Nested Study", status: "DRAFT",
+    topology_mode: "two_arm_ab", owner_name: "admin", resource_version: 2,
+  },
+  tracks: [{
+    track_id: "TRK-N1", name: "nested", track_kind: "exploration",
+    waves: [{ wave_id: "WAV-N1", wave_no: 1, arms: [
+      { arm_id: "ARM-N1", label: "N0", role: "control", status: "PENDING" },
+    ] }],
+  }],
+};
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp,
+  fetchJson: async (url, opts) => {
+    calls.push((opts && opts.method || "GET") + " " + url);
+    if (opts && opts.method === "POST" && rejectPost) throw new Error("mock post failure");
+    if (url === "/v1/studies/STU-UAT-1") return flatBundle;
+    if (url === "/v1/studies/STU-NESTED") return nestedBundle;
+    if (url.endsWith("/scorecard")) {
+      return {
+        study_id: "STU-UAT-1", baseline_arm_id: "ARM-A0",
+        ci_status: "available", final_verdict: "SINGLE_WINNER",
+        rows: [
+          { arm_id: "ARM-A0", label: "A0", role: "control", verdict: "PASS_GREEN", replicas: 5,
+            metrics: { goodput_tok_s_per_gpu: 500, s2b_tpot_p95_ms: 20 } },
+          { arm_id: "ARM-B0", label: "B0", role: "challenger", verdict: "PASS_GREEN", replicas: 5,
+            metrics: { goodput_tok_s_per_gpu: 620, s2b_tpot_p95_ms: 14 } },
+        ],
+      };
+    }
+    throw new Error("unexpected fetch " + url);
+  },
+  $: (id) => elements[id] || (elements[id] = {
+    id, innerHTML: "", textContent: "", hidden: false, value: "", checked: false,
+    dataset: {}, style: {},
+    addEventListener() {}, setAttribute() {}, getAttribute() { return null; },
+    querySelectorAll() { return []; }, showModal() {}, close() {},
+  }),
+  document: { querySelectorAll: () => [], getElementById: () => null },
+};
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__study = { loadStudy, studyUi, openStudyActionModal, studyRunAction, normalizeStudyBundle, studyCollectArms };", context);
+(async () => {
+  await context.__study.loadStudy("STU-UAT-1");
+  const study = context.__study.studyUi.currentStudy;
+  check(study.tracks.length === 1, "bundle tracks were not merged");
+  check(study.tracks[0].waves.length === 2 && study.tracks[0].waves[0].wave_id === "WAV-1", "flat waves were not grouped/sorted");
+  check(study.tracks[0].waves[0].arms.length === 2 && study.tracks[0].waves[0].arms[0].label === "A0", "flat arms were not grouped/sorted");
+  check(study.waves.length === 2 && study.arms.length === 2, "bundle sibling waves/arms were dropped");
+  check(study.arm_runs.length === 1 && study.waivers.length === 1, "bundle sibling fields were dropped");
+  const tracksHtml = elements["study-tracks-container"].innerHTML;
+  check((tracksHtml.match(/study-arm-card/g) || []).length === 2, "arm cards were not rendered: " + tracksHtml);
+  check(tracksHtml.includes("A0") && tracksHtml.includes("B0"), "arm labels missing");
+  check(elements["study-kpis"].innerHTML.includes("1 轨 · 2 臂"), "KPI did not show track/arm counts");
+  const options = elements["study-baseline-select"].innerHTML;
+  check(options.includes('value="A0"') && options.includes('value="B0"'), "baseline selector missing arms");
+  context.__study.openStudyActionModal("select-winner");
+  const modalFields = elements["study-action-fields"].innerHTML;
+  check(modalFields.includes('<select name="track">') && modalFields.includes('value="main"'), "select-winner modal missing track option");
+  check(modalFields.includes('<select name="winner">') && modalFields.includes('value="A0"') && modalFields.includes('value="B0"'), "select-winner modal missing arm options");
+  rejectPost = true;
+  await context.__study.studyRunAction("select-winner", { track: "main", winner: "B0" });
+  check(context.__study.studyUi.currentStudy.tracks[0].waves[0].arms.length === 2, "failed action wiped normalized tracks/arms");
+  context.__study.openStudyActionModal("select-winner");
+  const reopenedFields = elements["study-action-fields"].innerHTML;
+  check(reopenedFields.includes('value="A0"') && reopenedFields.includes('value="B0"'), "reopened modal lost arm options after failed action");
+  check(context.__study.studyUi.scorecard && context.__study.studyUi.scorecard.final_verdict === "SINGLE_WINNER", "scorecard was not loaded");
+  check(calls.includes("GET /v1/studies/STU-UAT-1") && calls.includes("GET /v1/studies/STU-UAT-1/scorecard"), "unexpected fetch sequence: " + calls.join(","));
+  context.__study.openStudyActionModal("preflight");
+  const preflightFields = elements["study-action-fields"].innerHTML;
+  const preflightSelect = preflightFields.match(/<select name="arm">([\s\S]*?)<\/select>/);
+  check(!!preflightSelect, "preflight modal missing arm select");
+  check(preflightSelect[1].includes('value="A0"') && preflightSelect[1].includes('value="B0"'), "preflight modal missing arm options");
+  const flatOnly = context.__study.normalizeStudyBundle({
+    study: { study_id: "STU-FLAT", status: "DRAFT" },
+    waves: [{ wave_id: "WAV-F", track_id: "TRK-F", wave_no: 2 }],
+    arms: [
+      { label: "C1", role: "challenger", wave_id: "WAV-F", seq_no: 2 },
+      { label: "C0", role: "control", wave_id: "WAV-F", seq_no: 1 },
+    ],
+  });
+  const collected = context.__study.studyCollectArms(flatOnly);
+  check(collected.length === 2 && collected[0].label === "C0" && collected[0]._waveNo === 2 && collected[0]._track === "TRK-F", "flat arms fallback failed: " + JSON.stringify(collected));
+  await context.__study.loadStudy("STU-NESTED");
+  check(context.__study.studyUi.currentStudy.tracks[0].waves[0].arms[0].label === "N0", "pre-nested bundle regressed");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-studies-helpers.js", _WEB_UI / "app-studies.js")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "OK")
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for Web UI behavior tests")
+    def test_offline_study_picker_reads_studies_envelope(self) -> None:
+        harness = r"""
+const fs = require("fs");
+const vm = require("vm");
+const js = process.argv.slice(2).map((p) => fs.readFileSync(p, "utf8")).join("\n");
+const elements = {};
+const check = (cond, msg) => { if (!cond) throw new Error(msg); };
+let response = {
+  studies: [
+    { study_id: "STU-OFF-1", name: "Offline AB", status: "COMPLETED" },
+    { study_id: "STU-OFF-2", name: "Offline Matrix", status: "DRAFT" },
+  ],
+  count: 2,
+};
+const context = {
+  console, Promise, Date, Number, Math, String, Array, Object, Set, Map, JSON, RegExp,
+  state: { experiments: [] },
+  fetchJson: async (url) => {
+    check(url === "/v1/studies", "unexpected fetch " + url);
+    return response;
+  },
+  $: (id) => elements[id] || null,
+  esc: (value) => String(value == null ? "" : value)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;"),
+};
+elements["offline-exp-picker"] = { innerHTML: "" };
+elements["offline-study-picker"] = { innerHTML: "" };
+vm.createContext(context);
+vm.runInContext(js + "\n;globalThis.__offline = { loadOfflineStudies, offlineState };", context);
+(async () => {
+  await context.__offline.loadOfflineStudies();
+  const state = context.__offline.offlineState;
+  check(state.studies.length === 2 && state.studies[0].study_id === "STU-OFF-1", "studies field was not parsed");
+  check(state.studiesLoaded === true, "studiesLoaded was not set");
+  const html = elements["offline-study-picker"].innerHTML;
+  check(html.includes('data-pick-study="STU-OFF-1"') && html.includes("Offline Matrix"), "study picker did not render studies: " + html);
+  check(!html.includes("暂无 A/B/N 对照实验"), "empty state shown despite studies");
+  response = { items: [{ study_id: "STU-LEGACY", name: "Legacy" }], count: 1 };
+  await context.__offline.loadOfflineStudies();
+  check(state.studies.length === 1 && state.studies[0].study_id === "STU-LEGACY", "items fallback regressed");
+  response = [{ study_id: "STU-ARR", name: "Array" }];
+  await context.__offline.loadOfflineStudies();
+  check(state.studies.length === 1 && state.studies[0].study_id === "STU-ARR", "array response regressed");
+  process.stdout.write("OK");
+})().catch((err) => { console.error(err); process.exit(1); });
+"""
+        result = _run_node_harness(harness, _WEB_UI / "app-offline.js")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "OK")
 

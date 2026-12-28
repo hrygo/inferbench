@@ -224,7 +224,7 @@ function selectMirrorMode(mode) {
 async function loadOfflineStudies() {
   try {
     const data = await fetchJson("/v1/studies");
-    offlineState.studies = Array.isArray(data) ? data : (data && Array.isArray(data.items) ? data.items : []);
+    offlineState.studies = Array.isArray(data) ? data : (data && Array.isArray(data.studies) ? data.studies : (data && Array.isArray(data.items) ? data.items : []));
     offlineState.studiesLoaded = true;
     renderOfflineExportPickers();
   } catch (_err) {
