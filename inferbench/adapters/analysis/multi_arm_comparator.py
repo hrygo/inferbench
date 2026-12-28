@@ -18,6 +18,7 @@ from inferbench.adapters.analysis.pareto_frontier import build_pareto_views
 from inferbench.adapters.analysis.perf_comparator import PerfComparator
 from inferbench.domain.policies import evaluate_s1_topology_ab, evaluate_safety_gates
 from inferbench.domain.study import (
+    MIN_REPLICATE_BOOTSTRAP,
     ArmRole,
     ArmVerdict,
     ParetoAxisSpec,
@@ -47,7 +48,7 @@ def _pct(values: Sequence[float], q: float) -> float | None:
 
 
 def bootstrap_mean_ci(
-    values: Sequence[float], *, n_resamples: int = 2000, confidence: float = 0.95, seed: int = 20261222
+    values: Sequence[float], *, n_resamples: int = 500, confidence: float = 0.95, seed: int = 20261222
 ) -> tuple[float, float] | None:
     if len(values) < 2:
         return None
@@ -64,7 +65,7 @@ def paired_bootstrap_delta_ci(
     baseline: Sequence[float],
     candidate: Sequence[float],
     *,
-    n_resamples: int = 2000,
+    n_resamples: int = 500,
     confidence: float = 0.95,
     seed: int = 20261222,
 ) -> tuple[float, float] | None:
@@ -172,6 +173,7 @@ class MultiArmComparator:
         axes = list(pareto_axes if pareto_axes is not None else study.pareto_axes) or list(DEFAULT_AXES)
         all_warnings: list[dict[str, Any]] = []
         rows: list[dict[str, Any]] = []
+        per_atom_breakdown: list[dict[str, Any]] = []
         base_summaries = self._arm_summaries(bundle, base, summaries_map) if base is not None else []
         for arm in bundle.arms:
             arm_summaries = self._arm_summaries(bundle, arm, summaries_map)
@@ -180,11 +182,13 @@ class MultiArmComparator:
             )
             rows.append(row)
             all_warnings.extend(w.to_dict() for w in warnings)
+            per_atom_breakdown.extend(self._extract_atom_breakdown(arm, arm_summaries))
         if base is not None:
             for row in rows:
                 if row["arm_id"] == base.arm_id:
                     row["comparison"] = {"delta_pct": {}, "stat_status": "BASELINE"}
         self._attach_ci(rows, bundle, base, trace_map)
+        self._attach_tier_ci_and_guardrails(rows, bundle, base)
         verdict_raw, rationale, split_policy = self._decide_final(rows, base, axes)
         pareto_views = build_pareto_views(rows, axes, baseline_arm_id=base.arm_id if base else None)
         ci_statuses = {
@@ -207,6 +211,7 @@ class MultiArmComparator:
             verdict_raw,
             ci_status,
             detail,
+            per_atom_breakdown,
         )
 
     # alias used by offline aggregate callers
@@ -235,9 +240,20 @@ class MultiArmComparator:
 
     @staticmethod
     def _arm_summaries(bundle: StudyBundle, arm: Any, summaries_map: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-        keys = [r.run_id for r in bundle.arm_runs_for(arm.arm_id) if r.status == "COMPLETED" and r.is_active]
-        keys.extend([arm.arm_id, arm.label])
-        for key in keys:
+        completed_runs = [
+            r.run_id
+            for r in bundle.arm_runs_for(arm.arm_id)
+            if r.status == "COMPLETED" and r.run_kind in ("primary", "retry", "backfill")
+        ]
+        # Aggregate ALL completed replicate runs present in summaries_map (never drop inactive earlier replicates).
+        collected: list[Mapping[str, Any]] = []
+        for rid in completed_runs:
+            seq = _as_summaries(summaries_map.get(rid))
+            if seq:
+                collected.extend(seq)
+        if collected:
+            return collected
+        for key in (arm.arm_id, arm.label):
             seq = _as_summaries(summaries_map.get(key))
             if seq:
                 return seq
@@ -250,6 +266,80 @@ class MultiArmComparator:
         if isinstance(detail.get("metrics"), Mapping):
             return [detail["metrics"]]
         return []
+
+    @staticmethod
+    def _extract_atom_breakdown(arm: Any, summaries: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        by_stage: dict[str, list[dict[str, Any]]] = {}
+        for summary in summaries:
+            for st in summary.get("stages") or []:
+                if not isinstance(st, Mapping):
+                    continue
+                name = str(st.get("stage_name") or st.get("atom_id") or "")
+                if not name:
+                    continue
+                m = st.get("metrics") if isinstance(st.get("metrics"), Mapping) else {}
+                by_stage.setdefault(name, []).append(dict(m))
+        out: list[dict[str, Any]] = []
+        for name, mlist in sorted(by_stage.items()):
+            def _med_key(k: str, _ml: list[dict[str, Any]] = mlist) -> float | None:
+                vals = [float(x[k]) for x in _ml if isinstance(x.get(k), (int, float)) and not isinstance(x.get(k), bool)]
+                return round(float(statistics.median(vals)), 3) if vals else None
+            errs = [float(x.get("error_count") or 0) for x in mlist]
+            reqs = [max(1.0, float(x.get("total_requests") or 1)) for x in mlist]
+            out.append({
+                "arm_id": arm.arm_id,
+                "label": arm.label,
+                "stage_name": name,
+                "atom_id": name,
+                "goodput_tok_s_per_gpu": _med_key("goodput_tok_s_per_gpu") or _med_key("agg_output_tps"),
+                "ttft_p95_ms": _med_key("ttft_p95_ms"),
+                "tpot_p95_ms": _med_key("tpot_p95_ms"),
+                "error_rate": round(sum(errs) / max(1.0, sum(reqs)), 5),
+            })
+        return out
+
+    @staticmethod
+    def _attach_tier_ci_and_guardrails(rows: list[dict[str, Any]], bundle: StudyBundle, base: Any) -> None:
+        base_row = next((r for r in rows if base is not None and r["arm_id"] == base.arm_id), None)
+        seed = int(getattr(bundle.study.suite_spec, "prompt_seed", 20261222) or 20261222)
+        for row in rows:
+            rep_rows = row.get("replicate_metrics") or []
+            n_reps = len(rep_rows)
+            ci_map: dict[str, dict[str, Any]] = {}
+            for metric in ("goodput_tok_s_per_gpu", "ttft_p95_ms", "tpot_p95_ms", "s2b_tpot_p95_ms"):
+                vals = [float(x[metric]) for x in rep_rows if isinstance(x.get(metric), (int, float)) and not isinstance(x.get(metric), bool)]
+                if not vals:
+                    continue
+                if len(vals) >= MIN_REPLICATE_BOOTSTRAP:
+                    bounds = bootstrap_mean_ci(vals, n_resamples=500, seed=seed)
+                    lo, hi = (round(bounds[0], 4), round(bounds[1], 4)) if bounds else (round(min(vals), 4), round(max(vals), 4))
+                    tier = "replicate_bootstrap_95"
+                elif len(vals) == 2:
+                    lo, hi = round(min(vals), 4), round(max(vals), 4)
+                    tier = "replicate_minmax_2"
+                else:
+                    lo = hi = round(vals[0], 4)
+                    tier = "single_run_point"
+                entry: dict[str, Any] = {"tier": tier, "low": lo, "high": hi, "n": len(vals)}
+                bv = (base_row.get("metrics") or {}).get(metric) if base_row else None
+                if isinstance(bv, (int, float)) and bv != 0 and row.get("arm_id") != (base_row.get("arm_id") if base_row else None):
+                    entry["delta_pct_low"] = round((lo - float(bv)) / abs(float(bv)) * 100.0, 2)
+                    entry["delta_pct_high"] = round((hi - float(bv)) / abs(float(bv)) * 100.0, 2)
+                ci_map[metric] = entry
+            row["ci"] = ci_map
+            m = row.get("metrics") or {}
+            checks: list[dict[str, Any]] = []
+            if m.get("ttft_p95_ms") is not None:
+                v = float(m["ttft_p95_ms"])
+                checks.append({"code": "TTFT_P95", "label": "首字延迟 TTFT P95", "threshold": "≤ 2000 ms", "observed": f"{v:.1f} ms", "passed": v <= 2000.0})
+            if m.get("tpot_p95_ms") is not None:
+                v = float(m["tpot_p95_ms"])
+                checks.append({"code": "TPOT_P95", "label": "生成延迟 TPOT P95", "threshold": "≤ 50 ms", "observed": f"{v:.1f} ms", "passed": v <= 50.0})
+            if m.get("error_count") is not None:
+                ec = int(m["error_count"])
+                checks.append({"code": "ERROR_COUNT", "label": "错误请求数", "threshold": "= 0", "observed": str(ec), "passed": ec == 0})
+            row["guardrail_checks"] = checks
+            row["ci_tier"] = "replicate_bootstrap_95" if n_reps >= MIN_REPLICATE_BOOTSTRAP else ("replicate_minmax_2" if n_reps == 2 else "single_run_point")
 
     def _metrics_from_summary(self, summary: Mapping[str, Any], arm: Any, study: Any) -> tuple[dict[str, Any], Any]:
         norm = self.perf._dict_to_normalized(dict(summary))
@@ -470,7 +560,7 @@ class MultiArmComparator:
             "required_replicates": study.suite_spec.replicates,
             "concurrency": int(metrics_agg.get("concurrency") or 1),
             "auto_promotable": verdict == ArmVerdict.PASS_GREEN.value and not unknown and not blocking,
-            "ci_status": "available" if len(summaries) >= 5 else INSUFFICIENT,
+            "ci_status": "available" if len(summaries) >= MIN_REPLICATE_BOOTSTRAP else INSUFFICIENT,
             "stat_status": "NOT_COMPUTED",
             "warnings": [w.to_dict() for w in warnings],
             "replicate_metrics": replicate_metrics,
@@ -548,8 +638,8 @@ class MultiArmComparator:
                 ci_basis = None
                 request_ci = None
                 replicate_min = min(len(base_vals), len(cand_vals))
-                prefer_request = replicate_min < 5 and metric in ("tpot_p95_ms", "s2b_tpot_p95_ms") and bool(base_traces) and bool(cand_traces)
-                if not prefer_request and replicate_min >= 5:
+                prefer_request = replicate_min < MIN_REPLICATE_BOOTSTRAP and metric in ("tpot_p95_ms", "s2b_tpot_p95_ms") and bool(base_traces) and bool(cand_traces)
+                if not prefer_request and replicate_min >= MIN_REPLICATE_BOOTSTRAP:
                     ci_b = bootstrap_mean_ci(base_vals)
                     ci_c = bootstrap_mean_ci(cand_vals)
                     replicate_delta_ci = paired_bootstrap_delta_ci(base_vals, cand_vals)

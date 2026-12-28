@@ -488,6 +488,9 @@ class SwitchResult:
     endpoint: str = ""
     fingerprint_hash: str = ""
     message: str = ""
+MIN_REPLICATE_BOOTSTRAP = 3
+
+
 @dataclass(frozen=True)
 class StudyScorecard:
     study_id: str
@@ -498,11 +501,13 @@ class StudyScorecard:
     final_verdict: str = "PENDING"
     ci_status: str = "not_available"
     verdict_detail: dict[str, Any] = field(default_factory=dict)
+    per_atom_breakdown: list[dict[str, Any]] = field(default_factory=list)
     def to_dict(self) -> dict[str, Any]:
         return {
             "study_id": self.study_id, "baseline_arm_id": self.baseline_arm_id, "rows": list(self.rows),
             "comparability": list(self.comparability), "pareto_views": list(self.pareto_views),
             "final_verdict": self.final_verdict, "ci_status": self.ci_status, "verdict_detail": dict(self.verdict_detail),
+            "per_atom_breakdown": list(self.per_atom_breakdown),
         }
     def __getitem__(self, key: str) -> Any:
         return self.to_dict()[key]
