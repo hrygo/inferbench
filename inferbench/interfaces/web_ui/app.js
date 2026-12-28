@@ -115,11 +115,21 @@ function wireTablistKeyboard() {
     else if (ev.key === "End") nextIdx = tabs.length - 1;
     ev.preventDefault();
     const nextTab = tabs[nextIdx];
-    if (tabs.some((el) => typeof el.hasAttribute === "function" && el.hasAttribute("tabindex"))) {
+    const useRoving = tabs.some((el) => typeof el.hasAttribute === "function" && el.hasAttribute("tabindex"));
+    if (useRoving) {
       tabs.forEach((el) => el.setAttribute("tabindex", el === nextTab ? "0" : "-1"));
     }
     if (typeof nextTab.click === "function") nextTab.click();
-    if (typeof nextTab.focus === "function") nextTab.focus();
+    let focusTarget = nextTab;
+    const detached = nextTab.isConnected === false || (typeof list.contains === "function" && !list.contains(nextTab));
+    if (detached) {
+      const freshTabs = Array.from(list.querySelectorAll('[role="tab"]')).filter((el) => !el.disabled && !el.hidden && !(typeof el.closest === "function" && el.closest("[hidden]")));
+      focusTarget = freshTabs.find((el) => typeof el.getAttribute === "function" && el.getAttribute("aria-selected") === "true") || freshTabs[nextIdx] || null;
+      if (useRoving && focusTarget) {
+        freshTabs.forEach((el) => el.setAttribute("tabindex", el === focusTarget ? "0" : "-1"));
+      }
+    }
+    if (focusTarget && typeof focusTarget.focus === "function") focusTarget.focus();
   });
 }
 
@@ -168,8 +178,10 @@ function wireDialogFocusTrap() {
   document.addEventListener("keydown", (ev) => {
     if (ev.key !== "Tab" || ev.altKey || ev.ctrlKey || ev.metaKey) return;
     const openDialogs = Array.from(document.querySelectorAll("dialog[open]"));
-    const dlg = openDialogs[openDialogs.length - 1];
-    if (!dlg) return;
+    if (!openDialogs.length) return;
+    const active = document.activeElement;
+    const activeDlg = active instanceof Element && typeof active.closest === "function" ? active.closest("dialog[open]") : null;
+    const dlg = (activeDlg && openDialogs.includes(activeDlg)) ? activeDlg : openDialogs[openDialogs.length - 1];
     const tabbables = getDialogTabbables(dlg);
     if (!tabbables.length) {
       ev.preventDefault();
@@ -178,7 +190,6 @@ function wireDialogFocusTrap() {
     }
     const first = tabbables[0];
     const last = tabbables[tabbables.length - 1];
-    const active = document.activeElement;
     const inside = Boolean(active && typeof dlg.contains === "function" && dlg.contains(active));
     if (!inside) {
       ev.preventDefault();

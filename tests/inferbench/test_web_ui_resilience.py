@@ -2429,6 +2429,7 @@ class FakeElement {
     if (sel === "[hidden]") return this.hidden;
     if (sel === "[data-study-tab]") return Boolean(this.dataset.studyTab);
     if (sel === "details:not([open])") return this.tagName === "DETAILS" && !this.open;
+    if (sel === "dialog[open]") return this.tagName === "DIALOG" && this.open;
     return false;
   }
   closest(sel) {
@@ -2522,6 +2523,7 @@ const diagVer = reg(new FakeElement("DD", "diagnostics-version"));
 const diagProto = reg(new FakeElement("DD", "diagnostics-protocol"));
 const diagCounts = reg(new FakeElement("DD", "diagnostics-counts"));
 
+let extraOpenDialogs = [];
 const doc = {
   body: root,
   documentElement: { dataset: {} },
@@ -2529,7 +2531,7 @@ const doc = {
   getElementById: (id) => byId[id] || null,
   querySelector: (sel) => (sel === "dialog[open]" && dlg.open ? dlg : null),
   querySelectorAll: (sel) => {
-    if (sel === "dialog[open]") return dlg.open ? [dlg] : [];
+    if (sel === "dialog[open]") return (dlg.open ? [dlg] : []).concat(extraOpenDialogs.filter((d) => d.open));
     if (sel === "[data-create-mode]") return [modeVisual, modeYaml];
     return [];
   },
@@ -2600,6 +2602,53 @@ vm.runInContext('setHealthIdle("未连接");', context);
 check(healthLive.textContent === "未连接", "health live region not synced on idle");
 vm.runInContext('setHealthFailure("timeout");', context);
 check(healthLive.textContent === "连接异常", "health live region not synced on failure");
+
+// 5. Test wireTablistKeyboard preserves focus when click() re-renders tablist (detaches clicked tab)
+const rerenderList = reg(new FakeElement("DIV", "rerender-tabs", { role: "tablist" }));
+let rerenderGen = 0;
+let rerenderSelected = "all";
+const mountRerenderTabs = () => {
+  rerenderGen += 1;
+  rerenderList.children.forEach((old) => { old.parentElement = null; });
+  rerenderList.children = [];
+  ["all", "throughput"].forEach((key) => {
+    const active = key === rerenderSelected;
+    const btn = new FakeElement("BUTTON", `rr-${rerenderGen}-${key}`, {
+      role: "tab",
+      "aria-selected": active ? "true" : "false",
+      tabindex: active ? "0" : "-1",
+    });
+    btn.addEventListener("click", () => {
+      rerenderSelected = key;
+      mountRerenderTabs();
+    });
+    rerenderList.appendChild(btn);
+  });
+};
+root.appendChild(rerenderList);
+mountRerenderTabs();
+const oldFirst = rerenderList.children[0];
+const oldSecond = rerenderList.children[1];
+oldFirst.focus();
+check(fireKey(oldFirst, "ArrowRight") === true, "rerender tablist ArrowRight did not preventDefault");
+const freshSecond = rerenderList.children[1];
+check(freshSecond !== oldSecond && rerenderList.contains(freshSecond), "rerender tablist did not replace tab nodes");
+check(doc.activeElement === freshSecond, "rerender tablist lost focus to " + (doc.activeElement && doc.activeElement.id));
+check(freshSecond.getAttribute("tabindex") === "0" && rerenderList.children[0].getAttribute("tabindex") === "-1", "rerender tablist roving tabindex not synced");
+
+// 6. Test wireDialogFocusTrap prefers the open dialog containing activeElement over DOM-last dialog
+const dlgLater = reg(new FakeElement("DIALOG", "later-open-dialog"));
+dlgLater.open = true;
+const laterBtn = reg(new FakeElement("BUTTON", "later-btn"));
+dlgLater.appendChild(laterBtn);
+root.appendChild(dlgLater);
+extraOpenDialogs = [dlgLater];
+bLast.focus();
+check(fireKey(bLast, "Tab") === true && doc.activeElement === bFirst, "stacked dialogs Tab did not stay in focused earlier dialog");
+bFirst.focus();
+check(fireKey(bFirst, "Tab", { shiftKey: true }) === true && doc.activeElement === bLast, "stacked dialogs Shift+Tab did not stay in focused earlier dialog");
+extraOpenDialogs = [];
+dlgLater.open = false;
 
 process.stdout.write("OK");
 """
