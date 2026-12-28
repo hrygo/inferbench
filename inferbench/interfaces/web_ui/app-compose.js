@@ -317,6 +317,11 @@ async function loadAtomCatalog() {
     syncStrategyControls();
     syncJourney();
     if (typeof renderOverviewRecipes === "function") renderOverviewRecipes();
+    // Atom catalog drives human-readable stage titles in run details; refresh an open
+    // detail drawer when the catalog arrives after the drawer was first rendered.
+    if (state.activeDetailExpId && ui.detailPanel && ui.detailPanel.open && typeof loadExperimentDetail === "function") {
+      void loadExperimentDetail(state.activeDetailExpId, { silent: true });
+    }
     return true;
   } catch (err) {
     ui.catalogEnginesHint.textContent = "目录加载失败";
