@@ -25,13 +25,14 @@ python3 scripts/weekly_report/collect_facts.py \
 ```
 
 - 零第三方依赖，无需 `PYTHONPATH`。
+- 内部枚举、参数名、契约标识符与错误码经 `scripts/weekly_report/humanize.py` 统一转译为自然中文；可见正文严禁泄漏脚本参数、原始枚举或解析器自述。
 - 严格仅接受 `inferbench.mirror.v2`、`tuning-evidence-publication/v2` 与 `inferbench.weekly_facts.v2`（无向后兼容；不支持 `--export-tar`、`--previous-facts`、`--out-skeleton`）。
 - 退出码 `2` 表示 Fail-Closed 脱敏门禁检出敏感残留，**必须先排查根因，严禁跳过或外发**。
 - 可选 `--local-control-url <url>`（默认关闭）配合 `--token-env`、`--mirror-batch-id`、`--compare-left`/`--compare-right` 补充本机 v2.0 控制面态势。
 
 ### 阶段 2：按语态规范撰写 `narrative.json` 并重渲染
 
-阅读生成的 `facts.json` 与 [references/weekly-report-template.md](references/weekly-report-template.md)，使用结构化或简洁字符串数组编写 `narrative.json`（`key_judgments`、`decisions`、`blockers`、`tuning_insights`、`next_week`），严守「结论前置 + 量化依据 + 边界条件」，禁用空泛套话，再执行纯渲染模式：
+阅读生成的 `facts.json` 与 [references/weekly-report-template.md](references/weekly-report-template.md)，使用结构化或简洁字符串数组编写 `narrative.json`（`key_judgments`、`decisions`、`blockers`、`tuning_insights`、`engineering_highlights`、`next_week`），严守「说人话 + 结论前置 + 量化依据 + 边界条件」，禁用空泛套话与脚本/枚举术语，再执行纯渲染模式：
 
 ```bash
 python3 scripts/weekly_report/collect_facts.py \
@@ -43,6 +44,6 @@ python3 scripts/weekly_report/collect_facts.py \
 ## 撰稿与交付核对
 
 - 所有数值严格回溯至 `facts.json`；缺失指标（`null`）保留 `—`，严禁强转 `0`。
-- 明确区分 `全池口径`（`mirror_cluster_state`）与 `观测口径`（`observed_in_mirrors`）；分实例单卡吞吐/Goodput 仅引用 `card_ownership == "exclusive"`。
-- HTML 交付前确认：零外部资源依赖、全部内联 SVG 正常显示、无裸 Python 字典字符串、无真实内网 IP/主机名/Token/本地路径/原始正文、**无 `CTO` 字样**。
+- 明确区分 `全池统计`（`mirror_cluster_state`）与 `抽样观测`（`observed_in_mirrors`）；分实例单卡吞吐/达标产出仅引用 `card_ownership == "exclusive"`。
+- HTML 交付前确认：零外部资源依赖、全部内联 SVG 正常显示、无裸 Python 字典字符串、无脚本参数/契约名/原始枚举泄漏、无真实内网 IP/主机名/Token/本地路径/原始正文、**无 `CTO` 字样**。
 - 严禁读取 `quarantine/` 原始包，严禁直连或直写外部数据库，不修改 `.agents/skills/`、`tool_contract.json` 或安装包清单。

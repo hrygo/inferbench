@@ -12,6 +12,19 @@ import math
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from .humanize import (
+    humanize_campaign_name,
+    humanize_engine,
+    humanize_error_code,
+    humanize_error_layer,
+    humanize_metric_code,
+    humanize_reliability,
+    humanize_scenario,
+    humanize_scope,
+    humanize_unit,
+    humanize_vendor,
+    humanize_verdict,
+)
 from .redaction import opt_float, opt_int
 
 # Colorblind-safe Swiss technical palette
@@ -38,23 +51,11 @@ _FONT = "system-ui, -apple-system, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft
 
 _PR_CAT_COLORS: tuple[tuple[str, str, str], ...] = (
     ("eval_fidelity", "评测保真", _COBALT),
-    ("credibility_bugfix", "口径归因", _CRIMSON),
+    ("credibility_bugfix", "稳定与口径", _CRIMSON),
     ("orchestration_ops", "编排运维", _TEAL),
-    ("docs_assets", "文档资产", _AMBER),
+    ("docs_assets", "文档基线", _AMBER),
     ("other", "其他变更", "#94A3B8"),
 )
-
-_METRIC_LABELS: dict[str, str] = {
-    "goodput_tok_s_per_gpu": "独占单卡 Goodput",
-    "agg_output_tps": "聚合输出吞吐",
-    "output_tok_s_per_gpu": "独占单卡吞吐",
-    "ttft_p50_ms": "首字延迟 TTFT P50",
-    "ttft_p95_ms": "首字延迟 TTFT P95",
-    "tpot_p95_ms": "逐词延迟 TPOT P95",
-    "hbm_peak_pct": "HBM 峰值占用",
-    "cache_hit_rate": "前缀缓存命中率",
-    "goodput_rps": "SLO Goodput 速率",
-}
 
 
 def _esc(val: Any) -> str:
@@ -304,14 +305,14 @@ def render_kpi_sparkline_svg(
 
 
 def render_multiweek_productivity_svg(history_series: Sequence[Mapping[str, Any]]) -> str:
-    """Coupled multi-week chart: peak tok/s/card, Goodput, SLO gap band, knee rps, and card-hours."""
-    w, h = 760, 294
+    """Panoramic multi-week chart: peak tok/s/card, Goodput, SLO gap band, knee rps, and card-hours."""
+    w, h = 1040, 276
     if not history_series:
-        return _empty_svg(w, h, "跨周算力产出与 SLO 拐点趋势", "暂无多周趋势数据")
+        return _empty_svg(w, h, "跨周算力产出与服务拐点趋势", "暂无多周趋势数据")
 
-    x_l, x_r, y_t, y_b = 58.0, 690.0, 44.0, 228.0
+    x_l, x_r, y_t, y_b = 66.0, 964.0, 44.0, 218.0
     weeks = [str(p.get("week_code") or "") for p in history_series]
-    xs = _x_positions(len(weeks), x_l + 28, x_r - 36)
+    xs = _x_positions(len(weeks), x_l + 44, x_r - 56)
     peaks = [opt_float(p.get("peak_tok_s_per_card")) for p in history_series]
     gps = [opt_float(p.get("peak_goodput_tok_s_per_card")) for p in history_series]
     knees = [opt_float(p.get("best_slo_knee_request_rate_rps")) for p in history_series]
@@ -334,13 +335,13 @@ def render_multiweek_productivity_svg(history_series: Sequence[Mapping[str, Any]
     col_w = min(64.0, max(36.0, (x_r - x_l) / max(len(weeks), 1) * 0.68))
     parts.append(f'<rect x="{xs[-1] - col_w / 2:.1f}" y="{y_t}" width="{col_w:.1f}" height="{y_b - y_t}" fill="{_COL_TINT}" rx="4"/>')
 
-    # Clean compact legend
+    # Clean spacious legend
     leg = [
         (x_l, _SKY, "单卡峰值", "line"),
-        (x_l + 90, _COBALT, "独占 Goodput", "line"),
-        (x_l + 206, _COBALT_SOFT, "SLO 损耗带", "box"),
-        (x_l + 300, _TEAL, "拐点速率 (右轴)", "dash"),
-        (x_l + 432, "#CBD5E1", "压测卡时", "box"),
+        (x_l + 106, _COBALT, "达标有效产出", "line"),
+        (x_l + 236, _COBALT_SOFT, "延迟损耗差", "box"),
+        (x_l + 346, _TEAL, "服务拐点（右轴）", "dash"),
+        (x_l + 494, "#CBD5E1", "压测卡时", "box"),
     ]
     for lx, col, lbl, kind in leg:
         if kind == "line":
@@ -412,13 +413,13 @@ def render_multiweek_productivity_svg(history_series: Sequence[Mapping[str, Any]
         if pv is not None:
             tip_bits.append(f"单卡峰值 {pv:.1f}")
         if gv is not None:
-            tip_bits.append(f"独占 Goodput {gv:.1f}")
+            tip_bits.append(f"达标产出 {gv:.1f}")
         if conv is not None:
             tip_bits.append(f"转化率 {conv:.1f}%")
         if kv is not None:
-            tip_bits.append(f"拐点 {kv:.1f} rps")
+            tip_bits.append(f"拐点 {kv:.1f} 请求/秒")
         if hv is not None:
-            tip_bits.append(f"压测 {hv:.1f} card·h")
+            tip_bits.append(f"压测 {hv:.1f} 卡时")
         tip = " · ".join(tip_bits)
 
         g_wk: list[str] = []
@@ -453,47 +454,47 @@ def render_multiweek_productivity_svg(history_series: Sequence[Mapping[str, Any]
             f'<text x="{x:.1f}" y="{y_b + 20:.1f}" text-anchor="middle" font-size="11" font-weight="{wt}" fill="{_INK if idx == len(xs) - 1 else _SLATE}">{_esc(_short_week(weeks[idx]))}</text>'
         )
 
-    # Annotate latest week Goodput conversion ratio inside/near gap
+    # Annotate latest week conversion ratio inside/near gap
     if peaks[-1] and gps[-1] and peaks[-1] > 0:
         ratio = gps[-1] / peaks[-1] * 100.0
         mid_y = (_map_y(peaks[-1], l_lo, l_hi, y_t, y_b) + _map_y(gps[-1], l_lo, l_hi, y_t, y_b)) / 2.0
         parts.append(
-            f'<text x="{xs[-1] + 24:.1f}" y="{mid_y + 3:.1f}" font-size="9.5" font-weight="700" fill="{_COBALT}">转化 {ratio:.0f}%</text>'
+            f'<text x="{min(xs[-1] + 24, x_r - 58):.1f}" y="{mid_y + 3:.1f}" font-size="10" font-weight="700" fill="{_COBALT}">转化率 {ratio:.0f}%</text>'
         )
 
     parts.append(f'<line x1="{x_l}" y1="{y_b}" x2="{x_r}" y2="{y_b}" stroke="#94A3B8" stroke-width="1.2"/>')
-    parts.append(f'<text x="16" y="{(y_t + y_b) / 2:.1f}" font-size="10.5" fill="{_MUTED}" transform="rotate(-90 16 {(y_t + y_b) / 2:.1f})" text-anchor="middle">tok/s/card</text>')
+    parts.append(f'<text x="18" y="{(y_t + y_b) / 2:.1f}" font-size="10.5" fill="{_MUTED}" transform="rotate(-90 18 {(y_t + y_b) / 2:.1f})" text-anchor="middle">tok/s·卡</text>')
     if right_vals:
         parts.append(
-            f'<text x="{w - 14}" y="{(y_t + y_b) / 2:.1f}" font-size="10.5" fill="{_TEAL}" '
-            f'transform="rotate(90 {w - 14} {(y_t + y_b) / 2:.1f})" text-anchor="middle">SLO rps</text>'
+            f'<text x="{w - 18}" y="{(y_t + y_b) / 2:.1f}" font-size="10.5" fill="{_TEAL}" '
+            f'transform="rotate(90 {w - 18} {(y_t + y_b) / 2:.1f})" text-anchor="middle">请求/秒</text>'
         )
     foot_note = (
-        "当前为单周基线；传入 --history-facts 生成连续跨周曲线"
+        "当前仅 1 周基线数据，按周持续沉淀后将自动连成连续趋势线"
         if len(weeks) == 1
-        else f"覆盖 {len(weeks)} 周（{weeks[0]} ~ {weeks[-1]}）· 最新周已高亮"
+        else f"近 {len(weeks)} 周（{weeks[0]} ~ {weeks[-1]}）· 阴影越窄代表算力有效转化越高"
     )
-    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{h - 14}" text-anchor="middle" font-size="10.5" fill="{_MUTED}">{_esc(foot_note)}</text>')
+    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{h - 12}" text-anchor="middle" font-size="10.5" fill="{_MUTED}">{_esc(foot_note)}</text>')
 
     return _svg_wrap(
         w,
         h,
-        "跨周算力产出与 SLO 拐点耦合趋势图",
-        "左轴展示独占单卡峰值吞吐与 Goodput 及其 SLO 损耗带，右轴展示 SLO 拐点速率，底柱为压测卡时。",
+        "跨周算力产出与服务拐点联动趋势图",
+        "左轴展示单卡峰值速度与达标有效产出及其延迟损耗差，右轴展示服务承载拐点速率，底柱为压测卡时。",
         "".join(parts),
     )
 
 
 def render_multiweek_stability_svg(history_series: Sequence[Mapping[str, Any]]) -> str:
-    """Coupled multi-week chart: HBM pressure band, KV peak, 95% fuse line, success rate, anomalies."""
-    w, h = 760, 304
+    """Panoramic multi-week chart: HBM pressure band, KV peak, 95% fuse line, success rate, anomalies."""
+    w, h = 1040, 294
     if not history_series:
         return _empty_svg(w, h, "跨周资源水位与稳定性趋势", "暂无多周稳定性数据")
 
-    x_l, x_r, y_t, y_b = 54.0, 622.0, 44.0, 198.0
-    sub_t, sub_b = 218.0, 260.0
+    x_l, x_r, y_t, y_b = 66.0, 900.0, 44.0, 192.0
+    sub_t, sub_b = 212.0, 254.0
     weeks = [str(p.get("week_code") or "") for p in history_series]
-    xs = _x_positions(len(weeks), x_l + 28, x_r - 24)
+    xs = _x_positions(len(weeks), x_l + 44, x_r - 36)
     hbm_avg = [opt_float(p.get("avg_hbm_peak_pct")) for p in history_series]
     hbm_max = [opt_float(p.get("hbm_peak_pct_max")) for p in history_series]
     kv_max = [opt_float(p.get("kv_cache_pct_max")) for p in history_series]
@@ -510,12 +511,12 @@ def render_multiweek_stability_svg(history_series: Sequence[Mapping[str, Any]]) 
     parts.append(f'<rect x="{x_l}" y="{y_t}" width="{x_r - x_l}" height="{y90 - y_t:.1f}" fill="{_DANGER_WASH}" opacity="0.85"/>')
 
     leg = [
-        (x_l, _AMBER_SOFT, "HBM 均值→峰值带", "box"),
-        (x_l + 132, _TEAL, "KV 峰值", "line"),
-        (x_l + 206, _COBALT, "Run 完成率", "line"),
-        (x_l + 300, _CRIMSON, "95% 熔断线", "dash"),
-        (x_l + 398, _AMBER, "retracted", "box"),
-        (x_l + 478, _CRIMSON, "质量异常", "box"),
+        (x_l, _AMBER_SOFT, "显存均值→峰值", "box"),
+        (x_l + 144, _TEAL, "KV 峰值", "line"),
+        (x_l + 236, _COBALT, "任务达成率", "line"),
+        (x_l + 350, _CRIMSON, "95% 熔断红线", "dash"),
+        (x_l + 480, _AMBER, "请求驱逐", "box"),
+        (x_l + 572, _CRIMSON, "回答异常", "box"),
     ]
     for lx, col, lbl, kind in leg:
         if kind == "line":
@@ -581,15 +582,15 @@ def render_multiweek_stability_svg(history_series: Sequence[Mapping[str, Any]]) 
             )
         tip_bits = [weeks[idx]]
         if hbm_max[idx] is not None:
-            tip_bits.append(f"HBM 峰 {hbm_max[idx]:.1f}%")
+            tip_bits.append(f"显存峰 {hbm_max[idx]:.1f}%")
         if kv_max[idx] is not None:
             tip_bits.append(f"KV 峰 {kv_max[idx]:.1f}%")
         if succ_pct[idx] is not None:
-            tip_bits.append(f"完成率 {succ_pct[idx]:.1f}%")
+            tip_bits.append(f"任务达成率 {succ_pct[idx]:.1f}%")
         if retr[idx] is not None:
-            tip_bits.append(f"retracted {retr[idx]}")
+            tip_bits.append(f"请求驱逐 {retr[idx]}")
         if anom[idx] is not None:
-            tip_bits.append(f"质量异常 {anom[idx]}")
+            tip_bits.append(f"回答异常 {anom[idx]}")
 
         g_wk: list[str] = [f'<rect x="{x - 22:.1f}" y="{y_t}" width="44" height="{sub_b - y_t}" fill="transparent"/>']
         if top_pts[idx] is not None:
@@ -622,11 +623,11 @@ def render_multiweek_stability_svg(history_series: Sequence[Mapping[str, Any]]) 
     # Direct right-edge end labels with collision avoidance
     end_entries: list[tuple[str, float, str]] = []
     if top_pts[-1] is not None and hbm_max[-1] is not None:
-        end_entries.append((f"HBM 峰 {hbm_max[-1]:.0f}%", top_pts[-1][1], _AMBER))
+        end_entries.append((f"显存峰 {hbm_max[-1]:.0f}%", top_pts[-1][1], _AMBER))
     if kv_pts[-1] is not None and kv_max[-1] is not None:
         end_entries.append((f"KV 峰 {kv_max[-1]:.0f}%", kv_pts[-1][1], _TEAL))
     if s_pts[-1] is not None and succ_pct[-1] is not None:
-        end_entries.append((f"完成率 {succ_pct[-1]:.0f}%", s_pts[-1][1], _COBALT))
+        end_entries.append((f"达成率 {succ_pct[-1]:.0f}%", s_pts[-1][1], _COBALT))
     if end_entries:
         spread_ys = _spread_positions([e[1] for e in end_entries], 15.0, y_t + 26.0, y_b - 6.0)
         for (lbl, raw_y, col), new_y in zip(end_entries, spread_ys, strict=False):
@@ -638,26 +639,26 @@ def render_multiweek_stability_svg(history_series: Sequence[Mapping[str, Any]]) 
     parts.append(f'<line x1="{x_l}" y1="{y_b}" x2="{x_r}" y2="{y_b}" stroke="#94A3B8" stroke-width="1.1"/>')
     parts.append(
         f'<text x="{(x_l + x_r) / 2:.1f}" y="{h - 8}" text-anchor="middle" font-size="10.5" fill="{_MUTED}">'
-        f'垂直虚线对齐每周 HBM 峰值与底部异常，便于定位水位逼近红线诱发的退化</text>'
+        f"虚线对齐每周显存峰值与底部异常，便于识别逼近红线诱发的波动</text>"
     )
     return _svg_wrap(
         w,
         h,
-        "跨周资源水位、完成率与异常耦合图",
-        "展示 HBM 均值至峰值压力带、KV 峰值、95% 熔断红线、运行完成率及每周 retracted 与质量异常计数。",
+        "跨周显存水位、任务达成率与异常联动图",
+        "展示显存均值至峰值、KV 峰值、95% 熔断红线、压测任务达成率及每周请求驱逐与回答异常次数。",
         "".join(parts),
     )
 
 
 def render_multiweek_engineering_svg(history_series: Sequence[Mapping[str, Any]]) -> str:
-    """Coupled multi-week chart: PR stacked bars by leverage + median cycle time + sealed publications."""
-    w, h = 760, 266
+    """Panoramic multi-week chart: PR stacked bars by leverage + median cycle time + sealed publications."""
+    w, h = 1040, 252
     if not history_series:
         return _empty_svg(w, h, "跨周工程杠杆与封板产出", "暂无工程趋势数据")
 
-    x_l, x_r, y_t, y_b = 54.0, 694.0, 52.0, 210.0
+    x_l, x_r, y_t, y_b = 66.0, 964.0, 54.0, 198.0
     weeks = [str(p.get("week_code") or "") for p in history_series]
-    xs = _x_positions(len(weeks), x_l + 34, x_r - 34)
+    xs = _x_positions(len(weeks), x_l + 44, x_r - 44)
     totals = [opt_int(p.get("merged_pr_count")) or 0 for p in history_series]
     cycles = [opt_float(p.get("issue_to_pr_median_hours")) for p in history_series]
     pubs = [opt_int(p.get("publication_count")) or 0 for p in history_series]
@@ -671,13 +672,13 @@ def render_multiweek_engineering_svg(history_series: Sequence[Mapping[str, Any]]
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
     lx = x_l
     for _, lbl, col in _PR_CAT_COLORS:
-        parts.append(f'<rect x="{lx}" y="14" width="11" height="10" rx="2" fill="{col}"/>')
-        parts.append(f'<text x="{lx + 15}" y="23" font-size="10.5" fill="{_SLATE}">{_esc(lbl)}</text>')
-        lx += 78
-    parts.append(f'<line x1="{lx + 6}" y1="19" x2="{lx + 22}" y2="19" stroke="{_INK}" stroke-width="2"/>')
-    parts.append(f'<text x="{lx + 26}" y="23" font-size="10.5" fill="{_SLATE}">闭环中位 h</text>')
-    parts.append(f'<path d="{_diamond_path(lx + 108, 19, 5)}" fill="{_TEAL}"/>')
-    parts.append(f'<text x="{lx + 117}" y="23" font-size="10.5" fill="{_SLATE}">封板修订 (PASS/含WARN)</text>')
+        parts.append(f'<rect x="{lx}" y="13" width="11" height="10" rx="2" fill="{col}"/>')
+        parts.append(f'<text x="{lx + 16}" y="22" font-size="11" fill="{_SLATE}">{_esc(lbl)}</text>')
+        lx += 92 if len(lbl) <= 4 else 104
+    parts.append(f'<line x1="{lx + 8}" y1="18" x2="{lx + 26}" y2="18" stroke="{_INK}" stroke-width="2.2"/>')
+    parts.append(f'<text x="{lx + 32}" y="22" font-size="11" fill="{_SLATE}">闭环中位（h）</text>')
+    parts.append(f'<path d="{_diamond_path(lx + 136, 18, 5.2)}" fill="{_TEAL}"/>')
+    parts.append(f'<text x="{lx + 146}" y="22" font-size="11" fill="{_SLATE}">验收结论（青=全通过 · 琥珀=含关注）</text>')
 
     for pv in pr_ticks:
         yy = _map_y(pv, 0.0, pr_hi, y_t, y_b)
@@ -691,11 +692,11 @@ def render_multiweek_engineering_svg(history_series: Sequence[Mapping[str, Any]]
     bw = min(38.0, max(18.0, (x_r - x_l) / max(len(weeks), 1) * 0.40))
     for idx, x in enumerate(xs):
         cats = history_series[idx].get("pr_category_counts") if isinstance(history_series[idx].get("pr_category_counts"), Mapping) else {}
-        tip_bits = [weeks[idx], f"合并 PR {totals[idx]}"]
+        tip_bits = [weeks[idx], f"合并交付 {totals[idx]} 项"]
         if cycles[idx] is not None:
             tip_bits.append(f"闭环中位 {cycles[idx]:.1f}h")
         if pubs[idx]:
-            tip_bits.append(f"封板 {pubs[idx]} 份")
+            tip_bits.append(f"验收 {pubs[idx]} 项")
         g_wk: list[str] = []
         cur_y = y_b
         for key, lbl, col in _PR_CAT_COLORS:
@@ -733,12 +734,12 @@ def render_multiweek_engineering_svg(history_series: Sequence[Mapping[str, Any]]
                 parts.append(f'<text x="{pt[0]:.1f}" y="{pt[1] - 8:.1f}" text-anchor="middle" font-size="9.5" fill="{_INK}">{cycles[idx]:.0f}h</text>')
 
     parts.append(f'<line x1="{x_l}" y1="{y_b}" x2="{x_r}" y2="{y_b}" stroke="#94A3B8" stroke-width="1.2"/>')
-    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{h - 14}" text-anchor="middle" font-size="10.5" fill="{_MUTED}">顶部菱形为每周封板修订数（青=全 PASS · 琥珀=含 WARN），左轴为合并 PR 数</text>')
+    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{h - 14}" text-anchor="middle" font-size="10.5" fill="{_MUTED}">顶部菱形为每周验收结论数（青色=全通过 · 琥珀色=含关注项），左轴为合并交付数</text>')
     return _svg_wrap(
         w,
         h,
-        "跨周工程杠杆与闭环效率趋势图",
-        "堆叠柱展示每周合并 PR 的四类杠杆构成，折线展示 Issue 到 PR 闭环中位耗时，菱形标注每周封板修订数。",
+        "跨周研发投入结构与闭环速度趋势图",
+        "堆叠柱展示每周合并交付的四类投入构成，折线展示问题闭环中位耗时，菱形标注每周验收结论数。",
         "".join(parts),
     )
 
@@ -765,36 +766,37 @@ def _arm_tip(arm: Mapping[str, Any]) -> str:
     m = arm.get("metrics") if isinstance(arm.get("metrics"), Mapping) else {}
     bits = [str(arm.get("label") or arm.get("arm_id") or "")]
     if arm.get("is_winner"):
-        bits.append("赢家")
-    bits.append(str(arm.get("verdict") or "PENDING"))
+        bits.append("推荐胜出")
+    v_lbl, _ = humanize_verdict(str(arm.get("verdict") or "PENDING"))
+    bits.append(v_lbl)
     for k, lbl, suf in (
-        ("goodput_tok_s_per_gpu", "Goodput", ""),
-        ("agg_output_tps", "吞吐", ""),
-        ("ttft_p95_ms", "TTFT", "ms"),
-        ("hbm_peak_pct", "HBM", "%"),
+        ("goodput_tok_s_per_gpu", "达标产出", ""),
+        ("agg_output_tps", "整体吞吐", ""),
+        ("ttft_p95_ms", "首字 P95", "ms"),
+        ("hbm_peak_pct", "显存峰值", "%"),
     ):
         v = opt_float(m.get(k))
         if v is not None:
             bits.append(f"{lbl} {v:.1f}{suf}")
     qv = opt_float(m.get("quality_pass_rate"))
     if qv is not None:
-        bits.append(f"质量 {qv * 100:.1f}%")
+        bits.append(f"综合质量 {qv * 100:.1f}%")
     return " · ".join(bits)
 
 
 def render_abn_pareto_svg(study: Mapping[str, Any]) -> str:
-    """5D A/B/N Pareto Frontier with Control crosshair quadrants, collision-safe labels, and c* badge."""
-    w, h = 500, 316
+    """5D A/B/N Pareto Frontier (560x310) with Control crosshair quadrants, collision-safe labels, and c* badge."""
+    w, h = 560, 310
     arms = study.get("arms") if isinstance(study.get("arms"), list) else []
     if not arms:
-        return _empty_svg(w, h, "A/B/N 帕累托前沿", "该实验暂无实验臂数据")
+        return _empty_svg(w, h, "速度与延迟权衡前沿", "该对照实验暂无候选方案数据")
 
     has_gp = any(opt_float((a.get("metrics") or {}).get("goodput_tok_s_per_gpu")) is not None for a in arms)
     y_key = "goodput_tok_s_per_gpu" if has_gp else "agg_output_tps"
-    y_label = "单卡 Goodput (tok/s/card) ↑" if has_gp else "聚合输出吞吐 (tok/s) ↑"
+    y_label = "单卡达标产出（tok/s·卡，越高越好）" if has_gp else "整体输出吞吐（tok/s，越高越好）"
     has_ttft = any(opt_float((a.get("metrics") or {}).get("ttft_p95_ms")) is not None for a in arms)
     x_key = "ttft_p95_ms" if has_ttft else "tpot_p95_ms"
-    x_label = "TTFT P95 (ms) ← 越低越快" if has_ttft else "TPOT P95 (ms) ← 越低越快"
+    x_label = "首字响应 P95（ms，越低越快）" if has_ttft else "逐词延迟 P95（ms，越低越快）"
 
     plotted: list[tuple[Mapping[str, Any], float, float, float | None]] = []
     for a in arms:
@@ -805,16 +807,15 @@ def render_abn_pareto_svg(study: Mapping[str, Any]) -> str:
         if xv is not None and yv is not None:
             plotted.append((a, xv, yv, hbm))
     if not plotted:
-        return _empty_svg(w, h, "A/B/N 帕累托前沿", "缺少延迟或吞吐指标，无法绘制前沿")
+        return _empty_svg(w, h, "速度与延迟权衡前沿", "缺少延迟或吞吐指标，无法绘制前沿")
 
-    x_l, x_r, y_t, y_b = 62.0, 474.0, 40.0, 256.0
+    x_l, x_r, y_t, y_b = 64.0, 532.0, 20.0, 248.0
     x_lo, x_hi, x_ticks = _nice_ticks([p[1] for p in plotted], target=5, floor_zero=False, pad_frac=0.22)
     y_lo, y_hi, y_ticks = _nice_ticks([p[2] for p in plotted], target=5, floor_zero=False, pad_frac=0.22)
     x_step = x_ticks[1] - x_ticks[0] if len(x_ticks) >= 2 else 10.0
     y_step = y_ticks[1] - y_ticks[0] if len(y_ticks) >= 2 else 10.0
 
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(f'<text x="16" y="20" font-size="11.5" font-weight="600" fill="{_INK}">帕累托前沿（左上为最优 · 气泡面积 = HBM 峰值%）</text>')
 
     # Highlight win-win quadrant relative to Control arm
     base_id = study.get("baseline_arm_id")
@@ -861,8 +862,8 @@ def render_abn_pareto_svg(study: Mapping[str, Any]) -> str:
             parts.append(
                 f'<line x1="{win_pts[0][0]:.1f}" y1="{win_pts[0][1]:.1f}" x2="{win_pts[1][0]:.1f}" y2="{win_pts[1][1]:.1f}" '
                 f'stroke="{_TEAL}" stroke-width="2" stroke-dasharray="3 2"/>'
-                f'<rect x="{mx - 54:.1f}" y="{my - 12:.1f}" width="108" height="20" rx="10" fill="{_TEAL}"/>'
-                f'<text x="{mx:.1f}" y="{my + 1.5:.1f}" text-anchor="middle" font-size="10" fill="{_SURFACE}" font-weight="600">分流阈值 c* = {c_star:g}</text>'
+                f'<rect x="{mx - 58:.1f}" y="{my - 12:.1f}" width="116" height="20" rx="10" fill="{_TEAL}"/>'
+                f'<text x="{mx:.1f}" y="{my + 1.5:.1f}" text-anchor="middle" font-size="10" fill="{_SURFACE}" font-weight="600">分流拐点 {c_star:g} 并发</text>'
             )
 
     # Collision-avoid label y positions grouped by side
@@ -914,41 +915,41 @@ def render_abn_pareto_svg(study: Mapping[str, Any]) -> str:
 
     # Bubble size key
     parts.append(
-        f'<circle cx="404" cy="{h - 14}" r="6" fill="none" stroke="{_MUTED}" stroke-width="1.1"/>'
-        f'<text x="413" y="{h - 10.5}" font-size="9" fill="{_MUTED}">75%</text>'
-        f'<circle cx="442" cy="{h - 14}" r="9" fill="none" stroke="{_MUTED}" stroke-width="1.1"/>'
-        f'<text x="454" y="{h - 10.5}" font-size="9" fill="{_MUTED}">90% HBM</text>'
+        f'<circle cx="448" cy="{h - 12}" r="5.8" fill="none" stroke="{_MUTED}" stroke-width="1.1"/>'
+        f'<text x="457" y="{h - 8.5}" font-size="9.5" fill="{_MUTED}">75%</text>'
+        f'<circle cx="486" cy="{h - 12}" r="8.6" fill="none" stroke="{_MUTED}" stroke-width="1.1"/>'
+        f'<text x="498" y="{h - 8.5}" font-size="9.5" fill="{_MUTED}">90% 显存</text>'
     )
-    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{y_b + 35:.1f}" text-anchor="middle" font-size="10.8" fill="{_SLATE}">{_esc(x_label)}</text>')
-    parts.append(f'<text x="16" y="{(y_t + y_b) / 2:.1f}" font-size="10.8" fill="{_SLATE}" transform="rotate(-90 16 {(y_t + y_b) / 2:.1f})" text-anchor="middle">{_esc(y_label)}</text>')
-    parts.append(f'<text x="{x_l}" y="{h - 10}" font-size="9.2" fill="{_MUTED}">■ 基线  ★ 赢家  ▲ 黄灯  ⊗ 红灯  ◌ 不可比</text>')
+    parts.append(f'<text x="{(x_l + x_r) / 2:.1f}" y="{y_b + 34:.1f}" text-anchor="middle" font-size="10.8" fill="{_SLATE}">{_esc(x_label)}</text>')
+    parts.append(f'<text x="18" y="{(y_t + y_b) / 2:.1f}" font-size="10.8" fill="{_SLATE}" transform="rotate(-90 18 {(y_t + y_b) / 2:.1f})" text-anchor="middle">{_esc(y_label)}</text>')
+    parts.append(f'<text x="{x_l}" y="{h - 8.5}" font-size="9.4" fill="{_MUTED}">■ 现有基线  ★ 推荐胜出  ▲ 有条件通过  ⊗ 未达标拦截  ◌ 不可比</text>')
     return _svg_wrap(
         w,
         h,
-        f"{study.get('name') or study.get('study_id')} 帕累托前沿",
-        f"横轴为 {x_label}，纵轴为 {y_label}，气泡面积编码 HBM 峰值占用，虚线连接非支配帕累托最优实验臂。",
+        f"{study.get('name') or study.get('study_id')} 速度与延迟权衡前沿",
+        f"横轴为 {x_label}，纵轴为 {y_label}，气泡面积表示显存峰值占用，虚线连接非支配最优方案。",
         "".join(parts),
         css_class="chart-svg study-svg",
     )
 
 
 def render_abn_parallel_coords_svg(study: Mapping[str, Any]) -> str:
-    """6-Axis Parallel Coordinates (UP=BETTER) with white halo strokes and 90% quality target tick."""
-    w, h = 500, 316
+    """6-Axis Parallel Coordinates (560x310, UP=BETTER) with white halo strokes and 90% quality target tick."""
+    w, h = 560, 310
     arms = study.get("arms") if isinstance(study.get("arms"), list) else []
     if not arms:
-        return _empty_svg(w, h, "A/B/N 六维平行坐标图", "该实验暂无实验臂数据")
+        return _empty_svg(w, h, "六项核心指标综合画像", "该对照实验暂无候选方案数据")
 
     has_q = any(opt_float((a.get("metrics") or {}).get("quality_pass_rate")) is not None for a in arms)
     axes: list[tuple[str, str, bool]] = [
-        ("单卡 Goodput", "goodput_tok_s_per_gpu", True),
-        ("聚合吞吐", "agg_output_tps", True),
-        ("TTFT P95↓", "ttft_p95_ms", False),
-        ("TPOT P95↓", "tpot_p95_ms", False),
-        ("HBM 余量", "hbm_peak_pct", False),
-        ("质量通过率" if has_q else "缓存命中率", "quality_pass_rate" if has_q else "cache_hit_rate", True),
+        ("单卡达标产出", "goodput_tok_s_per_gpu", True),
+        ("整体吞吐", "agg_output_tps", True),
+        ("首字延迟↓", "ttft_p95_ms", False),
+        ("逐词延迟↓", "tpot_p95_ms", False),
+        ("显存余量", "hbm_peak_pct", False),
+        ("综合质量" if has_q else "缓存命中", "quality_pass_rate" if has_q else "cache_hit_rate", True),
     ]
-    x_l, x_r, y_t, y_b = 44.0, 456.0, 62.0, 274.0
+    x_l, x_r, y_t, y_b = 48.0, 512.0, 46.0, 264.0
     xs = _x_positions(len(axes), x_l, x_r)
 
     domains: list[tuple[float, float, str, str] | None] = []
@@ -974,10 +975,9 @@ def render_abn_parallel_coords_svg(study: Mapping[str, Any]) -> str:
             domains.append((lo, hi, f"{-hi:.0f}", f"{-lo:.0f}"))
 
     if all(d is None for d in domains):
-        return _empty_svg(w, h, "A/B/N 六维平行坐标图", "缺少多维对比指标")
+        return _empty_svg(w, h, "六项核心指标综合画像", "缺少多维对比指标")
 
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(f'<text x="16" y="20" font-size="11.5" font-weight="600" fill="{_INK}">六维平行坐标图（每轴已归一化，越靠上越优）</text>')
     parts.append(f'<rect x="{x_l - 8}" y="{y_t}" width="{x_r - x_l + 16}" height="14" fill="{_TEAL_SOFT}" opacity="0.48" rx="3"/>')
 
     for i, (label, key, _) in enumerate(axes):
@@ -1024,37 +1024,35 @@ def render_abn_parallel_coords_svg(study: Mapping[str, Any]) -> str:
                 inner.append(f'<circle cx="{pt[0]:.1f}" cy="{pt[1]:.1f}" r="{3.8 if arm.get("is_winner") else 2.8}" fill="{col}" stroke="{_SURFACE}" stroke-width="1"/>')
         parts.append(f'<g class="arm-item chart-tip-target" data-arm-id="{_esc(aid)}" data-tip="{_esc(_arm_tip(arm))}" tabindex="0">{"".join(inner)}</g>')
 
-    parts.append(f'<text x="{w / 2:.1f}" y="{h - 10}" text-anchor="middle" font-size="9.5" fill="{_MUTED}">使用上方实验臂胶囊栏或点击折线，跨四视图同步锁定对比</text>')
+    parts.append(f'<text x="{w / 2:.1f}" y="{h - 8.5}" text-anchor="middle" font-size="9.6" fill="{_MUTED}">点击上方方案胶囊或任意折线，四张视图同步高亮对比</text>')
     return _svg_wrap(
         w,
         h,
-        f"{study.get('name') or study.get('study_id')} 六维平行坐标图",
-        "将单卡 Goodput、聚合吞吐、TTFT/TPOT 延迟、HBM 余量与质量/缓存命中率归一化到同一坐标系，越靠上越优。",
+        f"{study.get('name') or study.get('study_id')} 六项核心指标综合画像",
+        "将单卡达标产出、整体吞吐、首字与逐词延迟、显存余量及综合质量或缓存命中率统一对齐，越靠上越优。",
         "".join(parts),
         css_class="chart-svg study-svg",
     )
 
 
 def render_abn_diverging_delta_svg(study: Mapping[str, Any]) -> str:
-    """Compact direction-aware diverging delta bars vs Control (RIGHT=favorable, LEFT=regression)."""
-    w = 500
+    """Panoramic multi-column diverging delta cards vs Control (RIGHT=favorable, LEFT=regression)."""
+    w = 1040
     arms = study.get("arms") if isinstance(study.get("arms"), list) else []
     base_id = study.get("baseline_arm_id")
     challengers = [a for a in arms if str(a.get("arm_id") or "") != str(base_id or "")]
     if not challengers:
-        return _empty_svg(w, 200, "相对基线增益发散图", "仅有基线臂，无挑战臂对比")
+        return _empty_svg(w, 160, "相对现有基线的逐项涨跌", "仅有基线方案，暂无挑战方案对比")
 
     metrics_spec: tuple[tuple[str, str, bool], ...] = (
-        ("goodput_tok_s_per_gpu", "Goodput/卡", True),
-        ("agg_output_tps", "聚合吞吐", True),
-        ("ttft_p95_ms", "TTFT P95 ↓优", False),
-        ("tpot_p95_ms", "TPOT P95 ↓优", False),
-        ("hbm_peak_pct", "HBM 峰值 ↓优", False),
-        ("quality_pass_rate", "质量分", True),
+        ("goodput_tok_s_per_gpu", "单卡达标产出", True),
+        ("agg_output_tps", "整体吞吐", True),
+        ("ttft_p95_ms", "首字延迟 ↓优", False),
+        ("tpot_p95_ms", "逐词延迟 ↓优", False),
+        ("hbm_peak_pct", "显存峰值 ↓优", False),
+        ("quality_pass_rate", "综合质量", True),
     )
 
-    row_h = 16
-    group_gap = 12
     blocks: list[tuple[Mapping[str, Any], list[tuple[str, float, float]]]] = []
     max_abs = 10.0
     for arm in challengers:
@@ -1070,67 +1068,93 @@ def render_abn_diverging_delta_svg(study: Mapping[str, Any]) -> str:
         if entries:
             blocks.append((arm, entries))
     if not blocks:
-        return _empty_svg(w, 200, "相对基线增益发散图", "挑战臂与基线臂缺少可比指标差值")
+        return _empty_svg(w, 160, "相对现有基线的逐项涨跌", "挑战方案与基线方案缺少可比指标差值")
 
-    max_abs = min(max(max_abs * 1.15, 20.0), 200.0)
-    step = _nice_step(max_abs * 2.0, 5)
-    grid_vals = [v for v in (-2 * step, -step, step, 2 * step) if abs(v) <= max_abs * 0.98]
+    max_abs = min(max(max_abs * 1.18, 20.0), 200.0)
+    cols = min(len(blocks), 3)
+    gap_x = 16.0
+    gap_y = 14.0
+    pad_x = 10.0
+    if cols == 1:
+        card_w = 680.0
+        start_x = (w - card_w) / 2.0
+    else:
+        card_w = (w - 2 * pad_x - (cols - 1) * gap_x) / cols
+        start_x = pad_x
 
-    h = 56 + sum(22 + len(es) * row_h + group_gap for _, es in blocks)
-    x_l, x_r = 132.0, 444.0
-    x_mid = (x_l + x_r) / 2.0
-    half_w = (x_r - x_l) / 2.0
+    row_h = 21.0
+    card_head_h = 30.0
+    card_pad_b = 12.0
+    max_rows_per_row: list[int] = []
+    for r_start in range(0, len(blocks), cols):
+        chunk = blocks[r_start : r_start + cols]
+        max_rows_per_row.append(max(len(es) for _, es in chunk))
+    row_heights = [card_head_h + mr * row_h + card_pad_b for mr in max_rows_per_row]
+    top_y = 34.0
+    h = int(top_y + sum(row_heights) + max(0, len(row_heights) - 1) * gap_y + 10.0)
 
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(f'<text x="16" y="20" font-size="11.5" font-weight="600" fill="{_INK}">相对基线方向感知增益（右=更优 · 左=退化）</text>')
-    parts.append(f'<text x="{x_mid - 8:.1f}" y="38" text-anchor="end" font-size="9.5" fill="{_CRIMSON}">← 劣于基线</text>')
-    parts.append(f'<text x="{x_mid + 8:.1f}" y="38" text-anchor="start" font-size="9.5" fill="{_TEAL}">优于基线 →</text>')
+    parts.append(
+        f'<text x="{w / 2 - 84:.1f}" y="19" text-anchor="end" font-size="10.8" font-weight="600" fill="{_CRIMSON}">← 劣于现有基线</text>'
+        f'<line x1="{w / 2 - 70:.1f}" y1="15" x2="{w / 2 + 70:.1f}" y2="15" stroke="#CBD5E1" stroke-width="1"/>'
+        f'<circle cx="{w / 2:.1f}" cy="15" r="3" fill="{_INK}"/>'
+        f'<text x="{w / 2 + 84:.1f}" y="19" text-anchor="start" font-size="10.8" font-weight="600" fill="{_TEAL}">优于现有基线 →</text>'
+    )
 
-    for gv in grid_vals:
-        gx = x_mid + (gv / max_abs) * half_w
-        parts.append(f'<line x1="{gx:.1f}" y1="42" x2="{gx:.1f}" y2="{h - 14}" stroke="{_GRID}" stroke-width="0.9" stroke-dasharray="2 2"/>')
-    parts.append(f'<line x1="{x_mid:.1f}" y1="42" x2="{x_mid:.1f}" y2="{h - 14}" stroke="{_INK}" stroke-width="1.3"/>')
+    label_col_w = 96.0
+    edge_pad = 12.0
+    text_room = 46.0
+    cur_y = top_y
+    for r_idx, r_start in enumerate(range(0, len(blocks), cols)):
+        chunk = blocks[r_start : r_start + cols]
+        ch = row_heights[r_idx]
+        for c_idx, (arm, entries) in enumerate(chunk):
+            cx = start_x + c_idx * (card_w + gap_x)
+            aid = str(arm.get("arm_id") or "")
+            lbl = _truncate(str(arm.get("label") or aid), 22 if cols >= 3 else 30)
+            col, _ = _arm_visual_style(arm)
+            tag = "★ 推荐胜出" if arm.get("is_winner") else humanize_verdict(str(arm.get("verdict") or "PENDING"))[0]
+            plot_l = cx + label_col_w
+            plot_r = cx + card_w - edge_pad
+            x_mid = (plot_l + plot_r) / 2.0
+            half_w = max(24.0, (plot_r - plot_l) / 2.0 - text_room)
 
-    y = 48.0
-    for arm, entries in blocks:
-        aid = str(arm.get("arm_id") or "")
-        lbl = _truncate(str(arm.get("label") or aid), 28)
-        col, _ = _arm_visual_style(arm)
-        tag = "★ 赢家" if arm.get("is_winner") else str(arm.get("verdict") or "")
-        g: list[str] = [
-            f'<rect x="12" y="{y - 2:.1f}" width="{w - 24}" height="{20 + len(entries) * row_h + 4:.1f}" rx="6" fill="{_BAND}" opacity="0.48"/>',
-            f'<circle cx="24" cy="{y + 8:.1f}" r="3.8" fill="{col}"/>',
-            f'<text x="33" y="{y + 11.5:.1f}" font-size="10.2" font-weight="700" fill="{_INK}">{_esc(lbl)}</text>',
-            f'<text x="{w - 20}" y="{y + 11.5:.1f}" text-anchor="end" font-size="9.2" font-weight="600" fill="{col}">{_esc(tag)}</text>',
-        ]
-        ry = y + 20.0
-        for m_label, raw_d, fav in entries:
-            clamped = max(-max_abs, min(max_abs, fav))
-            bw = (abs(clamped) / max_abs) * half_w
-            bx = x_mid if clamped >= 0 else x_mid - bw
-            bcol = _TEAL if fav >= 0 else _CRIMSON
-            if abs(fav) < 0.01:
-                bcol = _MUTED
-            raw_txt = f"{raw_d:+.1f}%"
-            tx = bx + bw + 5 if clamped >= 0 else bx - 5
-            anchor = "start" if clamped >= 0 else "end"
-            tip = f"{lbl} · {m_label}：原始变化 {raw_txt}（{'优于基线' if fav >= 0 else '劣于基线'}）"
-            g.append(
-                f'<g class="chart-tip-target" data-tip="{_esc(tip)}">'
-                f'<text x="{x_l - 8:.1f}" y="{ry + 10.5:.1f}" text-anchor="end" font-size="9.6" fill="{_SLATE}">{_esc(m_label)}</text>'
-                f'<rect x="{bx:.1f}" y="{ry + 2:.1f}" width="{max(2.0, bw):.1f}" height="10" rx="2" fill="{bcol}" opacity="0.88"/>'
-                f'<text x="{tx:.1f}" y="{ry + 10.5:.1f}" text-anchor="{anchor}" font-size="9.2" font-weight="600" fill="{bcol}">{_esc(raw_txt)}</text>'
-                "</g>"
-            )
-            ry += row_h
-        parts.append(f'<g class="arm-item" data-arm-id="{_esc(aid)}" tabindex="0">{"".join(g)}</g>')
-        y = ry + group_gap
+            g: list[str] = [
+                f'<rect x="{cx:.1f}" y="{cur_y:.1f}" width="{card_w:.1f}" height="{ch:.1f}" rx="8" fill="#F8FAFC" stroke="{_GRID}" stroke-width="1"/>',
+                f'<circle cx="{cx + 15:.1f}" cy="{cur_y + 16:.1f}" r="4" fill="{col}"/>',
+                f'<text x="{cx + 25:.1f}" y="{cur_y + 19.5:.1f}" font-size="10.8" font-weight="700" fill="{_INK}">{_esc(lbl)}</text>',
+                f'<text x="{cx + card_w - 12:.1f}" y="{cur_y + 19.5:.1f}" text-anchor="end" font-size="9.6" font-weight="600" fill="{col}">{_esc(tag)}</text>',
+                f'<line x1="{cx + 10:.1f}" y1="{cur_y + card_head_h - 3:.1f}" x2="{cx + card_w - 10:.1f}" y2="{cur_y + card_head_h - 3:.1f}" stroke="{_GRID}" stroke-width="0.9"/>',
+                f'<line x1="{x_mid:.1f}" y1="{cur_y + card_head_h + 2:.1f}" x2="{x_mid:.1f}" y2="{cur_y + ch - card_pad_b + 2:.1f}" stroke="{_INK}" stroke-width="1.2" opacity="0.8"/>',
+            ]
+            ry = cur_y + card_head_h + 4.0
+            for m_label, raw_d, fav in entries:
+                clamped = max(-max_abs, min(max_abs, fav))
+                bw = (abs(clamped) / max_abs) * half_w
+                bx = x_mid if clamped >= 0 else x_mid - bw
+                bcol = _TEAL if fav >= 0 else _CRIMSON
+                if abs(fav) < 0.01:
+                    bcol = _MUTED
+                raw_txt = f"{raw_d:+.1f}%"
+                tx = bx + bw + 5 if clamped >= 0 else bx - 5
+                anchor = "start" if clamped >= 0 else "end"
+                tip = f"{lbl} · {m_label}：实际变化 {raw_txt}（{'优于基线' if fav >= 0 else '劣于基线'}）"
+                g.append(
+                    f'<g class="chart-tip-target" data-tip="{_esc(tip)}">'
+                    f'<text x="{plot_l - 8:.1f}" y="{ry + 11.5:.1f}" text-anchor="end" font-size="9.8" fill="{_SLATE}">{_esc(m_label)}</text>'
+                    f'<rect x="{bx:.1f}" y="{ry + 2.5:.1f}" width="{max(2.0, bw):.1f}" height="10.5" rx="2.5" fill="{bcol}" opacity="0.9"/>'
+                    f'<text x="{tx:.1f}" y="{ry + 11.5:.1f}" text-anchor="{anchor}" font-size="9.4" font-weight="600" fill="{bcol}">{_esc(raw_txt)}</text>'
+                    "</g>"
+                )
+                ry += row_h
+            parts.append(f'<g class="arm-item" data-arm-id="{_esc(aid)}" tabindex="0">{"".join(g)}</g>')
+        cur_y += ch + gap_y
 
     return _svg_wrap(
         w,
         h,
-        f"{study.get('name') or study.get('study_id')} 相对基线增益发散图",
-        "以 Control 臂为中轴 0%，吞吐与质量提升向右、延迟与显存降低也向右，退化向左；标签保留真实带符号变化百分比。",
+        f"{study.get('name') or study.get('study_id')} 相对现有基线的逐项涨跌",
+        "以现有基线为中轴 0%，按多列卡片并排展示各候选方案的吞吐、延迟、显存与质量涨跌，向右代表更优。",
         "".join(parts),
         css_class="chart-svg study-svg",
     )
@@ -1142,6 +1166,7 @@ def render_publication_dumbbell_svg(publications: Sequence[Mapping[str, Any]]) -
     rows: list[tuple[str, str, float, float, float | None, str, str, str]] = []
     for p in publications:
         pub_id = str(p.get("campaign_id") or p.get("publication_id") or "")
+        camp_title = humanize_campaign_name(pub_id, str(p.get("title") or ""))
         gate = str(p.get("technical_gate") or "INCONCLUSIVE").upper()
         for c in p.get("comparisons") or []:
             if not isinstance(c, Mapping):
@@ -1152,24 +1177,25 @@ def render_publication_dumbbell_svg(publications: Sequence[Mapping[str, Any]]) -
             if base is None or cand is None:
                 continue
             mcode = str(c.get("metric_code") or "")
-            mlabel = _METRIC_LABELS.get(mcode, mcode)
-            unit = str(c.get("unit") or "")
-            scen = str(c.get("scenario_key") or "")
-            rows.append((f"{pub_id} · {scen}", mlabel, base, cand, dp, unit, gate, str(c.get("reliability") or "")))
+            mlabel = humanize_metric_code(mcode)
+            unit = humanize_unit(str(c.get("unit") or ""))
+            scen = humanize_scenario(str(c.get("scenario_key") or ""))
+            title = f"{camp_title} · {scen}" if scen else camp_title
+            rows.append((title, mlabel, base, cand, dp, unit, gate, str(c.get("reliability") or "")))
 
     if not rows:
-        return _empty_svg(w, 150, "证据仓封板对比哑铃图", "本周期无 tuning-evidence-publication/v2 数值对比项")
+        return _empty_svg(w, 150, "调优前后对比图", "本周暂无已完成验收的调优前后数值对比")
 
     row_h = 54
     h = 56 + len(rows) * row_h
-    x_l, x_r = 258.0, 596.0
+    x_l, x_r = 268.0, 596.0
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
     parts.append(f'<circle cx="24" cy="20" r="5" fill="{_SURFACE}" stroke="{_SLATE}" stroke-width="2"/>')
-    parts.append('<text x="34" y="24" font-size="11" fill="#334155">基线</text>')
-    parts.append(f'<circle cx="84" cy="20" r="5" fill="{_COBALT}"/>')
-    parts.append('<text x="94" y="24" font-size="11" fill="#334155">候选（通过）</text>')
-    parts.append(f'<circle cx="192" cy="20" r="5" fill="{_AMBER}"/>')
-    parts.append('<text x="202" y="24" font-size="11" fill="#334155">候选（预警）</text>')
+    parts.append('<text x="34" y="24" font-size="11" fill="#334155">优化前基线</text>')
+    parts.append(f'<circle cx="116" cy="20" r="5" fill="{_COBALT}"/>')
+    parts.append('<text x="126" y="24" font-size="11" fill="#334155">优化后（通过）</text>')
+    parts.append(f'<circle cx="232" cy="20" r="5" fill="{_AMBER}"/>')
+    parts.append('<text x="242" y="24" font-size="11" fill="#334155">优化后（需关注）</text>')
 
     y = 46.0
     for title, mlabel, base, cand, dp, unit, gate, rel in rows:
@@ -1177,18 +1203,20 @@ def render_publication_dumbbell_svg(publications: Sequence[Mapping[str, Any]]) -
         bx = _map_x(base, lo, hi, x_l, x_r)
         cx = _map_x(cand, lo, hi, x_l, x_r)
         col = _COBALT if gate == "PASS" else (_AMBER if gate == "WARN" else _CRIMSON)
-        gate_cn = "通过" if gate == "PASS" else ("预警" if gate == "WARN" else ("未过" if gate == "FAIL" else gate))
+        gate_cn, _ = humanize_verdict(gate)
+        rel_cn = humanize_reliability(rel)
         direction = 1.0 if cx >= bx else -1.0
         arrow_x = cx - direction * 7.0
         arrow_pts = f"{arrow_x:.1f},{y + 19:.1f} {arrow_x - direction * 6.0:.1f},{y + 14.5:.1f} {arrow_x - direction * 6.0:.1f},{y + 23.5:.1f}"
         dp_txt = f"{dp:+.1f}%" if dp is not None else "—"
+        unit_txt = f"（{unit}）" if unit else ""
         tip = f"{title} · {mlabel}：{base:.1f} → {cand:.1f} {unit}（{dp_txt} · {gate_cn}）"
 
         parts.append(f'<line x1="16" y1="{y + 40:.1f}" x2="{w - 16}" y2="{y + 40:.1f}" stroke="{_GRID}" stroke-width="0.8"/>')
         parts.append(
             f'<g class="chart-tip-target" data-tip="{_esc(tip)}" tabindex="0">'
-            f'<text x="16" y="{y + 13:.1f}" font-size="10.5" font-weight="600" fill="{_INK}">{_esc(_truncate(title, 34))}</text>'
-            f'<text x="16" y="{y + 28:.1f}" font-size="9.5" fill="{_MUTED}">{_esc(mlabel)}（{_esc(unit)}）· 置信 {_esc(rel or "—")}</text>'
+            f'<text x="16" y="{y + 13:.1f}" font-size="10.5" font-weight="600" fill="{_INK}">{_esc(_truncate(title, 26))}</text>'
+            f'<text x="16" y="{y + 28:.1f}" font-size="9.5" fill="{_MUTED}">{_esc(mlabel)}{_esc(unit_txt)} · {_esc(rel_cn)}</text>'
             f'<line x1="{x_l}" y1="{y + 19:.1f}" x2="{x_r}" y2="{y + 19:.1f}" stroke="#E2E8F0" stroke-width="2" stroke-linecap="round"/>'
             f'<line x1="{bx:.1f}" y1="{y + 19:.1f}" x2="{arrow_x - direction * 2:.1f}" y2="{y + 19:.1f}" stroke="{col}" stroke-width="3" stroke-linecap="round"/>'
             f'<polygon points="{arrow_pts}" fill="{col}"/>'
@@ -1206,88 +1234,87 @@ def render_publication_dumbbell_svg(publications: Sequence[Mapping[str, Any]]) -
     return _svg_wrap(
         w,
         h,
-        "证据仓封板基线与候选对比哑铃图",
-        "带方向箭头连接基线与候选值，右侧胶囊展示变化百分比与门禁结论。",
+        "调优前后关键指标对比图",
+        "带方向箭头连接优化前基线与优化后实测值，右侧展示变化幅度与验收结论。",
         "".join(parts),
     )
 
 
 def render_vendor_supply_svg(mirrors: Mapping[str, Any]) -> str:
-    """Stacked online/offline card supply per vendor plus Agent version consistency strip."""
-    w, h = 440, 214
+    """Stacked online/offline card supply per vendor plus Agent version consistency strip (520x218)."""
+    w, h = 520, 218
     cs = mirrors.get("cluster_state") if isinstance(mirrors.get("cluster_state"), Mapping) else {}
     by_vendor = cs.get("by_vendor") if isinstance(cs.get("by_vendor"), list) else []
     vendors_seen = mirrors.get("vendors_seen") if isinstance(mirrors.get("vendors_seen"), Mapping) else {}
     versions = cs.get("agent_versions") if isinstance(cs.get("agent_versions"), Mapping) else {}
     comp = mirrors.get("compute_output") if isinstance(mirrors.get("compute_output"), Mapping) else {}
 
-    scope_map = {"mirror_cluster_state": "全池口径", "observed_in_mirrors": "观测口径", "unavailable": "待接入"}
-    scope_cn = scope_map.get(str(comp.get("pool_scope") or "unavailable"), "观测口径")
+    scope_cn = humanize_scope(str(comp.get("pool_scope") or "unavailable"))
     total_nodes = opt_int(cs.get("node_count")) or opt_int(comp.get("observed_node_count")) or 0
     online_nodes = opt_int(cs.get("online_nodes"))
     total_cards = opt_int(cs.get("total_cards")) or opt_int(comp.get("observed_total_cards")) or 0
 
     if not by_vendor and not vendors_seen and total_nodes == 0:
-        return _empty_svg(w, h, "异构算力供给与版本一致性", "暂无节点供给数据")
+        return _empty_svg(w, h, "各品牌算力卡在线率", "暂无节点供给数据")
 
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(f'<text x="14" y="21" font-size="11.5" font-weight="600" fill="{_INK}">异构卡池在线率（{_esc(scope_cn)}）</text>')
     parts.append(
-        f'<text x="14" y="38" font-size="10.2" fill="{_MUTED}">'
-        f'节点 {online_nodes if online_nodes is not None else "—"}/{total_nodes} 在线 · 总卡 {total_cards} · '
-        f'HBM {_fmt_num(opt_float(comp.get("pool_total_hbm_gib") or comp.get("observed_total_hbm_gib")), 0, " GiB")}</text>'
+        f'<text x="14" y="18" font-size="10.4" fill="{_MUTED}">'
+        f'{_esc(scope_cn)} · 节点 {online_nodes if online_nodes is not None else "—"}/{total_nodes} 在线 · '
+        f'总计 {total_cards} 卡 · 显存 {_fmt_num(opt_float(comp.get("pool_total_hbm_gib") or comp.get("observed_total_hbm_gib")), 0, " GiB")}</text>'
     )
 
-    x_l, x_r = 82.0, 318.0
-    y = 58.0
+    x_l, x_r = 108.0, 372.0
+    y = 34.0
     if by_vendor:
         c_max = max(max(int(v.get("total_cards") or 0) for v in by_vendor), 1)
         for v in by_vendor:
-            vn = str(v.get("vendor") or "unknown")
+            vn = humanize_vendor(str(v.get("vendor") or "unknown"))
             tc = int(v.get("total_cards") or 0)
             oc = int(v.get("online_cards") or 0)
             off = max(0, tc - oc)
             on_w = (oc / c_max) * (x_r - x_l)
             off_w = (off / c_max) * (x_r - x_l)
             hbm_txt = _fmt_num(opt_float(v.get("total_hbm_gib")), 0, " GiB")
-            tip = f"{vn}：在线 {oc}/{tc} 卡 · 节点 {v.get('online_nodes')}/{v.get('node_count')} · HBM {hbm_txt}"
+            tip = f"{vn}：在线 {oc}/{tc} 卡 · 节点 {v.get('online_nodes')}/{v.get('node_count')} · 显存 {hbm_txt}"
             parts.append(
                 f'<g class="chart-tip-target" data-tip="{_esc(tip)}" tabindex="0">'
-                f'<text x="{x_l - 8}" y="{y + 13:.1f}" text-anchor="end" font-size="11" font-weight="600" fill="{_SLATE}">{_esc(vn)}</text>'
-                f'<rect x="{x_l}" y="{y}" width="{x_r - x_l}" height="18" rx="3" fill="{_BAND}"/>'
-                f'<rect x="{x_l}" y="{y}" width="{max(0.0, on_w):.1f}" height="18" rx="3" fill="{_TEAL}"/>'
+                f'<text x="{x_l - 10}" y="{y + 14:.1f}" text-anchor="end" font-size="10.8" font-weight="600" fill="{_SLATE}">{_esc(vn)}</text>'
+                f'<rect x="{x_l}" y="{y}" width="{x_r - x_l}" height="20" rx="4" fill="{_BAND}"/>'
+                f'<rect x="{x_l}" y="{y}" width="{max(0.0, on_w):.1f}" height="20" rx="4" fill="{_TEAL}"/>'
                 + (
-                    f'<rect x="{x_l + on_w:.1f}" y="{y}" width="{max(3.0, off_w):.1f}" height="18" rx="2" fill="{_CRIMSON_SOFT}" stroke="{_CRIMSON}" stroke-width="0.9" stroke-dasharray="3 2"/>'
+                    f'<rect x="{x_l + on_w:.1f}" y="{y}" width="{max(3.0, off_w):.1f}" height="20" rx="3" fill="{_CRIMSON_SOFT}" stroke="{_CRIMSON}" stroke-width="0.9" stroke-dasharray="3 2"/>'
                     if off > 0
                     else ""
                 )
-                + f'<text x="{x_r + 8}" y="{y + 13:.1f}" font-size="10.2" font-weight="600" fill="{_CRIMSON if off > 0 else _INK}">{oc}/{tc} 卡</text>'
-                f'<text x="{w - 14}" y="{y + 13:.1f}" text-anchor="end" font-size="9.5" fill="{_MUTED}">{_esc(hbm_txt)}</text>'
+                + f'<text x="{x_r + 10}" y="{y + 14:.1f}" font-size="10.4" font-weight="600" fill="{_CRIMSON if off > 0 else _INK}">{oc}/{tc} 卡</text>'
+                f'<text x="{w - 14}" y="{y + 14:.1f}" text-anchor="end" font-size="9.5" fill="{_MUTED}">{_esc(hbm_txt)}</text>'
                 "</g>"
             )
-            y += 28.0
-        parts.append(f'<rect x="{x_l}" y="{y - 2:.1f}" width="10" height="8" rx="1.5" fill="{_TEAL}"/>')
-        parts.append(f'<text x="{x_l + 14}" y="{y + 5:.1f}" font-size="9.5" fill="{_MUTED}">在线卡</text>')
-        parts.append(f'<rect x="{x_l + 60}" y="{y - 2:.1f}" width="10" height="8" rx="1.5" fill="{_CRIMSON_SOFT}" stroke="{_CRIMSON}" stroke-width="0.8"/>')
-        parts.append(f'<text x="{x_l + 74}" y="{y + 5:.1f}" font-size="9.5" fill="{_MUTED}">离线损耗</text>')
+            y += 32.0
+        parts.append(f'<rect x="{x_l}" y="{y:.1f}" width="10" height="8" rx="1.5" fill="{_TEAL}"/>')
+        parts.append(f'<text x="{x_l + 15}" y="{y + 7.5:.1f}" font-size="9.8" fill="{_MUTED}">在线可用</text>')
+        parts.append(f'<rect x="{x_l + 74}" y="{y:.1f}" width="10" height="8" rx="1.5" fill="{_CRIMSON_SOFT}" stroke="{_CRIMSON}" stroke-width="0.8"/>')
+        parts.append(f'<text x="{x_l + 89}" y="{y + 7.5:.1f}" font-size="9.8" fill="{_MUTED}">离线待恢复</text>')
     else:
         v_max = max(sum(opt_int(v) or 0 for v in vendors_seen.values()), 1)
         for vname, cnt_raw in sorted(vendors_seen.items()):
             cnt = opt_int(cnt_raw) or 0
             bw = (cnt / v_max) * (x_r - x_l)
+            vn = humanize_vendor(str(vname))
             parts.append(
-                f'<text x="{x_l - 8}" y="{y + 13:.1f}" text-anchor="end" font-size="11" fill="{_SLATE}">{_esc(vname)}</text>'
-                f'<rect x="{x_l}" y="{y}" width="{x_r - x_l}" height="18" rx="3" fill="{_BAND}"/>'
-                f'<rect x="{x_l}" y="{y}" width="{max(4.0, bw):.1f}" height="18" rx="3" fill="{_COBALT}"/>'
-                f'<text x="{x_r + 8}" y="{y + 13:.1f}" font-size="10.2" font-weight="600" fill="{_INK}">{cnt} 节点</text>'
+                f'<text x="{x_l - 10}" y="{y + 14:.1f}" text-anchor="end" font-size="10.8" fill="{_SLATE}">{_esc(vn)}</text>'
+                f'<rect x="{x_l}" y="{y}" width="{x_r - x_l}" height="20" rx="4" fill="{_BAND}"/>'
+                f'<rect x="{x_l}" y="{y}" width="{max(4.0, bw):.1f}" height="20" rx="4" fill="{_COBALT}"/>'
+                f'<text x="{x_r + 10}" y="{y + 14:.1f}" font-size="10.4" font-weight="600" fill="{_INK}">{cnt} 节点</text>'
             )
-            y += 28.0
+            y += 32.0
 
-    vy = max(y + 24.0, 152.0)
+    vy = max(y + 34.0, 148.0)
     drift = len(versions) > 1
     parts.append(
-        f'<text x="14" y="{vy - 8:.1f}" font-size="11" font-weight="600" fill="{_AMBER if drift else _INK}">'
-        f'Agent 版本一致性{"（存在版本漂移）" if drift else ""}</text>'
+        f'<text x="14" y="{vy - 9:.1f}" font-size="11" font-weight="600" fill="{_AMBER if drift else _INK}">'
+        f'节点组件版本一致度{"（存在旧版本滞后）" if drift else "（全池一致）"}</text>'
     )
     ver_total = sum(opt_int(v) or 0 for v in versions.values())
     if ver_total > 0:
@@ -1299,47 +1326,47 @@ def render_vendor_supply_svg(mirrors: Mapping[str, Any]) -> str:
             seg_w = (cnt / ver_total) * bar_total_w
             col = v_cols[idx % len(v_cols)]
             parts.append(
-                f'<g class="chart-tip-target" data-tip="{_esc(f"Agent v{ver}: {cnt}/{ver_total} 节点")}">'
-                f'<rect x="{cx:.1f}" y="{vy}" width="{max(4.0, seg_w - 1.5):.1f}" height="20" rx="3" fill="{col}"/>'
+                f'<g class="chart-tip-target" data-tip="{_esc(f"组件 v{ver}：{cnt}/{ver_total} 个节点")}">'
+                f'<rect x="{cx:.1f}" y="{vy}" width="{max(4.0, seg_w - 1.5):.1f}" height="22" rx="4" fill="{col}"/>'
                 + (
-                    f'<text x="{cx + seg_w / 2:.1f}" y="{vy + 13.5:.1f}" text-anchor="middle" font-size="10" fill="{_SURFACE}" font-weight="600">{_esc(ver)} ({cnt})</text>'
-                    if seg_w >= 48
+                    f'<text x="{cx + seg_w / 2:.1f}" y="{vy + 14.5:.1f}" text-anchor="middle" font-size="10.2" fill="{_SURFACE}" font-weight="600">{_esc(ver)} ({cnt})</text>'
+                    if seg_w >= 54
                     else ""
                 )
                 + "</g>"
             )
             cx += seg_w
-        legend = " · ".join(f"v{ver}: {cnt}" for ver, cnt in sorted(versions.items(), reverse=True))
-        parts.append(f'<text x="14" y="{vy + 35:.1f}" font-size="10" fill="{_MUTED}">{_esc(legend)}</text>')
+        legend = " · ".join(f"v{ver}：{cnt} 个节点" for ver, cnt in sorted(versions.items(), reverse=True))
+        parts.append(f'<text x="14" y="{vy + 39:.1f}" font-size="10.2" fill="{_MUTED}">{_esc(legend)}</text>')
     else:
-        parts.append(f'<text x="14" y="{vy + 14:.1f}" font-size="10.2" fill="{_MUTED}">暂无 Agent 版本字段</text>')
+        parts.append(f'<text x="14" y="{vy + 15:.1f}" font-size="10.2" fill="{_MUTED}">暂无节点版本记录</text>')
 
     return _svg_wrap(
         w,
         h,
-        "异构算力供给与 Agent 版本一致性",
-        "按厂商展示在线与离线卡数对比，以及集群 Agent 版本一致性分布。",
+        "各品牌算力卡在线率与节点组件版本一致度",
+        "按算力卡品牌展示在线与离线卡数对比，以及节点组件版本一致性分布。",
         "".join(parts),
     )
 
 
 def render_instance_efficiency_svg(mirrors: Mapping[str, Any]) -> str:
-    """Exclusive-only per-GPU output vs Goodput bars with conversion rate & HBM/KV bullet gauges."""
-    w = 660
+    """Panoramic exclusive-only per-GPU output vs Goodput bars & HBM/KV bullet gauges (w=1040)."""
+    w = 1040
     im = mirrors.get("instance_metrics") if isinstance(mirrors.get("instance_metrics"), Mapping) else {}
     rows = im.get("instances") if isinstance(im.get("instances"), list) else []
     excl = [r for r in rows if str(r.get("card_ownership") or "").lower() == "exclusive"]
     excluded = [r for r in rows if str(r.get("card_ownership") or "").lower() != "exclusive"]
     if not excl:
-        msg = "暂无 card_ownership=exclusive 独占实例数据"
+        msg = "暂无独享算力卡服务的单卡效率记录"
         if excluded:
-            msg += f"（已隔离 {len(excluded)} 个共享卡实例）"
-        return _empty_svg(w, 150, "独占实例单卡产出与显存水位", msg)
+            msg += f"（已排除 {len(excluded)} 个共享卡混部服务）"
+        return _empty_svg(w, 136, "独享服务单卡产出与显存水位", msg)
 
-    row_h = 48
-    extra_h = 26 if excluded else 0
-    h = 58 + len(excl) * row_h + extra_h
-    x_l, x_m, x_g_l, x_g_r = 166.0, 418.0, 444.0, 628.0
+    row_h = 52
+    extra_h = 30 if excluded else 0
+    h = 46 + len(excl) * row_h + extra_h
+    x_l, x_m, x_g_l, x_g_r = 270.0, 650.0, 690.0, 1020.0
     max_t = max(
         [
             v
@@ -1349,19 +1376,19 @@ def render_instance_efficiency_svg(mirrors: Mapping[str, Any]) -> str:
         ]
         or [100.0]
     )
-    max_t = max(max_t * 1.24, 10.0)
+    max_t = max(max_t * 1.18, 10.0)
 
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append('<text x="14" y="21" font-size="10.2" font-weight="600" fill="#475569">独占实例 / 模型</text>')
-    parts.append('<text x="166" y="21" font-size="10.2" font-weight="600" fill="#475569">输出吞吐 vs Goodput (tok/s/card)</text>')
-    parts.append('<text x="444" y="21" font-size="10.2" font-weight="600" fill="#475569">HBM / KV 水位（红线 95%）</text>')
-    parts.append(f'<line x1="14" y1="30" x2="{w - 14}" y2="30" stroke="{_GRID}" stroke-width="1"/>')
+    parts.append('<text x="16" y="20" font-size="10.8" font-weight="600" fill="#475569">推理服务 / 模型</text>')
+    parts.append('<text x="270" y="20" font-size="10.8" font-weight="600" fill="#475569">输出速度 vs 达标产出（tok/s·卡）</text>')
+    parts.append('<text x="690" y="20" font-size="10.8" font-weight="600" fill="#475569">显存与 KV 水位（95% 熔断红线）</text>')
+    parts.append(f'<line x1="16" y1="30" x2="{w - 16}" y2="30" stroke="{_GRID}" stroke-width="1"/>')
 
     y = 40.0
     for r in excl:
-        iid = str(r.get("instance_id") or "")
-        model = _truncate(str(r.get("model") or r.get("service_name") or ""), 22)
-        eng = str(r.get("engine") or "")
+        svc_lbl = _truncate(str(r.get("service_name") or r.get("instance_id") or ""), 20)
+        model = _truncate(str(r.get("model") or ""), 30)
+        eng = humanize_engine(str(r.get("engine") or ""))
         cc = opt_int(r.get("card_count")) or 0
         out_v = opt_float(r.get("output_tok_s_per_gpu_avg"))
         gp_v = opt_float(r.get("goodput_tok_s_per_gpu_avg"))
@@ -1369,134 +1396,126 @@ def render_instance_efficiency_svg(mirrors: Mapping[str, Any]) -> str:
         ha = opt_float(r.get("hbm_pct_avg"))
         hp = opt_float(r.get("hbm_pct_peak"))
         kv = opt_float(r.get("kv_cache_pct_peak"))
-        tip_bits = [f"{iid} ({cc}卡 · {eng} · {model})"]
+        tip_bits = [f"{svc_lbl}（{cc} 卡 · {eng} · {model}）"]
         if out_v is not None:
-            tip_bits.append(f"输出 {out_v:.1f} tok/s/card")
+            tip_bits.append(f"输出 {out_v:.1f} tok/s·卡")
         if gp_v is not None:
-            tip_bits.append(f"Goodput {gp_v:.1f}")
+            tip_bits.append(f"达标产出 {gp_v:.1f}")
         if conv is not None:
-            tip_bits.append(f"转化 {conv:.1f}%")
+            tip_bits.append(f"转化率 {conv:.1f}%")
         if ha is not None and hp is not None:
-            tip_bits.append(f"HBM {ha:.1f}/{hp:.1f}%")
+            tip_bits.append(f"显存 {ha:.1f}/{hp:.1f}%")
         if kv is not None:
             tip_bits.append(f"KV 峰 {kv:.1f}%")
 
         g_row: list[str] = [
-            f'<line x1="14" y1="{y + 39:.1f}" x2="{w - 14}" y2="{y + 39:.1f}" stroke="{_GRID}" stroke-width="0.7"/>',
-            f'<text x="14" y="{y + 13:.1f}" font-size="10.5" font-weight="600" fill="{_INK}">{_esc(iid)} ({cc}卡 · {_esc(eng)})</text>',
-            f'<text x="14" y="{y + 28:.1f}" font-size="9.5" fill="{_MUTED}">{_esc(model)}</text>',
+            f'<line x1="16" y1="{y + 42:.1f}" x2="{w - 16}" y2="{y + 42:.1f}" stroke="{_GRID}" stroke-width="0.7"/>',
+            f'<text x="16" y="{y + 15:.1f}" font-size="11.2" font-weight="600" fill="{_INK}">{_esc(svc_lbl)}（{cc}卡 · {_esc(eng)}）</text>',
+            f'<text x="16" y="{y + 32:.1f}" font-size="10" fill="{_MUTED}">{_esc(model)}</text>',
         ]
         if out_v is not None:
-            bw = (out_v / max_t) * (x_m - x_l - 64)
+            bw = (out_v / max_t) * (x_m - x_l - 88)
             g_row.append(
-                f'<rect x="{x_l}" y="{y + 3:.1f}" width="{max(2.0, bw):.1f}" height="10" rx="2" fill="{_SKY}"/>'
-                f'<text x="{x_l + bw + 5:.1f}" y="{y + 11.5:.1f}" font-size="9.5" fill="{_SKY}" font-weight="600">{out_v:.1f}</text>'
+                f'<rect x="{x_l}" y="{y + 4:.1f}" width="{max(2.0, bw):.1f}" height="11" rx="2.5" fill="{_SKY}"/>'
+                f'<text x="{x_l + bw + 7:.1f}" y="{y + 13:.1f}" font-size="10.2" fill="{_SKY}" font-weight="600">{out_v:.1f}</text>'
             )
         if gp_v is not None:
-            bw = (gp_v / max_t) * (x_m - x_l - 64)
-            conv_lbl = f" ({conv:.0f}%)" if conv is not None else ""
+            bw = (gp_v / max_t) * (x_m - x_l - 88)
+            conv_lbl = f"（转化 {conv:.0f}%）" if conv is not None else ""
             g_row.append(
-                f'<rect x="{x_l}" y="{y + 16:.1f}" width="{max(2.0, bw):.1f}" height="10" rx="2" fill="{_COBALT}"/>'
-                f'<text x="{x_l + bw + 5:.1f}" y="{y + 24.5:.1f}" font-size="9.5" fill="{_COBALT}" font-weight="600">{gp_v:.1f}{conv_lbl}</text>'
+                f'<rect x="{x_l}" y="{y + 20:.1f}" width="{max(2.0, bw):.1f}" height="11" rx="2.5" fill="{_COBALT}"/>'
+                f'<text x="{x_l + bw + 7:.1f}" y="{y + 29:.1f}" font-size="10.2" fill="{_COBALT}" font-weight="600">{gp_v:.1f}{conv_lbl}</text>'
             )
-        g_row.append(f'<rect x="{x_g_l}" y="{y + 10:.1f}" width="{x_g_r - x_g_l}" height="12" rx="3" fill="{_BAND}"/>')
+        g_row.append(f'<rect x="{x_g_l}" y="{y + 10:.1f}" width="{x_g_r - x_g_l}" height="14" rx="4" fill="{_BAND}"/>')
         x95 = _map_x(95.0, 0.0, 100.0, x_g_l, x_g_r)
-        g_row.append(f'<line x1="{x95:.1f}" y1="{y + 7:.1f}" x2="{x95:.1f}" y2="{y + 25:.1f}" stroke="{_CRIMSON}" stroke-width="1" stroke-dasharray="2 2"/>')
+        g_row.append(f'<line x1="{x95:.1f}" y1="{y + 6:.1f}" x2="{x95:.1f}" y2="{y + 28:.1f}" stroke="{_CRIMSON}" stroke-width="1.3" stroke-dasharray="3 2"/>')
         if ha is not None and hp is not None:
             xa = _map_x(max(0.0, min(100.0, ha)), 0.0, 100.0, x_g_l, x_g_r)
             xp = _map_x(max(0.0, min(100.0, hp)), 0.0, 100.0, x_g_l, x_g_r)
-            g_row.append(f'<rect x="{x_g_l}" y="{y + 11:.1f}" width="{max(2.0, xa - x_g_l):.1f}" height="10" rx="2" fill="#FDE68A"/>')
-            g_row.append(f'<rect x="{xa:.1f}" y="{y + 11:.1f}" width="{max(2.0, xp - xa):.1f}" height="10" rx="2" fill="{_AMBER}"/>')
-            g_row.append(f'<text x="{x_g_r}" y="{y + 34:.1f}" text-anchor="end" font-size="9" fill="{_AMBER}">HBM {ha:.0f}/{hp:.0f}%</text>')
+            g_row.append(f'<rect x="{x_g_l}" y="{y + 11:.1f}" width="{max(2.0, xa - x_g_l):.1f}" height="12" rx="3" fill="#FDE68A"/>')
+            g_row.append(f'<rect x="{xa:.1f}" y="{y + 11:.1f}" width="{max(2.0, xp - xa):.1f}" height="12" rx="3" fill="{_AMBER}"/>')
+            g_row.append(f'<text x="{x_g_r}" y="{y + 37:.1f}" text-anchor="end" font-size="9.6" fill="{_AMBER}">显存均值 {ha:.0f}% / 峰值 {hp:.0f}%</text>')
         if kv is not None:
             xk = _map_x(max(0.0, min(100.0, kv)), 0.0, 100.0, x_g_l, x_g_r)
-            g_row.append(f'<line x1="{xk:.1f}" y1="{y + 7:.1f}" x2="{xk:.1f}" y2="{y + 25:.1f}" stroke="{_TEAL}" stroke-width="2.2"/>')
-            g_row.append(f'<text x="{x_g_l}" y="{y + 34:.1f}" font-size="9" fill="{_TEAL}">KV {kv:.0f}%</text>')
+            g_row.append(f'<line x1="{xk:.1f}" y1="{y + 6:.1f}" x2="{xk:.1f}" y2="{y + 28:.1f}" stroke="{_TEAL}" stroke-width="2.6"/>')
+            g_row.append(f'<text x="{x_g_l}" y="{y + 37:.1f}" font-size="9.6" fill="{_TEAL}">KV 峰值 {kv:.0f}%</text>')
         parts.append(f'<g class="chart-tip-target" data-tip="{_esc(" · ".join(tip_bits))}" tabindex="0">{"".join(g_row)}</g>')
         y += row_h
 
     if excluded:
-        ex_names = ", ".join(str(r.get("instance_id") or "?") for r in excluded[:5])
+        ex_names = "、".join(str(r.get("service_name") or r.get("instance_id") or "?") for r in excluded[:5])
         parts.append(
-            f'<rect x="14" y="{y + 4:.1f}" width="{w - 28}" height="20" rx="4" fill="{_BAND}"/>'
-            f'<text x="22" y="{y + 17.5:.1f}" font-size="9.5" fill="{_MUTED}">'
-            f'已按独占口径隔离 {len(excluded)} 个共享卡实例（{_esc(ex_names)}），不计入单卡均值与峰值</text>'
+            f'<rect x="16" y="{y + 4:.1f}" width="{w - 32}" height="22" rx="5" fill="{_BAND}"/>'
+            f'<text x="26" y="{y + 18.5:.1f}" font-size="10" fill="{_MUTED}">'
+            f"已排除 {len(excluded)} 个共享卡混部服务（{_esc(ex_names)}），避免共享卡拉偏单卡均值</text>"
         )
 
     return _svg_wrap(
         w,
         h,
-        "独占实例单卡产出与显存 KV 水位图",
-        "仅绘制 card_ownership=exclusive 的实例，并排显示单卡输出吞吐、Goodput、转化率、HBM 均值至峰值与 KV 峰值。",
+        "独享服务单卡产出与显存水位图",
+        "仅统计独享算力卡的推理服务，并排显示单卡输出速度、达标产出、转化率、显存均值至峰值与 KV 峰值。",
         "".join(parts),
     )
 
 
-def _heat_color(pct: float | None, warn: float, crit: float, *, invert: bool = False) -> str:
+def _heat_style(pct: float | None, warn: float, crit: float, *, invert: bool = False) -> tuple[str, str]:
     if pct is None:
-        return _BAND
+        return _BAND, _MUTED
     if invert:
         if pct < crit:
-            return _CRIMSON_SOFT
+            return _CRIMSON_SOFT, "#9F1239"
         if pct < warn:
-            return _AMBER_SOFT
-        return _TEAL_SOFT
+            return _AMBER_SOFT, "#92400E"
+        return _TEAL_SOFT, _TEAL
     if pct >= crit:
-        return _CRIMSON_SOFT
+        return _CRIMSON_SOFT, "#9F1239"
     if pct >= warn:
-        return _AMBER_SOFT
-    return _TEAL_SOFT
+        return _AMBER_SOFT, "#92400E"
+    return _TEAL_SOFT, _TEAL
 
 
 def render_node_rollup_heatmap_svg(mirrors: Mapping[str, Any]) -> str:
-    """Node x Metric telemetry pressure matrix with legend and cache hit column."""
-    w = 660
+    """Panoramic Node x Metric telemetry pressure matrix (w=1040)."""
+    w = 1040
     rollup = mirrors.get("telemetry_rollup") if isinstance(mirrors.get("telemetry_rollup"), Mapping) else {}
     nodes = rollup.get("nodes") if isinstance(rollup.get("nodes"), list) else []
     if not nodes:
-        return _empty_svg(w, 130, "节点级遥测压力热力矩阵", "镜像中未包含时间窗口内的 node_telemetry_rollup 桶")
+        return _empty_svg(w, 120, "节点资源压力热力图", "本周暂无节点级周期遥测汇总数据")
 
     cols = [
-        ("HBM 均值", "hbm_peak_pct_avg", "%", 80.0, 92.0, False, 1.0),
-        ("HBM 峰值", "hbm_peak_pct_max", "%", 85.0, 94.0, False, 1.0),
-        ("卡利用率", "card_util_avg_pct_avg", "%", 85.0, 96.0, False, 1.0),
+        ("显存均值", "hbm_peak_pct_avg", "%", 80.0, 92.0, False, 1.0),
+        ("显存峰值", "hbm_peak_pct_max", "%", 85.0, 94.0, False, 1.0),
+        ("算力利用", "card_util_avg_pct_avg", "%", 85.0, 96.0, False, 1.0),
         ("KV 峰值", "kv_cache_pct_max", "%", 75.0, 90.0, False, 1.0),
         ("缓存命中", "cache_hit_rate_avg", "%", 65.0, 45.0, True, 100.0),
-        ("队列峰值", "queue_depth_max", "", 15.0, 30.0, False, 1.0),
-        ("retracted", "retracted_delta_total", "", 1.0, 4.0, False, 1.0),
+        ("排队峰值", "queue_depth_max", "", 15.0, 30.0, False, 1.0),
+        ("请求驱逐", "retracted_delta_total", "", 1.0, 4.0, False, 1.0),
     ]
-    x_l = 108.0
+    x_l = 164.0
     cw = (w - x_l - 16.0) / len(cols)
-    rh = 32
-    h = 66 + len(nodes) * rh
+    rh = 38
+    h = 40 + len(nodes) * rh
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(
-        f'<text x="14" y="21" font-size="11.5" font-weight="600" fill="{_INK}">节点压力矩阵（粒度 {_esc(rollup.get("granularity") or "—")}）</text>'
-    )
-    # Color key legend
-    for lx, col, lbl in ((494, _TEAL_SOFT, "正常"), (544, _AMBER_SOFT, "关注"), (594, _CRIMSON_SOFT, "告警")):
-        parts.append(f'<rect x="{lx}" y="11" width="12" height="10" rx="2" fill="{col}" stroke="#CBD5E1" stroke-width="0.6"/>')
-        parts.append(f'<text x="{lx + 16}" y="20" font-size="9.5" fill="{_MUTED}">{lbl}</text>')
-
+    parts.append('<text x="16" y="20" font-size="10.8" font-weight="600" fill="#475569">节点</text>')
     for j, (label, _, _, _, _, _, _) in enumerate(cols):
         cx = x_l + j * cw + cw / 2
-        parts.append(f'<text x="{cx:.1f}" y="44" text-anchor="middle" font-size="9.8" font-weight="600" fill="{_SLATE}">{_esc(label)}</text>')
+        parts.append(f'<text x="{cx:.1f}" y="20" text-anchor="middle" font-size="10.8" font-weight="600" fill="{_SLATE}">{_esc(label)}</text>')
 
-    y = 52
+    y = 32
     for n in nodes:
-        nid = _truncate(str(n.get("node_id") or ""), 13)
-        parts.append(f'<text x="14" y="{y + 20}" font-size="10.5" font-weight="600" fill="{_INK}">{_esc(nid)}</text>')
+        nid = _truncate(str(n.get("node_id") or ""), 18)
+        parts.append(f'<text x="16" y="{y + 23}" font-size="11.2" font-weight="600" fill="{_INK}">{_esc(nid)}</text>')
         for j, (label, key, unit, warn, crit, inv, scale) in enumerate(cols):
             raw = opt_float(n.get(key))
             val = raw * scale if raw is not None else None
-            bg = _heat_color(val, warn, crit, invert=inv)
-            fg = _INK if val is not None else _MUTED
+            bg, fg = _heat_style(val, warn, crit, invert=inv)
             txt = _fmt_num(val, 0 if unit == "" else 1, unit)
             tip = f"{nid} · {label}：{txt}"
             parts.append(
                 f'<g class="chart-tip-target" data-tip="{_esc(tip)}" tabindex="0">'
-                f'<rect x="{x_l + j * cw + 2:.1f}" y="{y + 2}" width="{cw - 4:.1f}" height="{rh - 4}" rx="4" fill="{bg}"/>'
-                f'<text x="{x_l + j * cw + cw / 2:.1f}" y="{y + 20}" text-anchor="middle" font-size="10" font-weight="600" fill="{fg}">{_esc(txt)}</text>'
+                f'<rect x="{x_l + j * cw + 3:.1f}" y="{y + 3}" width="{cw - 6:.1f}" height="{rh - 6}" rx="6" fill="{bg}"/>'
+                f'<text x="{x_l + j * cw + cw / 2:.1f}" y="{y + 23}" text-anchor="middle" font-size="11" font-weight="600" fill="{fg}">{_esc(txt)}</text>'
                 "</g>"
             )
         y += rh
@@ -1504,15 +1523,15 @@ def render_node_rollup_heatmap_svg(mirrors: Mapping[str, Any]) -> str:
     return _svg_wrap(
         w,
         h,
-        "节点级遥测压力热力矩阵",
-        "按节点展示 HBM 均值/峰值、卡利用率、KV 峰值、缓存命中、队列峰值与 retracted 增量。",
+        "节点资源压力热力图",
+        "按节点展示显存均值与峰值、算力利用率、KV 峰值、缓存命中率、排队峰值与请求驱逐次数。",
         "".join(parts),
     )
 
 
 def render_health_and_errors_svg(mirrors: Mapping[str, Any]) -> str:
-    """Proportional Run status bar + Chinese anomaly bars + ErrorEnvelope & event severity strip."""
-    w, h = 440, 214
+    """Proportional Run status bar + Chinese anomaly bars + failure summary (520x218)."""
+    w, h = 520, 218
     status = mirrors.get("status_counts") if isinstance(mirrors.get("status_counts"), Mapping) else {}
     qa = mirrors.get("quality_anomaly_counts") if isinstance(mirrors.get("quality_anomaly_counts"), Mapping) else {}
     top_err = mirrors.get("top_error_codes") if isinstance(mirrors.get("top_error_codes"), list) else []
@@ -1522,12 +1541,12 @@ def render_health_and_errors_svg(mirrors: Mapping[str, Any]) -> str:
     total_runs = opt_int(mirrors.get("run_count")) or 0
     succ = opt_float(mirrors.get("success_rate"))
     if total_runs == 0 and not top_err:
-        return _empty_svg(w, h, "运行健康度与异常分布", "暂无 Run 执行或异常数据")
+        return _empty_svg(w, h, "压测执行与故障分布", "本周暂无压测执行或故障记录")
 
     succ_head = f"达成率 {succ * 100:.1f}% · " if succ is not None else ""
     parts: list[str] = [f'<rect x="0" y="0" width="{w}" height="{h}" fill="{_SURFACE}"/>']
-    parts.append(f'<text x="14" y="21" font-size="11.5" font-weight="600" fill="{_INK}">执行状态（{_esc(succ_head)}共 {total_runs} 条）</text>')
-    st_palette = (("COMPLETED", _TEAL, "完成"), ("SUCCEEDED", _TEAL, "完成"), ("RUNNING", _COBALT, "运行"), ("FAILED", _CRIMSON, "失败"), ("ABORTED", _AMBER, "中止"))
+    parts.append(f'<text x="14" y="17" font-size="10.4" fill="{_MUTED}">{_esc(succ_head)}共执行 {total_runs} 次压测任务</text>')
+    st_palette = (("COMPLETED", _TEAL, "完成"), ("SUCCEEDED", _TEAL, "完成"), ("RUNNING", _COBALT, "进行中"), ("FAILED", _CRIMSON, "失败"), ("ABORTED", _AMBER, "中止"))
     bar_w = w - 28.0
     cx = 14.0
     st_total = max(sum(opt_int(v) or 0 for v in status.values()), 1)
@@ -1537,59 +1556,63 @@ def render_health_and_errors_svg(mirrors: Mapping[str, Any]) -> str:
             continue
         sw = (cnt / st_total) * bar_w
         parts.append(
-            f'<g class="chart-tip-target" data-tip="{_esc(f"{cn} ({skey}): {cnt}/{st_total} 条")}">'
-            f'<rect x="{cx:.1f}" y="29" width="{max(4.0, sw - 1.5):.1f}" height="20" rx="3" fill="{col}"/>'
+            f'<g class="chart-tip-target" data-tip="{_esc(f"{cn}：{cnt}/{st_total} 次")}">'
+            f'<rect x="{cx:.1f}" y="25" width="{max(4.0, sw - 1.5):.1f}" height="22" rx="4" fill="{col}"/>'
             + (
-                f'<text x="{cx + sw / 2:.1f}" y="42.5" text-anchor="middle" font-size="9.8" fill="{_SURFACE}" font-weight="600">{cn} {cnt}</text>'
-                if sw >= 48
+                f'<text x="{cx + sw / 2:.1f}" y="39.5" text-anchor="middle" font-size="10.2" fill="{_SURFACE}" font-weight="600">{cn} {cnt}</text>'
+                if sw >= 52
                 else ""
             )
             + "</g>"
         )
         cx += sw
 
-    ev_line = f"告警事件：严重 {opt_int(ev_sev.get('critical')) or 0} / 预警 {opt_int(ev_sev.get('warn')) or 0} / 提示 {opt_int(ev_sev.get('info')) or 0}"
-    parts.append(f'<text x="14" y="72" font-size="10.8" font-weight="600" fill="{_INK}">质量异常计数</text>')
-    parts.append(f'<text x="{w - 14}" y="72" text-anchor="end" font-size="9.3" fill="{_MUTED}">{_esc(ev_line)}</text>')
+    ev_line = f"系统告警：严重 {opt_int(ev_sev.get('critical')) or 0} / 预警 {opt_int(ev_sev.get('warn')) or 0} / 提示 {opt_int(ev_sev.get('info')) or 0}"
+    parts.append(f'<text x="14" y="69" font-size="10.8" font-weight="600" fill="{_INK}">回答质量异常</text>')
+    parts.append(f'<text x="{w - 14}" y="69" text-anchor="end" font-size="9.6" fill="{_MUTED}">{_esc(ev_line)}</text>')
     qa_items = [
         ("空响应", opt_int(qa.get("empty_content_count")) or 0),
-        ("标签泄露", opt_int(qa.get("tag_leak_count")) or 0),
-        ("长度截断", opt_int(qa.get("finish_length_count")) or 0),
-        ("首字 > 120s", opt_int(qa.get("ttft_gt_120s_count")) or 0),
+        ("格式标签外泄", opt_int(qa.get("tag_leak_count")) or 0),
+        ("回答长度截断", opt_int(qa.get("finish_length_count")) or 0),
+        ("首字超 2 分钟", opt_int(qa.get("ttft_gt_120s_count")) or 0),
     ]
     q_max = max(max(v for _, v in qa_items), 1)
-    y = 82.0
+    y = 78.0
     for lbl, val in qa_items:
-        bw = (val / q_max) * 204.0 if val > 0 else 0.0
+        bw = (val / q_max) * 286.0 if val > 0 else 0.0
         parts.append(
-            f'<g class="chart-tip-target" data-tip="{_esc(f"{lbl}: {val} 次")}">'
-            f'<text x="86" y="{y + 11:.1f}" text-anchor="end" font-size="10" fill="{_SLATE}">{_esc(lbl)}</text>'
-            f'<rect x="94" y="{y + 1:.1f}" width="204" height="11" rx="2" fill="{_BAND}"/>'
-            f'<rect x="94" y="{y + 1:.1f}" width="{bw:.1f}" height="11" rx="2" fill="{_AMBER if val > 0 else _BAND}"/>'
-            f'<text x="306" y="{y + 11:.1f}" font-size="10" font-weight="600" fill="{_INK}">{val}</text>'
+            f'<g class="chart-tip-target" data-tip="{_esc(f"{lbl}：{val} 次")}">'
+            f'<text x="102" y="{y + 11.5:.1f}" text-anchor="end" font-size="10.2" fill="{_SLATE}">{_esc(lbl)}</text>'
+            f'<rect x="110" y="{y + 1:.1f}" width="286" height="12" rx="3" fill="{_BAND}"/>'
+            f'<rect x="110" y="{y + 1:.1f}" width="{bw:.1f}" height="12" rx="3" fill="{_AMBER if val > 0 else _BAND}"/>'
+            f'<text x="406" y="{y + 11.5:.1f}" font-size="10.2" font-weight="600" fill="{_INK}">{val}</text>'
             "</g>"
         )
         y += 18.0
 
     ey = 166.0
-    parts.append(f'<text x="14" y="{ey}" font-size="10.8" font-weight="600" fill="{_INK}">Top 错误归因</text>')
+    parts.append(f'<text x="14" y="{ey}" font-size="10.8" font-weight="600" fill="{_INK}">主要失败原因</text>')
     if top_err:
-        err_txt = " · ".join(f"{e.get('code')} ({e.get('count')})" for e in top_err[:4] if isinstance(e, Mapping))
-        layer_txt = " / ".join(f"{k}:{v}" for k, v in sorted(layers.items()))
-        tip = f"错误码：{err_txt} · 所在分层：{layer_txt}"
+        err_txt = " · ".join(
+            f"{humanize_error_code(str(e.get('code') or ''))} {e.get('count')} 次"
+            for e in top_err[:3]
+            if isinstance(e, Mapping)
+        )
+        layer_txt = " / ".join(f"{humanize_error_layer(str(k))}" for k, _ in sorted(layers.items()))
+        summary_line = f"{err_txt} · {layer_txt}" if layer_txt else err_txt
         parts.append(
-            f'<g class="chart-tip-target" data-tip="{_esc(tip)}" tabindex="0">'
-            f'<rect x="14" y="{ey + 8}" width="{w - 28}" height="24" rx="4" fill="{_CRIMSON_SOFT}"/>'
-            f'<text x="22" y="{ey + 24}" font-size="10" font-weight="600" fill="{_CRIMSON}">{_esc(err_txt)}   [{_esc(layer_txt)}]</text>'
+            f'<g class="chart-tip-target" data-tip="{_esc(summary_line)}" tabindex="0">'
+            f'<rect x="14" y="{ey + 9}" width="{w - 28}" height="28" rx="5" fill="{_CRIMSON_SOFT}"/>'
+            f'<text x="24" y="{ey + 27}" font-size="10.2" font-weight="600" fill="{_CRIMSON}">{_esc(_truncate(summary_line, 56))}</text>'
             "</g>"
         )
     else:
-        parts.append(f'<text x="14" y="{ey + 22}" font-size="10" fill="{_TEAL}">本周无 ErrorEnvelope 失败记录</text>')
+        parts.append(f'<text x="14" y="{ey + 25}" font-size="10.2" fill="{_TEAL}">本周无系统级失败报错</text>')
 
     return _svg_wrap(
         w,
         h,
-        "运行健康度与异常分布图",
-        "展示 Run 状态占比、四类质量异常计数、告警等级与 Top ErrorEnvelope 错误归因。",
+        "压测执行与故障分布图",
+        "展示压测任务状态占比、四类回答质量异常、系统告警等级及主要失败原因归属。",
         "".join(parts),
     )

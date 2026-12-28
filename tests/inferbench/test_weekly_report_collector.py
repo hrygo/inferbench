@@ -31,6 +31,19 @@ from weekly_report.archive_parser import parse_mirror_archives  # noqa: E402
 from weekly_report.collect_facts import compute_wow_delta  # noqa: E402
 from weekly_report.collect_facts import main as collect_main  # noqa: E402
 from weekly_report.html_renderer import render_html_report  # noqa: E402
+from weekly_report.humanize import (  # noqa: E402
+    humanize_campaign_name,
+    humanize_cli_params,
+    humanize_error_code,
+    humanize_error_layer,
+    humanize_pr_title,
+    humanize_risk_flag,
+    humanize_scenario,
+    humanize_suite,
+    humanize_vendor,
+    humanize_verdict,
+    humanize_waiver,
+)
 from weekly_report.redaction import (  # noqa: E402
     find_local_paths,
     redact_text,
@@ -475,6 +488,36 @@ def _make_history_facts(week_code: str, *, peak: float, gp: float, knee: float, 
     }
 
 
+_FORBIDDEN_VISIBLE_TOKENS: tuple[str, ...] = (
+    "--history-facts",
+    "--mirror-tar",
+    "inferbench.weekly_facts.v2",
+    "inferbench.mirror.v2",
+    "tuning-evidence-publication/v2",
+    "study_bundle.json",
+    "node_telemetry_rollup",
+    "card_ownership=exclusive",
+    "ErrorEnvelope",
+    "multi_arm_matrix",
+    "two_arm_ab",
+    "SINGLE_WINNER",
+    "DUAL_POOL_COMPLEMENTARY",
+    "PASS_GREEN",
+    "PASS_YELLOW",
+    "FAIL_RED",
+    "INCOMPARABLE",
+    "S4 PASSED",
+    "target_llm:",
+    "retracted",
+    "置信 high",
+    "置信 medium",
+    "MINOR_CACHE_DELTA",
+    "MINOR_ENV_DRIFT",
+    "long_cot_truncation_watch",
+    "retracted_spike_at_burst",
+)
+
+
 def _assert_valid_html_and_svgs(html_doc: str, *, min_svgs: int = 8) -> list[ET.Element]:
     assert html_doc.startswith("<!DOCTYPE html>")
     assert '<html lang="zh-CN">' in html_doc
@@ -484,6 +527,12 @@ def _assert_valid_html_and_svgs(html_doc: str, *, min_svgs: int = 8) -> list[ET.
     assert not re.search(r'<(?:link|script)[^>]+(?:href|src)\s*=\s*["\']https?://', html_doc, re.IGNORECASE)
     assert "@import" not in html_doc
     assert "onclick=" not in html_doc.lower()
+
+    # Zero script/schema/enum leakage in visible HTML text and SVG titles/tooltips
+    stripped = re.sub(r"<style\b[^>]*>.*?</style>", "", html_doc, flags=re.DOTALL | re.IGNORECASE)
+    stripped = re.sub(r"<script\b[^>]*>.*?</script>", "", stripped, flags=re.DOTALL | re.IGNORECASE)
+    for tok in _FORBIDDEN_VISIBLE_TOKENS:
+        assert tok not in stripped, f"Forbidden internal token leaked into HTML: {tok!r}"
 
     svgs = re.findall(r"<svg\b[^>]*>.*?</svg>", html_doc, re.DOTALL)
     assert len(svgs) >= min_svgs
@@ -708,12 +757,23 @@ def test_history_loader_and_html_report_rendering(tmp_path: Path) -> None:
     assert "data-arm-id=" in html_doc
     assert "data-tip=" in html_doc
     assert "arm-inspector" in html_doc
+    assert "arm-toolbar" in html_doc
+    assert "trends-stack" in html_doc
+    assert "cluster-kpi-strip" in html_doc
+    # Multi-week trends section must stay strictly single-column (no side-by-side grid-2)
+    trends_m = re.search(r'<section id="trends".*?</section>', html_doc, re.DOTALL)
+    assert trends_m is not None
+    assert "grid-2" not in trends_m.group(0)
+    assert "pair-equal" not in trends_m.group(0)
     assert "双赢区" in html_doc
-    assert "全池口径" in html_doc
-    assert "分流阈值 c* = 24" in html_doc
-    assert "已按独占口径隔离 1 个共享卡实例" in html_doc
+    assert "全池统计" in html_doc
+    assert "分流拐点 24 并发" in html_doc
+    assert "已排除 1 个共享卡混部服务" in html_doc
+    assert "海光 Hygon" in html_doc
+    assert "服务过载拒流" in html_doc
     assert "PD-Disagg 可放量" in html_doc
     assert "切换默认拓扑至 PD-Disagg" in html_doc
+    assert "feat(mirror):" not in html_doc
     assert "<script>alert(1)</script>" not in html_doc
     assert "<script>alert(2)</script>" not in html_doc
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html_doc
@@ -885,3 +945,27 @@ def test_local_control_api_and_removed_cli_flags(tmp_path: Path, monkeypatch: An
         assert f"unrecognized arguments: {flag}" in proc.stderr
     assert not (_REPO_ROOT / ".agents" / "skills" / "inferbench-weekly-report").exists()
     time.sleep(0.01)
+
+
+def test_humanize_helpers() -> None:
+    assert humanize_vendor("hygon") == "海光 Hygon"
+    assert humanize_vendor("ascend") == "昇腾 Ascend"
+    assert humanize_verdict("PASS_GREEN") == ("达标通过", "pill-teal")
+    assert humanize_verdict("FAIL_RED") == ("未达标拦截", "pill-crimson")
+    assert humanize_verdict("DUAL_POOL_COMPLEMENTARY") == ("建议分场景并行", "pill-amber")
+    assert humanize_verdict("MYSTERIOUS_ENUM") == ("待核查", "pill-slate")
+    assert humanize_error_code("HTTP_503") == "服务过载拒流（HTTP 503）"
+    assert humanize_error_layer("target_llm") == "推理服务侧"
+    assert humanize_risk_flag("long_cot_truncation_watch") == "长思考回答易被截断"
+    assert humanize_waiver("MINOR_CACHE_DELTA") == "缓存微小波动豁免"
+    assert humanize_waiver("SOME_NEW_WAIVER") == "条件豁免"
+    assert humanize_suite("intel_500") == "500 题综合能力评测"
+    assert humanize_campaign_name("cmp_hygon_72b_pd") == "海光 72B P/D 分离"
+    assert humanize_campaign_name("cmp_ascend_32b_quant") == "昇腾 32B 量化"
+    assert humanize_scenario("chat_16k") == "长对话 16K"
+    assert humanize_pr_title("feat(mirror): unified export") == "unified export"
+    assert humanize_pr_title("fix(loadgen): align <script>alert(1)</script>") == "align <script>alert(1)</script>"
+    assert (
+        humanize_cli_params("tp=4, prefix_cache=on, pd_split=1P1D, spec=mtp, quant=fp8_e4m3, kv_fp8=on, conc_band=low")
+        == "4 卡张量并行 · 开启前缀缓存 · P/D 分离（1P1D） · 多词元投机解码 · FP8 权重量化 · KV 缓存 FP8 · 低并发档"
+    )

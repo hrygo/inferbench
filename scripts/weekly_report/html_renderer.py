@@ -13,6 +13,19 @@ from collections.abc import Mapping, Sequence
 from datetime import timedelta, timezone
 from typing import Any
 
+from .humanize import (
+    humanize_campaign_name,
+    humanize_cli_params,
+    humanize_granularity,
+    humanize_pr_title,
+    humanize_risk_flag,
+    humanize_s4_status,
+    humanize_scope,
+    humanize_suite,
+    humanize_topology_mode,
+    humanize_verdict,
+    humanize_waiver,
+)
 from .redaction import opt_float, opt_int, parse_iso_dt
 from .svg_charts import (
     render_abn_diverging_delta_svg,
@@ -31,17 +44,11 @@ from .svg_charts import (
 
 _CATEGORY_LABELS: tuple[tuple[str, str], ...] = (
     ("eval_fidelity", "评测保真与目录覆盖"),
-    ("credibility_bugfix", "口径可信度与故障归因"),
+    ("credibility_bugfix", "稳定与口径治理"),
     ("orchestration_ops", "编排、规模化与运维效率"),
     ("docs_assets", "文档、基线与工程资产"),
     ("other", "其他研发变更"),
 )
-
-_SCOPE_LABELS: dict[str, str] = {
-    "mirror_cluster_state": "全池口径",
-    "observed_in_mirrors": "观测口径",
-    "unavailable": "待接入",
-}
 
 _CSS = """
 :root {
@@ -413,16 +420,53 @@ body { margin: 0; background: var(--canvas); color: var(--ink); }
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  padding: 0.92rem 1.02rem;
+  padding: 1.05rem 1.2rem;
   container-type: inline-size;
   margin: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.35rem 0.85rem;
+  margin-block-end: 0.28rem;
+}
+
+.panel-head .chart-title { margin: 0; }
+
+.panel-meta {
+  font-size: 0.77rem;
+  color: var(--muted);
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem 0.7rem;
+}
+
+.panel-lead {
+  margin: 0 0 0.68rem;
+  font-size: 0.83rem;
+  color: var(--slate);
+  line-height: 1.48;
+}
+
+.panel-foot {
+  margin-block-start: 0.5rem;
+  padding-block-start: 0.42rem;
+  border-block-start: 1px dashed var(--border);
+  font-size: 0.77rem;
+  color: var(--muted);
 }
 
 .chart-panel figcaption {
   margin-block-start: 0.5rem;
-  padding-block-start: 0.4rem;
+  padding-block-start: 0.42rem;
   border-block-start: 1px dashed var(--border);
-  font-size: 0.79rem;
+  font-size: 0.78rem;
   color: var(--muted);
   display: flex;
   flex-wrap: wrap;
@@ -433,10 +477,11 @@ body { margin: 0; background: var(--canvas); color: var(--ink); }
 .cap-insight { color: var(--slate); font-weight: 500; }
 
 .chart-title {
-  margin: 0 0 0.48rem;
-  font-size: 0.94rem;
+  margin: 0 0 0.5rem;
+  font-size: 0.96rem;
   font-weight: 700;
   color: var(--ink);
+  letter-spacing: -0.01em;
 }
 
 .chart-svg {
@@ -446,64 +491,170 @@ body { margin: 0; background: var(--canvas); color: var(--ink); }
   font-variant-numeric: tabular-nums;
 }
 
+.trends-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.pair-equal {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+  align-items: stretch;
+}
+
+@media (min-width: 900px) {
+  .pair-equal { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
 .grid-2 {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 440px), 1fr));
   gap: 0.95rem;
 }
 
-.grid-asymmetric {
+.cluster-kpi-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr));
-  gap: 0.95rem;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.85rem;
 }
 
-@media (min-width: 960px) {
-  .grid-asymmetric { grid-template-columns: 1fr 1.48fr; }
+.cluster-stat {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.78rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
 }
 
-.tab-list { display: flex; flex-wrap: wrap; gap: 0.45rem; }
+.cluster-stat-label {
+  font-size: 0.77rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.cluster-stat-value {
+  font-size: 1.32rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+  line-height: 1.2;
+}
+
+.cluster-stat-sub {
+  font-size: 0.76rem;
+  color: var(--slate);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.28rem 0.45rem;
+}
+
+.heat-legend {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.76rem;
+  color: var(--muted);
+}
+
+.heat-swatch {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.28rem;
+}
+
+.heat-swatch i {
+  display: inline-block;
+  inline-size: 11px;
+  block-size: 11px;
+  border-radius: 3px;
+  border: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.heat-swatch.is-ok i { background: var(--teal-soft); }
+.heat-swatch.is-warn i { background: var(--amber-soft); }
+.heat-swatch.is-crit i { background: var(--crimson-soft); }
+
+.tab-list.study-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border);
+  padding: 0.28rem;
+  border-radius: 10px;
+  align-self: flex-start;
+}
 
 .tab-btn {
   appearance: none;
-  border: 1px solid var(--border-strong);
-  background: var(--surface);
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--slate);
   font: inherit;
-  font-size: 0.84rem;
+  font-size: 0.83rem;
   font-weight: 600;
   padding: 0.42rem 0.88rem;
   border-radius: 7px;
   cursor: pointer;
   min-block-size: 36px;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
 }
+
+.tab-btn:hover { color: var(--ink); background: rgba(15, 23, 42, 0.04); }
 
 .tab-btn[aria-selected="true"] {
   background: var(--ink);
-  border-color: var(--ink);
   color: #fff;
 }
 
+.tab-dot {
+  inline-size: 7px;
+  block-size: 7px;
+  border-radius: 999px;
+  background: var(--cobalt);
+  flex-shrink: 0;
+}
+
+.tab-dot.is-teal { background: #14B8A6; }
+.tab-dot.is-amber { background: #F59E0B; }
+.tab-dot.is-crimson { background: #F43F5E; }
+
 .study-panel[hidden] { display: none; }
+
+.study-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
 
 .study-banner {
   background: var(--surface);
   border: 1px solid var(--border);
   border-inline-start: 4px solid var(--teal);
-  border-radius: 8px;
-  padding: 0.82rem 1rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-  margin-block-end: 0.85rem;
+  border-radius: 10px;
+  padding: 0.98rem 1.15rem;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 0.85rem 1.25rem;
+  align-items: center;
 }
 
-.study-banner-top {
+@media (min-width: 860px) {
+  .study-banner.has-highlight { grid-template-columns: 1fr auto; }
+}
+
+.study-banner-main {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.45rem 1rem;
+  flex-direction: column;
+  gap: 0.42rem;
 }
 
 .study-banner-title {
@@ -512,40 +663,97 @@ body { margin: 0; background: var(--canvas); color: var(--ink); }
   align-items: center;
   gap: 0.42rem;
   font-weight: 700;
-  font-size: 0.98rem;
+  font-size: 1.02rem;
+  color: var(--ink);
+}
+
+.study-banner-meta {
+  font-size: 0.78rem;
+  color: var(--muted);
 }
 
 .study-rationale {
   margin: 0;
-  font-size: 0.83rem;
+  font-size: 0.84rem;
   color: var(--slate);
+  line-height: 1.5;
+}
+
+.study-highlight {
+  background: var(--canvas);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 0.65rem 0.95rem;
+  min-inline-size: 185px;
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+}
+
+.study-highlight-label {
+  font-size: 0.73rem;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.study-highlight-value {
+  font-size: 1.18rem;
+  font-weight: 700;
+  color: var(--cobalt);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.015em;
+}
+
+.study-highlight-sub {
+  font-size: 0.75rem;
+  color: var(--slate);
+  font-variant-numeric: tabular-nums;
+}
+
+.arm-toolbar {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 0.55rem 0.85rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.55rem 1rem;
 }
 
 .arm-pill-bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.4rem;
-  padding-block-start: 0.45rem;
-  border-block-start: 1px solid var(--border);
+  gap: 0.38rem;
 }
 
+.arm-reset-btn,
 .arm-pill-btn {
   appearance: none;
   border: 1px solid var(--border-strong);
   background: var(--canvas);
   color: var(--ink);
   font: inherit;
-  font-size: 0.77rem;
+  font-size: 0.78rem;
   font-weight: 600;
-  padding: 0.22rem 0.6rem;
+  padding: 0.28rem 0.66rem;
   border-radius: 999px;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 0.3rem;
+  min-block-size: 30px;
 }
 
+.arm-reset-btn:hover,
+.arm-pill-btn:hover {
+  border-color: var(--cobalt);
+  color: var(--cobalt);
+}
+
+.arm-reset-btn.is-active,
 .arm-pill-btn.is-active {
   border-color: var(--cobalt);
   background: var(--cobalt-soft);
@@ -553,40 +761,34 @@ body { margin: 0; background: var(--canvas); color: var(--ink); }
 }
 
 .arm-inspector {
-  background: var(--ink);
-  color: #F8FAFC;
-  border-radius: 7px;
-  padding: 0.5rem 0.8rem;
-  font-size: 0.8rem;
-  display: flex;
-  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--slate);
+  background: var(--band);
+  border-radius: 6px;
+  padding: 0.28rem 0.68rem;
+  min-block-size: 30px;
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem 1rem;
-  margin-block-end: 0.85rem;
+  max-inline-size: 100%;
+  font-variant-numeric: tabular-nums;
 }
 
-.arm-inspector[hidden] { display: none; }
-
-.arm-inspector-clear {
-  appearance: none;
-  border: 1px solid rgba(255, 255, 255, 0.35);
-  background: transparent;
+.arm-inspector.is-pinned {
+  background: var(--ink);
   color: #F8FAFC;
-  font: inherit;
-  font-size: 0.74rem;
-  padding: 0.16rem 0.55rem;
-  border-radius: 4px;
-  cursor: pointer;
 }
 
 .study-workbench[data-active-arm] .arm-item {
-  opacity: 0.22;
+  opacity: 0.24;
   transition: opacity 0.14s ease;
 }
 
 .study-workbench[data-active-arm] .arm-item.is-active { opacity: 1; }
 .study-workbench[data-active-arm] tr.arm-item.is-active { background: var(--cobalt-soft); }
+.study-workbench[data-active-arm] .arm-reset-btn { opacity: 1; }
+
+tr.is-winner th,
+tr.is-winner td { background: #F0F6FF; }
 
 .arm-item { cursor: pointer; }
 
@@ -789,13 +991,30 @@ tbody tr:last-child th, tbody tr:last-child td { border-block-end: 0; }
   gap: 0.4rem 1.2rem;
 }
 
+.footer-audit {
+  inline-size: 100%;
+  margin-block-start: 0.25rem;
+}
+
+.footer-audit summary {
+  cursor: pointer;
+  color: var(--slate);
+  font-weight: 600;
+}
+
+.footer-audit p {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
 @media print {
   * { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
-  .top-bar, .btn-action, .skip-link, .chart-tooltip, .arm-inspector, .arm-pill-bar { display: none !important; }
+  .top-bar, .btn-action, .skip-link, .chart-tooltip, .arm-toolbar { display: none !important; }
   body, html { background: #fff; }
   .page-main { max-inline-size: none; padding: 0; gap: 1.2rem; }
   .recessed-band { background: #fff; border-color: #CBD5E1; padding: 0.85rem; }
-  .chart-panel, .study-banner, .table-wrapper, .report-hero, .leverage-card { break-inside: avoid; border-color: #CBD5E1; }
+  .chart-panel, .study-banner, .table-wrapper, .report-hero, .leverage-card, .cluster-stat { break-inside: avoid; border-color: #CBD5E1; }
   .study-panel[hidden] { display: block !important; margin-block-start: 1rem; }
 }
 """
@@ -887,37 +1106,37 @@ _JS = """
     });
   });
 
-  // Synchronized cross-highlighting + pinned arm inspector across A/B/N Quad-View panels
+  // Zero-shift synchronized cross-highlighting + inline arm status across A/B/N views
   document.querySelectorAll(".study-workbench").forEach((bench) => {
     let pinnedArm = "";
     const inspector = bench.querySelector(".arm-inspector");
     const inspectorText = bench.querySelector(".arm-inspector-text");
-    const clearBtn = bench.querySelector(".arm-inspector-clear");
+    const resetBtn = bench.querySelector(".arm-reset-btn");
+    const defaultHint = inspector ? inspector.getAttribute("data-default") || "悬停或点选方案，跨视图同步对比" : "";
 
     const applyHighlight = (armId, isPinned) => {
       const items = bench.querySelectorAll(".arm-item");
       if (!armId) {
         bench.removeAttribute("data-active-arm");
         items.forEach((el) => el.classList.remove("is-active"));
-        if (inspector) inspector.hidden = true;
+        if (resetBtn) resetBtn.classList.add("is-active");
+        if (inspector) inspector.classList.remove("is-pinned");
+        if (inspectorText) inspectorText.textContent = defaultHint;
         return;
       }
       bench.setAttribute("data-active-arm", armId);
-      let tipSummary = "";
+      if (resetBtn) resetBtn.classList.remove("is-active");
+      let summaryText = "";
       items.forEach((el) => {
         const match = el.getAttribute("data-arm-id") === armId;
         el.classList.toggle("is-active", match);
-        if (match && !tipSummary) {
-          tipSummary = el.getAttribute("data-summary") || el.getAttribute("data-tip") || armId;
+        if (match && !summaryText) {
+          summaryText = el.getAttribute("data-summary") || el.getAttribute("data-tip") || armId;
         }
       });
-      if (inspector && inspectorText) {
-        if (isPinned) {
-          inspectorText.textContent = "已锁定对比：" + tipSummary;
-          inspector.hidden = false;
-        } else {
-          inspector.hidden = true;
-        }
+      if (inspector) inspector.classList.toggle("is-pinned", Boolean(isPinned));
+      if (inspectorText) {
+        inspectorText.textContent = (isPinned ? "已锁定：" : "预览：") + summaryText;
       }
     };
 
@@ -935,13 +1154,19 @@ _JS = """
       });
     });
 
-    if (clearBtn) {
-      clearBtn.addEventListener("click", (ev) => {
+    if (resetBtn) {
+      resetBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         pinnedArm = "";
         applyHighlight("", false);
       });
     }
+    document.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && pinnedArm) {
+        pinnedArm = "";
+        applyHighlight("", false);
+      }
+    });
     bench.addEventListener("click", () => {
       if (pinnedArm) {
         pinnedArm = "";
@@ -976,39 +1201,26 @@ def _format_local_window(win: Mapping[str, Any]) -> str:
     return f"{s_loc.strftime('%Y-%m-%d')} ~ {e_loc.strftime('%Y-%m-%d')}（UTC+8）"
 
 
+def _format_local_dt(iso_str: Any) -> str:
+    dt = parse_iso_dt(str(iso_str or ""))
+    if dt is None:
+        return "—"
+    tz8 = timezone(timedelta(hours=8))
+    return dt.astimezone(tz8).strftime("%Y-%m-%d %H:%M（UTC+8）")
+
+
 def _wow_pill(delta_map: Mapping[str, Any], key: str, *, suffix: str = "", higher_is_good: bool = True) -> str:
     val = opt_float(delta_map.get(key))
     if val is None:
-        return '<span class="pill pill-slate">环比 —</span>'
+        return '<span class="pill pill-slate">较上周 —</span>'
     sign = "+" if val > 0 else ""
     good = (val >= 0) if higher_is_good else (val <= 0)
     cls = "pill-teal" if abs(val) > 0 and good else ("pill-crimson" if abs(val) > 0 else "pill-slate")
-    return f'<span class="pill {cls}">环比 {sign}{val:g}{_esc(suffix)}</span>'
+    return f'<span class="pill {cls}">较上周 {sign}{val:g}{_esc(suffix)}</span>'
 
 
 def _verdict_pill(verdict: str) -> str:
-    v = str(verdict or "PENDING").upper()
-    mapping = {
-        "PASS": ("通过", "pill-teal"),
-        "PASS_GREEN": ("绿灯通过", "pill-teal"),
-        "PASSED": ("已核验", "pill-teal"),
-        "SINGLE_WINNER": ("单一赢家", "pill-cobalt"),
-        "PROMOTED": ("已晋级", "pill-teal"),
-        "PUBLISHED": ("已发布", "pill-teal"),
-        "SEALED": ("已封板", "pill-cobalt"),
-        "WARN": ("预警", "pill-amber"),
-        "PASS_YELLOW": ("黄灯通过", "pill-amber"),
-        "DUAL_POOL_COMPLEMENTARY": ("双池互补", "pill-amber"),
-        "RUNNING": ("运行中", "pill-amber"),
-        "FAIL": ("未过", "pill-crimson"),
-        "FAIL_RED": ("红灯拦截", "pill-crimson"),
-        "FAILED": ("失败", "pill-crimson"),
-        "ERROR": ("错误", "pill-crimson"),
-        "INCOMPARABLE": ("不可比", "pill-slate"),
-        "UNSEALED": ("未封板", "pill-slate"),
-        "PENDING": ("待裁决", "pill-slate"),
-    }
-    lbl, cls = mapping.get(v, (v, "pill-slate"))
+    lbl, cls = humanize_verdict(verdict)
     return f'<span class="pill {cls}">{_esc(lbl)}</span>'
 
 
@@ -1016,7 +1228,7 @@ def _render_gate_pills(gate_counts: Mapping[str, Any]) -> str:
     if not gate_counts:
         return '<span class="pill pill-slate">暂无</span>'
     parts = []
-    for k, cls, cn in (("PASS", "pill-teal", "通过"), ("WARN", "pill-amber", "预警"), ("FAIL", "pill-crimson", "未过"), ("INCONCLUSIVE", "pill-slate", "待定")):
+    for k, cls, cn in (("PASS", "pill-teal", "通过"), ("WARN", "pill-amber", "需关注"), ("FAIL", "pill-crimson", "未通过"), ("INCONCLUSIVE", "pill-slate", "待定")):
         cnt = opt_int(gate_counts.get(k)) or 0
         if cnt > 0:
             parts.append(f'<span class="pill {cls}">{cn} {cnt}</span>')
@@ -1027,15 +1239,15 @@ def _productivity_takeaway(history: Sequence[Mapping[str, Any]]) -> str:
     if len(history) < 2:
         p = history[0] if history else {}
         gp = opt_float(p.get("peak_goodput_tok_s_per_card"))
-        return f"当前周独占单卡 Goodput 峰值 {_fmt(gp, digits=1)} tok/s/card，接入多周历史后自动计算累积增幅。"
+        return f"当前周单卡达标产出峰值 {_fmt(gp, digits=1)} tok/s·卡，持续沉淀多周数据后自动计算累计增幅。"
     first_gp = opt_float(history[0].get("peak_goodput_tok_s_per_card"))
     last_gp = opt_float(history[-1].get("peak_goodput_tok_s_per_card"))
     last_pk = opt_float(history[-1].get("peak_tok_s_per_card"))
     if first_gp and last_gp and first_gp > 0:
         pct = (last_gp - first_gp) / first_gp * 100.0
-        gap_txt = f"，最新周有效转化率 {last_gp / last_pk * 100:.1f}%" if last_pk and last_pk > 0 else ""
-        return f"近 {len(history)} 周独占单卡 Goodput {pct:+.1f}%（{first_gp:.1f} → {last_gp:.1f} tok/s/card）{gap_txt}。"
-    return f"已对齐 {len(history)} 周连续窗口，阴影带越窄代表有效 Goodput 转化越高。"
+        gap_txt = f"，本周有效转化率 {last_gp / last_pk * 100:.1f}%" if last_pk and last_pk > 0 else ""
+        return f"近 {len(history)} 周单卡达标产出累计 {pct:+.1f}%（{first_gp:.1f} → {last_gp:.1f} tok/s·卡）{gap_txt}。"
+    return f"已对齐近 {len(history)} 周连续窗口，阴影带越窄说明算力有效转化越高。"
 
 
 def _stability_takeaway(history: Sequence[Mapping[str, Any]]) -> str:
@@ -1047,24 +1259,24 @@ def _stability_takeaway(history: Sequence[Mapping[str, Any]]) -> str:
     rt = opt_int(last.get("retracted_delta_total"))
     bits = []
     if hm is not None:
-        state = "逼近 95% 熔断线" if hm >= 90.0 else "处于安全水位"
-        bits.append(f"本周 HBM 峰值 {hm:.1f}%（{state}）")
+        state = "逼近 95% 熔断红线" if hm >= 90.0 else "处于安全水位"
+        bits.append(f"本周显存峰值 {hm:.1f}%（{state}）")
     if sr is not None:
-        bits.append(f"执行达成率 {sr * 100:.1f}%")
+        bits.append(f"压测任务达成率 {sr * 100:.1f}%")
     if rt is not None:
-        bits.append(f"retracted 增量 {rt}")
-    return "，".join(bits) + "。" if bits else "同屏对照资源水位与异常计数。"
+        bits.append(f"请求驱逐 {rt} 次")
+    return "，".join(bits) + "。" if bits else "同图对照显存水位与线上异常次数。"
 
 
 def _engineering_takeaway(history: Sequence[Mapping[str, Any]]) -> str:
     if len(history) < 2:
-        return "左轴拆解四类工程杠杆 PR 投入，顶部菱形标注证据仓封板产出。"
+        return "左轴拆解四类研发投入分布，顶部菱形标注每周验收通过的调优结论数。"
     c0 = opt_float(history[0].get("issue_to_pr_median_hours"))
     c1 = opt_float(history[-1].get("issue_to_pr_median_hours"))
     pub_sum = sum(opt_int(p.get("publication_count")) or 0 for p in history)
     if c0 and c1:
-        return f"Issue→PR 闭环中位耗时由 {c0:.0f}h 降至 {c1:.0f}h，近 {len(history)} 周累计封板修订 {pub_sum} 份。"
-    return f"近 {len(history)} 周累计封板修订 {pub_sum} 份。"
+        return f"问题闭环中位耗时由 {c0:.0f} 小时缩短至 {c1:.0f} 小时，近 {len(history)} 周累计验收调优结论 {pub_sum} 项。"
+    return f"近 {len(history)} 周累计验收调优结论 {pub_sum} 项。"
 
 
 def _study_takeaway(study: Mapping[str, Any]) -> str:
@@ -1073,10 +1285,10 @@ def _study_takeaway(study: Mapping[str, Any]) -> str:
     blocked = [str(a.get("label") or "") for a in arms if str(a.get("verdict") or "").upper() == "FAIL_RED"]
     bits = []
     if winners:
-        bits.append(f"入选赢家：{' / '.join(winners)}")
+        bits.append(f"推荐方案：{' / '.join(winners)}")
     if blocked:
-        bits.append(f"红灯拦截：{' / '.join(blocked)}")
-    return "；".join(bits) if bits else "悬停、聚焦或点击任意实验臂可跨四视图同步高亮。"
+        bits.append(f"未达标拦截：{' / '.join(blocked)}")
+    return "；".join(bits) if bits else "点选上方方案胶囊或图中任意元素，四张视图同步高亮对比。"
 
 
 def _render_briefing_notes(narr: Mapping[str, Any]) -> str:
@@ -1108,17 +1320,49 @@ def _render_briefing_notes(narr: Mapping[str, Any]) -> str:
             meta = " · ".join(x for x in (rationale, f"风险：{risk}" if risk else "") if x)
             if action:
                 meta_html = f'<span class="decision-meta">{_esc(meta)}</span>' if meta else ""
-                r_items.append(f'<li class="decision-item"><span class="decision-action">拍板：{ _esc(action)}</span>{meta_html}</li>')
+                r_items.append(f'<li class="decision-item"><span class="decision-action">建议决策：{_esc(action)}</span>{meta_html}</li>')
         elif str(raw).strip():
-            r_items.append(f'<li class="decision-item"><span class="decision-action">拍板：{_esc(str(raw).strip())}</span></li>')
+            r_items.append(f'<li class="decision-item"><span class="decision-action">建议决策：{_esc(str(raw).strip())}</span></li>')
 
     for raw in blockers:
         if str(raw).strip():
             r_items.append(f'<li class="decision-item is-blocker">{_esc(str(raw).strip())}</li>')
 
-    left = f'<div class="brief-col"><h3>核心判断</h3><ul class="judgment-list">{"".join(j_items)}</ul></div>' if j_items else ""
-    right = f'<div class="brief-col"><h3>待拍板与关键阻塞</h3><ul class="judgment-list">{"".join(r_items)}</ul></div>' if r_items else ""
+    left = f'<div class="brief-col"><h3>本周核心判断</h3><ul class="judgment-list">{"".join(j_items)}</ul></div>' if j_items else ""
+    right = f'<div class="brief-col"><h3>待决策与当前阻塞</h3><ul class="judgment-list">{"".join(r_items)}</ul></div>' if r_items else ""
     return f'<div class="briefing-grid">{left}{right}</div>'
+
+
+def _render_study_highlight(study: Mapping[str, Any]) -> str:
+    arms = study.get("arms") if isinstance(study.get("arms"), list) else []
+    verdict = str(study.get("final_verdict_type") or "").upper()
+    rsp = study.get("routing_split_policy") if isinstance(study.get("routing_split_policy"), Mapping) else {}
+    c_star = opt_float(rsp.get("split_concurrency_c_star"))
+    if verdict == "DUAL_POOL_COMPLEMENTARY" and c_star is not None:
+        return (
+            '<div class="study-highlight">'
+            '<span class="study-highlight-label">建议分流拐点</span>'
+            f'<span class="study-highlight-value">{c_star:g} 并发</span>'
+            '<span class="study-highlight-sub">低于用低延迟 · 高于用高吞吐</span>'
+            "</div>"
+        )
+    winner = next((a for a in arms if a.get("is_winner")), None)
+    if winner is None:
+        return ""
+    dmap = winner.get("delta_vs_control_pct") if isinstance(winner.get("delta_vs_control_pct"), Mapping) else {}
+    gp_d = opt_float(dmap.get("goodput_tok_s_per_gpu"))
+    ttft_d = opt_float(dmap.get("ttft_p95_ms"))
+    val_txt = f"{gp_d:+.1f}% 产出" if gp_d is not None else str(winner.get("label") or "推荐胜出")
+    sub_bits = [str(winner.get("label") or "")]
+    if ttft_d is not None:
+        sub_bits.append(f"首字 P95 {ttft_d:+.1f}%")
+    return (
+        '<div class="study-highlight">'
+        '<span class="study-highlight-label">推荐方案收益</span>'
+        f'<span class="study-highlight-value">{_esc(val_txt)}</span>'
+        f'<span class="study-highlight-sub">{_esc(" · ".join(b for b in sub_bits if b))}</span>'
+        "</div>"
+    )
 
 
 def _render_study_matrix_table(study: Mapping[str, Any]) -> str:
@@ -1155,43 +1399,47 @@ def _render_study_matrix_table(study: Mapping[str, Any]) -> str:
         q_cls = "micro-fill is-crimson" if (q_raw is not None and q_raw < 0.85) else "micro-fill is-teal"
         q_txt = f"{q_pct:.1f}%" if q_raw is not None else "—"
 
-        win_tag = ' <span class="pill pill-cobalt">赢家</span>' if arm.get("is_winner") else ""
+        win_row_cls = " is-winner" if arm.get("is_winner") else ""
+        win_tag = ' <span class="pill pill-cobalt">推荐胜出</span>' if arm.get("is_winner") else ""
         pf_tag = ' <span class="pill pill-teal">前沿</span>' if arm.get("is_pareto_optimal") else ""
-        cli_html = f'<span class="cell-sub mono">{_esc(cli_sum)}</span>' if cli_sum else ""
-        role_cn = "基线" if role == "control" else ("锚点" if role == "quality_anchor" else "挑战")
-        comp_cn = "可比" if comp == "COMPARABLE" else ("不可比" if comp == "INCOMPARABLE" else comp)
-        wv_txt = ", ".join(str(x) for x in waivers) if waivers else "无豁免"
-        summary_str = f"{lbl}（{role_cn}）· Goodput {_fmt(gp_val, digits=1)} · TTFT {_fmt(ttft_val, digits=0)}ms · HBM {_fmt(hbm_val, digits=1)}% · 质量 {q_txt}"
+        cli_human = humanize_cli_params(cli_sum)
+        cli_html = f'<span class="cell-sub">{_esc(cli_human)}</span>' if cli_human else ""
+        role_cn = "现有基线" if role == "control" else ("质量锚点" if role == "quality_anchor" else "候选")
+        comp_cn = "可比" if comp == "COMPARABLE" else ("不可比" if comp == "INCOMPARABLE" else "待核查")
+        wv_txt = "、".join(humanize_waiver(str(x)) for x in waivers) if waivers else "无豁免"
+        summary_str = f"{lbl}（{role_cn}）· 单卡达标产出 {_fmt(gp_val, digits=1)} · 首字 P95 {_fmt(ttft_val, digits=0)}ms · 显存峰值 {_fmt(hbm_val, digits=1)}% · 综合质量 {q_txt}"
 
         rows_html.append(
-            f'<tr class="arm-item" data-arm-id="{_esc(aid)}" data-summary="{_esc(summary_str)}" tabindex="0">'
+            f'<tr class="arm-item{win_row_cls}" data-arm-id="{_esc(aid)}" data-summary="{_esc(summary_str)}" tabindex="0">'
             f'<th scope="row">{_esc(lbl)}{win_tag}{pf_tag}{cli_html}</th>'
-            f'<td data-label="角色">{_esc(role_cn)}</td>'
-            f'<td data-label="裁决">{_verdict_pill(verdict)}</td>'
-            f'<td data-label="Goodput/卡">{_esc(_fmt(gp_val, digits=1))}<span class="micro-bar"><span class="micro-fill" style="--pct:{gp_pct:.1f}%"></span></span>{gp_sub}</td>'
-            f'<td data-label="TTFT P95">{_esc(_fmt(ttft_val, digits=0, suffix=" ms"))}{ttft_sub}</td>'
-            f'<td data-label="HBM 峰值">{_esc(_fmt(hbm_val, digits=1, suffix="%"))}</td>'
-            f'<td data-label="质量">{_esc(q_txt)}' + (f'<span class="micro-bar"><span class="{q_cls}" style="--pct:{q_pct:.1f}%"></span></span>' if q_raw is not None else "") + "</td>"
-            f'<td data-label="可比/豁免">{_esc(comp_cn)}<span class="cell-sub">{_esc(wv_txt)}</span></td>'
+            f'<td data-label="定位">{_esc(role_cn)}</td>'
+            f'<td data-label="结论">{_verdict_pill(verdict)}</td>'
+            f'<td data-label="单卡达标产出">{_esc(_fmt(gp_val, digits=1))}<span class="micro-bar"><span class="micro-fill" style="--pct:{gp_pct:.1f}%"></span></span>{gp_sub}</td>'
+            f'<td data-label="首字 P95">{_esc(_fmt(ttft_val, digits=0, suffix=" ms"))}{ttft_sub}</td>'
+            f'<td data-label="显存峰值">{_esc(_fmt(hbm_val, digits=1, suffix="%"))}</td>'
+            f'<td data-label="综合质量">{_esc(q_txt)}' + (f'<span class="micro-bar"><span class="{q_cls}" style="--pct:{q_pct:.1f}%"></span></span>' if q_raw is not None else "") + "</td>"
+            f'<td data-label="可比与豁免">{_esc(comp_cn)}<span class="cell-sub">{_esc(wv_txt)}</span></td>'
             "</tr>"
         )
     return (
         f'<div tabindex="0" role="region" aria-labelledby="{cap_id}" class="table-wrapper responsive-stack">'
-        f'<table><caption id="{cap_id}">实验臂门禁、质量与可比性矩阵（点击行锁定四视图对比）</caption>'
+        f'<table><caption id="{cap_id}" class="visually-hidden">各方案验收、质量与可比性明细</caption>'
         "<thead><tr>"
-        '<th scope="col">实验臂</th><th scope="col">角色</th><th scope="col">裁决</th>'
-        '<th scope="col">Goodput/卡</th><th scope="col">TTFT P95</th><th scope="col">HBM 峰值</th>'
-        '<th scope="col">质量</th><th scope="col">可比/豁免</th>'
+        '<th scope="col">方案</th><th scope="col">定位</th><th scope="col">结论</th>'
+        '<th scope="col">单卡达标产出</th><th scope="col">首字 P95</th><th scope="col">显存峰值</th>'
+        '<th scope="col">综合质量</th><th scope="col">可比与豁免</th>'
         "</tr></thead>"
         f'<tbody>{"".join(rows_html)}</tbody></table></div>'
     )
 
 
-def _render_arm_pill_bar(study: Mapping[str, Any]) -> str:
+def _render_arm_toolbar(study: Mapping[str, Any]) -> str:
     arms = study.get("arms") if isinstance(study.get("arms"), list) else []
     if not arms:
         return ""
-    pills: list[str] = []
+    pills: list[str] = [
+        '<button type="button" class="arm-reset-btn is-active">全部方案</button>'
+    ]
     for arm in arms:
         aid = str(arm.get("arm_id") or "")
         lbl = str(arm.get("label") or aid)
@@ -1201,7 +1449,14 @@ def _render_arm_pill_bar(study: Mapping[str, Any]) -> str:
         pills.append(
             f'<button type="button" class="arm-pill-btn arm-item" data-arm-id="{_esc(aid)}">{glyph} {_esc(lbl)}</button>'
         )
-    return f'<div class="arm-pill-bar" role="group" aria-label="快速锁定实验臂"><span class="meta-line">联动高亮：</span>{"".join(pills)}</div>'
+    hint = "悬停预览，点选锁定方案跨视图同步对比"
+    return (
+        '<div class="arm-toolbar" role="region" aria-label="方案联动筛选">'
+        f'<div class="arm-pill-bar" role="group" aria-label="快速锁定候选方案">{"".join(pills)}</div>'
+        f'<div class="arm-inspector" aria-live="polite" data-default="{_esc(hint)}">'
+        f'<span class="arm-inspector-text">{_esc(hint)}</span></div>'
+        "</div>"
+    )
 
 
 def _render_studies_section(studies_data: Mapping[str, Any]) -> str:
@@ -1209,10 +1464,9 @@ def _render_studies_section(studies_data: Mapping[str, Any]) -> str:
     if not studies:
         return (
             '<section id="abn-studies" class="report-section recessed-band">'
-            '<div class="section-header"><h2>多臂 A/B/N 对照实验</h2>'
-            '<span class="section-sub">四视图联动工作台（帕累托前沿 / 平行坐标 / 方向增益 / 门禁矩阵）</span></div>'
-            '<div class="empty-callout">本周期离线镜像未包含 <code>studies/*/study_bundle.json</code>；'
-            "导出含 Study 的镜像后将自动渲染四视图高维对比分析。</div></section>"
+            '<div class="section-header"><h2>多方案 A/B/N 对照实验</h2>'
+            '<span class="section-sub">先看结论矩阵，再对比速度延迟权衡、综合画像与逐项涨跌</span></div>'
+            '<div class="empty-callout">本周暂无多方案对照实验记录，完成对照实验后将自动呈现对比工作台。</div></section>'
         )
 
     tabs_html: list[str] = []
@@ -1225,50 +1479,65 @@ def _render_studies_section(studies_data: Mapping[str, Any]) -> str:
         tab_id = f"study-tab-{_esc(sid)}"
         selected = "true" if idx == 0 else "false"
         hidden_attr = "" if idx == 0 else " hidden"
+        fv = str(st.get("final_verdict_type") or "PENDING").upper()
+        dot_cls = " is-teal" if fv == "SINGLE_WINNER" else (" is-amber" if fv == "DUAL_POOL_COMPLEMENTARY" else "")
         if multi:
             tabs_html.append(
                 f'<button type="button" role="tab" id="{tab_id}" class="tab-btn" '
                 f'aria-selected="{selected}" aria-controls="{panel_id}" tabindex="{"0" if idx == 0 else "-1"}">'
-                f"{_esc(sname)}（{_esc(st.get('arm_count') or 0)} 臂）</button>"
+                f'<span class="tab-dot{dot_cls}" aria-hidden="true"></span>'
+                f"{_esc(sname)}（{_esc(st.get('arm_count') or 0)} 方案）</button>"
             )
 
-        rsp = st.get("routing_split_policy") if isinstance(st.get("routing_split_policy"), Mapping) else {}
-        c_star = opt_float(rsp.get("split_concurrency_c_star"))
-        rsp_pill = f'<span class="pill pill-teal">分流阈值 c* = {c_star:g}</span>' if c_star is not None else ""
         rationale = str(st.get("verdict_rationale") or "").strip()
         rationale_html = f'<p class="study-rationale">{_esc(rationale)}</p>' if rationale else ""
+        highlight_html = _render_study_highlight(st)
+        banner_cls = "study-banner has-highlight" if highlight_html else "study-banner"
         role_attr = f' role="tabpanel" aria-labelledby="{tab_id}"' if multi else ""
+        topo_cn = humanize_topology_mode(str(st.get("topology_mode") or ""))
+        s4_cn = humanize_s4_status(str(st.get("s4_verification_status") or ""))
         panels_html.append(
-            f'<div id="{panel_id}" class="study-panel study-workbench"{role_attr}{hidden_attr}>'
-            '<div class="study-banner"><div class="study-banner-top">'
-            f'<div class="study-banner-title"><span>{_esc(sname)}</span>'
-            f'<span class="pill pill-slate mono">{_esc(sid)}</span>'
-            f'<span class="pill pill-slate">{_esc(st.get("topology_mode") or "—")}</span>'
+            f'<div id="{panel_id}" class="study-panel study-workbench study-stack"{role_attr}{hidden_attr}>'
+            f'<div class="{banner_cls}">'
+            '<div class="study-banner-main">'
+            f'<div class="study-banner-title" title="编号：{_esc(sid)}"><span>{_esc(sname)}</span>'
+            f'<span class="pill pill-slate">{_esc(topo_cn)}</span>'
             f'{_verdict_pill(str(st.get("final_verdict_type") or "PENDING"))}'
-            f'{_verdict_pill(str(st.get("publication_status") or "UNSEALED"))}{rsp_pill}</div>'
-            f'<div class="meta-line">臂数 {st.get("arm_count", 0)} · 豁免 {st.get("waiver_count", 0)} · '
-            f'S4 {_esc(st.get("s4_verification_status") or "—")}</div></div>'
-            f"{rationale_html}{_render_arm_pill_bar(st)}</div>"
-            '<div class="arm-inspector" aria-live="polite" hidden>'
-            '<span class="arm-inspector-text"></span>'
-            '<button type="button" class="arm-inspector-clear">清除锁定</button></div>'
-            '<div class="grid-2">'
-            f'<figure class="chart-panel">{render_abn_pareto_svg(st)}'
-            f'<figcaption><span class="cap-insight">{_esc(_study_takeaway(st))}</span><span>来源：离线镜像实测</span></figcaption></figure>'
-            f'<figure class="chart-panel">{render_abn_parallel_coords_svg(st)}'
-            "<figcaption><span>单轴独立归一化，缺失值自动断线不强转 0</span><span>来源：离线镜像实测</span></figcaption></figure>"
-            f'<figure class="chart-panel">{render_abn_diverging_delta_svg(st)}'
-            "<figcaption><span>方向感知：延迟/显存降低向右（正收益）</span><span>来源：离线镜像实测</span></figcaption></figure>"
-            f'<div class="chart-panel"><h3 class="chart-title">门禁、质量与可比性矩阵</h3>{_render_study_matrix_table(st)}</div>'
-            "</div></div>"
+            f'{_verdict_pill(str(st.get("publication_status") or "UNSEALED"))}</div>'
+            f'<div class="study-banner-meta">{st.get("arm_count", 0)} 个方案 · {st.get("waiver_count", 0)} 项条件豁免 · {_esc(s4_cn)}</div>'
+            f"{rationale_html}</div>"
+            f"{highlight_html}</div>"
+            f"{_render_arm_toolbar(st)}"
+            '<div class="chart-panel study-matrix-card">'
+            '<div class="panel-head"><h3 class="chart-title">方案验收、质量与可比性总表</h3>'
+            '<span class="panel-meta">点击任意行可锁定联动高亮</span></div>'
+            f"{_render_study_matrix_table(st)}</div>"
+            '<div class="pair-equal">'
+            '<figure class="chart-panel">'
+            '<div class="panel-head"><h3 class="chart-title">速度与延迟权衡前沿</h3>'
+            '<span class="panel-meta">左上角最优 · 气泡越大显存越高</span></div>'
+            f"{render_abn_pareto_svg(st)}"
+            f'<figcaption><span class="cap-insight">{_esc(_study_takeaway(st))}</span></figcaption></figure>'
+            '<figure class="chart-panel">'
+            '<div class="panel-head"><h3 class="chart-title">六项核心指标综合画像</h3>'
+            '<span class="panel-meta">线条越靠上越优 · 红线为 90% 质量参考</span></div>'
+            f"{render_abn_parallel_coords_svg(st)}"
+            "<figcaption><span>各维度独立缩放对齐，快速识别偏科方案</span></figcaption></figure>"
+            "</div>"
+            '<figure class="chart-panel">'
+            '<div class="panel-head"><h3 class="chart-title">相对现有基线的逐项涨跌</h3>'
+            '<span class="panel-meta">向右代表优于基线 · 条旁数字保留实际增减幅度</span></div>'
+            f"{render_abn_diverging_delta_svg(st)}"
+            "<figcaption><span>以现有基线为中轴 0%，延迟与显存下降计为正向收益</span></figcaption></figure>"
+            "</div>"
         )
 
-    tab_bar = f'<div class="tab-list" role="tablist" aria-label="对照实验列表">{"".join(tabs_html)}</div>' if multi else ""
+    tab_bar = f'<div class="tab-list study-tabs" role="tablist" aria-label="对照实验列表">{"".join(tabs_html)}</div>' if multi else ""
     return (
         '<section id="abn-studies" class="report-section recessed-band" data-tab-group="studies">'
-        '<div class="section-header"><h2>多臂 A/B/N 对照实验</h2>'
-        f'<span class="section-sub">共 {studies_data.get("study_count", 0)} 个 Study · '
-        f'{studies_data.get("total_arms", 0)} 个实验臂 · {studies_data.get("total_waivers", 0)} 条豁免</span></div>'
+        '<div class="section-header"><h2>多方案 A/B/N 对照实验</h2>'
+        f'<span class="section-sub">共 {studies_data.get("study_count", 0)} 组对照实验 · '
+        f'{studies_data.get("total_arms", 0)} 个候选方案 · {studies_data.get("total_waivers", 0)} 项条件豁免</span></div>'
         f'{tab_bar}{"".join(panels_html)}</section>'
     )
 
@@ -1285,22 +1554,22 @@ def _render_history_table(history: Sequence[Mapping[str, Any]]) -> str:
             "<tr>"
             f'<th scope="row">{_esc(wk)}</th>'
             f'<td data-label="单卡峰值">{_esc(_fmt(opt_float(p.get("peak_tok_s_per_card")), digits=1))}</td>'
-            f'<td data-label="Goodput/卡">{_esc(_fmt(opt_float(p.get("peak_goodput_tok_s_per_card")), digits=1))}</td>'
-            f'<td data-label="SLO 拐点 rps">{_esc(_fmt(opt_float(p.get("best_slo_knee_request_rate_rps")), digits=1))}</td>'
-            f'<td data-label="HBM 均值/峰值">{_esc(_fmt(opt_float(p.get("avg_hbm_peak_pct")), digits=1))}% / {_esc(_fmt(opt_float(p.get("hbm_peak_pct_max")), digits=1))}%</td>'
-            f'<td data-label="完成率">{_esc(succ_txt)}</td>'
+            f'<td data-label="单卡达标产出">{_esc(_fmt(opt_float(p.get("peak_goodput_tok_s_per_card")), digits=1))}</td>'
+            f'<td data-label="拐点（请求/秒）">{_esc(_fmt(opt_float(p.get("best_slo_knee_request_rate_rps")), digits=1))}</td>'
+            f'<td data-label="显存均值 / 峰值">{_esc(_fmt(opt_float(p.get("avg_hbm_peak_pct")), digits=1))}% / {_esc(_fmt(opt_float(p.get("hbm_peak_pct_max")), digits=1))}%</td>'
+            f'<td data-label="达成率">{_esc(succ_txt)}</td>'
             f'<td data-label="压测卡时">{_esc(_fmt(opt_float(p.get("bench_card_hours_measured")), digits=1))}</td>'
-            f'<td data-label="PR/封板">{opt_int(p.get("merged_pr_count")) or 0} / {opt_int(p.get("publication_count")) or 0}</td>'
+            f'<td data-label="交付 / 验收">{opt_int(p.get("merged_pr_count")) or 0} / {opt_int(p.get("publication_count")) or 0}</td>'
             "</tr>"
         )
     return (
-        '<details class="disclosure"><summary>展开跨多周原始指标汇总表</summary>'
+        f'<details class="disclosure"><summary>查看近 {len(history)} 周关键指标明细表</summary>'
         '<div tabindex="0" role="region" aria-labelledby="cap-history" class="table-wrapper responsive-stack">'
-        '<table><caption id="cap-history">跨多周关键指标明细</caption>'
+        '<table><caption id="cap-history">连续多周关键指标明细</caption>'
         "<thead><tr>"
-        '<th scope="col">周次</th><th scope="col">单卡峰值</th><th scope="col">Goodput/卡</th>'
-        '<th scope="col">SLO 拐点 rps</th><th scope="col">HBM 均值/峰值</th><th scope="col">完成率</th>'
-        '<th scope="col">压测卡时</th><th scope="col">PR / 封板</th>'
+        '<th scope="col">周次</th><th scope="col">单卡峰值</th><th scope="col">单卡达标产出</th>'
+        '<th scope="col">拐点（请求/秒）</th><th scope="col">显存均值 / 峰值</th><th scope="col">达成率</th>'
+        '<th scope="col">压测卡时</th><th scope="col">交付 / 验收</th>'
         f'</tr></thead><tbody>{"".join(rows)}</tbody></table></div></details>'
     )
 
@@ -1310,8 +1579,13 @@ def _render_publications_section(pub: Mapping[str, Any], narrative: Mapping[str,
     q_rows: list[str] = []
     for p in pubs:
         pid = str(p.get("campaign_id") or p.get("publication_id") or "")
+        camp_title = humanize_campaign_name(pid, str(p.get("title") or ""))
         flags = p.get("risk_flags") if isinstance(p.get("risk_flags"), list) else []
-        flag_html = " ".join(f'<span class="pill pill-amber">{_esc(f)}</span>' for f in flags)
+        flag_html = " ".join(
+            f'<span class="pill pill-amber">{_esc(humanize_risk_flag(str(f)))}</span>'
+            for f in flags
+            if humanize_risk_flag(str(f))
+        )
         for q in p.get("quality_results") or []:
             if not isinstance(q, Mapping):
                 continue
@@ -1324,11 +1598,12 @@ def _render_publications_section(pub: Mapping[str, Any], narrative: Mapping[str,
                 if q.get("passed_count") is not None and q.get("total_count") is not None
                 else "—"
             )
+            suite_cn = humanize_suite(str(q.get("suite_code") or ""))
             q_rows.append(
                 '<div class="quality-row">'
-                f'<div><strong>{_esc(pid)}</strong> · <span class="mono">{_esc(q.get("suite_code") or "")}</span></div>'
+                f'<div><strong>{_esc(camp_title)}</strong> · {_esc(suite_cn)}</div>'
                 f'<div class="meter-track"><div class="{bar_cls}" style="--pct:{pct:.1f}%"></div></div>'
-                f'<div><span class="mono">{pct:.1f}% ({_esc(cnt_txt)})</span> {_verdict_pill(verdict)} {flag_html}</div>'
+                f'<div><span class="mono">{pct:.1f}%（{_esc(cnt_txt)}）</span> {_verdict_pill(verdict)} {flag_html}</div>'
                 "</div>"
             )
             flag_html = ""
@@ -1338,53 +1613,71 @@ def _render_publications_section(pub: Mapping[str, Any], narrative: Mapping[str,
     if insights:
         items = "".join(f'<li class="judgment-item is-positive">{_esc(x)}</li>' for x in insights if str(x).strip())
         if items:
-            insights_html = f'<div class="chart-panel"><h3 class="chart-title">调优机理、资产沉淀与口径校正</h3><ul class="judgment-list">{items}</ul></div>'
+            insights_html = f'<div class="chart-panel"><h3 class="chart-title">调优机理与关键发现</h3><ul class="judgment-list">{items}</ul></div>'
 
     quality_block = (
-        f'<div class="chart-panel"><h3 class="chart-title">防降智质量门禁明细</h3><div class="quality-list">{"".join(q_rows)}</div></div>'
+        f'<div class="chart-panel"><h3 class="chart-title">质量守门与风险提示</h3><div class="quality-list">{"".join(q_rows)}</div></div>'
         if q_rows
         else ""
     )
     gate_pills = _render_gate_pills(pub.get("gate_counts") if isinstance(pub.get("gate_counts"), Mapping) else {})
     return (
         '<section id="publications" class="report-section">'
-        '<div class="section-header"><h2>调优封板成效与防降智门禁</h2>'
-        f'<span class="section-sub">有效封板修订 {pub.get("publication_count", 0)} 份 {gate_pills}</span></div>'
+        '<div class="section-header"><h2>已验证调优收益与防降智守门</h2>'
+        f'<span class="section-sub">本周验收 {pub.get("publication_count", 0)} 项调优结论 {gate_pills}</span></div>'
         f'<figure class="chart-panel">{render_publication_dumbbell_svg(pubs)}'
-        "<figcaption><span>箭头方向表示基线至候选值的实际迁移</span><span>来源：证据仓封板</span></figcaption></figure>"
+        "<figcaption><span>箭头方向表示从优化前基线到优化后实测值的实际变化</span><span></span></figcaption></figure>"
         f"{quality_block}{insights_html}</section>"
     )
 
 
-def _render_engineering_and_next_section(gh: Mapping[str, Any], narrative: Mapping[str, Any]) -> str:
+def _render_engineering_and_next_section(gh: Mapping[str, Any], narrative: Mapping[str, Any], *, decisions_in_hero: bool = True) -> str:
     releases = gh.get("releases") if isinstance(gh.get("releases"), list) else []
     rel_pills = " ".join(f'<span class="pill pill-cobalt">{_esc(r.get("tag"))}</span>' for r in releases)
     prs_by_cat = gh.get("prs_by_category") if isinstance(gh.get("prs_by_category"), Mapping) else {}
+    eng_hl = narrative.get("engineering_highlights")
     cards: list[str] = []
-    for key, label in _CATEGORY_LABELS:
-        rows = prs_by_cat.get(key) if isinstance(prs_by_cat.get(key), list) else []
-        if not rows:
-            continue
-        items = "".join(f'<li><span class="mono">PR #{_esc(pr.get("number"))}</span> {_esc(pr.get("title"))}</li>' for pr in rows)
-        cards.append(f'<div class="leverage-card"><h3><span>{_esc(label)}</span><span class="pill pill-slate">{len(rows)}</span></h3><ul>{items}</ul></div>')
+
+    if isinstance(eng_hl, Mapping) and any(eng_hl.get(k) for k, _ in _CATEGORY_LABELS):
+        for key, label in _CATEGORY_LABELS:
+            hl_rows = eng_hl.get(key) if isinstance(eng_hl.get(key), list) else []
+            clean_hl = [str(x).strip() for x in hl_rows if str(x).strip()]
+            if not clean_hl:
+                continue
+            items = "".join(f"<li>{_esc(txt)}</li>" for txt in clean_hl)
+            cards.append(f'<div class="leverage-card"><h3><span>{_esc(label)}</span><span class="pill pill-slate">{len(clean_hl)}</span></h3><ul>{items}</ul></div>')
+    elif isinstance(eng_hl, list) and any(str(x).strip() for x in eng_hl):
+        clean_hl = [str(x).strip() for x in eng_hl if str(x).strip()]
+        items = "".join(f"<li>{_esc(txt)}</li>" for txt in clean_hl)
+        cards.append(f'<div class="leverage-card"><h3><span>本周关键研发交付</span><span class="pill pill-slate">{len(clean_hl)}</span></h3><ul>{items}</ul></div>')
+    else:
+        for key, label in _CATEGORY_LABELS:
+            rows = prs_by_cat.get(key) if isinstance(prs_by_cat.get(key), list) else []
+            if not rows:
+                continue
+            items = "".join(
+                f'<li>{_esc(humanize_pr_title(str(pr.get("title") or "")))} <span class="meta-line">（#{_esc(pr.get("number"))}）</span></li>'
+                for pr in rows
+            )
+            cards.append(f'<div class="leverage-card"><h3><span>{_esc(label)}</span><span class="pill pill-slate">{len(rows)}</span></h3><ul>{items}</ul></div>')
 
     open_issues = gh.get("open_issues") if isinstance(gh.get("open_issues"), list) else []
     if open_issues:
         items = "".join(
-            f'<li><span class="mono">Issue #{_esc(iss.get("number"))}</span> {_esc(iss.get("title"))}</li>'
+            f'<li>{_esc(humanize_pr_title(str(iss.get("title") or "")))} <span class="meta-line">（#{_esc(iss.get("number"))}）</span></li>'
             for iss in open_issues[:10]
         )
-        cards.append(f'<div class="leverage-card"><h3><span>高影响在途事项</span><span class="pill pill-amber">{len(open_issues)}</span></h3><ul>{items}</ul></div>')
+        cards.append(f'<div class="leverage-card"><h3><span>持续跟踪事项</span><span class="pill pill-amber">{len(open_issues)}</span></h3><ul>{items}</ul></div>')
 
     next_week = narrative.get("next_week") if isinstance(narrative.get("next_week"), list) else []
     decisions = narrative.get("decisions") if isinstance(narrative.get("decisions"), list) else []
     plan_blocks: list[str] = []
     if next_week:
         plan_blocks.append(
-            '<div class="leverage-card"><h3><span>下周重点队列</span><span class="pill pill-cobalt">计划</span></h3>'
+            '<div class="leverage-card"><h3><span>下周重点安排</span><span class="pill pill-cobalt">计划</span></h3>'
             f'<ul>{"".join(f"<li>{_esc(x)}</li>" for x in next_week if str(x).strip())}</ul></div>'
         )
-    if decisions:
+    if decisions and not decisions_in_hero:
         d_lis: list[str] = []
         for raw in decisions:
             if isinstance(raw, Mapping):
@@ -1396,20 +1689,114 @@ def _render_engineering_and_next_section(gh: Mapping[str, Any], narrative: Mappi
                 d_lis.append(f"<li>{_esc(str(raw).strip())}</li>")
         if d_lis:
             plan_blocks.append(
-                f'<div class="leverage-card"><h3><span>待拍板清单</span><span class="pill pill-crimson">待裁决</span></h3><ol>{"".join(d_lis)}</ol></div>'
+                f'<div class="leverage-card"><h3><span>待决策清单</span><span class="pill pill-crimson">待裁决</span></h3><ol>{"".join(d_lis)}</ol></div>'
             )
 
     cycle = gh.get("issue_to_pr_cycle_hours") if isinstance(gh.get("issue_to_pr_cycle_hours"), Mapping) else {}
-    body = "".join(cards) if cards else '<div class="empty-callout">本周期无 GitHub 合并 PR 数据。</div>'
+    med_h = opt_float(cycle.get("median"))
+    cyc_txt = f"闭环中位耗时 {med_h:.1f} 小时" if med_h is not None else "闭环耗时待统计"
+    body = "".join(cards) if cards else '<div class="empty-callout">本周暂无代码合并记录。</div>'
     plan_html = f'<div class="grid-2">{"".join(plan_blocks)}</div>' if plan_blocks else ""
     return (
         '<section id="engineering" class="report-section">'
-        '<div class="section-header"><h2>平台工程杠杆与下周计划</h2>'
-        f'<span class="section-sub">合并 PR {gh.get("merged_pr_count", 0)} · 关闭 Issue {gh.get("issues_closed_count", 0)} · '
-        f'Issue→PR 中位 {_esc(_fmt(opt_float(cycle.get("median")), digits=1, suffix="h"))} '
-        f'(p90 {_esc(_fmt(opt_float(cycle.get("p90")), digits=1, suffix="h"))}, n={cycle.get("sample_count", 0)}) '
-        f'{rel_pills}</span></div>'
+        '<div class="section-header"><h2>平台研发进展与下周计划</h2>'
+        f'<span class="section-sub">合并交付 {gh.get("merged_pr_count", 0)} 项 · 解决 {gh.get("issues_closed_count", 0)} 项问题 · '
+        f'{_esc(cyc_txt)} {rel_pills}</span></div>'
         f'<div class="leverage-grid">{body}</div>{plan_html}</section>'
+    )
+
+
+def _render_cluster_section(
+    mirrors: Mapping[str, Any],
+    cp: Mapping[str, Any],
+    comp: Mapping[str, Any],
+    cs: Mapping[str, Any],
+    cluster_sub: str,
+    succ_txt: str,
+) -> str:
+    online_cards = opt_int(cs.get("online_cards"))
+    if online_cards is None and isinstance(cs.get("by_vendor"), list) and cs["by_vendor"]:
+        online_cards = sum(opt_int(v.get("online_cards")) or 0 for v in cs["by_vendor"] if isinstance(v, Mapping))
+    total_cards = opt_int(cs.get("total_cards")) or opt_int(comp.get("observed_total_cards"))
+    online_nodes = opt_int(cs.get("online_nodes"))
+    total_nodes = opt_int(cs.get("node_count")) or opt_int(comp.get("observed_node_count"))
+    hbm_gib = opt_float(comp.get("pool_total_hbm_gib") or comp.get("observed_total_hbm_gib"))
+    hbm_txt = f"{hbm_gib:,.0f} GiB" if hbm_gib is not None else "—"
+
+    versions = cs.get("agent_versions") if isinstance(cs.get("agent_versions"), Mapping) else {}
+    ver_total = sum(opt_int(v) or 0 for v in versions.values())
+    ver_major = max((opt_int(v) or 0 for v in versions.values()), default=0)
+    drift = len(versions) > 1
+    ver_val = f"{ver_major} / {ver_total}" if ver_total > 0 else "—"
+    ver_pill = (
+        '<span class="pill pill-amber">存在旧版滞后</span>'
+        if drift
+        else ('<span class="pill pill-teal">全池一致</span>' if ver_total > 0 else "")
+    )
+    cards_val = f"{online_cards if online_cards is not None else '—'} / {total_cards if total_cards is not None else '—'} 卡"
+    cards_sub = f"在线节点 {online_nodes if online_nodes is not None else '—'}/{total_nodes if total_nodes is not None else '—'}"
+    off_cards = (total_cards - online_cards) if (total_cards is not None and online_cards is not None and total_cards > online_cards) else 0
+    off_pill = f'<span class="pill pill-crimson">离线 {off_cards} 卡</span>' if off_cards > 0 else ('<span class="pill pill-teal">全在线</span>' if total_cards else "")
+
+    ev_sev = cs.get("observability_events_by_severity") if isinstance(cs.get("observability_events_by_severity"), Mapping) else {}
+    crit_cnt = opt_int(ev_sev.get("critical")) or 0
+    warn_cnt = opt_int(ev_sev.get("warn")) or 0
+    ev_pill = (
+        f'<span class="pill pill-crimson">严重 {crit_cnt}</span>' if crit_cnt > 0 else ""
+    ) + (f' <span class="pill pill-amber">预警 {warn_cnt}</span>' if warn_cnt > 0 else "")
+
+    rollup = mirrors.get("telemetry_rollup") if isinstance(mirrors.get("telemetry_rollup"), Mapping) else {}
+    gran_cn = humanize_granularity(str(rollup.get("granularity") or ""))
+    scope_cn = humanize_scope(str(comp.get("pool_scope") or "unavailable"))
+
+    succ_display = f"{succ_txt}%" if succ_txt != "—" else "—"
+    return (
+        '<section id="cluster" class="report-section">'
+        '<div class="section-header">'
+        '<h2>算力供给、单卡效率与运行健康</h2>'
+        f'<span class="section-sub">{_esc(cluster_sub)}</span>'
+        "</div>"
+        '<div class="cluster-kpi-strip">'
+        '<div class="cluster-stat"><span class="cluster-stat-label">在线算力卡</span>'
+        f'<span class="cluster-stat-value">{_esc(cards_val)}</span>'
+        f'<span class="cluster-stat-sub"><span>{_esc(cards_sub)}</span>{off_pill}</span></div>'
+        '<div class="cluster-stat"><span class="cluster-stat-label">算力池总显存</span>'
+        f'<span class="cluster-stat-value">{_esc(hbm_txt)}</span>'
+        f'<span class="cluster-stat-sub"><span class="pill pill-slate">{_esc(scope_cn)}</span></span></div>'
+        '<div class="cluster-stat"><span class="cluster-stat-label">组件版本一致度</span>'
+        f'<span class="cluster-stat-value">{_esc(ver_val)}</span>'
+        f'<span class="cluster-stat-sub">{ver_pill or "<span>暂无版本记录</span>"}</span></div>'
+        '<div class="cluster-stat"><span class="cluster-stat-label">压测达成与告警</span>'
+        f'<span class="cluster-stat-value">{_esc(succ_display)}</span>'
+        f'<span class="cluster-stat-sub"><span>{mirrors.get("run_count", 0)} 次任务</span> {ev_pill}</span></div>'
+        "</div>"
+        '<div class="pair-equal">'
+        '<figure class="chart-panel">'
+        '<div class="panel-head"><h3 class="chart-title">各品牌算力卡在线率与组件版本</h3>'
+        '<span class="panel-meta">离线损耗与旧版节点同图核验</span></div>'
+        f"{render_vendor_supply_svg(mirrors)}</figure>"
+        '<figure class="chart-panel">'
+        '<div class="panel-head"><h3 class="chart-title">压测执行、回答异常与失败原因</h3>'
+        '<span class="panel-meta">自动归类故障环节</span></div>'
+        f"{render_health_and_errors_svg(mirrors)}</figure>"
+        "</div>"
+        '<figure class="chart-panel">'
+        '<div class="panel-head"><h3 class="chart-title">独享服务单卡产出与显存水位</h3>'
+        '<span class="panel-meta">仅纳入独享算力卡服务 · 括号内为达标产出转化率</span></div>'
+        f"{render_instance_efficiency_svg(mirrors)}</figure>"
+        '<figure class="chart-panel">'
+        '<div class="panel-head"><h3 class="chart-title">节点资源压力热力图</h3>'
+        '<span class="panel-meta">'
+        f'<span class="pill pill-slate">{_esc(gran_cn)}</span>'
+        '<span class="heat-legend">'
+        '<span class="heat-swatch is-ok"><i></i>正常</span>'
+        '<span class="heat-swatch is-warn"><i></i>关注</span>'
+        '<span class="heat-swatch is-crit"><i></i>告警</span>'
+        "</span></span></div>"
+        f"{render_node_rollup_heatmap_svg(mirrors)}"
+        "<figcaption><span>未上报指标保留 —，不补 0</span></figcaption></figure>"
+        f"{_render_local_control_strip(cp)}"
+        "</section>"
     )
 
 
@@ -1423,17 +1810,17 @@ def _render_local_control_strip(cp: Mapping[str, Any]) -> str:
     cmp_data = cp.get("mirror_compare") if isinstance(cp.get("mirror_compare"), Mapping) else {}
 
     chips = [
-        f'<span class="pill pill-cobalt">控制面 v{_esc(health.get("version") or "—")}</span>',
-        f'<span class="pill pill-slate">节点在线 {nodes.get("online", "—")}/{nodes.get("total", "—")}</span>',
-        f'<span class="pill pill-slate">服务 {svcs.get("total", "—")} 个</span>',
-        f'<span class="pill pill-slate">Study {studies.get("total", "—")} 个</span>',
+        f'<span class="pill pill-cobalt">平台版本 v{_esc(health.get("version") or "—")}</span>',
+        f'<span class="pill pill-slate">在线节点 {nodes.get("online", "—")}/{nodes.get("total", "—")}</span>',
+        f'<span class="pill pill-slate">在线服务 {svcs.get("total", "—")} 个</span>',
+        f'<span class="pill pill-slate">对照实验 {studies.get("total", "—")} 组</span>',
     ]
     if cmp_data:
         chips.append(
-            f'<span class="pill pill-teal">双镜像差异：节点 +{cmp_data.get("nodes_added", 0)}/-{cmp_data.get("nodes_removed", 0)} · '
+            f'<span class="pill pill-teal">跨周期变化：节点 +{cmp_data.get("nodes_added", 0)}/-{cmp_data.get("nodes_removed", 0)} · '
             f'服务 +{cmp_data.get("services_added", 0)}/-{cmp_data.get("services_removed", 0)}</span>'
         )
-    return f'<div class="chart-panel"><h3 class="chart-title">本机控制面补充态势</h3><div class="chip-row">{"".join(chips)}</div></div>'
+    return f'<div class="chart-panel"><h3 class="chart-title">当前平台实时态势补充</h3><div class="chip-row">{"".join(chips)}</div></div>'
 
 
 def render_html_report(
@@ -1447,6 +1834,7 @@ def render_html_report(
     win = facts.get("window") if isinstance(facts.get("window"), Mapping) else {}
     mirrors = facts.get("mirrors") if isinstance(facts.get("mirrors"), Mapping) else {}
     comp = mirrors.get("compute_output") if isinstance(mirrors.get("compute_output"), Mapping) else {}
+    cs = mirrors.get("cluster_state") if isinstance(mirrors.get("cluster_state"), Mapping) else {}
     studies = mirrors.get("studies") if isinstance(mirrors.get("studies"), Mapping) else {}
     pub = facts.get("publications") if isinstance(facts.get("publications"), Mapping) else {}
     gh = facts.get("github") if isinstance(facts.get("github"), Mapping) else {}
@@ -1457,22 +1845,30 @@ def render_html_report(
     succ = opt_float(mirrors.get("success_rate"))
     succ_txt = f"{succ * 100:.1f}" if succ is not None else "—"
     cycle = gh.get("issue_to_pr_cycle_hours") if isinstance(gh.get("issue_to_pr_cycle_hours"), Mapping) else {}
+    med_h = opt_float(cycle.get("median"))
     wow_succ = opt_float(wow.get("success_rate_delta"))
     wow_succ_pill = (
-        f'<span class="pill {"pill-teal" if wow_succ >= 0 else "pill-crimson"}">环比 {wow_succ * 100:+.1f} pp</span>'
+        f'<span class="pill {"pill-teal" if wow_succ >= 0 else "pill-crimson"}">较上周 {wow_succ * 100:+.1f} 个百分点</span>'
         if wow_succ is not None
-        else '<span class="pill pill-slate">环比 —</span>'
+        else '<span class="pill pill-slate">较上周 —</span>'
     )
-    scope_cn = _SCOPE_LABELS.get(str(comp.get("pool_scope") or "unavailable"), "观测口径")
+    scope_cn = humanize_scope(str(comp.get("pool_scope") or "unavailable"))
     archives = mirrors.get("archives") if isinstance(mirrors.get("archives"), list) else []
-    archive_note = f"离线镜像 {len(archives)} 份 · Run {mirrors.get('run_count', 0)} 条 · 环境快照覆盖 {mirrors.get('env_snapshot_coverage', 0)} 条"
+    online_cards = opt_int(cs.get("online_cards"))
+    if online_cards is None and isinstance(cs.get("by_vendor"), list) and cs["by_vendor"]:
+        online_cards = sum(opt_int(v.get("online_cards")) or 0 for v in cs["by_vendor"] if isinstance(v, Mapping))
+    total_cards = opt_int(cs.get("total_cards"))
+    card_note = f" · 在线 {online_cards}/{total_cards} 卡" if (online_cards is not None and total_cards is not None) else ""
+    cluster_sub = f"覆盖 {mirrors.get('run_count', 0)} 次压测任务{card_note}"
     gate_counts = pub.get("gate_counts") if isinstance(pub.get("gate_counts"), Mapping) else {}
+    briefing_html = _render_briefing_notes(narr)
+    decisions_in_hero = bool(briefing_html and isinstance(narr.get("decisions"), list) and narr.get("decisions"))
 
     # Sparkline series from history_series
-    gp_spark = render_kpi_sparkline_svg([opt_float(p.get("peak_goodput_tok_s_per_card")) for p in history], color="#1D4ED8", label="Goodput 趋势")
-    pub_spark = render_kpi_sparkline_svg([opt_float(p.get("publication_count")) for p in history], color="#0F766E", label="封板修订趋势")
-    succ_spark = render_kpi_sparkline_svg([opt_float(p.get("success_rate")) for p in history], color="#0284C7", label="完成率趋势")
-    pr_spark = render_kpi_sparkline_svg([opt_float(p.get("merged_pr_count")) for p in history], color="#334155", label="PR 交付趋势")
+    gp_spark = render_kpi_sparkline_svg([opt_float(p.get("peak_goodput_tok_s_per_card")) for p in history], color="#1D4ED8", label="达标产出趋势")
+    pub_spark = render_kpi_sparkline_svg([opt_float(p.get("publication_count")) for p in history], color="#0F766E", label="验收方案趋势")
+    succ_spark = render_kpi_sparkline_svg([opt_float(p.get("success_rate")) for p in history], color="#0284C7", label="达成率趋势")
+    pr_spark = render_kpi_sparkline_svg([opt_float(p.get("merged_pr_count")) for p in history], color="#334155", label="研发交付趋势")
 
     html_doc = f"""<!DOCTYPE html>
 <html lang="zh-CN">
@@ -1486,14 +1882,14 @@ def render_html_report(
   <a href="#main-content" class="skip-link visually-hidden">跳转到正文</a>
   <header class="top-bar">
     <div class="top-bar-inner">
-      <div class="brand-mark">InferBench · {_esc(wk)}</div>
+      <div class="brand-mark">算力运行周报 · {_esc(wk)}</div>
       <nav class="section-nav" aria-label="报告章节">
-        <a href="#overview">总览</a>
-        <a href="#trends">跨周趋势</a>
-        <a href="#abn-studies">A/B/N 对照</a>
-        <a href="#publications">调优封板</a>
-        <a href="#cluster">算力与健康</a>
-        <a href="#engineering">工程杠杆</a>
+        <a href="#overview">核心概览</a>
+        <a href="#trends">多周趋势</a>
+        <a href="#abn-studies">方案对照</a>
+        <a href="#publications">调优验收</a>
+        <a href="#cluster">算力健康</a>
+        <a href="#engineering">研发与计划</a>
       </nav>
       <button type="button" id="btn-print-report" class="btn-action">打印 / 导出 PDF</button>
     </div>
@@ -1507,55 +1903,64 @@ def render_html_report(
           <span class="pill pill-cobalt">{_esc(wk)}</span>
           <span class="pill pill-slate">{_esc(scope_cn)}</span>
         </div>
-        <p class="meta-line">{_esc(_format_local_window(win))} · 离线镜像 {len(archives)} 份</p>
+        <p class="meta-line">{_esc(_format_local_window(win))}</p>
       </div>
       <div class="kpi-grid">
         <div class="kpi-card">
-          <div class="kpi-top"><span class="kpi-label">独占单卡 Goodput 峰值</span>{gp_spark}</div>
-          <div class="kpi-value">{_esc(_fmt(opt_float(comp.get("peak_goodput_tok_s_per_card")), digits=1))}<span class="kpi-unit">tok/s/card</span></div>
-          <div class="kpi-foot">{_wow_pill(wow, "peak_goodput_tok_s_per_card_delta")}<span>单卡峰值 {_esc(_fmt(opt_float(comp.get("peak_tok_s_per_card")), digits=1))}</span></div>
+          <div class="kpi-top"><span class="kpi-label">单卡达标产出峰值</span>{gp_spark}</div>
+          <div class="kpi-value">{_esc(_fmt(opt_float(comp.get("peak_goodput_tok_s_per_card")), digits=1))}<span class="kpi-unit">tok/s·卡</span></div>
+          <div class="kpi-foot">{_wow_pill(wow, "peak_goodput_tok_s_per_card_delta")}<span>单卡理论峰值 {_esc(_fmt(opt_float(comp.get("peak_tok_s_per_card")), digits=1))}</span></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-top"><span class="kpi-label">调优封板与多臂对照</span>{pub_spark}</div>
-          <div class="kpi-value">{pub.get("publication_count", 0)}<span class="kpi-unit">份封板 / {studies.get("study_count", 0)} 实验</span></div>
-          <div class="kpi-foot">{_wow_pill(wow, "publication_count_delta")}<span>通过 {opt_int(gate_counts.get("PASS")) or 0} · 预警 {opt_int(gate_counts.get("WARN")) or 0}</span></div>
+          <div class="kpi-top"><span class="kpi-label">本周验收调优方案</span>{pub_spark}</div>
+          <div class="kpi-value">{pub.get("publication_count", 0)}<span class="kpi-unit">项验收 / {studies.get("study_count", 0)} 组对照</span></div>
+          <div class="kpi-foot">{_wow_pill(wow, "publication_count_delta")}<span>通过 {opt_int(gate_counts.get("PASS")) or 0} · 需关注 {opt_int(gate_counts.get("WARN")) or 0}</span></div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-top"><span class="kpi-label">线上运行达成率</span>{succ_spark}</div>
+          <div class="kpi-top"><span class="kpi-label">压测任务达成率</span>{succ_spark}</div>
           <div class="kpi-value">{_esc(succ_txt)}<span class="kpi-unit">%</span></div>
-          <div class="kpi-foot">{wow_succ_pill}<span>{mirrors.get("run_count", 0)} 条运行 · {_esc(_fmt(opt_float(comp.get("bench_card_hours_measured")), digits=1))} card·h</span></div>
+          <div class="kpi-foot">{wow_succ_pill}<span>{mirrors.get("run_count", 0)} 次压测 · {_esc(_fmt(opt_float(comp.get("bench_card_hours_measured")), digits=1))} 卡时</span></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-top"><span class="kpi-label">平台交付与闭环效率</span>{pr_spark}</div>
-          <div class="kpi-value">{gh.get("merged_pr_count", 0)}<span class="kpi-unit">PR 合并</span></div>
-          <div class="kpi-foot">{_wow_pill(wow, "merged_pr_count_delta")}<span>闭环中位 {_esc(_fmt(opt_float(cycle.get("median")), digits=1, suffix="h"))}</span></div>
+          <div class="kpi-value">{gh.get("merged_pr_count", 0)}<span class="kpi-unit">项合并交付</span></div>
+          <div class="kpi-foot">{_wow_pill(wow, "merged_pr_count_delta")}<span>问题闭环中位 {_esc(_fmt(med_h, digits=1, suffix=" 小时"))}</span></div>
         </div>
       </div>
-      {_render_briefing_notes(narr)}
+      {briefing_html}
     </section>
 
     <section id="trends" class="report-section">
       <div class="section-header">
-        <h2>跨多周耦合趋势</h2>
-        <span class="section-sub">覆盖 {len(history)} 周连续窗口 · 同屏对照强关联指标</span>
+        <h2>连续多周趋势</h2>
+        <span class="section-sub">近 {len(history)} 周连续表现，通栏纵向展开对齐周次轴线</span>
       </div>
-      <div class="grid-2">
+      <div class="trends-stack">
         <figure class="chart-panel">
-          <h3 class="chart-title">算力产出 × SLO 损耗带 × 拐点速率</h3>
+          <div class="panel-head">
+            <h3 class="chart-title">单卡有效产出与服务承载拐点</h3>
+            <span class="panel-meta">双轴联动 · 底柱为压测卡时</span>
+          </div>
+          <p class="panel-lead">{_esc(_productivity_takeaway(history))}</p>
           {render_multiweek_productivity_svg(history)}
-          <figcaption><span class="cap-insight">{_esc(_productivity_takeaway(history))}</span><span>来源：离线镜像实测</span></figcaption>
         </figure>
         <figure class="chart-panel">
-          <h3 class="chart-title">HBM/KV 水位 × 达成率 × 异常联动</h3>
+          <div class="panel-head">
+            <h3 class="chart-title">显存水位与线上稳定性联动</h3>
+            <span class="panel-meta">统一 0–100% 纵轴 · 对齐底部异常柱</span>
+          </div>
+          <p class="panel-lead">{_esc(_stability_takeaway(history))}</p>
           {render_multiweek_stability_svg(history)}
-          <figcaption><span class="cap-insight">{_esc(_stability_takeaway(history))}</span><span>来源：离线镜像实测</span></figcaption>
+        </figure>
+        <figure class="chart-panel">
+          <div class="panel-head">
+            <h3 class="chart-title">研发投入结构、闭环速度与验收产出</h3>
+            <span class="panel-meta">堆叠柱为合并交付 · 折线为闭环耗时</span>
+          </div>
+          <p class="panel-lead">{_esc(_engineering_takeaway(history))}</p>
+          {render_multiweek_engineering_svg(history)}
         </figure>
       </div>
-      <figure class="chart-panel">
-        <h3 class="chart-title">工程杠杆构成 × 闭环周期 × 封板产出</h3>
-        {render_multiweek_engineering_svg(history)}
-        <figcaption><span class="cap-insight">{_esc(_engineering_takeaway(history))}</span><span>来源：GitHub + 证据仓封板</span></figcaption>
-      </figure>
       {_render_history_table(history)}
     </section>
 
@@ -1563,44 +1968,18 @@ def render_html_report(
 
     {_render_publications_section(pub, narr)}
 
-    <section id="cluster" class="report-section">
-      <div class="section-header">
-        <h2>智算资源供给、实例效率与线上健康度</h2>
-        <span class="section-sub">{_esc(archive_note)}</span>
-      </div>
-      <div class="grid-asymmetric">
-        <figure class="chart-panel">
-          <h3 class="chart-title">异构卡池在线率与 Agent 版本一致性</h3>
-          {render_vendor_supply_svg(mirrors)}
-          <figcaption><span>在线卡与离线损耗同条对照</span><span>来源：离线镜像实测</span></figcaption>
-        </figure>
-        <figure class="chart-panel">
-          <h3 class="chart-title">独占实例单卡产出与显存/KV 水位</h3>
-          {render_instance_efficiency_svg(mirrors)}
-          <figcaption><span>仅统计 card_ownership=exclusive，括号为 Goodput 转化率</span><span>来源：离线镜像实测</span></figcaption>
-        </figure>
-      </div>
-      <div class="grid-asymmetric">
-        <figure class="chart-panel">
-          <h3 class="chart-title">执行健康度、质量异常与错误归因</h3>
-          {render_health_and_errors_svg(mirrors)}
-          <figcaption><span>按 layer 与错误码聚合失败根因</span><span>来源：离线镜像实测</span></figcaption>
-        </figure>
-        <figure class="chart-panel">
-          <h3 class="chart-title">节点遥测压力热力矩阵</h3>
-          {render_node_rollup_heatmap_svg(mirrors)}
-          <figcaption><span>优先采用 15m 滚动桶，缺失保持 —</span><span>来源：离线镜像实测</span></figcaption>
-        </figure>
-      </div>
-      {_render_local_control_strip(cp)}
-    </section>
+    {_render_cluster_section(mirrors, cp, comp, cs, cluster_sub, succ_txt)}
 
-    {_render_engineering_and_next_section(gh, narr)}
+    {_render_engineering_and_next_section(gh, narr, decisions_in_hero=decisions_in_hero)}
   </main>
 
   <footer class="site-footer">
-    <span>统计窗口（UTC）：<code>{_esc(win.get("start_utc") or "—")}</code> ~ <code>{_esc(win.get("end_utc") or "—")}</code> · 契约：<code>{_esc(facts.get("schema_version") or "inferbench.weekly_facts.v2")}</code></span>
-    <span>生成时间（UTC）：<code>{_esc(facts.get("generated_at") or "—")}</code> · 单文件离线自包含，无外部资源依赖</span>
+    <span>统计周期：{_esc(_format_local_window(win))}</span>
+    <span>生成时间：{_esc(_format_local_dt(facts.get("generated_at")))}</span>
+    <details class="footer-audit">
+      <summary>数据口径说明</summary>
+      <p>本期汇总 {len(archives)} 份集群运行归档；单卡吞吐与达标产出仅统计独享算力卡服务（排除共享卡混部实例），缺失指标保持 — 不补 0。精确 UTC 窗口：{_esc(win.get("start_utc") or "—")} ~ {_esc(win.get("end_utc") or "—")}。</p>
+    </details>
   </footer>
 
   <div id="chart-tooltip" class="chart-tooltip" role="status" aria-live="polite" hidden></div>
