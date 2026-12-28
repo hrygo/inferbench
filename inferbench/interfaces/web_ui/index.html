@@ -10,7 +10,7 @@
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261222r11" />
   <script>(function(){try{var r=document.documentElement;r.dataset.booting="1";var t=localStorage.getItem("inferbench_theme");var m=document.querySelector('meta[name="color-scheme"]');if(t==="light"||t==="dark"){r.setAttribute("data-theme",t);if(m)m.content=t;}else if(m){m.content="light dark";}if(localStorage.getItem("inferbench.sidebarCollapsed")==="1"){r.dataset.sidebar="collapsed";}if(sessionStorage.getItem("inferbench_cluster_token")){r.dataset.boot="restoring";}}catch(e){}})();</script>
   <link rel="stylesheet" href="./tokens.css?v=20261227r4" />
-  <link rel="stylesheet" href="./styles.css?v=20261228r5" />
+  <link rel="stylesheet" href="./styles.css?v=20261228r6" />
 </head>
 <body>
   <!-- Inline SVG Sprite: hidden via CSS (never hidden/display:none) so gradient defs resolve cleanly -->
@@ -381,10 +381,11 @@
       </div>
     </div>
     <div class="topbar-actions">
-      <button class="status-pill status-pill--idle" id="health-pill" type="button" role="status" aria-live="polite" title="查看连接状态与诊断">
+      <button class="status-pill status-pill--idle" id="health-pill" type="button" title="查看连接状态与诊断">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-text" id="health-pill-text">未连接</span>
       </button>
+      <span class="visually-hidden" id="health-pill-live" role="status" aria-live="polite" aria-atomic="true">未连接</span>
       <span class="topbar-divider" aria-hidden="true"></span>
       <div class="topbar-utility-group" role="group" aria-label="界面工具">
         <button class="btn btn--toolbar-ghost btn--theme" id="btn-theme-toggle" type="button" aria-label="切换主题（当前：跟随系统）" title="切换主题（当前：跟随系统）">
@@ -2095,16 +2096,16 @@
               <!-- Tabbed Workspace -->
               <div class="panel study-tabs-panel">
                 <div class="study-tabbar" role="tablist" aria-label="实验详情视图">
-                  <button class="study-tab is-active" type="button" role="tab" aria-selected="true" data-study-tab="tracks">轨道与实验臂</button>
-                  <button class="study-tab" type="button" role="tab" aria-selected="false" data-study-tab="scorecard">记分卡与帕累托</button>
-                  <button class="study-tab" type="button" role="tab" aria-selected="false" data-study-tab="events">动态与审计</button>
+                  <button class="study-tab is-active" id="study-tab-tracks" type="button" role="tab" aria-selected="true" aria-controls="study-pane-tracks" tabindex="0" data-study-tab="tracks">轨道与实验臂</button>
+                  <button class="study-tab" id="study-tab-scorecard" type="button" role="tab" aria-selected="false" aria-controls="study-pane-scorecard" tabindex="-1" data-study-tab="scorecard">记分卡与帕累托</button>
+                  <button class="study-tab" id="study-tab-events" type="button" role="tab" aria-selected="false" aria-controls="study-pane-events" tabindex="-1" data-study-tab="events">动态与审计</button>
                 </div>
 
-                <div class="study-tab-pane" data-study-pane="tracks">
+                <div class="study-tab-pane" id="study-pane-tracks" role="tabpanel" aria-labelledby="study-tab-tracks" data-study-pane="tracks">
                   <div id="study-tracks-container" class="study-tracks-container"></div>
                 </div>
 
-                <div class="study-tab-pane" data-study-pane="scorecard" hidden>
+                <div class="study-tab-pane" id="study-pane-scorecard" role="tabpanel" aria-labelledby="study-tab-scorecard" data-study-pane="scorecard" hidden>
                   <div class="study-scorecard-bar">
                     <label class="study-inline-field">
                       <span>基准臂 (Baseline)</span>
@@ -2119,7 +2120,7 @@
                   <div id="study-svg" class="study-pareto"></div>
                 </div>
 
-                <div class="study-tab-pane" data-study-pane="events" hidden>
+                <div class="study-tab-pane" id="study-pane-events" role="tabpanel" aria-labelledby="study-tab-events" data-study-pane="events" hidden>
                   <div id="study-waivers-list" class="study-waivers-list"></div>
                   <h3 class="study-subhead">实时事件流</h3>
                   <div id="study-events" class="study-events" aria-live="polite"></div>
@@ -2235,7 +2236,7 @@
           <div class="offline-scope-panel">
             <div class="offline-panel-head">
               <div>
-                <h3>导出范围与默认约定</h3>
+                <h2>导出范围与默认约定</h2>
                 <p>配置导出时间窗与镜像标签，点击下方约定胶囊可快速跳转至对应高级项。</p>
               </div>
             </div>
@@ -2406,6 +2407,7 @@
 
         <!-- Sub-tab 3: History & Readonly Analysis -->
         <div class="offline-pane" data-offline-pane="history" hidden>
+          <h2 class="visually-hidden">批次历史与只读分析</h2>
           <!-- Unified Active Slice Command Bar -->
           <div id="mirror-context-banner" class="mirror-context-banner" role="region" aria-label="当前分析时间切片">
             <div class="mirror-banner-info">
@@ -3334,12 +3336,12 @@
         </button>
       </div>
       <div class="study-create-mode-bar" role="tablist" aria-label="创建方式">
-        <button class="study-seg-btn is-active" type="button" data-create-mode="visual" aria-selected="true">可视化向导</button>
-        <button class="study-seg-btn" type="button" data-create-mode="yaml" aria-selected="false">YAML / JSON 源码</button>
+        <button class="study-seg-btn is-active" id="study-create-tab-visual" type="button" role="tab" data-create-mode="visual" aria-selected="true" aria-controls="study-create-visual" tabindex="0">可视化向导</button>
+        <button class="study-seg-btn" id="study-create-tab-yaml" type="button" role="tab" data-create-mode="yaml" aria-selected="false" aria-controls="study-create-yaml" tabindex="-1">YAML / JSON 源码</button>
       </div>
       <div class="modal-body study-create-body">
         <div id="study-create-error" class="study-form-error" role="alert" hidden></div>
-        <div id="study-create-visual">
+        <div id="study-create-visual" role="tabpanel" aria-labelledby="study-create-tab-visual">
           <div class="study-preset-bar" id="sc-presets" role="group" aria-label="快捷实验场景预设">
             <span class="study-preset-label">一键场景预设</span>
             <button type="button" class="study-preset-chip" data-study-preset="ab">标准 A/B 对比</button>
@@ -3392,7 +3394,7 @@
             <div id="sc-arms-list" class="study-arms-builder"></div>
           </div>
         </div>
-        <div id="study-create-yaml" hidden>
+        <div id="study-create-yaml" role="tabpanel" aria-labelledby="study-create-tab-yaml" hidden>
           <p class="study-muted">支持完整 JSON 或零依赖 YAML 子集（块映射、块列表与行内对象/数组），与可视化向导双向同步。</p>
           <textarea id="study-yaml" class="study-yaml-editor" rows="16" spellcheck="false" placeholder="name: DeepSeek-R1 KV-Cache 对比&#10;topology_mode: two_arm_ab&#10;tracks:&#10;  - name: exploration&#10;    waves:&#10;      - wave_no: 1&#10;        arms:&#10;          - label: A0&#10;            role: control&#10;          - label: B0&#10;            role: challenger"></textarea>
         </div>
@@ -3583,9 +3585,9 @@
   <script src="./app-topology.js?v=20261224r3"></script>
   <script src="./app-activity.js?v=20261225r2"></script>
   <script src="./app-users.js?v=20261222r45"></script>
-  <script src="./app-workspace.js?v=20261227r5"></script>
+  <script src="./app-workspace.js?v=20261228r1"></script>
   <script src="./app-studies-helpers.js?v=20261228r1"></script>
-  <script src="./app-studies.js?v=20261228r2"></script>
-  <script src="./app.js?v=20261225r2"></script>
+  <script src="./app-studies.js?v=20261228r3"></script>
+  <script src="./app.js?v=20261228r1"></script>
 </body>
 </html>
